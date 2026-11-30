@@ -136,6 +136,7 @@ pub struct Stats {
     pub wait: WaitStats,
     pub cost: CostStats,
     pub incidents: IncidentStats,
+    pub sightings: crate::incident_misses::SightingStats,
     pub send_backs: SendBackStats,
     pub lessons: LessonCounts,
     pub unavailable: Vec<String>,
@@ -317,6 +318,14 @@ pub fn compute(conn: &Connection, since_ms: Option<i64>) -> Result<Stats> {
         .map(|((class, operation), f)| GithubLookFailureStat { class, operation, count: f.count, latest_error: f.latest_error })
         .collect();
 
+    // What the classifier saw (`incident_sighting_log`): the window asked for,
+    // else the last 24 hours.
+    {
+        let now = crate::outline::uuid_blob::now_ms();
+        let since = since_ms.unwrap_or(now - crate::incident_misses::DEFAULT_WINDOW_MS);
+        stats.sightings = crate::incident_misses::stats(conn, since, now)?;
+    }
+
     // Send-backs and disputes.
     {
         let mut stmt = conn.prepare(
@@ -481,6 +490,32 @@ impl Stats {
         for f in &i.github_look_failures {
             let flag = if f.class.starts_with("semantic_4xx") || f.class == "unclassified" { "  <-- LOOK" } else { "" };
             let _ = writeln!(out, "    {} / {}: {}{flag}; latest: {}", f.class, f.operation, f.count, f.latest_error);
+        }
+
+        let g = &self.sightings;
+        let _ = writeln!(out, "Classifier sightings in the window: {} ({})", g.total, map_text(&g.by_kind));
+        let _ = writeln!(
+            out,
+            "  {} signature(s), {} seen on one node only (a run of them that start alike is a classifier miss)",
+            g.signatures, g.single_node_signatures
+        );
+        let hours = g.by_hours_ago.iter().map(|(h, n)| format!("{h}h ago: {n}")).collect::<Vec<_>>().join(", ");
+        let _ = writeln!(out, "  per hour: {}", if hours.is_empty() { "none".to_string() } else { hours });
+        let _ = writeln!(out, "Suspected classifier misses (singleton signatures, different nodes, same leading words):");
+        if g.suspected_misses.is_empty() {
+            let _ = writeln!(out, "    none");
+        }
+        for m in &g.suspected_misses {
+            let nodes = m.nodes.iter().map(|n| n.simple().to_string()[..8].to_string()).collect::<Vec<_>>().join(", ");
+            let _ = writeln!(
+                out,
+                "    `{}`: {} failure(s), {} signature(s), {} node(s) [{nodes}]; e.g. {}  <-- LOOK",
+                m.prefix,
+                m.count,
+                m.signatures.len(),
+                m.nodes.len(),
+                m.sample.lines().next().unwrap_or("")
+            );
         }
 
         let _ = writeln!(out, "Send-backs by the phase they went back to: {}", map_text(&self.send_backs.send_backs_by_target));

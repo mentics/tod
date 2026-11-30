@@ -145,6 +145,16 @@ pub const CREATE_TABLES: &str = "
         error      TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_incident_auth_failures_env ON incident_auth_failures(env_kind, env_name, seen_at);
+    CREATE TABLE IF NOT EXISTS incident_sighting_log (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        seen_at    INTEGER NOT NULL,
+        node_id    BLOB NOT NULL,
+        signature  TEXT NOT NULL,
+        kind       TEXT NOT NULL,
+        prefix     TEXT NOT NULL DEFAULT '',
+        sample     TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_incident_sighting_log_seen ON incident_sighting_log(seen_at);
 ";
 
 /// Where a failure's agent ran, and when that place last started. Recorded
@@ -745,6 +755,7 @@ fn observe_classified(
     decision: Option<Uuid>,
     environment: Option<&EnvironmentSeen>,
 ) -> Result<Observed> {
+    crate::incident_misses::log(conn, node, c.kind.as_str(), &c.signature, error, now)?;
     let observed = observe_classified_inner(conn, node, c, operation, error, now, decision)?;
     if c.kind == Kind::Auth {
         let unresolved = EnvironmentSeen::unresolved();
@@ -986,7 +997,13 @@ pub fn observe_request_in(
     // node asking the same opens the incident (and adopts this request).
     match candidates.first() {
         Some(first) => observe_classified(conn, node, first, operation, error, now, None, environment),
-        None => Ok(Observed::none()),
+        None => {
+            // No rule matched: the classifier's `work`, counted so a run of
+            // them that start alike shows (`incident_misses`).
+            let signature = format!("work:{}", crate::failure_signature::of_text(error));
+            crate::incident_misses::log(conn, node, Kind::Work.as_str(), &signature, error, now)?;
+            Ok(Observed::none())
+        }
     }
 }
 
@@ -1272,6 +1289,8 @@ fn oldest_parked(conn: &Connection, incident: Uuid) -> Result<Option<Uuid>> {
 /// probe, claim escalations.
 pub fn pass(conn: &Connection, now: i64) -> Result<Passed> {
     let mut out = Passed::default();
+    // Failures the classifier hashed apart that start alike: a lesson each.
+    crate::incident_misses::file_lessons(conn, now)?;
     // Notices close themselves when nothing new was seen.
     conn.execute(
         "UPDATE incidents SET status = 'resolved', resolved_at = ?1
