@@ -111,10 +111,12 @@ impl Database {
     }
 
     /// Whether this declaration works from this machine: the AWS profile can
-    /// sign a login now, and the database accepts a TCP connection from here.
-    /// It logs in to nothing and sends no token. Says what it found.
+    /// sign a login now, and the database answers a Postgres handshake from
+    /// here (a TCP connect alone proves nothing: a VPN or allowlist policy can
+    /// accept the connection and reset it at the first Postgres packet). It
+    /// logs in to nothing and sends no token. Says what it found.
     pub fn check(&self) -> Result<String> {
-        use std::net::{TcpStream, ToSocketAddrs};
+        use std::net::ToSocketAddrs;
         self.validate()?;
         self.mint_token()?;
         let target = format!("{}:{}", self.host, self.port);
@@ -123,10 +125,9 @@ impl Database {
             .with_context(|| format!("look up {target}"))?
             .next()
             .with_context(|| format!("{target} has no address"))?;
-        TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(8))
-            .with_context(|| format!("connect to {target} ({addr}) from this machine: is the VPN up, and is this machine allowlisted?"))?;
+        let tls = postgres_handshake(addr, &target)?;
         Ok(format!(
-            "ok: {} can sign a login as {}, and {target} accepts connections from this machine",
+            "ok: {} can sign a login as {}, and {target} answered a Postgres handshake from this machine ({tls})",
             self.profile.as_deref().map_or("the default AWS profile".to_string(), |p| format!("profile {p}")),
             self.user
         ))
@@ -180,6 +181,43 @@ impl Login {
     }
 }
 
+/// Connects to a Postgres server and sends its SSLRequest, then reads the
+/// one-byte answer (`S`: TLS offered, `N`: not offered; both are a live
+/// Postgres). Names `target` and the stage when the connection fails, is
+/// closed or reset, or is answered by something that is not Postgres.
+pub fn postgres_handshake(addr: std::net::SocketAddr, target: &str) -> Result<&'static str> {
+    use std::io::{Read, Write};
+    let timeout = std::time::Duration::from_secs(8);
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, timeout).with_context(|| {
+        format!("connect to {target} ({addr}) from this machine: is the VPN up, and is this machine allowlisted?")
+    })?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    // Length 8, then the SSL request code 80877103.
+    let request = [0u8, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f];
+    stream.write_all(&request).with_context(|| {
+        format!("{target} ({addr}) accepted the TCP connection but closed it when sent the Postgres SSLRequest: a network policy (VPN, allowlist) is likely refusing this machine")
+    })?;
+    let mut reply = [0u8; 1];
+    match stream.read(&mut reply) {
+        Ok(0) => bail!(
+            "{target} ({addr}) accepted the TCP connection but closed it at the first Postgres packet (the SSLRequest) without answering: the server or a network policy (VPN, allowlist) is refusing this machine"
+        ),
+        Ok(_) => match reply[0] {
+            b'S' => Ok("TLS offered"),
+            b'N' => Ok("TLS not offered"),
+            other => bail!("{target} ({addr}) answered the Postgres SSLRequest with {other:#04x}, which is not a Postgres reply: is this the right host and port?"),
+        },
+        Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => bail!(
+            "{target} ({addr}) accepted the TCP connection but did not answer the Postgres SSLRequest within {}s",
+            timeout.as_secs()
+        ),
+        Err(err) => bail!(
+            "{target} ({addr}) accepted the TCP connection but it was reset at the first Postgres packet (the SSLRequest): {err}; a network policy (VPN, allowlist) is likely refusing this machine"
+        ),
+    }
+}
+
 /// The AWS CLI: on `PATH`, else where Homebrew and the installer put it (an
 /// app started from the Dock has a short `PATH`).
 fn aws_bin() -> Result<PathBuf> {
@@ -202,6 +240,44 @@ fn aws_bin() -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+
+    use super::postgres_handshake;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn a_server_that_closes_at_the_first_packet_is_reported_with_its_host_and_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 8];
+            let _ = s.read(&mut buf);
+        });
+        let target = format!("db.example:{}", addr.port());
+        let err = postgres_handshake(addr, &target).unwrap_err().to_string();
+        t.join().unwrap();
+        assert!(err.contains(&target) && err.contains("closed it at the first Postgres packet"), "{err}");
+        assert!(!err.contains("accepts connections"), "{err}");
+    }
+
+    #[test]
+    fn a_postgres_that_answers_the_ssl_request_passes_and_something_else_is_named() {
+        for (reply, ok) in [(b'S', true), (b'N', true), (b'H', false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let t = std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 8];
+                s.read_exact(&mut buf).unwrap();
+                assert_eq!(buf, [0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]);
+                s.write_all(&[reply]).unwrap();
+            });
+            let result = postgres_handshake(addr, "db:5432");
+            t.join().unwrap();
+            assert_eq!(result.is_ok(), ok, "{result:?}");
+        }
+    }
     use super::*;
 
     fn db() -> Database {

@@ -148,6 +148,25 @@ fn host_of(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// A Postgres client (`psql`, libpq, `db-query`) that could not get a session:
+/// the server closed or reset the connection, refused it, or did not answer.
+/// It keys on the failure, not the host: the same VPN or allowlist policy
+/// closes every database from one machine, so three nodes asking about
+/// different hosts are one cause. A login the server rejected (`FATAL:`) is a
+/// credential or grant problem, never this.
+fn is_postgres_unreachable(lower: &str) -> bool {
+    if lower.contains("fatal:") {
+        return false;
+    }
+    let closed = has(lower, &["server closed the connection unexpectedly", "ssl syscall error: eof", "ssl connection has been closed unexpectedly"]);
+    let libpq = has(lower, &["connection to server at", "could not connect to server", "could not connect to postgres"]);
+    let cannot = has(
+        lower,
+        &["connection refused", "timed out", "no route to host", "network is unreachable", "connection reset", "server closed the connection"],
+    );
+    closed || (libpq && cannot)
+}
+
 /// What a brokered `tod-cli` noun (`db`, `access`) says when it runs outside a
 /// cloud sandbox. It is an agent using the wrong tool for its environment, not a
 /// broken tool: it never opens an incident ([`is_wrong_environment`]).
@@ -244,6 +263,9 @@ pub fn classify(source: Source, error: &str) -> Classification {
     if github && (crate::github::is_transient_message(error) || has(&lower, &["github is unavailable"])) {
         return named(Kind::ServiceDown, "github", "GitHub unreachable");
     }
+    if is_postgres_unreachable(&lower) {
+        return named(Kind::ServiceDown, "postgres", "A Postgres database refuses connections from here");
+    }
     if has(
         &lower,
         &[
@@ -339,6 +361,21 @@ mod tests {
             }
             assert_eq!(tool_signature(&text), None);
         }
+    }
+
+    #[test]
+    fn a_postgres_connection_the_server_closes_is_one_service_down_whatever_the_host() {
+        let kb = r#"psql: error: connection to server at "prod-kb-rds.cv9iw2uvo9td.us-gov-east-1.rds.amazonaws.com" (10.200.111.161), port 5432 failed: server closed the connection unexpectedly. This probably means the server terminated abnormally before or while processing the request."#;
+        let platform = r#"psql: error: connection to server at "prod-monolith-replica-rds.cv9iw2uvo9td.us-gov-east-1.rds.amazonaws.com" (10.200.100.136), port 5432 failed: server closed the connection unexpectedly"#;
+        for source in [Source::AgentRequest, Source::Tool, Source::Other] {
+            let a = classify(source, kb);
+            let b = classify(source, platform);
+            assert_eq!((a.kind, a.signature.as_str()), (Kind::ServiceDown, "service_down:postgres"), "{source:?}");
+            assert_eq!(a.signature, b.signature);
+        }
+        // A rejected login is a grant problem, not an unreachable server.
+        let fatal = r#"psql: error: connection to server at "h" (1.2.3.4), port 5432 failed: FATAL: password authentication failed for user "x""#;
+        assert_eq!(classify(Source::AgentRequest, fatal).kind, Kind::Work);
     }
 
     #[test]

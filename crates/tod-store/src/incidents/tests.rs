@@ -398,3 +398,18 @@ fn login_texts_filed_as_requests_park_and_are_measured() {
     let a = &auth_by_environment(&conn, None).unwrap()["container:workspace-dev-app-1"];
     assert_eq!((a.failures, a.in_incident, a.within_restart_window), (2, 1, 2));
 }
+
+#[test]
+fn three_nodes_reporting_a_postgres_reset_on_different_hosts_are_one_incident() {
+    let (_dir, conn, n) = setup(3);
+    let kb = r#"psql: error: connection to server at "prod-kb-rds.example.amazonaws.com" (10.200.111.161), port 5432 failed: server closed the connection unexpectedly"#;
+    let platform = r#"psql: error: connection to server at "prod-monolith-replica-rds.example.amazonaws.com" (10.200.100.136), port 5432 failed: server closed the connection unexpectedly. This probably means the server terminated abnormally before or while processing the request."#;
+    assert!(ask_broken(&conn, n[0], kb, 0).is_none(), "the first is filed");
+    let joined = ask_broken(&conn, n[1], platform, 5 * MIN).expect("the second opens the incident");
+    assert_eq!(joined.parked_nodes, 2);
+    let third = ask_broken(&conn, n[2], kb, 10 * MIN).expect("the third joins it");
+    assert_eq!(third.id, joined.id);
+    assert!(parking_of(&conn, n[2]).unwrap().is_some());
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM incidents", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 1);
+}
