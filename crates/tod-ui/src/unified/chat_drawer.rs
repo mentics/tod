@@ -1283,6 +1283,7 @@ mod tests {
                     conversation: triage,
                     brief: "Brief: the old name or a new one?".into(),
                     options: None,
+                    recommended: None,
                 }),
             )
             .unwrap();

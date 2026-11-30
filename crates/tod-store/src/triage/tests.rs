@@ -299,6 +299,7 @@ fn escalating_replaces_the_question_with_a_brief_and_keeps_the_session_linked() 
             conversation: triage,
             brief: "Decide which endpoint the importer calls. The old one is deprecated.".into(),
             options: Some(vec!["Old endpoint".into(), "New endpoint".into(), "Ask the API team".into()]),
+            recommended: None,
         },
     )
     .unwrap();
@@ -314,7 +315,7 @@ fn escalating_replaces_the_question_with_a_brief_and_keeps_the_session_linked() 
     assert_eq!(DecisionRepo::new(&fx.conn).list_pending_for_node(fx.node).unwrap().len(), 1);
     // Triage cannot escalate it again or answer it: it is the user's now.
     assert!(
-        triage_op(&fx, triage, Op::Escalate { decision: id, conversation: triage, brief: "x".into(), options: None })
+        triage_op(&fx, triage, Op::Escalate { decision: id, conversation: triage, brief: "x".into(), options: None, recommended: None })
             .is_err()
     );
 }
@@ -329,14 +330,14 @@ fn escalating_keeps_the_option_count_when_options_move_or_edit() {
     let err = triage_op(
         &fx,
         triage,
-        Op::Escalate { decision: id, conversation: triage, brief: "brief".into(), options: Some(vec!["Only".into()]) },
+        Op::Escalate { decision: id, conversation: triage, brief: "brief".into(), options: Some(vec!["Only".into()]), recommended: None },
     )
     .unwrap_err();
     assert!(err.to_string().contains("cannot be replaced"), "{err}");
     triage_op(
         &fx,
         triage,
-        Op::Escalate { decision: id, conversation: triage, brief: "brief".into(), options: None },
+        Op::Escalate { decision: id, conversation: triage, brief: "brief".into(), options: None, recommended: None },
     )
     .unwrap();
     assert_eq!(DecisionRepo::new(&fx.conn).get(id).unwrap().unwrap().options.len(), 2);
@@ -355,7 +356,7 @@ fn the_user_settles_an_escalated_request_in_the_chat_only_after_speaking() {
         rationale: "the user preferred the new endpoint".into(),
     };
     assert!(triage_op(&fx, triage, settle(2)).is_err());
-    triage_op(&fx, triage, Op::Escalate { decision: id, conversation: triage, brief: "Brief".into(), options: None })
+    triage_op(&fx, triage, Op::Escalate { decision: id, conversation: triage, brief: "Brief".into(), options: None, recommended: None })
         .unwrap();
     // The user has said nothing yet.
     let err = triage_op(&fx, triage, settle(2)).unwrap_err();
@@ -550,7 +551,7 @@ fn escalating_the_lead_holds_the_group_and_the_users_answer_settles_it() {
     triage_op(
         &fx,
         triage,
-        Op::Escalate { decision: a, conversation: triage, brief: "Pick the endpoint; retries follow.".into(), options: None },
+        Op::Escalate { decision: a, conversation: triage, brief: "Pick the endpoint; retries follow.".into(), options: None, recommended: None },
     )
     .unwrap();
     let repo = DecisionRepo::new(&fx.conn);
@@ -646,4 +647,100 @@ fn a_store_from_before_triage_is_rebuilt_with_its_decisions_kept() {
     // Idempotent, and the new columns are there.
     crate::decisions::ensure_triage(&conn).unwrap();
     conn.execute("UPDATE decisions SET asked = '{}', triage_conversation_id = x'00'", []).unwrap();
+}
+
+/// Escalates a fresh request recommending `recommended` (of "Old", "New") and
+/// has the user answer it with `option` and `text`.
+fn escalate_and_answer(fx: &Fx, recommended: Option<i64>, option: Option<i64>, text: Option<&str>) -> Uuid {
+    let (id, triage) = in_triage(fx);
+    triage_op(
+        fx,
+        triage,
+        Op::Escalate { decision: id, conversation: triage, brief: "Which?".into(), options: None, recommended },
+    )
+    .unwrap();
+    DecisionRepo::new(&fx.conn).answer(id, option, text, "user").unwrap();
+    id
+}
+
+#[test]
+fn an_answer_that_picks_the_recommended_option_unchanged_is_a_match() {
+    let fx = setup("active");
+    escalate_and_answer(&fx, Some(1), Some(1), None);
+    let outcomes = crate::decisions::recommendation_outcomes(&fx.conn, None).unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert!(outcomes[0].followed);
+}
+
+#[test]
+fn another_option_or_an_edited_answer_is_not_a_match() {
+    let fx = setup("active");
+    escalate_and_answer(&fx, Some(1), Some(2), None);
+    escalate_and_answer(&fx, Some(1), Some(1), Some("but only for the importer"));
+    escalate_and_answer(&fx, Some(1), None, Some("neither"));
+    let outcomes = crate::decisions::recommendation_outcomes(&fx.conn, None).unwrap();
+    assert_eq!(outcomes.len(), 3);
+    assert!(outcomes.iter().all(|o| !o.followed));
+}
+
+#[test]
+fn no_recommendation_is_not_measured_and_a_marked_option_is_found() {
+    let fx = setup("active");
+    escalate_and_answer(&fx, None, Some(1), None);
+    assert!(crate::decisions::recommendation_outcomes(&fx.conn, None).unwrap().is_empty());
+    // No `--recommend`, but exactly one option says "(recommended)".
+    let (id, triage) = in_triage(&fx);
+    triage_op(
+        &fx,
+        triage,
+        Op::Escalate {
+            decision: id,
+            conversation: triage,
+            brief: "Which?".into(),
+            options: Some(vec!["Old".into(), "New (recommended)".into()]),
+            recommended: None,
+        },
+    )
+    .unwrap();
+    DecisionRepo::new(&fx.conn).answer(id, Some(2), None, "user").unwrap();
+    let outcomes = crate::decisions::recommendation_outcomes(&fx.conn, None).unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert!(outcomes[0].followed);
+    // An option number the user will not see is refused.
+    let (id, triage) = in_triage(&fx);
+    let err = triage_op(
+        &fx,
+        triage,
+        Op::Escalate { decision: id, conversation: triage, brief: "Which?".into(), options: None, recommended: Some(5) },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("--recommend 5"), "{err}");
+}
+
+#[test]
+fn the_stats_report_the_share_of_recommendations_the_user_confirmed() {
+    let fx = setup("active");
+    escalate_and_answer(&fx, Some(1), Some(1), None);
+    escalate_and_answer(&fx, Some(2), Some(1), None);
+    let stats = crate::lesson_stats::compute(&fx.conn, None).unwrap();
+    assert_eq!(stats.triage.recommended_answered, 2);
+    assert_eq!(stats.triage.recommended_followed, 1);
+    assert_eq!(stats.triage.recommended_answered_30d, 2);
+    assert_eq!(stats.triage.recommended_followed_30d, 1);
+    let text = stats.render();
+    assert!(text.contains("a rubber stamp): 50% (1/2); in the last 30 days: 50% (1/2)"), "{text}");
+}
+
+#[test]
+fn nine_confirmations_in_ten_write_one_rubber_stamp_lesson() {
+    let fx = setup("active");
+    for n in 0..10 {
+        escalate_and_answer(&fx, Some(1), Some(if n == 3 { 2 } else { 1 }), None);
+    }
+    let lessons = crate::lessons::list(&fx.conn, None, Some(crate::lessons::SOURCE_TRIAGE)).unwrap();
+    assert_eq!(lessons.len(), 1);
+    assert!(lessons[0].summary.contains("9 of their last 10"), "{}", lessons[0].summary);
+    // The next answer is in the same window of ten: no second lesson.
+    escalate_and_answer(&fx, Some(1), Some(1), None);
+    assert_eq!(crate::lessons::list(&fx.conn, None, Some(crate::lessons::SOURCE_TRIAGE)).unwrap().len(), 1);
 }

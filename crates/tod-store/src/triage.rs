@@ -54,6 +54,11 @@ pub enum Op {
         brief: String,
         #[serde(default)]
         options: Option<Vec<String>>,
+        /// The 1-based option triage recommends the user pick, in the
+        /// options as the user will see them. Recorded so tod can measure
+        /// how often the user just confirms it (`lesson_stats`).
+        #[serde(default)]
+        recommended: Option<i64>,
     },
     ConvertSuggestion {
         decision: Uuid,
@@ -159,9 +164,9 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<Value> {
                 decisions.answer_triaged(*decision, *conversation, *option, text.as_deref(), rationale)?;
             Ok(json!({ "id": answer.id }))
         }
-        Op::Escalate { decision, conversation, brief, options } => {
+        Op::Escalate { decision, conversation, brief, options, recommended } => {
             check_session(conn, actor, *conversation)?;
-            decisions.escalate(*decision, *conversation, brief, options.as_deref())?;
+            decisions.escalate(*decision, *conversation, brief, options.as_deref(), *recommended)?;
             Ok(json!({ "decision": decision.to_string() }))
         }
         Op::ConvertSuggestion { decision, conversation, title, body, rationale } => {

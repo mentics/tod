@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 123;
+pub const CURRENT_USER_VERSION: i32 = 124;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -884,6 +884,13 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", 123)?;
         tx.commit()?;
     }
+    if version < 124 {
+        // Triage's recommendation on an escalated request
+        // (`decisions.triage_recommended`), measured against the user's answer
+        // (`lesson_stats`). The table is journaled and synced already.
+        crate::decisions::ensure_triage_recommended(conn)?;
+        conn.pragma_update(None, "user_version", 124)?;
+    }
     // Other branches (the task panel) numbered their own steps 66–67 at the
     // same time as 66–70 above, so a store may be past a version without
     // having these. Every one is idempotent: make sure of them all.
@@ -992,6 +999,7 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     // Idempotent, so a store that skipped 112 still has them.
     crate::decisions::ensure_triage(conn)?;
     crate::decisions::ensure_cause(conn)?;
+    crate::decisions::ensure_triage_recommended(conn)?;
     conn.execute_batch(crate::lessons::CREATE_TABLE)?;
     crate::lessons::ensure_columns(conn)?;
     conn.execute_batch(&crate::journey_changes::lessons_triggers_sql())?;

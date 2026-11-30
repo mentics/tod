@@ -331,6 +331,7 @@ pub fn mock_turn(access: &impl super::mock::Access, _node_id: Uuid, conversation
                     conversation: conversation_id,
                     brief: format!("Brief: {}", question.trim()),
                     options: None,
+                    recommended: None,
                 })?;
             }
         }

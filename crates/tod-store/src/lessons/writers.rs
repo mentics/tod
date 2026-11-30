@@ -82,6 +82,50 @@ pub fn record_triage_lesson(
         .ok_or_else(|| anyhow::anyhow!("a lesson was already recorded for this request"))
 }
 
+/// How many of the user's latest answers to triage's recommendations are
+/// looked at, and how many of those must be the recommended option, unchanged,
+/// for [`note_rubber_stamps`] to write a lesson.
+pub const RUBBER_STAMP_WINDOW: usize = 10;
+pub const RUBBER_STAMP_THRESHOLD: usize = 9;
+
+/// Called when the user answers a request: when it was an escalation that
+/// carried triage's recommendation, and at least [`RUBBER_STAMP_THRESHOLD`] of
+/// the user's last [`RUBBER_STAMP_WINDOW`] such answers picked exactly the
+/// recommended option, triage is escalating what it could decide, and a
+/// lesson says so (`asker_could_decide`, aimed at the triage guidance). One
+/// lesson per window of answers (keyed by how many answers there are, in
+/// tens), so a run of confirmations does not write one each.
+pub fn note_rubber_stamps(conn: &Connection, answered: Uuid) -> Result<()> {
+    let repo = crate::decisions::DecisionRepo::new(conn);
+    let Some(found) = repo.get(answered)? else { return Ok(()) };
+    let outcomes = crate::decisions::recommendation_outcomes(conn, None)?;
+    // Only an answer that is itself one of those starts the check.
+    if !outcomes.iter().any(|o| o.decision == answered) || outcomes.len() < RUBBER_STAMP_WINDOW {
+        return Ok(());
+    }
+    let latest = &outcomes[outcomes.len() - RUBBER_STAMP_WINDOW..];
+    let followed = latest.iter().filter(|o| o.followed).count();
+    if followed < RUBBER_STAMP_THRESHOLD {
+        return Ok(());
+    }
+    let new = NewLesson {
+        node_id: found.node_id,
+        source: SOURCE_TRIAGE.to_string(),
+        decision_id: Some(answered),
+        conversation_id: found.triage_conversation_id,
+        category: CATEGORY_ASKER_COULD_DECIDE.to_string(),
+        target: TARGET_TRIAGE_BRIEF.to_string(),
+        summary: format!(
+            "The user answered {followed} of their last {RUBBER_STAMP_WINDOW} escalated requests with exactly the \
+             option triage recommended. Triage is escalating requests it could have answered itself: a request \
+             whose recommended option the user would simply confirm should be answered, not escalated."
+        ),
+        ..Default::default()
+    };
+    record_once(conn, &new, &format!("triage_rubber_stamp:{}", outcomes.len() / RUBBER_STAMP_WINDOW))?;
+    Ok(())
+}
+
 fn send_back_key(id: Uuid) -> String {
     format!("send_back:{}", id.simple())
 }

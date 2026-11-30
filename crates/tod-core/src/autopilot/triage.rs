@@ -92,7 +92,7 @@ impl Autopilot {
                 fleet
                     .interview(
                         "autopilot",
-                        InterviewCommand::Triage(Op::Escalate { decision: after.id, conversation, brief, options: None }),
+                        InterviewCommand::Triage(Op::Escalate { decision: after.id, conversation, brief, options: None, recommended: None }),
                     )
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
             }

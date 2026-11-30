@@ -74,7 +74,7 @@ shape:
 4. **Options are short** (about 12 words at most), mutually exclusive, and
    each says what happens if chosen ("Accept: certify on deploy evidence
    alone"). They do not restate the question. Put your recommendation first
-   and mark it "(recommended)".
+   and mark it "(recommended)", and give its number to the escalate command.
 5. **Ask for one thing at a time.** Several steps or choices are several
    requests, filed in the order they matter. One cause is one request: when
    steps you handed back and a question you ask have the same cause, ask once

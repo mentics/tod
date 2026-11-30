@@ -15,7 +15,7 @@ tod-cli triage — answer, escalate or convert the one request this session read
 
 COMMANDS:
     answer              <DECISION> [--option <N>] [--text <TEXT>] --rationale <TEXT>
-    escalate            <DECISION> --brief <TEXT> [--option <TEXT> (repeatable)]
+    escalate            <DECISION> --brief <TEXT> [--option <TEXT> (repeatable)] [--recommend <N>]
     convert-suggestion  <DECISION> --title <TEXT> --body <TEXT> --rationale <TEXT>
     convert-dispute     <DECISION> --to <STATE> --reason <TEXT> --obligation <ID> (repeatable) [--evidence <KIND>:<ID> (repeatable)]
     settle              <DECISION> [--option <N>] [--text <TEXT>] [--rationale <TEXT>]
@@ -64,6 +64,10 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
                 conversation,
                 brief: args.require("--brief")?.to_string(),
                 options: if options.is_empty() { None } else { Some(options) },
+                recommended: args
+                    .get("--recommend")
+                    .map(|n| n.trim().parse::<i64>().map_err(|_| anyhow::anyhow!("--recommend must be an option number (got `{n}`)")))
+                    .transpose()?,
             }
         }
         "convert-suggestion" => Op::ConvertSuggestion {

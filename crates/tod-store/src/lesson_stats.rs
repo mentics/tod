@@ -65,6 +65,14 @@ pub struct TriageStats {
     /// Reflections recorded, and how many said the brief was unclear.
     pub reflections: u64,
     pub brief_unclear: u64,
+    /// Escalations that carried a recommended option, the user has answered:
+    /// all of them, and those answered with exactly that option (no words of
+    /// the user's own). A high share means triage escalates rubber stamps.
+    pub recommended_answered: u64,
+    pub recommended_followed: u64,
+    /// The same, for answers in the last 30 days.
+    pub recommended_answered_30d: u64,
+    pub recommended_followed_30d: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -229,6 +237,20 @@ pub fn compute(conn: &Connection, since_ms: Option<i64>) -> Result<Stats> {
         .unwrap_or(0);
     }
 
+    // Escalations that carried a recommendation, against what the user answered.
+    {
+        let day_ms = 24 * 60 * 60 * 1000;
+        let recent_from = crate::outline::uuid_blob::now_ms() - 30 * day_ms;
+        for outcome in crate::decisions::recommendation_outcomes(conn, since_ms)? {
+            stats.triage.recommended_answered += 1;
+            stats.triage.recommended_followed += u64::from(outcome.followed);
+            if outcome.answered_at >= recent_from {
+                stats.triage.recommended_answered_30d += 1;
+                stats.triage.recommended_followed_30d += u64::from(outcome.followed);
+            }
+        }
+    }
+
     // The ladder's quick fix rung.
     for (outcome, n) in count_by(
         conn,
@@ -388,6 +410,14 @@ impl Stats {
         let _ = writeln!(out, "  answered itself: {}", pct(t.answered_itself, t.read));
         let _ = writeln!(out, "  escalated to the user: {}", pct(t.escalated, t.read));
         let _ = writeln!(out, "  answer changed by the user: {}", pct(t.changed_by_user, t.answered_itself.max(t.changed_by_user)));
+        let _ = writeln!(
+            out,
+            "  escalations with a recommendation that the user answered: {}; answered with exactly the \
+             recommended option (a rubber stamp): {}; in the last 30 days: {}",
+            t.recommended_answered,
+            pct(t.recommended_followed, t.recommended_answered),
+            pct(t.recommended_followed_30d, t.recommended_answered_30d)
+        );
         let _ = writeln!(out, "  brief unclear: {} of {} reflection(s)", pct(t.brief_unclear, t.reflections), t.reflections);
 
         if self.wait.median_secs_by.is_empty() {

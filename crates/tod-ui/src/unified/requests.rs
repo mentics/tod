@@ -2051,6 +2051,7 @@ mod tests {
                     conversation: session,
                     brief: "Brief: the old name or a new one?".into(),
                     options: None,
+                    recommended: None,
                 }),
             )
             .unwrap();

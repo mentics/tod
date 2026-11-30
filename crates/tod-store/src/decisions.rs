@@ -554,6 +554,82 @@ pub fn ensure_cause(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Schema v124: `decisions.triage_recommended`, the 1-based option triage
+/// recommended when it escalated (`triage escalate --recommend`), NULL when it
+/// recommended none. A no-op when the column is there.
+pub fn ensure_triage_recommended(conn: &Connection) -> Result<()> {
+    let has: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('decisions') WHERE name = 'triage_recommended'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has {
+        conn.execute_batch("ALTER TABLE decisions ADD COLUMN triage_recommended INTEGER;")?;
+    }
+    Ok(())
+}
+
+/// The option carrying the "(recommended)" mark, when exactly one does: the
+/// fallback for an escalation that gave no `--recommend`.
+fn marked_recommended(options: &[String]) -> Option<i64> {
+    let mut marked = options.iter().enumerate().filter(|(_, o)| o.to_ascii_lowercase().contains("(recommended)"));
+    let (index, _) = marked.next()?;
+    marked.next().is_none().then(|| index as i64 + 1)
+}
+
+/// Whether an answer picked exactly the option triage recommended: that
+/// option, with no words of the user's own added or substituted. `None` when
+/// triage recommended nothing.
+pub fn followed_recommendation(recommended: Option<i64>, option: Option<i64>, text: Option<&str>) -> Option<bool> {
+    let recommended = recommended?;
+    Some(option == Some(recommended) && text.map(str::trim).is_none_or(str::is_empty))
+}
+
+/// One escalated request that carried triage's recommendation and that the
+/// user has answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecommendationOutcome {
+    pub decision: Uuid,
+    pub node_id: Uuid,
+    pub answered_at: i64,
+    /// The user's answer was exactly the recommended option.
+    pub followed: bool,
+}
+
+/// Every escalated request with a recommendation that the user answered (the
+/// user's last answer decides), oldest answer first, from `since_ms` on.
+pub fn recommendation_outcomes(conn: &Connection, since_ms: Option<i64>) -> Result<Vec<RecommendationOutcome>> {
+    let mut stmt = conn.prepare(
+        "SELECT d.id, d.node_id, d.triage_recommended, a.option_index, a.text, a.answered_at
+         FROM decisions d
+         JOIN decision_answers a ON a.id = (SELECT MAX(id) FROM decision_answers WHERE decision_id = d.id)
+         WHERE d.triage_recommended IS NOT NULL AND d.asked IS NOT NULL AND a.decided_by = 'user'
+           AND (?1 IS NULL OR a.answered_at >= ?1)
+         ORDER BY a.answered_at, a.id",
+    )?;
+    let rows = stmt.query_map(params![since_ms], |r| {
+        Ok((
+            r.get::<_, Vec<u8>>(0)?,
+            r.get::<_, Vec<u8>>(1)?,
+            r.get::<_, Option<i64>>(2)?,
+            r.get::<_, Option<i64>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, i64>(5)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, node, recommended, option, text, answered_at) = row?;
+        out.push(RecommendationOutcome {
+            decision: blob_to_uuid_sql(&id)?,
+            node_id: blob_to_uuid_sql(&node)?,
+            answered_at,
+            followed: followed_recommendation(recommended, option, text.as_deref()).unwrap_or(false),
+        });
+    }
+    Ok(out)
+}
+
 /// The structured request fields and the error signature
 /// (`decisions.brief_*`, `error_signature`, schema v107); a no-op for each
 /// column already there.
@@ -1359,6 +1435,9 @@ impl<'a> DecisionRepo<'a> {
             self.reopen_blocked_steps(&decision)?;
         }
         let id = self.conn.last_insert_rowid();
+        if decided_by == DECIDED_BY_USER && settle_group {
+            crate::lessons::note_rubber_stamps(self.conn, decision_id)?;
+        }
         if !followers.is_empty() {
             self.settle_followers(&decision, &followers, option, text, actor, decided_by, conversation_id, rationale)?;
         }
@@ -1649,7 +1728,14 @@ impl<'a> DecisionRepo<'a> {
     /// or an edit the new list would misalign), the asking agent's own words
     /// are kept in `asked`, and the request is `pending` for the user, its
     /// triage session still linked as the person's chat partner for it.
-    pub fn escalate(&self, id: Uuid, conversation: Uuid, brief: &str, options: Option<&[String]>) -> Result<()> {
+    pub fn escalate(
+        &self,
+        id: Uuid,
+        conversation: Uuid,
+        brief: &str,
+        options: Option<&[String]>,
+        recommended: Option<i64>,
+    ) -> Result<()> {
         let decision = self.triage_target(id, conversation, true)?;
         let brief = brief.trim();
         if brief.is_empty() {
@@ -1673,13 +1759,22 @@ impl<'a> DecisionRepo<'a> {
             .asked
             .clone()
             .unwrap_or(Asked { question: decision.question.clone(), options: decision.options.clone() });
+        let recommended = match recommended {
+            Some(n) if n < 1 || n as usize > options.len() => {
+                bail!("--recommend {n} is not one of the {} option(s) the user will see", options.len());
+            }
+            Some(n) => Some(n),
+            None => marked_recommended(&options),
+        };
         self.conn.execute(
-            "UPDATE decisions SET status = 'pending', question = ?2, options = ?3, asked = ?4 WHERE id = ?1",
+            "UPDATE decisions SET status = 'pending', question = ?2, options = ?3, asked = ?4,
+                 triage_recommended = ?5 WHERE id = ?1",
             params![
                 uuid_to_blob(id),
                 brief,
                 serde_json::to_string(&options)?,
                 serde_json::to_string(&asked)?,
+                recommended,
             ],
         )?;
         Ok(())
