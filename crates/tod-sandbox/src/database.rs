@@ -185,7 +185,7 @@ impl Login {
 /// one-byte answer (`S`: TLS offered, `N`: not offered; both are a live
 /// Postgres). Names `target` and the stage when the connection fails, is
 /// closed or reset, or is answered by something that is not Postgres.
-pub fn postgres_handshake(addr: std::net::SocketAddr, target: &str) -> Result<&'static str> {
+pub fn postgres_handshake(addr: std::net::SocketAddr, target: &str) -> Result<String> {
     use std::io::{Read, Write};
     let timeout = std::time::Duration::from_secs(8);
     let mut stream = std::net::TcpStream::connect_timeout(&addr, timeout).with_context(|| {
@@ -204,8 +204,15 @@ pub fn postgres_handshake(addr: std::net::SocketAddr, target: &str) -> Result<&'
             "{target} ({addr}) accepted the TCP connection but closed it at the first Postgres packet (the SSLRequest) without answering: the server or a network policy (VPN, allowlist) is refusing this machine"
         ),
         Ok(_) => match reply[0] {
-            b'S' => Ok("TLS offered"),
-            b'N' => Ok("TLS not offered"),
+            b'S' => Ok("TLS offered".to_string()),
+            b'N' => Ok("TLS not offered".to_string()),
+            // A server too old to know SSLRequest answers with an
+            // ErrorResponse: it is Postgres, and reachable from here.
+            b'E' => {
+                let mut rest = [0u8; 512];
+                let n = stream.read(&mut rest).unwrap_or(0);
+                Ok(format!("the server answered with an error: {}", error_response_message(&rest[..n])))
+            }
             other => bail!("{target} ({addr}) answered the Postgres SSLRequest with {other:#04x}, which is not a Postgres reply: is this the right host and port?"),
         },
         Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => bail!(
@@ -216,6 +223,17 @@ pub fn postgres_handshake(addr: std::net::SocketAddr, target: &str) -> Result<&'
             "{target} ({addr}) accepted the TCP connection but it was reset at the first Postgres packet (the SSLRequest): {err}; a network policy (VPN, allowlist) is likely refusing this machine"
         ),
     }
+}
+
+/// The `M` (message) field of the ErrorResponse body that follows its `E` byte
+/// (a 4-byte length, then `code\0value\0` fields), or what could be read of it.
+fn error_response_message(body: &[u8]) -> String {
+    let fields = body.get(4..).unwrap_or(&[]);
+    fields
+        .split(|b| *b == 0)
+        .find_map(|f| f.strip_prefix(b"M").map(|m| String::from_utf8_lossy(m).trim().to_string()))
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| "(no message)".to_string())
 }
 
 /// The AWS CLI: on `PATH`, else where Homebrew and the installer put it (an
@@ -278,6 +296,26 @@ mod tests {
             assert_eq!(result.is_ok(), ok, "{result:?}");
         }
     }
+    #[test]
+    fn an_old_server_that_answers_with_an_error_response_is_postgres_and_its_error_is_reported() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 8];
+            s.read_exact(&mut buf).unwrap();
+            let mut body = Vec::new();
+            body.extend_from_slice(b"SFATAL\0Munsupported frontend protocol\0\0");
+            let mut reply = vec![b'E'];
+            reply.extend_from_slice(&((body.len() as u32 + 4).to_be_bytes()));
+            reply.extend_from_slice(&body);
+            s.write_all(&reply).unwrap();
+        });
+        let said = postgres_handshake(addr, "db:5432").unwrap();
+        t.join().unwrap();
+        assert!(said.contains("answered with an error") && said.contains("unsupported frontend protocol"), "{said}");
+    }
+
     use super::*;
 
     fn db() -> Database {

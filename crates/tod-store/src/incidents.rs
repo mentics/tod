@@ -1149,12 +1149,22 @@ pub fn resolve(conn: &Connection, incident: Uuid, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// `node`'s operation went through.
+/// `node`'s operation went through. Every caller is a look at GitHub that read
+/// it, so this is evidence only about an incident whose signature names GitHub:
+/// a Postgres, provider or tool incident is neither released nor resolved by a
+/// GitHub read, since that read never touched what failed (gap 131). Those
+/// resolve by their own probe, a resumed node that does not fail the same way
+/// again ([`PROBE_GRACE_MS`]): the node reruns the step that hit the failure,
+/// and a rerun that reaches it fails within seconds and parks again.
 pub fn node_ok(conn: &Connection, node: Uuid, now: i64) -> Result<Vec<Uuid>> {
-    conn.execute("DELETE FROM incident_sightings WHERE node_id = ?1", params![uuid_to_blob(node)])?;
+    conn.execute(
+        "DELETE FROM incident_sightings WHERE node_id = ?1 AND signature LIKE '%github%'",
+        params![uuid_to_blob(node)],
+    )?;
     let probed: Vec<Uuid> = {
-        let mut stmt = conn
-            .prepare("SELECT id FROM incidents WHERE probe_node = ?1 AND status != 'resolved'")?;
+        let mut stmt = conn.prepare(
+            "SELECT id FROM incidents WHERE probe_node = ?1 AND status != 'resolved' AND signature LIKE '%github%'",
+        )?;
         let rows = stmt.query_map(params![uuid_to_blob(node)], |r| blob_to_uuid_sql(&r.get::<_, Vec<u8>>(0)?))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -1163,7 +1173,7 @@ pub fn node_ok(conn: &Connection, node: Uuid, now: i64) -> Result<Vec<Uuid>> {
         "UPDATE incident_nodes SET resumed_at = COALESCE(resumed_at, ?2), consumed_at = COALESCE(consumed_at, ?2),
              release_at = NULL
          WHERE node_id = ?1 AND (resumed_at IS NULL OR consumed_at IS NULL)
-           AND incident_id IN (SELECT id FROM incidents WHERE notice = 0)",
+           AND incident_id IN (SELECT id FROM incidents WHERE notice = 0 AND signature LIKE '%github%')",
         params![uuid_to_blob(node), now],
     )?;
     for incident in &probed {

@@ -273,3 +273,39 @@ fn a_definite_4xx_and_a_5xx_look_failure_are_measured_by_class_and_operation() {
     let text = stats.render();
     assert!(text.contains("semantic_4xx:422 / update_branch: 1  <-- LOOK"), "{text}");
 }
+
+/// A look at GitHub that worked says nothing about a database: it must not
+/// free a node parked on a Postgres incident (gap 131).
+#[test]
+fn a_github_read_does_not_free_a_node_parked_on_a_postgres_incident() {
+    set_enabled(true);
+    let fx = fixture();
+    let other = second_node(&fx);
+    let reset = |host: &str| {
+        format!(r#"psql: error: connection to server at "{host}" (10.200.1.2), port 5432 failed: server closed the connection unexpectedly"#)
+    };
+    observe(&fx.fleet, fx.node, Source::Tool, "db query", &reset("prod-kb.rds.amazonaws.com")).unwrap();
+    observe(&fx.fleet, other, Source::Tool, "db query", &reset("prod-monolith.rds.amazonaws.com")).unwrap();
+    assert!(parking(&fx.fleet, other).unwrap().is_some());
+
+    node_ok(&fx.fleet, other).unwrap();
+    assert!(parking(&fx.fleet, other).unwrap().is_some(), "a GitHub read is not evidence about Postgres");
+    node_ok(&fx.fleet, fx.node).unwrap();
+    assert_eq!(fx.fleet.read(|conn| incidents::list_open(conn)).unwrap().len(), 1);
+    set_enabled(false);
+}
+
+/// Two nodes whose local test database is down are each a node's own problem.
+#[test]
+fn two_nodes_whose_local_postgres_is_down_open_no_incident() {
+    set_enabled(true);
+    let fx = fixture();
+    let other = second_node(&fx);
+    let local = r#"psql: error: connection to server at "localhost" (127.0.0.1), port 5432 failed: Connection refused"#;
+    for node in [fx.node, other] {
+        let seen = observe(&fx.fleet, node, Source::Tool, "db query", local).unwrap();
+        assert_eq!(seen.verdict, Verdict::None);
+    }
+    assert!(fx.fleet.read(|conn| incidents::list_open(conn)).unwrap().is_empty());
+    set_enabled(false);
+}

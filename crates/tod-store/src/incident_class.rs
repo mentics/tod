@@ -148,23 +148,101 @@ fn host_of(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// A Postgres client (`psql`, libpq, `db-query`) that could not get a session:
-/// the server closed or reset the connection, refused it, or did not answer.
-/// It keys on the failure, not the host: the same VPN or allowlist policy
-/// closes every database from one machine, so three nodes asking about
-/// different hosts are one cause. A login the server rejected (`FATAL:`) is a
-/// credential or grant problem, never this.
-fn is_postgres_unreachable(lower: &str) -> bool {
-    if lower.contains("fatal:") {
-        return false;
+/// Where a failed Postgres connection was aimed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PgTarget {
+    /// A named remote server: the same VPN or allowlist closes every one.
+    Remote,
+    /// This machine, its container, a compose service or a unix socket: the
+    /// node's own environment, never a service that is down for everyone.
+    Local,
+}
+
+/// A host that is this machine or its container, not a remote server:
+/// loopback, a Docker host alias, or a one-word name (a compose service such
+/// as `db` or `postgres`; a real remote database has a dotted name or an IP).
+fn is_local_pg_host(host: &str) -> bool {
+    let h = host.trim_matches(|c| c == '[' || c == ']');
+    h.starts_with('/')
+        || h == "localhost"
+        || h.ends_with(".localhost")
+        || h.starts_with("127.")
+        || h == "::1"
+        || h == "0.0.0.0"
+        || h == "host.docker.internal"
+        || h == "host.containers.internal"
+        || h == "gateway.docker.internal"
+        || (!h.contains('.') && !h.contains(':') && !h.is_empty())
+}
+
+/// The text between the first `"` after `key` and the next `"`.
+fn quoted_after<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let rest = &text[text.find(key)? + key.len()..];
+    let rest = &rest[rest.find('"')? + 1..];
+    Some(&rest[..rest.find('"')?])
+}
+
+/// A Postgres client (`psql`, libpq, `db-query`) that could not get a session
+/// because the connection was closed, reset, refused or timed out, and where it
+/// was aimed. `None` when the text is not that, or when it names no host.
+///
+/// It keys on the failure, not the remote host: the same VPN or allowlist
+/// policy closes every database from one machine, so three nodes asking about
+/// different hosts are one cause. Three limits keep it from parking nodes that
+/// have a problem of their own:
+/// - Only a connection line that names its target counts. A bare "server closed
+///   the connection unexpectedly" or "SSL SYSCALL error: EOF detected" is what a
+///   dev container's local test Postgres says too, and with no host nothing
+///   shows the failure is remote, so it stays work (an incident parks every
+///   node, so it needs evidence, not a guess).
+/// - A local target (see [`PgTarget::Local`]) is the node's environment: work.
+/// - The reason (closed, refused, timed out) is read only from that connection
+///   line and the two after it (libpq's older format continues there), so an
+///   unrelated "timed out" elsewhere in the output does not count. And only a
+///   `FATAL:` on that line itself, the server's answer to this connection (a
+///   login or grant problem), excludes it; a `FATAL:` from other output does not.
+fn postgres_failure(lower: &str) -> Option<PgTarget> {
+    let lines: Vec<&str> = lower.lines().collect();
+    let start = lines.iter().position(|l| {
+        has(l, &["connection to server at", "connection to server on socket", "could not connect to server", "could not connect to postgres"])
+    })?;
+    let window = lines[start..lines.len().min(start + 3)].join("\n");
+    // The server's answer to this connection is on the connection line itself.
+    if lines[start].contains("fatal:") {
+        return None;
     }
-    let closed = has(lower, &["server closed the connection unexpectedly", "ssl syscall error: eof", "ssl connection has been closed unexpectedly"]);
-    let libpq = has(lower, &["connection to server at", "could not connect to server", "could not connect to postgres"]);
     let cannot = has(
-        lower,
-        &["connection refused", "timed out", "no route to host", "network is unreachable", "connection reset", "server closed the connection"],
+        &window,
+        &[
+            "server closed the connection",
+            "ssl syscall error: eof",
+            "ssl connection has been closed unexpectedly",
+            "connection refused",
+            "connection timed out",
+            "timeout expired",
+            "timed out",
+            "no route to host",
+            "network is unreachable",
+            "connection reset",
+        ],
     );
-    closed || (libpq && cannot)
+    if !cannot {
+        return None;
+    }
+    if has(&window, &["on socket", "unix domain socket", "running locally"]) {
+        return Some(PgTarget::Local);
+    }
+    let host = quoted_after(&window, "connection to server at").or_else(|| quoted_after(&window, "running on host"))?;
+    if is_local_pg_host(host) {
+        return Some(PgTarget::Local);
+    }
+    // `at "host" (addr)`: a loopback address behind a name is local too.
+    if let Some(addr) = window.split_once("\" (").and_then(|(_, r)| r.split(')').next()) {
+        if addr.starts_with("127.") || addr == "::1" {
+            return Some(PgTarget::Local);
+        }
+    }
+    Some(PgTarget::Remote)
 }
 
 /// What a brokered `tod-cli` noun (`db`, `access`) says when it runs outside a
@@ -263,8 +341,11 @@ pub fn classify(source: Source, error: &str) -> Classification {
     if github && (crate::github::is_transient_message(error) || has(&lower, &["github is unavailable"])) {
         return named(Kind::ServiceDown, "github", "GitHub unreachable");
     }
-    if is_postgres_unreachable(&lower) {
-        return named(Kind::ServiceDown, "postgres", "A Postgres database refuses connections from here");
+    match postgres_failure(&lower) {
+        Some(PgTarget::Remote) => return named(Kind::ServiceDown, "postgres", "A Postgres database refuses connections from here"),
+        // The node's own database: work, not the generic "network" incident below.
+        Some(PgTarget::Local) => return Classification { kind: Kind::Work, signature: String::new(), summary: String::new() },
+        None => {}
     }
     if has(
         &lower,
@@ -376,6 +457,63 @@ mod tests {
         // A rejected login is a grant problem, not an unreachable server.
         let fatal = r#"psql: error: connection to server at "h" (1.2.3.4), port 5432 failed: FATAL: password authentication failed for user "x""#;
         assert_eq!(classify(Source::AgentRequest, fatal).kind, Kind::Work);
+    }
+
+    #[test]
+    fn a_postgres_failure_against_this_machine_or_its_container_is_work_not_an_incident() {
+        let locals = [
+            r#"psql: error: connection to server at "localhost" (127.0.0.1), port 5432 failed: Connection refused"#,
+            r#"psql: error: connection to server at "127.0.0.1", port 5432 failed: Connection refused"#,
+            r#"psql: error: connection to server at "localhost" (::1), port 5432 failed: Connection refused"#,
+            r#"psql: error: connection to server at "host.docker.internal" (192.168.65.254), port 5432 failed: Connection refused"#,
+            r#"psql: error: connection to server at "db" (172.18.0.2), port 5432 failed: Connection refused"#,
+            r#"psql: error: connection to server at "postgres" (172.18.0.3), port 5432 failed: server closed the connection unexpectedly"#,
+            r#"psql: error: connection to server on socket "/var/run/postgresql/.s.PGSQL.5432" failed: No such file or directory"#,
+            "psql: error: connection to server on socket \"/var/run/postgresql/.s.PGSQL.5432\" failed: Connection refused\n\tIs the server running locally and accepting connections on that socket?",
+            "psql: could not connect to server: Connection refused\n\tIs the server running on host \"localhost\" (127.0.0.1) and accepting\n\tTCP/IP connections on port 5432?",
+            // No host at all: nothing shows the failure is remote.
+            "server closed the connection unexpectedly",
+            "SSL SYSCALL error: EOF detected",
+        ];
+        for text in locals {
+            for source in [Source::AgentRequest, Source::Tool, Source::Other] {
+                let c = classify(source, text);
+                assert!(!c.kind.parks() || c.signature != "service_down:postgres", "{text}");
+                assert_ne!(c.signature, "service_down:postgres", "{text}");
+            }
+        }
+        // A refused local connection stays work, not the generic "network" incident.
+        let c = classify(Source::AgentRequest, locals[0]);
+        assert_eq!((c.kind, c.signature.as_str()), (Kind::Work, ""));
+        // A remote server is still one incident, old libpq format included.
+        let remote = "psql: could not connect to server: Connection refused\n\tIs the server running on host \"prod-kb.rds.amazonaws.com\" (10.200.1.2) and accepting\n\tTCP/IP connections on port 5432?";
+        assert_eq!(classify(Source::AgentRequest, remote).signature, "service_down:postgres");
+        let timeout = r#"psql: error: connection to server at "prod-kb.rds.amazonaws.com" (10.200.1.2), port 5432 failed: timeout expired"#;
+        assert_eq!(classify(Source::Tool, timeout).signature, "service_down:postgres");
+    }
+
+    #[test]
+    fn only_the_servers_fatal_answer_to_this_connection_excludes_a_postgres_reset() {
+        let reset = r#"psql: error: connection to server at "prod-kb.rds.amazonaws.com" (10.200.1.2), port 5432 failed: server closed the connection unexpectedly"#;
+        // An unrelated FATAL elsewhere in the output does not hide the reset.
+        for noise in [
+            format!("FATAL: unrelated worker crashed\n{reset}"),
+            format!("{reset}\nthread 'main' panicked\nFATAL: something else"),
+        ] {
+            assert_eq!(classify(Source::AgentRequest, &noise).signature, "service_down:postgres", "{noise}");
+        }
+        // The server's own FATAL on the connection line is a login problem.
+        let fatal = r#"psql: error: connection to server at "prod-kb.rds.amazonaws.com" (10.200.1.2), port 5432 failed: FATAL:  no pg_hba.conf entry for host"#;
+        assert_eq!(classify(Source::AgentRequest, fatal).kind, Kind::Work);
+    }
+
+    #[test]
+    fn a_timeout_elsewhere_in_the_output_is_not_a_postgres_timeout() {
+        let text = "psql: error: connection to server at \"prod-kb.rds.amazonaws.com\" (10.200.1.2), port 5432 failed: FATAL:  password authentication failed\n\
+                    curl: (28) Operation timed out after 30000 milliseconds\nanother step timed out\nfoo\nbar";
+        assert_ne!(classify(Source::AgentRequest, text).signature, "service_down:postgres");
+        let far = "connection to server at \"prod-kb.rds.amazonaws.com\" (10.200.1.2), port 5432 failed: some other thing\nx\ny\nrequest timed out";
+        assert_ne!(classify(Source::AgentRequest, far).signature, "service_down:postgres");
     }
 
     #[test]
