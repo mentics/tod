@@ -905,7 +905,7 @@ missing"),
         let proposed = include_str!("../../../assets/process/agents/state/proposed.md");
         assert!(proposed.contains("Code-only is set when you write it"));
         let cli = include_str!("../../tod/media/context/cli/obligations.md");
-        assert!(cli.contains("phase agent of `proposed` or `design`"));
+        assert!(cli.contains("phase agent that wrote it"));
     }
 
     /// Seen live (ENG-2552, ENG-3129, ENG-2594): steps handed back as `access`

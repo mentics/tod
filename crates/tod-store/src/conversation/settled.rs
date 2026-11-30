@@ -298,6 +298,29 @@ fn check_code_only(
             state.as_deref().unwrap_or("no lifecycle state")
         ));
     }
+    // The same rule as every other agent edit of an obligation: never a user's
+    // or approved one, and only in the phase that wrote it.
+    if obligation.authority != AUTHORITY_AGENT {
+        bail!(
+            "refused: obligation {} is the user's ({}): the user's obligations are changed by the \
+            user alone, code-only marks included. If it looks like one only the code can show, \
+            ask with `tod-cli decisions ask --node {} <QUESTION>`.",
+            crate::interview::short_id(obligation_id),
+            obligation.authority,
+            obligation.node_id
+        );
+    }
+    let through = last_open_state(&obligation.phase);
+    if state.as_deref() != Some(through) {
+        let target = crate::send_back::dispute_target(&obligation.phase).unwrap_or("proposed");
+        return refuse(&format!(
+            "this obligation was written in the {} phase, so only the `{through}` agent marks it, \
+            and the node is in `{}`; dispute it to `{target}` (`tod-cli lifecycle send-back --to \
+            {target} --obligation <ID> --reason <WHY>`)",
+            obligation.phase,
+            state.as_deref().unwrap_or("no lifecycle state")
+        ));
+    }
     Ok(())
 }
 
@@ -1132,11 +1155,54 @@ mod tests {
         );
     }
 
+    fn set_phase(fx: &Fx, phase: &str) {
+        fx.conn
+            .execute("UPDATE node_obligations SET phase = ?1", [phase])
+            .unwrap();
+    }
+
+    /// Never a user's or approved obligation, and only in the phase that wrote
+    /// it: `proposed` for a design obligation and `design` for a requirement
+    /// are refused, the latter told to dispute.
+    #[test]
+    fn code_only_follows_authority_and_the_introducing_phase() {
+        for authority in ["user", "approved"] {
+            for (state, phase) in [("proposed", "requirements"), ("design", "design")] {
+                let fx = setup(state);
+                set_phase(&fx, phase);
+                ObligationRepo::new(&fx.conn).update_authority(fx.obligation, authority).unwrap();
+                let phase_agent = conversation(&fx, ProtocolKind::Phase);
+                let message = format!(
+                    "{:#}",
+                    outline(&fx, &phase_agent, mark_code_only(&fx, Some("a rename"))).unwrap_err()
+                );
+                assert!(
+                    message.contains(&format!("is the user's ({authority})"))
+                        && message.contains("decisions ask"),
+                    "{message}"
+                );
+                assert_eq!(code_only(&fx), None);
+            }
+        }
+        for (state, phase) in [("proposed", "design"), ("design", "requirements")] {
+            let fx = setup(state);
+            set_phase(&fx, phase);
+            let phase_agent = conversation(&fx, ProtocolKind::Phase);
+            let message = format!(
+                "{:#}",
+                outline(&fx, &phase_agent, mark_code_only(&fx, Some("a rename"))).unwrap_err()
+            );
+            assert!(message.contains("dispute it to") && message.contains("send-back"), "{message}");
+            assert_eq!(code_only(&fx), None);
+        }
+    }
+
     /// The design phase agent marks an obligation code-only, with a reason,
     /// and may make it live again.
     #[test]
     fn the_design_phase_agent_may_mark_an_obligation_code_only() {
         let fx = setup("design");
+        set_phase(&fx, "design");
         let phase = conversation(&fx, ProtocolKind::Phase);
         outline(&fx, &phase, mark_code_only(&fx, Some("a pure function"))).unwrap();
         assert_eq!(code_only(&fx).as_deref(), Some("a pure function"));
