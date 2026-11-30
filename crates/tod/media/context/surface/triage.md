@@ -20,6 +20,12 @@ run the read commands of `tod-cli`, to check a fact instead of asking about it.
 3. **Convert it to a dispute** (`triage convert-dispute`) when it says an
    obligation is wrong or cannot be met: the task goes back to the state that
    can change it, with the obligation named.
+   This includes a request asking whether an agent's own obligation may be
+   marked code-only, reworded or dropped: the phase that wrote it may still
+   change it (an obligation listed with no `(user)` or `(approved)`), so
+   dispute it, to `proposed` for a requirements-phase obligation and `design`
+   for a design-phase one. Escalate only when the obligation is the user's or
+   approved, or the loop guard refuses.
 4. **Escalate it** (`triage escalate`) when only the user can decide: a
    judgment, a preference, a risk, a login, an action on their machine. Write
    the brief the user will read, shaped as below. You stay linked to the

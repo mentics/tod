@@ -26,8 +26,11 @@
 //! the user about a phase mistake.
 //!
 //! Marking an obligation code-only (or live again) is narrower still, at any
-//! state: only the design phase agent, in `design`, and the user may
-//! ([`check_code_only`]). Every other agent is refused, planning included.
+//! state: only the phase agent of `proposed` or `design` (the phases that
+//! write obligations, and that a dispute of one is sent back to), on its own
+//! node, and the user may ([`check_code_only`]). Every other agent is refused,
+//! planning included, and told to dispute (`lifecycle send-back --obligation`)
+//! rather than ask the user.
 
 use super::repo::ConversationRepo;
 use super::types::{EntitySnapshot, ProtocolKind};
@@ -255,8 +258,8 @@ pub fn check_agent(conn: &Connection, mutation: &OutlineMutation) -> Result<()> 
 
 /// Whether an agent writing in `conversation` (or in none) may mark
 /// `obligation_id` code-only, or live again. Every obligation is live unless
-/// the design phase agent (a phase conversation on the obligation's own node
-/// while it is in `design`) or the user marks it: a later agent would only be
+/// the phase agent of `proposed` or `design` (a phase conversation on the obligation's own node
+/// while it is in one of them) or the user marks it: a later agent would only be
 /// excusing a check it does not want to run.
 fn check_code_only(
     conn: &Connection,
@@ -265,10 +268,12 @@ fn check_code_only(
 ) -> Result<()> {
     let refuse = |why: &str| -> Result<()> {
         bail!(
-            "refused: only the design phase agent (in `design`, on the obligation's own node) \
-            and the user may mark an obligation code-only or live; {why}. Every other \
+            "refused: only the phase agent of `proposed` or `design` (on the obligation's own \
+            node) and the user may mark an obligation code-only or live; {why}. Every other \
             obligation is verified live. If you believe this one can only be checked in the \
-            code, ask the user with `tod-cli decisions ask`."
+            code, dispute it (an agent's own obligation) with `tod-cli lifecycle send-back \
+            --obligation <ID> --reason <TEXT>`: the phase that wrote it marks it code-only or \
+            upholds it. Ask the user only for an obligation that is the user's or approved."
         )
     };
     let Some(conversation) = conversation else {
@@ -287,9 +292,9 @@ fn check_code_only(
         return refuse("the obligation is not on this phase agent's own node");
     }
     let state = NodeRepo::new(conn).get_lifecycle(obligation.node_id)?;
-    if state.as_deref() != Some("design") {
+    if !matches!(state.as_deref(), Some("proposed" | "design")) {
         return refuse(&format!(
-            "the node is in `{}`, not `design`",
+            "the node is in `{}`, not `proposed` or `design`",
             state.as_deref().unwrap_or("no lifecycle state")
         ));
     }
@@ -1121,7 +1126,8 @@ mod tests {
     fn assert_code_only_refused(err: anyhow::Error) {
         let message = format!("{err:#}");
         assert!(
-            message.contains("only the design phase agent") && message.contains("decisions ask"),
+            message.contains("only the phase agent of `proposed` or `design`")
+                && message.contains("lifecycle send-back --obligation"),
             "{message}"
         );
     }
@@ -1136,6 +1142,17 @@ mod tests {
         assert_eq!(code_only(&fx).as_deref(), Some("a pure function"));
         outline(&fx, &phase, mark_code_only(&fx, None)).unwrap();
         assert_eq!(code_only(&fx), None);
+    }
+
+    /// The `proposed` phase agent writes the requirements and is where a
+    /// dispute of one is sent, so it may mark one code-only too (a dispute
+    /// of "this is checked in the code alone" has to be settleable there).
+    #[test]
+    fn the_proposed_phase_agent_may_mark_an_obligation_code_only() {
+        let fx = setup("proposed");
+        let phase = conversation(&fx, ProtocolKind::Phase);
+        outline(&fx, &phase, mark_code_only(&fx, Some("a record, no behavior"))).unwrap();
+        assert_eq!(code_only(&fx).as_deref(), Some("a record, no behavior"));
     }
 
     /// Every other agent is refused: planning's phase agent, a design-state

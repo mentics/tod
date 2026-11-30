@@ -35,8 +35,11 @@ Every obligation is **live**: verification has to show it in the running work.
 `--code-only <REASON>` marks one that only the code can show (a pure function,
 a refactor, a rename), so a unit test or reading the code verifies it;
 `--live` clears the mark. Listings show it as `code-only (<reason>)`. Only the
-design phase agent (in `design`) and the user may set or clear it; every other
-agent is refused.
+phase agent of `proposed` or `design` (on its own node) and the user may set or
+clear it; every other agent is refused. An agent that finds one of an agent's
+obligations should be code-only disputes it (`lifecycle send-back
+--obligation`, see the lifecycle commands) instead of asking the user; the
+user is asked only for a user's or approved obligation.
 
 Who may change an obligation is set by who stands behind it (its
 **authority**) and by the phase that wrote it. Listings show `(user)` for one

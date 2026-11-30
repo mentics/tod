@@ -891,6 +891,23 @@ missing"),
         );
     }
 
+    /// Seen live (ENG-3095, gap 128): verification asked the user whether two
+    /// agent obligations ("recorded in the task details", "function X not
+    /// changed") may be code-only, and triage escalated it, a rubber stamp.
+    /// An agent's own obligation is disputed to the phase that wrote it.
+    #[test]
+    fn code_only_questions_about_agent_obligations_are_disputes_not_requests() {
+        let verify = include_str!("../../tod/media/context/surface/verify.md");
+        assert!(verify.contains("disputed, not asked about"));
+        assert!(verify.contains("Never `decisions ask`"));
+        let triage = include_str!("../../tod/media/context/surface/triage.md");
+        assert!(triage.contains("marked code-only"), "triage must route code-only questions to a dispute");
+        let proposed = include_str!("../../../assets/process/agents/state/proposed.md");
+        assert!(proposed.contains("Code-only is set when you write it"));
+        let cli = include_str!("../../tod/media/context/cli/obligations.md");
+        assert!(cli.contains("phase agent of `proposed` or `design`"));
+    }
+
     /// Seen live (ENG-2552, ENG-3129, ENG-2594): steps handed back as `access`
     /// that only a later phase or CI could take, and a released agent that
     /// ended its turn "to resume when the deploy reports", which nothing wakes.

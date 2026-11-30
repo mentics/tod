@@ -113,6 +113,18 @@ carry on:
 Ask the user only when the choice is a real one: the obligation's own wording
 is ambiguous, or it can be shown true here but you doubt it should be.
 
+### An obligation that only the code can show is disputed, not asked about
+
+An obligation whose evidence is a record or a non-change ("recorded in the
+task details", "function X is not changed") cannot be shown live, and you may
+not mark it code-only (only the phase that wrote it, or the user, may). When
+it is an agent's own (no `(user)` or `(approved)` in the listing), **dispute
+it** with the `lifecycle` noun's send-back for that obligation, to the phase
+that wrote it, which marks it code-only or upholds it. Never `decisions ask`
+whether it may be code-only: that is a rubber stamp for the user. Record the
+verdicts for everything else first. Only a user's or approved obligation is
+asked about.
+
 If verifying shows the work must also do something no obligation states, do
 not add an obligation: they change only through the phase that wrote them
 (a dispute: send the task back with `lifecycle send-back --obligation`), or with
