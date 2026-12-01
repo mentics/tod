@@ -53,6 +53,16 @@ const TICK: Duration = Duration::from_secs(5);
 const DRAIN_PATIENCE: Duration = Duration::from_secs(20);
 const DRAIN_CANCELLED: Duration = Duration::from_secs(8);
 
+/// A wake delivered to a supervised node's sandbox, and the stop row it answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeliveredWake {
+    /// When the wake began (ms).
+    at: i64,
+    /// The stop row's `since` and kind it was for.
+    since: i64,
+    kind: String,
+}
+
 /// What the daemon was last asked to make true of a node's run. User pauses
 /// and stops also live on disk, separately from the worker's checkpoint.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -122,6 +132,8 @@ struct Inner {
     /// Supervised nodes being woken after an answer or move (gap 139), so a
     /// tick does not start a second wake while one retries.
     waking: Mutex<HashSet<Uuid>>,
+    /// The last wake delivered to each supervised node (gap 147).
+    woken: Mutex<HashMap<Uuid, DeliveredWake>>,
 }
 
 /// How often the reconciler sweeps waits nothing serves.
@@ -318,6 +330,7 @@ impl Runners {
                 rechecked: std::sync::atomic::AtomicBool::new(false),
                 last_github_recheck: std::sync::atomic::AtomicI64::new(0),
                 waking: Mutex::new(HashSet::new()),
+                woken: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -984,6 +997,20 @@ impl Runners {
     /// that cannot be made is put on the node (`answered_wake`). The wake
     /// rewrites the row, so a node is woken only while it is stopped on what
     /// the answer or move resolves.
+    /// Gap 147: whether `stop` is owed a wake beyond the one already delivered.
+    /// The supervisor's new `working` row reaches this store only after replica
+    /// sync, and a continued supervisor that stops again with an identical
+    /// draft keeps its row's `since`, so the row alone matches again and again.
+    /// A delivered wake is therefore remembered per node and the node woken
+    /// again only for something new: an answer or move later than that wake, or
+    /// a row that changed (its `since` or kind).
+    fn wake_is_owed(&self, stop: &tod_core::run_state::AnsweredStop) -> bool {
+        match self.inner.woken.lock().expect("woken map").get(&stop.node) {
+            None => true,
+            Some(last) => stop.acted_at > last.at || stop.since != last.since || stop.kind != last.kind,
+        }
+    }
+
     fn wake_answered_supervisors(&self) {
         let owed = match tod_core::run_state::answered_supervisor_stops(&self.inner.store) {
             Ok(owed) => owed,
@@ -995,6 +1022,9 @@ impl Runners {
         let now = now_ms();
         for stop in owed {
             let node = stop.node;
+            if !self.wake_is_owed(&stop) {
+                continue;
+            }
             if !self.inner.waking.lock().expect("waking set").insert(node) {
                 continue;
             }
@@ -1014,6 +1044,7 @@ impl Runners {
             // The statistic: how long an answer or move has waited.
             tracing::warn!(%node, kind = %stop.kind, owed_ms = now - stop.acted_at, "a supervised run stopped for the user has been answered or moved; waking its supervisor");
             let inner = self.inner.clone();
+            let delivered = DeliveredWake { at: now, since: stop.since, kind: stop.kind.clone() };
             std::thread::spawn(move || {
                 let store = inner.store.clone();
                 let root = store.paths().root().to_path_buf();
@@ -1028,8 +1059,13 @@ impl Runners {
                     &tod_core::answered_wake::BACKOFF,
                     &mut std::thread::sleep,
                 );
-                if let Err(err) = result {
-                    tracing::error!(%node, "could not wake the supervisor of an answered or moved node; it is recorded on the node: {err:#}");
+                match result {
+                    Ok(_) => {
+                        inner.woken.lock().expect("woken map").insert(node, delivered);
+                    }
+                    Err(err) => {
+                        tracing::error!(%node, "could not wake the supervisor of an answered or moved node; it is recorded on the node: {err:#}");
+                    }
                 }
                 inner.waking.lock().expect("waking set").remove(&node);
             });
@@ -3197,6 +3233,33 @@ mod tests {
         assert!(fx.runners.inner.waking.lock().unwrap().contains(&fx.node));
         fx.runners.wake_answered_supervisors();
         assert_eq!(fx.runners.inner.waking.lock().unwrap().len(), 1);
+    }
+
+    /// Gap 147: after a delivered wake the same stop row is not woken again
+    /// (sync lag, or an identical re-stop that keeps `since`), but a new answer
+    /// or move after the wake, or a changed row, wakes it.
+    #[test]
+    fn a_delivered_wake_is_not_repeated_until_something_new_happens() {
+        use tod_core::run_state::AnsweredStop;
+        let fx = fixture();
+        let stop = AnsweredStop { node: fx.node, kind: "send_back_loop".into(), since: 100, acted_at: 150 };
+        let record = |at: i64, s: &AnsweredStop| {
+            fx.runners.inner.woken.lock().unwrap().insert(
+                s.node,
+                DeliveredWake { at, since: s.since, kind: s.kind.clone() },
+            );
+        };
+        assert!(fx.runners.wake_is_owed(&stop), "never woken: owed");
+        record(200, &stop);
+        // Sync lag: the same row, the same answer, tick after tick.
+        assert!(!fx.runners.wake_is_owed(&stop));
+        // Identical re-stop keeps `since`; the old answer is still the latest.
+        assert!(!fx.runners.wake_is_owed(&AnsweredStop { acted_at: 150, ..stop.clone() }));
+        // A genuinely new answer or move after the wake wakes it.
+        assert!(fx.runners.wake_is_owed(&AnsweredStop { acted_at: 250, ..stop.clone() }));
+        // A changed row (a new stop) wakes it too.
+        assert!(fx.runners.wake_is_owed(&AnsweredStop { since: 300, ..stop.clone() }));
+        assert!(fx.runners.wake_is_owed(&AnsweredStop { kind: "permission".into(), ..stop.clone() }));
     }
 
     #[test]
