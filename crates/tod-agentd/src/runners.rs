@@ -115,6 +115,10 @@ struct Inner {
     build_time_ms: std::sync::atomic::AtomicI64,
     /// Whether that re-examination has been done by this process.
     rechecked: std::sync::atomic::AtomicBool,
+    /// When requests about a failing GitHub read were last looked at again
+    /// (ms; 0 = never), at most once per
+    /// `tod_core::decision_recheck::GITHUB_RECHECK_EVERY_MS`.
+    last_github_recheck: std::sync::atomic::AtomicI64,
     /// Supervised nodes being woken after an answer or move (gap 139), so a
     /// tick does not start a second wake while one retries.
     waking: Mutex<HashSet<Uuid>>,
@@ -312,6 +316,7 @@ impl Runners {
                 last_stop_mismatch_log: Mutex::new((Vec::new(), 0)),
                 build_time_ms: std::sync::atomic::AtomicI64::new(0),
                 rechecked: std::sync::atomic::AtomicBool::new(false),
+                last_github_recheck: std::sync::atomic::AtomicI64::new(0),
                 waking: Mutex::new(HashSet::new()),
             }),
         }
@@ -792,6 +797,29 @@ impl Runners {
         // After `start_due` has seen each node waiting, so the next tick sees
         // its request gone and continues the run.
         self.recheck_requests();
+        self.recheck_github_requests();
+    }
+
+    /// Withdraw the requests whose cause was a GitHub read failing once tod's
+    /// own read of the pull request they name works (gap 146), at most every
+    /// `GITHUB_RECHECK_EVERY_MS`. Never an agent session.
+    fn recheck_github_requests(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let now = now_ms();
+        if now - self.inner.last_github_recheck.load(Relaxed) < tod_core::decision_recheck::GITHUB_RECHECK_EVERY_MS {
+            return;
+        }
+        self.inner.last_github_recheck.store(now, Relaxed);
+        let root = self.inner.store.paths().root().to_path_buf();
+        let probe = |pr: &tod_core::github_tool_request::PrRef| tod_core::github_tool_request::tod_reads_pull(&root, pr);
+        match tod_core::decision_recheck::sweep_github(&self.inner.store, &probe) {
+            Ok(withdrawn) => {
+                for d in &withdrawn {
+                    tracing::info!(node = %d.node_id, request = %d.id, "withdrew a request about a GitHub read that works again");
+                }
+            }
+            Err(err) => tracing::error!("re-checking the requests about a failing GitHub read failed: {err:#}"),
+        }
     }
 
     /// A local run row that says `working` while no live lease backs it was

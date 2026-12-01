@@ -301,6 +301,23 @@ pub fn proven(fields: &str, probe: &dyn Fn(&PrRef) -> Result<(), String>) -> Opt
     probe(&pr).ok().map(|()| Refusal { text: tool_refusal(&pr), rate_limit: false })
 }
 
+/// The text of a filed request that [`classify`] and [`pr_ref`] read: the same
+/// fields the guard reads when the request is filed (`tod-cli decisions ask`).
+pub fn request_text(d: &tod_store::decisions::Decision) -> String {
+    [d.question.as_str(), &d.brief.need, &d.brief.command, &d.brief.error, &d.brief.tried.join("\n"), &d.brief.after]
+        .join("\n")
+}
+
+/// Whether tod's own GitHub access reads `pr`: the proof that a failure an
+/// agent reports is its tool's, or has cleared. `Err` says why tod could not
+/// (no credential, 404 for tod too, rate limited).
+pub fn tod_reads_pull(data_root: &std::path::Path, pr: &PrRef) -> Result<(), String> {
+    let store = tod_store::credentials::CredentialStore::from_data_root(data_root);
+    let auth = tod_store::credentials::resolve_github_auth(&store).ok_or_else(|| "tod has no GitHub credential".to_string())?;
+    let repo = tod_store::github::GithubRepo { owner: pr.owner.clone(), repo: pr.repo.clone() };
+    tod_store::github::Github::new(auth).get_pull(&repo, pr.number).map(|_| ()).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

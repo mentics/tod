@@ -232,11 +232,7 @@ pub(crate) fn github_tool_refusal(
 /// agent reports is its tool's. `Err` says why tod could not (no credential,
 /// 404 for tod too, rate limited), and the request then reaches the user.
 fn tod_reads_pull(inv: &Invocation, pr: &tod_core::github_tool_request::PrRef) -> Result<(), String> {
-    let store = tod_store::credentials::CredentialStore::from_data_root(&inv.data_root);
-    let auth = tod_store::credentials::resolve_github_auth(&store)
-        .ok_or_else(|| "tod has no GitHub credential".to_string())?;
-    let repo = tod_store::github::GithubRepo { owner: pr.owner.clone(), repo: pr.repo.clone() };
-    tod_store::github::Github::new(auth).get_pull(&repo, pr.number).map(|_| ()).map_err(|e| e.to_string())
+    tod_core::github_tool_request::tod_reads_pull(&inv.data_root, pr)
 }
 
 /// File a `broken` decision for the node this invocation runs for, so a

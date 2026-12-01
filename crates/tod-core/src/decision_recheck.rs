@@ -25,7 +25,7 @@
 //! [`pending_older_than`] (requests older than the build that should have
 //! cleared them), which the daemon logs.
 
-use crate::stop_questions;
+use crate::{github_tool_request, stop_questions};
 use anyhow::Result;
 use tod_store::decisions::{Decision, DecisionRepo, REASON_ACCESS, REASON_BROKEN, REASON_CAPABILITY};
 use tod_store::fleet::{FleetMutation, FleetStore};
@@ -115,15 +115,82 @@ pub fn sweep(fleet: &FleetStore, built_at_ms: i64) -> Result<Vec<Decision>> {
     }
 }
 
+/// How often the daemon looks again at requests that say a GitHub read failed
+/// (gap 146: a rate limit that reset within the hour left its request pending
+/// eight hours). Every tick would be a GitHub call per request.
+pub const GITHUB_RECHECK_EVERY_MS: i64 = 12 * 60 * 1000;
+
+pub const GITHUB_NOTE_TITLE: &str = "Request withdrawn: GitHub reads work again";
+
+/// The pull request of `decision` if it is a request whose cause is a GitHub
+/// read failing that tod can check by reading that pull request itself. A
+/// credential's failure (401, SSO, a scope) is never one
+/// ([`github_tool_request::classify`] refuses it), and neither is a request
+/// that names no pull request, a stop question, or one of tod's own kinds.
+pub fn github_cause(decision: &Decision) -> Option<github_tool_request::PrRef> {
+    if ![REASON_BROKEN, REASON_ACCESS].contains(&decision.reason.as_str()) {
+        return None;
+    }
+    let p = decision.protocol.as_deref();
+    if stop_questions::is_kind(p)
+        || matches!(p, Some(x) if x == crate::bot_silence::PROTOCOL || x == crate::permission::PROTOCOL || x == crate::check_unrelated::PROTOCOL)
+    {
+        return None;
+    }
+    let text = github_tool_request::request_text(decision);
+    github_tool_request::classify(&text)?;
+    github_tool_request::pr_ref(&text)
+}
+
+/// Withdraw each pending request whose cause is a GitHub read, once `probe`
+/// (tod's own read of the pull request it names; never an agent) succeeds, so
+/// it is not rate limited and not failing. The node's run continues as for an
+/// answered request: a run waiting on the request has nothing left to wait on
+/// and the daemon's tick continues it. Returns the withdrawn requests; a
+/// failure on one is returned after the rest were tried. A probe that fails
+/// leaves the request pending, to be looked at again next time.
+pub fn sweep_github(
+    fleet: &FleetStore,
+    probe: &dyn Fn(&github_tool_request::PrRef) -> Result<(), String>,
+) -> Result<Vec<Decision>> {
+    let pending = fleet.read(|conn| DecisionRepo::new(conn).list_pending())?;
+    let mut done = Vec::new();
+    let mut errors = Vec::new();
+    for d in pending {
+        let Some(pr) = github_cause(&d) else { continue };
+        if probe(&pr).is_err() {
+            continue;
+        }
+        let detail = format!(
+            "The request \"{}\" named a failing GitHub read. tod's own read of {pr} now succeeds and is not rate limited, \
+             so it was withdrawn and the run continues; the agent asks again if it still cannot read it.",
+            d.question
+        );
+        match withdraw_with(fleet, &d, GITHUB_NOTE_TITLE, detail) {
+            Ok(()) => done.push(d),
+            Err(err) => errors.push(format!("{}: {err:#}", tod_store::interview::short_id(d.id))),
+        }
+    }
+    if errors.is_empty() {
+        Ok(done)
+    } else {
+        anyhow::bail!("could not withdraw {} request(s) whose GitHub cause cleared: {}", errors.len(), errors.join("; "))
+    }
+}
+
 fn withdraw_one(fleet: &FleetStore, d: &Decision) -> Result<()> {
-    fleet.interview(ACTOR, InterviewCommand::WithdrawDecision { decision_id: d.id })?;
     let detail = format!(
         "The request \"{}\" was filed before this build of tod and its cause may be fixed; \
          it was withdrawn and the agent runs again, and asks again if it still holds.",
         d.question
     );
+    withdraw_with(fleet, d, NOTE_TITLE, detail)
+}
+
+fn withdraw_with(fleet: &FleetStore, d: &Decision, title: &str, detail: String) -> Result<()> {
+    fleet.interview(ACTOR, InterviewCommand::WithdrawDecision { decision_id: d.id })?;
     fleet.enqueue(FleetMutation::RecordTimeline(Box::new(TimelineEntry::new(
-        d.node_id, KIND_NOTE, "", NOTE_TITLE, false, detail,
+        d.node_id, KIND_NOTE, "", title, false, detail,
     ))))?;
     fleet.writer().flush()?;
     Ok(())
@@ -281,5 +348,86 @@ mod tests {
         record_run(&fleet, node, Phase::Working, crate::run_state::kind::WORKING);
         ask(&fleet, node, REASON_ACCESS, "verify");
         assert_eq!(sweep(&fleet, later()).unwrap().len(), 1);
+    }
+
+    fn ask_text(fleet: &FleetStore, node: Uuid, reason: &str, question: &str) -> Uuid {
+        let reply = fleet
+            .interview(
+                "test",
+                InterviewCommand::AskDecision {
+                    node_id: node,
+                    conversation_id: None,
+                    protocol: Some("implement".to_string()),
+                    decision: NewDecision { question: question.into(), reason: reason.into(), ..Default::default() },
+                },
+            )
+            .unwrap();
+        reply["id"].as_str().unwrap().parse().unwrap()
+    }
+
+    const RATE: &str = "gh run view 123 failed: HTTP 403: API rate limit exceeded for user ID 5 (https://api.github.com/repos/Cofactr/x/actions/runs/123); \
+        I need Cofactr/x pull request 42 checks";
+
+    fn readable(_: &github_tool_request::PrRef) -> Result<(), String> {
+        Ok(())
+    }
+    fn unreadable(_: &github_tool_request::PrRef) -> Result<(), String> {
+        Err("API rate limit exceeded".into())
+    }
+
+    /// Gap 146: a rate-limited request stayed pending eight hours after the
+    /// limit reset. Once tod itself reads the pull request it is withdrawn,
+    /// noted on the Activity, and the run it held continues.
+    #[test]
+    fn a_rate_limited_request_is_withdrawn_once_tod_reads_the_pull_request_and_the_run_continues() {
+        let (fleet, node) = fleet_with_node();
+        waits_on_request(&fleet, node);
+        let id = ask_text(&fleet, node, REASON_BROKEN, RATE);
+        assert!(sweep_github(&fleet, &unreadable).unwrap().is_empty(), "still rate limited for tod too");
+        assert_eq!(pending(&fleet), vec![id]);
+        assert!(crate::run_state::stale_request_waits(&fleet).unwrap().is_empty());
+        let done = sweep_github(&fleet, &readable).unwrap();
+        assert_eq!(done.iter().map(|d| d.id).collect::<Vec<_>>(), vec![id]);
+        assert!(pending(&fleet).is_empty());
+        let notes = fleet.read(|c| Ok(tod_store::node_timeline::TimelineRepo::new(c).list(node)?)).unwrap();
+        assert!(notes.iter().any(|e| e.title == GITHUB_NOTE_TITLE && e.detail.contains("Cofactr/x#42")), "{notes:?}");
+        // The run waited on that request: now it has none, and the daemon's tick continues it.
+        let stale = crate::run_state::stale_request_waits(&fleet).unwrap();
+        assert_eq!(stale.iter().map(|w| w.node).collect::<Vec<_>>(), vec![node]);
+    }
+
+    #[test]
+    fn a_credential_request_is_never_withdrawn() {
+        let (fleet, node) = fleet_with_node();
+        waits_on_request(&fleet, node);
+        let texts = [
+            "gh pr view 42 -R Cofactr/x failed: HTTP 401 Bad credentials",
+            "GitHub: Resource protected by organization SAML enforcement; authorize the token for Cofactr/x pull request 42",
+            "GitHub API rate limit exceeded for 1.2.3.4. Authenticated requests get a higher rate limit. Cofactr/x pull request 42",
+        ];
+        for t in texts {
+            ask_text(&fleet, node, REASON_ACCESS, t);
+        }
+        assert!(sweep_github(&fleet, &readable).unwrap().is_empty());
+        assert_eq!(pending(&fleet).len(), 3);
+    }
+
+    #[test]
+    fn a_request_tod_cannot_check_is_left_alone() {
+        let (fleet, node) = fleet_with_node();
+        waits_on_request(&fleet, node);
+        // A rate limit that names no pull request, a judgment, a provider's limit, a stop question.
+        ask_text(&fleet, node, REASON_BROKEN, "gh run view 123 failed: HTTP 403: API rate limit exceeded (api.github.com)");
+        ask_text(&fleet, node, "intent", RATE);
+        ask_text(&fleet, node, REASON_BROKEN, "The Anthropic API rate limit was hit while GitHub Cofactr/x pull request 42 was read");
+        ask(&fleet, node, REASON_BROKEN, stop_questions::BUDGET);
+        let probed = std::cell::Cell::new(0);
+        let probe = |_: &github_tool_request::PrRef| {
+            probed.set(probed.get() + 1);
+            Ok(())
+        };
+        assert!(sweep_github(&fleet, &probe).unwrap().is_empty());
+        assert_eq!(probed.get(), 0, "nothing to check, nothing read");
+        assert_eq!(pending(&fleet).len(), 4);
     }
 }
