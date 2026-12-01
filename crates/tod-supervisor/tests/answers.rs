@@ -490,3 +490,21 @@ fn before_wake_requested_grants_a_fresh_budget_request_once() {
     assert_eq!(go(&[request]).max_sessions, 20, "the same request grants nothing more");
     assert_eq!(go(&[Uuid::new_v4()]).max_sessions, 30, "another request grants another");
 }
+
+/// Gap 139: the wake the app's daemon sends for an answered or moved node is a
+/// plain "Check now" (no request to run). A supervisor stopped on a question
+/// that was then answered to continue goes on with it, as the local daemon
+/// continues an answered stop, and takes the request.
+#[test]
+fn a_check_now_wake_continues_a_run_stopped_on_an_answered_question() {
+    let s = setup("answered-check-now");
+    let woke = wake_once(&s, fake_relay().0, 1);
+    assert!(matches!(woke, Woke::Ran(Outcome::BudgetExhausted { .. })), "{woke:?}");
+    answer(&s, 1); // Keep going
+    let id = request(&s, tod_store::node_requests::KIND_CHECK_NOW);
+    let turns = count(&s.remote_db, "SELECT COUNT(*) FROM conversation_turns");
+    let woke = wake_once(&s, fake_relay().0, 1);
+    assert!(matches!(woke, Woke::Ran(_)), "{woke:?}");
+    assert!(count(&s.remote_db, "SELECT COUNT(*) FROM conversation_turns") > turns, "the node ran");
+    assert!(consumption(&s, id).0, "the wake took the request");
+}

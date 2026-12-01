@@ -115,6 +115,9 @@ struct Inner {
     build_time_ms: std::sync::atomic::AtomicI64,
     /// Whether that re-examination has been done by this process.
     rechecked: std::sync::atomic::AtomicBool,
+    /// Supervised nodes being woken after an answer or move (gap 139), so a
+    /// tick does not start a second wake while one retries.
+    waking: Mutex<HashSet<Uuid>>,
 }
 
 /// How often the reconciler sweeps waits nothing serves.
@@ -309,6 +312,7 @@ impl Runners {
                 last_stop_mismatch_log: Mutex::new((Vec::new(), 0)),
                 build_time_ms: std::sync::atomic::AtomicI64::new(0),
                 rechecked: std::sync::atomic::AtomicBool::new(false),
+                waking: Mutex::new(HashSet::new()),
             }),
         }
     }
@@ -780,6 +784,7 @@ impl Runners {
         self.process_review_pass();
         self.start_due();
         self.resume_stale_request_waits();
+        self.wake_answered_supervisors();
         self.adopt_cut_off_runs();
         if let Err(err) = self.reconcile() {
             tracing::error!("reconciling the runs failed: {err:#}");
@@ -938,6 +943,68 @@ impl Runners {
             if let Err(err) = self.start_auto(node) {
                 tracing::error!(%node, "could not continue a run whose request is gone or stop was answered: {err:#}");
             }
+        }
+    }
+
+    /// A cloud supervisor stopped for the user, whose node has since been
+    /// answered (by the user, tod or triage) or moved (gap 139): only a wake
+    /// reaches it, and the answer's own wake covers only the user's answer
+    /// through the app or `tod-cli`. Whoever recorded the answer or the move,
+    /// the run row is the shared evidence (`run_state::answered_supervisor_stops`),
+    /// so each such node is woken as a Check now is, on a thread (waking a
+    /// sandbox takes as long as Blaxel takes), with bounded retries; a wake
+    /// that cannot be made is put on the node (`answered_wake`). The wake
+    /// rewrites the row, so a node is woken only while it is stopped on what
+    /// the answer or move resolves.
+    fn wake_answered_supervisors(&self) {
+        let owed = match tod_core::run_state::answered_supervisor_stops(&self.inner.store) {
+            Ok(owed) => owed,
+            Err(err) => {
+                tracing::error!("could not look for supervised runs the user has answered or moved: {err:#}");
+                return;
+            }
+        };
+        let now = now_ms();
+        for stop in owed {
+            let node = stop.node;
+            if !self.inner.waking.lock().expect("waking set").insert(node) {
+                continue;
+            }
+            match RunnerPlace::of(&self.inner.store, node) {
+                Ok(RunnerPlace::Supervisor) => {}
+                // A row left by a node that has since moved here: not woken.
+                Ok(RunnerPlace::Local) => {
+                    self.inner.waking.lock().expect("waking set").remove(&node);
+                    continue;
+                }
+                Err(err) => {
+                    self.inner.waking.lock().expect("waking set").remove(&node);
+                    tracing::error!(%node, "could not tell where a stopped supervised run belongs: {err:#}");
+                    continue;
+                }
+            }
+            // The statistic: how long an answer or move has waited.
+            tracing::warn!(%node, kind = %stop.kind, owed_ms = now - stop.acted_at, "a supervised run stopped for the user has been answered or moved; waking its supervisor");
+            let inner = self.inner.clone();
+            std::thread::spawn(move || {
+                let store = inner.store.clone();
+                let root = store.paths().root().to_path_buf();
+                let id = node.to_string();
+                let result = tod_core::answered_wake::wake_with_retries(
+                    &store,
+                    node,
+                    &mut || {
+                        tod_core::cloud_sync::wake_node_requesting(&store, &root, &id, tod_core::cloud_sync::REQUEST_CHECK_NOW)
+                            .map(|_| ())
+                    },
+                    &tod_core::answered_wake::BACKOFF,
+                    &mut std::thread::sleep,
+                );
+                if let Err(err) = result {
+                    tracing::error!(%node, "could not wake the supervisor of an answered or moved node; it is recorded on the node: {err:#}");
+                }
+                inner.waking.lock().expect("waking set").remove(&node);
+            });
         }
     }
 
@@ -3066,6 +3133,42 @@ mod tests {
         fleet.writer().flush().unwrap();
         fleet.reload_if_stale().unwrap();
         assert_eq!(RunnerPlace::of(fleet, fx.node).unwrap(), RunnerPlace::Supervisor);
+    }
+
+    /// Gap 139: a supervised run stopped for the user is woken by the daemon
+    /// once the node is answered (by anyone) or moved, and only then; a local
+    /// node's row is the local pass's, not woken through a sandbox.
+    #[test]
+    fn a_supervised_stop_is_woken_once_the_node_is_answered_or_moved() {
+        use tod_core::run_state::{kind, record};
+        use tod_store::run_state::{Draft, Phase};
+        let fx = fixture();
+        move_to_sandbox(&fx);
+        let store = &fx.runners.inner.store;
+        record(
+            store,
+            fx.node,
+            Draft {
+                phase: Phase::Stopped,
+                reason_kind: kind::SEND_BACK_LOOP.into(),
+                reason_text: "refused a third send-back".into(),
+                resumable_by: tod_store::run_state::RESUMABLE_BY_YOU.into(),
+            },
+            "supervisor:node-1",
+        )
+        .unwrap();
+        fx.runners.wake_answered_supervisors();
+        assert!(fx.runners.inner.waking.lock().unwrap().is_empty(), "not answered or moved yet: no wake");
+        std::thread::sleep(Duration::from_millis(5));
+        tod_core::lifecycle::set_lifecycle(store, fx.node, "active").unwrap();
+        store.writer().flush().unwrap();
+        store.reload_if_stale().unwrap();
+        fx.runners.wake_answered_supervisors();
+        // The first try fails at once (the node has no cloud record here) and
+        // the wake is retrying: one wake in flight, never a second.
+        assert!(fx.runners.inner.waking.lock().unwrap().contains(&fx.node));
+        fx.runners.wake_answered_supervisors();
+        assert_eq!(fx.runners.inner.waking.lock().unwrap().len(), 1);
     }
 
     #[test]

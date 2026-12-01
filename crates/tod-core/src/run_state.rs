@@ -406,7 +406,7 @@ pub fn stale_request_waits(fleet: &FleetStore) -> Result<Vec<StaleRequestWait>> 
     })
 }
 
-/// A stopped run the user has since answered or moved (gap 134): its row says
+/// A stopped run the user has since answered or moved (gaps 134, 139): its row says
 /// stopped for the user, and after it began the user answered one of the node's
 /// requests (the `send_back_loop` request's "Send it back anyway" or "Keep it
 /// here", a permission) or moved the node's state. Nothing else restarts such
@@ -425,12 +425,29 @@ pub struct AnsweredStop {
 /// The local runner's stopped rows whose node was answered or moved after the
 /// stop. `now - acted_at` of the oldest is the statistic that shows the fault
 /// sooner: it should always be about one daemon tick. Only `local` rows: a
-/// supervisor's are its own to continue.
+/// supervisor's are [`answered_supervisor_stops`].
 pub fn answered_stops(fleet: &FleetStore) -> Result<Vec<AnsweredStop>> {
+    answered_stops_of(fleet, true)
+}
+
+/// The cloud supervisors' stopped rows (any writer but `local`) whose node was
+/// answered (by the user, tod or triage: every answer is a `decision_answers`
+/// row) or moved after the stop (gap 139). Nothing wakes a supervisor on a bare
+/// move, or on an answer someone else recorded, so the daemon wakes these
+/// itself (`crate::answered_wake`). A wake that reaches the supervisor rewrites
+/// the row, which ends the match; a stop that is the user's own pause, a spent
+/// budget or a failure never matches ([`kind::resumes_on_user_move`]).
+/// `now - acted_at` of the oldest is the statistic: how long a supervised
+/// node stayed stopped with its answer or move waiting.
+pub fn answered_supervisor_stops(fleet: &FleetStore) -> Result<Vec<AnsweredStop>> {
+    answered_stops_of(fleet, false)
+}
+
+fn answered_stops_of(fleet: &FleetStore, local: bool) -> Result<Vec<AnsweredStop>> {
     fleet.read(|conn| {
         let mut out = Vec::new();
         for row in tod_store::run_state::list_stopped(conn)? {
-            if row.writer != LOCAL_WRITER || !kind::resumes_on_user_move(&row.reason_kind) {
+            if (row.writer == LOCAL_WRITER) != local || !kind::resumes_on_user_move(&row.reason_kind) {
                 continue;
             }
             let node = tod_store::outline::uuid_blob::uuid_to_blob(row.node_id);

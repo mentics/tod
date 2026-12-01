@@ -2112,8 +2112,20 @@ pub fn wake_after_answer(fleet: &FleetStore, root: &Path, node_id: &str) -> Resu
         return Ok(None);
     }
     let mut progress = |msg: &str| log_progress(&format!("answer for {node_id}"), msg);
-    let (said, _heard) = wake_node_tracked_requesting(fleet, root, node_id, REQUEST_CHECK_NOW, &mut progress)?;
-    Ok(Some(said))
+    match wake_node_tracked_requesting(fleet, root, node_id, REQUEST_CHECK_NOW, &mut progress) {
+        Ok((said, _heard)) => Ok(Some(said)),
+        // The caller reports it, but a warning in a log is not where the user
+        // looks (gap 139): the node itself says its wake failed, as a failed
+        // runner the user resumes.
+        Err(err) => {
+            if let Ok(node) = uuid::Uuid::parse_str(node_id)
+                && let Err(rec) = crate::answered_wake::record_failure(fleet, node, "waking the node after your answer", &err)
+            {
+                return Err(err.context(format!("(and the failure could not be recorded on the node: {rec:#})")));
+            }
+            Err(err)
+        }
+    }
 }
 
 /// Pulls from the orchestrator every [`REPORT_POLL`] until the node's
