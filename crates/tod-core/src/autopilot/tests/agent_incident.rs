@@ -431,3 +431,23 @@ fn a_git_connection_that_drops_waits_for_a_retry_and_a_refusal_fails_at_once() {
     }
     assert!(super::super::git_transport_error(&anyhow::anyhow!(GIT_DROPPED)).is_some());
 }
+
+/// A turn that fails because git could not reach the remote (the node's files,
+/// or guidance selection) waits too, and classifies as service_down for the agent source.
+#[test]
+fn an_agent_turn_or_guidance_failure_from_a_dropped_git_connection_waits() {
+    use tod_store::incident_class::{Kind, Source, classify};
+    let c = classify(Source::Agent, GIT_DROPPED);
+    assert_eq!((c.kind, c.signature.as_str()), (Kind::ServiceDown, "service_down:github"));
+    let fx = setup();
+    let mut pilot = node_pilot(&fx, fx.node);
+    let outcome = pilot.agent_failed(&fx.fleet, GIT_DROPPED.into()).unwrap();
+    assert!(waiting_what(&outcome).contains("closed by remote host"), "{outcome:?}");
+    let outcome = pilot.guidance_failed(&fx.fleet, anyhow::anyhow!(GIT_DROPPED)).unwrap();
+    assert!(waiting_what(&outcome).contains("2 of 5"), "{outcome:?}");
+    // A refusal is the node's own failure at once.
+    let refused = pilot
+        .guidance_failed(&fx.fleet, anyhow::anyhow!("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."))
+        .unwrap();
+    assert!(matches!(refused, Outcome::NeedsHuman { reason: NeedsHuman::AgentFailed { .. } }), "{refused:?}");
+}

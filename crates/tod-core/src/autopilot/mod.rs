@@ -1668,6 +1668,12 @@ impl Autopilot {
     /// (`crate::incident`, `doc/lifecycle/incidents.md`). Anything else is the
     /// task's own failure, for its owner.
     fn agent_failed(&mut self, fleet: &FleetStore, error: String) -> Result<Outcome> {
+        // The turn could not start because git could not reach the remote
+        // (the node's files, a fetch): the same wait as everywhere else.
+        let as_error = anyhow::anyhow!("{error}");
+        if git_transport_error(&as_error).is_some() {
+            return self.git_transport_wait_or_fail(fleet, &as_error);
+        }
         use tod_store::incident_class::acp_usage_window_without_reset;
         use tod_store::incidents::Verdict;
         /// Retries of a first sighting before it is the user's after all.
@@ -4567,6 +4573,27 @@ impl Autopilot {
         Ok(Some(Outcome::NeedsHuman { reason }))
     }
 
+    /// A failure of the guidance selection. A dropped git connection (it makes
+    /// the node's files) waits like any other ([`Self::git_transport_failed`]);
+    /// anything else is the node's own failure.
+    fn guidance_failed(&mut self, fleet: &FleetStore, err: anyhow::Error) -> Result<Outcome> {
+        if git_transport_error(&err).is_some() {
+            return self.git_transport_wait_or_fail(fleet, &err);
+        }
+        Ok(Outcome::NeedsHuman {
+            reason: NeedsHuman::AgentFailed { error: format!("selecting this task's guidance: {err:#}") },
+        })
+    }
+
+    /// [`Self::git_transport_failed`], with an outage that outlasts every wait
+    /// ending as the node's `AgentFailed` rather than an error out of the run.
+    fn git_transport_wait_or_fail(&mut self, fleet: &FleetStore, err: &anyhow::Error) -> Result<Outcome> {
+        match self.git_transport_failed(fleet, err) {
+            Ok(outcome) => Ok(outcome),
+            Err(end) => Ok(Outcome::NeedsHuman { reason: NeedsHuman::AgentFailed { error: format!("{end:#}") } }),
+        }
+    }
+
     /// The guidance selection the node owes before a session of `kind`
     /// (`crate::guidance::due`: before the first work after the design, on
     /// entering review, after a fix that reached new areas), made and finished
@@ -4587,9 +4614,6 @@ impl Autopilot {
             return Ok(None);
         }
         let node = self.node;
-        let failed = |err: anyhow::Error| Outcome::NeedsHuman {
-            reason: NeedsHuman::AgentFailed { error: format!("selecting this task's guidance: {err:#}") },
-        };
         let open = fleet.read(|conn| tod_store::guidance::open_run(conn, node))?;
         let resuming = open.is_some()
             && self.state.current.as_ref().is_some_and(|c| c.protocol == protocol_name(ProtocolKind::Guidance));
@@ -4597,16 +4621,16 @@ impl Autopilot {
             let cwd = match tod_store::fleet::provision::resolve_launch_cwd(fleet, &node.to_string()) {
                 Ok(cwd) => cwd,
                 Err(err) if tod_store::fleet::worktree::is_lock_busy(&err) => return Ok(Some(self.files_busy(fleet, &err)?)),
-                Err(err) => return Ok(Some(failed(err))),
+                Err(err) => return Ok(Some(self.guidance_failed(fleet, err)?)),
             };
             let due = match crate::guidance::due(fleet, node, kind, &cwd) {
                 Ok(Some(due)) => due,
                 Ok(None) => return Ok(None),
-                Err(err) => return Ok(Some(failed(err))),
+                Err(err) => return Ok(Some(self.guidance_failed(fleet, err)?)),
             };
             let run = match crate::guidance::prepare_run(fleet, node, &due, &cwd) {
                 Ok(run) => run,
-                Err(err) => return Ok(Some(failed(err))),
+                Err(err) => return Ok(Some(self.guidance_failed(fleet, err)?)),
             };
             // A run left open by a selector that is gone is abandoned here.
             fleet.interview("autopilot", InterviewCommand::StartGuidanceRun(run))?;
@@ -4615,10 +4639,10 @@ impl Autopilot {
             return Ok(Some(outcome));
         }
         let Some(run) = fleet.read(|conn| tod_store::guidance::open_run(conn, node))? else {
-            return Ok(Some(failed(anyhow::anyhow!("the selection run is no longer open"))));
+            return Ok(Some(self.guidance_failed(fleet, anyhow::anyhow!("the selection run is no longer open"))?));
         };
         if let Err(err) = fleet.interview("autopilot", InterviewCommand::FinishGuidanceRun { run_id: run.id }) {
-            return Ok(Some(failed(anyhow::Error::new(err))));
+            return Ok(Some(self.guidance_failed(fleet, anyhow::Error::new(err))?));
         }
         Ok(None)
     }
