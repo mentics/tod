@@ -40,7 +40,13 @@
 //!   [`run_state_triggers_sql`] (same shape as `cloud_nodes`).
 //! - `incident_nodes` (`tod_store::incidents`, machine-local), by
 //!   [`incident_nodes_triggers_sql`]; `incidents` and `incident_sightings`
-//!   have no node and are left out.
+//!   have no node and are left out. `incident_sighting_log`
+//!   (`tod_store::incident_misses`) has a `node_id` but is left out on
+//!   purpose: a machine-local, pruned diagnostic with a row per failure the
+//!   classifier sees (`work` ones included), read only by the classifier-miss
+//!   statistic; per-row journey events would be noise and carry raw error
+//!   text, and the incidents it leads to are journaled through
+//!   `incident_nodes`.
 //! - `node_problems` (`tod_store::node_problems`, machine-local), created by
 //!   [`node_problems_triggers_sql`] in the v94 migration.
 //! - `waits` (`tod_store::waits`), created by [`waits_triggers_sql`] in the

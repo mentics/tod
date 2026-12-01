@@ -145,6 +145,12 @@ pub const CREATE_TABLES: &str = "
         error      TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_incident_auth_failures_env ON incident_auth_failures(env_kind, env_name, seen_at);
+    -- No `journey_changes` trigger, on purpose (see the header of
+    -- `journey_changes.rs`): a machine-local diagnostic with a row per failure
+    -- the classifier sees, pruned after 7 days, whose only reader is the
+    -- classifier-miss statistic. A journey row each would drown the feed in
+    -- noise and ship raw error text; the incidents it leads to are journaled
+    -- through `incident_nodes`.
     CREATE TABLE IF NOT EXISTS incident_sighting_log (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
         seen_at    INTEGER NOT NULL,
@@ -631,6 +637,9 @@ pub fn observe_in(
 ) -> Result<Observed> {
     let c = classify(source, error);
     if !c.kind.parks() {
+        // Never opens or joins an incident, but the classifier-miss statistic
+        // must still see it (`incident_misses`).
+        log_sighting(conn, node, &c, error, now)?;
         return Ok(Observed::none());
     }
     observe_classified(conn, node, &c, operation, error, now, None, environment)
@@ -738,6 +747,19 @@ pub fn auth_by_environment(
     Ok(out)
 }
 
+/// Appends a failure the classifier saw to the sighting log
+/// (`incident_misses`), whatever its kind. A kind with no signature of its own
+/// (`work`, which no rule matched) is keyed by its text, so a run of them can
+/// be grouped. The one writer of `incident_sighting_log`.
+fn log_sighting(conn: &Connection, node: Uuid, c: &Classification, error: &str, now: i64) -> Result<()> {
+    let signature = if c.signature.is_empty() {
+        format!("{}:{}", c.kind.as_str(), crate::failure_signature::of_text(error))
+    } else {
+        c.signature.clone()
+    };
+    crate::incident_misses::log(conn, node, c.kind.as_str(), &signature, error, now)
+}
+
 /// The one place every source of a failure ends (a turn, GitHub, a tool, an
 /// agent-filed request): an `auth` one is logged in `incident_auth_failures`
 /// with `environment`, or as unknown (with the reason) when the caller gave
@@ -755,7 +777,7 @@ fn observe_classified(
     decision: Option<Uuid>,
     environment: Option<&EnvironmentSeen>,
 ) -> Result<Observed> {
-    crate::incident_misses::log(conn, node, c.kind.as_str(), &c.signature, error, now)?;
+    log_sighting(conn, node, c, error, now)?;
     let observed = observe_classified_inner(conn, node, c, operation, error, now, decision)?;
     if c.kind == Kind::Auth {
         let unresolved = EnvironmentSeen::unresolved();
@@ -971,6 +993,7 @@ pub fn observe_request_in(
     }
     let c = classify(Source::AgentRequest, error);
     let mut candidates: Vec<Classification> = Vec::new();
+    let unparked = (!c.kind.parks()).then(|| c.clone());
     if c.kind.parks() {
         candidates.push(c);
     }
@@ -998,10 +1021,11 @@ pub fn observe_request_in(
     match candidates.first() {
         Some(first) => observe_classified(conn, node, first, operation, error, now, None, environment),
         None => {
-            // No rule matched: the classifier's `work`, counted so a run of
+            // No rule matched (or one that never parks): counted so a run of
             // them that start alike shows (`incident_misses`).
-            let signature = format!("work:{}", crate::failure_signature::of_text(error));
-            crate::incident_misses::log(conn, node, Kind::Work.as_str(), &signature, error, now)?;
+            if let Some(c) = &unparked {
+                log_sighting(conn, node, c, error, now)?;
+            }
             Ok(Observed::none())
         }
     }

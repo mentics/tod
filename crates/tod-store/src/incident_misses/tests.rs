@@ -91,3 +91,36 @@ fn the_prefix_masks_numbers_hosts_paths_and_ids() {
         normalise_prefix("error: connect to db9.other.net 10.9.9.9 /tmp/y failed")
     );
 }
+
+#[test]
+fn the_prefix_masks_single_label_hosts_but_not_ordinary_words() {
+    assert_eq!(
+        normalise_prefix(r#"connection to server at "db" failed"#),
+        normalise_prefix(r#"connection to server at "postgres" failed"#)
+    );
+    assert_eq!(normalise_prefix("could not reach host=db now"), normalise_prefix("could not reach host=cache now"));
+    assert_eq!(normalise_prefix("dial db:5432 refused"), normalise_prefix("dial redis:6379 refused"));
+    assert_eq!(normalise_prefix("dial tcp://db/x refused"), normalise_prefix("dial tcp://cache/x refused"));
+    // Ordinary words stay.
+    assert_eq!(normalise_prefix("failed to connect to server"), "failed to connect to server");
+    assert_eq!(normalise_prefix("the linker could not find libfoo"), "the linker could not find libfoo");
+    assert_ne!(normalise_prefix("socket closed by peer"), normalise_prefix("socket opened by peer"));
+}
+
+#[test]
+fn every_observed_failure_is_logged_and_non_parking_kinds_never_open_incidents() {
+    use crate::incident_class::Source;
+    let (_d, conn, n) = setup(3);
+    crate::incidents::observe(&conn, n[0], Source::Agent, "turn", "the linker could not find libfoo for target x", 0).unwrap();
+    ask(&conn, n[1], "the linker could not find libfoo for target y", MIN);
+    crate::incidents::observe(&conn, n[2], Source::Other, "checks", "The runner has received a shutdown signal.", 2 * MIN)
+        .unwrap();
+    let s = stats(&conn, 0, 3 * MIN).unwrap();
+    assert_eq!(s.total, 3, "{s:?}");
+    assert!(s.by_kind.contains_key("work") && s.by_kind.contains_key("ci_infra"), "{s:?}");
+    assert!(crate::incidents::list_all(&conn).unwrap().is_empty());
+    // `work` is keyed by its text, never by an empty signature.
+    let empty: i64 =
+        conn.query_row("SELECT COUNT(*) FROM incident_sighting_log WHERE signature = ''", [], |r| r.get(0)).unwrap();
+    assert_eq!(empty, 0);
+}

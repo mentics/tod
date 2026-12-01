@@ -34,7 +34,56 @@ const SAMPLE_CHARS: usize = 200;
 /// and paths masked, so texts that differ only in those compare equal.
 pub fn normalise_prefix(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    line.split_whitespace().map(mask_word).filter(|w| !w.is_empty()).take(PREFIX_WORDS).collect::<Vec<_>>().join(" ")
+    let mut prev = "";
+    let mut out = Vec::new();
+    for w in line.split_whitespace() {
+        let masked = if is_single_label_host(prev, w) { "<host>".to_string() } else { mask_word(w) };
+        prev = w;
+        if !masked.is_empty() {
+            out.push(masked);
+        }
+        if out.len() == PREFIX_WORDS {
+            break;
+        }
+    }
+    out.join(" ")
+}
+
+/// Words that introduce a host: `at "db"`, `host "db"`.
+fn is_host_cue(word: &str) -> bool {
+    let w = word.trim_matches(|c: char| !c.is_ascii_alphabetic()).to_lowercase();
+    matches!(w.as_str(), "host" | "hostname" | "server" | "at" | "to" | "on" | "from")
+}
+
+/// A one-word host (a compose service such as `db`; gap 131 treats these as
+/// local, so they differ per node and must not split a failure): only where
+/// the text marks it as a host, never an ordinary word. Marked is a quoted
+/// word after a host cue, `host=x`, `scheme://x`, or `x:port`.
+fn is_single_label_host(prev: &str, word: &str) -> bool {
+    let label = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let has_letter = |s: &str| s.chars().any(|c| c.is_ascii_alphabetic());
+    let w = word.trim_matches(|c: char| matches!(c, ',' | ';' | '(' | ')' | '[' | ']'));
+    if let Some((_, rest)) = w.split_once("://") {
+        let host = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
+        let host = host.split(['/', ':']).next().unwrap_or("");
+        return label(host) && has_letter(host);
+    }
+    if let Some((key, v)) = w.split_once('=') {
+        let v = v.trim_matches(|c: char| matches!(c, '"' | '\''));
+        return matches!(key.to_lowercase().as_str(), "host" | "hostname") && label(v) && has_letter(v);
+    }
+    if let Some((h, port)) = w.rsplit_once(':') {
+        let port = port.trim_end_matches(|c: char| matches!(c, '.' | ',' | ';'));
+        return label(h) && has_letter(h) && !port.is_empty() && port.chars().all(|c| c.is_ascii_digit());
+    }
+    let quoted = w
+        .strip_prefix('"')
+        .and_then(|r| r.strip_suffix('"'))
+        .or_else(|| w.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')));
+    if let Some(inner) = quoted {
+        return is_host_cue(prev) && label(inner) && has_letter(inner);
+    }
+    false
 }
 
 fn mask_word(word: &str) -> String {
