@@ -82,10 +82,76 @@ const CREDENTIAL: &[&str] = &[
     "fresh prod login",
 ];
 
-/// Words that say the cause is a change in another repository or a pull
-/// request that a person must review or merge. Only meaningful together with a
-/// reference to that change ([`names_a_change`]).
-const PERSON_REVIEWS: &[&str] = &["merge", "merged", "merging", "review", "reviewed", "approve", "approved", "approval"];
+/// Signatures of a tod tool failing (a command missing, a shim refusing, an
+/// environment variable unset). A deploy can fix these, so they win over every
+/// other word in the request: an "aws sso login" hint next to "aws CLI not
+/// found" is still tod's.
+const TOD_TOOL_FAILURE: &[&str] = &[
+    "db-query:",
+    "tod-cli",
+    "tod-sandbox",
+    "command not found",
+    "not found (required",
+    "aws cli not found",
+    "missing prod_",
+    "(add to .env)",
+];
+
+/// Phrases that say a pull request or change in another repository is itself
+/// still waiting on a person. A change described as already merged never counts.
+const CHANGE_STILL_WAITS: &[&str] = &[
+    "still open",
+    "still a draft",
+    "still draft",
+    "is a draft",
+    "is draft",
+    "in draft",
+    "unmerged",
+    "not merged",
+    "not yet merged",
+    "awaiting review",
+    "awaiting approval",
+    "awaiting merge",
+    "needs review",
+    "need review",
+    "needs approval",
+    "needs to be merged",
+    "need to be merged",
+    "needs merge",
+    "need merge",
+    "to be reviewed",
+    "to be approved",
+    "waiting for review",
+    "waiting on review",
+];
+
+/// Phrases that say the change is already merged; removed before looking for
+/// [`CHANGE_STILL_WAITS`] and the "needs ... merged" form.
+const ALREADY_MERGED: &[&str] = &["is merged", "was merged", "are merged", "been merged", "already merged", "merged pr", "is now merged"];
+
+/// Whether the change `lower` names is itself still waiting on a person:
+/// "until X is merged", "X needs kb#2914 merged", "still open", "awaiting review".
+fn change_still_waits(lower: &str) -> bool {
+    if let Some(at) = lower.find("until") {
+        if lower[at..].chars().take(120).collect::<String>().contains("merged") {
+            return true;
+        }
+    }
+    let mut stripped = lower.to_string();
+    for p in ALREADY_MERGED {
+        stripped = stripped.replace(p, " ");
+    }
+    if CHANGE_STILL_WAITS.iter().any(|p| stripped.contains(p)) {
+        return true;
+    }
+    // "needs kb#2914 merged": needs/must, then within a short span "merge".
+    ["needs", "need", "must be", "waiting for"].iter().any(|w| {
+        stripped.match_indices(w).any(|(at, _)| {
+            let span: String = stripped[at + w.len()..].chars().take(30).collect();
+            span.contains("merge")
+        })
+    })
+}
 
 /// Whether `lower` names a pull request or a change in another repository
 /// (`kb#2914`, `owner/repo#12`, "pull request 12", "PR 12").
@@ -99,13 +165,44 @@ fn names_a_change(lower: &str) -> bool {
 
 /// Whether the cause `text` describes is outside tod and only a person can
 /// clear it: a login, token or credential of theirs that expired or was
-/// rejected ([`CREDENTIAL`]), or a change in another repository that needs
-/// their review or merge. A deploy of tod changes neither, so the deploy sweep
+/// rejected ([`CREDENTIAL`]), or a change in another repository that is itself
+/// still waiting on their review or merge (never one described as already
+/// merged). A tod tool failure ([`TOD_TOOL_FAILURE`]) always wins: a deploy
+/// can fix it. A deploy of tod changes neither, so the deploy sweep
 /// ([`crate::decision_recheck`]) leaves such a request pending.
 pub fn needs_a_person(text: &str) -> bool {
     let lower = text.to_lowercase();
-    CREDENTIAL.iter().any(|w| contains_word(&lower, w))
-        || (names_a_change(&lower) && PERSON_REVIEWS.iter().any(|w| contains_word(&lower, w)))
+    if TOD_TOOL_FAILURE.iter().any(|w| lower.contains(w)) {
+        return false;
+    }
+    credential_failing(&lower) || (names_a_change(&lower) && change_still_waits(&lower))
+}
+
+/// A [`CREDENTIAL`] word that says the credential is the problem. "SSO" next to
+/// a word saying it works ("AWS SSO itself works", "SSO session is valid") is
+/// an agent ruling the login out, so the failure is elsewhere (a db-query
+/// connection closing), and a deploy may fix it.
+fn credential_failing(lower: &str) -> bool {
+    const WORKING: &[&str] = &["valid", "work", "active", "succeed", "is fine"];
+    CREDENTIAL.iter().any(|w| {
+        lower.match_indices(w).any(|(at, _)| {
+            let before = at.saturating_sub(40);
+            let around = || {
+                let start = (before..=at).find(|i| lower.is_char_boundary(*i)).unwrap_or(at);
+                let mut end = (at + w.len() + 100).min(lower.len());
+                while !lower.is_char_boundary(end) {
+                    end -= 1;
+                }
+                &lower[start..end]
+            };
+            let word_alone = contains_word(lower, w) && {
+                let before_c = lower[..at].chars().next_back();
+                let after_c = lower[at + w.len()..].chars().next();
+                !before_c.is_some_and(|c| c.is_alphanumeric()) && !after_c.is_some_and(|c| c.is_alphanumeric())
+            };
+            word_alone && !(*w == "sso" && WORKING.iter().any(|k| around().contains(k)))
+        })
+    })
 }
 
 /// Whole words and names that say the failing thing is GitHub's: `gh`, a
@@ -574,10 +671,24 @@ mod tests {
             "needs kb#2914 merged",
             "waiting for Cofactr/kb pull request 2914 to be reviewed",
             "aws sso login required",
+            "kb#2851 is still open as a draft",
+            "digikey-api must authenticate to prod-kb and cannot until kb#2914 (RDS IAM) is merged",
         ] {
             assert!(needs_a_person(t), "{t}");
         }
-        for t in ["db-query: aws CLI not found", "tod-cli: command not found", "the review command fails with exit 2", "assorted failures"] {
+        // Gap 150 follow-up: live requests that name a merged PR beside a tod fault.
+        for t in [
+            "Release step needs prod access I don't have. The PR (Cofactr/kb#2845) is merged. I ran: db-query prod-kb ... got: 'db-query: aws CLI not found (required for prod-kb IAM auth)'",
+            "Release steps need prod KB access I lack. PR kb#2833 is merged ... db-query: missing PROD_KB_HOST (add to .env)",
+            "Post-release smoke blocked for kb#2840 (merged): aws CLI not found; run aws sso login",
+            "tod-cli pr status fails on a merged PR",
+            "Restore GitHub connector reads for the task's three linked pull requests, needed for the risk review",
+            "Post-release smoke blocked: db-query prod-kb says the server closed the connection; aws --profile p sts get-caller-identity succeeds (SSO session is valid)",
+            "db-query: aws CLI not found",
+            "tod-cli: command not found",
+            "the review command fails with exit 2",
+            "assorted failures",
+        ] {
             assert!(!needs_a_person(t), "{t}");
         }
     }

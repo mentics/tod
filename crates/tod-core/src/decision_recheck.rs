@@ -386,8 +386,19 @@ mod tests {
         );
         let merge = ask_text(&fleet, node, REASON_BROKEN, "digikey-api cannot authenticate to prod-kb; it needs kb#2914 merged");
         let tool = ask_text(&fleet, node, REASON_BROKEN, "db-query: aws CLI not found");
-        let done: Vec<Uuid> = sweep(&fleet, later()).unwrap().into_iter().map(|d| d.id).collect();
-        assert_eq!(done, vec![tool]);
+        // A merged PR beside a tod tool fault is still the tool's.
+        let released = ask_text(
+            &fleet,
+            node,
+            REASON_ACCESS,
+            "Release step needs prod access I don't have. The PR (Cofactr/kb#2845) is merged. got: 'db-query: aws CLI not found (required for prod-kb IAM auth)'",
+        );
+        let status = ask_text(&fleet, node, REASON_BROKEN, "tod-cli pr status fails on a merged PR");
+        let mut done: Vec<Uuid> = sweep(&fleet, later()).unwrap().into_iter().map(|d| d.id).collect();
+        done.sort();
+        let mut want = vec![tool, released, status];
+        want.sort();
+        assert_eq!(done, want);
         let left = pending(&fleet);
         assert!(left.contains(&login) && left.contains(&merge), "{left:?}");
     }
