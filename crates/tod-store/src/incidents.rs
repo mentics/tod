@@ -1315,6 +1315,8 @@ pub fn pass(conn: &Connection, now: i64) -> Result<Passed> {
     let mut out = Passed::default();
     // Failures the classifier hashed apart that start alike: a lesson each.
     crate::incident_misses::file_lessons(conn, now)?;
+    // Runs stopped on a provider usage limit, kept in step with the run rows.
+    crate::quota_stops::sweep(conn, now)?;
     // Notices close themselves when nothing new was seen.
     conn.execute(
         "UPDATE incidents SET status = 'resolved', resolved_at = ?1

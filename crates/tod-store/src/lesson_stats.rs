@@ -137,6 +137,7 @@ pub struct Stats {
     pub cost: CostStats,
     pub incidents: IncidentStats,
     pub sightings: crate::incident_misses::SightingStats,
+    pub quota_stops: crate::quota_stops::QuotaStopStats,
     pub send_backs: SendBackStats,
     pub lessons: LessonCounts,
     pub unavailable: Vec<String>,
@@ -324,6 +325,8 @@ pub fn compute(conn: &Connection, since_ms: Option<i64>) -> Result<Stats> {
         let now = crate::outline::uuid_blob::now_ms();
         let since = since_ms.unwrap_or(now - crate::incident_misses::DEFAULT_WINDOW_MS);
         stats.sightings = crate::incident_misses::stats(conn, since, now)?;
+        let quota_since = since_ms.unwrap_or(now - crate::quota_stops::DEFAULT_WINDOW_MS);
+        stats.quota_stops = crate::quota_stops::stats(conn, quota_since, now)?;
     }
 
     // Send-backs and disputes.
@@ -515,6 +518,29 @@ impl Stats {
                 m.signatures.len(),
                 m.nodes.len(),
                 m.sample.lines().next().unwrap_or("")
+            );
+        }
+
+        let q = &self.quota_stops;
+        let _ = writeln!(out, "Provider usage-limit stops in the window: {}", map_text(&q.by_window));
+        let _ = writeln!(
+            out,
+            "  still stopped past the reset: {}; stopped before the reset: {}; stayed stopped past the reset then resumed: {} (longest {}, total {})",
+            q.open_past_reset.len(),
+            q.open_before_reset,
+            q.closed_past_reset,
+            duration(q.closed_past_reset_max_ms / 1000),
+            duration(q.closed_past_reset_total_ms / 1000)
+        );
+        for o in &q.open_past_reset {
+            let _ = writeln!(
+                out,
+                "    node {} ({}/{}{}): stopped {} past its reset  <-- LOOK (tod should have resumed it)",
+                &o.node.simple().to_string()[..8],
+                o.provider,
+                o.window,
+                if o.estimated { ", reset estimated" } else { "" },
+                duration(o.past_reset_ms / 1000)
             );
         }
 

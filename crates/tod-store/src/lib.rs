@@ -16,6 +16,7 @@ pub mod git_identity;
 pub mod git_retries;
 pub mod incident_class;
 pub mod incident_misses;
+pub mod quota_stops;
 pub mod incidents;
 pub mod decisions;
 pub mod failure_signature;

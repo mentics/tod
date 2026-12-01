@@ -140,6 +140,8 @@ pub fn set(conn: &Connection, node: Uuid, draft: &Draft, writer: &str, at: i64) 
             writer
         ],
     )?;
+    // The provider-quota-stop statistic (`crate::quota_stops`).
+    crate::quota_stops::note(conn, node, draft.phase == Phase::Stopped, &draft.reason_text, at)?;
     Ok(true)
 }
 
