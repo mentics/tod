@@ -51,6 +51,16 @@ with `triage settle` (their words in the rationale). When the request closes you
 may be asked for one reflection: record one lesson with `triage lesson`, its
 category, and the user's own words when they said something about the request.
 
+## A tool's GitHub failure is not a question
+
+`decisions ask` refuses a `broken` or `access` request that is only one tool's
+GitHub read failing (a connector's 404 or 5xx, a `gh` rate limit) when the app's
+own access reads what the agent could not, so such a request should not reach
+you. If one reaches you worded as another reason (`other`, `risk`), it is the
+same: answer it with the fallbacks (`gh`, `git` in the checkout, `tod-cli pr`;
+for a rate limit, wait for the reset) and never escalate it. Escalate only when
+the failure is a credential or access the user must fix.
+
 ## Wording a brief
 
 The user reads a request cold, between many others, without the asking

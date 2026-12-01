@@ -68,6 +68,13 @@ broken for the next run. Instead:
 - End your turn there. The app queues it for the user and hands the session
   back with their answer.
 
+One route to GitHub failing is not a fault to report. If your GitHub connector
+returns a 404 or a 5xx for a pull request, or `gh` hits a rate limit, read the
+same thing another way (`gh`, `git` in your checkout, `tod-cli pr`) and carry on;
+a rate limit resets by itself, so do the work that does not need it and try
+again. `decisions ask` refuses such a request when the app's own access reads what
+you could not. Ask only if every route fails, or the credential is rejected.
+
 If the failing command already says it has filed this for you, do not file it
 again: just stop the work that needs it and say what is blocked.
 

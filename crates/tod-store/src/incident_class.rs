@@ -336,7 +336,11 @@ pub fn classify(source: Source, error: &str) -> Classification {
 
     // A spent GitHub rate limit has its own wait until the reset
     // (`autopilot::github_wait`): it is not an incident.
-    if github && crate::github::is_rate_limited_message(error) {
+    // `gh`'s own words for it ("API rate limit exceeded") count too: an
+    // agent's tool hitting the limit is a wait, never a `tool_broken` incident
+    // (shepherd gap 137).
+    let gh_rate_limit = lower.contains("api rate limit exceeded") || lower.contains("secondary rate limit");
+    if (github && crate::github::is_rate_limited_message(error)) || gh_rate_limit {
         return Classification { kind: Kind::Work, signature: String::new(), summary: String::new() };
     }
 
@@ -537,6 +541,16 @@ mod tests {
         assert_ne!(classify(Source::AgentRequest, text).signature, "service_down:postgres");
         let far = "connection to server at \"prod-kb.rds.amazonaws.com\" (10.200.1.2), port 5432 failed: some other thing\nx\ny\nrequest timed out";
         assert_ne!(classify(Source::AgentRequest, far).signature, "service_down:postgres");
+    }
+
+    #[test]
+    fn a_gh_rate_limit_is_a_wait_not_an_incident() {
+        let text = "gh run view 9: HTTP 403: API rate limit exceeded for user ID 5";
+        for source in [Source::AgentRequest, Source::Tool] {
+            let c = classify(source, text);
+            assert_eq!(c.kind, Kind::Work, "{source:?}");
+            assert!(!c.kind.parks());
+        }
     }
 
     #[test]

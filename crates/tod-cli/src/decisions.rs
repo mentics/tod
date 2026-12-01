@@ -175,6 +175,17 @@ fn refuse_babysitter_request(inv: &Invocation, node: Uuid, protocol: Option<&str
     }
 }
 
+/// Whether tod's own GitHub access reads `pr`: the proof that a failure an
+/// agent reports is its tool's. `Err` says why tod could not (no credential,
+/// 404 for tod too, rate limited), and the request then reaches the user.
+fn tod_reads_pull(inv: &Invocation, pr: &tod_core::github_tool_request::PrRef) -> Result<(), String> {
+    let store = tod_store::credentials::CredentialStore::from_data_root(&inv.data_root);
+    let auth = tod_store::credentials::resolve_github_auth(&store)
+        .ok_or_else(|| "tod has no GitHub credential".to_string())?;
+    let repo = tod_store::github::GithubRepo { owner: pr.owner.clone(), repo: pr.repo.clone() };
+    tod_store::github::Github::new(auth).get_pull(&repo, pr.number).map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// File a `broken` decision for the node this invocation runs for, so a
 /// fault the agent cannot fix reaches the user even if the agent does not
 /// report it. One question stays pending per distinct `what`: a retry loop
@@ -367,6 +378,12 @@ fn ask(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
             &brief.command,
             &brief.error,
         ) {
+            anyhow::bail!("{why}");
+        }
+        // One tool's GitHub read failing (a connector's 404, a rate limit) is
+        // not the user's: refused back, with tod's own read as the proof.
+        let text = [question.as_str(), &brief.need, &brief.command, &brief.error, &brief.tried.join("\n"), &brief.after].join("\n");
+        if let Some(why) = tod_core::github_tool_request::refusal(&reason, &text, &|pr| tod_reads_pull(inv, pr)) {
             anyhow::bail!("{why}");
         }
         refuse_babysitter_request(inv, node, protocol.as_deref(), &question)?;

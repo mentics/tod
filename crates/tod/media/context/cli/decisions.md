@@ -102,6 +102,11 @@ reaches you. It is filed as follows:
   A project helper that is missing or hangs (a `git-info`-style script a skill
   names) is not a `broken` request in a judging session: it is refused. Fall
   back to plain git as the codebase rules say.
+  One tool's GitHub read failing (a connector's 404 or 5xx on a pull request,
+  `gh` hitting a rate limit) is not a `broken` or `access` request either: it is
+  refused when the app's own access reads the pull request, or when it is a rate
+  limit, which resets by itself. Read it another way (`gh`, `git` in your
+  checkout, `tod-cli pr`) and carry on.
 
 ```
 tod-cli decisions ask --reason access --need "A logged-in AWS SSO session for the prod database" \
