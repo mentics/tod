@@ -1215,6 +1215,23 @@ impl Github {
         Ok(raw.into_summary())
     }
 
+    /// The repository itself: whether tod's token can read it at all.
+    pub fn get_repository(&self, repo: &GithubRepo) -> Result<(), GithubError> {
+        self.get_json::<serde_json::Value>(&format!("/repos/{}/{}", repo.owner, repo.repo)).map(|_| ())
+    }
+
+    /// One workflow run (`/actions/runs/<id>`): whether tod's token can read it.
+    pub fn get_run(&self, repo: &GithubRepo, run_id: i64) -> Result<(), GithubError> {
+        self.get_json::<serde_json::Value>(&format!("/repos/{}/{}/actions/runs/{run_id}", repo.owner, repo.repo))
+            .map(|_| ())
+    }
+
+    /// `GET /rate_limit`: the token's quotas (reading it spends none).
+    pub fn rate_limits(&self) -> Result<RateLimits, GithubError> {
+        let v: serde_json::Value = self.get_json("/rate_limit")?;
+        RateLimits::from_json(&v).ok_or_else(|| GithubError::Http("GET /rate_limit: no core quota in the reply".into()))
+    }
+
     /// Open a **draft** pull request `head` -> `base` in `owner/repo`. Callers should
     /// check [`Github::find_open_pr`] first — this always creates a new one.
     pub fn create_pr(
@@ -2612,6 +2629,31 @@ fn read_json_for<T: serde::de::DeserializeOwned>(
         .body_mut()
         .read_json()
         .map_err(|err| GithubError::Http(format!("invalid JSON (HTTP {status}): {err}")))
+}
+
+/// One quota of `GET /rate_limit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quota {
+    pub remaining: i64,
+    /// Epoch seconds.
+    pub reset: i64,
+}
+
+/// The `core` and `graphql` quotas of `GET /rate_limit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimits {
+    pub core: Quota,
+    pub graphql: Option<Quota>,
+}
+
+impl RateLimits {
+    pub fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let quota = |name: &str| {
+            let q = v.get("resources")?.get(name)?;
+            Some(Quota { remaining: q.get("remaining")?.as_i64()?, reset: q.get("reset")?.as_i64()? })
+        };
+        Some(Self { core: quota("core")?, graphql: quota("graphql") })
+    }
 }
 
 /// A repository on github.com, as named in its remote URL.

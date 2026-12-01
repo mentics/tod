@@ -811,7 +811,7 @@ impl Runners {
         }
         self.inner.last_github_recheck.store(now, Relaxed);
         let root = self.inner.store.paths().root().to_path_buf();
-        let probe = |pr: &tod_core::github_tool_request::PrRef| tod_core::github_tool_request::tod_reads_pull(&root, pr);
+        let probe = |t: &tod_core::github_tool_request::Target| tod_core::github_tool_request::read_target(&root, t);
         match tod_core::decision_recheck::sweep_github(&self.inner.store, &probe) {
             Ok(withdrawn) => {
                 for d in &withdrawn {

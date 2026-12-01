@@ -318,6 +318,138 @@ pub fn tod_reads_pull(data_root: &std::path::Path, pr: &PrRef) -> Result<(), Str
     tod_store::github::Github::new(auth).get_pull(&repo, pr.number).map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// What tod can read itself to tell whether a request's GitHub failure has
+/// cleared (`decision_recheck::sweep_github`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// A rate limit: `GET /rate_limit`, whose graphql quota counts only when
+    /// the request names graphql.
+    RateLimit { graphql: bool },
+    Pull(PrRef),
+    Run { owner: String, repo: String, run_id: i64 },
+    Repo { owner: String, repo: String },
+}
+
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RateLimit { graphql: false } => write!(f, "GitHub's rate limit"),
+            Self::RateLimit { graphql: true } => write!(f, "GitHub's core and graphql rate limits"),
+            Self::Pull(pr) => write!(f, "{pr}"),
+            Self::Run { owner, repo, run_id } => write!(f, "{owner}/{repo} run {run_id}"),
+            Self::Repo { owner, repo } => write!(f, "{owner}/{repo}"),
+        }
+    }
+}
+
+/// The repository a request names outright: a `github.com/o/r` or
+/// `repos/o/r` path, or `-R o/r` / `--repo o/r`. (A bare `o/r` is not enough:
+/// `src/main` looks the same.)
+fn named_repo(text: &str) -> Option<(String, String)> {
+    let tokens: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '"' | '\'' | '`'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    for (i, token) in tokens.iter().enumerate() {
+        let parts: Vec<&str> = token.split('/').collect();
+        for w in parts.windows(3) {
+            if matches!(w[0], "github.com" | "repos") && is_simple(w[1]) && is_simple(w[2]) && w[1] != "repos" {
+                return Some((w[1].to_string(), w[2].trim_end_matches('.').to_string()));
+            }
+        }
+        if matches!(*token, "-R" | "--repo")
+            && let Some((o, r)) = tokens.get(i + 1).and_then(|t| repo_token(t))
+        {
+            return Some((o, r));
+        }
+        if let Some(rest) = token.strip_prefix("--repo=")
+            && let Some((o, r)) = repo_token(rest)
+        {
+            return Some((o, r));
+        }
+    }
+    None
+}
+
+/// The run a request names: `actions/runs/<id>` or `gh run view <id>`, in the
+/// repository the text names.
+fn run_ref(text: &str) -> Option<(String, String, i64)> {
+    let (owner, repo) = named_repo(text)?;
+    let tokens: Vec<&str> = text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '"' | '\'' | '`')).collect();
+    for token in &tokens {
+        let parts: Vec<&str> = token.split('/').collect();
+        for w in parts.windows(3) {
+            if w[0] == "actions"
+                && w[1] == "runs"
+                && let Some(id) = leading_number(w[2])
+            {
+                return Some((owner, repo, id));
+            }
+        }
+    }
+    for w in tokens.windows(3) {
+        if w[0] == "run"
+            && matches!(w[1], "view" | "watch" | "rerun" | "download")
+            && let Some(id) = leading_number(w[2])
+        {
+            return Some((owner, repo, id));
+        }
+    }
+    None
+}
+
+/// What to read to see whether the failure `text` describes has cleared, or
+/// `None` when tod cannot check it (a credential's failure, text that is not a
+/// GitHub read failure, a resource tod cannot name).
+pub fn target(text: &str) -> Option<Target> {
+    match classify(text)? {
+        Failure::RateLimit => Some(Target::RateLimit { graphql: text.to_lowercase().contains("graphql") }),
+        Failure::NotFound | Failure::Server => {
+            if let Some(pr) = pr_ref(text) {
+                Some(Target::Pull(pr))
+            } else if let Some((owner, repo, run_id)) = run_ref(text) {
+                Some(Target::Run { owner, repo, run_id })
+            } else {
+                named_repo(text).map(|(owner, repo)| Target::Repo { owner, repo })
+            }
+        }
+    }
+}
+
+/// Whether the quotas `GET /rate_limit` reported leave room: each checked one
+/// has requests remaining, or its reset time (epoch seconds) has passed.
+pub fn rate_limits_clear(limits: &tod_store::github::RateLimits, graphql: bool, now_secs: i64) -> Result<(), String> {
+    let open = |q: &tod_store::github::Quota| q.remaining > 0 || q.reset <= now_secs;
+    if !open(&limits.core) {
+        return Err(format!("the core quota is exhausted until {}", limits.core.reset));
+    }
+    if graphql && let Some(q) = &limits.graphql && !open(q) {
+        return Err(format!("the graphql quota is exhausted until {}", q.reset));
+    }
+    Ok(())
+}
+
+/// Read `target` with tod's own GitHub access. `Err` says why not (no
+/// credential, still failing, still rate limited).
+pub fn read_target(data_root: &std::path::Path, target: &Target) -> Result<(), String> {
+    if let Target::Pull(pr) = target {
+        return tod_reads_pull(data_root, pr);
+    }
+    let store = tod_store::credentials::CredentialStore::from_data_root(data_root);
+    let auth = tod_store::credentials::resolve_github_auth(&store).ok_or_else(|| "tod has no GitHub credential".to_string())?;
+    let gh = tod_store::github::Github::new(auth);
+    let repo = |owner: &String, repo: &String| tod_store::github::GithubRepo { owner: owner.clone(), repo: repo.clone() };
+    match target {
+        Target::Pull(_) => unreachable!("read above"),
+        Target::RateLimit { graphql } => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or_default();
+            gh.rate_limits().map_err(|e| e.to_string()).and_then(|l| rate_limits_clear(&l, *graphql, now))
+        }
+        Target::Run { owner, repo: r, run_id } => gh.get_run(&repo(owner, r), *run_id).map_err(|e| e.to_string()),
+        Target::Repo { owner, repo: r } => gh.get_repository(&repo(owner, r)).map_err(|e| e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

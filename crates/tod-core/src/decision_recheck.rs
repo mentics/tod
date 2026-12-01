@@ -127,7 +127,7 @@ pub const GITHUB_NOTE_TITLE: &str = "Request withdrawn: GitHub reads work again"
 /// credential's failure (401, SSO, a scope) is never one
 /// ([`github_tool_request::classify`] refuses it), and neither is a request
 /// that names no pull request, a stop question, or one of tod's own kinds.
-pub fn github_cause(decision: &Decision) -> Option<github_tool_request::PrRef> {
+pub fn github_cause(decision: &Decision) -> Option<github_tool_request::Target> {
     if ![REASON_BROKEN, REASON_ACCESS].contains(&decision.reason.as_str()) {
         return None;
     }
@@ -138,8 +138,7 @@ pub fn github_cause(decision: &Decision) -> Option<github_tool_request::PrRef> {
         return None;
     }
     let text = github_tool_request::request_text(decision);
-    github_tool_request::classify(&text)?;
-    github_tool_request::pr_ref(&text)
+    github_tool_request::target(&text)
 }
 
 /// Withdraw each pending request whose cause is a GitHub read, once `probe`
@@ -151,18 +150,18 @@ pub fn github_cause(decision: &Decision) -> Option<github_tool_request::PrRef> {
 /// leaves the request pending, to be looked at again next time.
 pub fn sweep_github(
     fleet: &FleetStore,
-    probe: &dyn Fn(&github_tool_request::PrRef) -> Result<(), String>,
+    probe: &dyn Fn(&github_tool_request::Target) -> Result<(), String>,
 ) -> Result<Vec<Decision>> {
     let pending = fleet.read(|conn| DecisionRepo::new(conn).list_pending())?;
     let mut done = Vec::new();
     let mut errors = Vec::new();
     for d in pending {
-        let Some(pr) = github_cause(&d) else { continue };
-        if probe(&pr).is_err() {
+        let Some(target) = github_cause(&d) else { continue };
+        if probe(&target).is_err() {
             continue;
         }
         let detail = format!(
-            "The request \"{}\" named a failing GitHub read. tod's own read of {pr} now succeeds and is not rate limited, \
+            "The request \"{}\" named a failing GitHub read. tod's own read of {target} now succeeds and is not rate limited, \
              so it was withdrawn and the run continues; the agent asks again if it still cannot read it.",
             d.question
         );
@@ -368,10 +367,10 @@ mod tests {
     const RATE: &str = "gh run view 123 failed: HTTP 403: API rate limit exceeded for user ID 5 (https://api.github.com/repos/Cofactr/x/actions/runs/123); \
         I need Cofactr/x pull request 42 checks";
 
-    fn readable(_: &github_tool_request::PrRef) -> Result<(), String> {
+    fn readable(_: &github_tool_request::Target) -> Result<(), String> {
         Ok(())
     }
-    fn unreadable(_: &github_tool_request::PrRef) -> Result<(), String> {
+    fn unreadable(_: &github_tool_request::Target) -> Result<(), String> {
         Err("API rate limit exceeded".into())
     }
 
@@ -390,7 +389,7 @@ mod tests {
         assert_eq!(done.iter().map(|d| d.id).collect::<Vec<_>>(), vec![id]);
         assert!(pending(&fleet).is_empty());
         let notes = fleet.read(|c| Ok(tod_store::node_timeline::TimelineRepo::new(c).list(node)?)).unwrap();
-        assert!(notes.iter().any(|e| e.title == GITHUB_NOTE_TITLE && e.detail.contains("Cofactr/x#42")), "{notes:?}");
+        assert!(notes.iter().any(|e| e.title == GITHUB_NOTE_TITLE && e.detail.contains("rate limit")), "{notes:?}");
         // The run waited on that request: now it has none, and the daemon's tick continues it.
         let stale = crate::run_state::stale_request_waits(&fleet).unwrap();
         assert_eq!(stale.iter().map(|w| w.node).collect::<Vec<_>>(), vec![node]);
@@ -416,18 +415,94 @@ mod tests {
     fn a_request_tod_cannot_check_is_left_alone() {
         let (fleet, node) = fleet_with_node();
         waits_on_request(&fleet, node);
-        // A rate limit that names no pull request, a judgment, a provider's limit, a stop question.
-        ask_text(&fleet, node, REASON_BROKEN, "gh run view 123 failed: HTTP 403: API rate limit exceeded (api.github.com)");
+        // A 404 that names no resource, a judgment, a provider's limit, a stop question.
+        ask_text(&fleet, node, REASON_BROKEN, "gh failed: HTTP 404 Not Found from api.github.com");
         ask_text(&fleet, node, "intent", RATE);
         ask_text(&fleet, node, REASON_BROKEN, "The Anthropic API rate limit was hit while GitHub Cofactr/x pull request 42 was read");
         ask(&fleet, node, REASON_BROKEN, stop_questions::BUDGET);
         let probed = std::cell::Cell::new(0);
-        let probe = |_: &github_tool_request::PrRef| {
+        let probe = |_: &github_tool_request::Target| {
             probed.set(probed.get() + 1);
             Ok(())
         };
         assert!(sweep_github(&fleet, &probe).unwrap().is_empty());
         assert_eq!(probed.get(), 0, "nothing to check, nothing read");
         assert_eq!(pending(&fleet).len(), 4);
+    }
+
+    /// `GET /rate_limit` as GitHub answers it, for a probe that decides as the
+    /// daemon's does.
+    fn rate_limit_probe(core: (i64, i64), now: i64) -> impl Fn(&github_tool_request::Target) -> Result<(), String> {
+        move |t| match t {
+            github_tool_request::Target::RateLimit { graphql } => {
+                let v = serde_json::json!({"resources": {
+                    "core": {"limit": 5000, "remaining": core.0, "reset": core.1},
+                    "graphql": {"limit": 5000, "remaining": 100, "reset": core.1}}});
+                let limits = tod_store::github::RateLimits::from_json(&v).unwrap();
+                github_tool_request::rate_limits_clear(&limits, *graphql, now)
+            }
+            other => panic!("only the rate limit is read: {other:?}"),
+        }
+    }
+
+    /// ENG-3094's own request: `gh run view` rate limited, no pull request
+    /// named. Kept while `/rate_limit` shows nothing left before the reset,
+    /// withdrawn once it has requests again or the reset has passed.
+    #[test]
+    fn a_rate_limit_naming_no_pull_request_is_withdrawn_once_rate_limit_shows_room() {
+        let (fleet, node) = fleet_with_node();
+        waits_on_request(&fleet, node);
+        let id = ask_text(
+            &fleet,
+            node,
+            REASON_BROKEN,
+            "gh run view 123 failed: HTTP 403: API rate limit exceeded for user ID 5 (https://api.github.com/repos/Cofactr/x/actions/runs/123)",
+        );
+        assert!(sweep_github(&fleet, &rate_limit_probe((0, 2_000), 1_000)).unwrap().is_empty(), "exhausted before reset");
+        assert_eq!(pending(&fleet), vec![id]);
+        let done = sweep_github(&fleet, &rate_limit_probe((4_000, 2_000), 1_000)).unwrap();
+        assert_eq!(done.len(), 1);
+        assert!(pending(&fleet).is_empty());
+        let notes = fleet.read(|c| Ok(tod_store::node_timeline::TimelineRepo::new(c).list(node)?)).unwrap();
+        assert!(notes.iter().any(|e| e.title == GITHUB_NOTE_TITLE), "{notes:?}");
+        // The reset passing alone clears it too.
+        let id2 = ask_text(&fleet, node, REASON_BROKEN, "gh run view 5: API rate limit exceeded (api.github.com)");
+        assert_eq!(sweep_github(&fleet, &rate_limit_probe((0, 900), 1_000)).unwrap()[0].id, id2);
+    }
+
+    #[test]
+    fn the_graphql_quota_counts_only_when_the_request_names_graphql() {
+        use tod_store::github::{Quota, RateLimits};
+        let limits = RateLimits { core: Quota { remaining: 10, reset: 2_000 }, graphql: Some(Quota { remaining: 0, reset: 2_000 }) };
+        assert!(github_tool_request::rate_limits_clear(&limits, false, 1_000).is_ok());
+        assert!(github_tool_request::rate_limits_clear(&limits, true, 1_000).is_err());
+        assert!(github_tool_request::rate_limits_clear(&limits, true, 2_000).is_ok());
+    }
+
+    /// A 404 on a run (no pull request named) is withdrawn once tod reads the
+    /// run itself; a repository-only one once tod reads the repository.
+    #[test]
+    fn a_run_or_repository_404_is_withdrawn_once_tod_reads_it() {
+        use github_tool_request::Target;
+        let (fleet, node) = fleet_with_node();
+        waits_on_request(&fleet, node);
+        let run = ask_text(&fleet, node, REASON_BROKEN, "gh run view 777 -R Cofactr/x: HTTP 404 Not Found (api.github.com)");
+        let repo = ask_text(&fleet, node, REASON_ACCESS, "GitHub returned 404 for https://github.com/Cofactr/y");
+        let seen = std::cell::RefCell::new(Vec::new());
+        let probe = |t: &Target| {
+            seen.borrow_mut().push(t.clone());
+            Err("still 404".to_string())
+        };
+        assert!(sweep_github(&fleet, &probe).unwrap().is_empty());
+        assert_eq!(pending(&fleet).len(), 2);
+        let seen = seen.into_inner();
+        assert!(seen.contains(&Target::Run { owner: "Cofactr".into(), repo: "x".into(), run_id: 777 }), "{seen:?}");
+        assert!(seen.contains(&Target::Repo { owner: "Cofactr".into(), repo: "y".into() }), "{seen:?}");
+        let mut ids: Vec<Uuid> = sweep_github(&fleet, &readable).unwrap().iter().map(|d| d.id).collect();
+        ids.sort();
+        let mut want = vec![run, repo];
+        want.sort();
+        assert_eq!(ids, want);
+        assert!(pending(&fleet).is_empty());
     }
 }
