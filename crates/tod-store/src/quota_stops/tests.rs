@@ -72,3 +72,26 @@ fn the_sweep_finds_a_stop_that_arrived_by_sync_and_closes_it_on_resume() {
     sweep(&conn, 9 * 24 * H).unwrap();
     assert_eq!(stats(&conn, 0, 9 * 24 * H).unwrap().closed_past_reset, 1);
 }
+
+#[test]
+fn lessons_stats_render_over_a_read_only_connection_with_and_without_rows() {
+    let (dir, conn, node) = setup();
+    let reader = schema::open_read_connection(&dir.join("tod.db")).unwrap();
+    // A migrated database with no quota stops: the read-only command works.
+    let text = crate::lesson_stats::compute(&reader, Some(0)).unwrap().render();
+    assert!(text.contains("Provider usage-limit stops in the window: none"), "{text}");
+    // With a stop still open past its reset.
+    // A real past time: `compute` reads the actual clock.
+    let base = 1_700_000_000_000i64;
+    let reason = format!("Claude usage limit reached|{}", base + H);
+    set(&conn, node, &draft(Phase::Stopped, &reason), "local", base).unwrap();
+    let rendered = crate::lesson_stats::compute(&reader, Some(0)).unwrap().render();
+    assert!(rendered.contains("claude/unknown 1"), "{rendered}");
+    assert!(rendered.contains("past its reset"), "{rendered}");
+}
+
+#[test]
+fn a_bare_acp_error_does_not_guess_a_provider() {
+    let s = classify("ACP error: you've hit your weekly limit", 0).unwrap();
+    assert_eq!(s.provider, "unknown");
+}

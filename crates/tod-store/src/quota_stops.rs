@@ -23,6 +23,8 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+/// Created with the incident tables on every writer open (`schema.rs`), never
+/// lazily: readers (`tod-cli lessons stats`) are read-only connections.
 pub const CREATE_TABLE: &str = "
     CREATE TABLE IF NOT EXISTS quota_stops (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -71,7 +73,7 @@ pub fn classify(text: &str, stopped_at: i64) -> Option<Stop> {
     }
     let provider = if lower.contains("openai") || lower.contains("codex") || lower.contains("gpt") {
         "openai"
-    } else if lower.contains("claude") || lower.contains("anthropic") || lower.contains("acp") {
+    } else if lower.contains("claude") || lower.contains("anthropic") {
         "claude"
     } else {
         "unknown"
@@ -104,7 +106,6 @@ pub fn classify(text: &str, stopped_at: i64) -> Option<Stop> {
 /// Record what a node's run state now says: a quota stop opens a row (once
 /// per stop), anything else closes the node's open one.
 pub fn note(conn: &Connection, node: Uuid, stopped: bool, text: &str, at: i64) -> Result<()> {
-    conn.execute_batch(CREATE_TABLE)?;
     let stop = if stopped { classify(text, at) } else { None };
     let open: Option<(i64, String, String)> = conn
         .query_row(
@@ -134,7 +135,6 @@ pub fn note(conn: &Connection, node: Uuid, stopped: bool, text: &str, at: i64) -
 /// Bring the log in line with every node's current run state (rows that came
 /// by sync never pass through [`crate::run_state::set`] here).
 pub fn sweep(conn: &Connection, now: i64) -> Result<()> {
-    conn.execute_batch(CREATE_TABLE)?;
     let mut stmt = conn.prepare("SELECT node_id, phase, reason_text, since FROM run_state")?;
     let rows = stmt
         .query_map([], |r| {
@@ -189,7 +189,6 @@ pub struct OpenStop {
 }
 
 pub fn stats(conn: &Connection, since_ms: i64, now: i64) -> Result<QuotaStopStats> {
-    conn.execute_batch(CREATE_TABLE)?;
     let mut s = QuotaStopStats { since_ms, ..Default::default() };
     let mut stmt = conn.prepare(
         "SELECT node_id, provider, window, reset_at, estimated, cleared_at FROM quota_stops
