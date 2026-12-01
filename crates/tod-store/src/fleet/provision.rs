@@ -2255,7 +2255,12 @@ pub fn push_node_branch_notifying(fleet: &FleetStore, node_id: &str, on_push: im
     // repository's HEAD is not what its remote-tracking branch already has.
     if needs_push(&dir)? {
         on_push();
-        push_branches(&dir)?;
+        let mut synced = Vec::new();
+        let pushed = push_branches_noting(&dir, &mut synced);
+        if !synced.is_empty() {
+            record_origin_sync(fleet, node_id, &synced)?;
+        }
+        pushed?;
     }
     // Everything is committed and pushed: a checkpoint of work that has
     // since been committed would only bring it back a second time.
@@ -2263,6 +2268,22 @@ pub fn push_node_branch_notifying(fleet: &FleetStore, node_id: &str, on_push: im
         crate::fleet::node_checkpoint::delete_in(&dir, node_id)?;
     }
     Ok(Some(branch))
+}
+
+/// Leaves a note on the node's Activity that origin's branch was brought in.
+fn record_origin_sync(fleet: &FleetStore, node_id: &str, synced: &[String]) -> Result<()> {
+    let id: uuid::Uuid = node_id.parse().with_context(|| format!("node id {node_id}"))?;
+    let lifecycle = fleet.get_node(node_id)?.map(|n| n.lifecycle).unwrap_or_default();
+    let entry = crate::node_timeline::TimelineEntry::new(
+        id,
+        crate::node_timeline::KIND_NOTE,
+        &lifecycle,
+        "Brought origin's branch into the checkout",
+        false,
+        synced.join("\n"),
+    );
+    fleet.enqueue(FleetMutation::RecordTimeline(Box::new(entry)))?;
+    Ok(())
 }
 
 /// What a push error says when its branch and the remote's have each moved
@@ -2350,6 +2371,55 @@ fn ahead_behind(repo: &Workdir, branch: &str) -> Result<(u64, u64)> {
     }
 }
 
+/// Brings `origin/<branch>` (as last fetched) into `repo`'s checked-out branch
+/// when origin has commits it lacks: a fast-forward when HEAD is behind, else a
+/// merge commit. `None` when origin has nothing new (or no such branch). A merge
+/// that conflicts (or cannot be made) is aborted, leaving the checkout as it
+/// was, and is the divergence error naming both sides; **never** a rebase (git
+/// filters and LFS can fail one on a clean tree) and never a force.
+///
+/// This is the one place tod brings origin's branch into a node's checkout, for
+/// every path that pushes it (shepherd gap 151, ENG-3417: tod's own Update
+/// branch on GitHub had put 11 commits on the branch, the worktree never had
+/// them, the quick fix's commit was refused as diverged, though
+/// `git merge origin/<branch>` was clean).
+fn bring_in_origin(repo: &Workdir, branch: &str, label: &str) -> Result<Option<String>> {
+    let tracking = format!("refs/remotes/origin/{branch}");
+    if repo.git(&["rev-parse", "--verify", "-q", &tracking]).is_err() {
+        return Ok(None);
+    }
+    let (ahead, behind) = ahead_behind(repo, branch)?;
+    if behind == 0 {
+        return Ok(None);
+    }
+    let origin_ref = format!("origin/{branch}");
+    let out = if ahead == 0 {
+        repo.git_output(&["merge", "--ff-only", "--quiet", &origin_ref])?
+    } else {
+        repo.git_output(&["merge", "--no-edit", "--quiet", &origin_ref])?
+    };
+    if out.status.success() {
+        let how = if ahead == 0 { "fast-forwarded" } else { "merged" };
+        return Ok(Some(format!(
+            "{label}: origin/{branch} had {behind} commit(s) this checkout lacked (a merge of the base on GitHub, or a push by someone else); tod {how} them in before pushing, with no conflict. The checkout had {ahead} commit(s) of its own."
+        )));
+    }
+    let why = format!(
+        "{} {}",
+        String::from_utf8_lossy(&out.stdout).trim(),
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    let abort_note = match repo.git_output(&["merge", "--abort"]) {
+        Ok(a) if a.status.success() => String::new(),
+        // No merge was in progress (git refused before starting): nothing to undo.
+        Ok(a) if String::from_utf8_lossy(&a.stderr).contains("MERGE_HEAD missing") => String::new(),
+        Ok(a) => format!(" `git merge --abort` also failed: {}.", String::from_utf8_lossy(&a.stderr).trim()),
+        Err(err) => format!(" `git merge --abort` also failed: {err:#}."),
+    };
+    Err(diverged_error(label, repo, branch, ahead, behind)
+        .context(format!("merging origin/{branch} in was not possible ({}).{abort_note}", why.trim())))
+}
+
 /// The error for a branch that has diverged from the remote's: never forced,
 /// and says what a person runs.
 fn diverged_error(label: &str, repo: &Workdir, branch: &str, ahead: u64, behind: u64) -> anyhow::Error {
@@ -2433,6 +2503,18 @@ fn repo_needs_push(repo: &Workdir) -> Result<bool> {
 /// submodule left on a detached HEAD has nothing of its own to push), the
 /// submodules first.
 fn push_branches(dir: &Workdir) -> Result<()> {
+    let mut synced = Vec::new();
+    let result = push_branches_noting(dir, &mut synced);
+    for note in &synced {
+        tracing::info!("{note}");
+    }
+    result
+}
+
+/// [`push_branches`], adding to `synced` one line for each repository where
+/// origin's branch had moved and was brought in before the push
+/// ([`bring_in_origin`]); the lines are kept even when a later repository fails.
+fn push_branches_noting(dir: &Workdir, synced: &mut Vec<String>) -> Result<()> {
     for repo in repos_deepest_first(dir)? {
         if repo != *dir && submodule_has_no_work_to_push(dir, &repo)? {
             continue;
@@ -2452,6 +2534,15 @@ fn push_branches(dir: &Workdir) -> Result<()> {
         } else {
             continue;
         };
+        // `repo_needs_push` has just fetched origin's branch. When origin has
+        // moved (tod's Update branch on GitHub, a person's push) and the
+        // histories merge cleanly, bring it in now: a push would be refused,
+        // and nothing in a clean merge needs a person (gap 151).
+        if let Some(branch) = worktree::current_branch(&repo) {
+            if let Some(note) = bring_in_origin(&repo, &branch, &label)? {
+                synced.push(note);
+            }
+        }
         let push = || -> Result<()> {
             match &branch {
                 None => push_branch(&repo),
@@ -2479,6 +2570,11 @@ fn push_branches(dir: &Workdir) -> Result<()> {
         ])
         .with_context(|| format!("fetch {branch} from origin in {repo} after its push was rejected"))
         .with_context(|| label.clone())?;
+        // Moved after all (the look and the push were seconds apart): merge
+        // it in if it is clean, else it is a real divergence.
+        if let Some(note) = bring_in_origin(&repo, &branch, &label)? {
+            synced.push(note);
+        }
         match ahead_behind(&repo, &branch)? {
             // The remote has everything of ours (and more): nothing to send.
             (0, _) => {}
@@ -3262,6 +3358,14 @@ mod tests {
     use std::process::Command;
     use uuid::Uuid;
 
+    /// A commit that writes `name` with `content`: two of these with different
+    /// content on the two sides are a real conflict.
+    fn commit_file(dir: &Path, name: &str, content: &str, message: &str) {
+        std::fs::write(dir.join(name), content).unwrap();
+        git(dir, &["add", name]);
+        git(dir, &["commit", "-q", "-m", message]);
+    }
+
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -3324,13 +3428,65 @@ mod tests {
         git(tmp.path(), &["clone", "-q", "-b", "task/x", &remote.to_string_lossy(), &other.to_string_lossy()]);
         git(&other, &["config", "user.email", "o@example.com"]);
         git(&other, &["config", "user.name", "o"]);
-        git(&other, &["commit", "-q", "--allow-empty", "-m", "theirs"]);
+        commit_file(&other, "f", "theirs", "theirs");
         git(&other, &["push", "-q", "origin", "task/x"]);
         assert!(!needs_push(&dir).unwrap());
         push_branches(&dir).expect("nothing of ours to send, so the refusal is not hit");
         // A commit of ours on top of theirs-unseen is a real divergence, and is refused loudly.
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "ours"]);
+        commit_file(&work, "f", "ours", "ours");
         assert!(push_branches(&dir).is_err());
+    }
+
+    /// Gap 151 (ENG-3417): tod's own quick-fix commit was refused as diverged
+    /// because origin's branch had since received a merge of main (made on
+    /// GitHub), which the worktree never fetched, though merging was clean.
+    /// The remote's merge commit is now brought in and the push goes through;
+    /// a real conflict still stops with the error naming both sides, the
+    /// checkout untouched, and nothing is forced.
+    #[test]
+    fn origin_having_moved_is_merged_in_when_clean_and_a_conflict_still_stops() {
+        let (tmp, remote, work) = unpushed_fixture();
+        let dir = Workdir::host(&work);
+        commit_file(&work, "a", "1", "node work");
+        push_branches(&dir).unwrap();
+        // Origin's branch gets a merge commit from a side branch (as GitHub's
+        // Update branch makes), with a file the node never touched.
+        let other = tmp.path().join("other");
+        git(tmp.path(), &["clone", "-q", "-b", "task/x", &remote.to_string_lossy(), &other.to_string_lossy()]);
+        git(&other, &["config", "user.email", "o@example.com"]);
+        git(&other, &["config", "user.name", "o"]);
+        git(&other, &["checkout", "-q", "-b", "main-side", "origin/main"]);
+        commit_file(&other, "base-change", "from main", "main moved");
+        git(&other, &["checkout", "-q", "task/x"]);
+        git(&other, &["merge", "-q", "--no-ff", "-m", "Merge main into task/x", "main-side"]);
+        git(&other, &["push", "-q", "origin", "task/x"]);
+        // The node's own commit (the quick fix), made without that merge.
+        commit_file(&work, "b", "fix", "quick fix");
+        let mut synced = Vec::new();
+        push_branches_noting(&dir, &mut synced).expect("a clean merge is no reason to stop");
+        assert_eq!(synced.len(), 1, "{synced:?}");
+        assert!(synced[0].contains("had 2 commit(s) this checkout lacked") && synced[0].contains("merged"), "{synced:?}");
+        let log = git(&remote, &["log", "--format=%s", "task/x"]);
+        assert!(log.contains("quick fix") && log.contains("main moved") && log.contains("Merge main into task/x"), "{log}");
+        assert!(work.join("base-change").exists());
+        assert!(!needs_push(&dir).unwrap());
+        // Nothing moved since: nothing to bring in.
+        let mut synced = Vec::new();
+        push_branches_noting(&dir, &mut synced).unwrap();
+        assert!(synced.is_empty());
+
+        // A real conflict: both sides change `a`.
+        git(&other, &["pull", "-q", "--no-rebase", "--no-edit", "origin", "task/x"]);
+        commit_file(&other, "a", "theirs", "their a");
+        git(&other, &["push", "-q", "origin", "task/x"]);
+        commit_file(&work, "a", "ours", "our a");
+        let before = git(&work, &["rev-parse", "HEAD"]);
+        let err = format!("{:#}", push_branches(&dir).unwrap_err());
+        assert!(err.contains("has diverged from origin/task/x") && err.contains("tod never force-pushes"), "{err}");
+        assert!(err.contains("was not possible"), "{err}");
+        assert_eq!(git(&work, &["rev-parse", "HEAD"]), before, "the checkout is as it was");
+        assert!(git(&work, &["status", "--porcelain"]).is_empty(), "the merge was aborted");
+        assert!(!git(&remote, &["log", "--format=%s", "task/x"]).contains("our a"), "never force-pushed");
     }
 
     /// Seen live (shepherd gap 69, ENG-2157): Reset environment refused with
@@ -3362,8 +3518,8 @@ mod tests {
         git(&work, &["merge", "-q", "--ff-only", "origin/task/x"]);
         assert!(!needs_push(&dir).unwrap());
         // Diverged: a commit of ours, the remote has another since.
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "ours 2"]);
-        git(&other, &["commit", "-q", "--allow-empty", "-m", "theirs 3"]);
+        commit_file(&work, "f", "ours 2", "ours 2");
+        commit_file(&other, "f", "theirs 3", "theirs 3");
         git(&other, &["push", "-q", "origin", "task/x"]);
         git(&work, &["update-ref", "-d", "refs/remotes/origin/task/x"]);
         assert!(needs_push(&dir).unwrap());
@@ -3412,8 +3568,8 @@ mod tests {
         push_branches(&dir).expect("the submodule is behind its remote: nothing of ours to send");
         ensure_work_pushed_in(&dir).unwrap();
         // The submodule diverges.
-        git(&ui, &["commit", "-q", "--allow-empty", "-m", "ui ours"]);
-        git(&sub_seed, &["commit", "-q", "--allow-empty", "-m", "theirs 3"]);
+        commit_file(&ui, "f", "ui ours", "ui ours");
+        commit_file(&sub_seed, "f", "theirs 3", "theirs 3");
         git(&sub_seed, &["push", "-q", "origin", "task/x"]);
         git(&ui, &["update-ref", "-d", "refs/remotes/origin/task/x"]);
         let err = format!("{:#}", push_branches(&dir).unwrap_err());

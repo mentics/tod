@@ -351,11 +351,16 @@ fn a_diverged_branch_stops_the_run_failed_saying_how_to_resolve_it_and_is_never_
     git_in(&workspace, &["push", "-q", "origin", "task/x"]);
     let other = fx.root.join("other");
     git_in(&fx.root, &["clone", "-q", "-b", "task/x", fx.root.join("origin.git").to_str().unwrap(), other.to_str().unwrap()]);
-    git_in(&other, &["commit", "-q", "--allow-empty", "-m", "theirs"]);
+    std::fs::write(other.join("f"), "theirs").unwrap();
+    git_in(&other, &["add", "f"]);
+    git_in(&other, &["commit", "-q", "-m", "theirs"]);
     git_in(&other, &["push", "-q", "origin", "task/x"]);
-    // The agent rebased on purpose: its history no longer has what was pushed.
+    // The agent rebased on purpose: its history no longer has what was pushed,
+    // and its change to the same file does not merge with theirs.
     git_in(&workspace, &["reset", "-q", "--hard", "HEAD~1"]);
-    git_in(&workspace, &["commit", "-q", "--allow-empty", "-m", "ours, rewritten"]);
+    std::fs::write(workspace.join("f"), "ours").unwrap();
+    git_in(&workspace, &["add", "f"]);
+    git_in(&workspace, &["commit", "-q", "-m", "ours, rewritten"]);
     git_in(&workspace, &["update-ref", "-d", "refs/remotes/origin/task/x"]);
 
     let mut sink = |_: LocalEvent| {};
