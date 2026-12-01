@@ -5,7 +5,7 @@
 //!
 //! Routes (every one but `/health` names a user, by `X-Tod-User` or in the
 //! path; both, when given, must agree):
-//! - `GET /health`
+//! - `GET /health` (the contract, and `disk`: free space and the last write that failed for lack of it)
 //! - `POST /cli` — a `tod-cli` command (see [`cli`]).
 //! - `POST /users/<u>/seed` — a snapshot of the user's database.
 //! - `POST /users/<u>/changes` — the app's changes.
@@ -32,6 +32,7 @@
 pub mod answers;
 pub mod broker;
 pub mod cli;
+pub mod disk;
 pub mod flags;
 pub mod github_gate;
 pub mod http;
@@ -259,7 +260,11 @@ impl Server {
         let method = request.method.as_str();
         match segments.as_slice() {
             ["health"] => {
-                let mut response = Response::text(200, serde_json::to_string(&self.contract()).unwrap_or_default());
+                // The contract, plus the disk: a full one is otherwise
+                // only on stderr (see `disk`).
+                let mut body = serde_json::to_value(self.contract()).unwrap_or_default();
+                body["disk"] = disk::status(&self.config.base.join("users"));
+                let mut response = Response::text(200, body.to_string());
                 response.content_type = "application/json";
                 response
             }

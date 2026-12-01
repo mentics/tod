@@ -239,6 +239,22 @@ if command -v pnpm >/dev/null 2>&1; then pnpm store prune >/dev/null 2>&1; fi; \
 if command -v journalctl >/dev/null 2>&1; then journalctl --vacuum-size=50M >/dev/null 2>&1; fi; \
 true";
 
+/// The free bytes `df` reported for `path`, or why its output cannot be read.
+/// An empty output is the sign of a full disk (the process API could not write
+/// its log), so it is named, never "from: ".
+fn free_space_from_df(path: &str, output: &str) -> Result<u64> {
+    if output.trim().is_empty() {
+        bail!(
+            "df {path} printed nothing (exit 0): the sandbox's disk is probably full, so its process API \
+             could not capture the output; check the disk another way (the orchestrator's /health reports \
+             its free space) or free some"
+        );
+    }
+    let kb = parse_df_available_kb(output)
+        .with_context(|| format!("could not read the free space of {path} from df's output: {}", output.trim()))?;
+    Ok(kb * 1024)
+}
+
 /// The free space in KB `df -Pk` reports on its last line.
 pub fn parse_df_available_kb(output: &str) -> Option<u64> {
     output.lines().rev().find(|l| !l.trim().is_empty())?.split_whitespace().nth(3)?.parse().ok()
@@ -1167,9 +1183,7 @@ impl Blaxel {
         if res.exit_code != 0 {
             bail!("df {path} failed: {}", res.output().trim());
         }
-        let kb = parse_df_available_kb(res.output())
-            .with_context(|| format!("could not read the free space of {path} from: {}", res.output().trim()))?;
-        Ok(kb * 1024)
+        free_space_from_df(path, res.output())
     }
 
     /// Fails early when the filesystem holding `path` has less than `needed`
@@ -2016,6 +2030,15 @@ mod http_tests {
         let out = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 1000 400 600 40% /\n";
         assert_eq!(parse_df_available_kb(out), Some(600));
         assert_eq!(parse_df_available_kb("garbage"), None);
+    }
+
+    #[test]
+    fn empty_df_output_names_a_full_disk() {
+        let err = free_space_from_df("/opt/tod-orchestrator", "  \n").unwrap_err().to_string();
+        assert!(err.contains("printed nothing") && err.contains("disk is probably full"), "{err}");
+        let err = free_space_from_df("/x", "garbage").unwrap_err();
+        assert!(format!("{err:#}").contains("garbage"));
+        assert_eq!(free_space_from_df("/", "h\n/dev/sda1 1000 400 600 40% /\n").unwrap(), 600 * 1024);
     }
 
     fn process_reply(exit: i32, out: &str) -> String {

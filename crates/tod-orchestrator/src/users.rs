@@ -54,7 +54,7 @@ impl Users {
             return Ok(data.clone());
         }
         std::fs::create_dir_all(&root).map_err(|e| anyhow!("create {}: {e}", root.display()))?;
-        let store = Arc::new(FleetStore::open(&root).map_err(|e| anyhow!("open {}: {e}", root.display()))?);
+        let store = Arc::new(FleetStore::open_replica(&root).map_err(|e| anyhow!("open {}: {e}", root.display()))?);
         let socket = mutation_socket::start(store.clone(), &root)?;
         eprintln!("tod-orchestrator: opened {}", root.display());
         let data = Arc::new(UserData { root, store, sync_lock: Mutex::new(()), _socket: socket });

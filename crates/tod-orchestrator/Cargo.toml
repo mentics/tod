@@ -20,6 +20,7 @@ path = "src/main.rs"
 [dependencies]
 tod-problems = { path = "../tod-problems" }
 anyhow = "1.0"
+fs2 = "0.4"
 hmac = "0.12"
 sha2 = "0.10"
 rusqlite = "0.37"

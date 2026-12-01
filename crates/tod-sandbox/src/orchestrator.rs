@@ -23,6 +23,36 @@ pub const DATA_DIR: &str = "/data";
 /// the sandbox's own disk, behind a symlink at `/data/users`. What must
 /// outlive the container (the webhook secrets, the wakes) is on the volume.
 pub const LOCAL_DB_DIR: &str = "/var/lib/tod-orchestrator";
+
+/// Free space on the orchestrator's disk below which `/health` calls it low
+/// and a deploy warns (its root is a few GB, shared by every user's database).
+pub const DISK_WARN_FREE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// What a deploy should say about the disk, from a `/health` body: `None` when
+/// it is fine, else the warning (low space, a write that failed for lack of
+/// it, or a disk that could not be measured). An older orchestrator's body has
+/// no disk and says nothing.
+pub fn disk_warning(health_body: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(health_body).ok()?;
+    let disk = v.get("disk")?;
+    if let Some(err) = disk.get("error").and_then(|e| e.as_str()) {
+        return Some(format!("orchestrator disk: {err}"));
+    }
+    let mb = |k: &str| disk.get(k).and_then(|x| x.as_u64()).map(|b| b / (1024 * 1024));
+    let mut parts = Vec::new();
+    if disk.get("low").and_then(|x| x.as_bool()) == Some(true) {
+        parts.push(format!(
+            "only {} MB free of {} MB (warns below {} MB)",
+            mb("free_bytes")?,
+            mb("total_bytes").unwrap_or(0),
+            mb("warn_below_bytes").unwrap_or(DISK_WARN_FREE_BYTES / (1024 * 1024))
+        ));
+    }
+    if let Some(what) = disk.get("last_full").and_then(|l| l.get("what")).and_then(|w| w.as_str()) {
+        parts.push(format!("a write failed for lack of space since it started: {what}"));
+    }
+    (!parts.is_empty()).then(|| format!("orchestrator disk: {}", parts.join("; ")))
+}
 /// The size a new data volume is created with, in MB (it can grow later).
 pub const VOLUME_MB: u32 = 4096;
 const DIR: &str = "/opt/tod-orchestrator";
@@ -241,6 +271,10 @@ pub fn provision(bx: &Blaxel, spec: &Spec, progress: &mut dyn FnMut(&str)) -> Re
         // `{wire, schema, build}` (`tod_store::sync::contract`); an older
         // orchestrator answered `ok`.
         if status == 200 && (body.trim() == "ok" || body.trim_start().starts_with('{')) {
+            // Said on the deploy's own output; a deploy never hides it.
+            if let Some(warning) = disk_warning(&body) {
+                progress(&format!("WARNING: {warning}"));
+            }
             return Ok(url);
         }
         if Instant::now() > deadline {
@@ -410,6 +444,19 @@ mod tests {
             volumes: volumes.iter().map(|v| v.to_string()).collect(),
             node_env: Vec::new(),
         }
+    }
+
+    #[test]
+    fn disk_warning_reads_the_health_body() {
+        assert_eq!(disk_warning("ok"), None);
+        assert_eq!(disk_warning(r#"{"wire":1,"schema":2}"#), None);
+        let fine = r#"{"disk":{"free_bytes":2000000000,"total_bytes":3000000000,"warn_below_bytes":536870912,"low":false,"last_full":null}}"#;
+        assert_eq!(disk_warning(fine), None);
+        let low = r#"{"disk":{"free_bytes":100000000,"total_bytes":3000000000,"warn_below_bytes":536870912,"low":true,"last_full":{"at":1,"what":"append a transcript: No space"}}}"#;
+        let w = disk_warning(low).unwrap();
+        assert!(w.contains("only 95 MB free") && w.contains("append a transcript"), "{w}");
+        let bad = r#"{"disk":{"error":"could not measure"}}"#;
+        assert!(disk_warning(bad).unwrap().contains("could not measure"));
     }
 
     #[test]

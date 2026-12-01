@@ -2,7 +2,7 @@
 
 use crate::agent_traffic::SharedAgentTrafficLog;
 use crate::fleet::command_log::CommandLog;
-use crate::fleet::launch::{FleetLaunch, FleetLaunchError};
+use crate::fleet::launch::{FleetLaunch, FleetLaunchError, UpgradeBackup};
 use crate::fleet::lock::{FleetLock, FleetLockError};
 use crate::fleet::migration::{
     FleetMigrationError, HeldWrites, HeldWritesApplyResult, MigrationMode, StorageMigration,
@@ -121,12 +121,21 @@ impl FleetStore {
         Ok(store)
     }
 
+    /// [`Self::open`] for a replica the apps seed again (the cloud
+    /// orchestrator's per-user databases): a format upgrade makes no
+    /// pre-upgrade backup of it ([`UpgradeBackup::Replica`]).
+    pub fn open_replica(root: impl AsRef<Path>) -> Result<Self, FleetLaunchError> {
+        let store = Self::open_inner(root, true, UpgradeBackup::Replica)?;
+        store.run_launch_hooks(&NoopGuestLiveness)?;
+        Ok(store)
+    }
+
     /// Open the fleet store without running launch-time reattach or the legacy-interview
     /// migration check. The store is immediately usable (reads/writes work normally); the caller
     /// is responsible for calling [`Self::run_launch_hooks`] at some point afterward so stale
     /// agent/shell runtime status eventually gets reconciled.
     pub fn open_without_reattach(root: impl AsRef<Path>) -> Result<Self, FleetLaunchError> {
-        Self::open_inner(root, true)
+        Self::open_inner(root, true, UpgradeBackup::Required)
     }
 
     /// Open without the thread that reloads the read projection after each
@@ -134,18 +143,18 @@ impl FleetStore {
     /// reload rebuilds the whole projection every time, which dominates them.
     #[cfg(test)]
     pub(crate) fn open_without_reload(root: impl AsRef<Path>) -> Result<Self, FleetLaunchError> {
-        let store = Self::open_inner(root, false)?;
+        let store = Self::open_inner(root, false, UpgradeBackup::Required)?;
         store.run_launch_hooks(&NoopGuestLiveness)?;
         Ok(store)
     }
 
-    fn open_inner(root: impl AsRef<Path>, reload: bool) -> Result<Self, FleetLaunchError> {
+    fn open_inner(root: impl AsRef<Path>, reload: bool, backup: UpgradeBackup) -> Result<Self, FleetLaunchError> {
         let paths = FleetPaths::new(root)?;
         // The lock comes first: recovery and migrations write, and only the
         // one store that owns the database may.
         let lock = FleetLock::try_acquire(paths.root()).map_err(map_lock_error)?;
         recover_incomplete_storage_migration(&paths).map_err(FleetLaunchError::Other)?;
-        FleetLaunch::prepare(&paths)?;
+        FleetLaunch::prepare_with(&paths, backup)?;
         // Rows deleted earlier (a pruned sync outbox) left the file large;
         // this owner has the database to itself until the writer opens it.
         crate::fleet::schema::reclaim_free_space(paths.db(), crate::fleet::schema::RECLAIM_THRESHOLD_BYTES)

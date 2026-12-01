@@ -49,7 +49,7 @@ pub use code_editor::{
     open_code_location,
 };
 pub use command_log::{CommandEntry, CommandLog};
-pub use launch::FleetLaunchError;
+pub use launch::{FleetLaunchError, UpgradeBackup};
 pub use migration::{FleetMigrationError, HeldWritesApplyResult, MigrationMode};
 pub use node_actions::{FilesDirectory, ResolvedAgent, ResolvedFiles};
 pub use notices::FleetNoticeHooks;

@@ -31,12 +31,34 @@ pub enum FleetLaunchError {
     Other(#[from] anyhow::Error),
 }
 
+/// Whether a format upgrade first copies the database to
+/// `tod.pre-upgrade.bak`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpgradeBackup {
+    /// The default: the copy is made, and an upgrade that cannot make it
+    /// (no room, no write) stops with the numbers.
+    Required,
+    /// A replica the apps seed again (the cloud orchestrator's per-user
+    /// databases): there is nothing to restore it from but a new seed, and a
+    /// copy the size of the database once filled the orchestrator's disk, so
+    /// none is made. A failed upgrade is still an error.
+    Replica,
+}
+
+/// Free space kept beyond the database's own size when copying it.
+const BACKUP_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Launch-time bootstrap, corruption gates, and format upgrade orchestration.
 pub struct FleetLaunch;
 
 impl FleetLaunch {
     /// Validate the storage root, recover interrupted upgrades, and ensure the store is openable.
     pub fn prepare(paths: &FleetPaths) -> Result<(), FleetLaunchError> {
+        Self::prepare_with(paths, UpgradeBackup::Required)
+    }
+
+    /// [`Self::prepare`] with the pre-upgrade backup policy named.
+    pub fn prepare_with(paths: &FleetPaths, backup: UpgradeBackup) -> Result<(), FleetLaunchError> {
         validate_writable_root(paths)?;
         paths
             .ensure_root()
@@ -60,7 +82,7 @@ impl FleetLaunch {
         }
 
         if version > 0 && version < CURRENT_USER_VERSION {
-            run_format_upgrade(paths)?;
+            run_format_upgrade(paths, backup)?;
             return Ok(());
         }
 
@@ -148,10 +170,20 @@ fn recover_interrupted_format_upgrade(paths: &FleetPaths) -> Result<(), FleetLau
     Ok(())
 }
 
+/// Removes the staging copy and the journal/WAL SQLite keeps beside it, after
+/// a success and after a failure (where it frees the space a half copy took).
+/// One that cannot be removed is said, not ignored.
 fn cleanup_backup_tmp(paths: &FleetPaths) {
     let tmp = paths.pre_upgrade_bak_tmp();
-    if tmp.exists() {
-        let _ = fs::remove_file(tmp);
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut name = tmp.clone().into_os_string();
+        name.push(suffix);
+        let path = std::path::PathBuf::from(name);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => tracing::warn!("could not remove {}: {err}", path.display()),
+        }
     }
 }
 
@@ -183,7 +215,13 @@ fn open_or_create_store(paths: &FleetPaths) -> Result<(), FleetLaunchError> {
     Ok(())
 }
 
-fn run_format_upgrade(paths: &FleetPaths) -> Result<(), FleetLaunchError> {
+fn run_format_upgrade(paths: &FleetPaths, policy: UpgradeBackup) -> Result<(), FleetLaunchError> {
+    if policy == UpgradeBackup::Replica {
+        return schema::open_writer_connection(paths.db()).map(|_| ()).map_err(|err| FleetLaunchError::UpgradeFailed {
+            backup: "none (a replica is seeded again, not restored)".to_string(),
+            reason: err.to_string(),
+        });
+    }
     create_pre_upgrade_backup(paths)?;
     match schema::open_writer_connection(paths.db()) {
         Ok(_) => {
@@ -204,23 +242,49 @@ fn run_format_upgrade(paths: &FleetPaths) -> Result<(), FleetLaunchError> {
 }
 
 fn create_pre_upgrade_backup(paths: &FleetPaths) -> Result<(), FleetLaunchError> {
+    create_pre_upgrade_backup_needing(paths, backup_space_needed(paths.db()))
+}
+
+/// [`create_pre_upgrade_backup`] with the space it requires given (tests ask
+/// for more than any disk has).
+fn create_pre_upgrade_backup_needing(paths: &FleetPaths, needed: u64) -> Result<(), FleetLaunchError> {
     let backup = paths.pre_upgrade_bak();
     let tmp = paths.pre_upgrade_bak_tmp();
-    if tmp.exists() {
-        let _ = fs::remove_file(&tmp);
+    let fail = |reason: String| FleetLaunchError::BackupFailed { backup: backup.display().to_string(), reason };
+    cleanup_backup_tmp(paths);
+    // The copy is as big as the database: say so before starting rather than
+    // fill the disk (the orchestrator's did, and every write failed after).
+    match fs2::available_space(paths.root()) {
+        Ok(free) if free < needed => {
+            return Err(fail(format!(
+                "only {} MB free on {}, {} MB needed to copy the database",
+                free / (1024 * 1024),
+                paths.root().display(),
+                needed.div_ceil(1024 * 1024)
+            )));
+        }
+        Ok(_) => {}
+        Err(err) => return Err(fail(format!("could not read the free space of {}: {err}", paths.root().display()))),
     }
     // Nothing else is running yet and the app waits on this, so copy in one
     // step: the throttled `backup_database` takes ~200 KB/s, so a few hundred
     // MB outlasted the app's 60s wait for the daemon.
-    schema::copy_database(paths.db(), &tmp).map_err(|err| FleetLaunchError::BackupFailed {
-        backup: backup.display().to_string(),
-        reason: err.to_string(),
-    })?;
-    fs::rename(&tmp, backup).map_err(|err| FleetLaunchError::BackupFailed {
-        backup: backup.display().to_string(),
-        reason: err.to_string(),
-    })?;
-    Ok(())
+    let copied = schema::copy_database(paths.db(), &tmp)
+        .map_err(|err| fail(format!("{err:#}")))
+        .and_then(|()| fs::rename(&tmp, backup).map_err(|err| fail(err.to_string())));
+    if copied.is_err() {
+        // A half copy is never left: it is what a full disk is made of.
+        cleanup_backup_tmp(paths);
+    }
+    copied
+}
+
+/// Bytes a copy of the database at `db` needs: the file, its write-ahead log,
+/// and a margin.
+fn backup_space_needed(db: &Path) -> u64 {
+    let len = |p: &Path| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let wal = db.with_file_name(format!("{}-wal", db.file_name().and_then(|n| n.to_str()).unwrap_or("tod.db")));
+    len(db) + len(&wal) + BACKUP_MARGIN_BYTES
 }
 
 fn map_corrupt_store(paths: &FleetPaths) -> impl FnOnce(anyhow::Error) -> FleetLaunchError + '_ {
@@ -371,6 +435,51 @@ mod tests {
         fs::create_dir_all(paths.pre_upgrade_bak_tmp()).unwrap();
         let err = FleetLaunch::prepare(&paths).unwrap_err();
         assert!(matches!(err, FleetLaunchError::BackupFailed { .. }));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn old_db(name: &str) -> (std::path::PathBuf, FleetPaths) {
+        let root = temp_root(name);
+        fs::create_dir_all(&root).unwrap();
+        let paths = FleetPaths::new(&root).unwrap();
+        let conn = Connection::open(paths.db()).unwrap();
+        schema::install_v1_schema_for_test(&conn).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        drop(conn);
+        (root, paths)
+    }
+
+    #[test]
+    fn backup_without_room_names_free_and_needed_and_leaves_nothing() {
+        let (root, paths) = old_db("no-room");
+        // A leftover from an earlier attempt, with its journal.
+        fs::write(paths.pre_upgrade_bak_tmp(), b"half").unwrap();
+        fs::write(root.join("tod.pre-upgrade.bak.tmp-journal"), b"j").unwrap();
+        let err = create_pre_upgrade_backup_needing(&paths, u64::MAX).unwrap_err();
+        let FleetLaunchError::BackupFailed { reason, .. } = &err else { panic!("{err:?}") };
+        assert!(reason.contains("MB free") && reason.contains("MB needed"), "{reason}");
+        assert!(!paths.pre_upgrade_bak_tmp().exists());
+        assert!(!root.join("tod.pre-upgrade.bak.tmp-journal").exists());
+        assert!(!paths.pre_upgrade_bak().exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn failed_copy_removes_its_tmp_and_journal() {
+        let (root, paths) = old_db("copy-fails");
+        fs::create_dir_all(paths.pre_upgrade_bak_tmp()).unwrap();
+        fs::write(root.join("tod.pre-upgrade.bak.tmp-journal"), b"j").unwrap();
+        assert!(create_pre_upgrade_backup(&paths).is_err());
+        assert!(!root.join("tod.pre-upgrade.bak.tmp-journal").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_replica_upgrades_without_a_backup() {
+        let (root, paths) = old_db("replica");
+        FleetLaunch::prepare_with(&paths, UpgradeBackup::Replica).unwrap();
+        assert_eq!(schema::peek_user_version(paths.db()).unwrap(), CURRENT_USER_VERSION);
+        assert!(!paths.pre_upgrade_bak().exists() && !paths.pre_upgrade_bak_tmp().exists());
         let _ = fs::remove_dir_all(root);
     }
 }
