@@ -83,6 +83,23 @@ pub fn turn_limit(data_root: &std::path::Path) -> Result<u32> {
 /// repository (tracked, or untracked and not ignored), at most [`MAX_FILES`],
 /// in the order the output first names them.
 pub fn named_files(cwd: &Workdir, output: &str) -> Result<Vec<String>> {
+    let candidates = candidate_paths(output);
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args: Vec<&str> = vec!["ls-files", "--cached", "--others", "--exclude-standard", "--"];
+    args.extend(candidates.iter().map(String::as_str));
+    let listed = cwd.git(&args).context("find which files the failing output names")?;
+    let present: std::collections::HashSet<&str> = listed.lines().collect();
+    Ok(candidates.into_iter().filter(|c| present.contains(c.as_str())).take(MAX_FILES).collect())
+}
+
+/// The words of `output` that could be repository-relative paths, in order,
+/// without repeats. A word that leaves the repository (`../x`, `a/../../b`),
+/// is absolute, or is a pattern is not one: `git ls-files` refuses a pathspec
+/// outside the repository ("is outside repository"), and one such word in a
+/// review finding's prose once stopped the whole node.
+fn candidate_paths(output: &str) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
     for token in output.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | '`' | ',' | ';' | '=' | '<' | '>' | '[' | ']')) {
         let mut token = token.trim_start_matches("./").trim_start_matches("a/").trim_start_matches("b/");
@@ -98,7 +115,7 @@ pub fn named_files(cwd: &Workdir, output: &str) -> Result<Vec<String>> {
         if token.len() < 3 || token.len() > 200 || !(token.contains('/') || token.contains('.')) {
             continue;
         }
-        if token.chars().any(|c| matches!(c, '*' | '?' | '[' | '\\' | ':')) || token.starts_with('/') || token.starts_with('-') {
+        if token.chars().any(|c| matches!(c, '*' | '?' | '[' | '\\' | ':')) || token.starts_with('/') || token.starts_with('-') || token.starts_with('~') || token.starts_with('$') || token.split('/').any(|part| part == "..") {
             continue;
         }
         if !candidates.iter().any(|c| c == token) {
@@ -108,14 +125,7 @@ pub fn named_files(cwd: &Workdir, output: &str) -> Result<Vec<String>> {
             break;
         }
     }
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut args: Vec<&str> = vec!["ls-files", "--cached", "--others", "--exclude-standard", "--"];
-    args.extend(candidates.iter().map(String::as_str));
-    let listed = cwd.git(&args).context("find which files the failing output names")?;
-    let present: std::collections::HashSet<&str> = listed.lines().collect();
-    Ok(candidates.into_iter().filter(|c| present.contains(c.as_str())).take(MAX_FILES).collect())
+    candidates
 }
 
 /// The part of the branch's change (committed against where it left the
@@ -373,4 +383,20 @@ pub fn mock_turn(access: &impl super::mock::Access, node_id: Uuid, _conversation
     let open = access.read(|conn| quick_fixes::open_for_node(conn, node_id))?;
     anyhow::ensure!(open.is_some(), "no quick fix is open for node {node_id}");
     Ok("Mock: a quick fix changes no code.".to_string())
+}
+
+#[cfg(test)]
+mod candidate_path_tests {
+    use super::candidate_paths;
+
+    #[test]
+    fn words_that_leave_the_repository_are_not_candidates() {
+        // From ENG-3129's review finding text: `../..` made `git ls-files` fail
+        // with "'../..' is outside repository" and stopped the node failed.
+        let found = candidate_paths(
+            "see ../.. and ../compose/db.yml, $WORKSPACE_DIR/flagship/x.sh, ~/.zshrc, a/../../b.txt; \
+             fix flagship/scripts/dev/check_local_postgres.sh:12:3 and compose/paradedb.yml",
+        );
+        assert_eq!(found, vec!["flagship/scripts/dev/check_local_postgres.sh".to_string(), "compose/paradedb.yml".to_string()]);
+    }
 }
