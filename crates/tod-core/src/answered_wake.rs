@@ -30,6 +30,77 @@ pub const ATTEMPTS: usize = 3;
 /// The wait before each retry (after the first attempt, the second).
 pub const BACKOFF: [Duration; ATTEMPTS - 1] = [Duration::from_secs(20), Duration::from_secs(60)];
 
+/// The wait after the first, second, ... failed cycle before the daemon tries
+/// that node again (gap 148). A cycle is [`ATTEMPTS`] tries, each of which may
+/// wake (bill) a sandbox, and the daemon ticks every 5 seconds: without this
+/// a wake that keeps failing starts a new cycle every tick. The last step
+/// repeats.
+pub const COOLDOWN: [Duration; 5] = [
+    Duration::from_secs(60),
+    Duration::from_secs(2 * 60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(10 * 60),
+    Duration::from_secs(30 * 60),
+];
+
+/// What a failed cycle was for, so the cooldown ends when something new
+/// happens: a changed stop row, or a newer answer or move.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Failed {
+    since: i64,
+    kind: String,
+    acted_at: i64,
+    failures: usize,
+    until_ms: i64,
+}
+
+/// Per-node cooldown after failed wake cycles (gap 148). The one guard every
+/// tick-driven wake goes through.
+#[derive(Debug, Default)]
+pub struct WakeCooldown {
+    nodes: std::collections::HashMap<Uuid, Failed>,
+}
+
+impl WakeCooldown {
+    /// How long the next failed cycle for this stop would cool the node down,
+    /// for the failure text ("tod will try again in ...").
+    pub fn next_delay(&self, node: Uuid, since: i64, kind: &str, acted_at: i64) -> Duration {
+        let failures = self.current(node, since, kind, acted_at).map_or(0, |f| f.failures);
+        COOLDOWN[failures.min(COOLDOWN.len() - 1)]
+    }
+
+    fn current(&self, node: Uuid, since: i64, kind: &str, acted_at: i64) -> Option<&Failed> {
+        self.nodes.get(&node).filter(|f| f.since == since && f.kind == kind && acted_at <= f.acted_at)
+    }
+
+    /// Whether the node is cooling down after a failed cycle for this same
+    /// stop and answer; a changed row or a newer answer or move is new.
+    pub fn is_cooling(&self, node: Uuid, since: i64, kind: &str, acted_at: i64, now_ms: i64) -> bool {
+        self.current(node, since, kind, acted_at).is_some_and(|f| now_ms < f.until_ms)
+    }
+
+    /// A cycle failed: cool down for the next step.
+    pub fn failed(&mut self, node: Uuid, since: i64, kind: &str, acted_at: i64, now_ms: i64) {
+        let failures = self.current(node, since, kind, acted_at).map_or(0, |f| f.failures);
+        let wait = COOLDOWN[failures.min(COOLDOWN.len() - 1)];
+        self.nodes.insert(
+            node,
+            Failed {
+                since,
+                kind: kind.to_string(),
+                acted_at,
+                failures: failures + 1,
+                until_ms: now_ms + wait.as_millis() as i64,
+            },
+        );
+    }
+
+    /// A wake was delivered: forget the node's failures.
+    pub fn succeeded(&mut self, node: Uuid) {
+        self.nodes.remove(&node);
+    }
+}
+
 /// Puts a failed wake on the node: its run row says the runner failed, with
 /// what failed, so the task panel shows it and offers Resume.
 pub fn record_failure(fleet: &FleetStore, node: Uuid, what: &str, err: &anyhow::Error) -> Result<()> {
@@ -47,6 +118,7 @@ pub fn wake_with_retries(
     wake: &mut dyn FnMut() -> Result<()>,
     backoff: &[Duration],
     sleep: &mut dyn FnMut(Duration),
+    retry_in: Duration,
 ) -> Result<()> {
     let mut last = None;
     for attempt in 0..ATTEMPTS {
@@ -64,7 +136,10 @@ pub fn wake_with_retries(
         }
     }
     let err = last.expect("at least one attempt");
-    let what = format!("waking the node's supervisor after your answer or move, {ATTEMPTS} tries");
+    let what = format!(
+        "waking the node's supervisor after your answer or move, {ATTEMPTS} tries (tod will try again in {} minutes unless the node changes; Resume retries now)",
+        retry_in.as_secs().div_ceil(60)
+    );
     if let Err(rec) = record_failure(fleet, node, &what, &err) {
         return Err(err.context(format!("(and the failure could not be recorded on the node: {rec:#})")));
     }
@@ -217,6 +292,7 @@ mod tests {
             },
             &BACKOFF,
             &mut |d| slept.push(d),
+            Duration::from_secs(120),
         )
         .unwrap_err();
         assert_eq!(tries, ATTEMPTS);
@@ -226,6 +302,7 @@ mod tests {
         let row = fleet.read(|c| tod_store::run_state::get(c, node)).unwrap().unwrap();
         assert_eq!(row.reason_kind, kind::FAILED, "{row:?}");
         assert!(row.reason_text.contains("blaxel unreachable"), "{row:?}");
+        assert!(row.reason_text.contains("try again in 2 minutes"), "{row:?}");
         assert!(!owed(&fleet, node), "the failure is the user's now, not retried forever");
 
         let (fleet, node, _root) = fresh();
@@ -240,10 +317,39 @@ mod tests {
             },
             &BACKOFF,
             &mut |_| {},
+            Duration::from_secs(60),
         )
         .unwrap();
         assert_eq!(tries, 2);
         let row = fleet.read(|c| tod_store::run_state::get(c, node)).unwrap().unwrap();
         assert_eq!(row.reason_kind, kind::SEND_BACK_LOOP, "nothing recorded on success");
+    }
+
+    /// Gap 148: a failed cycle cools the node down, growing per failure, and
+    /// the cooldown ends on a success, a changed row or a newer answer.
+    #[test]
+    fn a_failed_cycle_cools_the_node_down_with_growing_waits() {
+        let node = Uuid::new_v4();
+        let mut c = WakeCooldown::default();
+        assert!(!c.is_cooling(node, 1, "k", 5, 0));
+        let mut now = 0;
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            waits.push(c.next_delay(node, 1, "k", 5));
+            c.failed(node, 1, "k", 5, now);
+            assert!(c.is_cooling(node, 1, "k", 5, now + 1), "every tick inside the wait is skipped");
+            let until = c.nodes[&node].until_ms;
+            assert!(!c.is_cooling(node, 1, "k", 5, until));
+            now = until;
+        }
+        assert_eq!(waits.iter().map(|d| d.as_secs() / 60).collect::<Vec<_>>(), vec![1, 2, 5, 10, 30, 30, 30]);
+        c.failed(node, 1, "k", 5, 0);
+        assert!(c.is_cooling(node, 1, "k", 5, 30_000));
+        assert!(!c.is_cooling(node, 2, "k", 5, 1), "a changed stop row is new");
+        assert!(!c.is_cooling(node, 1, "other", 5, 1));
+        assert!(!c.is_cooling(node, 1, "k", 6, 1), "a newer answer or move is new");
+        assert_eq!(c.next_delay(node, 1, "k", 6), COOLDOWN[0], "and starts the schedule over");
+        c.succeeded(node);
+        assert!(!c.is_cooling(node, 1, "k", 5, 1));
     }
 }

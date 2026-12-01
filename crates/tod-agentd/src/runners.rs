@@ -134,6 +134,11 @@ struct Inner {
     waking: Mutex<HashSet<Uuid>>,
     /// The last wake delivered to each supervised node (gap 147).
     woken: Mutex<HashMap<Uuid, DeliveredWake>>,
+    /// Cooldown after failed wake cycles, per node (gap 148).
+    wake_cooldown: Mutex<tod_core::answered_wake::WakeCooldown>,
+    /// The GitHub re-check failures last logged (gap 149), so an unchanged
+    /// set is not logged again every 12 minutes.
+    last_github_probe_failures: Mutex<Vec<String>>,
 }
 
 /// How often the reconciler sweeps waits nothing serves.
@@ -331,6 +336,8 @@ impl Runners {
                 last_github_recheck: std::sync::atomic::AtomicI64::new(0),
                 waking: Mutex::new(HashSet::new()),
                 woken: Mutex::new(HashMap::new()),
+                wake_cooldown: Mutex::new(Default::default()),
+                last_github_probe_failures: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -826,9 +833,18 @@ impl Runners {
         let root = self.inner.store.paths().root().to_path_buf();
         let probe = |t: &tod_core::github_tool_request::Target| tod_core::github_tool_request::read_target(&root, t);
         match tod_core::decision_recheck::sweep_github(&self.inner.store, &probe) {
-            Ok(withdrawn) => {
-                for d in &withdrawn {
+            Ok(sweep) => {
+                for d in &sweep.withdrawn {
                     tracing::info!(node = %d.node_id, request = %d.id, "withdrew a request about a GitHub read that works again");
+                }
+                // Gap 149: a probe that fails leaves its request pending; say
+                // why, once per distinct set, not every 12 minutes.
+                let mut last = self.inner.last_github_probe_failures.lock().expect("probe failures");
+                if sweep.unreadable != *last {
+                    for line in &sweep.unreadable {
+                        tracing::warn!("a request about a failing GitHub read stays pending, tod's own read still fails: {line}");
+                    }
+                    *last = sweep.unreadable;
                 }
             }
             Err(err) => tracing::error!("re-checking the requests about a failing GitHub read failed: {err:#}"),
@@ -1025,6 +1041,15 @@ impl Runners {
             if !self.wake_is_owed(&stop) {
                 continue;
             }
+            if self.inner.wake_cooldown.lock().expect("wake cooldown").is_cooling(
+                node,
+                stop.since,
+                &stop.kind,
+                stop.acted_at,
+                now,
+            ) {
+                continue;
+            }
             if !self.inner.waking.lock().expect("waking set").insert(node) {
                 continue;
             }
@@ -1045,6 +1070,13 @@ impl Runners {
             tracing::warn!(%node, kind = %stop.kind, owed_ms = now - stop.acted_at, "a supervised run stopped for the user has been answered or moved; waking its supervisor");
             let inner = self.inner.clone();
             let delivered = DeliveredWake { at: now, since: stop.since, kind: stop.kind.clone() };
+            let acted_at = stop.acted_at;
+            let retry_in = self.inner.wake_cooldown.lock().expect("wake cooldown").next_delay(
+                node,
+                stop.since,
+                &stop.kind,
+                stop.acted_at,
+            );
             std::thread::spawn(move || {
                 let store = inner.store.clone();
                 let root = store.paths().root().to_path_buf();
@@ -1058,13 +1090,22 @@ impl Runners {
                     },
                     &tod_core::answered_wake::BACKOFF,
                     &mut std::thread::sleep,
+                    retry_in,
                 );
                 match result {
                     Ok(_) => {
+                        inner.wake_cooldown.lock().expect("wake cooldown").succeeded(node);
                         inner.woken.lock().expect("woken map").insert(node, delivered);
                     }
                     Err(err) => {
-                        tracing::error!(%node, "could not wake the supervisor of an answered or moved node; it is recorded on the node: {err:#}");
+                        inner.wake_cooldown.lock().expect("wake cooldown").failed(
+                            node,
+                            delivered.since,
+                            &delivered.kind,
+                            acted_at,
+                            now_ms(),
+                        );
+                        tracing::error!(%node, retry_in_s = retry_in.as_secs(), "could not wake the supervisor of an answered or moved node; it is recorded on the node and not retried until then: {err:#}");
                     }
                 }
                 inner.waking.lock().expect("waking set").remove(&node);
@@ -3260,6 +3301,40 @@ mod tests {
         // A changed row (a new stop) wakes it too.
         assert!(fx.runners.wake_is_owed(&AnsweredStop { since: 300, ..stop.clone() }));
         assert!(fx.runners.wake_is_owed(&AnsweredStop { kind: "permission".into(), ..stop.clone() }));
+    }
+
+    /// Gap 148: a wake cycle that failed is not started again on the next
+    /// tick; the node cools down.
+    #[test]
+    fn a_failed_wake_cycle_is_not_restarted_every_tick() {
+        use tod_core::run_state::{kind, record};
+        use tod_store::run_state::{Draft, Phase};
+        let fx = fixture();
+        move_to_sandbox(&fx);
+        let store = &fx.runners.inner.store;
+        record(
+            store,
+            fx.node,
+            Draft {
+                phase: Phase::Stopped,
+                reason_kind: kind::SEND_BACK_LOOP.into(),
+                reason_text: "x".into(),
+                resumable_by: tod_store::run_state::RESUMABLE_BY_YOU.into(),
+            },
+            "supervisor:node-1",
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        tod_core::lifecycle::set_lifecycle(store, fx.node, "active").unwrap();
+        store.writer().flush().unwrap();
+        store.reload_if_stale().unwrap();
+        let stop = tod_core::run_state::answered_supervisor_stops(store).unwrap().remove(0);
+        fx.runners.inner.wake_cooldown.lock().unwrap().failed(fx.node, stop.since, &stop.kind, stop.acted_at, now_ms());
+        fx.runners.wake_answered_supervisors();
+        assert!(fx.runners.inner.waking.lock().unwrap().is_empty(), "cooling down: no new cycle");
+        fx.runners.inner.wake_cooldown.lock().unwrap().succeeded(fx.node);
+        fx.runners.wake_answered_supervisors();
+        assert!(fx.runners.inner.waking.lock().unwrap().contains(&fx.node));
     }
 
     #[test]
