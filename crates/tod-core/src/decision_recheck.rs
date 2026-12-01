@@ -141,6 +141,17 @@ pub fn github_cause(decision: &Decision) -> Option<github_tool_request::Target> 
     github_tool_request::target(&text)
 }
 
+/// What [`sweep_github`] did: the requests withdrawn, and why each probe that
+/// failed did (gap 149), so a re-check that keeps failing (no GitHub
+/// credential, a 401 on tod's own token) is visible. Sorted, so the daemon can
+/// log an unchanged set once.
+#[derive(Debug, Default)]
+pub struct GithubSweep {
+    pub withdrawn: Vec<Decision>,
+    /// One line per request left pending: its id, the pull request, the reason.
+    pub unreadable: Vec<String>,
+}
+
 /// Withdraw each pending request whose cause is a GitHub read, once `probe`
 /// (tod's own read of the pull request it names; never an agent) succeeds, so
 /// it is not rate limited and not failing. The node's run continues as for an
@@ -151,13 +162,15 @@ pub fn github_cause(decision: &Decision) -> Option<github_tool_request::Target> 
 pub fn sweep_github(
     fleet: &FleetStore,
     probe: &dyn Fn(&github_tool_request::Target) -> Result<(), String>,
-) -> Result<Vec<Decision>> {
+) -> Result<GithubSweep> {
     let pending = fleet.read(|conn| DecisionRepo::new(conn).list_pending())?;
     let mut done = Vec::new();
     let mut errors = Vec::new();
+    let mut unreadable = Vec::new();
     for d in pending {
         let Some(target) = github_cause(&d) else { continue };
-        if probe(&target).is_err() {
+        if let Err(reason) = probe(&target) {
+            unreadable.push(format!("{} ({target}): {reason}", tod_store::interview::short_id(d.id)));
             continue;
         }
         let detail = format!(
@@ -170,8 +183,9 @@ pub fn sweep_github(
             Err(err) => errors.push(format!("{}: {err:#}", tod_store::interview::short_id(d.id))),
         }
     }
+    unreadable.sort();
     if errors.is_empty() {
-        Ok(done)
+        Ok(GithubSweep { withdrawn: done, unreadable })
     } else {
         anyhow::bail!("could not withdraw {} request(s) whose GitHub cause cleared: {}", errors.len(), errors.join("; "))
     }
@@ -374,6 +388,21 @@ mod tests {
         Err("API rate limit exceeded".into())
     }
 
+    /// Gap 149: a probe that fails keeps the request pending and says why.
+    #[test]
+    fn a_failing_probe_is_reported_not_dropped() {
+        let (fleet, node) = fleet_with_node();
+        waits_on_request(&fleet, node);
+        let id = ask_text(&fleet, node, REASON_BROKEN, RATE);
+        let probe = |_: &github_tool_request::Target| Err::<(), _>("no GitHub credential is configured".to_string());
+        let sweep = sweep_github(&fleet, &probe).unwrap();
+        assert!(sweep.withdrawn.is_empty());
+        assert_eq!(pending(&fleet), vec![id]);
+        assert_eq!(sweep.unreadable.len(), 1, "{sweep:?}");
+        assert!(sweep.unreadable[0].contains("no GitHub credential is configured"), "{sweep:?}");
+        assert!(sweep.unreadable[0].contains(&tod_store::interview::short_id(id)), "{sweep:?}");
+    }
+
     /// Gap 146: a rate-limited request stayed pending eight hours after the
     /// limit reset. Once tod itself reads the pull request it is withdrawn,
     /// noted on the Activity, and the run it held continues.
@@ -382,10 +411,10 @@ mod tests {
         let (fleet, node) = fleet_with_node();
         waits_on_request(&fleet, node);
         let id = ask_text(&fleet, node, REASON_BROKEN, RATE);
-        assert!(sweep_github(&fleet, &unreadable).unwrap().is_empty(), "still rate limited for tod too");
+        assert!(sweep_github(&fleet, &unreadable).unwrap().withdrawn.is_empty(), "still rate limited for tod too");
         assert_eq!(pending(&fleet), vec![id]);
         assert!(crate::run_state::stale_request_waits(&fleet).unwrap().is_empty());
-        let done = sweep_github(&fleet, &readable).unwrap();
+        let done = sweep_github(&fleet, &readable).unwrap().withdrawn;
         assert_eq!(done.iter().map(|d| d.id).collect::<Vec<_>>(), vec![id]);
         assert!(pending(&fleet).is_empty());
         let notes = fleet.read(|c| Ok(tod_store::node_timeline::TimelineRepo::new(c).list(node)?)).unwrap();
@@ -407,7 +436,7 @@ mod tests {
         for t in texts {
             ask_text(&fleet, node, REASON_ACCESS, t);
         }
-        assert!(sweep_github(&fleet, &readable).unwrap().is_empty());
+        assert!(sweep_github(&fleet, &readable).unwrap().withdrawn.is_empty());
         assert_eq!(pending(&fleet).len(), 3);
     }
 
@@ -425,7 +454,7 @@ mod tests {
             probed.set(probed.get() + 1);
             Ok(())
         };
-        assert!(sweep_github(&fleet, &probe).unwrap().is_empty());
+        assert!(sweep_github(&fleet, &probe).unwrap().withdrawn.is_empty());
         assert_eq!(probed.get(), 0, "nothing to check, nothing read");
         assert_eq!(pending(&fleet).len(), 4);
     }
@@ -458,16 +487,16 @@ mod tests {
             REASON_BROKEN,
             "gh run view 123 failed: HTTP 403: API rate limit exceeded for user ID 5 (https://api.github.com/repos/Cofactr/x/actions/runs/123)",
         );
-        assert!(sweep_github(&fleet, &rate_limit_probe((0, 2_000), 1_000)).unwrap().is_empty(), "exhausted before reset");
+        assert!(sweep_github(&fleet, &rate_limit_probe((0, 2_000), 1_000)).unwrap().withdrawn.is_empty(), "exhausted before reset");
         assert_eq!(pending(&fleet), vec![id]);
-        let done = sweep_github(&fleet, &rate_limit_probe((4_000, 2_000), 1_000)).unwrap();
+        let done = sweep_github(&fleet, &rate_limit_probe((4_000, 2_000), 1_000)).unwrap().withdrawn;
         assert_eq!(done.len(), 1);
         assert!(pending(&fleet).is_empty());
         let notes = fleet.read(|c| Ok(tod_store::node_timeline::TimelineRepo::new(c).list(node)?)).unwrap();
         assert!(notes.iter().any(|e| e.title == GITHUB_NOTE_TITLE), "{notes:?}");
         // The reset passing alone clears it too.
         let id2 = ask_text(&fleet, node, REASON_BROKEN, "gh run view 5: API rate limit exceeded (api.github.com)");
-        assert_eq!(sweep_github(&fleet, &rate_limit_probe((0, 900), 1_000)).unwrap()[0].id, id2);
+        assert_eq!(sweep_github(&fleet, &rate_limit_probe((0, 900), 1_000)).unwrap().withdrawn[0].id, id2);
     }
 
     #[test]
@@ -493,12 +522,12 @@ mod tests {
             seen.borrow_mut().push(t.clone());
             Err("still 404".to_string())
         };
-        assert!(sweep_github(&fleet, &probe).unwrap().is_empty());
+        assert!(sweep_github(&fleet, &probe).unwrap().withdrawn.is_empty());
         assert_eq!(pending(&fleet).len(), 2);
         let seen = seen.into_inner();
         assert!(seen.contains(&Target::Run { owner: "Cofactr".into(), repo: "x".into(), run_id: 777 }), "{seen:?}");
         assert!(seen.contains(&Target::Repo { owner: "Cofactr".into(), repo: "y".into() }), "{seen:?}");
-        let mut ids: Vec<Uuid> = sweep_github(&fleet, &readable).unwrap().iter().map(|d| d.id).collect();
+        let mut ids: Vec<Uuid> = sweep_github(&fleet, &readable).unwrap().withdrawn.iter().map(|d| d.id).collect();
         ids.sort();
         let mut want = vec![run, repo];
         want.sort();
