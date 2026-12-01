@@ -59,6 +59,36 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
         },
         "escalate" => {
             let options: Vec<String> = args.get_all("--option").into_iter().map(str::to_string).collect();
+            // Escalating is the path that reaches the user: one tool's GitHub
+            // failure that the app's own access disproves is answered with the
+            // fallbacks instead (`tod_core::github_tool_request`).
+            let asked = inv
+                .client()
+                .read(|conn| DecisionRepo::new(conn).get(decision))?
+                .ok_or_else(|| anyhow::anyhow!("request {} not found", short_id(decision)))?;
+            let text = [
+                asked.question.as_str(),
+                &asked.brief.need,
+                &asked.brief.command,
+                &asked.brief.error,
+                &asked.brief.tried.join("\n"),
+                args.get("--brief").unwrap_or(""),
+            ]
+            .join("\n");
+            let tool_reason = matches!(asked.reason.as_str(), "broken" | "access");
+            if let Some(why) = crate::decisions::github_tool_refusal(
+                &inv,
+                asked.node_id,
+                asked.protocol.as_deref(),
+                &asked.reason,
+                &text,
+                !tool_reason,
+            )? {
+                anyhow::bail!(
+                    "not escalated: {why}\n\nAnswer the request yourself with `triage answer` (or convert it), telling the \
+                     asking session to read it another way."
+                );
+            }
             Op::Escalate {
                 decision,
                 conversation,

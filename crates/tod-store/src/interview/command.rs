@@ -35,6 +35,11 @@ pub enum InterviewCommand {
         text: String,
     },
 
+    /// Add an entry to a node's timeline (its Activity). `tod-cli decisions ask`
+    /// leaves one for each request it refuses as a GitHub rate limit, which is
+    /// the count that bounds the refusal.
+    RecordTimeline { entry: crate::node_timeline::TimelineEntry },
+
     // ── Conversation ────────────────────────────────────────────────────
     /// Start a conversation about `focus` with a caller-chosen id.
     CreateConversation {
@@ -1055,6 +1060,10 @@ pub fn execute(
             }
             let note = crate::fleet::repos::task::TaskRepo::new(conn).append_note(*node_id, text)?;
             Ok(json!({ "id": note.id.to_string() }))
+        }
+        InterviewCommand::RecordTimeline { entry } => {
+            crate::node_timeline::TimelineRepo::new(conn).record(entry)?;
+            Ok(json!({ "id": entry.id.to_string() }))
         }
         InterviewCommand::RecordWait { node_id, wait } => {
             let wait = crate::waits::WaitRepo::new(conn).create(*node_id, wait)?;

@@ -59,7 +59,9 @@ own access reads what the agent could not, so such a request should not reach
 you. If one reaches you worded as another reason (`other`, `risk`), it is the
 same: answer it with the fallbacks (`gh`, `git` in the checkout, `tod-cli pr`;
 for a rate limit, wait for the reset) and never escalate it. Escalate only when
-the failure is a credential or access the user must fix.
+the failure is a credential or access the user must fix. `escalate` itself is
+refused for such a request when the app's own access reads the pull request the
+request names, with the fallbacks in the error.
 
 ## Wording a brief
 

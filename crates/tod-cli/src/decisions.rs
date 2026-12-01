@@ -175,6 +175,59 @@ fn refuse_babysitter_request(inv: &Invocation, node: Uuid, protocol: Option<&str
     }
 }
 
+/// The error to send an agent whose request is one tool's GitHub failure
+/// ([`tod_core::github_tool_request`]), if it is. A rate limit's refusal is
+/// recorded on the node's Activity, and the count of those bounds it: past an
+/// hour (or twelve refusals) the request is let through to the user. With
+/// `proven_only`, only a 404 or 5xx the app's own access disproves counts (a
+/// triage session's escalation, whose text is a judgment).
+pub(crate) fn github_tool_refusal(
+    inv: &Invocation,
+    node: Uuid,
+    protocol: Option<&str>,
+    reason: &str,
+    text: &str,
+    proven_only: bool,
+) -> anyhow::Result<Option<String>> {
+    use tod_core::github_tool_request as gtr;
+    if proven_only {
+        return Ok(gtr::proven(text, &|pr| tod_reads_pull(inv, pr)).map(|r| r.text));
+    }
+    let refused_at: Vec<i64> = inv.client().read(|conn| {
+        Ok(tod_store::node_timeline::TimelineRepo::new(conn)
+            .list(node)?
+            .into_iter()
+            .filter(|e| e.kind == tod_store::node_timeline::KIND_NOTE && e.title == gtr::REFUSAL_NOTE_TITLE)
+            .map(|e| e.at)
+            .collect())
+    })?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default();
+    let Some(refusal) = gtr::refusal(reason, text, &|pr| tod_reads_pull(inv, pr), now, &refused_at) else {
+        return Ok(None);
+    };
+    if refusal.rate_limit {
+        let lifecycle = inv
+            .client()
+            .read(|conn| Ok(tod_store::fleet::repos::task::TaskRepo::new(conn).get_node(&node.to_string())?))?
+            .map(|n| n.lifecycle)
+            .unwrap_or_default();
+        let mut entry = tod_store::node_timeline::TimelineEntry::new(
+            node,
+            tod_store::node_timeline::KIND_NOTE,
+            &lifecycle,
+            gtr::REFUSAL_NOTE_TITLE,
+            false,
+            format!("A {} session's request was refused: GitHub is rate limiting, which resets by itself.", protocol.unwrap_or("agent")),
+        );
+        entry.at = now;
+        inv.client().interview(InterviewCommand::RecordTimeline { entry })?;
+    }
+    Ok(Some(refusal.text))
+}
+
 /// Whether tod's own GitHub access reads `pr`: the proof that a failure an
 /// agent reports is its tool's. `Err` says why tod could not (no credential,
 /// 404 for tod too, rate limited), and the request then reaches the user.
@@ -362,9 +415,12 @@ fn ask(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
         );
     }
     // The orchestrator filing one of the app's own stop questions is not
-    // an agent that may be repeating itself.
+    // an agent that may be repeating itself. It runs in no conversation: an
+    // agent session (which has one) with the variable set is still an agent,
+    // and every guard applies to it.
     let mut guard_reask = true;
-    if let Ok(kind) = std::env::var(tod_core::stop_questions::KIND_ENV)
+    if conversation_id.is_none()
+        && let Ok(kind) = std::env::var(tod_core::stop_questions::KIND_ENV)
         && tod_core::stop_questions::is_kind(Some(&kind))
     {
         protocol = Some(kind);
@@ -381,9 +437,9 @@ fn ask(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
             anyhow::bail!("{why}");
         }
         // One tool's GitHub read failing (a connector's 404, a rate limit) is
-        // not the user's: refused back, with tod's own read as the proof.
+        // not the user's: refused back, with the app's own read as the proof.
         let text = [question.as_str(), &brief.need, &brief.command, &brief.error, &brief.tried.join("\n"), &brief.after].join("\n");
-        if let Some(why) = tod_core::github_tool_request::refusal(&reason, &text, &|pr| tod_reads_pull(inv, pr)) {
+        if let Some(why) = github_tool_refusal(inv, node, protocol.as_deref(), &reason, &text, false)? {
             anyhow::bail!("{why}");
         }
         refuse_babysitter_request(inv, node, protocol.as_deref(), &question)?;
