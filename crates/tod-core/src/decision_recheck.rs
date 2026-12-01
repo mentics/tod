@@ -15,7 +15,11 @@
 //! for a judgment (intent, risk, a missing rule, a conflict, anything other),
 //! the stop questions about failures, a budget or a sleeping sandbox, and the
 //! bot-silence and permission requests are left alone: a deploy changes none of
-//! their causes. Only a request on a node whose run will start again is
+//! their causes. So is a request whose text says the cause is outside tod and a
+//! person's to clear ([`github_tool_request::needs_a_person`]: an expired
+//! login or refresh token, a change in another repository awaiting review or
+//! merge): withdrawing those made the agent file the same request again at
+//! every deploy under a new id and a new "waiting since" (gap 150). Only a request on a node whose run will start again is
 //! withdrawn ([`run_will_continue`]): on a stopped (budget, failed), paused or
 //! never-started node nothing would ask again, and the request, often one only
 //! the user can answer (an expired SSO login), would be lost (gap 118). The configuration stop question (`supervisor:config`, "Fixed,
@@ -48,6 +52,11 @@ pub fn cause_can_be_fixed_by_a_deploy(decision: &Decision) -> bool {
         // The autopilot withdraws it itself once the check stops failing the
         // same way ([`crate::check_unrelated`]).
         Some(p) if p == crate::check_unrelated::PROTOCOL => false,
+        // A person's expired login or a change in another repository awaiting
+        // their review is not something tod provides: a deploy cannot fix it,
+        // and withdrawing it only made the agent file it again under a new id
+        // and a new "waiting since" (gap 150: ENG-3294, ENG-2287).
+        _ if github_tool_request::needs_a_person(&github_tool_request::request_text(decision)) => false,
         _ => [REASON_BROKEN, REASON_ACCESS, REASON_CAPABILITY].contains(&decision.reason.as_str()),
     }
 }
@@ -361,6 +370,26 @@ mod tests {
         record_run(&fleet, node, Phase::Working, crate::run_state::kind::WORKING);
         ask(&fleet, node, REASON_ACCESS, "verify");
         assert_eq!(sweep(&fleet, later()).unwrap().len(), 1);
+    }
+
+    /// Gap 150: requests only a person can clear were withdrawn at every deploy
+    /// and re-filed under a new id; a missing tod tool still is re-examined.
+    #[test]
+    fn a_request_whose_cause_is_outside_tod_is_not_withdrawn_by_a_deploy() {
+        let (fleet, node) = fleet_with_node();
+        waits_on_request(&fleet, node);
+        let login = ask_text(
+            &fleet,
+            node,
+            REASON_ACCESS,
+            "A fresh Flagship prod login for the test user (joel+synthetic@cofactr.com): the stored refresh token expired 2026-11-26",
+        );
+        let merge = ask_text(&fleet, node, REASON_BROKEN, "digikey-api cannot authenticate to prod-kb; it needs kb#2914 merged");
+        let tool = ask_text(&fleet, node, REASON_BROKEN, "db-query: aws CLI not found");
+        let done: Vec<Uuid> = sweep(&fleet, later()).unwrap().into_iter().map(|d| d.id).collect();
+        assert_eq!(done, vec![tool]);
+        let left = pending(&fleet);
+        assert!(left.contains(&login) && left.contains(&merge), "{left:?}");
     }
 
     fn ask_text(fleet: &FleetStore, node: Uuid, reason: &str, question: &str) -> Uuid {

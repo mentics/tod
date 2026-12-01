@@ -72,7 +72,41 @@ const CREDENTIAL: &[&str] = &[
     "permission denied",
     "no token",
     "token not configured",
+    "refresh token",
+    "login expired",
+    "expired login",
+    "session expired",
+    "credential expired",
+    "credentials expired",
+    "fresh login",
+    "fresh prod login",
 ];
+
+/// Words that say the cause is a change in another repository or a pull
+/// request that a person must review or merge. Only meaningful together with a
+/// reference to that change ([`names_a_change`]).
+const PERSON_REVIEWS: &[&str] = &["merge", "merged", "merging", "review", "reviewed", "approve", "approved", "approval"];
+
+/// Whether `lower` names a pull request or a change in another repository
+/// (`kb#2914`, `owner/repo#12`, "pull request 12", "PR 12").
+fn names_a_change(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let hash = lower.match_indices('#').any(|(at, _)| {
+        at > 0 && bytes[at - 1].is_ascii_alphanumeric() && bytes.get(at + 1).is_some_and(|b| b.is_ascii_digit())
+    });
+    hash || lower.contains("pull request") || contains_word(lower, "pr")
+}
+
+/// Whether the cause `text` describes is outside tod and only a person can
+/// clear it: a login, token or credential of theirs that expired or was
+/// rejected ([`CREDENTIAL`]), or a change in another repository that needs
+/// their review or merge. A deploy of tod changes neither, so the deploy sweep
+/// ([`crate::decision_recheck`]) leaves such a request pending.
+pub fn needs_a_person(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    CREDENTIAL.iter().any(|w| contains_word(&lower, w))
+        || (names_a_change(&lower) && PERSON_REVIEWS.iter().any(|w| contains_word(&lower, w)))
+}
 
 /// Whole words and names that say the failing thing is GitHub's: `gh`, a
 /// GitHub host, a GitHub connector or MCP tool, GitHub's own error text. A
@@ -531,6 +565,21 @@ mod tests {
         }
         assert_eq!(ask("intent", CONNECTOR, &ok), None);
         assert_eq!(ask("other", RATE, &ok), None);
+    }
+
+    #[test]
+    fn causes_only_a_person_can_clear_are_told_from_tod_faults() {
+        for t in [
+            "the stored refresh token expired 2026-11-26",
+            "needs kb#2914 merged",
+            "waiting for Cofactr/kb pull request 2914 to be reviewed",
+            "aws sso login required",
+        ] {
+            assert!(needs_a_person(t), "{t}");
+        }
+        for t in ["db-query: aws CLI not found", "tod-cli: command not found", "the review command fails with exit 2", "assorted failures"] {
+            assert!(!needs_a_person(t), "{t}");
+        }
     }
 
     #[test]
