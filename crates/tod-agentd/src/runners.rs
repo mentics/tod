@@ -891,8 +891,22 @@ impl Runners {
             }
         };
         let now = now_ms();
-        for wait in stale {
-            let node = wait.node;
+        // A run stopped for the user, who has since answered a request or moved
+        // the node (gap 134): nothing else restarts it.
+        let answered = match tod_core::run_state::answered_stops(&self.inner.store) {
+            Ok(answered) => answered,
+            Err(err) => {
+                tracing::error!("could not look for stopped runs the user has answered: {err:#}");
+                Vec::new()
+            }
+        };
+        let waits = stale
+            .into_iter()
+            .map(|w| (w.node, w.since, "the run waits on a request that is gone; continuing".to_string()))
+            .chain(answered.into_iter().map(|a| {
+                (a.node, a.since, format!("the run stopped ({}) and the user has answered or moved the node since; continuing", a.kind))
+            }));
+        for (node, since, why) in waits {
             {
                 let slots = self.inner.slots.lock().expect("runner slots");
                 if let Some(slot) = slots.get(&node)
@@ -912,7 +926,7 @@ impl Runners {
                 Ok(RunnerPlace::Local) => {}
                 // Not this daemon's run: its supervisor owns it.
                 Ok(RunnerPlace::Supervisor) => {
-                    tracing::error!(%node, age_ms = now - wait.since, "a run in a sandbox waits on a request that is gone; only its supervisor can continue it");
+                    tracing::error!(%node, age_ms = now - since, "a run in a sandbox waits on a request that is gone; only its supervisor can continue it");
                     continue;
                 }
                 Err(err) => {
@@ -920,9 +934,9 @@ impl Runners {
                     continue;
                 }
             }
-            tracing::warn!(%node, age_ms = now - wait.since, "the run waits on a request that is gone; continuing");
+            tracing::warn!(%node, age_ms = now - since, "{why}");
             if let Err(err) = self.start_auto(node) {
-                tracing::error!(%node, "could not continue a run whose request is gone: {err:#}");
+                tracing::error!(%node, "could not continue a run whose request is gone or stop was answered: {err:#}");
             }
         }
     }
@@ -2674,6 +2688,83 @@ mod tests {
             assert_ne!(row.reason_kind, kind::REQUEST, "{how}: {row:?}");
             assert!(!stale(), "{how}");
         }
+    }
+
+    /// Gap 134: the send-back loop guard stopped a run and filed a request; the
+    /// user answered "Send it back anyway" and the node moved, but the run
+    /// stayed stopped for hours because only request outcomes were continued.
+    /// Any answer given after a stop the user settles continues the run, and
+    /// one given before it, or on a run the user paused, does not.
+    #[test]
+    fn a_run_stopped_by_the_send_back_loop_guard_continues_once_the_user_answers() {
+        use tod_core::run_state::{kind, record};
+        use tod_store::interview::InterviewCommand;
+        use tod_store::run_state::{Draft, Phase};
+        let stopped = |fx: &Fixture, reason_kind: &str| {
+            record(
+                &fx.runners.inner.store,
+                fx.node,
+                Draft {
+                    phase: Phase::Stopped,
+                    reason_kind: reason_kind.into(),
+                    reason_text: "refused a third send-back".into(),
+                    resumable_by: tod_store::run_state::RESUMABLE_BY_YOU.into(),
+                },
+                "local",
+            )
+            .unwrap();
+        };
+        let ask_and_answer = |fx: &Fixture| {
+            let store = &fx.runners.inner.store;
+            let asked = store
+                .interview(
+                    "agent",
+                    InterviewCommand::AskDecision {
+                        node_id: fx.node,
+                        conversation_id: None,
+                        protocol: Some(tod_store::send_back::LOOP_PROTOCOL.into()),
+                        decision: tod_store::decisions::NewDecision {
+                            question: "Send it back anyway?".into(),
+                            options: vec!["Send it back anyway".into(), "Keep it here".into()],
+                            ..Default::default()
+                        },
+                    },
+                )
+                .unwrap();
+            let decision_id: Uuid = asked["id"].as_str().unwrap().parse().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            store.interview("user", InterviewCommand::AnswerDecision { decision_id, option: Some(1), text: None }).unwrap();
+            store.reload_if_stale().unwrap();
+        };
+        let row = |fx: &Fixture| fx.runners.inner.store.read(|c| tod_store::run_state::get(c, fx.node)).unwrap().unwrap();
+
+        // Either answer, "keep it here" included, continues the run.
+        let fx = fixture();
+        let store = &fx.runners.inner.store;
+        stopped(&fx, kind::SEND_BACK_LOOP);
+        fx.runners.resume_stale_request_waits();
+        assert_eq!(row(&fx).reason_kind, kind::SEND_BACK_LOOP, "nothing answered yet: left alone");
+        ask_and_answer(&fx);
+        assert_eq!(tod_core::run_state::answered_stops(store).unwrap().len(), 1);
+        fx.runners.resume_stale_request_waits();
+        // Started again (fails here for want of media, and says so).
+        assert_ne!(row(&fx).reason_kind, kind::SEND_BACK_LOOP, "{:?}", row(&fx));
+        assert!(tod_core::run_state::answered_stops(store).unwrap().is_empty());
+
+        // An answer given before the stop does not continue it.
+        let fx = fixture();
+        ask_and_answer(&fx);
+        std::thread::sleep(Duration::from_millis(5));
+        stopped(&fx, kind::SEND_BACK_LOOP);
+        fx.runners.resume_stale_request_waits();
+        assert_eq!(row(&fx).reason_kind, kind::SEND_BACK_LOOP);
+
+        // The user's own pause is never continued by an answer.
+        let fx = fixture();
+        stopped(&fx, kind::PAUSED);
+        ask_and_answer(&fx);
+        fx.runners.resume_stale_request_waits();
+        assert_eq!(row(&fx).reason_kind, kind::PAUSED);
     }
 
     #[test]

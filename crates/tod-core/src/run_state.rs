@@ -74,6 +74,31 @@ pub mod kind {
     /// The user's Check now found the stopped reason no longer true.
     pub const CHECKED: &str = "checked";
 
+    /// The stopped reasons a user's answer to a request, or a move of the node
+    /// (the state chip, `tod-cli lifecycle set`, "Send it back anyway"), is
+    /// the way forward from: every stop a run's own reasoning made for the
+    /// user to settle ([`crate::autopilot::NeedsHuman`]). Never the user's own
+    /// pause or stop, their "leave it", a spent budget (Resume renews it) or a
+    /// failure (retried on its own terms).
+    pub fn resumes_on_user_move(kind: &str) -> bool {
+        matches!(
+            kind,
+            NO_PLAN
+                | EVALUATION_STUCK
+                | PR_BLOCKED
+                | PR_STUCK
+                | PERMISSION
+                | NO_PROGRESS
+                | LOOPING
+                | REVIEW_NOT_CONVERGING
+                | CHECK_BROKEN
+                | CHECKS_NOT_CONVERGING
+                | CHECKS_UNFIXED
+                | LOST_WORK
+                | SEND_BACK_LOOP
+        )
+    }
+
     /// The stopped reasons that are about the phase's work or its gate, so a
     /// gate check that is now clear or has moved the node on can make them
     /// untrue. Never the user's own pause or stop, a failed agent or runner,
@@ -378,6 +403,50 @@ pub fn stale_request_waits(fleet: &FleetStore) -> Result<Vec<StaleRequestWait>> 
             .filter(|r| asking.get(&r.node_id).is_none_or(|a| a.waiting_since.is_none()))
             .map(|r| StaleRequestWait { node: r.node_id, since: r.since })
             .collect())
+    })
+}
+
+/// A stopped run the user has since answered or moved (gap 134): its row says
+/// stopped for the user, and after it began the user answered one of the node's
+/// requests (the `send_back_loop` request's "Send it back anyway" or "Keep it
+/// here", a permission) or moved the node's state. Nothing else restarts such
+/// a run, so the daemon continues it, which rewrites the row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnsweredStop {
+    pub node: Uuid,
+    /// The stop's kind (`kind::*`).
+    pub kind: String,
+    /// When the row began (ms).
+    pub since: i64,
+    /// The later of the latest answer and the node's last state change (ms).
+    pub acted_at: i64,
+}
+
+/// The local runner's stopped rows whose node was answered or moved after the
+/// stop. `now - acted_at` of the oldest is the statistic that shows the fault
+/// sooner: it should always be about one daemon tick. Only `local` rows: a
+/// supervisor's are its own to continue.
+pub fn answered_stops(fleet: &FleetStore) -> Result<Vec<AnsweredStop>> {
+    fleet.read(|conn| {
+        let mut out = Vec::new();
+        for row in tod_store::run_state::list_stopped(conn)? {
+            if row.writer != LOCAL_WRITER || !kind::resumes_on_user_move(&row.reason_kind) {
+                continue;
+            }
+            let node = tod_store::outline::uuid_blob::uuid_to_blob(row.node_id);
+            let answered: Option<i64> = conn.query_row(
+                "SELECT MAX(a.answered_at) FROM decision_answers a JOIN decisions d ON d.id = a.decision_id
+                 WHERE d.node_id = ?1",
+                rusqlite::params![node],
+                |r| r.get(0),
+            )?;
+            let moved = tod_store::phase::PhaseRepo::new(conn).stay_started_at(row.node_id)?;
+            let acted_at = answered.into_iter().chain(moved).max();
+            if let Some(acted_at) = acted_at.filter(|at| *at > row.since) {
+                out.push(AnsweredStop { node: row.node_id, kind: row.reason_kind, since: row.since, acted_at });
+            }
+        }
+        Ok(out)
     })
 }
 
