@@ -30,6 +30,9 @@ pub const FETCH_RETRY_BACKOFF: &[std::time::Duration] = &[
     std::time::Duration::from_millis(250),
     std::time::Duration::from_millis(750),
     std::time::Duration::from_millis(2000),
+    // A dropped connection to the remote often outlasts a few seconds.
+    std::time::Duration::from_millis(5000),
+    std::time::Duration::from_millis(10000),
 ];
 
 /// Whether git's stderr says a fetch lost a race with another git process on
@@ -786,5 +789,40 @@ mod retry_tests {
         retry_ref_lock_race(&["fetch"], &[Duration::ZERO; 3], || { calls += 1; Ok(out(1, "couldn't find remote ref")) }).unwrap();
         retry_ref_lock_race(&["push"], &[Duration::ZERO; 3], || { calls += 1; Ok(out(1, "cannot lock ref")) }).unwrap();
         assert_eq!(calls, 2);
+    }
+
+    const DROPPED: &str = "Connection to github.com closed by remote host.\nfatal: Could not read from remote repository.";
+
+    #[test]
+    fn a_dropped_ssh_connection_is_retried_then_succeeds() {
+        let mut calls = 0;
+        let r = retry_ref_lock_race(&["fetch", "--quiet", "--no-recurse-submodules", "origin"], &[Duration::ZERO; 5], || {
+            calls += 1;
+            Ok(if calls == 3 { out(0, "") } else { out(128, DROPPED) })
+        })
+        .unwrap();
+        assert!(r.status.success());
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn a_dropped_ssh_connection_that_persists_is_returned_named() {
+        let mut calls = 0;
+        let r = retry_ref_lock_race(&["fetch", "origin"], &[Duration::ZERO; 5], || { calls += 1; Ok(out(128, DROPPED)) }).unwrap();
+        assert_eq!(calls, 6);
+        assert!(String::from_utf8_lossy(&r.stderr).contains("closed by remote host"));
+    }
+
+    #[test]
+    fn an_ssh_auth_refusal_or_missing_repository_is_not_retried() {
+        for stderr in [
+            "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+            "ERROR: Repository not found.\nfatal: Could not read from remote repository.",
+            "Host key verification failed.\nfatal: Could not read from remote repository.",
+        ] {
+            let mut calls = 0;
+            retry_ref_lock_race(&["fetch", "origin"], &[Duration::ZERO; 5], || { calls += 1; Ok(out(128, stderr)) }).unwrap();
+            assert_eq!(calls, 1, "{stderr}");
+        }
     }
 }

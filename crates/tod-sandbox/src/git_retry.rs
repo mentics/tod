@@ -10,7 +10,7 @@ pub const LOCK_RACE_MARKERS: [&str; 2] = ["cannot lock ref", "Unable to create"]
 
 /// Stderr fragments of a transient network failure: TLS receive errors, DNS,
 /// timeouts, resets, a pack cut short, a failed RPC (curl 56/28), HTTP 5xx.
-pub const NETWORK_MARKERS: [&str; 18] = [
+pub const NETWORK_MARKERS: [&str; 26] = [
     "GnuTLS recv error",
     "GnuTLS send error",
     "SSL_read",
@@ -29,6 +29,16 @@ pub const NETWORK_MARKERS: [&str; 18] = [
     "error: 502",
     "error: 503",
     "error: 504",
+    // ssh transport (a dev container fetching over ssh): the server or a
+    // middlebox dropped the connection (shepherd gap 135).
+    "closed by remote host",
+    "Connection closed by",
+    "kex_exchange_identification",
+    "ssh_exchange_identification",
+    "Broken pipe",
+    "Network is unreachable",
+    "Temporary failure in name resolution",
+    "Could not resolve hostname",
 ];
 
 pub fn is_ref_lock_race(stderr: &str) -> bool {
@@ -56,7 +66,9 @@ pub const FETCH_RETRY_SH: &str = r#"tod_fetch_retry() {
       *"GnuTLS recv error"*|*"GnuTLS send error"*|*"SSL_read"*|*"SSL_connect"*|*"Could not resolve host"*|\
       *"Connection timed out"*|*"Connection reset"*|*"Operation timed out"*|*"early EOF"*|*"RPC failed"*|\
       *"curl 56"*|*"curl 28"*|*"unexpected disconnect"*|*"The remote end hung up unexpectedly"*|\
-      *"error: 500"*|*"error: 502"*|*"error: 503"*|*"error: 504"*) ;;
+      *"error: 500"*|*"error: 502"*|*"error: 503"*|*"error: 504"*|\
+      *"closed by remote host"*|*"Connection closed by"*|*"kex_exchange_identification"*|*"ssh_exchange_identification"*|\
+      *"Broken pipe"*|*"Network is unreachable"*|*"Temporary failure in name resolution"*|*"Could not resolve hostname"*) ;;
       *) return "$_rc" ;;
     esac
     [ "$_w" = x ] && return "$_rc"

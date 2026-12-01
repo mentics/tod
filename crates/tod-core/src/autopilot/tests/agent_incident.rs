@@ -402,3 +402,32 @@ fn a_probe_that_goes_through_resumes_the_parked_nodes_one_after_another() {
     }
     incident::set_enabled(false);
 }
+
+const GIT_DROPPED: &str = "refresh the remote refs of /home/vscode/w/flagship (git fetch origin): git fetch --quiet --no-recurse-submodules origin failed: Connection to github.com closed by remote host.\nfatal: Could not read from remote repository.";
+
+/// Shepherd gap 135: one dropped connection to github.com stopped a node
+/// `failed` for the user. It waits and looks again, with the error named; only
+/// an outage that outlasts every wait is the user's; a refusal never waits.
+#[test]
+fn a_git_connection_that_drops_waits_for_a_retry_and_a_refusal_fails_at_once() {
+    for enabled in [true, false] {
+        incident::set_enabled(enabled);
+        let fx = setup();
+        let mut pilot = node_pilot(&fx, fx.node);
+        for attempt in 1..=5 {
+            let outcome = pilot.git_transport_failed(&fx.fleet, &anyhow::anyhow!(GIT_DROPPED)).unwrap();
+            let what = waiting_what(&outcome);
+            assert!(what.contains("closed by remote host") && what.contains(&format!("{attempt} of 5")), "{what}");
+        }
+        let end = pilot.git_transport_failed(&fx.fleet, &anyhow::anyhow!(GIT_DROPPED));
+        assert!(end.unwrap_err().to_string().contains("closed by remote host"));
+        incident::set_enabled(false);
+    }
+    for refused in [
+        "git fetch origin failed: git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+        "git fetch origin failed: ERROR: Repository not found.\nfatal: Could not read from remote repository.",
+    ] {
+        assert!(super::super::git_transport_error(&anyhow::anyhow!(refused)).is_none(), "{refused}");
+    }
+    assert!(super::super::git_transport_error(&anyhow::anyhow!(GIT_DROPPED)).is_some());
+}

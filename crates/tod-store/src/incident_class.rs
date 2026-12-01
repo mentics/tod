@@ -265,6 +265,20 @@ pub fn is_wrong_environment(error: &str) -> bool {
 }
 
 /// Classifies `error` seen at `source`.
+/// The remote a failed git call could not reach, when its output says the
+/// transport failed (a dropped connection, a name that did not resolve, a
+/// timeout, a 5xx) rather than the remote refusing it: `github` for github.com.
+/// Auth, a missing repository or ref, and conflicts are not here.
+pub fn git_transport_failure(error: &str, lower: &str) -> Option<String> {
+    if !lower.contains("git ") || !tod_sandbox::git_retry::is_transient_network_error(error) {
+        return None;
+    }
+    if lower.contains("github.com") {
+        return Some("github".into());
+    }
+    Some(host_of(error).unwrap_or_else(|| "git-remote".into()))
+}
+
 pub fn classify(source: Source, error: &str) -> Classification {
     if is_wrong_environment(error) {
         return Classification { kind: Kind::Work, signature: String::new(), summary: String::new() };
@@ -340,6 +354,15 @@ pub fn classify(source: Source, error: &str) -> Classification {
 
     if github && (crate::github::is_transient_message(error) || has(&lower, &["github is unavailable"])) {
         return named(Kind::ServiceDown, "github", "GitHub unreachable");
+    }
+    // A git fetch, clone or push whose connection to the remote failed
+    // (shepherd gap 135): the remote or the network, never the node's work.
+    if let Some(key) = git_transport_failure(error, &lower) {
+        return Classification {
+            kind: Kind::ServiceDown,
+            signature: format!("service_down:{key}"),
+            summary: format!("{key} unreachable by git"),
+        };
     }
     match postgres_failure(&lower) {
         Some(PgTarget::Remote) => return named(Kind::ServiceDown, "postgres", "A Postgres database refuses connections from here"),
@@ -582,6 +605,23 @@ mod tests {
     fn kinds_round_trip_through_their_names() {
         for kind in [Kind::CiInfra, Kind::Auth, Kind::ServiceDown, Kind::Provider, Kind::ToolBroken, Kind::Work] {
             assert_eq!(Kind::parse(kind.as_str()), Some(kind));
+        }
+    }
+
+    #[test]
+    fn a_git_call_whose_connection_drops_is_github_service_down_and_a_refusal_is_not() {
+        let dropped = "refresh the remote refs of /home/vscode/w/flagship (in workspace-dev-app-1) (git fetch origin): git fetch --quiet --no-recurse-submodules origin failed: Connection to github.com closed by remote host.\nfatal: Could not read from remote repository.";
+        for source in [Source::Tool, Source::Other, Source::Github] {
+            let c = classify(source, dropped);
+            assert_eq!((c.kind, c.signature.as_str()), (Kind::ServiceDown, "service_down:github"), "{source:?}");
+            assert!(c.kind.parks());
+        }
+        for refused in [
+            "git fetch origin failed: git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+            "git fetch origin failed: ERROR: Repository not found.\nfatal: Could not read from remote repository.",
+            "git fetch origin failed: fatal: couldn't find remote ref main",
+        ] {
+            assert_ne!(classify(Source::Tool, refused).kind, Kind::ServiceDown, "{refused}");
         }
     }
 }

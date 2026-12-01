@@ -60,7 +60,9 @@ tod_fetch_retry() {
       *"GnuTLS recv error"*|*"GnuTLS send error"*|*"SSL_read"*|*"SSL_connect"*|*"Could not resolve host"*|\
       *"Connection timed out"*|*"Connection reset"*|*"Operation timed out"*|*"early EOF"*|*"RPC failed"*|\
       *"curl 56"*|*"curl 28"*|*"unexpected disconnect"*|*"The remote end hung up unexpectedly"*|\
-      *"error: 500"*|*"error: 502"*|*"error: 503"*|*"error: 504"*) ;;
+      *"error: 500"*|*"error: 502"*|*"error: 503"*|*"error: 504"*|\
+      *"closed by remote host"*|*"Connection closed by"*|*"kex_exchange_identification"*|*"ssh_exchange_identification"*|\
+      *"Broken pipe"*|*"Network is unreachable"*|*"Temporary failure in name resolution"*|*"Could not resolve hostname"*) ;;
       *) return "$_rc" ;;
     esac
     [ "$_w" = x ] && return "$_rc"

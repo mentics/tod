@@ -685,6 +685,17 @@ pub struct Autopilot {
 pub const PR_POLL: Duration = Duration::from_secs(60);
 /// After waiting this long the pull request is read [`PR_SLOW_FACTOR`] times
 /// less often.
+/// Waits on one node's git-transport outage before it is the user's
+/// ([`Autopilot::git_transport_failed`]): at 2, 4, 8, ... minutes.
+const GIT_TRANSPORT_RETRIES: u32 = 5;
+
+/// The git transport failure `err` carries, if it is one: its text names a git
+/// call and a transient network cause ([`tod_store::incident_class::git_transport_failure`]).
+fn git_transport_error(err: &anyhow::Error) -> Option<String> {
+    let text = format!("{err:#}");
+    tod_store::incident_class::git_transport_failure(&text, &text.to_lowercase())
+}
+
 const PR_SLOW_AFTER: Duration = Duration::from_secs(60 * 60);
 const PR_SLOW_FACTOR: u32 = 5;
 /// On a busy base branch the pull request is behind again minutes after a
@@ -1008,6 +1019,10 @@ impl Autopilot {
                     let outcome = self.files_busy(fleet, &err)?;
                     return self.finish(outcome);
                 }
+                Err(err) if git_transport_error(&err).is_some() => {
+                    let outcome = self.git_transport_failed(fleet, &err)?;
+                    return self.finish(outcome);
+                }
                 other => other?,
             };
             let pending = if progress.pending_action.as_ref().is_some_and(|request| {
@@ -1048,6 +1063,10 @@ impl Autopilot {
         match self.run_steps(fleet, agent, hook) {
             Err(err) if tod_store::fleet::worktree::is_lock_busy(&err) => {
                 let outcome = self.files_busy(fleet, &err)?;
+                self.finish(outcome)
+            }
+            Err(err) if git_transport_error(&err).is_some() => {
+                let outcome = self.git_transport_failed(fleet, &err)?;
                 self.finish(outcome)
             }
             other => other,
@@ -1604,6 +1623,42 @@ impl Autopilot {
     /// looks again.
     fn files_busy(&self, fleet: &FleetStore, err: &anyhow::Error) -> Result<Outcome> {
         self.wait_for_files(fleet, format!("another node is still making its files: {err:#}"))
+    }
+
+    /// A git call against the remote (a fetch, clone or push) failed on the
+    /// transport: the connection dropped, a name did not resolve, a timeout or
+    /// a 5xx (shepherd gap 135; `Workdir` already retried it with backoff).
+    /// That is the network's or the remote's, not this node's: it is an
+    /// incident signature (`service_down`), so the run waits and looks again
+    /// with the error named, and parks with the others once a second node
+    /// has it. After [`GIT_TRANSPORT_RETRIES`] waits on one outage it is the
+    /// user's after all, with the error. Auth, a missing ref and conflicts
+    /// never come here ([`git_transport_error`]).
+    fn git_transport_failed(&mut self, fleet: &FleetStore, err: &anyhow::Error) -> Result<Outcome> {
+        use tod_store::incidents::Verdict;
+        let error = format!("{err:#}");
+        let observed = crate::incident::observe(
+            fleet,
+            self.node,
+            tod_store::incident_class::Source::Tool,
+            "a git call against the remote",
+            &error,
+        )?;
+        if observed.verdict == Verdict::Parked
+            && let Some(parking) = crate::incident::parking(fleet, self.node)?
+        {
+            return Ok(crate::incident::parked_outcome(&parking));
+        }
+        let attempt = observed.attempt.max(self.state.git_transport_waits + 1);
+        if attempt <= GIT_TRANSPORT_RETRIES {
+            self.state.git_transport_waits = attempt;
+            let due_at_ms = state::now_ms() + 60_000i64 * (1i64 << attempt.min(5));
+            return Ok(Outcome::Waiting {
+                what: format!("git could not reach the remote ({attempt} of {GIT_TRANSPORT_RETRIES} retries): {error}"),
+                due_at_ms,
+            });
+        }
+        Err(anyhow::anyhow!("{error}"))
     }
 
     /// An agent turn failed with `error`. A failure other nodes have too (the

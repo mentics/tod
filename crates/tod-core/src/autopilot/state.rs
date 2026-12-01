@@ -70,6 +70,11 @@ pub struct AutopilotState {
     /// Retained across wakes, cleared when a turn succeeds.
     #[serde(default)]
     pub acp_quota_retries: AcpQuotaRetries,
+    /// Waits already spent on a git-transport outage
+    /// ([`super::Autopilot::git_transport_failed`]); kept across wakes, so the
+    /// count holds with the incident switch off, and cleared by the user.
+    #[serde(default)]
+    pub git_transport_waits: u32,
     /// The user asked for the next run's agent to start a new session
     /// instead of continuing or reopening one; the run clears it as it
     /// starts ([`super::Autopilot::new`]).
@@ -443,6 +448,7 @@ impl AutopilotState {
             workflow_wait: None,
             quota_after_push: None,
             acp_quota_retries: AcpQuotaRetries::default(),
+            git_transport_waits: 0,
             fresh_session: false,
             loops: LoopCounters::default(),
             pending_groups: None,
@@ -487,6 +493,7 @@ impl AutopilotState {
         state.outcome = None;
         state.quota_after_push = None;
         state.acp_quota_retries = AcpQuotaRetries::default();
+        state.git_transport_waits = 0;
         state.save(data_root, node)
     }
 
