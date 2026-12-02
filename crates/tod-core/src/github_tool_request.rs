@@ -79,17 +79,31 @@ const CREDENTIAL: &[&str] = &[
     "credential expired",
     "credentials expired",
     "fresh login",
+    // Gap 152: a missing scope or permission, a read-only login, a key the
+    // person has not supplied.
+    "workflow scope",
+    "lacks the",
+    "iam:passrole",
+    "not authorized",
+    "read-only login",
+    "read-only prod",
+    "datadog_api_key",
+    "datadog_app_key",
     "fresh prod login",
 ];
 
 /// Signatures of a tod tool failing (a command missing, a shim refusing, an
 /// environment variable unset). A deploy can fix these, so they win over every
 /// other word in the request: an "aws sso login" hint next to "aws CLI not
-/// found" is still tod's.
+/// found" is still tod's. Each is the *message* a failing tool prints
+/// (`tod-cli: error ...`, `db-query: ...`, `<tool>: command not found`), never
+/// a command line an agent echoed ("I ran `tod-cli db psql`"): the bare tool
+/// name is not one, since an expired login's request that echoes the command
+/// that hit it is the person's (gap 152: 020e2928, 1c308d7b, 2abf23ee).
 const TOD_TOOL_FAILURE: &[&str] = &[
     "db-query:",
-    "tod-cli",
-    "tod-sandbox",
+    "tod-cli:",
+    "tod-sandbox:",
     "command not found",
     "not found (required",
     "aws cli not found",
@@ -671,6 +685,13 @@ mod tests {
             "needs kb#2914 merged",
             "waiting for Cofactr/kb pull request 2914 to be reviewed",
             "aws sso login required",
+            // Gap 152: the other live phrasings (cd5da19b, ec7967de, 93dfaf37, 86a90086).
+            "gh push refused: the token lacks the workflow scope, needed to change .github/workflows",
+            "the role is not authorized to perform iam:PassRole on the task execution role",
+            "the read-only prod-kb login cannot run the migration; need a writable login",
+            "DATADOG_API_KEY and DATADOG_APP_KEY must be set for the monitor lookup",
+            // Gap 152: an expired login whose text echoes a command is still the person's.
+            "AWS SSO expired; `tod-cli db psql prod-kb` needs a fresh aws sso login",
             "kb#2851 is still open as a draft",
             "digikey-api must authenticate to prod-kb and cannot until kb#2914 (RDS IAM) is merged",
         ] {
@@ -686,6 +707,8 @@ mod tests {
             "Post-release smoke blocked: db-query prod-kb says the server closed the connection; aws --profile p sts get-caller-identity succeeds (SSO session is valid)",
             "db-query: aws CLI not found",
             "tod-cli: command not found",
+            "tod-cli: error: could not open the database; aws sso login",
+            "tod-sandbox: could not reach the sandbox; SSO login",
             "the review command fails with exit 2",
             "assorted failures",
         ] {

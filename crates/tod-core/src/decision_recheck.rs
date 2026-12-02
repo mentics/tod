@@ -25,6 +25,25 @@
 //! the user can answer (an expired SSO login), would be lost (gap 118). The configuration stop question (`supervisor:config`, "Fixed,
 //! try again") is re-examined: withdrawing it is what that answer does.
 //!
+//! **Lineage (gap 152).** Text rules keep missing phrasings, so the sweep also
+//! learns from what happened: a request the agent files again after the sweep
+//! withdrew the same one on the same node has shown a deploy did not fix it.
+//! The record is the Activity note the sweep already writes ([`NOTE_TITLE`],
+//! whose detail quotes the question, [`note_detail`] / [`question_in_note`])
+//! joined to the withdrawn decision row with that question (for its protocol
+//! and reason): no new table. A pending request is the *same request* as a
+//! sweep-withdrawn one on its node when the protocol and reason are equal and
+//! the questions are near-identical ([`similar`]: at least [`SIMILARITY`] of
+//! the shorter question's words, three or more, occur in the other). Whether
+//! the build changed something the request depends on is not knowable (a newer
+//! build alone proves nothing: ENG-3294 and ENG-2287 were re-filed four and
+//! nine times under new ids and "waiting since" dates), so no deploy sweep
+//! withdraws such a lineage again. What ends it is the request itself: the
+//! person answers it, or the agent withdraws it or stops asking when the cause
+//! is gone. The GitHub re-check ([`sweep_github`]) is not a deploy sweep: it
+//! reads the pull request itself, which is the evidence. The re-filing's `created_at` is not carried over: the
+//! record is a note, and keeping the date would need the store to read it.
+//!
 //! Run by `tod-agentd` at its first reconcile; the measure is
 //! [`pending_older_than`] (requests older than the build that should have
 //! cleared them), which the daemon logs.
@@ -34,7 +53,7 @@ use anyhow::Result;
 use tod_store::decisions::{Decision, DecisionRepo, REASON_ACCESS, REASON_BROKEN, REASON_CAPABILITY};
 use tod_store::fleet::{FleetMutation, FleetStore};
 use tod_store::interview::InterviewCommand;
-use tod_store::node_timeline::{KIND_NOTE, TimelineEntry};
+use tod_store::node_timeline::{KIND_NOTE, TimelineEntry, TimelineRepo};
 
 const ACTOR: &str = "autopilot";
 pub const NOTE_TITLE: &str = "Request re-examined after a deploy";
@@ -45,6 +64,10 @@ pub fn cause_can_be_fixed_by_a_deploy(decision: &Decision) -> bool {
         Some(stop_questions::CONFIG) => true,
         Some(p) if stop_questions::is_kind(Some(p)) => false,
         Some(p) if p == crate::bot_silence::PROTOCOL || p == crate::permission::PROTOCOL => false,
+        // A credential only the user can supply (`tod-cli environment request`:
+        // "Provide the credential `linear_api_key`"): a deploy never defines
+        // it, whatever words its reason uses (gap 152).
+        Some(p) if p == crate::environment_request::PROTOCOL => false,
         // A claim that a failing check is not the change's (reason `broken`)
         // is a judgment about CI, which a deploy does not change: withdrawing
         // it sent the agent back to a failure it had already explained, and
@@ -81,14 +104,78 @@ fn run_will_continue(fleet: &FleetStore, node: uuid::Uuid) -> Result<bool> {
     })
 }
 
+/// The share of the shorter question's words (three or more of them) that the
+/// other must hold for two questions to be the same request reworded. On the
+/// live re-filings the same request reworded scored 0.62 to 1.0.
+pub const SIMILARITY: f64 = 0.5;
+
+fn words(text: &str) -> std::collections::HashSet<String> {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).map(str::to_string).collect()
+}
+
+/// Whether two questions are the same request, reworded (see [`SIMILARITY`]).
+pub fn similar(a: &str, b: &str) -> bool {
+    let (a, b) = (words(a), words(b));
+    let shorter = a.len().min(b.len());
+    shorter >= 3 && a.intersection(&b).count() as f64 / shorter as f64 >= SIMILARITY
+}
+
+const NOTE_OPEN: &str = "The request \"";
+const NOTE_CLOSE: &str = "\" was filed before this build of tod";
+
+/// The Activity note's detail for a request the deploy sweep withdrew. It is
+/// also the record the lineage rule reads ([`question_in_note`]).
+fn note_detail(question: &str) -> String {
+    format!(
+        "{NOTE_OPEN}{question}{NOTE_CLOSE} and its cause may be fixed; \
+         it was withdrawn and the agent runs again, and asks again if it still holds."
+    )
+}
+
+/// The question a deploy sweep's note says it withdrew.
+fn question_in_note(detail: &str) -> Option<&str> {
+    let rest = detail.strip_prefix(NOTE_OPEN)?;
+    rest.find(NOTE_CLOSE).map(|end| &rest[..end])
+}
+
+/// Whether a deploy sweep withdrew, on `d`'s node, a request that `d` is the
+/// same as, reworded: the node's sweep notes filed before `d`, each joined to
+/// the withdrawn request it quotes (same protocol and reason as `d`, filed no
+/// later than the note) whose question is [`similar`] to `d`'s.
+fn is_swept_lineage(fleet: &FleetStore, d: &Decision) -> Result<bool> {
+    let (notes, rows) =
+        fleet.read(|conn| Ok((TimelineRepo::new(conn).list(d.node_id)?, DecisionRepo::new(conn).list_for_node(d.node_id)?)))?;
+    Ok(notes
+        .iter()
+        .filter(|n| n.kind == KIND_NOTE && n.title == NOTE_TITLE && n.at <= d.created_at)
+        .filter_map(|n| question_in_note(&n.detail).map(|q| (n.at, q)))
+        .filter(|(at, q)| {
+            rows.iter().any(|w| {
+                w.status == "withdrawn"
+                    && w.id != d.id
+                    && w.created_at <= *at
+                    && w.question == *q
+                    && w.protocol == d.protocol
+                    && w.reason == d.reason
+                    && similar(&w.question, &d.question)
+            })
+        })
+        .next()
+        .is_some())
+}
+
 /// The pending requests filed before `built_at_ms` whose cause a deploy can
-/// remove, on nodes whose run will start again to ask them again. This is the
-/// one place every deploy-time withdrawal passes through.
+/// remove, on nodes whose run will start again to ask them again, and that no
+/// sweep has withdrawn before as the same request (see the module comment).
+/// This is the one place every deploy-time withdrawal passes through.
 pub fn pending_older_than(fleet: &FleetStore, built_at_ms: i64) -> Result<Vec<Decision>> {
     let all = fleet.read(|conn| DecisionRepo::new(conn).list_pending())?;
     let mut out = Vec::new();
     let mut will_continue: std::collections::HashMap<uuid::Uuid, bool> = std::collections::HashMap::new();
     for d in all.into_iter().filter(|d| d.created_at < built_at_ms && cause_can_be_fixed_by_a_deploy(d)) {
+        if is_swept_lineage(fleet, &d)? {
+            continue;
+        }
         let go = match will_continue.get(&d.node_id) {
             Some(go) => *go,
             None => {
@@ -142,7 +229,13 @@ pub fn github_cause(decision: &Decision) -> Option<github_tool_request::Target> 
     }
     let p = decision.protocol.as_deref();
     if stop_questions::is_kind(p)
-        || matches!(p, Some(x) if x == crate::bot_silence::PROTOCOL || x == crate::permission::PROTOCOL || x == crate::check_unrelated::PROTOCOL)
+        || matches!(
+            p,
+            Some(x) if x == crate::bot_silence::PROTOCOL
+                || x == crate::permission::PROTOCOL
+                || x == crate::environment_request::PROTOCOL
+                || x == crate::check_unrelated::PROTOCOL
+        )
     {
         return None;
     }
@@ -201,12 +294,7 @@ pub fn sweep_github(
 }
 
 fn withdraw_one(fleet: &FleetStore, d: &Decision) -> Result<()> {
-    let detail = format!(
-        "The request \"{}\" was filed before this build of tod and its cause may be fixed; \
-         it was withdrawn and the agent runs again, and asks again if it still holds.",
-        d.question
-    );
-    withdraw_with(fleet, d, NOTE_TITLE, detail)
+    withdraw_with(fleet, d, NOTE_TITLE, note_detail(&d.question))
 }
 
 fn withdraw_with(fleet: &FleetStore, d: &Decision, title: &str, detail: String) -> Result<()> {
@@ -401,6 +489,114 @@ mod tests {
         assert_eq!(done, want);
         let left = pending(&fleet);
         assert!(left.contains(&login) && left.contains(&merge), "{left:?}");
+    }
+
+    /// Gap 152: the live re-filings of ENG-3294 (a fresh prod login) and
+    /// ENG-2287 (digikey-api against prod-kb), each reworded at every deploy,
+    /// are one request each; a different request on the same node is not.
+    #[test]
+    fn a_reworded_request_is_the_same_lineage_and_a_different_one_is_not() {
+        let login = [
+            "A fresh Flagship prod login for the synthetic test user, so I can re-provision the six fixtures with the new Programs-list flow",
+            "A fresh prod Flagship login for the synthetic test user (the stored refresh token expired 2026-11-26), so I can re-provision the three program and cart fixtures in the test org",
+            "A fresh prod login for the test user joel+synthetic@cofactr.com, so the three synthetic fixtures can be re-provisioned in the test org (programs as Programs-list programs with a BOM line, plus carts)",
+            "A fresh Flagship prod login for the test user (joel+synthetic@cofactr.com): the stored refresh token expired 2026-11-26, so re-provisioning the fixtures with the source_bom + lines flow cannot call the API",
+        ];
+        let digikey = [
+            "digikey-api CLI must authenticate to prod-kb (IAM) so the bounded live DigiKey replay and correction confirmation can run",
+            "digikey-api must authenticate to prod-kb so the bounded <=50-call DigiKey replay and the live confirmation of the four MPN corrections can run",
+            "A working digikey-api CLI against prod-kb (or a fixed way for it to authenticate), so the bounded DigiKey replay (50 calls max) and the live MPN correction confirmation can run",
+            "digikey-api must authenticate to prod-kb (IAM) so the bounded <=50-call DigiKey replay and the live confirmation of the four MPN corrections can run",
+            "digikey-api must authenticate to prod-kb (it reads the DigiKey OAuth token from the KB token table with a static password, but prod-kb accepts only IAM auth), so the bounded <=50-call live replay and the live confirmation of the four MPN corrections can run",
+        ];
+        for group in [&login[..], &digikey[..]] {
+            for pair in group.windows(2) {
+                assert!(similar(pair[0], pair[1]), "{} / {}", pair[0], pair[1]);
+            }
+        }
+        assert!(!similar(login[0], digikey[0]));
+        assert!(!similar(login[0], "Enable the Orders app (SIMPLIFIED_BUYING_ORDERS) for the synthetic test user in the test org"));
+        assert!(!similar("db-query: aws", "db-query: aws CLI not found"), "too short to compare");
+    }
+
+    #[test]
+    fn a_request_filed_again_after_a_sweep_withdrew_it_is_not_withdrawn_again() {
+        let (fleet, node) = fleet_with_node();
+        waits_on_request(&fleet, node);
+        let first = ask_text(&fleet, node, REASON_BROKEN, "the digikey shim cannot reach the prod-kb host so the bounded replay can run");
+        let done: Vec<Uuid> = sweep(&fleet, later()).unwrap().into_iter().map(|d| d.id).collect();
+        assert_eq!(done, vec![first], "the first time it is re-examined");
+        // The agent asks again, reworded: a deploy did not fix it.
+        let again = ask_text(&fleet, node, REASON_BROKEN, "the digikey shim cannot reach the prod-kb host, so the bounded replay cannot run");
+        assert!(sweep(&fleet, later()).unwrap().is_empty());
+        assert_eq!(pending(&fleet), vec![again]);
+        // Another request on the node, and the same words under another reason, are new.
+        let other = ask_text(&fleet, node, REASON_BROKEN, "the gh CLI is missing from the sandbox image entirely");
+        let access = ask_text(&fleet, node, REASON_ACCESS, "the digikey shim cannot reach the prod-kb host, so the bounded replay cannot run");
+        let mut done: Vec<Uuid> = sweep(&fleet, later()).unwrap().into_iter().map(|d| d.id).collect();
+        done.sort();
+        let mut want = vec![other, access];
+        want.sort();
+        assert_eq!(done, want);
+        // A later build does not change that.
+        assert!(sweep(&fleet, later() + 10 * 24 * 60 * 60 * 1000).unwrap().is_empty());
+        assert_eq!(pending(&fleet), vec![again]);
+    }
+
+    /// The note is the record, so its question reads back exactly.
+    #[test]
+    fn the_sweep_note_names_the_question_it_withdrew() {
+        for q in ["a plain question", "quoted \"words\" and\nnewlines; semicolons"] {
+            assert_eq!(question_in_note(&note_detail(q)), Some(q));
+        }
+        assert_eq!(question_in_note("something else"), None);
+    }
+
+    /// Gap 152: a credential request is the user's whatever its reason says.
+    #[test]
+    fn an_environment_credential_request_is_never_withdrawn_by_a_deploy() {
+        let (fleet, node) = fleet_with_node();
+        waits_on_request(&fleet, node);
+        let reply = fleet
+            .interview(
+                "test",
+                InterviewCommand::AskDecision {
+                    node_id: node,
+                    conversation_id: None,
+                    protocol: Some(crate::environment_request::PROTOCOL.to_string()),
+                    decision: NewDecision {
+                        question: crate::environment_request::question("linear_api_key", "to read the ticket"),
+                        reason: REASON_BROKEN.into(),
+                        ..Default::default()
+                    },
+                },
+            )
+            .unwrap();
+        let id: Uuid = reply["id"].as_str().unwrap().parse().unwrap();
+        assert!(sweep(&fleet, later()).unwrap().is_empty());
+        assert_eq!(pending(&fleet), vec![id]);
+    }
+
+    /// Gap 152: an expired login stays the person's when its text echoes a
+    /// command; a tod tool's own failure message is still tod's.
+    #[test]
+    fn a_command_echoed_in_a_login_request_is_not_a_tool_failure() {
+        let (fleet, node) = fleet_with_node();
+        waits_on_request(&fleet, node);
+        let login = ask_text(
+            &fleet,
+            node,
+            REASON_ACCESS,
+            "AWS SSO session expired: I ran `tod-cli db psql prod-kb` and it needs a fresh aws sso login",
+        );
+        let missing = ask_text(&fleet, node, REASON_BROKEN, "missing PROD_KB_HOST (add to .env)");
+        let failing = ask_text(&fleet, node, REASON_ACCESS, "tod-cli: error: could not open the database; aws sso login");
+        let mut done: Vec<Uuid> = sweep(&fleet, later()).unwrap().into_iter().map(|d| d.id).collect();
+        done.sort();
+        let mut want = vec![missing, failing];
+        want.sort();
+        assert_eq!(done, want);
+        assert_eq!(pending(&fleet), vec![login]);
     }
 
     fn ask_text(fleet: &FleetStore, node: Uuid, reason: &str, question: &str) -> Uuid {
