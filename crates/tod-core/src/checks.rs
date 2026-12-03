@@ -765,7 +765,12 @@ fn run_command_retrying(
         );
     }
     let how = if verdict == Verdict::Passed { "passed" } else { "ended without timing out" };
-    (verdict, format!("(timed out {timeouts} time(s) at {limit_min} minutes in {place}, then {how} on the retry)\n{out}"))
+    let note = format!("(timed out {timeouts} time(s) at {limit_min} minutes in {place}, then {how} on the retry)");
+    if verdict == Verdict::Broken {
+        // Readers test a broken run's first bytes (a memory kill); keep them first.
+        return (verdict, format!("{out}\n\n{note}"));
+    }
+    (verdict, format!("{note}\n{out}"))
 }
 
 /// [`run_command`] with the run and the memory-freeing step given (for tests). `free` is
@@ -1584,6 +1589,25 @@ mod tests {
         let (v, out) = run_command_retrying(&cwd, &run, &free, &|_| {});
         assert_eq!((v, runs.get()), (Verdict::Broken, TIMEOUT_RETRIES + 1));
         assert!(out.contains("timed out 2 times") && out.contains("10 minutes") && out.contains("dev container workspace-dev-app-1"), "{out}");
+    }
+
+    #[test]
+    fn a_timeout_then_a_memory_kill_is_still_a_memory_kill() {
+        let cwd = Workdir::container("c", "/app");
+        let runs = std::cell::Cell::new(0);
+        let run = || {
+            runs.set(runs.get() + 1);
+            if runs.get() == 1 {
+                (Verdict::Broken, "the command did not finish in 10 minutes and was stopped".to_string())
+            } else {
+                (Verdict::Broken, format!("{KILLED_FOR_MEMORY} (SIGKILL).\n\nKilled"))
+            }
+        };
+        let free = |_: &Workdir| -> Result<MemoryFreed> { unreachable!() };
+        let (v, out) = run_command_retrying(&cwd, &run, &free, &|_| {});
+        assert_eq!(v, Verdict::Broken);
+        assert!(out.starts_with(KILLED_FOR_MEMORY), "{out}");
+        assert!(out.contains("timed out 1 time(s)"), "{out}");
     }
 
     #[test]
