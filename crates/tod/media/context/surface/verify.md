@@ -123,7 +123,10 @@ it** with the `lifecycle` noun's send-back for that obligation, to the phase
 that wrote it, which marks it code-only or upholds it. Never `decisions ask`
 whether it may be code-only: that is a rubber stamp for the user. Record the
 verdicts for everything else first. Only a user's or approved obligation is
-asked about.
+asked about, and the option that says "mark it code-only" carries the mark
+(`--mark-code-only`): the answer is then the mark, and nothing is left to do or
+to send back for. Once the user has answered, the obligation's mode is settled:
+never dispute or ask about it again.
 
 If verifying shows the work must also do something no obligation states, do
 not add an obligation: they change only through the phase that wrote them

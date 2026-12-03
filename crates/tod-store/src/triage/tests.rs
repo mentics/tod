@@ -226,7 +226,7 @@ fn triage_cannot_answer_a_request_that_edits_obligations_or_moves_the_node() {
 
     // Option 1 edits an obligation: nothing of this request is for triage to answer.
     let edits = ask_with(&fx, asking, |d| {
-        d.edits = vec![OptionEdit { option: 1, obligation_id: ob, body: "Use the new endpoint".into(), was: None, affirm: false }];
+        d.edits = vec![OptionEdit { option: 1, obligation_id: ob, body: "Use the new endpoint".into(), was: None, affirm: false, mark: None }];
     });
     link(&fx, edits, triage);
     let err = triage_op(
@@ -583,7 +583,7 @@ fn a_request_with_edits_or_moves_is_never_grouped() {
         d.question = "Third?".into();
         d.reason = "intent".into();
         d.cause = "importer".into();
-        d.edits = vec![OptionEdit { option: 1, obligation_id: ob, body: "Use the new endpoint".into(), was: None, affirm: false }];
+        d.edits = vec![OptionEdit { option: 1, obligation_id: ob, body: "Use the new endpoint".into(), was: None, affirm: false, mark: None }];
     });
     let moves = ask_with(&fx, asking, |d| {
         d.question = "Fourth?".into();

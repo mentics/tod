@@ -655,7 +655,7 @@ fn check_disputable(obligation: &NodeObligation, node: Uuid, to: &str) -> Result
     if obligation.user_owned() {
         bail!(
             "obligation {short} is the user's ({}): an agent cannot dispute it. If it looks wrong, ask the user \
-             with `tod-cli decisions ask`, proposing the change with --edit-obligation",
+             with `tod-cli decisions ask`, proposing the change with --edit-obligation (or --mark-code-only / --mark-live for how it is verified)",
             obligation.authority
         );
     }

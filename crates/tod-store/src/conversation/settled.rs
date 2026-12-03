@@ -304,7 +304,7 @@ fn check_code_only(
         bail!(
             "refused: obligation {} is the user's ({}): the user's obligations are changed by the \
             user alone, code-only marks included. If it looks like one only the code can show, \
-            ask with `tod-cli decisions ask --node {} <QUESTION>`.",
+            ask with `tod-cli decisions ask --node {} <QUESTION> --option <TEXT> --mark-code-only <N>:<ID>=<WHY>`.",
             crate::interview::short_id(obligation_id),
             obligation.authority,
             obligation.node_id

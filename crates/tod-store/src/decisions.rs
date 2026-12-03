@@ -202,6 +202,48 @@ pub struct OptionEdit {
     /// changes or removes it. `body` is empty then.
     #[serde(default)]
     pub affirm: bool,
+    /// Picking the option marks the obligation code-only (with the reason) or
+    /// live again (`--mark-code-only`, `--mark-live`) instead of changing its
+    /// text. It is the structural form of an option that says "mark X
+    /// code-only": answering makes the mark as the user's own edit and the
+    /// obligation becomes `approved`, so no later session reopens it.
+    /// `body` is empty then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<CodeOnlyMark>,
+}
+
+/// What an option does to an obligation's code-only mark.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeOnlyMark {
+    /// Checked in the code alone, for this reason.
+    CodeOnly(String),
+    /// Verified live again.
+    Live,
+}
+
+/// One change an answer makes to an obligation, as the user's own edit
+/// ([`DecisionRepo::pending_edits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingEdit {
+    /// New text.
+    Body(String),
+    /// Approve it as it stands: it becomes the user's.
+    Approve,
+    /// Mark it code-only (`Some(reason)`) or live (`None`).
+    CodeOnly(Option<String>),
+}
+
+/// Whether an option's text promises to mark an obligation code-only or live
+/// (`"Mark both code-only"`), which only an attached `--mark-code-only` /
+/// `--mark-live` makes true. A negation ("do not mark it code-only", "keep
+/// it live") promises nothing.
+pub fn promises_code_only_change(option: &str) -> bool {
+    let t = option.to_lowercase().replace('-', " ");
+    let negated = ["do not ", "don't ", "dont ", "never ", "not mark", "no mark", "keep ", "leave "]
+        .iter()
+        .any(|n| t.contains(n));
+    !negated && t.contains("mark") && (t.contains("code only") || t.contains("live again") || t.contains("as live"))
 }
 
 /// The first lifecycle state a decision's option may not move a node into:
@@ -887,6 +929,48 @@ impl<'a> DecisionRepo<'a> {
                     options.len()
                 );
             }
+            if let Some(mark) = &e.mark {
+                let flag = if matches!(mark, CodeOnlyMark::Live) { "--mark-live" } else { "--mark-code-only" };
+                let short = crate::interview::short_id(e.obligation_id);
+                let Some(current) = crate::outline::repos::ObligationRepo::new(self.conn).get(e.obligation_id)? else {
+                    bail!("{flag}: obligation {short} does not exist");
+                };
+                if current.node_id != node_id {
+                    bail!("{flag}: obligation {short} belongs to another node");
+                }
+                let mark = match mark {
+                    CodeOnlyMark::CodeOnly(reason) => {
+                        let reason = reason.trim();
+                        if reason.is_empty() {
+                            bail!("--mark-code-only: obligation {short} needs the reason it can be checked in the code alone");
+                        }
+                        CodeOnlyMark::CodeOnly(reason.to_string())
+                    }
+                    CodeOnlyMark::Live => CodeOnlyMark::Live,
+                };
+                let already = match &mark {
+                    CodeOnlyMark::CodeOnly(_) => current.code_only.is_some(),
+                    CodeOnlyMark::Live => current.code_only.is_none(),
+                };
+                if already {
+                    bail!(
+                        "{flag}: obligation {short} is already {}; an option that changes nothing needs no edit",
+                        if matches!(mark, CodeOnlyMark::Live) { "live" } else { "code-only" }
+                    );
+                }
+                if edits.iter().any(|x| x.option == e.option && x.obligation_id == e.obligation_id) {
+                    bail!("option {} edits or approves obligation {short} twice", e.option);
+                }
+                edits.push(OptionEdit {
+                    option: e.option,
+                    obligation_id: e.obligation_id,
+                    body: String::new(),
+                    was: None,
+                    affirm: false,
+                    mark: Some(mark),
+                });
+                continue;
+            }
             if e.affirm {
                 let short = crate::interview::short_id(e.obligation_id);
                 let Some(current) = crate::outline::repos::ObligationRepo::new(self.conn).get(e.obligation_id)? else {
@@ -910,6 +994,7 @@ impl<'a> DecisionRepo<'a> {
                     body: String::new(),
                     was: None,
                     affirm: true,
+                    mark: None,
                 });
                 continue;
             }
@@ -945,7 +1030,23 @@ impl<'a> DecisionRepo<'a> {
                 body: body.to_string(),
                 was: Some(current.body),
                 affirm: false,
+                mark: None,
             });
+        }
+        // An option that says it marks an obligation code-only must carry the
+        // mark: an answer applies only what an option carries, so words alone
+        // settle nothing and a later session would ask for it again.
+        for (i, text) in options.iter().enumerate() {
+            let n = i as i64 + 1;
+            if promises_code_only_change(text) && !edits.iter().any(|e| e.option == n && e.mark.is_some()) {
+                bail!(
+                    "option {n} (\"{}\") says it marks an obligation code-only or live, but carries no mark, so \
+                     picking it would change nothing. Attach it: `--mark-code-only {n}:<OBLIGATION_ID>=<WHY>` \
+                     (or `--mark-live {n}:<OBLIGATION_ID>`), once per obligation. If the option does not \
+                     change a mark, reword it.",
+                    text.trim()
+                );
+            }
         }
         let mut blocks: Vec<Uuid> = Vec::new();
         for step in &decision.blocks {
@@ -1457,7 +1558,7 @@ impl<'a> DecisionRepo<'a> {
     /// the user: `(obligation, Some(new text))`, or `(obligation, None)` to
     /// approve it (`--affirm-obligation`). Fails, naming the obligation, when
     /// one no longer fits.
-    pub fn pending_edits(&self, decision: &Decision, option: Option<i64>) -> Result<Vec<(Uuid, Option<String>)>> {
+    pub fn pending_edits(&self, decision: &Decision, option: Option<i64>) -> Result<Vec<(Uuid, PendingEdit)>> {
         let Some(option) = option else { return Ok(Vec::new()) };
         let mut out = Vec::new();
         for edit in decision.edits_for(option) {
@@ -1468,9 +1569,24 @@ impl<'a> DecisionRepo<'a> {
             if current.node_id != decision.node_id {
                 bail!("obligation {short} is no longer on this node, so this option's edit to it cannot be made");
             }
+            if let Some(mark) = &edit.mark {
+                let target = match mark {
+                    CodeOnlyMark::CodeOnly(reason) => Some(reason.trim().to_string()),
+                    CodeOnlyMark::Live => None,
+                };
+                if current.code_only.is_some() != target.is_some() {
+                    out.push((edit.obligation_id, PendingEdit::CodeOnly(target)));
+                }
+                // The user decided how it is verified: it is theirs now, so
+                // no later session reopens or disputes it.
+                if !current.user_owned() {
+                    out.push((edit.obligation_id, PendingEdit::Approve));
+                }
+                continue;
+            }
             if edit.affirm {
                 if !current.user_owned() {
-                    out.push((edit.obligation_id, None));
+                    out.push((edit.obligation_id, PendingEdit::Approve));
                 }
                 continue;
             }
@@ -1486,7 +1602,7 @@ impl<'a> DecisionRepo<'a> {
                     );
                 }
             }
-            out.push((edit.obligation_id, Some(edit.body.clone())));
+            out.push((edit.obligation_id, PendingEdit::Body(edit.body.clone())));
         }
         Ok(out)
     }

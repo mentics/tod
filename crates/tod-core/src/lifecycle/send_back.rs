@@ -354,7 +354,7 @@ mod tests {
     }
 
     fn edit(option: i64, obligation_id: Uuid, body: &str) -> OptionEdit {
-        OptionEdit { option, obligation_id, body: body.into(), was: None, affirm: false }
+        OptionEdit { option, obligation_id, body: body.into(), was: None, affirm: false, mark: None }
     }
 
     /// Gap 65: a decision whose answer changes the approach carries the
@@ -440,7 +440,7 @@ mod tests {
         assert_eq!(authority(&fx), "agent");
         let id = ask_with_edits(
             &fx,
-            vec![OptionEdit { option: 1, obligation_id: one, body: String::new(), was: None, affirm: true }],
+            vec![OptionEdit { option: 1, obligation_id: one, body: String::new(), was: None, affirm: true, mark: None }],
         )
         .unwrap();
         answer_decision(&fx.fleet, id, Some(1), None).unwrap();
@@ -455,6 +455,118 @@ mod tests {
         assert!(agent.is_err());
     }
 
+    fn ask_options(fx: &Fixture, options: &[&str], edits: Vec<OptionEdit>) -> anyhow::Result<Uuid> {
+        let value = fx.fleet.interview(
+            ACTOR_USER,
+            InterviewCommand::AskDecision {
+                node_id: fx.node,
+                conversation_id: None,
+                protocol: Some("verification".into()),
+                decision: NewDecision {
+                    question: "May these be verified by reading the code alone?\n\nBackground.".into(),
+                    options: options.iter().map(|o| o.to_string()).collect(),
+                    edits,
+                    ..Default::default()
+                },
+            },
+        )?;
+        Ok(Uuid::parse_str(value["id"].as_str().unwrap())?)
+    }
+
+    fn mark_edit(option: i64, obligation_id: Uuid, why: Option<&str>) -> OptionEdit {
+        OptionEdit {
+            option,
+            obligation_id,
+            body: String::new(),
+            was: None,
+            affirm: false,
+            mark: Some(match why {
+                Some(w) => tod_store::decisions::CodeOnlyMark::CodeOnly(w.into()),
+                None => tod_store::decisions::CodeOnlyMark::Live,
+            }),
+        }
+    }
+
+    fn obligation_row(fx: &Fixture, id: Uuid) -> tod_store::outline::NodeObligation {
+        fx.fleet.list_obligations_for_node(fx.node).unwrap().into_iter().find(|o| o.id == id).unwrap()
+    }
+
+    /// Gap 165: an option that says "mark it code-only" but carries no mark
+    /// is refused when filed, because answering it would change nothing and a
+    /// later Verify would send the node back over what the user had settled.
+    #[test]
+    fn an_option_that_promises_a_code_only_mark_without_carrying_it_is_refused() {
+        let fx = fixture();
+        let one = obligation(&fx, "Decisions are recorded in the details");
+        crate::lifecycle::set_lifecycle(&fx.fleet, fx.node, "verifying").unwrap();
+        let err = ask_options(&fx, &["Mark both code-only (recommended)", "Keep them live"], Vec::new()).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("--mark-code-only") && msg.contains("carries no mark"), "{msg}");
+        assert_eq!(pending(&fx), 0);
+        // Carrying the mark, or not promising one, files.
+        ask_options(
+            &fx,
+            &["Mark both code-only (recommended)", "Keep them live"],
+            vec![mark_edit(1, one, Some("a written record"))],
+        )
+        .unwrap();
+        ask_options(&fx, &["Do not mark it code-only", "Keep it live"], Vec::new()).unwrap();
+        // A mark that changes nothing is refused too.
+        let live_again = ask_options(&fx, &["Verify it live again"], vec![mark_edit(1, one, None)]);
+        assert!(format!("{:#}", live_again.unwrap_err()).contains("already live"));
+    }
+
+    /// Gap 165: answering the option sets code_only, stamped as the user's
+    /// decision (`approved`), so no agent turns it live again or disputes it.
+    #[test]
+    fn answering_a_mark_option_sets_code_only_with_user_authority_and_settles_it() {
+        let fx = fixture();
+        let one = obligation(&fx, "Per-path decisions are recorded in the task details");
+        let two = obligation(&fx, "convert_org_to_v2 is not changed");
+        crate::lifecycle::set_lifecycle(&fx.fleet, fx.node, "verifying").unwrap();
+        let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
+        conn.execute("UPDATE node_obligations SET authority = 'agent', phase = 'requirements'", []).unwrap();
+        drop(conn);
+        let id = ask_options(
+            &fx,
+            &["Mark both code-only (recommended)", "Keep them live"],
+            vec![mark_edit(1, one, Some("a written record")), mark_edit(1, two, Some("a non-change"))],
+        )
+        .unwrap();
+        let shown = fx.fleet.read(|conn| DecisionRepo::new(conn).get(id)).unwrap().unwrap();
+        assert_eq!(shown.edits.len(), 2);
+
+        // Picking the other option changes nothing.
+        let other = answer_decision(&fx.fleet, id, Some(2), None);
+        assert!(other.is_ok());
+        assert!(obligation_row(&fx, one).code_only.is_none());
+        let id = ask_options(
+            &fx,
+            &["Mark both code-only (recommended)", "Keep them live"],
+            vec![mark_edit(1, one, Some("a written record")), mark_edit(1, two, Some("a non-change"))],
+        )
+        .unwrap();
+        let answered = answer_decision(&fx.fleet, id, Some(1), None).unwrap();
+        assert_eq!(answered.edited.len(), 2);
+        for ob in [one, two] {
+            let row = obligation_row(&fx, ob);
+            assert!(row.code_only.is_some(), "marked code-only");
+            assert_eq!(row.authority, "approved", "settled by the user's answer");
+        }
+        assert_eq!(obligation_row(&fx, one).code_only.as_deref(), Some("a written record"));
+
+        // Settled: an agent neither turns it live nor disputes it.
+        let agent = fx.fleet.interview(
+            "verifier-actor",
+            InterviewCommand::Outline {
+                mutation: OutlineMutation::UpdateObligationCodeOnly { obligation_id: one, code_only: None },
+            },
+        );
+        assert!(agent.is_err());
+        assert!(obligation_row(&fx, one).code_only.is_some());
+        // `approved` is user-owned, which `send_back::check_disputable` refuses.
+        assert!(obligation_row(&fx, one).user_owned(), "an approved obligation cannot be disputed");
+    }
 
     /// The edit is in the asking conversation's change set, and reversing it
     /// there brings the old text back.

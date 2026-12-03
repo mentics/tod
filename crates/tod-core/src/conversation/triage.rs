@@ -120,7 +120,13 @@ pub fn render(conn: &Connection, decision: &Decision) -> Result<String> {
                 notes.push(format!("moves the task back to `{to}`: only the user decides this"));
             }
             for edit in decision.edits.iter().filter(|e| e.option == n) {
-                notes.push(if edit.affirm {
+                notes.push(if let Some(mark) = &edit.mark {
+                    let what = match mark {
+                        tod_store::decisions::CodeOnlyMark::CodeOnly(_) => "marks",
+                        tod_store::decisions::CodeOnlyMark::Live => "marks live",
+                    };
+                    format!("{what} obligation {}{}: only the user decides this", short_id(edit.obligation_id), if what == "marks" { " code-only" } else { "" })
+                } else if edit.affirm {
                     format!("approves obligation {}: only the user decides this", short_id(edit.obligation_id))
                 } else {
                     format!("rewrites obligation {}: only the user decides this", short_id(edit.obligation_id))

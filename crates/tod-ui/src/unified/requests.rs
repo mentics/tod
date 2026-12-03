@@ -208,6 +208,14 @@ fn edit_preview(decision: &Decision) -> Option<String> {
         String::from("Answering changes the obligations as your own decision:")
     };
     for edit in &decision.edits {
+        if let Some(mark) = &edit.mark {
+            let what = match mark {
+                tod_store::decisions::CodeOnlyMark::CodeOnly(why) => format!("marks obligation {} code-only: {}", tod_store::interview::short_id(edit.obligation_id), why.trim()),
+                tod_store::decisions::CodeOnlyMark::Live => format!("marks obligation {} live again", tod_store::interview::short_id(edit.obligation_id)),
+            };
+            out.push_str(&format!("\n\n**Option {}** {what} (it becomes yours: no agent changes it)", edit.option));
+            continue;
+        }
         if edit.affirm {
             out.push_str(&format!(
                 "\n\n**Option {}** approves obligation {} as it stands (it becomes yours: no agent changes it)",
@@ -1958,6 +1966,7 @@ mod tests {
             body: "uses the in-memory comparison".into(),
             was: Some("uses last_synced_at".into()),
             affirm: false,
+            mark: None,
         });
         let text = edit_preview(&decision).unwrap();
         assert!(text.contains("Option 2"), "{text}");

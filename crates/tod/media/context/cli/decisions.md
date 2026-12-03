@@ -7,7 +7,7 @@ as what a node with nothing on it is for. You only ask; answering is the
 user's.
 
 ```
-tod-cli --data-root <DATA_ROOT> decisions ask  [--node <NODE_UUID>] <QUESTION> [--option <TEXT> (repeatable)] [--evidence <KIND>:<ID> (repeatable)] [--reason <KIND>] [--moves-to <N>:<STATE> (repeatable)] [--edit-obligation <N>:<OBLIGATION_ID>=<NEW_TEXT> (repeatable)] [--affirm-obligation <N>:<OBLIGATION_ID> (repeatable)] [--blocks <STEP_ID> (repeatable)] [--new-evidence <TEXT>] [--cause <KEY>] [--need <TEXT>] [--command <TEXT>] [--error <TEXT>] [--tried <TEXT> (repeatable)] [--after <TEXT>]
+tod-cli --data-root <DATA_ROOT> decisions ask  [--node <NODE_UUID>] <QUESTION> [--option <TEXT> (repeatable)] [--evidence <KIND>:<ID> (repeatable)] [--reason <KIND>] [--moves-to <N>:<STATE> (repeatable)] [--edit-obligation <N>:<OBLIGATION_ID>=<NEW_TEXT> (repeatable)] [--affirm-obligation <N>:<OBLIGATION_ID> (repeatable)] [--mark-code-only <N>:<OBLIGATION_ID>=<WHY> (repeatable)] [--mark-live <N>:<OBLIGATION_ID> (repeatable)] [--blocks <STEP_ID> (repeatable)] [--new-evidence <TEXT>] [--cause <KEY>] [--need <TEXT>] [--command <TEXT>] [--error <TEXT>] [--tried <TEXT> (repeatable)] [--after <TEXT>]
 tod-cli --data-root <DATA_ROOT> decisions list [--node <NODE_UUID>] [--all]
 tod-cli --data-root <DATA_ROOT> decisions show <DECISION_ID>
 ```
@@ -67,6 +67,17 @@ reaches you. It is filed as follows:
   it becomes the user's (`approved`) and no agent changes or removes it
   afterwards. Use it to have the user confirm a requirement you are unsure of
   without rewording it; use `--edit-obligation` when the text must change.
+- `--mark-code-only <N>:<OBLIGATION_ID>=<WHY>` and
+  `--mark-live <N>:<OBLIGATION_ID>`: repeatable. Option N marks that
+  obligation of the node code-only (with `WHY`, the reason it can be checked
+  in the code alone) or live again when the user picks it. You may not mark
+  one yourself unless you are the `proposed` or `design` phase agent, so an
+  option that says "mark it code-only" must carry this: an answer applies only
+  what its option carries, and words alone change nothing. The ask is refused
+  when an option's text says it marks an obligation code-only or live and
+  carries no mark. Answering makes the mark as the user's own edit and the
+  obligation becomes the user's (`approved`), so no later session reopens it
+  or sends the node back over it. Give one flag per obligation.
 - `--blocks`: repeatable plan step id (the 8-character prefix is fine) of this
   node that the question holds up. Use it whenever you hand a step back
   (`plan update --status blocked|partial`) for the same cause: ask once, with

@@ -28,7 +28,7 @@ Inside a conversation --node defaults to the node it is about, and asks are
 filed under that conversation and its protocol.
 
 COMMANDS:
-    ask   [--node <UUID>] <QUESTION> [--option <TEXT> (repeatable)] [--evidence <KIND>:<ID> (repeatable)] [--reason <KIND>] [--moves-to <N>:<STATE> (repeatable)] [--edit-obligation <N>:<OBLIGATION_ID>=<NEW_TEXT> (repeatable)] [--affirm-obligation <N>:<OBLIGATION_ID> (repeatable)] [--blocks <STEP_ID> (repeatable)] [--new-evidence <TEXT>] [--cause <KEY>] [--need <TEXT>] [--command <TEXT>] [--error <TEXT>] [--tried <TEXT> (repeatable)] [--after <TEXT>]
+    ask   [--node <UUID>] <QUESTION> [--option <TEXT> (repeatable)] [--evidence <KIND>:<ID> (repeatable)] [--reason <KIND>] [--moves-to <N>:<STATE> (repeatable)] [--edit-obligation <N>:<OBLIGATION_ID>=<NEW_TEXT> (repeatable)] [--affirm-obligation <N>:<OBLIGATION_ID> (repeatable)] [--mark-code-only <N>:<OBLIGATION_ID>=<WHY> (repeatable)] [--mark-live <N>:<OBLIGATION_ID> (repeatable)] [--blocks <STEP_ID> (repeatable)] [--new-evidence <TEXT>] [--cause <KEY>] [--need <TEXT>] [--command <TEXT>] [--error <TEXT>] [--tried <TEXT> (repeatable)] [--after <TEXT>]
     list  [--node <UUID>] [--all]
     show  <ID>
 
@@ -51,6 +51,13 @@ can be reversed.
 stands: picking it makes the obligation the user's (`approved`), so no agent
 changes or removes it afterwards. It is for an obligation the user should
 confirm, not for one whose text must change (that is --edit-obligation).
+--mark-code-only makes option N mark an obligation of the node code-only, with
+WHY (the reason it can be checked in the code alone), and --mark-live makes
+option N verify it live again: the app makes the mark itself, as the user's own
+edit, and the obligation becomes the user's (`approved`), so no later session
+reopens or disputes it. An option whose text says it marks an obligation
+code-only or live must carry one of these: a request without it is refused,
+because picking the option would change nothing.
 --blocks links a plan step of the node that this question holds up (one cause,
 one request): the user answers once, the step opens again, and the question and
 its steps show as one request. A request whose cause is already pending or
@@ -279,7 +286,7 @@ fn parse_edit(inv: &Invocation, raw: &str) -> anyhow::Result<OptionEdit> {
         .parse()
         .map_err(|_| anyhow::anyhow!("--edit-obligation `{raw}`: `{option}` is not an option number"))?;
     let obligation_id = inv.client().read(|conn| InterviewRepo::new(conn).resolve_obligation_id(id.trim()))?;
-    Ok(OptionEdit { option, obligation_id, body: body.to_string(), was: None, affirm: false })
+    Ok(OptionEdit { option, obligation_id, body: body.to_string(), was: None, affirm: false, mark: None })
 }
 
 /// `--affirm-obligation <N>:<OBLIGATION_ID>`: option N (1-based) approves
@@ -293,7 +300,38 @@ fn parse_affirm(inv: &Invocation, raw: &str) -> anyhow::Result<OptionEdit> {
         .parse()
         .map_err(|_| anyhow::anyhow!("--affirm-obligation `{raw}`: `{option}` is not an option number"))?;
     let obligation_id = inv.client().read(|conn| InterviewRepo::new(conn).resolve_obligation_id(id.trim()))?;
-    Ok(OptionEdit { option, obligation_id, body: String::new(), was: None, affirm: true })
+    Ok(OptionEdit { option, obligation_id, body: String::new(), was: None, affirm: true, mark: None })
+}
+
+/// `--mark-code-only <N>:<OBLIGATION_ID>=<WHY>` (`why` is `Some`) or
+/// `--mark-live <N>:<OBLIGATION_ID>` (`None`): option N marks that obligation
+/// code-only, or live again, when picked.
+fn parse_mark(inv: &Invocation, raw: &str, why: bool) -> anyhow::Result<OptionEdit> {
+    let flag = if why { "--mark-code-only" } else { "--mark-live" };
+    let usage = || {
+        if why {
+            anyhow::anyhow!("{flag} must be `<option number>:<obligation id>=<why>` (got `{raw}`)")
+        } else {
+            anyhow::anyhow!("{flag} must be `<option number>:<obligation id>` (got `{raw}`)")
+        }
+    };
+    let (head, reason) = if why {
+        let (head, reason) = raw.split_once('=').ok_or_else(usage)?;
+        (head, Some(reason.trim().to_string()))
+    } else {
+        (raw, None)
+    };
+    let (option, id) = head.split_once(':').ok_or_else(usage)?;
+    let option: i64 = option
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("{flag} `{raw}`: `{option}` is not an option number"))?;
+    let obligation_id = inv.client().read(|conn| InterviewRepo::new(conn).resolve_obligation_id(id.trim()))?;
+    let mark = match reason {
+        Some(reason) => tod_store::decisions::CodeOnlyMark::CodeOnly(reason),
+        None => tod_store::decisions::CodeOnlyMark::Live,
+    };
+    Ok(OptionEdit { option, obligation_id, body: String::new(), was: None, affirm: false, mark: Some(mark) })
 }
 
 /// `--moves-to <N>:<STATE>`: option N (1-based) sends the node back to STATE.
@@ -391,6 +429,12 @@ fn ask(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
         .collect::<anyhow::Result<Vec<_>>>()?;
     for raw in args.get_all("--affirm-obligation") {
         edits.push(parse_affirm(inv, raw)?);
+    }
+    for raw in args.get_all("--mark-code-only") {
+        edits.push(parse_mark(inv, raw, true)?);
+    }
+    for raw in args.get_all("--mark-live") {
+        edits.push(parse_mark(inv, raw, false)?);
     }
     let mut blocks = Vec::new();
     for raw in args.get_all("--blocks") {

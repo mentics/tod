@@ -719,11 +719,16 @@ pub fn execute(
                     };
                     for (obligation_id, body) in decisions.pending_edits(&found, *option)? {
                         let mutation = match body {
-                            Some(body) => OutlineMutation::UpdateObligationBody { obligation_id, body },
-                            None => OutlineMutation::SetObligationAuthority {
+                            crate::decisions::PendingEdit::Body(body) => {
+                                OutlineMutation::UpdateObligationBody { obligation_id, body }
+                            }
+                            crate::decisions::PendingEdit::Approve => OutlineMutation::SetObligationAuthority {
                                 obligation_id,
                                 authority: crate::outline::repos::obligations::AUTHORITY_APPROVED.to_string(),
                             },
+                            crate::decisions::PendingEdit::CodeOnly(code_only) => {
+                                OutlineMutation::UpdateObligationCodeOnly { obligation_id, code_only }
+                            }
                         };
                         match asking {
                             Some(conversation_id) => {
