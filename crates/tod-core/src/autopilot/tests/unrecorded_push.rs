@@ -163,5 +163,9 @@ fn a_stale_empty_round_does_not_hide_a_local_commit_from_review() {
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
     let steps = steps_of(&turn_labels(&agent));
     assert!(steps.iter().any(|s| s == "review"), "reviewed before any push: {steps:?} {outcome:?}");
+    let r = steps.iter().position(|s| s == "review").unwrap();
+    let pu = steps.iter().position(|s| s == "pr:push");
+    assert!(pu.is_none_or(|pu| r < pu), "review before push: {steps:?} {outcome:?}");
+    assert!(steps.iter().all(|s| s != "pr:change"), "no change turn: {steps:?}");
     let _ = (&origin, &tip);
 }
