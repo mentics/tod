@@ -81,10 +81,14 @@ const CREDENTIAL: &[&str] = &[
     "fresh login",
     // Gap 152: a missing scope or permission, a read-only login, a key the
     // person has not supplied.
+    // Narrow on purpose (gap 154): a bare "lacks the" or "not authorized" also
+    // reads in a tod capability ask ("tod-cli lacks the verb X") that a deploy
+    // fixes, so only the GitHub workflow scope and AWS IAM phrasings count.
     "workflow scope",
-    "lacks the",
+    "`workflow` scope",
+    "create or update workflow",
     "iam:passrole",
-    "not authorized",
+    "is not authorized to perform",
     "read-only login",
     "read-only prod",
     "datadog_api_key",
@@ -693,6 +697,9 @@ mod tests {
             // Gap 152: an expired login whose text echoes a command is still the person's.
             "AWS SSO expired; `tod-cli db psql prod-kb` needs a fresh aws sso login",
             "kb#2851 is still open as a draft",
+            // Gap 154: the narrowed phrasings stay a person's.
+            "refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope",
+            "User: arn:aws:sts::123456789012:assumed-role/dev/jo is not authorized to perform: ecs:RunTask",
             "digikey-api must authenticate to prod-kb and cannot until kb#2914 (RDS IAM) is merged",
         ] {
             assert!(needs_a_person(t), "{t}");
@@ -709,6 +716,9 @@ mod tests {
             "tod-cli: command not found",
             "tod-cli: error: could not open the database; aws sso login",
             "tod-sandbox: could not reach the sandbox; SSO login",
+            // Gap 154: a tod capability ask is a deploy's to fix.
+            "tod-cli lacks the verb `foo`",
+            "the agent is not authorized by tod-cli to read the node",
             "the review command fails with exit 2",
             "assorted failures",
         ] {
