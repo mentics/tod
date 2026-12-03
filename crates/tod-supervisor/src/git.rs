@@ -151,14 +151,17 @@ fn push_repo(repo: &Path, expected: Expected) -> Result<bool> {
         let label = format!("repository {}", repo.display());
         tod_store::fleet::provision::bring_in_origin(&workdir, &branch, &label)?;
     }
+    git(repo, &["push", "--quiet", "-u", "origin", &format!("HEAD:refs/heads/{branch}")])?;
     // Every attempt, not only right after a merge: a sync that failed earlier is
-    // finished here (gap 155). A submodule ahead of the record is left alone.
+    // finished here (gap 155). After the push, so a submodule that needs a person
+    // (diverged from the recorded commit) or a listing that fails is still
+    // reported, as an error, but never stops the branch from being pushed. A
+    // submodule ahead of the record is left alone.
     {
         let workdir = tod_store::fleet::workdir::Workdir::host(repo);
         let label = format!("repository {}", repo.display());
         tod_store::fleet::provision::sync_submodules_to_recorded(&workdir).with_context(|| label)?;
     }
-    git(repo, &["push", "--quiet", "-u", "origin", &format!("HEAD:refs/heads/{branch}")])?;
     Ok(true)
 }
 
@@ -446,7 +449,10 @@ mod tests {
         let have = Command::new("git").arg("-C").arg(work.join("kb")).args(["cat-file", "-e", &bumped]).output().unwrap();
         assert!(!have.status.success(), "precondition: the pinned commit is not fetched");
         commit_in_kb(&work);
-        push_branch(&work).unwrap();
+        // The submodule's own commit and the merged bump are diverged: reported
+        // by the sync (a person merges them), after the pushes went through.
+        let err = format!("{:#}", push_branch(&work).unwrap_err());
+        assert!(err.contains("neither contains the other"), "{err}");
         assert!(run(&sub_remote, &["branch", "--list", "task/x"]).contains("task/x"));
     }
 
