@@ -2579,6 +2579,28 @@ fn a_pull_request_github_could_not_serve_is_retried_then_fails_visibly() {
 }
 
 #[test]
+fn a_head_with_no_time_is_a_retried_look_never_a_failed_stop() {
+    let fx = bare();
+    retire_outside_criteria(&fx);
+    // Seen live (ENG-3417, 2026-12): one read gave no head time and the run
+    // stayed failed for 27 hours although the next read was fine.
+    let github = FailingGithub::new(
+        "https://github.com/acme/app/pull/42: GitHub gave no time for the head commit, so how long greptile has had to review it cannot be measured",
+    );
+    crate::pr_readiness::set_feed_override(Some(github.clone()));
+    linked_to_pr(&fx, "approved");
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
+    let Outcome::Waiting { what, .. } = &outcome else { panic!("{outcome:?}") };
+    assert!(what.contains("no time for the head commit"), "{what}");
+    assert!(!read_wait(&fx).unwrap().exhausted());
+
+    crate::pr_readiness::set_feed_override(Some(Arc::new(FinishedGithub)));
+    let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
+    assert_eq!(outcome, Outcome::Done, "{outcome:?}");
+}
+
+#[test]
 fn a_look_that_reads_github_again_ends_the_recorded_failure() {
     let fx = bare();
     retire_outside_criteria(&fx);

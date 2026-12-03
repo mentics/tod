@@ -201,11 +201,16 @@ pub fn classify_look_failure(message: &str) -> LookFailureClass {
     Unclassified
 }
 
+/// The start of the error for a head commit GitHub gave no time for. It is
+/// a read that came back incomplete, so a later look gets it: transient.
+pub const HEAD_TIME_MISSING: &str = "GitHub gave no time for the head commit";
+
 /// [`GithubError::is_transient`] for an error that has been turned into text
 /// (`tod_core::pr_readiness::PrFeed` reports `String`s), possibly with a
 /// prefix. Pinned to the variants' own messages by a test.
 pub fn is_transient_message(message: &str) -> bool {
-    message.contains("HTTP request failed:")
+    message.contains(HEAD_TIME_MISSING)
+        || message.contains("HTTP request failed:")
         || message.contains("GitHub is unavailable (")
         || is_rate_limited_message(message)
         || is_transient_graphql(message)
@@ -2011,7 +2016,10 @@ impl Github {
     /// When a commit was committed (RFC 3339).
     pub fn commit_date(&self, owner: &str, repo: &str, sha: &str) -> Result<Option<String>, GithubError> {
         let raw: CommitRaw = self.get_json(&format!("/repos/{owner}/{repo}/commits/{sha}"))?;
-        Ok(raw.commit.committer.map(|c| c.date))
+        // The committer date is the one that counts; the author date stands in
+        // when GitHub gives the commit no committer (never a missing time while
+        // another is there).
+        Ok(raw.commit.committer.or(raw.commit.author).map(|c| c.date).filter(|d| !d.trim().is_empty()))
     }
 
     /// Everything readiness is decided from, read together.
@@ -2215,7 +2223,9 @@ impl Github {
         status.base_failures = look.failures;
         status.base_notes = look.notes;
         if let Some(sha) = status.head_sha.clone() {
-            status.head_committed_at = self.commit_date(owner, repo, &sha).ok().flatten();
+            // A failed read is the look's error (retried when transient), never
+            // a quietly missing time.
+            status.head_committed_at = self.commit_date(owner, repo, &sha)?;
         }
         // Review threads cost a GraphQL call GitHub's ETags cannot spare. A pull
         // request's ETag changes with its `updated_at`, which new review
@@ -2608,6 +2618,7 @@ struct CommitRaw {
 #[derive(Debug, Deserialize)]
 struct CommitInnerRaw {
     committer: Option<CommitterRaw>,
+    author: Option<CommitterRaw>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -4257,6 +4268,21 @@ mod tests {
         let value: serde_json::Value = client(&url, &[1]).graphql("query { x }", serde_json::json!({}), None).unwrap();
         assert_eq!(value["ok"], true);
         assert_eq!(handle.join().unwrap(), 2);
+    }
+
+    #[test]
+    fn the_head_time_falls_back_to_the_author_date_when_there_is_no_committer() {
+        let body = r#"{"commit":{"committer":null,"author":{"date":"2026-12-01T20:36:35Z"}}}"#;
+        let (url, handle) = serve_canned(vec![("200 OK", body)]);
+        let date = client(&url, &[1]).commit_date("o", "r", "abc").unwrap();
+        assert_eq!(date.as_deref(), Some("2026-12-01T20:36:35Z"));
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_head_with_no_time_is_a_transient_message() {
+        let msg = format!("o/r#1: {HEAD_TIME_MISSING}, so how long greptile has had to review it cannot be measured");
+        assert!(is_transient_message(&msg));
     }
 
     #[test]

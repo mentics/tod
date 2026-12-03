@@ -847,7 +847,8 @@ impl Assessment {
             .collect();
         (!waiting.is_empty()).then(|| {
             format!(
-                "GitHub gave no time for the head commit, so how long {} has had to review it cannot be measured",
+                "{}, so how long {} has had to review it cannot be measured",
+                tod_store::github::HEAD_TIME_MISSING,
                 waiting.join(", ")
             )
         })
