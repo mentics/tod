@@ -44,7 +44,7 @@ use tod_store::outline::{
 };
 use tod_store::phase::{CertificateStatus, PhaseRepo};
 use tod_store::review::ReviewRepo;
-use tod_store::verification::{ObligationStanding, VerdictRepo, method_proves_live};
+use tod_store::verification::{ObligationStanding, VerdictRepo};
 use uuid::Uuid;
 
 /// The app's verdict on one derived criterion.
@@ -466,11 +466,10 @@ fn obligations_verified_outcome(conn: &Connection, node_id: Uuid) -> Result<Deri
         .collect();
     let not_live: Vec<String> = standings
         .iter()
-        .filter(|s| s.obligation.code_only.is_none())
+        .filter(|s| s.is_unproven_live())
         .filter_map(|s| {
-            let verdict = s.verdict.as_ref().filter(|v| v.is_verified())?;
+            let verdict = s.verdict.as_ref()?;
             match verdict.method.as_deref() {
-                Some(method) if method_proves_live(method) => None,
                 Some(method) => Some(format!("{} (verified by `{method}`)", line(s))),
                 None => Some(format!("{} (verified with no method)", line(s))),
             }

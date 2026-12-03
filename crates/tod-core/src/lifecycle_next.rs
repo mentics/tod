@@ -140,7 +140,7 @@ impl Standing {
                 .filter(|s| s.status != STATUS_VERIFIED && s.status != STATUS_FAILED)
                 .count(),
             steps_failed: steps.iter().filter(|s| s.status == STATUS_FAILED).count(),
-            obligations_unchecked: standings.iter().filter(|s| s.is_unchecked()).count(),
+            obligations_unchecked: standings.iter().filter(|s| s.needs_verdict()).count(),
             obligations_failed: standings.iter().filter(|s| s.is_failed()).count(),
             review_done: reviewing && review_recorded_done(conn, node_id)?,
             review_clean: reviewing && crate::conversation::review::review_passed(conn, node_id)?,
@@ -386,6 +386,37 @@ mod tests {
         let after = Standing::load(&conn, node, "verifying").unwrap();
         assert_eq!((after.steps_unchecked, after.obligations_unchecked), (1, 1));
         assert_eq!(next_step(&after), Some(NextStep::Verify));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    /// Gap 161: the gate rejects a `static` verdict on an obligation that is
+    /// not code-only, so Verify, not the gate, must be what runs next. It
+    /// recommended the gate, which failed forever with nothing to work on.
+    #[test]
+    fn a_static_verdict_on_a_live_obligation_sends_verify_back_not_the_gate() {
+        let dir = tod_test_util::scratch_dir(format!("tod-lifecycle-next-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = schema::open_writer_connection(&dir.join("tod.db")).unwrap();
+        let node = Uuid::new_v4();
+        NodeRepo::new(&conn).create_with_id(node, "stat", "Static").unwrap();
+        let obligation = Uuid::new_v4();
+        ObligationRepo::new(&conn)
+            .insert_at(obligation, node, "requirement", usize::MAX, None, "Works", "requirements")
+            .unwrap();
+        let verdicts = VerdictRepo::new(&conn);
+        verdicts
+            .record(node, obligation, None, "verified", "Read the code.", &tod_store::verification::VerdictHow::method("static"))
+            .unwrap();
+        let standing = Standing::load(&conn, node, "verifying").unwrap();
+        assert_eq!(standing.obligations_unchecked, 1, "the gate rejects it, so it is owed a verdict");
+        assert_eq!(next_step(&standing), Some(NextStep::Verify));
+        // The gate and the decision now agree: a live verdict settles both.
+        verdicts
+            .record(node, obligation, None, "verified", "Ran it.", &tod_store::verification::VerdictHow::method("live"))
+            .unwrap();
+        let standing = Standing::load(&conn, node, "verifying").unwrap();
+        assert_eq!(standing.obligations_unchecked, 0);
+        assert_ne!(next_step(&standing), Some(NextStep::Verify));
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }

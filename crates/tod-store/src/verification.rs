@@ -177,6 +177,25 @@ impl ObligationStanding {
         !self.is_verified() && !self.is_failed()
     }
 
+    /// Verified, but by a method that did not exercise the running work, for
+    /// an obligation that is not code-only: the gate rejects it
+    /// (`obligations-verified`), so it is still owed a verdict.
+    pub fn is_unproven_live(&self) -> bool {
+        self.obligation.code_only.is_none()
+            && self
+                .verdict
+                .as_ref()
+                .filter(|v| v.is_verified())
+                .is_some_and(|v| !v.method.as_deref().is_some_and(method_proves_live))
+    }
+
+    /// Owed a (new) verdict from Verify: [`Self::is_unchecked`] or
+    /// [`Self::is_unproven_live`]. The one rule the gate, `lifecycle_next` and
+    /// the Verify protocol share.
+    pub fn needs_verdict(&self) -> bool {
+        self.is_unchecked() || self.is_unproven_live()
+    }
+
     /// What listings show as its status.
     pub fn status(&self) -> &str {
         match &self.verdict {

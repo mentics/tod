@@ -71,6 +71,8 @@ pub mod kind {
     pub const LOST_WORK: &str = "lost_work";
     /// An agent's send-back was refused by the loop guard.
     pub const SEND_BACK_LOOP: &str = "send_back_loop";
+    /// The gate failed on criteria no step of the loop can work on (gap 161).
+    pub const GATE_FAILING: &str = "gate_failing";
     /// The user's Check now found the stopped reason no longer true.
     pub const CHECKED: &str = "checked";
 
@@ -96,6 +98,7 @@ pub mod kind {
                 | CHECKS_UNFIXED
                 | LOST_WORK
                 | SEND_BACK_LOOP
+                | GATE_FAILING
         )
     }
 
@@ -242,8 +245,11 @@ pub fn for_outcome(outcome: &Outcome, words: Words<'_>) -> Draft {
                 // and the run goes on by itself once none is left.
                 NeedsHuman::Decision { .. }
                 | NeedsHuman::BlockedSteps { .. }
-                | NeedsHuman::FailingCriteria { .. }
                 | NeedsHuman::GateNotPassed { .. } => draft(Phase::Waiting, kind::REQUEST, text, RESUMABLE_BY_YOU),
+                // No request stands behind a failing gate, so a "request"
+                // wait would be resumed by the daemon every tick and show
+                // "working" with nothing running (gap 161): a named stop.
+                NeedsHuman::FailingCriteria { .. } => draft(Phase::Stopped, kind::GATE_FAILING, text, RESUMABLE_BY_YOU),
                 NeedsHuman::NoPlan => draft(Phase::Stopped, kind::NO_PLAN, text, RESUMABLE_BY_YOU),
                 NeedsHuman::EvaluationStuck { .. } => draft(Phase::Stopped, kind::EVALUATION_STUCK, text, RESUMABLE_BY_YOU),
                 NeedsHuman::PrBlocked { .. } => draft(Phase::Stopped, kind::PR_BLOCKED, text, RESUMABLE_BY_YOU),
@@ -558,7 +564,6 @@ mod tests {
         let requests = [
             NeedsHuman::Decision { pending: 2 },
             NeedsHuman::BlockedSteps { count: 1 },
-            NeedsHuman::FailingCriteria { criteria: vec!["tests".into()] },
             NeedsHuman::GateNotPassed { result: "fail".into(), summary: "s".into() },
         ];
         for reason in requests {
@@ -569,6 +574,7 @@ mod tests {
         }
         let stops: Vec<(NeedsHuman, &str)> = vec![
             (NeedsHuman::NoPlan, kind::NO_PLAN),
+            (NeedsHuman::FailingCriteria { criteria: vec!["tests".into()] }, kind::GATE_FAILING),
             (NeedsHuman::EvaluationStuck { fixes: vec!["x".into()] }, kind::EVALUATION_STUCK),
             (NeedsHuman::PrBlocked { why: "w".into() }, kind::PR_BLOCKED),
             (NeedsHuman::PrStuck { why: "w".into() }, kind::PR_STUCK),

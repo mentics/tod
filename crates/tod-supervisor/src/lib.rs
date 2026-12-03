@@ -542,9 +542,9 @@ pub fn stop_reason(outcome: &Outcome, budget: &Budget) -> Option<String> {
             // Requests: shown from the request itself.
             NeedsHuman::Decision { .. }
             | NeedsHuman::BlockedSteps { .. }
-            | NeedsHuman::FailingCriteria { .. }
             | NeedsHuman::GateNotPassed { .. } => None,
-            NeedsHuman::NoPlan
+            NeedsHuman::FailingCriteria { .. }
+            | NeedsHuman::NoPlan
             | NeedsHuman::EvaluationStuck { .. }
             | NeedsHuman::PrBlocked { .. }
             | NeedsHuman::PrStuck { .. }
@@ -1177,12 +1177,12 @@ mod tests {
         for needs in [
             NeedsHuman::Decision { pending: 1 },
             NeedsHuman::BlockedSteps { count: 1 },
-            NeedsHuman::FailingCriteria { criteria: vec!["tests".into()] },
             NeedsHuman::GateNotPassed { result: "fail".into(), summary: "s".into() },
         ] {
             assert_eq!(reason(Outcome::NeedsHuman { reason: needs.clone() }), None, "{needs:?}");
         }
         for needs in [
+            NeedsHuman::FailingCriteria { criteria: vec!["tests".into()] },
             NeedsHuman::NoPlan,
             NeedsHuman::EvaluationStuck { fixes: vec!["f".into()] },
             NeedsHuman::PrBlocked { why: "conflict".into() },

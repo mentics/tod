@@ -213,7 +213,7 @@ impl Protocol for VerificationProtocol {
         let owed = Owed {
             evidence_fixes,
             untraced: untraced_for_later_phase(&all_standings, &all_steps),
-            obligations: standings.iter().filter(|s| s.is_unchecked()).collect(),
+            obligations: standings.iter().filter(|s| s.needs_verdict()).collect(),
             stranded: stranded_failures(&standings, &steps),
             steps: steps
                 .iter()
@@ -347,7 +347,7 @@ impl Owed<'_> {
             parts.push("the evidence evaluator sent the evidence back".to_string());
         }
         if !self.obligations.is_empty() {
-            parts.push(format!("{} obligation(s) with no verdict", self.obligations.len()));
+            parts.push(format!("{} obligation(s) with no accepted verdict", self.obligations.len()));
         }
         if !self.untraced.is_empty() {
             parts.push(format!("{} later-phase obligation(s) with no plan step", self.untraced.len()));
@@ -374,8 +374,11 @@ impl Owed<'_> {
         }
         if !self.obligations.is_empty() {
             out.push_str(&format!(
-                "{} with no verdict. Exercise each one in the running work \
-                 and record what you saw with `verdicts record`, in this turn:\n\n",
+                "{} with no verdict, or a verdict the gate does not accept \
+                 (an obligation that is not code-only needs a `live` or \
+                 `local-data` verdict; a `unit` or `static` one does not \
+                 count). Exercise each one in the running work and record \
+                 what you saw with `verdicts record`, in this turn:\n\n",
                 count(self.obligations.len(), "obligation")
             ));
             for standing in &self.obligations {
@@ -495,7 +498,7 @@ pub fn mock_turn(
     let unchecked: Vec<Uuid> = access
         .read(|conn| VerdictRepo::new(conn).standings(node_id))?
         .iter()
-        .filter(|standing| standing.due_by(VERIFYING) && standing.is_unchecked())
+        .filter(|standing| standing.due_by(VERIFYING) && standing.needs_verdict())
         .map(|standing| standing.obligation.id)
         .collect();
     for obligation_id in unchecked {
@@ -692,6 +695,35 @@ mod tests {
             .unwrap();
     }
 
+    /// Gap 161: a `static` verdict on a live obligation is one the gate
+    /// rejects, so the loop is not done until Verify rules again.
+    #[test]
+    fn a_static_verdict_on_a_live_obligation_keeps_the_loop_going() {
+        let fx = planned(&[STATUS_VERIFIED]);
+        let syncs = requirement(&fx, "Tickets sync from Linear", &step_ids(&fx));
+        fx.fleet
+            .writer()
+            .execute_interview(
+                "test",
+                tod_store::interview::InterviewCommand::RecordObligationVerdict {
+                    node_id: fx.node,
+                    obligation_id: syncs,
+                    conversation_id: None,
+                    status: "verified".into(),
+                    evidence: "Read the code.".into(),
+                    method: Some("static".into()),
+                    ran: None,
+                },
+            )
+            .unwrap();
+        let Next::Continue { message, .. } = decide(&fx, true, 0, true) else {
+            panic!("a static verdict on a live obligation should continue");
+        };
+        assert!(message.contains("Tickets sync from Linear") && message.contains("`live`"), "{message}");
+        rule(&fx, syncs, "verified");
+        assert!(matches!(decide(&fx, true, 0, true), Next::Done(Stop::Complete)));
+    }
+
     fn step_ids(fx: &Fixture) -> Vec<Uuid> {
         fx.fleet
             .read(|conn| Ok(PlanStepRepo::new(conn).list_for_node(fx.node)?))
@@ -712,7 +744,7 @@ mod tests {
         };
         assert!(message.contains("1 obligation with no verdict"), "{message}");
         assert!(message.contains("Tickets sync from Linear"), "{message}");
-        assert_eq!(reason, "1 obligation(s) with no verdict");
+        assert_eq!(reason, "1 obligation(s) with no accepted verdict");
         rule(&fx, syncs, "verified");
         assert!(matches!(decide(&fx, true, 0, true), Next::Done(Stop::Complete)));
     }
