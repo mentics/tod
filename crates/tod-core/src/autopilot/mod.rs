@@ -1707,6 +1707,11 @@ impl Autopilot {
         match observed.verdict {
             Verdict::Parked => {
                 if let Some(parking) = crate::incident::parking(fleet, self.node)? {
+                    // A refused failover model: the incident's probe is due when
+                    // the provider tod fell back from resets, not sooner.
+                    if let Some(at) = crate::conversation::quota::refusal_resume_at(&error) {
+                        crate::incident::defer_probe(fleet, parking.incident_id, at)?;
+                    }
                     return Ok(crate::incident::parked_outcome(&parking));
                 }
             }

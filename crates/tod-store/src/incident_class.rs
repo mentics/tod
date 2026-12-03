@@ -104,6 +104,32 @@ fn acp_reset_ms(data: &serde_json::Value) -> Option<i64> {
 }
 
 /// The rate-limit reset Claude ACP reported, in Unix milliseconds.
+/// A launch setting the provider refused ("OpenAI does not offer model
+/// `gpt-5.6-sol` for this session"): a configuration fault shared by every
+/// node that launches it, never one node's work (gap 167).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotOffered {
+    /// The provider's label as the error gives it ("OpenAI").
+    pub host: String,
+    /// `model` or `effort`.
+    pub what: String,
+    pub value: String,
+}
+
+/// The refusal named in `error`, if it is one.
+pub fn not_offered(error: &str) -> Option<NotOffered> {
+    let at = error.find(" does not offer ")?;
+    let host = error[..at].split_whitespace().last()?.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let rest = &error[at + " does not offer ".len()..];
+    let (what, rest) = rest.split_once(' ')?;
+    if what != "model" && what != "effort" {
+        return None;
+    }
+    let rest = rest.strip_prefix('`')?;
+    let value = rest[..rest.find('`')?].to_string();
+    (!host.is_empty() && !value.is_empty()).then(|| NotOffered { host, what: what.to_string(), value })
+}
+
 pub fn acp_rate_limit_reset_ms(error: &str) -> Option<i64> {
     acp_reset_ms(&acp_rate_limit_data(error)?)
 }
@@ -345,6 +371,19 @@ pub fn classify(source: Source, error: &str) -> Classification {
     }
 
     if source == Source::Agent {
+        if let Some(refused) = not_offered(error) {
+            return Classification {
+                kind: Kind::Provider,
+                signature: format!(
+                    "provider:not_offered:{}:{}:{}",
+                    refused.host.to_lowercase(), refused.what, refused.value.to_lowercase()
+                ),
+                summary: format!(
+                    "{} does not offer {} `{}` (a launch or failover setting is wrong)",
+                    refused.host, refused.what, refused.value
+                ),
+            };
+        }
         if acp_rate_limit_data(error).is_some() {
             return named(Kind::Provider, "rate_limit", "The model API is rate limiting");
         }
@@ -438,6 +477,17 @@ pub fn tool_signature(error: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_model_is_one_provider_cause_whichever_node_hits_it() {
+        let error = "OpenAI does not offer model `gpt-5.6-sol` for this session";
+        let class = classify(Source::Agent, error);
+        assert_eq!(class.kind, Kind::Provider);
+        assert_eq!(class.signature, "provider:not_offered:openai:model:gpt-5.6-sol");
+        assert!(class.summary.contains("gpt-5.6-sol"), "{}", class.summary);
+        assert_eq!(not_offered(&format!("{error}; it offers: a, b|1796272200000")).unwrap().value, "gpt-5.6-sol");
+        assert!(not_offered("the agent does not offer the model asked for; it keeps its own").is_none());
+    }
 
     #[test]
     fn credentials_are_auth_whatever_their_wording() {

@@ -22,7 +22,7 @@ itself: it reports what it sees and the daemon parks and holds it (see
 |---|---|---|
 | `auth` | `auth:github`, `auth:aws`, `auth:blaxel`, `auth:agent` | yes |
 | `service_down` | `service_down:github`, `service_down:<host>` | yes |
-| `provider` | `provider:overloaded`, `provider:rate_limit` (agent turns) | yes |
+| `provider` | `provider:overloaded`, `provider:rate_limit`, `provider:not_offered:<host>:<model\|effort>:<value>` (agent turns) | yes |
 | `tool_broken` | `tool_broken:<hash>` (`tod-cli`, shims) | yes |
 | `ci_infra` | `ci_infra:<kind>` (`github::infra_kind`) | no: rerun per job |
 | `work` | everything else, including a spent GitHub rate limit | no |
@@ -180,3 +180,5 @@ node.
 ## The agent's login (gap 157)
 
 `auth:agent` opens on the first node's failure (one machine, one login; no retries first) and is never resolved by a quiet probe: only an agent turn of the probe node that finished (`incidents::agent_ok`) resolves it. A probe whose grace passes with no proof is a failed probe (the node is parked again, the next is tried with backoff). The incident's request is the user's: a deploy sweep never withdraws it (`decision_recheck`), a withdrawn one is asked again, and only an answered one starts a probe at once. Nodes already stopped as failures with the sign-in text are parked under the open incident by the pass (`Passed::adopted`). Cloud supervisors' probes keep the grace (they do not report turns). The measure that would have shown it: incidents resolved with `probe_attempts = 0` and no proof, and nodes failed with a signature that has an open or just-resolved incident.
+
+`provider:not_offered:...` (gap 167: "OpenAI does not offer model `gpt-5.6-sol` for this session") is a configuration fault every node shares, so it opens on the first node's failure like `auth:agent`. The refused model is recorded in `provider-models-refused.json` (`quota::refuse`, expires after 24 hours) and `quota::route`, the one place failover picks a model, never returns it again: it answers with the same refusal and the time the provider tod fell back from resets, so every node parks on the one incident and the incident's probe (`Op::DeferProbe`) is due at that reset. The measure that would have shown it: agent failures stopped for the user whose text names an unoffered model, per day (should be 0 once the first one parks).

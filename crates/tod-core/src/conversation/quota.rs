@@ -166,6 +166,67 @@ pub fn remember(
     Ok(())
 }
 
+const REFUSED: &str = "provider-models-refused.json";
+/// How long a refused model stays out of failover: long enough that no node
+/// retries it, short enough that an account that later gains it is not
+/// shut out for good.
+pub const REFUSAL_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// `platform label (lowercase) -> model -> when it was refused`.
+type Refused = HashMap<String, HashMap<String, i64>>;
+
+fn read_refused(root: &Path) -> Result<Refused> {
+    match fs::read(root.join(REFUSED)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .with_context(|| format!("reading {REFUSED}; delete the file to forget the refused models")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Refused::new()),
+        Err(err) => Err(err).with_context(|| format!("reading {REFUSED}")),
+    }
+}
+
+/// Remember that `platform` refused `model` for this account, so failover
+/// never picks it again (gap 167). Shared by every process on the data root.
+pub fn refuse(root: &Path, platform: AgentPlatform, model: &str, now_ms: i64) -> Result<()> {
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("provider-quota.lock"))?;
+    lock.lock_exclusive()?;
+    let mut refused = read_refused(root)?;
+    for models in refused.values_mut() {
+        models.retain(|_, at| now_ms - *at < REFUSAL_TTL_MS);
+    }
+    refused
+        .entry(platform.label().to_lowercase())
+        .or_default()
+        .insert(model.to_lowercase(), now_ms);
+    let path = root.join(REFUSED);
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, serde_json::to_vec(&refused)?)?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+/// Whether `platform` refused `model` and has not been forgiven yet.
+pub fn is_refused(root: &Path, platform: AgentPlatform, model: &str, now_ms: i64) -> Result<bool> {
+    Ok(read_refused(root)?
+        .get(&platform.label().to_lowercase())
+        .and_then(|models| models.get(&model.to_lowercase()))
+        .is_some_and(|at| now_ms - *at < REFUSAL_TTL_MS))
+}
+
+/// The time a refusal error says the previous provider is back (`…|epoch`).
+pub(crate) fn refusal_resume_at(message: &str) -> Option<i64> {
+    tod_store::incident_class::not_offered(message)?;
+    epoch_suffix(message)
+}
+
+/// The reset a failover's original error carried.
+pub(crate) fn retry_reset(retry: &str) -> Option<i64> {
+    tod_store::incident_class::acp_rate_limit_reset_ms(retry).or_else(|| scheduled_reset(retry))
+}
+
 /// Resolve quota eligibility from a shared memory cache. The file metadata
 /// check lets the desktop see updates from its resident daemon and vice versa.
 pub fn route(root: &Path, desired: AgentLaunchOptions, now_ms: i64) -> Result<AgentLaunchOptions> {
@@ -190,6 +251,18 @@ pub fn route(root: &Path, desired: AgentLaunchOptions, now_ms: i64) -> Result<Ag
     if let Some(equivalent) = equivalent(&desired) {
         if let Some(other_reset) = until(equivalent.platform) {
             bail!("{BOTH_EXHAUSTED}|{}", reset.min(other_reset));
+        }
+        // A model the provider already refused is never the fallback: every
+        // node would launch it, be refused, and stop for the user. The error
+        // names it, so the nodes park on the one incident, and says when the
+        // provider tod fell back from is back (gap 167).
+        if is_refused(root, equivalent.platform, &equivalent.model, now_ms)? {
+            bail!(
+                "{} does not offer model `{}` for this session (it refused it before); no failover until {} resets|{reset}",
+                equivalent.platform.label(),
+                equivalent.model,
+                desired.platform.label(),
+            );
         }
         return Ok(equivalent);
     }
@@ -658,6 +731,27 @@ mod tests {
             AgentPlatform::Claude
         );
         assert_eq!(route(root, codex.clone(), NOON + 200).unwrap(), codex);
+    }
+
+    #[test]
+    fn a_model_refused_once_is_not_chosen_again_until_the_refusal_expires() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let claude = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "sonnet", "high");
+        remember(root, AgentPlatform::Claude, &UsageLimit { reset_at_ms: NOON + 1_000, parsed: true }, NOON).unwrap();
+        assert_eq!(route(root, claude.clone(), NOON).unwrap().model, "gpt-5.6-sol");
+        refuse(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON).unwrap();
+        // Another process reads the same file: the cache is no help.
+        CACHE.lock().unwrap().remove(root);
+        let error = route(root, claude.clone(), NOON + 1).unwrap_err().to_string();
+        assert!(error.contains("OpenAI does not offer model `gpt-5.6-sol`"), "{error}");
+        assert_eq!(refusal_resume_at(&error), Some(NOON + 1_000));
+        // Claude back: no fallback needed. Another tier is not refused.
+        assert_eq!(route(root, claude.clone(), NOON + 1_000).unwrap(), claude);
+        let haiku = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "haiku", "low");
+        assert_eq!(route(root, haiku, NOON + 1).unwrap().model, "gpt-5.6-luna");
+        // Forgiven after the time to live, so an account that gains the model recovers.
+        assert!(!is_refused(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON + REFUSAL_TTL_MS).unwrap());
     }
 
     #[test]

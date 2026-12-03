@@ -2141,7 +2141,7 @@ fn apply_session_config_options(
 
     if matches!(session.host, AcpHost::OpenAi | AcpHost::Google) {
         let catalog = acp_session_catalog(&Value::Null, session_result);
-        if model != "auto" { anyhow::ensure!(catalog.models.iter().any(|m| m == model), "{} does not offer model `{model}` for this session", session.host.label()); }
+        if model != "auto" { anyhow::ensure!(catalog.models.iter().any(|m| m == model), "{} does not offer model `{model}` for this session (it offers: {})", session.host.label(), if catalog.models.is_empty() { "no models listed".to_string() } else { catalog.models.join(", ") }); }
         if let Some(value) = effort_for_acp(effort) { anyhow::ensure!(catalog.efforts.iter().any(|e| e == value), "{} does not offer effort `{value}` for this session", session.host.label()); }
     }
 

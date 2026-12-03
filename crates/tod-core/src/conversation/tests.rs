@@ -2514,6 +2514,41 @@ fn quota_failure_switches_the_in_flight_turn_and_future_conversations() {
 }
 
 #[test]
+fn a_refused_failover_model_is_remembered_and_never_launched_again() {
+    // Gap 167: Claude's limit failed over to a model OpenAI does not offer.
+    let fx = fixture();
+    let mut config = config(&fx, 100_000);
+    config.launch = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "sonnet", "high");
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let mut driver = ConversationDriver::new(config.clone(), Focus::Project, ProtocolKind::Chat);
+    driver.send(&fx.fleet, &mut agent, "Finish the report").unwrap();
+    let first = *agent.runs.keys().next().unwrap();
+    let reset = tod_store::outline::uuid_blob::now_ms() + 60_000;
+    agent.runs.insert(first, AgentRunState::Failure(format!("Weekly limit reached|{reset}")));
+    assert!(driver.tick(&fx.fleet, &mut agent).contains(&ConversationEvent::Rotated));
+    let fallback = *agent.runs.keys().find(|run| **run != first).unwrap();
+    agent.runs.insert(fallback, AgentRunState::Failure(
+        "OpenAI does not offer model `gpt-5.6-sol` for this session".into()));
+    let events = driver.tick(&fx.fleet, &mut agent);
+    // The refusal reaches the autopilot with the time the fallen-back-from
+    // provider is back, so the incident it parks on probes then.
+    assert!(events.iter().any(|event| matches!(event, ConversationEvent::TurnFinished { error: Some(message) }
+        if message.contains("does not offer model `gpt-5.6-sol`")
+            && super::quota::refusal_resume_at(message) == Some(reset))), "{events:?}");
+    let root = fx.fleet.paths().root();
+    assert!(super::quota::is_refused(root, AgentPlatform::OpenAi, "gpt-5.6-sol", tod_store::outline::uuid_blob::now_ms()).unwrap());
+
+    // Another conversation is not launched on it: no run starts, and the
+    // error names the refused model.
+    let runs = agent.runs.len();
+    let mut another = ConversationDriver::new(config, Focus::Project, ProtocolKind::Chat);
+    let error = another.send(&fx.fleet, &mut agent, "Start another conversation").unwrap_err().to_string();
+    assert!(error.contains("does not offer model `gpt-5.6-sol`"), "{error}");
+    assert_eq!(super::quota::refusal_resume_at(&error), Some(reset));
+    assert_eq!(agent.runs.len(), runs, "no session was started on the refused model");
+}
+
+#[test]
 fn unavailable_codex_leaves_the_original_quota_retry_in_place() {
     for sync_failure in [true, false] {
         let fx = fixture();

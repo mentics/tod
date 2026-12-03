@@ -169,6 +169,58 @@ fn a_bare_weekly_quota_checks_daily_on_local_start_and_supervised_turn_failure()
     }
 }
 
+/// Gap 167: Claude is at its limit and the fallback model is one OpenAI
+/// refuses. Every node parks on the one incident (no launch, no retry, no
+/// stop for the user), the incident probes when Claude is back, and then the
+/// nodes resume.
+#[test]
+fn a_refused_failover_model_parks_every_node_on_one_incident_and_resumes_at_the_reset() {
+    incident::set_enabled(true);
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let others = [pilot_node(&fx, "Second"), pilot_node(&fx, "Third")];
+    let now = state::now_ms();
+    let reset = now + 1_500;
+    crate::conversation::quota::remember(
+        fx.fleet.paths().root(),
+        AgentPlatform::Claude,
+        &crate::conversation::quota::UsageLimit { reset_at_ms: reset, parsed: true },
+        now,
+    ).unwrap();
+    for model in ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-astra"] {
+        crate::conversation::quota::refuse(fx.fleet.paths().root(), AgentPlatform::OpenAi, model, now).unwrap();
+    }
+    let mut agent = FakeAgent::new(&fx.fleet);
+    for node in [fx.node, others[0], others[1]] {
+        let outcome = run_node(&fx, node, &mut agent);
+        assert!(waiting_what(&outcome).contains("parked on an incident"), "{outcome:?}");
+        assert_eq!(pending_for(&fx, node), 0, "no request, no stop for the user");
+    }
+    assert_eq!(agent.turns, 0, "a refused model is never launched");
+    let open = open_incidents(&fx);
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert!(open[0].signature.starts_with("provider:not_offered:openai:model:"), "{}", open[0].signature);
+    assert!(open[0].summary.contains("does not offer model"), "{}", open[0].summary);
+    assert_eq!(open[0].next_probe_at, Some(reset), "the probe waits for the reset");
+
+    // Before the reset the tick starts no probe; after it, one node resumes.
+    assert!(pass(&fx, reset - 1).resumed.is_empty());
+    std::thread::sleep(Duration::from_millis(1_600));
+    let probe = pass(&fx, state::now_ms());
+    assert_eq!(probe.resumed.len(), 1, "{probe:?}");
+    let outcome = run_node(&fx, probe.resumed[0], &mut agent);
+    assert!(!waiting_what_or_empty(&outcome).contains("parked on an incident"), "{outcome:?}");
+    assert!(agent.turns > 0, "the resumed node runs on Claude again");
+    incident::set_enabled(false);
+}
+
+fn waiting_what_or_empty(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Waiting { what, .. } => what.clone(),
+        _ => String::new(),
+    }
+}
+
 #[test]
 fn two_exhausted_providers_schedule_the_earliest_reset_before_launch() {
     let fx = setup();

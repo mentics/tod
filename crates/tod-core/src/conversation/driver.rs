@@ -874,6 +874,25 @@ impl ConversationDriver {
                 "could not record the turn's token usage: {err:#}"
             ))));
         }
+        // The provider refused the model this run launched with: remember it so
+        // no failover (or another node) picks it again, and say when the
+        // provider tod fell back from is back, so the incident the autopilot
+        // parks the node on probes then (gap 167).
+        if let Err(message) = &outcome
+            && let Some(refused) = tod_store::incident_class::not_offered(message)
+            && let Some(launch) = self.launched.as_ref()
+        {
+            if refused.what == "model" {
+                quota::refuse(fleet.paths().root(), launch.platform, &refused.value, now)?;
+            }
+            if let Some(reset) = run.quota_retry.as_deref().and_then(quota::retry_reset)
+                && quota::refusal_resume_at(message).is_none()
+            {
+                outcome = Err(format!(
+                    "{message}; waiting for the provider tod fell back from to reset|{reset}"
+                ));
+            }
+        }
         if let Some(original) = run.quota_retry.as_ref()
             && let Err(message) = &outcome
             && tod_store::incident_class::classify(tod_store::incident_class::Source::Agent, message).kind

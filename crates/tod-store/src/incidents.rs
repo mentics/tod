@@ -349,6 +349,9 @@ pub enum Op {
     /// A look at GitHub failed with `error` (the measure
     /// [`github_look_failures`]).
     GithubLookFailure { node: Uuid, operation: String, error: String, now: i64 },
+    /// The next probe of `incident` is worth making at `at`, neither sooner nor later (a refused
+    /// failover model: the earliest the provider tod fell back from is back).
+    DeferProbe { incident: Uuid, at: i64 },
     /// The daemon's tick.
     Pass { now: i64 },
     /// Nodes that were resumed and not yet started: marks them consumed and
@@ -410,6 +413,14 @@ pub fn run_op(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
             conn.execute(
                 "UPDATE incidents SET investigation_conversation = ?2, status = ?3 WHERE id = ?1 AND status != ?4",
                 params![uuid_to_blob(*incident), uuid_to_blob(*conversation), STATUS_INVESTIGATING, STATUS_RESOLVED],
+            )?;
+            serde_json::Value::Null
+        }
+        Op::DeferProbe { incident, at } => {
+            conn.execute(
+                "UPDATE incidents SET next_probe_at = ?2
+                 WHERE id = ?1 AND probe_node IS NULL AND status != 'resolved'",
+                params![uuid_to_blob(*incident), at],
             )?;
             serde_json::Value::Null
         }
@@ -939,7 +950,7 @@ fn observe_classified_inner(
         // a single node's "not signed in" is already the cause every node
         // shares, and retrying it three times only ended as a failed stop per
         // node with no incident to hold it (gap 157).
-        if c.signature == "auth:agent" && first_opens {
+        if opens_on_first_sighting(&c.signature) && first_opens {
             let incident = open_incident(conn, c, false, now)?;
             park_row(conn, incident.id, node, operation, now)?;
             write_samples(conn, incident.id, &[Sample { node, at: now, operation: operation.to_string(), error: clip(error) }])?;
@@ -974,6 +985,13 @@ fn observe_classified_inner(
     }
     let incident = get(conn, incident.id)?;
     Ok(Observed { verdict: Verdict::Parked, attempt: attempts, incident, opened: true })
+}
+
+/// Causes every node shares by construction: the agent's login, and a model
+/// or effort the provider refuses (gap 167). Retrying either per node only
+/// ended as a failed stop each, so the first sighting opens the incident.
+fn opens_on_first_sighting(signature: &str) -> bool {
+    signature == "auth:agent" || signature.starts_with("provider:not_offered:")
 }
 
 fn decision_status(conn: &Connection, id: Uuid) -> Option<String> {

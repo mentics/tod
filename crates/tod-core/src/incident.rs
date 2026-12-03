@@ -189,6 +189,12 @@ pub fn notice(fleet: &FleetStore, node: Uuid, signature: &str, summary: &str, de
     Ok(())
 }
 
+/// Not before `at` is `incident`'s next probe worth making.
+pub fn defer_probe(fleet: &FleetStore, incident: Uuid, at: i64) -> Result<()> {
+    write(fleet, Op::DeferProbe { incident, at })?;
+    Ok(())
+}
+
 /// What parks `node` now, if anything.
 pub fn parking(fleet: &FleetStore, node: Uuid) -> Result<Option<Parking>> {
     if !enabled() {
