@@ -758,6 +758,58 @@ pub fn ensure_on_branch(worktree: &Workdir, branch: &str) -> Result<()> {
     })
 }
 
+/// Re-attaches a detached HEAD in `worktree` to the node's `branch`, when
+/// that loses nothing (gap 170), so a push has a branch to push. Does nothing
+/// on a checkout that is on a branch. Safe cases: HEAD is the branch's tip; HEAD
+/// is behind the tip (every commit of it is on the branch); HEAD is ahead of the
+/// tip and no other branch, local or remote, holds it (commits made while
+/// detached: the branch is moved forward to them, a fast-forward). Anything
+/// else is an error naming why, never a switch: HEAD on `origin/main` is the
+/// mark of a Treehouse tree that went back to the pool, and moving the branch
+/// onto it (or off it) would hide that.
+pub fn reattach_detached_head(worktree: &Workdir, branch: &str) -> Result<()> {
+    if branch.is_empty() || current_branch(worktree).is_some() {
+        return Ok(());
+    }
+    let head = run_git(worktree, &["rev-parse", "HEAD"])?;
+    let short = |sha: &str| sha.chars().take(9).collect::<String>();
+    if !branch_exists(worktree, branch) {
+        bail!(
+            "its checkout is on a detached HEAD ({}), and the branch {branch} does not exist in it, so there is no branch to push",
+            short(&head)
+        );
+    }
+    let tip = run_git(worktree, &["rev-parse", &format!("refs/heads/{branch}^{{commit}}")])?;
+    let is_ancestor = |older: &str, newer: &str| -> bool {
+        worktree.git_output(&["merge-base", "--is-ancestor", older, newer]).is_ok_and(|o| o.status.success())
+    };
+    if head == tip || is_ancestor(&head, &tip) {
+        return checkout_branch(worktree, branch)
+            .with_context(|| format!("re-attach the detached HEAD ({}) to {branch}", short(&head)));
+    }
+    if is_ancestor(&tip, &head) {
+        let own = [format!("refs/heads/{branch}"), format!("refs/remotes/{REMOTE}/{branch}")];
+        let holders = run_git(worktree, &["for-each-ref", "--contains", &head, "--format=%(refname:short)"])?;
+        let others: Vec<&str> = holders.lines().map(str::trim).filter(|r| !r.is_empty() && !own.iter().any(|o| o.ends_with(r))).collect();
+        if others.is_empty() {
+            run_git(worktree, &["checkout", "-q", "-B", branch, &head])
+                .with_context(|| format!("move {branch} forward to the detached HEAD ({}) and check it out", short(&head)))?;
+            return Ok(());
+        }
+        bail!(
+            "its checkout is on a detached HEAD ({}) that descends from {branch} ({}) but is also on {}, so it is not the node's work and {branch} is not moved onto it (the Treehouse worktree was probably given back to the pool)",
+            short(&head),
+            short(&tip),
+            others.join(", ")
+        );
+    }
+    bail!(
+        "its checkout is on a detached HEAD ({}) that is neither {branch} ({}) nor a descendant or ancestor of it, so there is no branch to push",
+        short(&head),
+        short(&tip)
+    )
+}
+
 /// Undo [`branch_submodules`] where it was not needed: a submodule still on
 /// the `branch` this app created, at the commit it started from, with nothing
 /// uncommitted, goes back to a detached HEAD and the branch is deleted.

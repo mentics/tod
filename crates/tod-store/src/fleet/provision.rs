@@ -500,11 +500,36 @@ fn make_worktree(
     location.worktree_path = Some(handle.path.storage());
     location.worktree_lease_id = handle.lease.as_ref().map(|l| l.lease_id.clone());
     location.worktree_lease_holder = handle.lease.as_ref().map(|l| l.lease_holder.clone());
+    // Two nodes never share a tree (gap 170): a tree Treehouse has just leased
+    // to this node cannot still be another node's, so a row that names it is a
+    // stale record of a lease that went back to the pool. Forgotten, loudly.
+    if handle.lease.is_some() {
+        forget_stale_rows_for_path(fleet, &files.node_id, &location)?;
+    }
     record(fleet, &location)?;
     if !handle.path.is_dir() {
         bail!("the worktree made for this node is missing at {}", handle.path);
     }
     Ok((location, handle.warnings))
+}
+
+/// Forgets every other node's location row that names the tree just leased to
+/// `owner` (see [`make_worktree`]): the lease it recorded is gone, so the
+/// node is simply "not made" and leases again when it next needs files.
+fn forget_stale_rows_for_path(fleet: &FleetStore, owner: &str, location: &FilesLocation) -> Result<()> {
+    let Some(path) = location.worktree_path.as_deref() else { return Ok(()) };
+    let rows = fleet.read(|c| FilesLocationRepo::new(c).list_all())?;
+    for stale in rows.into_iter().filter(|l| {
+        l.node_id != owner && l.worktree_path.as_deref() == Some(path) && l.repo == location.repo && l.container == location.container
+    }) {
+        tracing::warn!(
+            "files for {owner}: Treehouse leased {path}, which node {} still recorded as its own (lease {:?}); that record is stale, a lease that went back to the pool, and is forgotten",
+            stale.node_id,
+            stale.worktree_lease_id
+        );
+        forget_removed_location(fleet, &stale.node_id, &stale)?;
+    }
+    Ok(())
 }
 
 /// Treehouse's refusal when every worktree of its pool is leased or dirty.
@@ -736,9 +761,19 @@ fn release_worktree(
         return Ok(Release::Kept(unpushed.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")));
     }
     let treehouse = configured_treehouse(fleet, &location)?;
-    worktree::treehouse_return(&dir, treehouse.as_deref(), &lease_id, settings, paths)
-        .with_context(|| format!("give back the lease of {}", location.describe()))?;
+    // The location is forgotten BEFORE the lease goes back (gap 170): Treehouse
+    // detaches the tree and checks out origin/main when it takes it back, and a
+    // daemon stopped between the two (a deploy's handover) left a row that
+    // still pointed at a tree in the pool, which the next push found detached.
+    // Stopped in between now, the lease is orphaned (the pool's, never a node's
+    // and never shared); a failed return puts the row back.
     forget_removed_location(fleet, node_id, &location)?;
+    if let Err(err) = worktree::treehouse_return(&dir, treehouse.as_deref(), &lease_id, settings, paths)
+        .with_context(|| format!("give back the lease of {}", location.describe()))
+    {
+        record(fleet, &location).with_context(|| format!("{err:#}; and the location could not be recorded again"))?;
+        return Err(err);
+    }
     Ok(Release::Released)
 }
 
@@ -2369,6 +2404,14 @@ pub fn push_node_branch_notifying(fleet: &FleetStore, node_id: &str, on_push: im
         return Ok(None);
     };
     let dir = location_dir(&location)?;
+    // A detached HEAD is put back on the node's branch when that loses nothing
+    // (gap 170); otherwise the error names why.
+    if worktree::current_branch(&dir).is_none() {
+        match resolve_files(fleet, node_id)?.branch().filter(|b| !b.is_empty()) {
+            Some(node_branch) => worktree::reattach_detached_head(&dir, node_branch)?,
+            None => bail!("its checkout is on a detached HEAD, so there is no branch to push"),
+        }
+    }
     let branch = worktree::current_branch(&dir)
         .context("its checkout is on a detached HEAD, so there is no branch to push")?;
     let default = dir
@@ -4773,6 +4816,97 @@ mod tests {
         let dir = node_location(&p.store, &p.node).unwrap().unwrap().directory().unwrap();
         assert!(!unpushed_commits(&dir).unwrap().is_empty(), "the every-branch view still sees it");
         assert_eq!(release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released);
+        done_with(p);
+    }
+
+    fn parked_dir(p: &Parked) -> (Workdir, std::path::PathBuf, String) {
+        let dir = node_location(&p.store, &p.node).unwrap().unwrap().directory().unwrap();
+        let path = dir.host_path().unwrap().to_path_buf();
+        let slug = p.store.get_node(&p.node).unwrap().unwrap().slug;
+        (dir, path, format!("task/{slug}"))
+    }
+
+    fn rev(path: &Path, what: &str) -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(path).args(["rev-parse", what]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Gap 170: a tree Treehouse hands out detached (a re-lease) ends up on the
+    /// node's own branch.
+    #[test]
+    fn a_re_leased_tree_ends_up_on_the_nodes_branch() {
+        let mut p = parked_worktree();
+        set_state(&p.store, &p.node, "pr_draft");
+        full_pool_treehouse(&mut p);
+        let newcomer = another_node(&p);
+        let (dir, _) = make_location(&p.store, &p.paths, &p.settings, &newcomer, &mut |_| {}).unwrap();
+        let slug = p.store.get_node(&newcomer).unwrap().unwrap().slug;
+        assert_eq!(worktree::current_branch(&dir), Some(format!("task/{slug}")));
+        done_with(p);
+    }
+
+    /// Gap 170: a push from a detached HEAD that is the branch's tip puts the
+    /// checkout back on the branch and pushes it.
+    #[test]
+    fn a_push_from_a_detached_head_at_the_branch_tip_re_attaches_and_pushes() {
+        let p = parked_worktree();
+        let (dir, path, branch) = parked_dir(&p);
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "the work"]);
+        git(&path, &["checkout", "-q", "--detach"]);
+        assert_eq!(worktree::current_branch(&dir), None);
+        assert_eq!(push_node_branch(&p.store, &p.node).unwrap(), Some(branch.clone()));
+        assert_eq!(worktree::current_branch(&dir), Some(branch.clone()));
+        assert_eq!(rev(&path, "HEAD"), rev(&path, &format!("origin/{branch}")), "the work reached the remote");
+        done_with(p);
+    }
+
+    /// Gap 170: commits made while detached on top of the branch are kept: the
+    /// branch moves forward to them.
+    #[test]
+    fn a_detached_head_ahead_of_the_branch_moves_it_forward() {
+        let p = parked_worktree();
+        let (dir, path, branch) = parked_dir(&p);
+        git(&path, &["checkout", "-q", "--detach"]);
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "made while detached"]);
+        let head = rev(&path, "HEAD");
+        push_node_branch(&p.store, &p.node).unwrap();
+        assert_eq!(worktree::current_branch(&dir), Some(branch.clone()));
+        assert_eq!(rev(&path, &format!("origin/{branch}")), head);
+        done_with(p);
+    }
+
+    /// Gap 170: a detached HEAD that is not the node's work (the tree went back
+    /// to the pool: HEAD is on origin/main, ahead of the old tip) is a clear
+    /// error, never a silent move of the branch.
+    #[test]
+    fn a_detached_head_on_another_branch_is_an_error_naming_why() {
+        let p = parked_worktree();
+        let (dir, path, branch) = parked_dir(&p);
+        let tip = rev(&path, "HEAD");
+        git(&path, &["checkout", "-q", "--detach"]);
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "main moved on"]);
+        git(&path, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+        git(&path, &["fetch", "-q", "origin"]);
+        git(&path, &["branch", "-f", &branch, &tip]);
+        let err = push_node_branch(&p.store, &p.node).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("detached HEAD") && text.contains("origin/main") && text.contains("given back"), "{text}");
+        assert_eq!(worktree::current_branch(&dir), None, "nothing was switched");
+        assert_eq!(rev(&path, &branch), tip, "the branch did not move");
+        done_with(p);
+    }
+
+    /// Gap 170: a tree Treehouse leases to a node is never also another node's:
+    /// the stale record of the earlier lease is forgotten.
+    #[test]
+    fn a_leased_tree_another_node_still_records_is_taken_from_the_stale_record() {
+        let p = parked_worktree();
+        let newcomer = another_node(&p);
+        let mut fresh = node_location(&p.store, &p.node).unwrap().unwrap();
+        fresh.node_id = newcomer.clone();
+        fresh.worktree_lease_id = Some("lease-2".into());
+        forget_stale_rows_for_path(&p.store, &newcomer, &fresh).unwrap();
+        assert!(node_location(&p.store, &p.node).unwrap().is_none(), "the stale record is gone");
         done_with(p);
     }
 
