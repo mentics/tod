@@ -1879,14 +1879,24 @@ impl Autopilot {
         if !blocked_on_review {
             return Ok(None);
         }
-        hook.waiting(None, None);
+        // Only a look that finds the person's review truly missing is a wait.
+        // `blocked` also covers a required check that never reported, a code
+        // owner's review, a ruleset, on a pull request a person approved: there
+        // the gate's failure is the honest answer and the run stops with it.
+        // (A review wait is a person's, recorded with its own cadence and
+        // webhook, so it is not bounded like the up-to-date wait.)
         match github_wait::check_github(fleet, self.node, &self.config.data_root, from)? {
-            github_wait::GithubCheck::Waiting { what, due_at_ms } => Ok(Some(Outcome::Waiting { what, due_at_ms })),
-            github_wait::GithubCheck::Unreadable(why) => Ok(Some(github_wait::github_look_failed(fleet, self.node, false, &why)?)),
-            _ => {
-                let what = "a review of the pull request, which GitHub shows as blocked".to_string();
-                Ok(Some(self.wait_until(fleet, state::now_ms() + self.pr_poll.as_millis() as i64, what)?))
+            github_wait::GithubCheck::Waiting { what, due_at_ms } => {
+                hook.waiting(None, None);
+                Ok(Some(Outcome::Waiting { what, due_at_ms }))
             }
+            github_wait::GithubCheck::Unreadable(why) => {
+                hook.waiting(None, None);
+                Ok(Some(github_wait::github_look_failed(fleet, self.node, false, &why)?))
+            }
+            github_wait::GithubCheck::NothingToWaitOn
+            | github_wait::GithubCheck::Clear
+            | github_wait::GithubCheck::Feedback { .. } => Ok(None),
         }
     }
 

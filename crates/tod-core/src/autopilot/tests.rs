@@ -5231,6 +5231,10 @@ fn a_merged_pull_request_beside_an_unapproved_behind_one_keeps_waiting_for_the_r
     let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO);
     let reached = pilot.gate(&fx.fleet, &mut agent, &mut (), "pr_review").unwrap();
     assert!(matches!(&reached, Some(Outcome::Waiting { what, .. }) if what.contains("a review")), "{reached:?}");
+    // The settling step itself returns the review wait it recorded (it used to
+    // drop it in pr_review and let the gate stop the node).
+    let settled = pilot.settle_pull_request(&fx.fleet, &mut agent, &mut (), "pr_review").unwrap();
+    assert!(matches!(&settled, Some(Outcome::Waiting { what, .. }) if what.contains("a review")), "{settled:?}");
     // And the gate's own net, for the live shape: "not mergeable yet (state:
     // blocked)" with "behind its base" is a review to wait for, not a stop.
     let failing: Vec<String> = gate.failing().map(|c| c.detail.clone()).collect();
@@ -5238,6 +5242,42 @@ fn a_merged_pull_request_beside_an_unapproved_behind_one_keeps_waiting_for_the_r
     let net = pilot.review_wait_net(&fx.fleet, &mut (), "pr_review", &gate).unwrap();
     assert!(matches!(&net, Some(Outcome::Waiting { what, .. }) if what.contains("a review")), "{net:?}");
     assert!(pilot.review_wait_net(&fx.fleet, &mut (), "pr_draft", &gate).unwrap().is_none(), "only pr_review");
+}
+
+/// Gap 178 (verifier): `blocked` on a pull request a person already approved
+/// (a required check that never reported, a code owner, a ruleset) is not a
+/// review to wait for: the gate stops with its criteria.
+#[test]
+fn an_approved_but_blocked_pull_request_stops_with_the_gate_not_a_review_wait() {
+    struct ApprovedBlocked;
+    impl crate::pr_readiness::PrFeed for ApprovedBlocked {
+        fn viewer_login(&self) -> Result<String, String> {
+            Ok("tod-test-user".to_string())
+        }
+        fn snapshot(&self, pr: &tod_store::github::NodePr) -> Result<tod_store::github::PrSnapshot, String> {
+            let mut snap = AwaitingReview.snapshot(pr)?;
+            snap.status.mergeable_state = Some("blocked".into());
+            snap.status.behind_by = Some(0);
+            snap.reviews = vec![tod_store::github::PrReview {
+                author: Some("sunnyp06".into()),
+                submitted_at: "2026-11-24T17:26:52Z".into(),
+                state: "APPROVED".into(),
+                body: String::new(),
+            }];
+            Ok(snap)
+        }
+    }
+    let fx = setup();
+    crate::pr_readiness::set_feed_override(Some(Arc::new(ApprovedBlocked)));
+    linked_to_prs(&fx, "pr_review", &["https://github.com/acme/app/pull/42"]);
+    let gate = crate::phase::settle_gate_notifying(&fx.fleet, fx.node, "task/{slug}", &mut |_| {}).unwrap();
+    assert!(!gate.clear());
+    let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO);
+    let net = pilot.review_wait_net(&fx.fleet, &mut (), "pr_review", &gate).unwrap();
+    assert!(net.is_none(), "approved: no review to wait for: {net:?}");
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let outcome = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO).run(&fx.fleet, &mut agent).unwrap();
+    assert!(matches!(outcome, Outcome::NeedsHuman { reason: NeedsHuman::FailingCriteria { .. } }), "{outcome:?}");
 }
 
 #[test]
