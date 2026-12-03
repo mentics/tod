@@ -2383,7 +2383,7 @@ fn ahead_behind(repo: &Workdir, branch: &str) -> Result<(u64, u64)> {
 /// branch on GitHub had put 11 commits on the branch, the worktree never had
 /// them, the quick fix's commit was refused as diverged, though
 /// `git merge origin/<branch>` was clean).
-fn bring_in_origin(repo: &Workdir, branch: &str, label: &str) -> Result<Option<String>> {
+pub fn bring_in_origin(repo: &Workdir, branch: &str, label: &str) -> Result<Option<String>> {
     let tracking = format!("refs/remotes/origin/{branch}");
     if repo.git(&["rev-parse", "--verify", "-q", &tracking]).is_err() {
         return Ok(None);
@@ -2418,6 +2418,82 @@ fn bring_in_origin(repo: &Workdir, branch: &str, label: &str) -> Result<Option<S
     };
     Err(diverged_error(label, repo, branch, ahead, behind)
         .context(format!("merging origin/{branch} in was not possible ({}).{abort_note}", why.trim())))
+}
+
+/// After the superproject's HEAD moved (origin brought in by [`bring_in_origin`]),
+/// puts every initialized submodule's working tree on the commit the merged
+/// HEAD records for it, recursively. Without it a submodule left at the old
+/// commit shows as modified, and the next `git add -A && git commit` (tod's
+/// checkpoint, the fixer, an agent's `commit -a`) silently records the old
+/// pointer again, reverting origin's bump (shepherd gap 151 follow-up).
+///
+/// Per submodule: already at the recorded commit, or on a branch that contains
+/// it (its own merge of origin brought it in): left alone. At an ancestor of
+/// it: the node's branch is fast-forwarded to it (a detached HEAD is checked
+/// out there), keeping tod's rule that a submodule is on the node's branch.
+/// Neither (the submodule has work the recorded commit lacks, and the recorded
+/// commit has history the submodule lacks): an error naming the submodule and
+/// both commits. A missing recorded commit is fetched; failing that, an error.
+pub fn sync_submodules_to_recorded(repo: &Workdir) -> Result<()> {
+    let listed = repo.git(&["ls-tree", "HEAD"])?;
+    let initialized = worktree::submodule_paths(repo)?;
+    for line in listed.lines() {
+        let Some((meta, path)) = line.split_once('\t') else { continue };
+        let mut fields = meta.split_whitespace();
+        if fields.next() != Some("160000") {
+            continue;
+        }
+        let Some(recorded) = fields.nth(1) else { continue };
+        if !initialized.iter().any(|p| p == path) {
+            continue; // not set up: nothing checked out to be wrong
+        }
+        let sub = repo.join(path);
+        let head = sub.git(&["rev-parse", "HEAD"])?;
+        let head = head.trim();
+        if head != recorded {
+            let commit = format!("{recorded}^{{commit}}");
+            if sub.git(&["cat-file", "-e", &commit]).is_err() {
+                sub.git(&["fetch", "--quiet", "--no-recurse-submodules", "origin"])
+                    .with_context(|| format!("fetch submodule {path} in {repo} for the commit {recorded} origin's branch records"))?;
+                if sub.git(&["cat-file", "-e", &commit]).is_err() {
+                    sub.git(&["fetch", "--quiet", "--no-recurse-submodules", "origin", recorded]).with_context(|| {
+                        format!("fetch commit {recorded} of submodule {path} in {repo}, which origin's branch records")
+                    })?;
+                }
+            }
+            let contains = |ancestor: &str, descendant: &str| -> Result<bool> {
+                let out = sub.git_output(&["merge-base", "--is-ancestor", ancestor, descendant])?;
+                match out.status.code() {
+                    Some(0) => Ok(true),
+                    Some(1) => Ok(false),
+                    _ => bail!("git merge-base failed in {sub}: {}", String::from_utf8_lossy(&out.stderr).trim()),
+                }
+            };
+            if contains(recorded, head)? {
+                // Its own branch already has the recorded commit (merged first).
+            } else if contains(head, recorded)? {
+                let moved = if worktree::current_branch(&sub).is_some() {
+                    sub.git_output(&["merge", "--ff-only", "--quiet", recorded])?
+                } else {
+                    sub.git_output(&["checkout", "--quiet", "--detach", recorded])?
+                };
+                if !moved.status.success() {
+                    bail!(
+                        "submodule {path} in {repo} could not be moved from {head} to {recorded}, the commit the merged branch records: {}",
+                        String::from_utf8_lossy(&moved.stderr).trim()
+                    );
+                }
+            } else {
+                bail!(
+                    "submodule {path} in {repo} is at {head}, and the merged branch records {recorded}; neither contains the other, \
+                     so tod cannot put the submodule on the recorded commit without losing one of them. In {sub}: `git merge {recorded}` \
+                     (or `git log --oneline --left-right {head}...{recorded}` to look), then resume the node"
+                );
+            }
+        }
+        sync_submodules_to_recorded(&sub)?;
+    }
+    Ok(())
 }
 
 /// The error for a branch that has diverged from the remote's: never forced,
@@ -2541,6 +2617,9 @@ fn push_branches_noting(dir: &Workdir, synced: &mut Vec<String>) -> Result<()> {
         if let Some(branch) = worktree::current_branch(&repo) {
             if let Some(note) = bring_in_origin(&repo, &branch, &label)? {
                 synced.push(note);
+                if repo == *dir {
+                    sync_submodules_to_recorded(&repo).with_context(|| label.clone())?;
+                }
             }
         }
         let push = || -> Result<()> {
@@ -2574,6 +2653,9 @@ fn push_branches_noting(dir: &Workdir, synced: &mut Vec<String>) -> Result<()> {
         // it in if it is clean, else it is a real divergence.
         if let Some(note) = bring_in_origin(&repo, &branch, &label)? {
             synced.push(note);
+            if repo == *dir {
+                sync_submodules_to_recorded(&repo).with_context(|| label.clone())?;
+            }
         }
         match ahead_behind(&repo, &branch)? {
             // The remote has everything of ours (and more): nothing to send.
@@ -3574,6 +3656,101 @@ mod tests {
         git(&ui, &["update-ref", "-d", "refs/remotes/origin/task/x"]);
         let err = format!("{:#}", push_branches(&dir).unwrap_err());
         assert!(err.contains("submodule") && err.contains("task/x"), "{err}");
+    }
+
+    /// A checkout with submodule `ui` on `task/x` and both pushed, and a second
+    /// clone in which origin's `task/x` gets a commit in `ui` and the
+    /// superproject's gitlink bump for it, as a merge of main on GitHub does.
+    /// Returns (tmp, remote, work, ui, the commit origin's gitlink records).
+    fn bumped_submodule_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, std::path::PathBuf, String) {
+        let (tmp, remote, work) = unpushed_fixture();
+        let sub_remote = tmp.path().join("sub.git");
+        let sub_seed = tmp.path().join("subseed");
+        std::fs::create_dir_all(&sub_remote).unwrap();
+        std::fs::create_dir_all(&sub_seed).unwrap();
+        git(&sub_remote, &["init", "-q", "--bare", "-b", "main"]);
+        git(&sub_seed, &["init", "-q", "-b", "main"]);
+        git(&sub_seed, &["config", "user.email", "t@example.com"]);
+        git(&sub_seed, &["config", "user.name", "t"]);
+        commit_file(&sub_seed, "f", "1", "sub base");
+        git(&sub_seed, &["remote", "add", "origin", &sub_remote.to_string_lossy()]);
+        git(&sub_seed, &["push", "-q", "origin", "main"]);
+        git(&work, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub_remote.to_string_lossy(), "ui"]);
+        git(&work, &["commit", "-q", "-m", "add ui"]);
+        let ui = work.join("ui");
+        git(&ui, &["config", "user.email", "t@example.com"]);
+        git(&ui, &["config", "user.name", "t"]);
+        git(&ui, &["checkout", "-q", "-b", "task/x"]);
+        push_branches(&Workdir::host(&work)).unwrap();
+        let other = tmp.path().join("other");
+        git(
+            tmp.path(),
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "clone",
+                "-q",
+                "--recurse-submodules",
+                "-b",
+                "task/x",
+                &remote.to_string_lossy(),
+                &other.to_string_lossy(),
+            ],
+        );
+        for dir in [other.clone(), other.join("ui")] {
+            git(&dir, &["config", "user.email", "o@example.com"]);
+            git(&dir, &["config", "user.name", "o"]);
+        }
+        git(&other.join("ui"), &["checkout", "-q", "-B", "task/x"]);
+        commit_file(&other.join("ui"), "f2", "2", "ui bump");
+        git(&other.join("ui"), &["push", "-q", "origin", "task/x"]);
+        git(&other, &["add", "ui"]);
+        git(&other, &["commit", "-q", "-m", "bump ui"]);
+        git(&other, &["push", "-q", "origin", "task/x"]);
+        let bumped = git(&other.join("ui"), &["rev-parse", "HEAD"]);
+        (tmp, remote, work, ui, bumped)
+    }
+
+    /// Gap 151 follow-up: bringing origin's branch in moved the superproject's
+    /// recorded commit for a submodule the node had not touched, but left the
+    /// submodule's working tree on the old one, so the next `add -A` commit (the
+    /// checkpoint, the fixer, an agent's `commit -a`) put the old pointer back,
+    /// reverting origin's bump. The submodule is now put on the recorded commit,
+    /// on its branch.
+    #[test]
+    fn a_submodule_bump_brought_in_from_origin_is_not_reverted_by_the_next_commit() {
+        let (_tmp, _remote, work, ui, bumped) = bumped_submodule_fixture();
+        let dir = Workdir::host(&work);
+        commit_file(&work, "q", "fix", "quick fix");
+        let mut synced = Vec::new();
+        push_branches_noting(&dir, &mut synced).unwrap();
+        assert_eq!(synced.len(), 1, "{synced:?}");
+        assert_eq!(git(&ui, &["rev-parse", "HEAD"]), bumped, "the submodule is on the commit the merge records");
+        assert_eq!(git(&ui, &["symbolic-ref", "--short", "HEAD"]), "task/x", "and still on the node's branch");
+        assert!(git(&work, &["status", "--porcelain"]).is_empty(), "{}", git(&work, &["status", "--porcelain"]));
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "next"]);
+        assert!(git(&work, &["ls-tree", "HEAD", "ui"]).contains(&bumped), "origin's bump survives the next commit");
+    }
+
+    /// The submodule has commits of its own while origin bumped it: its own
+    /// merge of origin's branch brings the recorded commit in first, and the
+    /// working tree is left on that merge.
+    #[test]
+    fn a_submodule_with_its_own_commits_and_an_origin_bump_keeps_both() {
+        let (_tmp, _remote, work, ui, bumped) = bumped_submodule_fixture();
+        let dir = Workdir::host(&work);
+        commit_file(&ui, "mine", "m", "ui ours");
+        commit_file(&work, "q", "fix", "quick fix");
+        push_branches(&dir).unwrap();
+        let head = git(&ui, &["rev-parse", "HEAD"]);
+        let ok = Command::new("git").arg("-C").arg(&ui).args(["merge-base", "--is-ancestor", &bumped, &head]).status().unwrap();
+        assert!(ok.success(), "the submodule holds origin's bump and its own commit");
+        assert!(ui.join("mine").exists() && ui.join("f2").exists());
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "next"]);
+        assert!(git(&work, &["ls-tree", "HEAD", "ui"]).contains(&head), "the superproject records the merged commit");
+        assert!(git(&work, &["status", "--porcelain"]).is_empty());
     }
 
     /// Gap 71: a submodule with no `origin` at all, at the commit the

@@ -137,31 +137,24 @@ fn push_repo(repo: &Path, expected: Expected) -> Result<bool> {
         }
     }
     // The remote branch moved on without this checkout (tod's own base merge on
-    // GitHub, a person's push) while it holds nothing the remote lacks: pushing
-    // would be rejected as "fetch first" and end the run, though there is
-    // nothing to send. Take the remote's commits instead (fast-forward only).
+    // GitHub, a person's push): pushing would be rejected as "fetch first" and
+    // end the run. Bring origin's branch in first, by the one helper the app's
+    // own push path uses (`tod_store::fleet::provision::bring_in_origin`: a
+    // fast-forward when the checkout holds nothing the remote lacks, else a
+    // merge that is aborted on conflict, never a rebase or a force), then put
+    // each submodule on the commit the merged checkout records, so the next
+    // `git add -A` cannot revert origin's pointer bump (gap 151).
     let remote_ref = format!("refs/heads/{branch}");
     if !git(repo, &["ls-remote", "--heads", "origin", &remote_ref])?.is_empty() {
-        git(repo, &["fetch", "--quiet", "origin", &remote_ref])?;
-        let theirs = git(repo, &["rev-parse", "FETCH_HEAD"])?;
-        if theirs != git(repo, &["rev-parse", "HEAD"])? && is_ancestor(repo, "HEAD", &theirs)? {
-            git(repo, &["merge", "--ff-only", "--quiet", &theirs])?;
-            return Ok(true);
+        git(repo, &["fetch", "--quiet", "--no-recurse-submodules", "origin", &format!("+{remote_ref}:refs/remotes/origin/{branch}")])?;
+        let workdir = tod_store::fleet::workdir::Workdir::host(repo);
+        let label = format!("repository {}", repo.display());
+        if tod_store::fleet::provision::bring_in_origin(&workdir, &branch, &label)?.is_some() {
+            tod_store::fleet::provision::sync_submodules_to_recorded(&workdir).with_context(|| label.clone())?;
         }
     }
     git(repo, &["push", "--quiet", "-u", "origin", &format!("HEAD:refs/heads/{branch}")])?;
     Ok(true)
-}
-
-/// Whether `ancestor` is reachable from `descendant` (exit 1 is "no", anything
-/// else wrong is an error).
-fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
-    let out = Command::new("git").arg("-C").arg(repo).args(["merge-base", "--is-ancestor", ancestor, descendant]).output()?;
-    match out.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => bail!("git merge-base --is-ancestor: {}", String::from_utf8_lossy(&out.stderr).trim()),
-    }
 }
 
 /// One submodule: where it is, the repository that records it, and its path
@@ -316,7 +309,8 @@ mod tests {
         push_branch(&work).unwrap();
         assert_eq!(run(&work, &["rev-parse", "HEAD"]), run(&ws_remote, &["rev-parse", "task/x"]));
         assert!(work.join("moved").exists());
-        // Diverged (a local commit the remote lacks too) is still an error.
+        // Diverged with no conflict (a local commit the remote lacks too): the
+        // remote's commits are merged in and the push goes through.
         std::fs::write(other.join("again"), "m").unwrap();
         run(&other, &["add", "."]);
         run(&other, &["commit", "-qm", "another"]);
@@ -324,7 +318,53 @@ mod tests {
         std::fs::write(work.join("mine"), "m").unwrap();
         run(&work, &["add", "."]);
         run(&work, &["commit", "-qm", "mine"]);
+        push_branch(&work).unwrap();
+        assert!(work.join("again").exists());
+        assert_eq!(run(&work, &["rev-parse", "HEAD"]), run(&ws_remote, &["rev-parse", "task/x"]));
+        // A real conflict is still an error, and nothing is forced.
+        run(&other, &["pull", "-q", "--no-rebase", "--no-edit", "origin", "task/x"]);
+        std::fs::write(other.join("again"), "theirs").unwrap();
+        run(&other, &["add", "."]);
+        run(&other, &["commit", "-qm", "another"]);
+        run(&other, &["push", "-q", "origin", "HEAD:task/x"]);
+        std::fs::write(work.join("again"), "ours").unwrap();
+        run(&work, &["add", "."]);
+        run(&work, &["commit", "-qm", "mine 2"]);
         assert!(push_branch(&work).is_err());
+    }
+
+    /// Gap 151 follow-up: the node has its own commit, origin's branch got a
+    /// bump of the submodule (a merge of the base made on GitHub), and the
+    /// node's submodule has nothing of its own. The push brings origin in (a
+    /// merge, since the checkout has a commit of its own) and puts the submodule
+    /// on the bumped commit, so the next `add -A` commit keeps origin's pointer.
+    #[test]
+    fn an_origin_bump_of_a_clean_submodule_is_brought_in_and_not_reverted() {
+        let (work, ws_remote, sub_remote) = fixture();
+        push_branch(&work).unwrap();
+        let root = work.parent().unwrap().to_path_buf();
+        let other = root.join("other");
+        run(&root, &["clone", "-q", "--recurse-submodules", "-b", "task/x", ws_remote.to_str().unwrap(), other.to_str().unwrap()]);
+        run(&other.join("kb"), &["checkout", "-q", "-B", "task/x"]);
+        std::fs::write(other.join("kb/bumped"), "b").unwrap();
+        run(&other.join("kb"), &["add", "."]);
+        run(&other.join("kb"), &["commit", "-qm", "kb bump"]);
+        run(&other.join("kb"), &["push", "-q", "origin", "task/x"]);
+        run(&other, &["add", "kb"]);
+        run(&other, &["commit", "-qm", "bump kb"]);
+        run(&other, &["push", "-q", "origin", "HEAD:task/x"]);
+        let bumped = run(&other.join("kb"), &["rev-parse", "HEAD"]);
+        // The node's own commit in the workspace only.
+        std::fs::write(work.join("mine"), "m").unwrap();
+        run(&work, &["add", "mine"]);
+        run(&work, &["commit", "-qm", "mine"]);
+        push_branch(&work).unwrap();
+        assert_eq!(run(&work.join("kb"), &["rev-parse", "HEAD"]), bumped);
+        assert!(run(&work, &["status", "--porcelain"]).is_empty());
+        run(&work, &["add", "-A"]);
+        run(&work, &["commit", "-q", "--allow-empty", "-m", "next"]);
+        assert!(run(&work, &["ls-tree", "HEAD", "kb"]).contains(&bumped), "origin's bump survives the next commit");
+        let _ = sub_remote;
     }
 
     #[test]
