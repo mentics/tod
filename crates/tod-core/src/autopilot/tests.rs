@@ -6844,12 +6844,22 @@ fn a_pull_request_whose_link_never_arrived_is_found_on_github_by_the_nodes_branc
 /// Shepherd gap 160 (ENG-3559): the merge tod makes when it brings origin's
 /// branch into the checkout before a push became the pull request's head and
 /// was flagged "Unreviewed push", though it holds only the reviewed head and
-/// what origin already had. A merge that holds a change of its own, or whose
-/// first parent nothing covered, is still unreviewed.
+/// what origin already had. Anything else that looks like it (a change of its
+/// own, a conflict resolved one way, a dropped side, a local-only second
+/// parent with the same subject, a first parent nothing covered) is still
+/// unreviewed.
 #[test]
 fn tods_bring_in_merge_of_origins_branch_is_not_an_unreviewed_push() {
-    // (extra change in the merge, first parent told to tod, flagged)
-    for (evil, told, flagged) in [(false, true, false), (true, true, true), (false, false, true)] {
+    // (case, first parent told to tod, flagged)
+    let cases = [
+        ("clean", true, false),
+        ("extra_file", true, true),
+        ("uncovered", false, true),
+        ("conflict_to_first", true, true),
+        ("forged_local_second_parent", true, true),
+        ("drops_origins_side", true, true),
+    ];
+    for (case, told, flagged) in cases {
         let fx = setup();
         retire_outside_criteria(&fx);
         let dir = git_workspace(&fx);
@@ -6861,32 +6871,59 @@ fn tods_bring_in_merge_of_origins_branch_is_not_an_unreviewed_push() {
             crate::pr_pushes::check(&fx.fleet, feed_dyn.as_ref(), fx.node, None, expected).unwrap().unwrap()
         };
         assert!(check(&[]).is_empty(), "the first head is the baseline");
+        let base = git_in(&dir, &["rev-parse", "HEAD"]);
         // Someone else's push (a merge of the base on GitHub): origin's tip.
-        let ours = git_in(&dir, &["rev-parse", "HEAD"]);
         git_in(&dir, &["checkout", "-q", "-b", "side"]);
-        std::fs::write(dir.join("other.txt"), "origin's own change\n").unwrap();
+        if case == "conflict_to_first" {
+            std::fs::write(dir.join("src/lib.rs"), "fn a() { 1 }\nfn b() {}\n").unwrap();
+        } else {
+            std::fs::write(dir.join("other.txt"), "origin's own change\n").unwrap();
+        }
         git_in(&dir, &["add", "-A"]);
         git_in(&dir, &["commit", "-q", "-m", "origin moved"]);
         git_in(&dir, &["update-ref", "refs/remotes/origin/task", "HEAD"]);
+        // A commit only this checkout has.
+        git_in(&dir, &["checkout", "-q", "-b", "localonly", &base]);
+        std::fs::write(dir.join("local.txt"), "never on origin\n").unwrap();
+        git_in(&dir, &["add", "-A"]);
+        git_in(&dir, &["commit", "-q", "-m", "local only"]);
         git_in(&dir, &["checkout", "-q", "task"]);
-        // The checkout's own reviewed commit, then tod's bring-in.
-        std::fs::write(dir.join("src/lib.rs"), "fn a() {}\nfn b() {}\nfn c() {}\n").unwrap();
+        // The checkout's own reviewed commit, then the merge.
+        let line = if case == "conflict_to_first" { "fn a() { 2 }" } else { "fn a() {}" };
+        std::fs::write(dir.join("src/lib.rs"), format!("{line}\nfn b() {{}}\nfn c() {{}}\n")).unwrap();
         git_in(&dir, &["commit", "-q", "-am", "the reviewed change"]);
         let reviewed = git_in(&dir, &["rev-parse", "HEAD"]);
-        if evil {
-            git_in(&dir, &["merge", "--no-edit", "--no-commit", "origin/task"]);
-            std::fs::write(dir.join("smuggled.txt"), "unreviewed\n").unwrap();
-            git_in(&dir, &["add", "-A"]);
-            git_in(&dir, &["commit", "-q", "--no-edit"]);
-        } else {
-            git_in(&dir, &["merge", "--no-edit", "origin/task"]);
+        match case {
+            "extra_file" => {
+                git_in(&dir, &["merge", "--no-edit", "--no-commit", "origin/task"]);
+                std::fs::write(dir.join("smuggled.txt"), "unreviewed\n").unwrap();
+                git_in(&dir, &["add", "-A"]);
+                git_in(&dir, &["commit", "-q", "--no-edit"]);
+            }
+            "conflict_to_first" => {
+                let merge = std::process::Command::new("git").arg("-C").arg(&dir).args(["merge", "--no-edit", "origin/task"]).output().unwrap();
+                assert!(!merge.status.success(), "a conflict");
+                git_in(&dir, &["checkout", "--ours", "src/lib.rs"]);
+                git_in(&dir, &["add", "-A"]);
+                git_in(&dir, &["commit", "-q", "--no-edit"]);
+            }
+            "forged_local_second_parent" => {
+                git_in(&dir, &["merge", "--no-ff", "-m", "Merge remote-tracking branch 'origin/task' into task", "localonly"]);
+            }
+            "drops_origins_side" => {
+                git_in(&dir, &["merge", "--no-edit", "-s", "ours", "origin/task"]);
+            }
+            _ => {
+                git_in(&dir, &["merge", "--no-edit", "origin/task"]);
+            }
         }
         let merge = git_in(&dir, &["rev-parse", "HEAD"]);
-        assert_ne!(merge, ours);
+        // The push moves the remote-tracking branch to the merge.
+        git_in(&dir, &["update-ref", "refs/remotes/origin/task", &merge]);
         *feed.pushed.lock().unwrap() = merge;
         let told_heads = if told { vec![reviewed] } else { Vec::new() };
         let unreviewed = check(&told_heads);
-        assert_eq!(!unreviewed.is_empty(), flagged, "evil={evil} told={told}: {unreviewed:?} {:?}", pr_pushes(&fx));
-        assert_eq!(failed_notes(&fx).is_empty(), !flagged, "{:?}", failed_notes(&fx));
+        assert_eq!(!unreviewed.is_empty(), flagged, "{case}: {unreviewed:?} {:?}", pr_pushes(&fx));
+        assert_eq!(failed_notes(&fx).is_empty(), !flagged, "{case}: {:?}", failed_notes(&fx));
     }
 }

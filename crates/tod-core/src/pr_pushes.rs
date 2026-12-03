@@ -114,7 +114,7 @@ pub fn check(
             VERDICT_TOD
         } else if cleared.contains(&head) {
             VERDICT_REVIEWED
-        } else if is_bring_in_merge(fleet, node, pr, &head, expected.iter().chain(cleared.iter()))? {
+        } else if is_bring_in_merge(fleet, node, pr, &head, latest.as_ref().map(|l| l.head.as_str()), expected.iter().chain(cleared.iter()))? {
             // tod's own merge of origin's branch into the checkout before a
             // push (`provision::bring_in_origin`, in the app's push and the
             // supervisor's): nothing but the reviewed head and what origin
@@ -151,20 +151,29 @@ pub fn check(
 
 /// Whether `head` is the merge tod made when it brought origin's branch into
 /// the node's checkout before a push (`tod_store::fleet::provision::bring_in_origin`,
-/// which both the app's push and the supervisor's `push_repo` use) and adds
-/// nothing a review owes a look: a merge commit of exactly two parents whose
-/// first is a head already covered (`covered`: pushed by tod, or cleared by its
-/// review), whose message is git's for merging the remote-tracking branch (so
-/// its second parent is a commit origin already has, never a local one), and
-/// that holds no change of its own (`git show --cc` is empty: a merge that
-/// resolved a conflict shows what it chose). Anything else, including a head
-/// the checkout does not have, is not one. Only asked of a head that would
-/// otherwise be unreviewed.
+/// which both the app's push and the supervisor's `push_repo` use), and so holds
+/// nothing a review owes a look. All of these must hold, each read from git:
+///
+/// 1. two parents, the first one already `covered` (pushed by tod, or cleared
+///    by its review);
+/// 2. the second parent was on origin before the push: it is (an ancestor of)
+///    the pull request's previous head, or a tip origin's remote-tracking
+///    branch held earlier (its reflog, never the head itself, which the push
+///    set). A local-only commit is never that;
+/// 3. the head's tree is exactly what a clean merge of the two parents gives
+///    (`git merge-tree --write-tree`): a conflict resolution, an extra change
+///    and a dropped side all differ.
+///
+/// The merge's message is no proof and is not read. A head the checkout does
+/// not have, or a git too old for `merge-tree --write-tree` (git 2.38), is not
+/// covered, so the head stays unreviewed, as before. Only asked of a head that
+/// would otherwise be unreviewed.
 fn is_bring_in_merge<'a>(
     fleet: &FleetStore,
     node: Uuid,
     pr: &NodePr,
     head: &str,
+    previous: Option<&str>,
     covered: impl Iterator<Item = &'a String>,
 ) -> Result<bool> {
     let Some(cwd) = tod_store::fleet::provision::launch_cwd_if_made(fleet, &node.to_string())? else {
@@ -177,17 +186,54 @@ fn is_bring_in_merge<'a>(
     }
     let parents = dir.git(&["rev-list", "--parents", "-n1", head])?;
     let ids: Vec<&str> = parents.split_whitespace().collect();
-    let [_, first, _second] = ids.as_slice() else {
+    let [_, first, second] = ids.as_slice() else {
         return Ok(false);
     };
     if !covered.into_iter().any(|c| c == first) {
         return Ok(false);
     }
-    let subject = dir.git(&["log", "-1", "--format=%s", head])?;
-    if !subject.starts_with("Merge remote-tracking branch 'origin/") {
+    // The second parent was on origin before this push.
+    let mut tips: Vec<String> = previous.map(str::to_string).into_iter().collect();
+    let branch = dir.git(&["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let tracking = format!("refs/remotes/origin/{branch}");
+    let reflog = dir.git_output(&["reflog", "show", "--format=%H", &tracking])?;
+    if reflog.status.success() {
+        tips.extend(
+            String::from_utf8_lossy(&reflog.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && *t != head)
+                .map(str::to_string),
+        );
+    }
+    let mut on_origin = false;
+    for tip in &tips {
+        let out = dir.git_output(&["merge-base", "--is-ancestor", second, tip])?;
+        if out.status.success() {
+            on_origin = true;
+            break;
+        }
+    }
+    if !on_origin {
         return Ok(false);
     }
-    Ok(dir.git(&["show", "--cc", "--format=", head])?.is_empty())
+    // The head is exactly the clean merge of its parents.
+    let merged = dir.git_output(&["merge-tree", "--write-tree", first, second])?;
+    match merged.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(false),
+        _ => {
+            tracing::warn!(
+                %head,
+                "git merge-tree --write-tree is not available or failed, so a bring-in merge cannot be told from other heads: {}",
+                String::from_utf8_lossy(&merged.stderr).trim()
+            );
+            return Ok(false);
+        }
+    }
+    let tree = String::from_utf8_lossy(&merged.stdout).lines().next().unwrap_or("").trim().to_string();
+    let head_tree = dir.git(&["rev-parse", &format!("{head}^{{tree}}")])?;
+    Ok(!tree.is_empty() && tree == head_tree)
 }
 
 /// Records that tod's own fixer commit `head` (the pull request's `pr`, which
