@@ -175,7 +175,7 @@ impl Autopilot {
                     if self.state.pending_groups.is_some() {
                         continue;
                     }
-                    return self.workflow_gate(fleet, hook, &phase);
+                    return self.workflow_gate(fleet, agent, hook, &phase);
                 }
                 native::TEND_PR => {
                     // The same settling as the local gate: work GitHub shows
@@ -184,7 +184,7 @@ impl Autopilot {
                     if let Some(outcome) = self.settle_pull_request(fleet, agent, hook, &phase)? {
                         return self.workflow_suspend(fleet, &phase, entered_at, outcome);
                     }
-                    return self.workflow_gate(fleet, hook, &phase);
+                    return self.workflow_gate(fleet, agent, hook, &phase);
                 }
                 native::REVIEW | native::FIX => {
                     return self.workflow_review(fleet, agent, hook, request, entered_at);
@@ -212,7 +212,7 @@ impl Autopilot {
             }
             last = Some((standing, step));
             let (outcome, groups) = match step {
-                NextStep::GateCheck => return self.workflow_gate(fleet, hook, &phase),
+                NextStep::GateCheck => return self.workflow_gate(fleet, agent, hook, &phase),
                 NextStep::Phase => (
                     self.phase(fleet, agent, hook, &phase)?,
                     Some((ProtocolKind::Phase, phase.as_str())),
@@ -265,9 +265,10 @@ impl Autopilot {
         }
     }
 
-    fn workflow_gate<H: StepHook + ?Sized>(
+    pub(super) fn workflow_gate<A: AgentAccess + ?Sized, H: StepHook + ?Sized>(
         &mut self,
         fleet: &FleetStore,
+        agent: &mut A,
         hook: &mut H,
         phase: &str,
     ) -> Result<native::StepResult> {
@@ -285,20 +286,15 @@ impl Autopilot {
                 gate.from
             )));
         }
-        // What only a person can do is a wait for that step, never a stop.
+        // What only a person can do is a wait for that step, never a stop,
+        // after one more look for work the agent owes (a base conflict that
+        // appeared since the babysitter settled), as the local gate does.
         if !gate.clear()
             && phase == "pr_draft"
             && gate.failing().all(|check| github_wait::is_person_step(&check.criterion))
+            && let Some(outcome) = self.settle_pull_request(fleet, agent, hook, phase)?
         {
-            match github_wait::check_github(fleet, self.node, &self.config.data_root, phase)? {
-                github_wait::GithubCheck::Waiting { what, due_at_ms } => {
-                    return Ok(native::StepResult::Suspended(Outcome::Waiting { what, due_at_ms }));
-                }
-                github_wait::GithubCheck::Unreadable(why) => {
-                    return Ok(native::StepResult::Suspended(github_wait::github_look_failed(fleet, self.node, false, &why)?));
-                }
-                _ => {}
-            }
+            return Ok(native::StepResult::Suspended(outcome));
         }
         if !gate.clear() {
             let criteria = gate
@@ -490,7 +486,7 @@ impl Autopilot {
         let clear = standing.review_clean && standing.open_findings == 0;
         let mut evidence: Vec<String> = evidence;
         if clear {
-            match self.workflow_gate(fleet, hook, phase)? {
+            match self.workflow_gate(fleet, agent, hook, phase)? {
                 native::StepResult::Complete(gate) => evidence.extend(gate.evidence),
                 suspended => return Ok(suspended),
             }

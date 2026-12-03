@@ -719,3 +719,35 @@ fn a_workflow_run_sends_a_conflict_that_appears_after_the_babysitter_to_the_agen
     assert!(matches!(outcome, Outcome::Waiting { .. }), "{outcome:?}");
     assert!(agent.turns >= 2, "the entry turn, then one to merge the base: {}", agent.turns);
 }
+
+/// Gap 168: the workflow's gate step can be reached with no babysitter settle
+/// before it (`GateCheck`, a review round that came out clean). A base conflict
+/// it meets there goes to the agent, never to a stop on the person-only criteria.
+#[test]
+fn a_workflow_gate_reached_with_a_conflict_sends_it_to_the_agent() {
+    use super::person_only_gate::{BaseMoves, Draft, restore_draft_gate};
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    let task = bare();
+    retire_outside_criteria(&task);
+    restore_draft_gate(&task);
+    let conflicting = Arc::new(AtomicBool::new(true));
+    let turns = Arc::new(AtomicUsize::new(0));
+    crate::pr_readiness::set_feed_override(Some(Arc::new(Draft { conflicting: conflicting.clone(), turns: turns.clone() })));
+    linked_to_prs(&task, "pr_draft", &[APP_PR]);
+    let mut agent = FakeAgent::new(&task.fleet);
+    agent.shared_turns = Some(turns.clone());
+    let mut pilot = autopilot(&task, Budget::default()).with_pr_poll_interval(Duration::ZERO);
+    let result = pilot
+        .workflow_gate(&task.fleet, &mut agent, &mut BaseMoves(conflicting, turns), "pr_draft")
+        .unwrap();
+    crate::pr_readiness::set_feed_override(None);
+    let crate::lifecycle::workflow::native::StepResult::Suspended(outcome) = result else {
+        panic!("expected the run to be suspended, not completed or stopped");
+    };
+    assert!(
+        !matches!(outcome, Outcome::NeedsHuman { reason: NeedsHuman::FailingCriteria { .. } }),
+        "{outcome:?}"
+    );
+    assert!(matches!(outcome, Outcome::Waiting { .. }), "{outcome:?}");
+    assert!(agent.turns >= 2, "the entry turn, then one to merge the base: {}", agent.turns);
+}
