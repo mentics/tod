@@ -783,13 +783,20 @@ pub fn lease_state(tree: &Workdir, lease_id: &str) -> Result<LeaseState> {
         return Ok(LeaseState::Unknown);
     };
     let state_path = format!("{}/treehouse-state.json", pool.display());
-    let output = tree.output("cat", &[&state_path])?;
+    // Existence is tested explicitly, with an exit code of its own, never read
+    // out of stderr: "not found" also means a missing container or a missing
+    // `cat`, which must stay errors.
+    const ABSENT: i32 = 3;
+    let output = tree.output(
+        "sh",
+        &["-c", "if [ -e \"$1\" ]; then exec cat \"$1\"; else exit 3; fi", "sh", &state_path],
+    )?;
+    if output.status.code() == Some(ABSENT) {
+        return Ok(LeaseState::Unknown);
+    }
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("No such file") || stderr.contains("not found") {
-            return Ok(LeaseState::Unknown);
-        }
-        bail!("read Treehouse's state {state_path}: {}", stderr.trim());
+        bail!("read Treehouse's state {state_path} in {tree} ({}): {}", output.status, stderr.trim());
     }
     let state: serde_json::Value = serde_json::from_slice(&output.stdout)
         .with_context(|| format!("Treehouse's state {state_path} is not valid JSON"))?;
@@ -1788,6 +1795,29 @@ pub fn validate_git_repo(repo: &Workdir) -> Result<Workdir> {
 
 #[cfg(test)]
 mod tests {
+    /// Gap 171: only a state file that is not there is "unknown"; one that is
+    /// there and cannot be read is an error naming what failed.
+    #[test]
+    fn lease_state_is_unknown_only_for_an_absent_state_file() {
+        let root = tempfile::tempdir().unwrap();
+        let tree = root.path().join("pool/1/repo");
+        std::fs::create_dir_all(&tree).unwrap();
+        let tree = Workdir::Host(tree);
+        assert_eq!(lease_state(&tree, "l").unwrap(), LeaseState::Unknown);
+        // Present but unreadable as a file (a directory): cat fails, whatever it says.
+        std::fs::create_dir(root.path().join("pool/treehouse-state.json")).unwrap();
+        let err = format!("{:#}", lease_state(&tree, "l").unwrap_err());
+        assert!(err.contains("read Treehouse's state"), "{err}");
+    }
+
+    /// Gap 171: a tree that cannot be run in (what a missing container is) is
+    /// an error, not "unknown".
+    #[test]
+    fn lease_state_of_a_tree_that_cannot_be_reached_is_an_error() {
+        let tree = Workdir::Host(std::path::PathBuf::from("/nonexistent-171/pool/1/repo"));
+        assert!(lease_state(&tree, "l").is_err());
+    }
+
     #[test]
     fn the_quick_branch_script_retries_a_transient_fetch_failure() {
         let s = super::quick_branch_script();

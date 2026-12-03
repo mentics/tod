@@ -97,6 +97,10 @@ pub fn read_made_files<T>(
     }
     let lock = node_lock(node_id);
     let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // A row whose Treehouse lease is lost names a tree another node may be
+    // using: it is forgotten here, never read (gap 171). Reads Treehouse's
+    // state, so this is a background path, like the launch.
+    forget_if_lease_lost(fleet, node_id)?;
     // Looked at again under the lock: a release may have come first.
     match made(fleet)? {
         Some(dir) => f(&dir).map(Some),
@@ -300,7 +304,10 @@ pub fn retry_if_sandbox_lost<T>(
 /// Where `node_id` launches, without making anything: `Ok(Some)` when ready,
 /// `Ok(None)` when its worktree or sandbox will be made on first launch,
 /// `Err` with the user-facing reason it can't launch. Cheap enough for the
-/// UI thread when the directory is on this machine.
+/// UI thread when the directory is on this machine. It trusts the
+/// recorded row and does not ask Treehouse whether the lease is still held
+/// (that reads a file, in a container through docker): background callers use
+/// [`launch_cwd_if_made_checked`].
 pub fn launch_cwd_if_made(fleet: &FleetStore, node_id: &str) -> Result<Option<Workdir>> {
     let files = resolve_files(fleet, node_id)?;
     if let Some(stale) = &files.stale_location
@@ -314,6 +321,21 @@ pub fn launch_cwd_if_made(fleet: &FleetStore, node_id: &str) -> Result<Option<Wo
         FilesDirectory::NotMade => Ok(None),
         FilesDirectory::Missing(reason) => bail!("{reason}"),
     }
+}
+
+/// [`launch_cwd_if_made`] for background threads: under the node's lock, a
+/// row whose Treehouse lease is no longer the node's is forgotten first
+/// ([`forget_if_lease_lost`]), so the directory returned is never a tree some
+/// other node has leased (gap 171). It reads Treehouse's state (a process, or
+/// `docker exec` for a dev container), so it must never run on the UI thread;
+/// [`launch_cwd_if_made`] stays the UI thread's cheap, store-only answer.
+pub fn launch_cwd_if_made_checked(fleet: &FleetStore, node_id: &str) -> Result<Option<Workdir>> {
+    {
+        let lock = node_lock(node_id);
+        let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        forget_if_lease_lost(fleet, node_id)?;
+    }
+    launch_cwd_if_made(fleet, node_id)
 }
 
 fn stale_message(files: &ResolvedFiles, stale: &FilesLocation) -> String {
@@ -4993,6 +5015,33 @@ mod tests {
         write_treehouse_state(&path, None);
         assert_eq!(push_node_branch(&p.store, &p.node).unwrap(), None);
         assert!(node_location(&p.store, &p.node).unwrap().is_none());
+        done_with(p);
+    }
+
+    /// Gap 171: the read paths never return a tree whose lease is lost: the row
+    /// is forgotten under the lock, and nothing is read from the tree.
+    #[test]
+    fn the_read_paths_do_not_return_a_tree_whose_lease_is_lost() {
+        let p = parked_worktree();
+        let (_, path, _) = parked_dir(&p);
+        write_treehouse_state(&path, Some("lease-1"));
+        let read = read_made_files(&p.store, &p.node, |_| Ok(())).unwrap();
+        assert!(read.is_some(), "a held lease is read");
+        assert!(launch_cwd_if_made_checked(&p.store, &p.node).unwrap().is_some());
+        write_treehouse_state(&path, Some("someone-else"));
+        let mut ran = false;
+        let read = read_made_files(&p.store, &p.node, |_| {
+            ran = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(read.is_none() && !ran, "the closure never saw the other node's tree");
+        assert!(node_location(&p.store, &p.node).unwrap().is_none(), "the row is forgotten");
+        done_with(p);
+        let p = parked_worktree();
+        let (_, path, _) = parked_dir(&p);
+        write_treehouse_state(&path, None);
+        assert!(launch_cwd_if_made_checked(&p.store, &p.node).unwrap().is_none());
         done_with(p);
     }
 

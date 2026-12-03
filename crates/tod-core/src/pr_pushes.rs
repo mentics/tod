@@ -178,7 +178,7 @@ fn is_bring_in_merge(
     expected: &[String],
     cleared: &[String],
 ) -> Result<bool> {
-    let Some(cwd) = tod_store::fleet::provision::launch_cwd_if_made(fleet, &node.to_string())? else {
+    let Some(cwd) = tod_store::fleet::provision::launch_cwd_if_made_checked(fleet, &node.to_string())? else {
         return Ok(false);
     };
     let dir = crate::pr_draft_review::repo_dir(&cwd, &pr.owner, &pr.repo)?;
@@ -302,7 +302,7 @@ pub fn unrecorded_local(
     let cwd = match cwd {
         Some(cwd) => cwd,
         None => {
-            let Some(made) = tod_store::fleet::provision::launch_cwd_if_made(fleet, &node.to_string())? else {
+            let Some(made) = tod_store::fleet::provision::launch_cwd_if_made_checked(fleet, &node.to_string())? else {
                 return Ok(None);
             };
             owned = made;
@@ -504,7 +504,7 @@ pub fn held_commits(cwd: &Workdir, pr: &NodePr, head: &str) -> Result<Option<Str
 /// linked pull request's head (`live`) that it has; `None` when it holds
 /// none, or the checkout is not made (nothing makes it here).
 pub fn held_for(fleet: &FleetStore, node: Uuid, live: &[LivePr]) -> Result<Option<String>> {
-    let Some(cwd) = tod_store::fleet::provision::launch_cwd_if_made(fleet, &node.to_string())? else {
+    let Some(cwd) = tod_store::fleet::provision::launch_cwd_if_made_checked(fleet, &node.to_string())? else {
         return Ok(None);
     };
     let mut held = None;
@@ -560,7 +560,7 @@ pub fn after_conversation(
         )));
     }
     let mut held = Vec::new();
-    if let Some(cwd) = tod_store::fleet::provision::launch_cwd_if_made(fleet, &node.to_string())? {
+    if let Some(cwd) = tod_store::fleet::provision::launch_cwd_if_made_checked(fleet, &node.to_string())? {
         for pr in &prs {
             let Some(head) = feed
                 .pushed_head(pr)

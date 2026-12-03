@@ -180,8 +180,8 @@ fn task_check(fleet: &FleetStore, task: Uuid, field: &str) -> Result<Observation
 /// submodule identity as the lifecycle checks. Looking at a gate never makes a
 /// worktree or sandbox, or accepts an operator-supplied replacement value.
 pub(crate) fn checkout_revision(fleet: &FleetStore, task: Uuid) -> Observation {
-    use tod_store::fleet::provision::{clean_heads_key, launch_cwd_if_made};
-    match launch_cwd_if_made(fleet, &task.to_string()) {
+    use tod_store::fleet::provision::{clean_heads_key, launch_cwd_if_made_checked};
+    match launch_cwd_if_made_checked(fleet, &task.to_string()) {
         Ok(Some(directory)) => match clean_heads_key(&directory) {
             Ok(Some(revision)) => Observation::Ready {
                 evidence: format!("workspace:{task}@{revision}"),

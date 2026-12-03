@@ -657,7 +657,7 @@ fn inspect_node(fleet: &FleetStore, node: Uuid) -> Result<Option<Vec<(String, Re
 
 /// [`inspect_node`], with the directory it looked in.
 fn inspect_node_at(fleet: &FleetStore, node: Uuid) -> Result<Option<(Workdir, Vec<(String, RepoState)>)>> {
-    let Some(cwd) = tod_store::fleet::provision::launch_cwd_if_made(fleet, &node.to_string())? else {
+    let Some(cwd) = tod_store::fleet::provision::launch_cwd_if_made_checked(fleet, &node.to_string())? else {
         return Ok(None);
     };
     let branch = fleet.resolve_files_for_node(&node.to_string())?.and_then(|files| files.branch().map(str::to_string));

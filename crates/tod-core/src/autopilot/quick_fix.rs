@@ -174,7 +174,7 @@ impl Autopilot {
                 {
                     continue;
                 }
-                let Some(cwd) = tod_store::fleet::provision::launch_cwd_if_made(fleet, &node.to_string())? else { continue };
+                let Some(cwd) = tod_store::fleet::provision::launch_cwd_if_made_checked(fleet, &node.to_string())? else { continue };
                 let dir = crate::pr_draft_review::repo_dir(&cwd, &p.pr.owner, &p.pr.repo)?;
                 // Only on the pull request's own head: a fix on top of commits
                 // nobody pushed would hold them back with it.
