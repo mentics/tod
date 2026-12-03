@@ -940,6 +940,12 @@ fn actor_for(facts: &Facts<'_>) -> (NextActor, i64) {
     // step until then. A block that can never be satisfied (the blocker was
     // deleted, or has no lifecycle) is not a wait: the run stops with that
     // error and the node reads as the user's below.
+    // A block that can never be satisfied is the user's whatever the node's
+    // runner is, started or not: it says so (gap 173).
+    if let Some(error) = facts.blocked.and_then(|b| b.broken()) {
+        let since = facts.blocked.map_or(0, |b| b.block.created_at);
+        return (NextActor::You { why: YouReason::Failed { error }, since }, since);
+    }
     if let Some(blocker) = facts.blocked.filter(|b| b.holds()) {
         let wait = ExternalWait {
             kind: WaitKind::Other,
@@ -2178,6 +2184,26 @@ mod tests {
             .unwrap();
         let got = for_nodes(&fx.conn, &[blocked], &inputs).unwrap();
         assert!(!matches!(got[&blocked].actor, NextActor::Others { .. }), "{:?}", got[&blocked].actor);
+    }
+
+    /// Gap 173: a block whose blocker is gone is the user's, with the error,
+    /// even for an idle node nothing has started.
+    #[test]
+    fn a_node_blocked_on_a_deleted_node_is_you_with_the_error() {
+        let fx = fixture();
+        let blocked = node(&fx.conn, "eng-1", Some("active"));
+        let blocker = node(&fx.conn, "eng-2", Some("active"));
+        tod_store::node_blocks::block(&fx.conn, "user", blocked, blocker, "needs it").unwrap();
+        fx.conn
+            .execute("DELETE FROM nodes WHERE id = ?1", [tod_store::outline::uuid_blob::uuid_to_blob(blocker)])
+            .unwrap();
+        let inputs = Inputs { now_ms: NOW, ..Default::default() };
+        let got = for_nodes(&fx.conn, &[blocked], &inputs).unwrap();
+        let NextActor::You { why: YouReason::Failed { error }, .. } = &got[&blocked].actor else {
+            panic!("{:?}", got[&blocked].actor)
+        };
+        assert!(error.contains("no longer exists"), "{error}");
+        assert!(got[&blocked].on_you());
     }
 
     #[test]

@@ -837,13 +837,7 @@ impl Runners {
             }
         };
         for node in ready {
-            // A node owed a wake is a supervisor's by definition.
-            let place = if self.inner.cloud_blocks.owes_wake(node) {
-                Ok(RunnerPlace::Supervisor)
-            } else {
-                RunnerPlace::of(&self.inner.store, node)
-            };
-            let place = match place {
+            let place = match RunnerPlace::of(&self.inner.store, node) {
                 Ok(place) => place,
                 Err(err) => {
                     tracing::error!(%node, "could not tell where a blocked node runs: {err:#}");
@@ -854,6 +848,8 @@ impl Runners {
                 self.resolve_cloud_block(node);
                 continue;
             }
+            // Owed a wake but no longer a cloud node: nothing to wake.
+            self.inner.cloud_blocks.forget(node);
             if !shipped.contains(&node) {
                 continue;
             }

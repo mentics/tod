@@ -261,7 +261,9 @@ fn a_failed_wake_after_the_block_cleared_is_retried_until_it_succeeds() {
     assert!(active(&fx, fx.node).is_none(), "cleared");
     assert!(cloud.owes_wake(fx.node));
     assert!(crate::node_block::clearable(&fx.fleet).unwrap().is_empty());
-    assert_eq!(cloud.candidates(&fx.fleet).unwrap(), vec![fx.node], "still found, for its wake");
+    assert!(cloud.candidates(&fx.fleet).unwrap().is_empty(), "backing off: not found again at once");
+    let later = tod_store::outline::uuid_blob::now_ms() + crate::node_block::WAKE_RETRY_MAX_MS;
+    assert_eq!(cloud.candidates_at(&fx.fleet, later).unwrap(), vec![fx.node], "found again, for its wake");
 
     let second = cloud.step(&fx.fleet, fx.node, &mut |_| {
         attempts += 1;
@@ -295,4 +297,34 @@ fn one_node_has_one_cloud_block_step_in_flight() {
         .unwrap();
     assert_eq!(outer, crate::node_block::CloudStep::Woken);
     assert_eq!(inner, Some(crate::node_block::CloudStep::Busy));
+}
+
+/// Gap 173: the retry of a wake backs off, and gives up for a node that
+/// cannot be woken, instead of logging every tick forever.
+#[test]
+fn a_wake_that_never_succeeds_backs_off_and_is_given_up() {
+    let fx = setup();
+    let other = blocker(&fx, "released");
+    block_on(&fx, fx.node, other);
+    let cloud = crate::node_block::CloudBlocks::default();
+    let mut last = String::new();
+    for n in 1..=crate::node_block::WAKE_RETRY_LIMIT {
+        let err = cloud.step(&fx.fleet, fx.node, &mut |_| anyhow::bail!("sandbox gone")).unwrap_err();
+        last = format!("{err:#}");
+        assert_eq!(cloud.owes_wake(fx.node), n < crate::node_block::WAKE_RETRY_LIMIT, "after {n}");
+        assert!(cloud.candidates(&fx.fleet).unwrap().is_empty(), "not again at once after {n}");
+    }
+    assert!(last.contains("giving up"), "{last}");
+}
+
+#[test]
+fn an_owed_wake_is_forgotten_when_the_node_left_the_cloud() {
+    let fx = setup();
+    let other = blocker(&fx, "released");
+    block_on(&fx, fx.node, other);
+    let cloud = crate::node_block::CloudBlocks::default();
+    assert!(cloud.step(&fx.fleet, fx.node, &mut |_| anyhow::bail!("down")).is_err());
+    assert!(cloud.owes_wake(fx.node));
+    cloud.forget(fx.node);
+    assert!(!cloud.owes_wake(fx.node));
 }

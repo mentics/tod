@@ -189,7 +189,26 @@ pub enum CloudStep {
 #[derive(Default)]
 pub struct CloudBlocks {
     busy: Mutex<HashSet<Uuid>>,
-    wake_owed: Mutex<HashSet<Uuid>>,
+    wake_owed: Mutex<HashMap<Uuid, Owed>>,
+}
+
+/// A wake owed to a node: how often it failed and when it may be tried again.
+#[derive(Default, Clone, Copy)]
+struct Owed {
+    failures: u32,
+    next_at_ms: i64,
+}
+
+/// The first retry gap of a failed wake; it doubles, up to [`WAKE_RETRY_MAX_MS`].
+pub const WAKE_RETRY_FIRST_MS: i64 = 10_000;
+/// The longest gap between wake retries.
+pub const WAKE_RETRY_MAX_MS: i64 = 10 * 60_000;
+/// After this many failed wakes the node is no longer retried (its sandbox or
+/// the node is gone): it stays `runner_failed` for the user's Resume.
+pub const WAKE_RETRY_LIMIT: u32 = 12;
+
+fn retry_gap_ms(failures: u32) -> i64 {
+    (WAKE_RETRY_FIRST_MS << failures.saturating_sub(1).min(16)).min(WAKE_RETRY_MAX_MS)
 }
 
 struct BusyGuard<'a>(&'a CloudBlocks, Uuid);
@@ -205,9 +224,17 @@ impl CloudBlocks {
     /// ones, and the nodes owed a wake. The caller keeps those whose runner
     /// is a supervisor.
     pub fn candidates(&self, fleet: &FleetStore) -> Result<Vec<Uuid>> {
+        self.candidates_at(fleet, tod_store::outline::uuid_blob::now_ms())
+    }
+
+    /// [`candidates`](Self::candidates) at `now_ms`: a node owed a wake is
+    /// included only once its backoff has passed.
+    pub fn candidates_at(&self, fleet: &FleetStore, now_ms: i64) -> Result<Vec<Uuid>> {
         let mut out = clearable(fleet)?;
         out.extend(broken(fleet)?.into_iter().map(|(node, _)| node));
-        out.extend(self.wake_owed.lock().expect("owed").iter().copied());
+        out.extend(
+            self.wake_owed.lock().expect("owed").iter().filter(|(_, o)| o.next_at_ms <= now_ms).map(|(n, _)| *n),
+        );
         out.sort();
         out.dedup();
         Ok(out)
@@ -215,7 +242,13 @@ impl CloudBlocks {
 
     /// Whether a wake is still owed to `node`.
     pub fn owes_wake(&self, node: Uuid) -> bool {
-        self.wake_owed.lock().expect("owed").contains(&node)
+        self.wake_owed.lock().expect("owed").contains_key(&node)
+    }
+
+    /// Drops the wake owed to `node`, for a node that no longer runs in a
+    /// cloud sandbox (migrated to this machine).
+    pub fn forget(&self, node: Uuid) {
+        self.wake_owed.lock().expect("owed").remove(&node);
     }
 
     /// Does what `node` needs, calling `wake` to start its supervisor. An
@@ -240,14 +273,28 @@ impl CloudBlocks {
                 return Ok(CloudStep::Idle);
             }
             clear_satisfied(fleet, node, &blocker)?;
-            self.wake_owed.lock().expect("owed").insert(node);
+            self.wake_owed.lock().expect("owed").insert(node, Owed::default());
         }
         match wake(node) {
             Ok(()) => {
                 self.wake_owed.lock().expect("owed").remove(&node);
                 Ok(CloudStep::Woken)
             }
-            Err(err) => Err(err.context("wake the supervisor of a node whose block was cleared (retried on the next tick)")),
+            Err(err) => {
+                let now = tod_store::outline::uuid_blob::now_ms();
+                let mut owed = self.wake_owed.lock().expect("owed");
+                let entry = owed.entry(node).or_default();
+                entry.failures += 1;
+                if entry.failures >= WAKE_RETRY_LIMIT {
+                    let failures = entry.failures;
+                    owed.remove(&node);
+                    return Err(err.context(format!(
+                        "wake the supervisor of a node whose block was cleared: {failures} attempts failed, giving up (the node stays failed; Resume it)"
+                    )));
+                }
+                entry.next_at_ms = now + retry_gap_ms(entry.failures);
+                Err(err.context("wake the supervisor of a node whose block was cleared (retried with backoff)"))
+            }
         }
     }
 }
