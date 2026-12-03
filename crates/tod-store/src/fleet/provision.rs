@@ -2434,7 +2434,18 @@ pub fn bring_in_origin(repo: &Workdir, branch: &str, label: &str) -> Result<Opti
 /// Neither (the submodule has work the recorded commit lacks, and the recorded
 /// commit has history the submodule lacks): an error naming the submodule and
 /// both commits. A missing recorded commit is fetched; failing that, an error.
+///
+/// **Idempotent, and run on every push attempt and before every tod stage-all
+/// commit, not only right after a merge** (shepherd gap 155): a sync that failed
+/// after the merge commit (a diverged gitlink, a failed fetch, an uncommitted
+/// edit git would not move over, a process that died between the two) is found
+/// again and finished by the next attempt, since the merge itself is never
+/// repeated. A submodule at or ahead of the recorded commit (the node's own
+/// unrecorded work) is never touched.
 pub fn sync_submodules_to_recorded(repo: &Workdir) -> Result<()> {
+    if repo.git(&["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
+        return Ok(()); // no commit yet: nothing is recorded
+    }
     let listed = repo.git(&["ls-tree", "HEAD"])?;
     let initialized = worktree::submodule_paths(repo)?;
     for line in listed.lines() {
@@ -2591,6 +2602,9 @@ fn push_branches(dir: &Workdir) -> Result<()> {
 /// origin's branch had moved and was brought in before the push
 /// ([`bring_in_origin`]); the lines are kept even when a later repository fails.
 fn push_branches_noting(dir: &Workdir, synced: &mut Vec<String>) -> Result<()> {
+    // Finish any earlier sync that failed after a merge (gap 155): the merge is
+    // not repeated, so nothing else would put a stale submodule forward.
+    sync_submodules_to_recorded(dir).with_context(|| format!("repository {dir}"))?;
     for repo in repos_deepest_first(dir)? {
         if repo != *dir && submodule_has_no_work_to_push(dir, &repo)? {
             continue;
@@ -3731,6 +3745,56 @@ mod tests {
         git(&work, &["add", "-A"]);
         git(&work, &["commit", "-q", "--allow-empty", "-m", "next"]);
         assert!(git(&work, &["ls-tree", "HEAD", "ui"]).contains(&bumped), "origin's bump survives the next commit");
+    }
+
+    /// Gap 155: the sync after the merge failed (an untracked file of the
+    /// submodule's own is in the way of the move), so the push errored with the
+    /// merge already made. The retry finds origin merged, and used to never sync
+    /// again, leaving ` M ui` for the next `add -A` to revert. It now finishes the
+    /// sync, on the push retry and before a tod stage-all commit.
+    #[test]
+    fn a_sync_that_failed_after_the_merge_is_finished_by_the_next_push() {
+        let (_tmp, _remote, work, ui, bumped) = bumped_submodule_fixture();
+        let dir = Workdir::host(&work);
+        commit_file(&work, "q", "fix", "quick fix");
+        let old = git(&ui, &["rev-parse", "HEAD"]);
+        std::fs::write(ui.join("f2"), "in the way").unwrap();
+        let first = push_branches(&dir).unwrap_err();
+        assert!(format!("{first:#}").contains("could not be moved"), "{first:#}");
+        assert_eq!(git(&ui, &["rev-parse", "HEAD"]), old, "the sub is still behind");
+        std::fs::remove_file(ui.join("f2")).unwrap();
+        push_branches(&dir).unwrap();
+        assert_eq!(git(&ui, &["rev-parse", "HEAD"]), bumped);
+        assert!(git(&work, &["status", "--porcelain"]).is_empty(), "{}", git(&work, &["status", "--porcelain"]));
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "next"]);
+        assert!(git(&work, &["ls-tree", "HEAD", "ui"]).contains(&bumped), "origin's bump survives the next commit");
+    }
+
+    /// Gap 155: the stage-all commit itself finishes a sync that failed.
+    #[test]
+    fn stage_all_puts_a_stale_submodule_on_the_recorded_commit() {
+        let (_tmp, _remote, work, ui, bumped) = bumped_submodule_fixture();
+        let dir = Workdir::host(&work);
+        commit_file(&work, "q", "fix", "quick fix");
+        std::fs::write(ui.join("f2"), "in the way").unwrap();
+        push_branches(&dir).unwrap_err();
+        std::fs::remove_file(ui.join("f2")).unwrap();
+        super::super::checkpoint::stage_all(&dir).unwrap();
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "next"]);
+        assert!(git(&work, &["ls-tree", "HEAD", "ui"]).contains(&bumped), "origin's bump survives the stage-all commit");
+    }
+
+    /// Gap 155: a submodule carrying the node's own newer commit, ahead of the
+    /// recorded gitlink and not yet recorded, is left alone by the sync.
+    #[test]
+    fn a_submodule_ahead_of_the_recorded_commit_is_left_alone_by_the_sync() {
+        let (_tmp, _remote, work, ui, _bumped) = bumped_submodule_fixture();
+        commit_file(&ui, "mine", "m", "ui ours");
+        let head = git(&ui, &["rev-parse", "HEAD"]);
+        sync_submodules_to_recorded(&Workdir::host(&work)).unwrap();
+        assert_eq!(git(&ui, &["rev-parse", "HEAD"]), head);
+        assert!(ui.join("mine").exists());
     }
 
     /// The submodule has commits of its own while origin bumped it: its own

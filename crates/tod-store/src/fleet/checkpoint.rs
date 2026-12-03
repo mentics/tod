@@ -298,7 +298,13 @@ fn is_vanished(err: &anyhow::Error) -> bool {
 /// `add -A` in `repo`'s own index, retried while files vanish under it. The
 /// one place a staging that is not the checkpoint's (a commit before a
 /// location is removed) takes the same retry.
+///
+/// First puts any submodule left behind the commit HEAD records for it onto that
+/// commit ([`super::provision::sync_submodules_to_recorded`]): `add -A` would
+/// otherwise stage the stale pointer and silently revert a bump origin's merge
+/// brought in (shepherd gap 155). A submodule ahead of the record is left alone.
 pub(crate) fn stage_all(repo: &Workdir) -> Result<()> {
+    super::provision::sync_submodules_to_recorded(repo)?;
     retry_vanished(VANISH_ATTEMPTS, VANISH_PAUSE, || repo.git(&["add", "-A"]).map(|_| ()))
 }
 

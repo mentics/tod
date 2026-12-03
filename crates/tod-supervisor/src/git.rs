@@ -149,9 +149,14 @@ fn push_repo(repo: &Path, expected: Expected) -> Result<bool> {
         git(repo, &["fetch", "--quiet", "--no-recurse-submodules", "origin", &format!("+{remote_ref}:refs/remotes/origin/{branch}")])?;
         let workdir = tod_store::fleet::workdir::Workdir::host(repo);
         let label = format!("repository {}", repo.display());
-        if tod_store::fleet::provision::bring_in_origin(&workdir, &branch, &label)?.is_some() {
-            tod_store::fleet::provision::sync_submodules_to_recorded(&workdir).with_context(|| label.clone())?;
-        }
+        tod_store::fleet::provision::bring_in_origin(&workdir, &branch, &label)?;
+    }
+    // Every attempt, not only right after a merge: a sync that failed earlier is
+    // finished here (gap 155). A submodule ahead of the record is left alone.
+    {
+        let workdir = tod_store::fleet::workdir::Workdir::host(repo);
+        let label = format!("repository {}", repo.display());
+        tod_store::fleet::provision::sync_submodules_to_recorded(&workdir).with_context(|| label)?;
     }
     git(repo, &["push", "--quiet", "-u", "origin", &format!("HEAD:refs/heads/{branch}")])?;
     Ok(true)
@@ -338,6 +343,46 @@ mod tests {
     /// node's submodule has nothing of its own. The push brings origin in (a
     /// merge, since the checkout has a commit of its own) and puts the submodule
     /// on the bumped commit, so the next `add -A` commit keeps origin's pointer.
+    #[test]
+    fn a_failed_sync_after_the_merge_is_finished_by_the_next_push_and_an_ahead_sub_is_left_alone() {
+        let (work, ws_remote, _sub_remote) = fixture();
+        push_branch(&work).unwrap();
+        let root = work.parent().unwrap().to_path_buf();
+        let other = root.join("other");
+        run(&root, &["clone", "-q", "--recurse-submodules", "-b", "task/x", ws_remote.to_str().unwrap(), other.to_str().unwrap()]);
+        run(&other.join("kb"), &["checkout", "-q", "-B", "task/x"]);
+        std::fs::write(other.join("kb/bumped"), "b").unwrap();
+        run(&other.join("kb"), &["add", "."]);
+        run(&other.join("kb"), &["commit", "-qm", "kb bump"]);
+        run(&other.join("kb"), &["push", "-q", "origin", "task/x"]);
+        run(&other, &["add", "kb"]);
+        run(&other, &["commit", "-qm", "bump kb"]);
+        run(&other, &["push", "-q", "origin", "HEAD:task/x"]);
+        let bumped = run(&other.join("kb"), &["rev-parse", "HEAD"]);
+        std::fs::write(work.join("mine"), "m").unwrap();
+        run(&work, &["add", "mine"]);
+        run(&work, &["commit", "-qm", "mine"]);
+        // An untracked file of the submodule's own is in the way of the move.
+        std::fs::write(work.join("kb/bumped"), "in the way").unwrap();
+        assert!(push_branch(&work).is_err());
+        std::fs::remove_file(work.join("kb/bumped")).unwrap();
+        push_branch(&work).unwrap();
+        assert_eq!(run(&work.join("kb"), &["rev-parse", "HEAD"]), bumped);
+        run(&work, &["add", "-A"]);
+        run(&work, &["commit", "-q", "--allow-empty", "-m", "next"]);
+        assert!(run(&work, &["ls-tree", "HEAD", "kb"]).contains(&bumped), "origin's bump survives the next commit");
+        // The node's own unrecorded commit in the submodule is not touched.
+        std::fs::write(work.join("kb/own"), "o").unwrap();
+        run(&work.join("kb"), &["add", "."]);
+        run(&work.join("kb"), &["commit", "-qm", "kb own"]);
+        let own = run(&work.join("kb"), &["rev-parse", "HEAD"]);
+        std::fs::write(work.join("more"), "x").unwrap();
+        run(&work, &["add", "more"]);
+        run(&work, &["commit", "-qm", "more"]);
+        let _ = push_branch(&work);
+        assert_eq!(run(&work.join("kb"), &["rev-parse", "HEAD"]), own);
+    }
+
     #[test]
     fn an_origin_bump_of_a_clean_submodule_is_brought_in_and_not_reverted() {
         let (work, ws_remote, sub_remote) = fixture();
