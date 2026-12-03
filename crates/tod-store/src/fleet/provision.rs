@@ -530,15 +530,24 @@ fn make_worktree(
     location.worktree_path = Some(handle.path.storage());
     location.worktree_lease_id = handle.lease.as_ref().map(|l| l.lease_id.clone());
     location.worktree_lease_holder = handle.lease.as_ref().map(|l| l.lease_holder.clone());
-    // Two nodes never share a tree (gap 170): a tree Treehouse has just leased
-    // to this node cannot still be another node's, so a row that names it is a
-    // stale record of a lease that went back to the pool. Forgotten, loudly.
-    if handle.lease.is_some() {
-        forget_stale_rows_for_path(fleet, &files.node_id, &location)?;
-    }
-    record(fleet, &location)?;
-    if !handle.path.is_dir() {
-        bail!("the worktree made for this node is missing at {}", handle.path);
+    // Until the row is recorded nothing knows the lease, so a failure before
+    // it gives the lease back (gap 180: a lease no row names is never returned).
+    let treehouse = files.dev_container.as_ref().and_then(|dev| dev.treehouse());
+    let recorded = (|| -> Result<()> {
+        // Two nodes never share a tree (gap 170): a tree Treehouse has just
+        // leased to this node cannot still be another node's, so a row that
+        // names it is a stale record of a lease that went back to the pool.
+        // Forgotten, loudly.
+        if handle.lease.is_some() {
+            forget_stale_rows_for_path(fleet, &files.node_id, &location)?;
+        }
+        if !handle.path.is_dir() {
+            bail!("the worktree made for this node is missing at {}", handle.path);
+        }
+        record(fleet, &location)
+    })();
+    if let Err(err) = recorded {
+        return Err(worktree::give_back_fresh_lease(&handle, treehouse, settings, paths, err));
     }
     Ok((location, handle.warnings))
 }
@@ -5267,6 +5276,66 @@ mod tests {
         write_treehouse_state(&path, Some("someone-else"));
         resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
         assert_eq!(node_location(&p.store, &p.node).unwrap().unwrap().lease_id(), None);
+        done_with(p);
+    }
+
+    /// Treehouse's state for the tree, leased under `holder`.
+    fn write_treehouse_state_for(path: &Path, lease: &str, holder: &str) {
+        let pool = path.parent().unwrap().parent().unwrap();
+        let entry = format!(
+            r#"{{"name":"1","path":"{}","kind":"root","leased":true,"lease_id":"{lease}","lease_holder":"{holder}"}}"#,
+            path.display()
+        );
+        std::fs::write(pool.join("treehouse-state.json"), format!(r#"{{"worktrees":[{entry}]}}"#)).unwrap();
+    }
+
+    /// Gap 180: a lease Treehouse still holds for the node, on its branch, with
+    /// no row naming it (an earlier make failed after leasing), is used again.
+    /// A second lease would come back detached (git lets one tree hold a
+    /// branch) and every launch and push after it would fail.
+    #[test]
+    fn a_node_whose_row_was_lost_uses_the_tree_it_still_holds_instead_of_leasing_a_second() {
+        let mut p = parked_worktree();
+        full_pool_treehouse(&mut p);
+        let (_, path, branch) = parked_dir(&p);
+        let slug = p.store.get_node(&p.node).unwrap().unwrap().slug;
+        write_treehouse_state_for(&path, "lease-1", &format!("tod-{slug}"));
+        p.store.enqueue(FleetMutation::DeleteFilesLocation { node_id: p.node.clone() }).unwrap();
+        p.store.writer().flush().unwrap();
+        p.store.reload_if_stale().unwrap();
+        assert!(node_location(&p.store, &p.node).unwrap().is_none());
+        // `get` would answer "pool full": nothing may ask it.
+        let (dir, _) = make_location(&p.store, &p.paths, &p.settings, &p.node, &mut |_| {}).unwrap();
+        assert_eq!(dir.host_path().unwrap(), path.as_path(), "the held tree, not a second one");
+        let location = node_location(&p.store, &p.node).unwrap().unwrap();
+        assert_eq!(location.lease_id(), Some("lease-1"));
+        assert_eq!(worktree::current_branch(&dir).as_deref(), Some(branch.as_str()));
+        // The fake logs every call; no log at all means it was never run.
+        assert!(!std::fs::read_to_string(&p.log).unwrap_or_default().contains("get"), "no second lease was asked for");
+        done_with(p);
+    }
+
+    /// Gap 180: when the branch is held by a tree that is not this node's, a
+    /// fresh lease (detached) is given back and the make fails saying so,
+    /// before anything reviews or pushes from it: never a second detached
+    /// checkout recorded as the node's.
+    #[test]
+    fn a_lease_that_cannot_take_the_branch_is_given_back_and_the_make_fails() {
+        let mut p = parked_worktree();
+        full_pool_treehouse(&mut p);
+        let (_, path, branch) = parked_dir(&p);
+        write_treehouse_state_for(&path, "lease-x", "tod-someone-else");
+        p.store.enqueue(FleetMutation::DeleteFilesLocation { node_id: p.node.clone() }).unwrap();
+        p.store.writer().flush().unwrap();
+        p.store.reload_if_stale().unwrap();
+        // The pool has a free tree to hand out.
+        std::fs::write(p.root.join("pool-freed"), "").unwrap();
+        let err = make_location(&p.store, &p.paths, &p.settings, &p.node, &mut |_| {}).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("already has it checked out") && text.contains(&branch), "{text}");
+        assert!(text.contains("given back to the pool"), "{text}");
+        assert!(std::fs::read_to_string(&p.log).unwrap().contains("return"), "the lease went back");
+        assert!(node_location(&p.store, &p.node).unwrap().is_none(), "no detached tree is recorded");
         done_with(p);
     }
 

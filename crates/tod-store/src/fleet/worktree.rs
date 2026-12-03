@@ -779,8 +779,41 @@ pub enum LeaseState {
 /// thread.
 pub fn lease_state(tree: &Workdir, lease_id: &str) -> Result<LeaseState> {
     let storage = tree.storage();
+    let root = match pool_root_entry(tree)? {
+        PoolRoot::Unknown => return Ok(LeaseState::Unknown),
+        PoolRoot::NotInPool => return Ok(LeaseState::Lost(format!("{storage} is not in Treehouse's pool any more"))),
+        PoolRoot::Entry(entry) => entry,
+    };
+    Ok(match root {
+        e if e.get("leased").and_then(|l| l.as_bool()) != Some(true) => {
+            LeaseState::Lost(format!("Treehouse has {storage} back in the pool (not leased)"))
+        }
+        e => match e.get("lease_id").and_then(|l| l.as_str()) {
+            Some(id) if id == lease_id => LeaseState::Held,
+            other => LeaseState::Lost(format!(
+                "Treehouse leased {storage} under {} ({}), not {lease_id}",
+                other.unwrap_or("no id"),
+                e.get("lease_holder").and_then(|h| h.as_str()).unwrap_or("no holder")
+            )),
+        },
+    })
+}
+
+/// What Treehouse's pool state says about one tree.
+enum PoolRoot {
+    /// No state file to read (a stub Treehouse, or a layout this does not know).
+    Unknown,
+    /// The state has no root entry for the tree.
+    NotInPool,
+    Entry(serde_json::Value),
+}
+
+/// The pool state's root entry for `tree` (see [`lease_state`] for how it is
+/// read and why an unreadable file is an error).
+fn pool_root_entry(tree: &Workdir) -> Result<PoolRoot> {
+    let storage = tree.storage();
     let Some(pool) = Path::new(&storage).parent().and_then(Path::parent) else {
-        return Ok(LeaseState::Unknown);
+        return Ok(PoolRoot::Unknown);
     };
     let state_path = format!("{}/treehouse-state.json", pool.display());
     // Existence is tested explicitly, with an exit code of its own, never read
@@ -792,7 +825,7 @@ pub fn lease_state(tree: &Workdir, lease_id: &str) -> Result<LeaseState> {
         &["-c", "if [ -e \"$1\" ]; then exec cat \"$1\"; else exit 3; fi", "sh", &state_path],
     )?;
     if output.status.code() == Some(ABSENT) {
-        return Ok(LeaseState::Unknown);
+        return Ok(PoolRoot::Unknown);
     }
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -801,23 +834,30 @@ pub fn lease_state(tree: &Workdir, lease_id: &str) -> Result<LeaseState> {
     let state: serde_json::Value = serde_json::from_slice(&output.stdout)
         .with_context(|| format!("Treehouse's state {state_path} is not valid JSON"))?;
     let entries = state.get("worktrees").and_then(|w| w.as_array()).with_context(|| format!("Treehouse's state {state_path} has no worktrees list"))?;
-    let root = entries.iter().find(|e| {
-        e.get("path").and_then(|p| p.as_str()) == Some(storage.as_str()) && e.get("kind").and_then(|k| k.as_str()).is_none_or(|k| k == "root")
-    });
-    Ok(match root {
-        None => LeaseState::Lost(format!("{storage} is not in Treehouse's pool any more")),
-        Some(e) if e.get("leased").and_then(|l| l.as_bool()) != Some(true) => {
-            LeaseState::Lost(format!("Treehouse has {storage} back in the pool (not leased)"))
-        }
-        Some(e) => match e.get("lease_id").and_then(|l| l.as_str()) {
-            Some(id) if id == lease_id => LeaseState::Held,
-            other => LeaseState::Lost(format!(
-                "Treehouse leased {storage} under {} ({}), not {lease_id}",
-                other.unwrap_or("no id"),
-                e.get("lease_holder").and_then(|h| h.as_str()).unwrap_or("no holder")
-            )),
-        },
-    })
+    Ok(entries
+        .iter()
+        .find(|e| {
+            e.get("path").and_then(|p| p.as_str()) == Some(storage.as_str()) && e.get("kind").and_then(|k| k.as_str()).is_none_or(|k| k == "root")
+        })
+        .map_or(PoolRoot::NotInPool, |e| PoolRoot::Entry(e.clone())))
+}
+
+/// The lease Treehouse holds on `tree` for `holder`, when it is leased under
+/// that holder's name (a lease no row of tod records is an orphan: see
+/// [`ensure_worktree`]). `None` when it is leased to someone else, not leased,
+/// or not a pool tree.
+fn lease_held_by(tree: &Workdir, holder: &str) -> Result<Option<TreehouseLease>> {
+    let PoolRoot::Entry(entry) = pool_root_entry(tree)? else { return Ok(None) };
+    if entry.get("leased").and_then(|l| l.as_bool()) != Some(true) {
+        return Ok(None);
+    }
+    let (Some(id), Some(by)) = (
+        entry.get("lease_id").and_then(|l| l.as_str()),
+        entry.get("lease_holder").and_then(|h| h.as_str()),
+    ) else {
+        return Ok(None);
+    };
+    Ok((by == holder).then(|| TreehouseLease { lease_id: id.to_string(), lease_holder: by.to_string() }))
 }
 
 /// Re-attaches a detached HEAD in `worktree` to the node's `branch`, when
@@ -1425,6 +1465,31 @@ pub fn ensure_worktree(
             });
         }
 
+        // A tree Treehouse still has leased under this node's own holder name
+        // that already holds the branch, with no row of tod recording it (the
+        // lease of an earlier make that failed after leasing, or whose record
+        // was lost), is this node's own checkout: it is used again, never
+        // given a second tree beside it (gap 180: the second one came back on
+        // a detached HEAD, because git lets one worktree hold a branch, and
+        // every later launch and push failed on it).
+        if !matches!(backend, WorktreeBackend::GitOnly)
+            && let Some(mut handle) = adopt_orphaned_lease(repo, &branch_key, lease_holder)?
+        {
+            tracing::warn!(
+                "{lease_holder}: {} already holds {branch_key} under that lease and no record names it; it is used again instead of leasing another tree",
+                handle.path
+            );
+            progress.phase("setting up submodules");
+            if let Err(err) = init_submodules(&handle.path) {
+                handle.warnings.push(format!("{err:#}"));
+            }
+            handle.warnings.extend(branch_submodules_from_origin(&handle.path, &branch_key)?);
+            for warning in &handle.warnings {
+                tracing::warn!("{warning}");
+            }
+            return Ok(handle);
+        }
+
         progress.phase("adding the worktree");
         let mut handle = match backend {
             WorktreeBackend::GitOnly => git_worktree(data_root, repo, &branch_key)?,
@@ -1456,30 +1521,87 @@ pub fn ensure_worktree(
             }
         };
 
-        // Git only allows a branch to be checked out in one worktree at a time. If it's
-        // already held elsewhere (e.g. the primary repo), leave a freshly provisioned
-        // worktree (Treehouse's, typically detached) as-is rather than fail here.
-        match worktree_holding_branch(repo, &branch_key)? {
-            Some(holder) if !holder.same_location(&handle.path) => {}
-            _ => {
-                progress.phase("checking out the branch");
-                checkout_branch(&handle.path, &branch_key)?;
-                progress.phase("setting up submodules");
-                // Whichever way the worktree was made, its submodules are set
-                // up before they are put on the branch.
-                if let Err(err) = init_submodules(&handle.path) {
-                    handle.warnings.push(format!("{err:#}"));
+        // From here on a failure must not leave the lease behind: nothing
+        // records it yet, so nothing would ever give it back (gap 180).
+        let setup = (|| -> Result<()> {
+            // Git only allows a branch to be checked out in one worktree at a
+            // time. A git worktree made above was made for the branch, so a
+            // holder elsewhere is not a concern; a freshly leased tree
+            // (Treehouse's, detached) cannot take the branch while another
+            // holds it, and left as it is it would be a second, detached
+            // checkout of the node that nothing can use or push from.
+            match worktree_holding_branch(repo, &branch_key)? {
+                Some(holder) if !holder.same_location(&handle.path) => {
+                    if handle.lease.is_some() {
+                        bail!(
+                            "the leased worktree {} cannot be put on {branch_key}: {holder} already has it checked out, and no record of tod's says that tree is this node's",
+                            handle.path
+                        );
+                    }
                 }
-                handle
-                    .warnings
-                    .extend(branch_submodules_from_origin(&handle.path, &branch_key)?);
+                _ => {
+                    progress.phase("checking out the branch");
+                    checkout_branch(&handle.path, &branch_key)?;
+                    progress.phase("setting up submodules");
+                    // Whichever way the worktree was made, its submodules are set
+                    // up before they are put on the branch.
+                    if let Err(err) = init_submodules(&handle.path) {
+                        handle.warnings.push(format!("{err:#}"));
+                    }
+                    handle
+                        .warnings
+                        .extend(branch_submodules_from_origin(&handle.path, &branch_key)?);
+                }
             }
+            if handle.lease.is_some() {
+                let on = current_branch(&handle.path);
+                if on.as_deref() != Some(branch_key.as_str()) {
+                    bail!(
+                        "the leased worktree {} is on {}, not the node's branch {branch_key}",
+                        handle.path,
+                        on.as_deref().unwrap_or("a detached HEAD")
+                    );
+                }
+            }
+            Ok(())
+        })();
+        if let Err(err) = setup {
+            return Err(give_back_fresh_lease(&handle, treehouse, settings, paths, err));
         }
         for warning in &handle.warnings {
             tracing::warn!("{warning}");
         }
         Ok(handle)
     })
+}
+
+/// The tree that holds `branch` when Treehouse has it leased under `holder`
+/// (see [`ensure_worktree`]), as a handle carrying that lease.
+fn adopt_orphaned_lease(repo: &Workdir, branch: &str, holder: &str) -> Result<Option<WorktreeHandle>> {
+    let Some(tree) = worktree_holding_branch(repo, branch)? else { return Ok(None) };
+    if tree.same_location(repo) {
+        return Ok(None);
+    }
+    Ok(lease_held_by(&tree, holder)?.map(|lease| WorktreeHandle { path: tree, lease: Some(lease), warnings: Vec::new() }))
+}
+
+/// `err`, after handing back the lease `handle` was just given when setting
+/// up its tree failed. A failed return is said in the error too, never lost.
+pub fn give_back_fresh_lease(
+    handle: &WorktreeHandle,
+    treehouse: Option<&str>,
+    settings: &TodSettings,
+    paths: &TodPaths,
+    err: anyhow::Error,
+) -> anyhow::Error {
+    let Some(lease) = &handle.lease else { return err };
+    match treehouse_return(&handle.path, treehouse, &lease.lease_id, settings, paths) {
+        Ok(()) => err.context(format!("the lease of {} was given back to the pool", handle.path)),
+        Err(back) => err.context(format!(
+            "and the lease of {} (id {}) could not be given back either, so Treehouse still shows it leased to {}: {back:#}",
+            handle.path, lease.lease_id, lease.lease_holder
+        )),
+    }
 }
 
 /// Remove a git worktree previously added for `repo`. Refuses to touch the
