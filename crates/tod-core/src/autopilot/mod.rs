@@ -4382,7 +4382,7 @@ impl Autopilot {
                     }
                 }
             }
-            let running: Vec<Uuid> = lanes.iter().filter_map(Lane::id).collect();
+            let running = running_ids(lanes.iter().map(|l| (l.done, l.id())));
             self.account_for_waiting(fleet, &running)?;
             if let Some(limit) = self.over_time_budget() {
                 cancel_lanes(fleet, agent, &mut lanes)?;
@@ -4754,6 +4754,14 @@ impl Lane {
     fn id(&self) -> Option<Uuid> {
         self.driver.conversation_id()
     }
+}
+
+/// The conversations of a review round's lanes still in flight, from each
+/// lane's `(done, conversation)`. A finished lane's conversation is not one
+/// the turn is held on: a request left pending by a lane that is done must
+/// not stop the clock while the other lane works (gap 162).
+fn running_ids(lanes: impl Iterator<Item = (bool, Option<Uuid>)>) -> Vec<Uuid> {
+    lanes.filter(|(done, _)| !done).filter_map(|(_, id)| id).collect()
 }
 
 /// Cancel every lane of a review round whose turn is still running.

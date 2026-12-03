@@ -357,15 +357,18 @@ fn the_stay_time_restarts_where_its_sessions_do() {
     assert_eq!(saved.elapsed(), Duration::from_millis(12 * HOUR_MS), "the run's time is kept");
 }
 
-/// A run whose first turn is held open for 1.5s on a request, with a budget
-/// of 0.4s, with the request filed under `protocol`.
+/// A run whose first turn is held open for 6s on a request, with a budget of
+/// 3s, with the request filed under `protocol`. The margins are wide so that
+/// load cannot flip the result: the work before the first poll is
+/// milliseconds, far under 3s, while a clock left running through the hold
+/// passes 3s well before the hold ends.
 fn held_run(protocol: Option<&str>) -> (Outcome, Duration) {
     let fx = setup();
     let mut agent = FakeAgent::new(&fx.fleet);
-    agent.hold = Some((Duration::from_millis(1500), protocol.map(str::to_string), fx.node));
+    agent.hold = Some((Duration::from_secs(6), protocol.map(str::to_string), fx.node));
     let budget = Budget {
-        max_duration: Duration::from_millis(400),
-        max_run_duration: Duration::from_millis(400),
+        max_duration: Duration::from_secs(3),
+        max_run_duration: Duration::from_secs(3),
         ..Budget::default()
     };
     let mut pilot = autopilot(&fx, budget).with_poll_interval(Duration::from_millis(20));
@@ -382,7 +385,7 @@ fn held_run(protocol: Option<&str>) -> (Outcome, Duration) {
 fn a_turn_held_open_on_its_own_request_does_not_spend_the_time_budget() {
     let (outcome, elapsed) = held_run(None);
     assert!(!matches!(outcome, Outcome::BudgetExhausted { .. }), "{outcome:?}");
-    assert!(elapsed < Duration::from_millis(1200), "the 1.5s wait was counted: {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(3), "the wait was counted: {elapsed:?}");
 }
 
 /// The other half: a request the run works beside (a silent bot's question)
@@ -394,4 +397,116 @@ fn a_turn_beside_a_bot_silence_request_is_still_charged_to_the_budget() {
     assert!(matches!(outcome, Outcome::BudgetExhausted { .. }), "{outcome:?}");
     let (outcome, _) = held_run(Some(crate::check_unrelated::PROTOCOL));
     assert!(matches!(outcome, Outcome::BudgetExhausted { .. }), "{outcome:?}");
+}
+
+/// A conversation on the fixture's node (a request names one by foreign key).
+fn conversation(fx: &Fixture) -> Uuid {
+    let id = Uuid::new_v4();
+    let conn = rusqlite::Connection::open(fx.fleet.writer().db_path()).unwrap();
+    tod_store::conversation::ConversationRepo::new(&conn)
+        .create_with_id(id, tod_store::conversation::Focus::Node(fx.node), ProtocolKind::Outline, None, None, None)
+        .unwrap();
+    id
+}
+
+/// File a pending request on the fixture's node as `conversation`, under
+/// `protocol`; its id.
+fn ask(fx: &Fixture, conversation: Option<Uuid>, protocol: Option<&str>) -> Uuid {
+    fx.fleet
+        .interview(
+            ACTOR_USER,
+            InterviewCommand::AskDecision {
+                node_id: fx.node,
+                conversation_id: conversation,
+                protocol: protocol.map(str::to_string),
+                decision: tod_store::decisions::NewDecision {
+                    question: format!("Held {}?", Uuid::new_v4()),
+                    options: vec!["Yes".into(), "No".into()],
+                    ..Default::default()
+                },
+            },
+        )
+        .unwrap();
+    fx.fleet
+        .read(|conn| {
+            Ok(tod_store::decisions::DecisionRepo::new(conn)
+                .list_pending_for_node(fx.node)?
+                .into_iter()
+                .filter(|d| d.conversation_id == conversation && d.protocol.as_deref() == protocol)
+                .last()
+                .unwrap()
+                .id)
+        })
+        .unwrap()
+}
+
+/// Whether the clock is stopped after one poll's accounting with `running`
+/// in flight, starting from a running clock.
+fn stopped_for(fx: &Fixture, running: &[Uuid]) -> bool {
+    let mut pilot = autopilot(fx, Budget::default());
+    pilot.state.begin_active();
+    pilot.account_for_waiting(&fx.fleet, running).unwrap();
+    pilot.state.active_since_ms.is_none()
+}
+
+/// Gap 162 (a): an escalated request linked to a running conversation as its
+/// triage session holds that conversation's turn, so it stops the clock.
+#[test]
+fn a_request_linked_to_a_running_conversation_as_its_triage_session_stops_the_clock() {
+    let fx = bare();
+    let running = conversation(&fx);
+    let other = conversation(&fx);
+    let id = ask(&fx, Some(other), None);
+    // Linked as an escalated request is (the store's own link_triage needs
+    // the request in triage first).
+    let conn = rusqlite::Connection::open(fx.fleet.writer().db_path()).unwrap();
+    conn.execute(
+        "UPDATE decisions SET triage_conversation_id = ?2 WHERE id = ?1",
+        rusqlite::params![id.as_bytes().to_vec(), running.as_bytes().to_vec()],
+    )
+    .unwrap();
+    assert!(stopped_for(&fx, &[running]), "linked to the running conversation");
+    assert!(!stopped_for(&fx, &[conversation(&fx)]), "linked to one that is not running");
+}
+
+/// Gap 162 (b): a request of a conversation that is not running (another
+/// conversation of the node, or none) does not stop the clock; its own does.
+#[test]
+fn a_request_of_a_conversation_that_is_not_running_does_not_stop_the_clock() {
+    let fx = bare();
+    let running = conversation(&fx);
+    ask(&fx, Some(conversation(&fx)), None);
+    ask(&fx, None, None);
+    assert!(!stopped_for(&fx, &[running]), "requests beside the running conversation");
+    ask(&fx, Some(running), None);
+    assert!(stopped_for(&fx, &[running]), "its own request");
+}
+
+/// Gap 162 (c): a silent bot's question and a check-unrelated claim are
+/// requests the run works beside, even when filed by a running conversation.
+#[test]
+fn bot_silence_and_check_unrelated_requests_do_not_stop_the_clock() {
+    let fx = bare();
+    let running = conversation(&fx);
+    ask(&fx, Some(running), Some(crate::bot_silence::PROTOCOL));
+    assert!(!stopped_for(&fx, &[running]));
+    ask(&fx, Some(running), Some(crate::check_unrelated::PROTOCOL));
+    assert!(!stopped_for(&fx, &[running]));
+}
+
+/// Gap 162 (d): a review round passes the lanes still in flight, not the ones
+/// already done: a request a finished lane left pending is not what the
+/// round's remaining turn is held on.
+#[test]
+fn a_finished_review_lane_is_not_among_the_conversations_the_clock_waits_on() {
+    let fx = bare();
+    let (done, live) = (conversation(&fx), conversation(&fx));
+    let lanes = vec![(true, Some(done)), (false, Some(live)), (false, None)];
+    let running = crate::autopilot::running_ids(lanes.into_iter());
+    assert_eq!(running, vec![live]);
+
+    ask(&fx, Some(done), None);
+    assert!(!stopped_for(&fx, &running), "the finished lane's request");
+    ask(&fx, Some(live), None);
+    assert!(stopped_for(&fx, &running), "the live lane's request");
 }
