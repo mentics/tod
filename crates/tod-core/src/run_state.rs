@@ -430,34 +430,60 @@ pub fn failing_gate_nodes(fleet: &FleetStore) -> Result<Vec<Uuid>> {
 }
 
 /// When each gate-failing node's gate is next re-checked: every
-/// [`GateRecheckSchedule::FIRST_MS`], doubling after each check that still
-/// fails (or errors) up to [`GateRecheckSchedule::MAX_MS`], so a gate that
-/// stays failing costs one cheap look an hour, never a loop. A node that is no
-/// longer gate-failing is forgotten, so its next stop starts again at the
-/// shortest gap.
+/// [`GateRecheckSchedule::FIRST_MS`], doubling after each check, whatever it
+/// found, up to [`GateRecheckSchedule::MAX_MS`]. A check that finds the gate
+/// clear keeps the gap too (the run it starts may stop on the same gate again,
+/// so a check and the autopilot that disagree cost one look and one session
+/// per gap, never one per tick); a node's gap is forgotten only once it has
+/// stayed out of `gate_failing` for a full gap. At most
+/// [`GateRecheckSchedule::MAX_IN_FLIGHT`] checks run at once, and a node seen
+/// for the first time (after a restart, say) is looked at after a delay
+/// spread over [`GateRecheckSchedule::SPREAD_MS`] by its id, so a daemon
+/// restart does not read GitHub for every stopped node in the same tick.
 #[derive(Debug, Default)]
 pub struct GateRecheckSchedule {
-    /// node -> (next check at, the gap to use after it, ms)
-    nodes: std::collections::HashMap<Uuid, (i64, i64)>,
+    nodes: std::collections::HashMap<Uuid, Entry>,
     in_flight: std::collections::HashSet<Uuid>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    /// Next check at (ms).
+    at: i64,
+    /// The gap to use after that check.
+    gap: i64,
+    /// When the node was first seen out of `gate_failing`.
+    gone_since: Option<i64>,
 }
 
 impl GateRecheckSchedule {
     pub const FIRST_MS: i64 = 2 * 60 * 1000;
     pub const MAX_MS: i64 = 60 * 60 * 1000;
+    pub const MAX_IN_FLIGHT: usize = 2;
+    pub const SPREAD_MS: i64 = 60 * 1000;
 
-    /// The nodes of `failing` due now, each marked in flight (a check may take
-    /// minutes and runs off the tick), with the schedule pruned to `failing`.
+    /// The nodes of `failing` due now (at most the free in-flight slots), each
+    /// marked in flight (a check may take minutes and runs off the tick).
     pub fn take_due(&mut self, failing: &[Uuid], now: i64) -> Vec<Uuid> {
-        self.nodes.retain(|n, _| failing.contains(n));
-        self.in_flight.retain(|n| failing.contains(n));
+        self.nodes.retain(|n, e| {
+            if failing.contains(n) {
+                e.gone_since = None;
+                return true;
+            }
+            let since = *e.gone_since.get_or_insert(now);
+            now - since < e.gap || self.in_flight.contains(n)
+        });
         let mut due = Vec::new();
         for node in failing {
+            if self.in_flight.len() >= Self::MAX_IN_FLIGHT {
+                break;
+            }
             if self.in_flight.contains(node) {
                 continue;
             }
-            let (at, _) = *self.nodes.entry(*node).or_insert((now, Self::FIRST_MS));
-            if at <= now {
+            let spread = i64::try_from(node.as_u128() % Self::SPREAD_MS as u128).unwrap_or(0);
+            let entry = self.nodes.entry(*node).or_insert(Entry { at: now + spread, gap: Self::FIRST_MS, gone_since: None });
+            if entry.at <= now {
                 self.in_flight.insert(*node);
                 due.push(*node);
             }
@@ -465,18 +491,21 @@ impl GateRecheckSchedule {
         due
     }
 
-    /// A check finished and the gate still fails (or could not be checked):
-    /// look again later, after a longer gap.
-    pub fn still_failing(&mut self, node: Uuid, now: i64) {
-        self.in_flight.remove(&node);
-        let gap = self.nodes.get(&node).map_or(Self::FIRST_MS, |(_, gap)| *gap);
-        self.nodes.insert(node, (now + gap, (gap * 2).min(Self::MAX_MS)));
+    /// Bring every scheduled look forward to `now`, keeping the gaps (a user's
+    /// "check everything now", and the tests').
+    pub fn make_all_due(&mut self, now: i64) {
+        for e in self.nodes.values_mut() {
+            e.at = now;
+        }
     }
 
-    /// A check finished and the gate is clear: nothing left to schedule.
-    pub fn cleared(&mut self, node: Uuid) {
+    /// A check finished (the gate still fails, or could not be checked, or was
+    /// clear and the run was continued): look again after the gap, and double
+    /// the gap.
+    pub fn checked(&mut self, node: Uuid, now: i64) {
         self.in_flight.remove(&node);
-        self.nodes.remove(&node);
+        let gap = self.nodes.get(&node).map_or(Self::FIRST_MS, |e| e.gap);
+        self.nodes.insert(node, Entry { at: now + gap, gap: (gap * 2).min(Self::MAX_MS), gone_since: None });
     }
 }
 
@@ -651,26 +680,82 @@ mod tests {
 
     #[test]
     fn a_failing_gate_is_rechecked_with_a_growing_gap_and_never_twice_at_once() {
-        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let a = Uuid::from_u128(0);
         let mut s = GateRecheckSchedule::default();
         assert_eq!(s.take_due(&[a], 0), [a]);
-        // In flight: not handed out again.
-        assert!(s.take_due(&[a], 1).is_empty());
-        s.still_failing(a, 10);
+        assert!(s.take_due(&[a], 1).is_empty(), "in flight");
+        s.checked(a, 10);
         assert!(s.take_due(&[a], 10 + GateRecheckSchedule::FIRST_MS - 1).is_empty());
         assert_eq!(s.take_due(&[a], 10 + GateRecheckSchedule::FIRST_MS), [a]);
         let at = 10 + GateRecheckSchedule::FIRST_MS;
-        s.still_failing(a, at);
+        s.checked(a, at);
         assert!(s.take_due(&[a], at + 2 * GateRecheckSchedule::FIRST_MS - 1).is_empty());
         for _ in 0..20 {
-            s.still_failing(a, 0);
+            s.checked(a, 0);
         }
-        assert_eq!(s.nodes[&a].1, GateRecheckSchedule::MAX_MS);
-        // A node that stopped failing is forgotten and starts over.
-        s.cleared(a);
-        assert_eq!(s.take_due(&[a, b], 5), [a, b]);
-        assert!(s.take_due(&[b], 6).is_empty());
+        assert_eq!(s.nodes[&a].gap, GateRecheckSchedule::MAX_MS);
+    }
+
+    /// A check that finds the gate clear starts a run; when that run stops on
+    /// the gate again the gap must have kept doubling, not started over.
+    #[test]
+    fn a_clear_check_that_stops_gate_failing_again_keeps_doubling_the_gap() {
+        let a = Uuid::from_u128(0);
+        let mut s = GateRecheckSchedule::default();
+        let mut now = 0;
+        let mut gaps = Vec::new();
+        for _ in 0..4 {
+            assert_eq!(s.take_due(&[a], now), [a]);
+            // check_now says clear, the run starts, and it stops gate_failing again.
+            s.checked(a, now);
+            let at = s.nodes[&a].at;
+            gaps.push(at - now);
+            // The very next ticks find nothing due.
+            assert!(s.take_due(&[a], now + 1).is_empty());
+            now = at;
+        }
+        assert_eq!(gaps, [120_000, 240_000, 480_000, 960_000]);
+    }
+
+    /// A node that really stays out of gate_failing for a gap starts over.
+    #[test]
+    fn a_node_out_of_gate_failing_for_a_full_gap_is_forgotten() {
+        let a = Uuid::from_u128(0);
+        let mut s = GateRecheckSchedule::default();
+        s.take_due(&[a], 0);
+        s.checked(a, 0);
+        s.take_due(&[], 1_000);
+        assert!(s.nodes.contains_key(&a), "not yet a full gap");
+        let gap = s.nodes[&a].gap;
+        s.take_due(&[], 1_000 + gap);
         assert!(!s.nodes.contains_key(&a));
+    }
+
+    /// After a daemon restart every stopped node is new to the schedule: no
+    /// more than MAX_IN_FLIGHT checks start at once, and the rest are spread.
+    #[test]
+    fn many_gate_failing_nodes_after_a_restart_are_not_all_checked_at_once() {
+        let nodes: Vec<Uuid> = (0..10u128).map(|i| Uuid::from_u128(i * 7_919_000)).collect();
+        let mut s = GateRecheckSchedule::default();
+        let first = s.take_due(&nodes, GateRecheckSchedule::SPREAD_MS);
+        assert!(first.len() <= GateRecheckSchedule::MAX_IN_FLIGHT, "{first:?}");
+        // Distinct ids do not all share one delay.
+        let at: std::collections::HashSet<i64> = s.nodes.values().map(|e| e.at).collect();
+        assert!(at.len() > 1);
+        // While those are in flight nothing more starts.
+        assert!(s.take_due(&nodes, GateRecheckSchedule::SPREAD_MS).is_empty());
+        for n in &first {
+            s.checked(*n, GateRecheckSchedule::SPREAD_MS);
+        }
+        let second = s.take_due(&nodes, GateRecheckSchedule::SPREAD_MS);
+        assert!(second.len() <= GateRecheckSchedule::MAX_IN_FLIGHT);
+        assert!(second.iter().all(|n| !first.contains(n)));
+    }
+
+    #[test]
+    fn a_failing_gate_is_resumed_by_the_users_answer_or_move() {
+        assert!(kind::resumes_on_user_move(kind::GATE_FAILING));
+        assert!(!kind::resumes_on_user_move(kind::FAILED));
     }
 
     #[test]

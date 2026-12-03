@@ -847,9 +847,15 @@ impl Runners {
                     slot.run.is_none() && !slot.starting && !matches!(slot.desired, Desired::Pause | Desired::Stop)
                 })
             };
-            let local = matches!(RunnerPlace::of(&self.inner.store, node), Ok(RunnerPlace::Local));
+            let local = match RunnerPlace::of(&self.inner.store, node) {
+                Ok(place) => place == RunnerPlace::Local,
+                Err(err) => {
+                    tracing::error!(%node, "could not tell where a node stopped on a failing gate runs, so its gate is not re-checked: {err:#}");
+                    false
+                }
+            };
             if !idle || !local {
-                self.inner.gate_rechecks.lock().expect("gate rechecks").still_failing(node, now_ms());
+                self.inner.gate_rechecks.lock().expect("gate rechecks").checked(node, now_ms());
                 continue;
             }
             let this = self.clone();
@@ -859,22 +865,23 @@ impl Runners {
                 let now = now_ms();
                 match found {
                     Ok(found) if found.cleared() => {
-                        this.inner.gate_rechecks.lock().expect("gate rechecks").cleared(node);
+                        // Keep the gap: the run may stop on this gate again.
+                        this.inner.gate_rechecks.lock().expect("gate rechecks").checked(node, now);
                         tracing::info!(%node, advanced = ?found.advanced, "the gate that stopped the run is clear; continuing");
                         if let Err(err) = this.start_auto(node) {
                             tracing::error!(%node, "could not continue the run after its gate cleared: {err:#}");
                         }
                     }
-                    Ok(_) => this.inner.gate_rechecks.lock().expect("gate rechecks").still_failing(node, now),
+                    Ok(_) => this.inner.gate_rechecks.lock().expect("gate rechecks").checked(node, now),
                     Err(err) => {
                         tracing::warn!(%node, "could not re-check the failing gate: {err:#}");
-                        this.inner.gate_rechecks.lock().expect("gate rechecks").still_failing(node, now);
+                        this.inner.gate_rechecks.lock().expect("gate rechecks").checked(node, now);
                     }
                 }
             });
             if let Err(err) = spawned {
                 tracing::error!(%node, "could not start a gate re-check: {err}");
-                self.inner.gate_rechecks.lock().expect("gate rechecks").still_failing(node, now_ms());
+                self.inner.gate_rechecks.lock().expect("gate rechecks").checked(node, now_ms());
             }
         }
     }
@@ -2195,6 +2202,48 @@ mod tests {
         fleet.writer().flush().unwrap();
         let agent: SharedAgent = Arc::new(Mutex::new(Box::new(MockAgentProvider::new())));
         Fixture { runners: Runners::new(fleet, agent), node, root }
+    }
+
+    /// Gap 164: the tick re-checks a run stopped on a failing gate with no click
+    /// (the wiring of `recheck_failing_gates`): while the gate fails the stop
+    /// stands and the next look is scheduled further out; once the world clears
+    /// the gate the row stops being `gate_failing`.
+    #[test]
+    fn the_tick_rechecks_a_failing_gate_and_lets_go_of_it_once_clear() {
+        use tod_core::run_state::{Words, failing_gate_nodes, for_outcome, kind, record};
+        let fx = fixture();
+        let store = fx.runners.inner.store.clone();
+        let outcome = Outcome::NeedsHuman {
+            reason: tod_core::autopilot::NeedsHuman::FailingCriteria { criteria: vec!["PR links missing".into()] },
+        };
+        record(&store, fx.node, for_outcome(&outcome, Words::local()), "local").unwrap();
+        assert_eq!(failing_gate_nodes(&store).unwrap(), [fx.node]);
+        // While the gate fails the stop stands. The first look only schedules
+        // the node (spread after a restart); bring it forward.
+        fx.runners.recheck_failing_gates();
+        fx.runners.inner.gate_rechecks.lock().unwrap().make_all_due(now_ms());
+        fx.runners.recheck_failing_gates();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert_eq!(failing_gate_nodes(&store).unwrap(), [fx.node], "a failing gate stays a stop");
+        // The world fixes it.
+        {
+            let conn = rusqlite::Connection::open(store.paths().db()).unwrap();
+            conn.execute("UPDATE gate_criteria SET active = 0", []).unwrap();
+        }
+        store.reload_if_stale().ok();
+        store.reload_if_stale().ok();
+        // Not due again at once (a 2 minute gap): bring the look forward.
+        fx.runners.inner.gate_rechecks.lock().unwrap().make_all_due(now_ms());
+        fx.runners.recheck_failing_gates();
+        for _ in 0..200 {
+            if failing_gate_nodes(&store).unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(failing_gate_nodes(&store).unwrap().is_empty(), "still gate_failing");
+        let row = store.read(|c| tod_store::run_state::get(c, fx.node)).unwrap().unwrap();
+        assert_ne!(row.reason_kind, kind::GATE_FAILING);
     }
 
     fn standing_of(fx: &Fixture) -> NodeStanding {
