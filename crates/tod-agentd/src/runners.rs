@@ -860,22 +860,24 @@ impl Runners {
             }
             let this = self.clone();
             let spawned = std::thread::Builder::new().name("tod-agentd-gate-recheck".into()).spawn(move || {
+                // Holds the node's in-flight slot: released when the check
+                // ends, by a panic too (gap 166).
+                let mut slot = GateRecheckSlot::new(&this.inner.gate_rechecks, node);
                 let root = this.inner.store.paths().root().to_path_buf();
                 let found = tod_core::lifecycle::recheck_failing_gate(&this.inner.store, node, &root);
-                let now = now_ms();
                 match found {
                     Ok(found) if found.cleared() => {
                         // Keep the gap: the run may stop on this gate again.
-                        this.inner.gate_rechecks.lock().expect("gate rechecks").checked(node, now);
+                        slot.release();
                         tracing::info!(%node, advanced = ?found.advanced, "the gate that stopped the run is clear; continuing");
                         if let Err(err) = this.start_auto(node) {
                             tracing::error!(%node, "could not continue the run after its gate cleared: {err:#}");
                         }
                     }
-                    Ok(_) => this.inner.gate_rechecks.lock().expect("gate rechecks").checked(node, now),
+                    Ok(_) => slot.release(),
                     Err(err) => {
                         tracing::warn!(%node, "could not re-check the failing gate: {err:#}");
-                        this.inner.gate_rechecks.lock().expect("gate rechecks").checked(node, now);
+                        slot.release();
                     }
                 }
             });
@@ -2035,6 +2037,37 @@ fn config(data_root: &std::path::Path) -> Result<ConversationConfig, String> {
     })
 }
 
+/// A node's in-flight slot in the gate re-check schedule. [`release`](Self::release)
+/// gives it back with the usual gap; dropped without that (the check
+/// panicked) it gives it back anyway and says so, naming the node, so one
+/// panic never leaves a slot taken for the life of the daemon (gap 166).
+struct GateRecheckSlot<'a> {
+    schedule: &'a Mutex<tod_core::run_state::GateRecheckSchedule>,
+    node: Uuid,
+    released: bool,
+}
+
+impl<'a> GateRecheckSlot<'a> {
+    fn new(schedule: &'a Mutex<tod_core::run_state::GateRecheckSchedule>, node: Uuid) -> Self {
+        Self { schedule, node, released: false }
+    }
+
+    fn release(&mut self) {
+        if !std::mem::replace(&mut self.released, true) {
+            self.schedule.lock().unwrap_or_else(|e| e.into_inner()).checked(self.node, now_ms());
+        }
+    }
+}
+
+impl Drop for GateRecheckSlot<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            tracing::error!(node = %self.node, "the gate re-check panicked; its slot is released and the node is looked at again after the gap");
+            self.release();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2220,9 +2253,9 @@ mod tests {
         assert_eq!(failing_gate_nodes(&store).unwrap(), [fx.node]);
         // While the gate fails the stop stands. The first look only schedules
         // the node (spread after a restart); bring it forward.
-        fx.runners.recheck_failing_gates();
+        fx.runners.tick();
         fx.runners.inner.gate_rechecks.lock().unwrap().make_all_due(now_ms());
-        fx.runners.recheck_failing_gates();
+        fx.runners.tick();
         std::thread::sleep(std::time::Duration::from_secs(3));
         assert_eq!(failing_gate_nodes(&store).unwrap(), [fx.node], "a failing gate stays a stop");
         // The world fixes it.
@@ -2234,7 +2267,7 @@ mod tests {
         store.reload_if_stale().ok();
         // Not due again at once (a 2 minute gap): bring the look forward.
         fx.runners.inner.gate_rechecks.lock().unwrap().make_all_due(now_ms());
-        fx.runners.recheck_failing_gates();
+        fx.runners.tick();
         for _ in 0..200 {
             if failing_gate_nodes(&store).unwrap().is_empty() {
                 break;
@@ -2244,6 +2277,39 @@ mod tests {
         assert!(failing_gate_nodes(&store).unwrap().is_empty(), "still gate_failing");
         let row = store.read(|c| tod_store::run_state::get(c, fx.node)).unwrap().unwrap();
         assert_ne!(row.reason_kind, kind::GATE_FAILING);
+    }
+
+    /// Gap 166: a gate re-check that panics gives its in-flight slot back.
+    #[test]
+    fn a_panicking_gate_recheck_releases_its_slot() {
+        use tod_core::run_state::GateRecheckSchedule;
+        let schedule = Mutex::new(GateRecheckSchedule::default());
+        let nodes: Vec<Uuid> = (0..GateRecheckSchedule::MAX_IN_FLIGHT + 1).map(|_| Uuid::new_v4()).collect();
+        let far = i64::MAX / 2;
+        // Schedule every node, then bring them all forward.
+        schedule.lock().unwrap().take_due(&nodes, 0);
+        for _ in 0..3 {
+            schedule.lock().unwrap().make_all_due(0);
+            let taken = schedule.lock().unwrap().take_due(&nodes, far);
+            assert_eq!(taken.len(), GateRecheckSchedule::MAX_IN_FLIGHT);
+            std::thread::scope(|s| {
+                for n in &taken {
+                    let schedule = &schedule;
+                    let h = s.spawn(move || {
+                        let _slot = GateRecheckSlot::new(schedule, *n);
+                        panic!("the check panicked");
+                    });
+                    assert!(h.join().is_err());
+                }
+            });
+            // Every slot is back: the in-flight limit is not reached.
+            schedule.lock().unwrap().make_all_due(0);
+            let again = schedule.lock().unwrap().take_due(&nodes, far);
+            assert_eq!(again.len(), GateRecheckSchedule::MAX_IN_FLIGHT, "a slot leaked");
+            for n in &again {
+                schedule.lock().unwrap().checked(*n, 0);
+            }
+        }
     }
 
     fn standing_of(fx: &Fixture) -> NodeStanding {
