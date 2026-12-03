@@ -101,10 +101,11 @@ pub(crate) fn with_sent_back(fleet: &FleetStore, node: Uuid, opening: String) ->
 /// included), from [`tod_store::fleet::provision::uncommitted_blockers`]. `None`
 /// when nothing blocks, and when git cannot be read: the push itself then says
 /// so, this note is only a help (gap 176).
-pub(crate) fn uncommitted_notice(cwd: &Workdir) -> Option<String> {
-    let blockers = tod_store::fleet::provision::uncommitted_blockers(cwd).ok()?;
+pub(crate) fn uncommitted_notice(cwd: &Workdir) -> Result<Option<String>> {
+    let blockers = tod_store::fleet::provision::uncommitted_blockers(cwd)
+        .context("checking for uncommitted files that block merging origin's branch in")?;
     if blockers.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut out = String::from(
         "# Uncommitted files are blocking the push\n\ntod could not bring the branch's newer commits from origin into this \
@@ -116,14 +117,16 @@ pub(crate) fn uncommitted_notice(cwd: &Workdir) -> Option<String> {
         out.push_str(&blocker.agent_note());
     }
     out.push_str("\n\nThen tod merges origin's commits in itself.\n");
-    Some(out)
+    Ok(Some(out))
 }
 
 /// `message` followed by [`uncommitted_notice`], when there is one.
 pub(super) fn with_uncommitted_notice(cwd: &Workdir, message: String) -> String {
     match uncommitted_notice(cwd) {
-        Some(notice) => format!("{}\n\n{notice}", message.trim_end()),
-        None => message,
+        Ok(Some(notice)) => format!("{}\n\n{notice}", message.trim_end()),
+        Ok(None) => message,
+        // Said, never dropped: the agent (and the transcript) see that the check failed.
+        Err(err) => format!("{}\n\n(tod could not check for uncommitted files that block its push: {err:#})", message.trim_end()),
     }
 }
 
@@ -227,8 +230,7 @@ impl Protocol for ImplementationProtocol {
                 pull_requests: crate::pr_context::for_node(fleet, node_id),
             },
         )?;
-        let opening = with_sent_back(fleet, node_id, opening)?;
-        Ok(with_uncommitted_notice(&cwd, opening))
+        with_sent_back(fleet, node_id, opening)
     }
 
     /// A fresh session gets the same opening: the plan and obligations it
@@ -251,6 +253,10 @@ impl Protocol for ImplementationProtocol {
     }
 
     fn loops(&self) -> bool {
+        true
+    }
+
+    fn may_edit_tree(&self) -> bool {
         true
     }
 
@@ -292,7 +298,7 @@ impl Protocol for ImplementationProtocol {
             if crate::lost_work::code_missing(turn.env.fleet, node)?.is_none() {
                 // Uncommitted files that block the merge of origin's branch are
                 // the agent's to commit or drop before the run can push (gap 176).
-                if let Some(notice) = self.cwd(turn.env).ok().and_then(|cwd| uncommitted_notice(&cwd)) {
+                if let Some(notice) = uncommitted_notice(&self.cwd(turn.env)?)? {
                     if let Some(done) = cap_or_stall(turn) {
                         return Ok(done);
                     }

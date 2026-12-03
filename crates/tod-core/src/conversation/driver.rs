@@ -579,7 +579,8 @@ impl ConversationDriver {
         let changes = match prior_user_at {
             Some(at) => {
                 let since = fleet.read(|conn| last_action_at(conn, id, at))?;
-                self.protocol_delta(fleet, id, since)?
+                let delta = self.protocol_delta(fleet, id, since)?;
+                self.with_tree_notice(fleet, id, delta)?
             }
             None => String::new(),
         };
@@ -1485,6 +1486,7 @@ impl ConversationDriver {
         } else {
             self.protocol.resume_snapshot(&env, budget, Some(user_seq))?
         };
+        let snapshot = self.with_tree_notice(fleet, id, snapshot)?;
         let context = self.with_recent_answers(fleet, snapshot, text)?;
         self.session_tokens = Some(0);
         self.start(
@@ -1790,8 +1792,20 @@ impl ConversationDriver {
         if let Some(recipe) = self.workflow_context.as_ref().and_then(WorkflowContext::recipe) {
             fleet.read(|conn| opening_with(conn, env.media, env.data_root, id, recipe))
         } else {
-            self.protocol.opening(&env)
+            let opening = self.protocol.opening(&env)?;
+            self.with_tree_notice(fleet, id, opening)
         }
+    }
+
+    /// `text`, followed for a protocol whose agent may commit by the uncommitted
+    /// files that block tod's merge of origin's branch (gap 176), so every agent
+    /// that can act is told, at the opening, a rotation and every later turn.
+    fn with_tree_notice(&self, fleet: &FleetStore, id: Uuid, text: String) -> Result<String> {
+        if !self.protocol.may_edit_tree() {
+            return Ok(text);
+        }
+        let cwd = self.protocol.cwd(&self.env(fleet, id))?;
+        Ok(super::implement::with_uncommitted_notice(&cwd, text))
     }
 
     /// The session's size when this driver did not see it grow: the opening

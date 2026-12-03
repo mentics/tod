@@ -566,7 +566,7 @@ fn uncommitted_files_that_block_the_merge_hand_the_agent_a_turn_and_never_loop_t
     assert!(note.failed && note.detail.contains("commit it"), "{note:?}");
 
     // The agent's turn is told which files, where, and what to do.
-    let notice = crate::conversation::implement::uncommitted_notice(&tod_store::fleet::Workdir::host(&workspace)).expect("a notice");
+    let notice = crate::conversation::implement::uncommitted_notice(&tod_store::fleet::Workdir::host(&workspace)).unwrap().expect("a notice");
     assert!(notice.contains("workspace") && notice.contains(": a.") && notice.contains("commit it"), "{notice}");
 
     // No turn to follow (the run's end): a stop that names the file and the repository.
@@ -589,6 +589,22 @@ fn uncommitted_files_that_block_the_merge_hand_the_agent_a_turn_and_never_loop_t
     git_in(&workspace, &["restore", "--staged", "--worktree", "--", "a"]);
     assert_eq!(run_at_step(&mut boundary, &fx), None);
     assert!(push_waits(&fx).is_empty(), "the push went through and the failure ended");
-    assert!(crate::conversation::implement::uncommitted_notice(&tod_store::fleet::Workdir::host(&workspace)).is_none());
+    assert!(crate::conversation::implement::uncommitted_notice(&tod_store::fleet::Workdir::host(&workspace)).unwrap().is_none());
     assert!(log_of(&fx.root.join("origin.git"), "task/x").contains("own"), "pushed");
+}
+
+/// Gap 176: the agents that can commit (implement, fix, quick fix, the PR agent)
+/// are told which uncommitted files block the push, by the one place that
+/// builds their context (the conversation driver); read-only sessions are never
+/// asked to commit.
+#[test]
+fn only_protocols_that_may_edit_the_tree_are_told_about_blocking_files() {
+    use tod_store::conversation::ProtocolKind as K;
+    let may = |k| crate::conversation::protocol::protocol_for(k).may_edit_tree();
+    for kind in [K::Implementation, K::Fix, K::QuickFix, K::Pr] {
+        assert!(may(kind), "{kind:?}");
+    }
+    for kind in [K::Verification, K::Review, K::Evaluate, K::Triage, K::Phase] {
+        assert!(!may(kind), "{kind:?} must never be asked to commit");
+    }
 }

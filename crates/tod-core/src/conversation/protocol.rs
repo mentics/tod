@@ -250,6 +250,14 @@ pub trait Protocol: Send + Sync {
         Vec::new()
     }
 
+    /// Whether this protocol's agent may commit in the node's checkout. Only
+    /// those are told which uncommitted files block tod's merge of origin's
+    /// branch before a push (gap 176); a reviewer, evaluator or triage session
+    /// is never asked to commit.
+    fn may_edit_tree(&self) -> bool {
+        false
+    }
+
     /// Whether this protocol loops without the user.
     fn loops(&self) -> bool {
         false

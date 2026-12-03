@@ -411,7 +411,26 @@ impl StepHook for Hook<'_> {
             // A failure stops the run with the repositories named: work that
             // cannot reach the remote is not something to carry on past.
             let _retries = tod_store::fleet::workdir::scope_retries_to_node(&self.node.to_string());
-            git::push_branch(self.workspace).context("pushing the node's branch at a turn or step boundary")?;
+            match git::push_branch(self.workspace) {
+                Ok(()) => {}
+                // Uncommitted files git will not merge over (gap 176): the agent's
+                // turn that follows is told which (the conversation driver), and
+                // resuming would fail here again before any turn, so the run goes
+                // on; the push when the run ends is still fatal and names them.
+                Err(err) if git::uncommitted_blocker_in(&err) => {
+                    let entry = tod_store::node_timeline::TimelineEntry::new(
+                        self.node,
+                        tod_store::node_timeline::KIND_NOTE,
+                        &tod_core::lifecycle::current_state(fleet, self.node)?,
+                        "The branch was not pushed: uncommitted files block merging origin's branch in",
+                        true,
+                        format!("{err:#}"),
+                    );
+                    fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(entry)))?;
+                    fleet.writer().flush()?;
+                }
+                Err(err) => return Err(err.context("pushing the node's branch at a turn or step boundary")),
+            }
         }
         if fresh_marker(self.state_dir)
             || tod_store::node_requests::any_of(&pending, tod_store::node_requests::KIND_FRESH_SESSION)

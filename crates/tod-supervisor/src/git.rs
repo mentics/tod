@@ -208,6 +208,13 @@ fn submodules_nested_first(workspace: &Path) -> Result<Vec<Sub>> {
 /// failure, never skipped. Every repository is tried, including when listing
 /// the submodules failed; the failures come back together, each naming its
 /// repository.
+/// Whether a failure of [`push_branch`] is uncommitted files blocking the merge
+/// of origin's branch (gap 176). The failures are joined into one message, so
+/// this reads the marker `UncommittedBlocksMerge` writes.
+pub fn uncommitted_blocker_in(err: &anyhow::Error) -> bool {
+    tod_store::fleet::provision::is_uncommitted_block_message(&format!("{err:#}"))
+}
+
 pub fn push_branch(workspace: &Path) -> Result<()> {
     let mut failures = Vec::new();
     let node_branch = git(workspace, &["rev-parse", "--abbrev-ref", "HEAD"]).ok().filter(|b| b != "HEAD");
@@ -384,6 +391,44 @@ mod tests {
         run(&work, &["commit", "-qm", "more"]);
         let _ = push_branch(&work);
         assert_eq!(run(&work.join("kb"), &["rev-parse", "HEAD"]), own);
+    }
+
+    /// Gap 176 (ENG-2927): an edit left uncommitted in the checkout in a file
+    /// the moved origin also changed fails the merge. The boundary push in the
+    /// supervisor goes on past exactly this failure (`uncommitted_blocker_in`),
+    /// which names the repository and the file; any other failure stays fatal.
+    /// Nothing is stashed or discarded.
+    #[test]
+    fn uncommitted_files_that_block_the_merge_are_named_and_recognised() {
+        let (work, ws_remote, _sub_remote) = fixture();
+        push_branch(&work).unwrap();
+        let root = work.parent().unwrap().to_path_buf();
+        let other = root.join("other");
+        run(&root, &["clone", "-q", "-b", "task/x", ws_remote.to_str().unwrap(), other.to_str().unwrap()]);
+        std::fs::write(other.join("a"), "theirs").unwrap();
+        run(&other, &["add", "a"]);
+        run(&other, &["commit", "-qm", "their a"]);
+        run(&other, &["push", "-q", "origin", "HEAD:task/x"]);
+        // The node's own commit, and a stale staged edit of the same file.
+        std::fs::write(work.join("mine"), "m").unwrap();
+        run(&work, &["add", "mine"]);
+        run(&work, &["commit", "-qm", "mine"]);
+        std::fs::write(work.join("a"), "stale staged").unwrap();
+        run(&work, &["add", "a"]);
+        for _ in 0..2 {
+            let err = push_branch(&work).unwrap_err();
+            let text = format!("{err:#}");
+            assert!(super::uncommitted_blocker_in(&err), "{text}");
+            assert!(text.contains("blocked by uncommitted changes") && text.contains(": a.") && text.contains("work"), "{text}");
+            assert_eq!(std::fs::read_to_string(work.join("a")).unwrap(), "stale staged");
+            assert!(run(&work, &["stash", "list"]).is_empty());
+        }
+        // Other failures are not mistaken for it.
+        assert!(!super::uncommitted_blocker_in(&anyhow::anyhow!("rejected: protected branch")));
+        // Dealt with: it merges and pushes.
+        run(&work, &["restore", "--staged", "--worktree", "--", "a"]);
+        push_branch(&work).unwrap();
+        assert_eq!(std::fs::read_to_string(work.join("a")).unwrap(), "theirs");
     }
 
     #[test]

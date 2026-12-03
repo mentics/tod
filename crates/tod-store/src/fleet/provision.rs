@@ -2730,6 +2730,12 @@ impl std::fmt::Display for UncommittedBlocksMerge {
 
 impl std::error::Error for UncommittedBlocksMerge {}
 
+/// Whether `message` (an error rendered, possibly joined with others) says a
+/// merge is blocked by uncommitted changes.
+pub fn is_uncommitted_block_message(message: &str) -> bool {
+    message.contains(UNCOMMITTED_MARKER)
+}
+
 /// The [`UncommittedBlocksMerge`] an error (or the context around it) carries.
 pub fn uncommitted_blocker(err: &anyhow::Error) -> Option<&UncommittedBlocksMerge> {
     err.downcast_ref::<UncommittedBlocksMerge>()
@@ -2762,6 +2768,10 @@ fn merge_blockers(repo: &Workdir, branch: &str) -> Result<Vec<String>> {
 /// was last fetched. Empty when none. Runs git: never on the UI thread.
 pub fn uncommitted_blockers(dir: &Workdir) -> Result<Vec<UncommittedBlocksMerge>> {
     let mut found = Vec::new();
+    // Not a repository (a data root, a directory with no checkout yet): nothing to merge.
+    if dir.git(&["rev-parse", "--is-inside-work-tree"]).is_err() {
+        return Ok(found);
+    }
     for repo in repos_deepest_first(dir)? {
         let Some(branch) = worktree::current_branch(&repo) else { continue };
         let tracking = format!("refs/remotes/origin/{branch}");

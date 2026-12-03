@@ -212,6 +212,10 @@ impl Protocol for PrProtocol {
         Ok(out)
     }
 
+    fn may_edit_tree(&self) -> bool {
+        true
+    }
+
     fn loops(&self) -> bool {
         true
     }

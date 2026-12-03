@@ -186,7 +186,7 @@ impl Protocol for FixProtocol {
             &open_findings(fleet, node_id),
         )?;
         message.push_str(&checks_block(fleet, node_id, &node.lifecycle)?);
-        Ok(super::implement::with_uncommitted_notice(&cwd, message))
+        Ok(message)
     }
 
     /// The findings open now. A later message usually follows another review,
@@ -223,6 +223,10 @@ impl Protocol for FixProtocol {
         Ok(out)
     }
 
+    fn may_edit_tree(&self) -> bool {
+        true
+    }
+
     fn loops(&self) -> bool {
         true
     }
@@ -257,7 +261,7 @@ impl Protocol for FixProtocol {
         if open.is_empty() && tests.as_ref().is_some_and(TestRun::green) {
             // Uncommitted files that block the merge of origin's branch are the
             // agent's to commit or drop before the run can push (gap 176).
-            if let Some(notice) = self.cwd(turn.env).ok().and_then(|cwd| super::implement::uncommitted_notice(&cwd)) {
+            if let Some(notice) = super::implement::uncommitted_notice(&self.cwd(turn.env)?)? {
                 if let Some(done) = cap_or_stall(turn) {
                     return Ok(done);
                 }
