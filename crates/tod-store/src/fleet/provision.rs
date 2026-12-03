@@ -328,7 +328,10 @@ pub fn launch_cwd_if_made(fleet: &FleetStore, node_id: &str) -> Result<Option<Wo
 /// ([`forget_if_lease_lost`]), so the directory returned is never a tree some
 /// other node has leased (gap 171). It reads Treehouse's state (a process, or
 /// `docker exec` for a dev container), so it must never run on the UI thread;
-/// [`launch_cwd_if_made`] stays the UI thread's cheap, store-only answer.
+/// [`launch_cwd_if_made`] stays the UI thread's cheap, store-only answer. It has
+/// no UI-thread caller today (`lifecycle::implement_directory`, its only
+/// non-test one, has no callers); every background or off-thread caller, the
+/// Lessons view's `changes_text` included, uses this one.
 pub fn launch_cwd_if_made_checked(fleet: &FleetStore, node_id: &str) -> Result<Option<Workdir>> {
     {
         let lock = node_lock(node_id);

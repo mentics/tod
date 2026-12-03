@@ -848,7 +848,7 @@ fn changes_text(fleet: &FleetStore, node: Uuid, commit: &str) -> Result<String, 
     if !tod_core::self_improvement::is_commit_ref(commit) {
         return Err(format!("`{commit}` is not a commit id"));
     }
-    let dir = tod_store::fleet::provision::launch_cwd_if_made(fleet, &node.to_string())
+    let dir = tod_store::fleet::provision::launch_cwd_if_made_checked(fleet, &node.to_string())
         .map_err(|e| format!("{e:#}"))?
         .ok_or_else(|| {
             "That node's checkout has not been made (or was released), so the commit cannot be shown here. \
