@@ -178,13 +178,11 @@ impl Autopilot {
                     return self.workflow_gate(fleet, hook, &phase);
                 }
                 native::TEND_PR => {
-                    if let Some(outcome) = self.babysit(fleet, agent, hook, phase == "pr_draft")? {
+                    // The same settling as the local gate: work GitHub shows
+                    // after the babysitter is done (a base conflict) goes
+                    // round the babysitter again, never to the gate.
+                    if let Some(outcome) = self.settle_pull_request(fleet, agent, hook, &phase)? {
                         return self.workflow_suspend(fleet, &phase, entered_at, outcome);
-                    }
-                    if phase == "pr_draft"
-                        && let Some(outcome) = self.hold_for_github(fleet, &phase)?
-                    {
-                        return Ok(StepResult::Suspended(outcome));
                     }
                     return self.workflow_gate(fleet, hook, &phase);
                 }

@@ -6,7 +6,7 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-fn restore_draft_gate(fx: &Fixture) {
+pub(super) fn restore_draft_gate(fx: &Fixture) {
     let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
     let changed = conn.execute("UPDATE gate_criteria SET active = 1 WHERE from_state = 'pr_draft'", []).unwrap();
     assert!(changed > 0, "the pr_draft gate has criteria");
@@ -16,9 +16,9 @@ fn restore_draft_gate(fx: &Fixture) {
 
 /// A draft pull request with no reviewer; in conflict with its base while
 /// `conflicting` is set and the agent has taken only its entry turn.
-struct Draft {
-    conflicting: Arc<AtomicBool>,
-    turns: Arc<AtomicUsize>,
+pub(super) struct Draft {
+    pub(super) conflicting: Arc<AtomicBool>,
+    pub(super) turns: Arc<AtomicUsize>,
 }
 
 impl crate::pr_readiness::PrFeed for Draft {
@@ -49,7 +49,7 @@ impl crate::pr_readiness::PrFeed for Draft {
 
 /// Flips the pull request into a conflict the first time the babysitter says
 /// it is clear: the base moved while its own work ran.
-struct BaseMoves(Arc<AtomicBool>, Arc<AtomicUsize>);
+pub(super) struct BaseMoves(pub(super) Arc<AtomicBool>, pub(super) Arc<AtomicUsize>);
 
 impl StepHook for BaseMoves {
     fn at(&mut self, _: &FleetStore, _: Boundary) -> Result<Option<String>> {
@@ -117,4 +117,66 @@ fn only_the_ready_and_reviewer_criteria_are_a_persons() {
     assert!(!super::super::github_wait::is_person_step(&criterion(PR_PR_DRAFT_PR_OPEN_SLUG)));
     assert!(!super::super::github_wait::is_person_step(&criterion(PR_PR_REVIEW_OWN_REVIEW_SLUG)));
     assert!(!super::super::github_wait::is_person_step(&criterion(APPROVED_MERGED_PR_MERGED_SLUG)));
+}
+
+/// Work GitHub still shows after the `pr_review` babysitter said clear (a
+/// conflict that does not go away) is agent work again, a bounded number of
+/// rounds, then a stop that says so (`PrStuck`): never the gate's criteria.
+#[test]
+fn pr_review_work_the_babysitter_does_not_clear_ends_pr_stuck_not_in_a_gate_failure() {
+    struct Approved(Arc<AtomicBool>);
+    impl crate::pr_readiness::PrFeed for Approved {
+        fn viewer_login(&self) -> Result<String, String> {
+            Ok("tod-test-user".to_string())
+        }
+        fn snapshot(&self, _: &tod_store::github::NodePr) -> Result<tod_store::github::PrSnapshot, String> {
+            use tod_store::github::{PrReview, PrSnapshot, PrStatus};
+            let conflict = self.0.load(Ordering::SeqCst);
+            Ok(PrSnapshot {
+                status: PrStatus {
+                    mergeable: Some(!conflict),
+                    mergeable_state: Some(if conflict { "dirty" } else { "blocked" }.into()),
+                    behind_by: Some(0),
+                    checks: Some("success".into()),
+                    head_sha: Some("abcdef1".into()),
+                    head_committed_at: Some("2020-01-01T00:00:00Z".into()),
+                    open: true,
+                    reviewers: vec!["maria".into()],
+                    ..Default::default()
+                },
+                threads: vec![],
+                comments: vec![],
+                reviews: vec![PrReview {
+                    author: Some("maria".into()),
+                    submitted_at: "2021-01-01T00:00:00Z".into(),
+                    state: "APPROVED".into(),
+                    body: String::new(),
+                }],
+            })
+        }
+    }
+    struct Flip(Arc<AtomicBool>);
+    impl StepHook for Flip {
+        fn at(&mut self, _: &FleetStore, _: Boundary) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn waiting(&mut self, on: Option<&str>, _: Option<i64>) {
+            if on.is_none() {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+    let fx = bare();
+    retire_outside_criteria(&fx);
+    let conflicting = Arc::new(AtomicBool::new(false));
+    crate::pr_readiness::set_feed_override(Some(Arc::new(Approved(conflicting.clone()))));
+    linked_to_prs(&fx, "pr_review", &["https://github.com/acme/app/pull/42"]);
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let outcome = autopilot(&fx, Budget::default())
+        .with_pr_poll_interval(Duration::ZERO)
+        .run_with(&fx.fleet, &mut agent, &mut Flip(conflicting.clone()))
+        .unwrap();
+    crate::pr_readiness::set_feed_override(None);
+    assert!(conflicting.load(Ordering::SeqCst));
+    assert!(matches!(outcome, Outcome::NeedsHuman { reason: NeedsHuman::PrStuck { .. } }), "{outcome:?}");
 }

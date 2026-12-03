@@ -694,6 +694,9 @@ fn git_transport_error(err: &anyhow::Error) -> Option<String> {
 
 const PR_SLOW_AFTER: Duration = Duration::from_secs(60 * 60);
 const PR_SLOW_FACTOR: u32 = 5;
+/// Rounds of the babysitter one gate check allows when GitHub keeps showing
+/// work for the agent right after it said the pull request was clear.
+const SETTLE_ROUNDS: u32 = 3;
 /// On a busy base branch the pull request is behind again minutes after a
 /// merge. A round whose only work is that is started at most this often (it
 /// is waited for, not worked, in between)...
@@ -701,10 +704,6 @@ pub const PR_HOUSEKEEPING_GAP: Duration = Duration::from_secs(30 * 60);
 /// ...and at most this many in a row before the run stops for the user, since
 /// a pull request that never gets ahead of its base is not converging. Seen
 /// live: two or three agent sessions per merge, all night.
-/// Rounds of the babysitter one gate check allows when GitHub keeps showing
-/// work for the agent right after it said the pull request was clear.
-const SETTLE_ROUNDS: u32 = 3;
-
 const PR_HOUSEKEEPING_LIMIT: u32 = 8;
 
 /// How often tod's configured fixer runs for one failing CI check of a pull

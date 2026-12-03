@@ -688,3 +688,34 @@ fn a_merge_only_repository_does_not_hold_the_release_on_either_path() {
     assert_eq!(exercise(false), exercise(true));
     crate::pr_readiness::set_feed_override(None);
 }
+
+/// Gap 168 on the workflow path: a conflict that appears while the babysitter
+/// works goes round the babysitter again (an agent turn), never to the gate,
+/// whose person-only criteria would read as a stop.
+#[test]
+fn a_workflow_run_sends_a_conflict_that_appears_after_the_babysitter_to_the_agent() {
+    use super::person_only_gate::{BaseMoves, Draft, restore_draft_gate};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let task = bare();
+    retire_outside_criteria(&task);
+    restore_draft_gate(&task);
+    let conflicting = Arc::new(AtomicBool::new(false));
+    let turns = Arc::new(AtomicUsize::new(0));
+    crate::pr_readiness::set_feed_override(Some(Arc::new(Draft { conflicting: conflicting.clone(), turns: turns.clone() })));
+    linked_to_prs(&task, "pr_draft", &[APP_PR]);
+    adopt_default(&task);
+    let mut agent = FakeAgent::new(&task.fleet);
+    agent.shared_turns = Some(turns.clone());
+    let outcome = autopilot(&task, Budget::default())
+        .with_pr_poll_interval(Duration::ZERO)
+        .run_with(&task.fleet, &mut agent, &mut BaseMoves(conflicting.clone(), turns))
+        .unwrap();
+    crate::pr_readiness::set_feed_override(None);
+    assert!(conflicting.load(Ordering::SeqCst), "the base moved while the babysitter said clear");
+    assert!(
+        !matches!(outcome, Outcome::NeedsHuman { reason: NeedsHuman::FailingCriteria { .. } }),
+        "{outcome:?}"
+    );
+    assert!(matches!(outcome, Outcome::Waiting { .. }), "{outcome:?}");
+    assert!(agent.turns >= 2, "the entry turn, then one to merge the base: {}", agent.turns);
+}
