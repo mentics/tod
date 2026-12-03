@@ -58,10 +58,11 @@ pub fn due(fleet: &FleetStore) -> Result<Vec<(String, String)>> {
         let used_at = fleet
             .read(|c| tod_store::fleet::repos::files_location::FilesLocationRepo::new(c).used_at(&location.node_id))?
             .unwrap_or(0);
-        if now - used_at < provision::RELEASE_IDLE_MS {
+        let Some(task) = fleet.get_node(&location.node_id)? else { continue };
+        // A done node's files will not be used again: no idle wait (gap 169).
+        if task.lifecycle != "done" && now - used_at < provision::RELEASE_IDLE_MS {
             continue;
         }
-        let Some(task) = fleet.get_node(&location.node_id)? else { continue };
         if crate::task::model::lifecycle_rank(&task.lifecycle) < from {
             continue;
         }
@@ -89,7 +90,13 @@ pub fn release_due(fleet: &FleetStore) -> Result<Released> {
     let settings = tod_store::settings::TodSettings::load(&paths)?;
     let mut first_error: Option<anyhow::Error> = None;
     for (node_id, name) in due {
-        match provision::release_parked_worktree(fleet, &paths, &settings, &node_id) {
+        let done = fleet.get_node(&node_id)?.is_some_and(|n| n.lifecycle == "done");
+        let result = if done {
+            provision::release_done_worktree(fleet, &paths, &settings, &node_id)
+        } else {
+            provision::release_parked_worktree(fleet, &paths, &settings, &node_id)
+        };
+        match result {
             Ok(Release::Released) => {
                 tracing::info!("worktree release: {name} is parked; its Treehouse lease went back to the pool");
                 report.released.push(name);
@@ -287,6 +294,27 @@ mod tests {
         assert!(round.clear(), "{round:?}");
         assert!(p.made(), "a moved head needs its files");
         assert!(round.runs[0].ran_at > first_ran.ran_at, "the check ran again for the new head");
+    }
+
+    /// Gap 169: a done node's lease goes back at once (no idle wait), and a
+    /// commit only another local branch of the shared repository has does not
+    /// keep it.
+    #[test]
+    fn a_done_node_releases_its_lease_at_once_and_other_branches_do_not_block_it() {
+        let p = parked("done");
+        p.set_used(tod_store::outline::uuid_blob::now_ms());
+        git(&p.repo, &["commit", "-q", "--allow-empty", "-m", "unpushed on another branch"]);
+        let report = release_due(&p.fx.fleet).unwrap();
+        assert_eq!(report.released.len(), 1, "{report:?}");
+        assert!(!p.made());
+    }
+
+    /// A parked node (not done) used just now is not due.
+    #[test]
+    fn a_parked_node_used_just_now_is_not_due() {
+        let p = parked("pr_draft");
+        p.set_used(tod_store::outline::uuid_blob::now_ms());
+        assert!(due(&p.fx.fleet).unwrap().is_empty());
     }
 
     fn used_at(p: &Parked) -> i64 {

@@ -468,18 +468,35 @@ fn make_worktree(
     progress(&format!("making a worktree of {repo_path} on {branch}…"));
     // No store lock is held while git, Docker, or Treehouse run: the UI reads
     // the store on every frame.
-    let handle: WorktreeHandle = worktree::ensure_worktree(
-        &|repo, branch| fleet.read(|conn| FilesLocationRepo::new(conn).worktree_for(repo, branch)),
-        settings.worktree_backend,
-        settings,
-        paths,
-        &data_root,
-        &repo_path,
-        files.dev_container.as_ref().and_then(|dev| dev.treehouse()),
-        branch,
-        &lease_holder,
-    )
-    .map_err(|err| name_pool_holders(fleet, &files.node_id, err))?;
+    let ensure = || {
+        worktree::ensure_worktree(
+            &|repo, branch| fleet.read(|conn| FilesLocationRepo::new(conn).worktree_for(repo, branch)),
+            settings.worktree_backend,
+            settings,
+            paths,
+            &data_root,
+            &repo_path,
+            files.dev_container.as_ref().and_then(|dev| dev.treehouse()),
+            branch,
+            &lease_holder,
+        )
+    };
+    let mut why_none_freed = Vec::new();
+    let handle: WorktreeHandle = match ensure() {
+        // A full pool is never this node's failure (gap 169): give back the
+        // longest-unused parked lease that is clean and pushed, and try again.
+        Err(err) if format!("{err:#}").contains(POOL_FULL) => {
+            progress("the worktree pool is full; giving back a parked node's lease…");
+            let (freed, kept) = release_for_full_pool(fleet, paths, settings, &files.node_id)?;
+            why_none_freed = kept;
+            match freed {
+                Some(_) => ensure(),
+                None => Err(err),
+            }
+        }
+        other => other,
+    }
+    .map_err(|err| name_pool_holders(fleet, &files.node_id, err, &why_none_freed))?;
     location.worktree_path = Some(handle.path.storage());
     location.worktree_lease_id = handle.lease.as_ref().map(|l| l.lease_id.clone());
     location.worktree_lease_holder = handle.lease.as_ref().map(|l| l.lease_holder.clone());
@@ -493,25 +510,45 @@ fn make_worktree(
 /// Treehouse's refusal when every worktree of its pool is leased or dirty.
 const POOL_FULL: &str = "in use or dirty";
 
-/// A full Treehouse pool, said with who holds it: the error names the nodes
-/// whose Files locations hold a lease (ticket or slug, and state), so the user
-/// can act (shepherd gap 68: "all 16 worktrees are in use or dirty" named
-/// nobody, and twelve of the sixteen were nodes waiting on a human review).
+/// Treehouse's pool is full and no parked node's lease could be given back:
+/// the node's files are not available *yet*. A wait, never a failure of the
+/// node's own work (gap 169): callers that can retry later (the autopilot)
+/// treat it like [`worktree::WorktreeLockBusy`] ([`worktree::is_lock_busy`]).
+#[derive(Debug, Clone)]
+pub struct WorktreePoolFull {
+    /// The nodes holding leases, `"<ticket or slug> (<state>)"`.
+    pub holders: Vec<String>,
+    /// Why each parked holder could not be released.
+    pub kept: Vec<String>,
+    /// Treehouse's own message.
+    pub treehouse: String,
+}
+
+impl std::fmt::Display for WorktreePoolFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.holders.is_empty() {
+            write!(f, "no node of this app holds a lease: the worktrees are dirty or leased by something else")?;
+        } else {
+            write!(f, "the worktree pool is held by {} node(s): {}", self.holders.len(), self.holders.join(", "))?;
+        }
+        if !self.kept.is_empty() {
+            write!(f, "; none could be given back yet ({})", self.kept.join("; "))?;
+        }
+        write!(f, ". Waiting for a lease: {}", self.treehouse)
+    }
+}
+
+impl std::error::Error for WorktreePoolFull {}
+
+/// A full Treehouse pool, as a [`WorktreePoolFull`] naming who holds it
+/// (shepherd gap 68: "all 16 worktrees are in use or dirty" named nobody).
 /// Any other error is returned as it came.
-fn name_pool_holders(fleet: &FleetStore, node_id: &str, err: anyhow::Error) -> anyhow::Error {
+fn name_pool_holders(fleet: &FleetStore, node_id: &str, err: anyhow::Error, kept: &[String]) -> anyhow::Error {
     if !format!("{err:#}").contains(POOL_FULL) {
         return err;
     }
     match pool_holders(fleet, node_id) {
-        Ok(holders) if holders.is_empty() => {
-            err.context("no node of this app holds a lease: the worktrees are dirty or leased by something else")
-        }
-        Ok(holders) => err.context(format!(
-            "the pool is held by {} node(s): {}. Nodes waiting on the user or an outside review give theirs back by \
-             themselves when clean and pushed; or reset a node's environment (the runner menu)",
-            holders.len(),
-            holders.join(", ")
-        )),
+        Ok(holders) => anyhow::Error::new(WorktreePoolFull { holders, kept: kept.to_vec(), treehouse: format!("{err:#}") }),
         Err(read) => err.context(format!("who holds the pool could not be read: {read:#}")),
     }
 }
@@ -562,9 +599,92 @@ pub fn release_parked_worktree(
     settings: &TodSettings,
     node_id: &str,
 ) -> Result<Release> {
+    release_worktree(fleet, paths, settings, node_id, RELEASE_IDLE_MS, true)
+}
+
+/// [`release_parked_worktree`] for a node that is `done` (gap 169): nothing
+/// will use its files again, so the idle rule does not apply, only "clean and
+/// pushed".
+pub fn release_done_worktree(
+    fleet: &FleetStore,
+    paths: &TodPaths,
+    settings: &TodSettings,
+    node_id: &str,
+) -> Result<Release> {
+    release_worktree(fleet, paths, settings, node_id, 0, true)
+}
+
+/// The states where a node's remaining waits are on others, so its lease may
+/// be given back on demand ([`release_for_full_pool`]).
+fn is_parked_state(state: &str) -> bool {
+    matches!(state, "pr_draft" | "pr_review" | "approved" | "merged" | "released" | "learn" | "done")
+}
+
+/// How long a parked node's worktree must have gone unused before a full pool
+/// takes its lease on demand: far shorter than [`RELEASE_IDLE_MS`], since
+/// someone is waiting for the lease, but long enough to keep off what was just
+/// launched.
+pub const ON_DEMAND_IDLE_MS: i64 = 5 * 60 * 1000;
+
+/// The pool is full and `except` needs a worktree (gap 169): give back the
+/// lease of the longest-unused parked node whose checkout is clean and fully
+/// pushed, ahead of the idle rule. A `done` node's goes first. Returns the
+/// node released (ticket or slug), `None` when nothing could be, with why
+/// each candidate was kept in the second part. A candidate whose lock is
+/// held by a launch or another release is skipped, never waited for: this
+/// runs while `except`'s own lock is held, so waiting could deadlock.
+fn release_for_full_pool(
+    fleet: &FleetStore,
+    paths: &TodPaths,
+    settings: &TodSettings,
+    except: &str,
+) -> Result<(Option<String>, Vec<String>)> {
+    let mut candidates = Vec::new();
+    let locations = fleet.read(|c| FilesLocationRepo::new(c).list_all())?;
+    for location in locations.into_iter().filter(|l| l.lease_id().is_some() && l.sandbox().is_none() && l.node_id != except) {
+        let used_at = fleet.read(|c| FilesLocationRepo::new(c).used_at(&location.node_id))?.unwrap_or(0);
+        let Some(node) = fleet.get_node(&location.node_id)? else { continue };
+        if !is_parked_state(&node.lifecycle) {
+            continue;
+        }
+        let done = node.lifecycle == "done";
+        candidates.push((!done, used_at, location.node_id.clone(), node.ticket.unwrap_or(node.slug)));
+    }
+    candidates.sort();
+    let mut kept = Vec::new();
+    for (not_done, _, node_id, name) in candidates {
+        let min_idle = if not_done { ON_DEMAND_IDLE_MS } else { 0 };
+        match release_worktree(fleet, paths, settings, &node_id, min_idle, false) {
+            Ok(Release::Released) => {
+                tracing::info!("worktree release: the pool was full; {name}'s lease went back to it");
+                return Ok((Some(name), kept));
+            }
+            Ok(Release::Kept(why)) => kept.push(format!("{name}: {why}")),
+            Err(err) => kept.push(format!("{name}: {err:#}")),
+        }
+    }
+    Ok((None, kept))
+}
+
+fn release_worktree(
+    fleet: &FleetStore,
+    paths: &TodPaths,
+    settings: &TodSettings,
+    node_id: &str,
+    min_idle_ms: i64,
+    wait_for_lock: bool,
+) -> Result<Release> {
     let _retries = crate::fleet::workdir::scope_retries_to_node(node_id);
     let lock = node_lock(node_id);
-    let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _held = if wait_for_lock {
+        lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    } else {
+        match lock.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(Release::Kept("being launched or released".into())),
+        }
+    };
     // Everything below is read under the lock, so a launch that resolved this
     // directory first is seen (its stamp), and one that comes later waits and
     // then finds the location not made.
@@ -581,11 +701,11 @@ pub fn release_parked_worktree(
         .read(|c| FilesLocationRepo::new(c).used_at(node_id))?
         .context("the location vanished while it was being read")?;
     let idle = crate::outline::uuid_blob::now_ms() - used_at;
-    if idle < RELEASE_IDLE_MS {
+    if idle < min_idle_ms {
         return Ok(Release::Kept(format!(
             "used {} minute(s) ago (released after {} minutes unused)",
             idle.max(0) / 60_000,
-            RELEASE_IDLE_MS / 60_000
+            min_idle_ms / 60_000
         )));
     }
     let dir = location_dir(&location)?;
@@ -602,7 +722,7 @@ pub fn release_parked_worktree(
     // moved pointer. What matters is that nothing is lost, which `location_state`
     // (no uncommitted or untracked file in the checkout or any submodule) and
     // `unpushed_commits` (no commit in any of them that no remote has) say.
-    let unpushed = unpushed_commits(&dir)?;
+    let unpushed = unpushed_commits_in(&dir, UnpushedScope::Checkout)?;
     if !unpushed.is_empty() {
         return Ok(Release::Kept(unpushed.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")));
     }
@@ -2740,6 +2860,30 @@ impl std::fmt::Display for Unpushed {
 /// repository with no `origin` is an error (nothing could ever save its
 /// commits), and so is any git failure; never "none".
 pub fn unpushed_commits(dir: &Workdir) -> Result<Vec<Unpushed>> {
+    unpushed_commits_in(dir, UnpushedScope::AllBranches)
+}
+
+/// Which commits [`unpushed_commits_in`] looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnpushedScope {
+    /// Everything on any local branch of the repository (right for a sandbox,
+    /// which is its own repository: deleting it loses every branch in it).
+    AllBranches,
+    /// Only what this checkout's own HEAD holds. A Treehouse or git worktree
+    /// shares its repository (and so its local branches) with every other
+    /// worktree: another node's unpushed branch is not lost by returning this
+    /// lease, and counting it kept every node's lease whenever any one local
+    /// branch of the shared repository had a commit no remote had (gap 169:
+    /// `feat/kb-iam-db-auth` alone kept 30 leases).
+    Checkout,
+}
+
+/// [`unpushed_commits`] for `scope`.
+pub fn unpushed_commits_in(dir: &Workdir, scope: UnpushedScope) -> Result<Vec<Unpushed>> {
+    let refs: &[&str] = match scope {
+        UnpushedScope::AllBranches => &["HEAD", "--branches"],
+        UnpushedScope::Checkout => &["HEAD"],
+    };
     let mut out = Vec::new();
     for repo in repos_deepest_first(dir)? {
         let rel = {
@@ -2750,13 +2894,23 @@ pub fn unpushed_commits(dir: &Workdir) -> Result<Vec<Unpushed>> {
         if !has_origin(&repo)? {
             bail!("{rel} has no origin remote, so its commits cannot be saved anywhere");
         }
-        let counted = repo.git(&["rev-list", "--count", "HEAD", "--branches", "--not", "--remotes"])?;
-        let count: u64 = counted.trim().parse().with_context(|| format!("git rev-list --count in {rel} printed `{counted}`"))?;
+        let count_of = |repo: &Workdir| -> Result<u64> {
+            let counted = repo.git(&[&["rev-list", "--count"], refs, &["--not", "--remotes"]].concat())?;
+            counted.trim().parse().with_context(|| format!("git rev-list --count in {rel} printed `{counted}`"))
+        };
+        let mut count = count_of(&repo)?;
+        if count > 0 && scope == UnpushedScope::Checkout {
+            // The remote-tracking refs may be stale (a merge of a newer
+            // `origin/main` reads as unpushed until it is fetched): look again
+            // against the remote as it is now.
+            repo.git(&["fetch", "-q", "origin"]).with_context(|| format!("fetch origin in {rel} to check what it has"))?;
+            count = count_of(&repo)?;
+        }
         if count == 0 {
             continue;
         }
         let newest = repo
-            .git(&["log", "-n", "3", "--format=%h %s", "HEAD", "--branches", "--not", "--remotes"])?
+            .git(&[&["log", "-n", "3", "--format=%h %s"], refs, &["--not", "--remotes"]].concat())?
             .lines()
             .map(str::to_string)
             .collect();
@@ -4424,6 +4578,7 @@ mod tests {
             &store,
             "someone-else",
             anyhow!("treehouse get --lease failed: all 2 worktrees are in use or dirty (max_trees = 2)"),
+            &[],
         );
         let slug = store.get_node(&child).unwrap().unwrap().slug;
         let err = format!("{err:#}");
@@ -4458,6 +4613,8 @@ mod tests {
     /// fake Treehouse that logs what it is asked.
     struct Parked {
         root: std::path::PathBuf,
+        repo: std::path::PathBuf,
+        parent: String,
         store: FleetStore,
         paths: TodPaths,
         settings: TodSettings,
@@ -4483,7 +4640,7 @@ mod tests {
         };
         settings.save(&paths).unwrap();
         let store = FleetStore::open(root.join("fleet")).unwrap();
-        let (_parent, node) = tree(&store, &repo);
+        let (parent, node) = tree(&store, &repo);
         let (dir, _) = make_location(&store, &paths, &settings, &node, &mut |_| {}).unwrap();
         let dir_path = dir.host_path().unwrap().to_path_buf();
         git(&dir_path, &["config", "user.email", "t@example.com"]);
@@ -4495,7 +4652,132 @@ mod tests {
         let slug = store.get_node(&node).unwrap().unwrap().slug;
         git(&dir_path, &["push", "-q", "origin", &format!("task/{slug}")]);
         age_location(&store, &node);
-        Parked { root, store, paths, settings, node, log }
+        Parked { root, repo, parent, store, paths, settings, node, log }
+    }
+
+    fn set_state(store: &FleetStore, node: &str, state: &str) {
+        let id = Uuid::parse_str(node).unwrap();
+        store
+            .enqueue_outline(OutlineMutation::EnableCapabilities { node_id: id, capabilities: vec![Capability::Lifecycle] })
+            .unwrap();
+        store.enqueue_outline(OutlineMutation::SetLifecycle { node_id: id, state: state.into() }).unwrap();
+        store.writer().flush().unwrap();
+        store.reload_if_stale().unwrap();
+    }
+
+    /// A second node under the parked one's parent, which inherits its Files.
+    fn another_node(p: &Parked) -> String {
+        let list_id = p.store.list_outline_lists().unwrap()[0].id;
+        let id = Uuid::new_v4();
+        let parent = Uuid::parse_str(&p.parent).unwrap();
+        p.store
+            .enqueue_outline(OutlineMutation::CreateNode {
+                node_id: Some(id),
+                list_id,
+                parent_id: Some(parent),
+                anchor_id: Some(parent),
+                position: CreatePosition::Child,
+                title: "Newcomer".into(),
+            })
+            .unwrap();
+        p.store.writer().flush().unwrap();
+        p.store.reload_if_stale().unwrap();
+        id.to_string()
+    }
+
+    /// Makes Treehouse a pool of one: `get` fails with Treehouse's own "pool is
+    /// full" message until a `return` has been logged, then adds a git worktree
+    /// as the lease.
+    fn full_pool_treehouse(p: &mut Parked) {
+        use std::os::unix::fs::PermissionsExt;
+        let freed = p.root.join("pool-freed");
+        let fake = p.root.join("treehouse");
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> {log}\ncase \"$1\" in\n  return) touch {freed};;\n  get)\n    if [ -f {freed} ]; then\n      d={root}/pool-wt-$$\n      git worktree add -q --detach \"$d\" >/dev/null 2>&1 || exit 1\n      printf '{{\"path\":\"%s\",\"lease_id\":\"lease-2\",\"lease_holder\":\"h\"}}' \"$d\"\n    else\n      echo 'all 1 worktrees are in use or dirty (max_trees = 1)' >&2\n      exit 1\n    fi;;\nesac\nexit 0\n",
+            log = p.log.display(),
+            freed = freed.display(),
+            root = p.root.display()
+        );
+        std::fs::write(&fake, script).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.settings.worktree_backend = WorktreeBackend::TreehouseRequired;
+        p.settings.save(&p.paths).unwrap();
+    }
+
+    /// Gap 169: a full pool never fails a node for the user. It gives back the
+    /// longest-unused parked lease that is clean and pushed, on demand, and
+    /// leases again.
+    #[test]
+    fn a_full_pool_releases_the_oldest_parked_clean_lease_on_demand() {
+        let mut p = parked_worktree();
+        set_state(&p.store, &p.node, "pr_draft");
+        full_pool_treehouse(&mut p);
+        let newcomer = another_node(&p);
+        let (dir, _) = make_location(&p.store, &p.paths, &p.settings, &newcomer, &mut |_| {}).unwrap();
+        assert!(dir.is_dir());
+        assert!(node_location(&p.store, &p.node).unwrap().is_none(), "the parked node's lease went back");
+        let location = node_location(&p.store, &newcomer).unwrap().unwrap();
+        assert_eq!(location.lease_id(), Some("lease-2"));
+        assert!(std::fs::read_to_string(&p.log).unwrap().contains("return"));
+        done_with(p);
+    }
+
+    /// Gap 169: a full pool with nothing that can be given back waits (the
+    /// error is a wait the autopilot retries, never the user's), and names
+    /// who holds it and why each was kept. Dirty work and a node that is not
+    /// parked keep their leases.
+    #[test]
+    fn a_full_pool_with_nothing_releasable_waits_instead_of_failing() {
+        let mut p = parked_worktree();
+        full_pool_treehouse(&mut p);
+        let dir = node_location(&p.store, &p.node).unwrap().unwrap().directory().unwrap();
+        let dir = dir.host_path().unwrap().to_path_buf();
+        let newcomer = another_node(&p);
+
+        // Not parked (still being worked on): kept.
+        set_state(&p.store, &p.node, "active");
+        let err = make_location(&p.store, &p.paths, &p.settings, &newcomer, &mut |_| {}).unwrap_err();
+        assert!(worktree::is_lock_busy(&err), "{err:#}");
+        assert!(node_location(&p.store, &p.node).unwrap().is_some());
+
+        // Parked but dirty: kept, and the reason is named.
+        set_state(&p.store, &p.node, "pr_draft");
+        std::fs::write(dir.join("wip.txt"), "wip").unwrap();
+        let err = make_location(&p.store, &p.paths, &p.settings, &newcomer, &mut |_| {}).unwrap_err();
+        assert!(worktree::is_lock_busy(&err), "{err:#}");
+        let text = format!("{err:#}");
+        assert!(text.contains("uncommitted") && text.contains("in use or dirty"), "{text}");
+        assert!(node_location(&p.store, &p.node).unwrap().is_some());
+        assert!(!std::fs::read_to_string(&p.log).unwrap().contains("return"), "nothing was returned");
+        assert!(node_location(&p.store, &newcomer).unwrap().is_none(), "nothing half-made");
+        done_with(p);
+    }
+
+    /// Gap 169: a worktree shares its repository's local branches with every
+    /// other checkout, so one branch holding a commit no remote has (another
+    /// node's, or a stale one) must not keep every node's lease.
+    #[test]
+    fn another_branchs_unpushed_commit_does_not_keep_a_worktrees_lease() {
+        let p = parked_worktree();
+        // The shared repository's own main gets a commit nobody pushed.
+        git(&p.repo, &["commit", "-q", "--allow-empty", "-m", "unpushed on another branch"]);
+        let dir = node_location(&p.store, &p.node).unwrap().unwrap().directory().unwrap();
+        assert!(!unpushed_commits(&dir).unwrap().is_empty(), "the every-branch view still sees it");
+        assert_eq!(release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released);
+        done_with(p);
+    }
+
+    /// Gap 169: a done node's lease is given back at once, clean and pushed
+    /// being the only conditions; any other state waits out the idle period.
+    #[test]
+    fn a_done_nodes_lease_is_released_without_the_idle_wait() {
+        let p = parked_worktree();
+        set_state(&p.store, &p.node, "done");
+        resolve_launch_cwd(&p.store, &p.node).unwrap();
+        let kept = release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap();
+        assert!(matches!(&kept, Release::Kept(why) if why.contains("minute(s) ago")), "{kept:?}");
+        assert_eq!(release_done_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released);
+        done_with(p);
     }
 
     fn done_with(p: Parked) {

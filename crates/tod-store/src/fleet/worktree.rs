@@ -1143,9 +1143,13 @@ impl std::fmt::Display for WorktreeLockBusy {
 
 impl std::error::Error for WorktreeLockBusy {}
 
-/// Whether `err` is (or was caused by) [`WorktreeLockBusy`].
+/// Whether `err` is (or was caused by) [`WorktreeLockBusy`] or a full pool
+/// ([`crate::fleet::provision::WorktreePoolFull`]): both are waits.
 pub fn is_lock_busy(err: &anyhow::Error) -> bool {
-    err.chain().any(|e| e.downcast_ref::<WorktreeLockBusy>().is_some())
+    err.chain().any(|e| {
+        e.downcast_ref::<WorktreeLockBusy>().is_some()
+            || e.downcast_ref::<crate::fleet::provision::WorktreePoolFull>().is_some()
+    })
 }
 
 fn unix_now() -> u64 {
