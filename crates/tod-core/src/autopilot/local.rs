@@ -493,6 +493,14 @@ fn push_branch_notifying(
     retrier: PushRetrier,
     on_push: impl FnOnce(),
 ) -> Result<Option<Outcome>> {
+    // The one local place every runner push goes through: commits tod's records
+    // do not cover are not pushed (nor is origin's branch merged in to push
+    // them), whoever asked (gap 163). The callers' own `holds_change` look
+    // comes first; this is the guard for one that forgets it.
+    if super::holds_change(fleet, node)? {
+        tracing::info!(%node, "the branch holds commits tod has not reviewed: not pushed until the review clears them");
+        return Ok(None);
+    }
     match tod_store::fleet::provision::push_node_branch_notifying(fleet, &node.to_string(), on_push) {
         Ok(pushed) => {
             super::branch_push_ok(fleet, node)?;

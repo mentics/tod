@@ -2203,7 +2203,15 @@ impl Autopilot {
             // change awaiting review there (the head pushed without one is
             // reviewed at once only in `pr_draft`, by `own_review`).
             if self.state.pr_change.is_none() && fleet.read(|conn| crate::pr_draft_review::enabled(conn, node))? {
-                if let Some(local) = crate::pr_pushes::held_for(fleet, node, &live)?
+                // Commits on top of origin's head (`held_for`), or commits no
+                // record covers though origin has moved on without them
+                // (`unrecorded_local`, gap 163: the checkout never had origin's
+                // new head, so the first finds nothing).
+                let held = match crate::pr_pushes::held_for(fleet, node, &live)? {
+                    Some(local) => Some(local),
+                    None => crate::pr_pushes::unrecorded_local(fleet, node, None, &self.state.tod_pushed, &[])?,
+                };
+                if let Some(local) = held
                     && !self.state.tod_pushed.contains(&local)
                 {
                     let cleared = fleet.read(|conn| crate::pr_draft_review::cleared_shas(conn, node, !before_review))?;
@@ -4792,15 +4800,29 @@ fn short_waits(waits: Vec<crate::pr_readiness::Wait>) -> Vec<crate::pr_readiness
 /// reaches the pull request unreviewed (`crate::pr_pushes`). A change saved
 /// in an earlier stay, or with the node out of those states, holds nothing.
 pub fn holds_change(fleet: &FleetStore, node: Uuid) -> Result<bool> {
-    let Some(change) = AutopilotState::load(fleet.paths().root(), node)?.pr_change else {
-        return Ok(false);
-    };
-    fleet.read(|conn| {
-        let phases = PhaseRepo::new(conn);
-        let state = phases.current_state(node)?;
-        Ok(state.as_deref().is_some_and(crate::pr_draft_review::reviews_on_pr)
-            && phases.stay_started_at(node)?.is_none_or(|stay| change.started_ms >= stay))
-    })
+    holds_change_in(fleet, node, None)
+}
+
+/// [`holds_change`] with the checkout given (`None`: the node's own, when made).
+/// A change is also held when the checkout has commits that tod's records do
+/// not cover (`crate::pr_pushes::unrecorded_local`, shepherd gap 163): local
+/// commits nobody reviewed, which a push (and the merge of origin's branch that
+/// comes before it) would send to the pull request. The babysitter adopts them
+/// as a held change and reviews them before they are pushed.
+pub fn holds_change_in(fleet: &FleetStore, node: Uuid, cwd: Option<&tod_store::fleet::Workdir>) -> Result<bool> {
+    let state = AutopilotState::load(fleet.paths().root(), node)?;
+    if let Some(change) = &state.pr_change {
+        let held = fleet.read(|conn| {
+            let phases = PhaseRepo::new(conn);
+            let current = phases.current_state(node)?;
+            Ok(current.as_deref().is_some_and(crate::pr_draft_review::reviews_on_pr)
+                && phases.stay_started_at(node)?.is_none_or(|stay| change.started_ms >= stay))
+        })?;
+        if held {
+            return Ok(true);
+        }
+    }
+    Ok(crate::pr_pushes::unrecorded_local(fleet, node, cwd, &state.tod_pushed, &[])?.is_some())
 }
 
 pub(crate) fn request_names_pr(question: &str, number: i64) -> bool {

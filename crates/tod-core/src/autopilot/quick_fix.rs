@@ -283,6 +283,26 @@ impl Autopilot {
             let latest = fleet.read(|conn| tod_store::pr_pushes::PrPushRepo::new(conn).latest(node, &crate::pr_readiness::pr_label(pr)))?;
             targets.push((pr.clone(), local, latest.map(|l| l.head)));
         }
+        // The small review read only the quick fix's own commit: when commits
+        // nobody reviewed lie beneath it (a conversation's, a person's), the
+        // push would send them to the pull request too, and the merge of
+        // origin's branch before it would hide them in a "bring-in" (gap 163).
+        // Left local, the babysitter adopts the lot as a held change and
+        // reviews it, the quick fix's commit with it.
+        let own: Vec<String> = targets.iter().map(|(_, local, _)| local.clone()).collect();
+        if let Some(local) = crate::pr_pushes::unrecorded_local(fleet, node, Some(&cwd), &self.state.tod_pushed, &own)? {
+            let entry = tod_store::node_timeline::TimelineEntry::new(
+                node,
+                tod_store::node_timeline::KIND_NOTE,
+                lifecycle,
+                "The reviewed quick fix is not pushed: the branch holds commits tod has not reviewed",
+                false,
+                format!("{local} has commits beneath the quick fix that no review covered, so tod reviews them first and pushes the branch once that is clean."),
+            );
+            fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(entry)))?;
+            fleet.writer().flush()?;
+            return Ok(None);
+        }
         for (_, local, _) in &targets {
             self.remember_tod_push(local.clone())?;
         }

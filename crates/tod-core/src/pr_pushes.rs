@@ -259,6 +259,127 @@ fn is_bring_in_merge(
     Ok(!tree.is_empty() && tree == head_tree)
 }
 
+/// The local head of a linked pull request's repository when the checkout holds
+/// commits that tod's records do not cover (shepherd gap 163, ENG-3559): the
+/// work a push would send to the pull request unreviewed. `None` when the node
+/// is not [`watched`], its checkout is not made (`cwd` `None` asks the store),
+/// or every commit is covered.
+///
+/// **Covered** is what tod itself recorded or holds, never what the checkout
+/// can write (a remote-tracking ref says nothing, as in [`is_bring_in_merge`]):
+/// the heads recorded for the pull request that were not flagged (baseline,
+/// reviewed, tod's own, mechanical), the heads the latest own review cleared
+/// (and the heads of its report), and `tod_pushed`, the heads tod pushed and
+/// has not yet seen recorded. A commit reachable from one of those that this
+/// checkout has is covered. A commit in `except` (a quick fix's own, which its
+/// small review read) is not counted, and nor is a merge commit both of whose
+/// parents are covered when its tree is exactly what a clean merge of them
+/// gives (tod's own bring-in merge before it is seen on GitHub, a conflict-free
+/// merge of covered work). A conflict resolution or a change inside a merge is
+/// never covered. With none of the recorded heads in the checkout nothing can
+/// be told, so nothing is held (the push then ends in the flag and the
+/// at-once review, as before). A local merge of the base is not exempt: it is
+/// held and reviewed like any other commit. That costs a review round, never a
+/// missed change, and `pr_change`'s "a merge of the base alone does not count"
+/// rule belongs to the agent's own round, which compares the branch's change
+/// before and after (here there is no "before").
+///
+/// Every push of a node's branch that tod makes asks this first, through
+/// `autopilot::holds_change` (the runners' boundary and run-end pushes, the
+/// supervisor's boundary push) or directly (the quick fix's push), and the
+/// babysitter adopts what it finds as a held change (`PrChange::held`).
+pub fn unrecorded_local(
+    fleet: &FleetStore,
+    node: Uuid,
+    cwd: Option<&Workdir>,
+    tod_pushed: &[String],
+    except: &[String],
+) -> Result<Option<String>> {
+    let Some((state, prs)) = fleet.read(|conn| watched(conn, node))? else {
+        return Ok(None);
+    };
+    let owned;
+    let cwd = match cwd {
+        Some(cwd) => cwd,
+        None => {
+            let Some(made) = tod_store::fleet::provision::launch_cwd_if_made(fleet, &node.to_string())? else {
+                return Ok(None);
+            };
+            owned = made;
+            &owned
+        }
+    };
+    let (recorded, cleared, reviewed) = fleet.read(|conn| {
+        let reviewed = match crate::pr_draft_review::latest_review(conn, node)? {
+            Some(review) => crate::pr_draft_review::reviewed_heads(conn, review.id)?.unwrap_or_default(),
+            None => Default::default(),
+        };
+        Ok((
+            PrPushRepo::new(conn).list_for_node(node)?,
+            crate::pr_draft_review::cleared_shas(conn, node, state == "pr_review")?,
+            reviewed,
+        ))
+    })?;
+    for pr in &prs {
+        let label = pr_label(pr);
+        let dir = crate::pr_draft_review::repo_dir(cwd, &pr.owner, &pr.repo)?;
+        let local = dir.git(&["rev-parse", "HEAD"])?;
+        let mut tips: Vec<&str> = recorded.iter().filter(|p| p.pr == label && !p.is_unreviewed()).map(|p| p.head.as_str()).collect();
+        tips.extend(cleared.iter().map(String::as_str));
+        tips.extend(reviewed.values().map(String::as_str));
+        tips.extend(tod_pushed.iter().map(String::as_str));
+        let mut present: Vec<&str> = Vec::new();
+        for tip in tips {
+            if present.contains(&tip) {
+                continue;
+            }
+            if dir.git_output(&["cat-file", "-e", &format!("{tip}^{{commit}}")])?.status.success() {
+                present.push(tip);
+            }
+        }
+        if present.is_empty() || present.contains(&local.as_str()) {
+            continue;
+        }
+        let mut args = vec!["rev-list", "--parents", local.as_str(), "--not"];
+        args.extend(present.iter().copied());
+        let listed = dir.git(&args)?;
+        let uncovered: Vec<Vec<&str>> = listed.lines().map(|l| l.split_whitespace().collect()).collect();
+        let is_uncovered = |sha: &str| uncovered.iter().any(|c| c.first() == Some(&sha));
+        let mut left = false;
+        for commit in &uncovered {
+            let Some(&sha) = commit.first() else { continue };
+            if except.iter().any(|e| e == sha) {
+                continue;
+            }
+            if let [_, first, second] = commit.as_slice()
+                && !is_uncovered(first)
+                && !is_uncovered(second)
+                && is_clean_merge(&dir, sha, first, second)?
+            {
+                continue;
+            }
+            left = true;
+            break;
+        }
+        if left {
+            return Ok(Some(local));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `merge`'s tree is exactly what a clean merge of `first` and
+/// `second` gives. A git without `merge-tree --write-tree` (2.38) answers no.
+fn is_clean_merge(dir: &Workdir, merge: &str, first: &str, second: &str) -> Result<bool> {
+    let merged = dir.git_output(&["merge-tree", "--write-tree", first, second])?;
+    if merged.status.code() != Some(0) {
+        return Ok(false);
+    }
+    let tree = String::from_utf8_lossy(&merged.stdout).lines().next().unwrap_or("").trim().to_string();
+    let head_tree = dir.git(&["rev-parse", &format!("{merge}^{{tree}}")])?;
+    Ok(!tree.is_empty() && tree == head_tree)
+}
+
 /// Records that tod's own fixer commit `head` (the pull request's `pr`, which
 /// stood at `previous`) reached the pull request: a **mechanical** change, for
 /// which no review is owed (`doc/requests/design.md` 4.2.3). Called once the

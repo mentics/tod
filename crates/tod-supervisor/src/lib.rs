@@ -406,7 +406,8 @@ impl StepHook for Hook<'_> {
         // sends it: a sandbox's unpushed commits are lost with the sandbox,
         // and a head that reaches the pull request unreviewed is reviewed at
         // once.
-        if self.push_branch && boundary != Boundary::Wait && !tod_core::autopilot::holds_change(fleet, self.node)? {
+        if self.push_branch && boundary != Boundary::Wait && !tod_core::autopilot::holds_change_in(fleet, self.node, Some(&tod_store::fleet::Workdir::host(self.workspace)))?
+        {
             // A failure stops the run with the repositories named: work that
             // cannot reach the remote is not something to carry on past.
             let _retries = tod_store::fleet::workdir::scope_retries_to_node(&self.node.to_string());

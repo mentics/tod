@@ -289,6 +289,18 @@ schema v102) as baseline, reviewed, tod's own push (`AutopilotState::tod_pushed`
 or **unreviewed**: a failed Activity note, and in `pr_draft` tod reviews that
 head at once. Commits a conversation made and did not push are adopted as a
 change awaiting review (`PrChange::held`) and pushed by the PR agent once clean.
+So does any local commit no record covers (`pr_pushes::unrecorded_local`: not
+reachable from a recorded unflagged head, a cleared head or `tod_pushed`; a
+clean merge of covered heads is covered), even when origin has moved ahead and
+the checkout lacks origin's head (gap 163: tod's "bring origin in" step had
+merged and pushed such a commit). `autopilot::holds_change` is that rule, so
+the runners' boundary and run-end pushes, the supervisor's boundary push,
+`push_branch_notifying` and the quick fix's reviewed push all leave the branch
+(and origin's merge into it) alone until a review clears it. Exceptions that
+push anyway, on purpose: the supervisor's run-end push (a sandbox's unpushed
+commits are lost with it; the head is flagged and reviewed at once) and the
+removal paths (`ensure_work_pushed_in`: reset, migrate, delete). A local merge
+of the base is held and reviewed like any commit (a round, never a missed change).
 **Mechanical failures** (`doc/lifecycle/pr-readiness.md`, "Mechanical
 failures"): a job cancelled, timed out or lost to its runner is rerun through
 GitHub by tod, no agent turn, at most `max_infra_reruns` per check and head

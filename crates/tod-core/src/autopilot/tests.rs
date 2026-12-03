@@ -30,6 +30,7 @@ mod push_failure;
 mod quiet_resume;
 mod process_review;
 mod triage;
+mod unrecorded_push;
 
 /// Plays every protocol's mock agent; each run finishes at once.
 struct FakeAgent {
