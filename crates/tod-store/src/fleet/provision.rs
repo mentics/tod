@@ -567,13 +567,66 @@ fn forget_if_lease_lost(fleet: &FleetStore, node_id: &str) -> Result<bool> {
     }
     let dir = location_dir(&location)?;
     match worktree::lease_state(&dir, &lease_id)? {
-        worktree::LeaseState::Held | worktree::LeaseState::Unknown => Ok(false),
+        worktree::LeaseState::Held => forget_duplicate_lease(fleet, node_id, &location, &dir, &lease_id),
+        worktree::LeaseState::Unknown => Ok(false),
         worktree::LeaseState::Lost(why) => {
             tracing::warn!("files for {node_id}: its recorded worktree is no longer its own ({why}); the record is forgotten and the files are made again");
             forget_removed_location(fleet, node_id, &location)?;
             Ok(true)
         }
     }
+}
+
+/// Gap 180: heals a node that holds two leases under its own holder name, the
+/// recorded one (`dir`) not on the node's branch and another tree, leased under
+/// the same holder, holding it (a make that failed after leasing left the
+/// second; git lets one tree hold a branch, so the recorded one can never be
+/// put on it). When the recorded tree is clean with no commit of its own, its
+/// lease is returned and the row forgotten, so the files are made again and
+/// the other tree is adopted ([`worktree::ensure_worktree`]). Otherwise it is
+/// an error naming both trees: nothing is discarded. The node's lock is held.
+/// True when the row was forgotten.
+fn forget_duplicate_lease(
+    fleet: &FleetStore,
+    node_id: &str,
+    location: &FilesLocation,
+    dir: &Workdir,
+    lease_id: &str,
+) -> Result<bool> {
+    let files = resolve_files(fleet, node_id)?;
+    let (Some(holder), Some(repo_dir)) = (location.worktree_lease_holder.clone(), files.repo_dir()) else {
+        return Ok(false);
+    };
+    let Some(branch) = files.branch().map(str::to_string).filter(|b| !b.is_empty()) else { return Ok(false) };
+    if worktree::current_branch(dir).as_deref() == Some(branch.as_str()) {
+        return Ok(false);
+    }
+    let Some(other) = worktree::worktree_holding_branch(&repo_dir, &branch)? else { return Ok(false) };
+    if other.same_location(dir) || other.same_location(&repo_dir) {
+        return Ok(false);
+    }
+    if worktree::lease_held_by(&other, &holder)?.is_none() {
+        return Ok(false);
+    }
+    let clean = location_state_is_clean(dir)?;
+    let unpushed = unpushed_commits_in(dir, UnpushedScope::Checkout)?;
+    if !clean || !unpushed.is_empty() {
+        bail!(
+            "{holder} holds two worktrees: {dir} (recorded, not on {branch}; it has uncommitted or unpushed work) and {other}, which has {branch} checked out. Nothing was discarded: move the work between them, then give one lease back"
+        );
+    }
+    let paths = TodPaths::discover()?;
+    let settings = TodSettings::load(&paths)?;
+    let treehouse = configured_treehouse(fleet, location)?;
+    tracing::warn!("files for {node_id}: {holder} holds two worktrees; {dir} (not on {branch}, clean) is given back and {other}, which has the branch, is used");
+    forget_removed_location(fleet, node_id, location)?;
+    if let Err(err) = worktree::treehouse_return(dir, treehouse.as_deref(), lease_id, &settings, &paths)
+        .with_context(|| format!("give back the duplicate lease of {dir}"))
+    {
+        record(fleet, location).with_context(|| format!("{err:#}; and the location could not be recorded again"))?;
+        return Err(err);
+    }
+    Ok(true)
 }
 
 /// Forgets every other node's location row that names the tree just leased to
@@ -5312,6 +5365,54 @@ mod tests {
         assert_eq!(worktree::current_branch(&dir).as_deref(), Some(branch.as_str()));
         // The fake logs every call; no log at all means it was never run.
         assert!(!std::fs::read_to_string(&p.log).unwrap_or_default().contains("get"), "no second lease was asked for");
+        done_with(p);
+    }
+
+    /// Gap 180: a node already recorded on a detached second lease, while
+    /// another tree leased under the same holder has the branch, is healed by
+    /// its next launch: the clean detached lease goes back, the other tree is
+    /// used, and one lease is left. Dirty work in the detached one is never
+    /// discarded: the launch fails naming both trees.
+    #[test]
+    fn a_launch_heals_a_node_recorded_on_a_detached_duplicate_lease() {
+        let mut p = parked_worktree();
+        full_pool_treehouse(&mut p);
+        let (_, first, branch) = parked_dir(&p);
+        let slug = p.store.get_node(&p.node).unwrap().unwrap().slug;
+        let holder = format!("tod-{slug}");
+        let pool = first.parent().unwrap().parent().unwrap().to_path_buf();
+        let second = pool.join("2").join("wt");
+        std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+        git(&p.repo, &["worktree", "add", "-q", "--detach", second.to_str().unwrap()]);
+        let entry = |path: &Path, lease: &str| {
+            format!(r#"{{"name":"x","path":"{}","kind":"root","leased":true,"lease_id":"{lease}","lease_holder":"{holder}"}}"#, path.display())
+        };
+        std::fs::write(
+            pool.join("treehouse-state.json"),
+            format!(r#"{{"worktrees":[{},{}]}}"#, entry(&first, "lease-1"), entry(&second, "lease-2")),
+        )
+        .unwrap();
+        let mut location = node_location(&p.store, &p.node).unwrap().unwrap();
+        location.worktree_path = Some(second.to_string_lossy().into_owned());
+        location.worktree_lease_id = Some("lease-2".into());
+        location.worktree_lease_holder = Some(holder.clone());
+        record(&p.store, &location).unwrap();
+
+        // Dirty work in the detached tree: refused, nothing discarded.
+        std::fs::write(second.join("wip.txt"), "wip").unwrap();
+        let err = resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap_err();
+        assert!(format!("{err:#}").contains("holds two worktrees"), "{err:#}");
+        assert!(second.join("wip.txt").exists());
+        assert!(!std::fs::read_to_string(&p.log).unwrap_or_default().contains("return"));
+
+        std::fs::remove_file(second.join("wip.txt")).unwrap();
+        let (dir, _) = resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
+        assert_eq!(dir.host_path().unwrap(), first.as_path());
+        assert_eq!(worktree::current_branch(&dir).as_deref(), Some(branch.as_str()));
+        let location = node_location(&p.store, &p.node).unwrap().unwrap();
+        assert_eq!(location.lease_id(), Some("lease-1"), "one lease: the one on the branch");
+        let log = std::fs::read_to_string(&p.log).unwrap();
+        assert!(log.contains("return") && !log.contains("get"), "{log}");
         done_with(p);
     }
 

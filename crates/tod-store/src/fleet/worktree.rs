@@ -108,7 +108,7 @@ fn run_git(repo: &Workdir, args: &[&str]) -> Result<String> {
 }
 
 /// Returns the worktree where `branch` is checked out, if any.
-fn worktree_holding_branch(repo: &Workdir, branch: &str) -> Result<Option<Workdir>> {
+pub(crate) fn worktree_holding_branch(repo: &Workdir, branch: &str) -> Result<Option<Workdir>> {
     let output = run_git(repo, &["worktree", "list", "--porcelain"])?;
     let branch_ref = format!("refs/heads/{branch}");
     let mut current_worktree: Option<Workdir> = None;
@@ -846,7 +846,7 @@ fn pool_root_entry(tree: &Workdir) -> Result<PoolRoot> {
 /// that holder's name (a lease no row of tod records is an orphan: see
 /// [`ensure_worktree`]). `None` when it is leased to someone else, not leased,
 /// or not a pool tree.
-fn lease_held_by(tree: &Workdir, holder: &str) -> Result<Option<TreehouseLease>> {
+pub(crate) fn lease_held_by(tree: &Workdir, holder: &str) -> Result<Option<TreehouseLease>> {
     let PoolRoot::Entry(entry) = pool_root_entry(tree)? else { return Ok(None) };
     if entry.get("leased").and_then(|l| l.as_bool()) != Some(true) {
         return Ok(None);
