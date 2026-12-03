@@ -80,7 +80,8 @@ fn cut(error: &str) -> String {
 }
 
 /// The supervisor's `observe`: `node` failed `operation` with `error`. A
-/// cause the incident classes hold is reported to `dir` for the daemon. The
+/// cause the incident classes hold is reported to `dir` for the daemon, and
+/// any other as a log-only sighting. The
 /// verdict is what keeps each caller's own ladder running as it always did:
 /// a look at GitHub treats a first sighting of such a cause as worth retrying
 /// (as the daemon's does), an agent turn goes to the supervisor's own failure
@@ -92,11 +93,13 @@ pub fn report_failure(dir: &Path, node: Uuid, source: Source, operation: &str, e
     let c = classify(source, error);
     let verdict = if c.kind.parks() && source == Source::Github { Verdict::Retry } else { Verdict::None };
     let observed = Observed { verdict, attempt: 1, incident: None, opened: false };
-    if !c.kind.parks() {
-        return Observed { attempt: 0, ..observed };
-    }
+    let parks = c.kind.parks();
+    let observed = if parks { observed } else { Observed { attempt: 0, ..observed } };
+    // A failure no incident holds is still reported, as a sighting: the app
+    // logs it for the classifier-miss statistic, as it does a local one, and
+    // parks nothing. It leaves no open marker (no "ok" follows it).
     let report = IncidentReport {
-        event: IncidentEvent::Failure,
+        event: if parks { IncidentEvent::Failure } else { IncidentEvent::Sighting },
         node: node.to_string(),
         source: source_name(source),
         kind: c.kind.as_str().to_string(),
@@ -108,6 +111,9 @@ pub fn report_failure(dir: &Path, node: Uuid, source: Source, operation: &str, e
     let message = format!("{} ({}) while {operation}: {first_line}", c.summary, c.signature);
     match tod_problems::report_incident(dir, REPORTER, &message, report) {
         Ok(()) => {
+            if !parks {
+                return observed;
+            }
             if let Err(err) = std::fs::write(dir.join(OPEN_MARKER), node.to_string()) {
                 tracing::warn!(dir = %dir.display(), "could not note that an incident was reported: {err}");
             }
@@ -283,7 +289,7 @@ fn ingest_one(fleet: &FleetStore, report: &IncidentReport, out: &mut Ingested) -
             super::node_ok_unchecked(fleet, node)?;
             out.oks += 1;
         }
-        IncidentEvent::Failure => {
+        IncidentEvent::Failure | IncidentEvent::Sighting => {
             let source = source_of(&report.source)?;
             // Classified here, from the error, so that every node (this
             // machine's and a sandbox of any age) is compared by one

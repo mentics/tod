@@ -164,12 +164,55 @@ fn a_supervisor_reports_a_shared_failure_and_that_it_cleared_once() {
 }
 
 #[test]
-fn a_work_failure_is_not_reported_by_a_supervisor() {
+fn a_work_failure_is_reported_by_a_supervisor_as_a_sighting_only() {
     let dir = tempfile::tempdir().unwrap();
     let seen =
         cloud::report_failure(dir.path(), Uuid::new_v4(), Source::Agent, "an agent turn", "error[E0308]: mismatched types");
     assert_eq!(seen.verdict, Verdict::None);
-    assert!(read_reports(dir.path()).is_empty());
+    let lines = read_reports(dir.path());
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].incident.as_ref().unwrap().event, tod_problems::IncidentEvent::Sighting);
+    // No open marker: nothing will send an "ok" for it.
+    cloud::report_ok(dir.path(), Uuid::new_v4());
+    assert_eq!(read_reports(dir.path()).len(), 1);
+}
+
+fn sightings_logged(fx: &crate::interview::test_support::Fixture, node: Uuid) -> Vec<(String, String)> {
+    fx.fleet.writer().flush().unwrap();
+    fx.fleet
+        .read(|conn| {
+            let mut stmt = conn.prepare("SELECT kind, signature FROM incident_sighting_log WHERE node_id = ?1")?;
+            let rows = stmt.query_map([tod_store::outline::uuid_to_blob(node)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+        .unwrap()
+}
+
+#[test]
+fn work_and_ci_infra_failures_from_a_sandbox_are_logged_and_park_nothing() {
+    set_enabled(true);
+    let fx = fixture();
+    let cloud_node = second_node(&fx);
+    mark_cloud(&fx, cloud_node);
+    let dir = tempfile::tempdir().unwrap();
+    let work = "error[E0308]: mismatched types";
+    let infra = "the job was cancelled: the runner lost communication with the server";
+    cloud::report_failure(dir.path(), cloud_node, Source::Agent, "an agent turn", work);
+    cloud::report_failure(dir.path(), cloud_node, Source::Github, "a check", infra);
+    let kinds: Vec<_> = [work, infra]
+        .iter()
+        .map(|e| tod_store::incident_class::classify(if *e == work { Source::Agent } else { Source::Github }, e).kind)
+        .collect();
+    assert!(kinds.iter().all(|k| !k.parks()), "the fixtures must be non-parking: {kinds:?}");
+
+    let done = cloud::ingest(&fx.fleet, &read_reports(dir.path())).unwrap();
+    assert_eq!((done.failures, done.held.len()), (2, 0));
+    let logged = sightings_logged(&fx, cloud_node);
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    assert!(fx.fleet.read(|conn| incidents::list_open(conn)).unwrap().is_empty());
+    assert!(!cloud::is_held(&fx.fleet, cloud_node).unwrap());
+    assert!(super::parking_unchecked(&fx.fleet, cloud_node).unwrap().is_none());
+    set_enabled(false);
 }
 
 #[test]

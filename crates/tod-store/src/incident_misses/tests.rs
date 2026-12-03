@@ -85,6 +85,14 @@ fn a_lesson_is_written_once_per_group_key() {
 }
 
 #[test]
+fn the_prefix_keeps_the_meaningful_words_of_a_connection_failure() {
+    assert_eq!(
+        normalise_prefix("could not connect to server: Connection refused"),
+        "could not connect to server connection refused"
+    );
+}
+
+#[test]
 fn the_prefix_masks_numbers_hosts_paths_and_ids() {
     assert_eq!(
         normalise_prefix("Error: connect to db1.example.com 10.0.0.5 /var/x failed"),

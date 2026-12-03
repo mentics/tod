@@ -27,7 +27,7 @@ pub const KEEP_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// The window the statistic and the lessons read when none is given.
 pub const DEFAULT_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 /// How many leading words of the normalised text decide "the same failure".
-const PREFIX_WORDS: usize = 6;
+const PREFIX_WORDS: usize = 8;
 const SAMPLE_CHARS: usize = 200;
 
 /// The first words of `text`, lowercased, with numbers, addresses, hosts, ids

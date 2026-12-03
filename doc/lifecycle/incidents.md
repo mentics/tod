@@ -133,12 +133,15 @@ bookkeeping, and a node's membership is what shows in a journey.
 `doc/problems.md`; no parallel path.
 
 - **Report.** The supervisor switches on `incident::set_cloud_reporting`. A
-  failure of a kind an incident can hold (not `work`) that it would have
-  observed goes to the node's problem directory as a problem line carrying an
+  failure of a kind an incident can hold that it would have observed goes to the node's problem directory as a problem line carrying an
   `incident` object (event, node, source, kind, signature, operation, error).
   A look at GitHub still retries first; an agent turn goes to the supervisor's
   own failure guard. When the operation goes through again after a report, one
   `ok` line says so (a marker file in the problem directory keeps it to one).
+  A failure no incident holds (`work`, `ci_infra`) is reported too, as a
+  `sighting` line: the daemon only logs it (`incident_sighting_log`, as it
+  does a local one, so the classifier-miss statistic sees sandboxes), parks
+  nothing, shows no problem and leaves no marker.
 - **Ingest.** The daemon's cloud sync reads the lines (`cloud_sync::sync_once`,
   `cloud::ingest`) and feeds each to the same `observe` a local failure goes
   through, so cloud and local nodes with one signature are one incident. The

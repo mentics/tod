@@ -77,6 +77,10 @@ pub enum IncidentEvent {
     Failure,
     /// The node's operation went through (sent once after a failure).
     Ok,
+    /// The node failed `operation` with a cause no incident can hold (`work`,
+    /// `ci_infra`): sent only so the app's classifier-miss statistic sees it.
+    /// It never opens or parks an incident and is not a problem to show.
+    Sighting,
 }
 
 impl IncidentEvent {
@@ -84,6 +88,7 @@ impl IncidentEvent {
         match self {
             IncidentEvent::Failure => "failure",
             IncidentEvent::Ok => "ok",
+            IncidentEvent::Sighting => "sighting",
         }
     }
 }
@@ -204,6 +209,7 @@ fn parse_incident(v: &serde_json::Value) -> Option<IncidentReport> {
         event: match v.get("event")?.as_str()? {
             "failure" => IncidentEvent::Failure,
             "ok" => IncidentEvent::Ok,
+            "sighting" => IncidentEvent::Sighting,
             _ => return None,
         },
         node: text("node")?,

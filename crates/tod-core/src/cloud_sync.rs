@@ -821,9 +821,12 @@ pub fn record_remote_problems(problems: &[tod_problems::Problem]) {
             tod_problems::Level::Error => Level3::Error,
             tod_problems::Level::Warn => Level3::Warn,
         };
-        // The note that a failed operation went through again is the
-        // incident's bookkeeping, not a problem to show.
-        if p.incident.as_ref().is_some_and(|i| i.event == tod_problems::IncidentEvent::Ok) {
+        // The note that a failed operation went through again, and a sighting
+        // of a failure no incident holds, are the incidents' bookkeeping, not
+        // problems to show (the failure itself is shown where it happened).
+        if p.incident.as_ref().is_some_and(|i| {
+            matches!(i.event, tod_problems::IncidentEvent::Ok | tod_problems::IncidentEvent::Sighting)
+        }) {
             continue;
         }
         let label = p.label.as_deref().unwrap_or("cloud");
