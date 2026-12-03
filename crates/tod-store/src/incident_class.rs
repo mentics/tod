@@ -103,7 +103,6 @@ fn acp_reset_ms(data: &serde_json::Value) -> Option<i64> {
     data.get("rateLimit")?.get("resetsAt")?.as_i64()?.checked_mul(1000).filter(|at| *at > 0)
 }
 
-/// The rate-limit reset Claude ACP reported, in Unix milliseconds.
 /// A launch setting the provider refused ("OpenAI does not offer model
 /// `gpt-5.6-sol` for this session"): a configuration fault shared by every
 /// node that launches it, never one node's work (gap 167).
@@ -130,6 +129,7 @@ pub fn not_offered(error: &str) -> Option<NotOffered> {
     (!host.is_empty() && !value.is_empty()).then(|| NotOffered { host, what: what.to_string(), value })
 }
 
+/// The rate-limit reset Claude ACP reported, in Unix milliseconds.
 pub fn acp_rate_limit_reset_ms(error: &str) -> Option<i64> {
     acp_reset_ms(&acp_rate_limit_data(error)?)
 }

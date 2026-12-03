@@ -139,7 +139,8 @@ pub fn try_for_focus(
         // The quick fix and the small review are the cheap rungs too
         // (`lifecycle_config::default_agent`).
         if let Some((platform, _)) = configured.platform.filter(|(platform, _)| *platform != options.platform) {
-            options = super::quota::equivalent(&options).filter(|launch| launch.platform == platform)
+            options = super::quota::equivalent_offered(fleet.paths().root(), &options, tod_store::outline::uuid_blob::now_ms(), None)?
+                .filter(|launch| launch.platform == platform)
                 .unwrap_or_else(|| AgentLaunchOptions::for_platform(platform));
         }
         let presets = lifecycle_config::default_agent(phase);
@@ -157,7 +158,8 @@ pub fn try_for_focus(
             if let Some(platform) = previous_platform {
                 let effort = coerce_effort(platform, effort.unwrap_or(&inherited_effort));
                 let previous = AgentLaunchOptions::from_settings(platform, model, effort);
-                return Ok(super::quota::equivalent(&previous).unwrap_or(options));
+                let now = tod_store::outline::uuid_blob::now_ms();
+                return Ok(super::quota::equivalent_offered(fleet.paths().root(), &previous, now, None)?.unwrap_or(options));
             }
             options.model = coerce_model(options.platform, model);
         }
@@ -285,6 +287,40 @@ mod tests {
             AgentLaunchOptions::from_settings(AgentPlatform::OpenAi, "gpt-5.6-sol", "medium"));
         assert_eq!(resolve(&store, &settings, focus, ProtocolKind::Chat),
             AgentLaunchOptions::from_settings(AgentPlatform::Claude, "sonnet", "max"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Gap 167: a phase configured onto another provider maps its model with
+    /// `quota::equivalent_offered`, so a refused model is an error naming it
+    /// (a parked incident), never a launch.
+    #[test]
+    fn a_configured_cross_provider_phase_never_maps_onto_a_refused_model() {
+        let (root, store, node) = store_with_node();
+        store.enqueue_outline(OutlineMutation::EnableCapabilities {
+            node_id: node,
+            capabilities: vec![Capability::Agent, Capability::LifecycleConfig],
+        }).unwrap();
+        store.enqueue(FleetMutation::UpsertNodeAgent {
+            node_id: node.to_string(),
+            platform: Some("claude".into()),
+            model: Some("sonnet".into()),
+            effort: Some("high".into()),
+        }).unwrap();
+        store.enqueue_outline(OutlineMutation::SetNodeLifecycleAgents {
+            node_id: node,
+            agents: [("implement".into(), tod_store::lifecycle_config::PhaseAgent {
+                platform: Some(AgentPlatform::OpenAi), model: Some("sonnet".into()), effort: Some("high".into()),
+            })].into(),
+        }).unwrap();
+        store.writer().flush().unwrap();
+        let fallback = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "sonnet", "high");
+        let focus = Focus::Node(node);
+        assert_eq!(try_for_focus(&store, focus, Some("implement"), fallback.clone()).unwrap().model, "gpt-5.6-sol");
+        super::super::quota::refuse(
+            store.paths().root(), AgentPlatform::OpenAi, "gpt-5.6-sol", tod_store::outline::uuid_blob::now_ms(),
+        ).unwrap();
+        let error = format!("{:#}", try_for_focus(&store, focus, Some("implement"), fallback).unwrap_err());
+        assert!(error.contains("does not offer model `gpt-5.6-sol`"), "{error}");
         let _ = std::fs::remove_dir_all(root);
     }
 

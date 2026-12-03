@@ -167,12 +167,15 @@ pub fn remember(
 }
 
 const REFUSED: &str = "provider-models-refused.json";
-/// How long a refused model stays out of failover: long enough that no node
-/// retries it, short enough that an account that later gains it is not
-/// shut out for good.
+/// The least time a refused model stays out of failover: long enough that no
+/// node retries it, short enough that an account that later gains it is not
+/// shut out for good. A refusal also lasts until the recorded reset of the
+/// provider tod fell back from (a weekly limit outlasts this), whichever is
+/// later.
 pub const REFUSAL_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// `platform label (lowercase) -> model -> when it was refused`.
+/// `platform label (lowercase) -> model (or "effort:<value>") -> when the
+/// refusal expires`.
 type Refused = HashMap<String, HashMap<String, i64>>;
 
 fn read_refused(root: &Path) -> Result<Refused> {
@@ -184,9 +187,11 @@ fn read_refused(root: &Path) -> Result<Refused> {
     }
 }
 
-/// Remember that `platform` refused `model` for this account, so failover
-/// never picks it again (gap 167). Shared by every process on the data root.
-pub fn refuse(root: &Path, platform: AgentPlatform, model: &str, now_ms: i64) -> Result<()> {
+fn effort_key(effort: &str) -> String {
+    format!("effort:{}", effort.to_lowercase())
+}
+
+fn remember_refusal(root: &Path, platform: AgentPlatform, key: String, now_ms: i64) -> Result<()> {
     let lock = File::options()
         .write(true)
         .create(true)
@@ -195,12 +200,18 @@ pub fn refuse(root: &Path, platform: AgentPlatform, model: &str, now_ms: i64) ->
     lock.lock_exclusive()?;
     let mut refused = read_refused(root)?;
     for models in refused.values_mut() {
-        models.retain(|_, at| now_ms - *at < REFUSAL_TTL_MS);
+        models.retain(|_, until| *until > now_ms);
     }
-    refused
-        .entry(platform.label().to_lowercase())
-        .or_default()
-        .insert(model.to_lowercase(), now_ms);
+    // The provider tod fell back from is any other one that is at its limit.
+    let back = read_registry(&root.join(REGISTRY))?
+        .into_iter()
+        .filter(|(other, _)| *other != platform)
+        .map(|(_, limit)| limit.reset_at_ms)
+        .max()
+        .unwrap_or(0);
+    let until = (now_ms + REFUSAL_TTL_MS).max(back);
+    let slot = refused.entry(platform.label().to_lowercase()).or_default().entry(key).or_insert(0);
+    *slot = (*slot).max(until);
     let path = root.join(REFUSED);
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, serde_json::to_vec(&refused)?)?;
@@ -208,12 +219,54 @@ pub fn refuse(root: &Path, platform: AgentPlatform, model: &str, now_ms: i64) ->
     Ok(())
 }
 
-/// Whether `platform` refused `model` and has not been forgiven yet.
-pub fn is_refused(root: &Path, platform: AgentPlatform, model: &str, now_ms: i64) -> Result<bool> {
+/// Remember that `platform` refused `model` for this account, so failover
+/// never picks it again (gap 167). Shared by every process on the data root.
+pub fn refuse(root: &Path, platform: AgentPlatform, model: &str, now_ms: i64) -> Result<()> {
+    remember_refusal(root, platform, model.to_lowercase(), now_ms)
+}
+
+/// [`refuse`] for an effort level the provider does not offer.
+pub fn refuse_effort(root: &Path, platform: AgentPlatform, effort: &str, now_ms: i64) -> Result<()> {
+    remember_refusal(root, platform, effort_key(effort), now_ms)
+}
+
+fn refused_key(root: &Path, platform: AgentPlatform, key: &str, now_ms: i64) -> Result<bool> {
     Ok(read_refused(root)?
         .get(&platform.label().to_lowercase())
-        .and_then(|models| models.get(&model.to_lowercase()))
-        .is_some_and(|at| now_ms - *at < REFUSAL_TTL_MS))
+        .and_then(|models| models.get(key))
+        .is_some_and(|until| *until > now_ms))
+}
+
+/// Whether `platform` refused `model` and has not been forgiven yet.
+pub fn is_refused(root: &Path, platform: AgentPlatform, model: &str, now_ms: i64) -> Result<bool> {
+    refused_key(root, platform, &model.to_lowercase(), now_ms)
+}
+
+/// [`equivalent`], refused with the same error when what it picks (its model
+/// or its effort) is one the provider already refused. Every launch that maps
+/// a model across providers goes through here or [`route`], so none can send
+/// a refused one (gap 167). `resume_at` is when the provider tod falls back
+/// from is back, for the incident's probe.
+pub fn equivalent_offered(
+    root: &Path,
+    desired: &AgentLaunchOptions,
+    now_ms: i64,
+    resume_at: Option<i64>,
+) -> Result<Option<AgentLaunchOptions>> {
+    let Some(found) = equivalent(desired) else { return Ok(None) };
+    let (what, value) = if is_refused(root, found.platform, &found.model, now_ms)? {
+        ("model", found.model.as_str())
+    } else if refused_key(root, found.platform, &effort_key(&found.effort), now_ms)? {
+        ("effort", found.effort.as_str())
+    } else {
+        return Ok(Some(found));
+    };
+    let suffix = resume_at.map(|at| format!("|{at}")).unwrap_or_default();
+    bail!(
+        "{} does not offer {what} `{value}` for this session (it refused it before); no failover to it until {} is back{suffix}",
+        found.platform.label(),
+        desired.platform.label(),
+    )
 }
 
 /// The time a refusal error says the previous provider is back (`…|epoch`).
@@ -248,21 +301,15 @@ pub fn route(root: &Path, desired: AgentLaunchOptions, now_ms: i64) -> Result<Ag
     let Some(reset) = until(desired.platform) else {
         return Ok(desired);
     };
-    if let Some(equivalent) = equivalent(&desired) {
-        if let Some(other_reset) = until(equivalent.platform) {
-            bail!("{BOTH_EXHAUSTED}|{}", reset.min(other_reset));
-        }
+    if equivalent(&desired).is_some() {
         // A model the provider already refused is never the fallback: every
         // node would launch it, be refused, and stop for the user. The error
         // names it, so the nodes park on the one incident, and says when the
         // provider tod fell back from is back (gap 167).
-        if is_refused(root, equivalent.platform, &equivalent.model, now_ms)? {
-            bail!(
-                "{} does not offer model `{}` for this session (it refused it before); no failover until {} resets|{reset}",
-                equivalent.platform.label(),
-                equivalent.model,
-                desired.platform.label(),
-            );
+        let equivalent = equivalent_offered(root, &desired, now_ms, Some(reset))?
+            .expect("checked above");
+        if let Some(other_reset) = until(equivalent.platform) {
+            bail!("{BOTH_EXHAUSTED}|{}", reset.min(other_reset));
         }
         return Ok(equivalent);
     }
@@ -752,6 +799,38 @@ mod tests {
         assert_eq!(route(root, haiku, NOON + 1).unwrap().model, "gpt-5.6-luna");
         // Forgiven after the time to live, so an account that gains the model recovers.
         assert!(!is_refused(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON + REFUSAL_TTL_MS).unwrap());
+    }
+
+    #[test]
+    fn a_refusal_lasts_until_the_exhausted_providers_reset_even_a_weekly_one() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let week = 7 * REFUSAL_TTL_MS;
+        remember(root, AgentPlatform::Claude, &UsageLimit { reset_at_ms: NOON + week, parsed: true }, NOON).unwrap();
+        refuse(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON).unwrap();
+        assert!(is_refused(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON + REFUSAL_TTL_MS + 1).unwrap());
+        assert!(is_refused(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON + week - 1).unwrap());
+        assert!(!is_refused(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON + week).unwrap());
+    }
+
+    #[test]
+    fn a_config_mapped_launch_never_maps_onto_a_refused_model_or_effort() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let claude = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "sonnet", "high");
+        assert_eq!(equivalent_offered(root, &claude, NOON, None).unwrap().unwrap().model, "gpt-5.6-sol");
+        refuse(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON).unwrap();
+        let error = equivalent_offered(root, &claude, NOON + 1, None).unwrap_err().to_string();
+        assert!(error.contains("OpenAI does not offer model `gpt-5.6-sol`"), "{error}");
+        assert!(tod_store::incident_class::not_offered(&error).is_some());
+        // An effort refused the same way is not chosen either.
+        let haiku = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "haiku", "low");
+        refuse_effort(root, AgentPlatform::OpenAi, "low", NOON).unwrap();
+        let error = equivalent_offered(root, &haiku, NOON + 1, None).unwrap_err().to_string();
+        assert!(error.contains("does not offer effort `low`"), "{error}");
+        // A platform with no equivalent is no error.
+        let cursor = AgentLaunchOptions::for_platform(AgentPlatform::Cursor);
+        assert_eq!(equivalent_offered(root, &cursor, NOON, None).unwrap(), None);
     }
 
     #[test]

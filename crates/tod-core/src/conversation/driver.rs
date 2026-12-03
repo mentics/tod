@@ -884,6 +884,8 @@ impl ConversationDriver {
         {
             if refused.what == "model" {
                 quota::refuse(fleet.paths().root(), launch.platform, &refused.value, now)?;
+            } else {
+                quota::refuse_effort(fleet.paths().root(), launch.platform, &refused.value, now)?;
             }
             if let Some(reset) = run.quota_retry.as_deref().and_then(quota::retry_reset)
                 && quota::refusal_resume_at(message).is_none()
