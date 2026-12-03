@@ -139,6 +139,8 @@ struct Inner {
     /// The GitHub re-check failures last logged (gap 149), so an unchanged
     /// set is not logged again every 12 minutes.
     last_github_probe_failures: Mutex<Vec<String>>,
+    /// When each gate-failing stop's gate is next re-checked (gap 164).
+    gate_rechecks: Mutex<tod_core::run_state::GateRecheckSchedule>,
 }
 
 /// How often the reconciler sweeps waits nothing serves.
@@ -338,6 +340,7 @@ impl Runners {
                 woken: Mutex::new(HashMap::new()),
                 wake_cooldown: Mutex::new(Default::default()),
                 last_github_probe_failures: Mutex::new(Vec::new()),
+                gate_rechecks: Mutex::new(Default::default()),
             }),
         }
     }
@@ -818,6 +821,62 @@ impl Runners {
         // its request gone and continues the run.
         self.recheck_requests();
         self.recheck_github_requests();
+        self.recheck_failing_gates();
+    }
+
+    /// A run stopped on a failing gate (`gate_failing`) is re-checked by tod
+    /// itself, with Check now and no agent, on a growing gap
+    /// (`GateRecheckSchedule`), so a gate the world fixes (a PR link added, a
+    /// check that passes) moves the node on without the user pressing Resume
+    /// (gap 164). Each check runs on a thread: it may run the phase's checks
+    /// or read GitHub. When it finds the gate clear the run is continued,
+    /// which is the only way a recheck leads to an agent session.
+    fn recheck_failing_gates(&self) {
+        let failing = match tod_core::run_state::failing_gate_nodes(&self.inner.store) {
+            Ok(failing) => failing,
+            Err(err) => {
+                tracing::error!("could not look for runs stopped on a failing gate: {err:#}");
+                return;
+            }
+        };
+        let due = self.inner.gate_rechecks.lock().expect("gate rechecks").take_due(&failing, now_ms());
+        for node in due {
+            let idle = {
+                let slots = self.inner.slots.lock().expect("runner slots");
+                slots.get(&node).is_none_or(|slot| {
+                    slot.run.is_none() && !slot.starting && !matches!(slot.desired, Desired::Pause | Desired::Stop)
+                })
+            };
+            let local = matches!(RunnerPlace::of(&self.inner.store, node), Ok(RunnerPlace::Local));
+            if !idle || !local {
+                self.inner.gate_rechecks.lock().expect("gate rechecks").still_failing(node, now_ms());
+                continue;
+            }
+            let this = self.clone();
+            let spawned = std::thread::Builder::new().name("tod-agentd-gate-recheck".into()).spawn(move || {
+                let root = this.inner.store.paths().root().to_path_buf();
+                let found = tod_core::lifecycle::recheck_failing_gate(&this.inner.store, node, &root);
+                let now = now_ms();
+                match found {
+                    Ok(found) if found.cleared() => {
+                        this.inner.gate_rechecks.lock().expect("gate rechecks").cleared(node);
+                        tracing::info!(%node, advanced = ?found.advanced, "the gate that stopped the run is clear; continuing");
+                        if let Err(err) = this.start_auto(node) {
+                            tracing::error!(%node, "could not continue the run after its gate cleared: {err:#}");
+                        }
+                    }
+                    Ok(_) => this.inner.gate_rechecks.lock().expect("gate rechecks").still_failing(node, now),
+                    Err(err) => {
+                        tracing::warn!(%node, "could not re-check the failing gate: {err:#}");
+                        this.inner.gate_rechecks.lock().expect("gate rechecks").still_failing(node, now);
+                    }
+                }
+            });
+            if let Err(err) = spawned {
+                tracing::error!(%node, "could not start a gate re-check: {err}");
+                self.inner.gate_rechecks.lock().expect("gate rechecks").still_failing(node, now_ms());
+            }
+        }
     }
 
     /// Withdraw the requests whose cause was a GitHub read failing once tod's

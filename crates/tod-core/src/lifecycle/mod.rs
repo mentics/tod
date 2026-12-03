@@ -16,7 +16,7 @@ pub mod answer;
 mod check_now;
 pub mod flow;
 pub mod operator;
-pub use check_now::{CheckNow, check_now};
+pub use check_now::{CheckNow, check_now, recheck_failing_gate};
 
 pub mod send_back;
 pub mod workflow;

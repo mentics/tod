@@ -120,6 +120,7 @@ pub mod kind {
                 | CHECKS_UNFIXED
                 | LOST_WORK
                 | SEND_BACK_LOOP
+                | GATE_FAILING
         )
     }
 }
@@ -243,13 +244,15 @@ pub fn for_outcome(outcome: &Outcome, words: Words<'_>) -> Draft {
             match reason {
                 // Requests: the user answers them where requests are answered,
                 // and the run goes on by itself once none is left.
-                NeedsHuman::Decision { .. }
-                | NeedsHuman::BlockedSteps { .. }
-                | NeedsHuman::GateNotPassed { .. } => draft(Phase::Waiting, kind::REQUEST, text, RESUMABLE_BY_YOU),
+                NeedsHuman::Decision { .. } | NeedsHuman::BlockedSteps { .. } => {
+                    draft(Phase::Waiting, kind::REQUEST, text, RESUMABLE_BY_YOU)
+                }
                 // No request stands behind a failing gate, so a "request"
                 // wait would be resumed by the daemon every tick and show
                 // "working" with nothing running (gap 161): a named stop.
-                NeedsHuman::FailingCriteria { .. } => draft(Phase::Stopped, kind::GATE_FAILING, text, RESUMABLE_BY_YOU),
+                // The legacy `GateNotPassed` (an old saved run) is the same
+                // thing: no decision stands behind it either (gap 164).
+                NeedsHuman::FailingCriteria { .. } | NeedsHuman::GateNotPassed { .. } => draft(Phase::Stopped, kind::GATE_FAILING, text, RESUMABLE_BY_YOU),
                 NeedsHuman::NoPlan => draft(Phase::Stopped, kind::NO_PLAN, text, RESUMABLE_BY_YOU),
                 NeedsHuman::EvaluationStuck { .. } => draft(Phase::Stopped, kind::EVALUATION_STUCK, text, RESUMABLE_BY_YOU),
                 NeedsHuman::PrBlocked { .. } => draft(Phase::Stopped, kind::PR_BLOCKED, text, RESUMABLE_BY_YOU),
@@ -412,6 +415,71 @@ pub fn stale_request_waits(fleet: &FleetStore) -> Result<Vec<StaleRequestWait>> 
     })
 }
 
+/// The nodes whose local run is stopped on a failing gate
+/// ([`kind::GATE_FAILING`]): the daemon re-checks their gates itself, with no
+/// agent (gap 164), since what failed (a PR link, a check) may be fixed by
+/// the world and not by the user pressing Resume.
+pub fn failing_gate_nodes(fleet: &FleetStore) -> Result<Vec<Uuid>> {
+    fleet.read(|conn| {
+        Ok(tod_store::run_state::list_stopped(conn)?
+            .into_iter()
+            .filter(|r| r.reason_kind == kind::GATE_FAILING && r.writer == "local")
+            .map(|r| r.node_id)
+            .collect())
+    })
+}
+
+/// When each gate-failing node's gate is next re-checked: every
+/// [`GateRecheckSchedule::FIRST_MS`], doubling after each check that still
+/// fails (or errors) up to [`GateRecheckSchedule::MAX_MS`], so a gate that
+/// stays failing costs one cheap look an hour, never a loop. A node that is no
+/// longer gate-failing is forgotten, so its next stop starts again at the
+/// shortest gap.
+#[derive(Debug, Default)]
+pub struct GateRecheckSchedule {
+    /// node -> (next check at, the gap to use after it, ms)
+    nodes: std::collections::HashMap<Uuid, (i64, i64)>,
+    in_flight: std::collections::HashSet<Uuid>,
+}
+
+impl GateRecheckSchedule {
+    pub const FIRST_MS: i64 = 2 * 60 * 1000;
+    pub const MAX_MS: i64 = 60 * 60 * 1000;
+
+    /// The nodes of `failing` due now, each marked in flight (a check may take
+    /// minutes and runs off the tick), with the schedule pruned to `failing`.
+    pub fn take_due(&mut self, failing: &[Uuid], now: i64) -> Vec<Uuid> {
+        self.nodes.retain(|n, _| failing.contains(n));
+        self.in_flight.retain(|n| failing.contains(n));
+        let mut due = Vec::new();
+        for node in failing {
+            if self.in_flight.contains(node) {
+                continue;
+            }
+            let (at, _) = *self.nodes.entry(*node).or_insert((now, Self::FIRST_MS));
+            if at <= now {
+                self.in_flight.insert(*node);
+                due.push(*node);
+            }
+        }
+        due
+    }
+
+    /// A check finished and the gate still fails (or could not be checked):
+    /// look again later, after a longer gap.
+    pub fn still_failing(&mut self, node: Uuid, now: i64) {
+        self.in_flight.remove(&node);
+        let gap = self.nodes.get(&node).map_or(Self::FIRST_MS, |(_, gap)| *gap);
+        self.nodes.insert(node, (now + gap, (gap * 2).min(Self::MAX_MS)));
+    }
+
+    /// A check finished and the gate is clear: nothing left to schedule.
+    pub fn cleared(&mut self, node: Uuid) {
+        self.in_flight.remove(&node);
+        self.nodes.remove(&node);
+    }
+}
+
 /// A stopped run the user has since answered or moved (gaps 134, 139): its row says
 /// stopped for the user, and after it began the user answered one of the node's
 /// requests (the `send_back_loop` request's "Send it back anyway" or "Keep it
@@ -559,12 +627,57 @@ mod tests {
         }
     }
 
+    /// Gap 164: a failing gate, current or legacy, is a stop in the persisted
+    /// run state and in memory alike, and a clear gate may clear it.
+    #[test]
+    fn a_failing_gate_is_a_stop_that_check_now_may_clear_everywhere() {
+        assert!(kind::depends_on_gate(kind::GATE_FAILING));
+        for reason in [
+            NeedsHuman::FailingCriteria { criteria: vec!["tests".into()] },
+            NeedsHuman::GateNotPassed { result: "fail".into(), summary: "s".into() },
+        ] {
+            assert!(!reason.is_request(), "{reason:?}");
+            let got = needs(reason.clone());
+            assert_eq!((got.phase, got.reason_kind.as_str()), (Phase::Stopped, kind::GATE_FAILING));
+            assert!(
+                matches!(
+                    crate::next_actor::outcome_reason(&Outcome::NeedsHuman { reason: reason.clone() }),
+                    Some(crate::next_actor::YouReason::Stopped { .. })
+                ),
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failing_gate_is_rechecked_with_a_growing_gap_and_never_twice_at_once() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut s = GateRecheckSchedule::default();
+        assert_eq!(s.take_due(&[a], 0), [a]);
+        // In flight: not handed out again.
+        assert!(s.take_due(&[a], 1).is_empty());
+        s.still_failing(a, 10);
+        assert!(s.take_due(&[a], 10 + GateRecheckSchedule::FIRST_MS - 1).is_empty());
+        assert_eq!(s.take_due(&[a], 10 + GateRecheckSchedule::FIRST_MS), [a]);
+        let at = 10 + GateRecheckSchedule::FIRST_MS;
+        s.still_failing(a, at);
+        assert!(s.take_due(&[a], at + 2 * GateRecheckSchedule::FIRST_MS - 1).is_empty());
+        for _ in 0..20 {
+            s.still_failing(a, 0);
+        }
+        assert_eq!(s.nodes[&a].1, GateRecheckSchedule::MAX_MS);
+        // A node that stopped failing is forgotten and starts over.
+        s.cleared(a);
+        assert_eq!(s.take_due(&[a, b], 5), [a, b]);
+        assert!(s.take_due(&[b], 6).is_empty());
+        assert!(!s.nodes.contains_key(&a));
+    }
+
     #[test]
     fn every_needs_human_reason_maps_and_says_what_the_user_can_do() {
         let requests = [
             NeedsHuman::Decision { pending: 2 },
             NeedsHuman::BlockedSteps { count: 1 },
-            NeedsHuman::GateNotPassed { result: "fail".into(), summary: "s".into() },
         ];
         for reason in requests {
             let got = needs(reason.clone());
@@ -575,6 +688,8 @@ mod tests {
         let stops: Vec<(NeedsHuman, &str)> = vec![
             (NeedsHuman::NoPlan, kind::NO_PLAN),
             (NeedsHuman::FailingCriteria { criteria: vec!["tests".into()] }, kind::GATE_FAILING),
+            // The legacy reason maps the same way, so a saved run cannot flap (gap 164).
+            (NeedsHuman::GateNotPassed { result: "fail".into(), summary: "s".into() }, kind::GATE_FAILING),
             (NeedsHuman::EvaluationStuck { fixes: vec!["x".into()] }, kind::EVALUATION_STUCK),
             (NeedsHuman::PrBlocked { why: "w".into() }, kind::PR_BLOCKED),
             (NeedsHuman::PrStuck { why: "w".into() }, kind::PR_STUCK),

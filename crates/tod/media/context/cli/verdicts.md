@@ -17,7 +17,9 @@ shown in listings.
 `list` shows the node's own obligations and where each stands: `unchecked`,
 `verified`, `failed`, or `reopened` — verified once, but a plan step was
 implemented again since, so it has to be checked again. `--unchecked` keeps
-only the ones still owed a verdict.
+only the ones still owed a verdict: those above, and a `verified` one whose
+method (`unit`, `static`) did not exercise the running work, for an obligation
+that is not code-only, which the gate does not accept.
 
 `record` rules on one obligation — the node's own, or an inherited constraint
 that applies to this work. `--evidence` is required for `verified` as much as

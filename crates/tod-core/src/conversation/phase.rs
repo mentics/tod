@@ -614,6 +614,9 @@ pub fn mock_evaluate_turn(access: &impl super::mock::Access, node: Uuid) -> Resu
     })?;
     let state = state.unwrap_or_else(|| "proposed".to_string());
     let command = if title.contains("[reject]") {
+        // (Gap 164: `!is_unchecked()` is deliberate here, not `!needs_verdict()`: a
+        // static verdict on a live obligation is a verdict verification gave, and
+        // reopening it is exactly what an evaluator rejecting it would do.)
         // In `verifying` the evidence is sent back by reopening every verdict
         // verification gave, as a real evaluator names the ones that fall short.
         let reopen = if state == tod_store::phase::VERIFYING {

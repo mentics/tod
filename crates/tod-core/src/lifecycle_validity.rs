@@ -244,7 +244,7 @@ pub fn regression(conn: &Connection, node_id: Uuid) -> Result<Option<Regression>
                         o.body
                     ),
                 ));
-            } else if reviewing && standing.is_unchecked() {
+            } else if reviewing && standing.needs_verdict() {
                 findings.push((
                     "verifying",
                     format!(
@@ -406,6 +406,26 @@ mod tests {
         assert_eq!(check(&fx).unwrap().target, "verifying");
         VerdictRepo::new(&fx.conn)
             .record(fx.node, fx.obligation, None, "verified", "Saw it.", &tod_store::verification::VerdictHow::method("live"))
+            .unwrap();
+        assert_eq!(check(&fx), None);
+    }
+
+    /// Gap 164: review's "is not verified" reads the gate's rule, so a static
+    /// verdict on an obligation that is not code-only still sends the node back.
+    #[test]
+    fn review_does_not_accept_a_static_verdict_on_a_live_obligation() {
+        let fx = planned("review");
+        PlanStepRepo::new(&fx.conn)
+            .update_status(fx.step, STATUS_VERIFIED, None, None)
+            .unwrap();
+        VerdictRepo::new(&fx.conn)
+            .record(fx.node, fx.obligation, None, "verified", "Read it.", &tod_store::verification::VerdictHow::method("static"))
+            .unwrap();
+        let found = check(&fx).expect("a static verdict does not hold in review");
+        assert_eq!(found.target, "verifying");
+        assert!(found.reasons[0].contains("is not verified"), "{:?}", found.reasons);
+        VerdictRepo::new(&fx.conn)
+            .record(fx.node, fx.obligation, None, "verified", "Ran it.", &tod_store::verification::VerdictHow::method("live"))
             .unwrap();
         assert_eq!(check(&fx), None);
     }

@@ -14,7 +14,7 @@ use gpui::{AnyElement, App, Entity, IntoElement, ParentElement, Styled, Window, 
 use gpui_component::input::TextareaState;
 use tod_store::conversation::NetOp;
 use tod_store::outline::{KIND_CONSTRAINT, KIND_REQUIREMENT, NodeObligation};
-use tod_store::verification::VERDICT_FAILED;
+use tod_store::verification::{VERDICT_FAILED, VERDICT_VERIFIED, method_proves_live};
 use uuid::Uuid;
 
 pub const NO_SECTION: &str = "<no section>";
@@ -263,7 +263,11 @@ pub fn render_obligation(
 /// The standing badge (with the verdict's method), and a `code-only` badge
 /// for an obligation marked so; its reason is in the CLI and agent blocks.
 fn trailing_badges(item: &ObligationItem) -> Option<AnyElement> {
+    let unaccepted = unaccepted_verdict(item);
     let standing = item.standing.as_deref().map(|standing| match item.method.as_deref() {
+        Some(method) if unaccepted => {
+            standing_badge(&format!("{standing} · {method} (not accepted: needs a live check)"))
+        }
         Some(method) => standing_badge(&format!("{standing} · {method}")),
         None => standing_badge(standing),
     });
@@ -292,11 +296,21 @@ fn trailing_badges(item: &ObligationItem) -> Option<AnyElement> {
     }
 }
 
-/// Where the obligation stands, as a badge; a failed verdict reads as an
-/// error.
+/// A `verified` verdict by a method that did not exercise the running work,
+/// on an obligation that is not code-only: the gate does not accept it
+/// (`ObligationStanding::is_unproven_live`), so it must not read as plain
+/// "verified".
+pub(super) fn unaccepted_verdict(item: &ObligationItem) -> bool {
+    item.obligation.code_only.is_none()
+        && item.standing.as_deref() == Some(VERDICT_VERIFIED)
+        && !item.method.as_deref().is_some_and(method_proves_live)
+}
+
+/// Where the obligation stands, as a badge; a failed verdict, or a verified
+/// one the gate does not accept, reads as an error.
 fn standing_badge(standing: &str) -> AnyElement {
     let badge = style::badge(div()).child(standing.to_string());
-    if standing.starts_with(VERDICT_FAILED) {
+    if standing.starts_with(VERDICT_FAILED) || standing.contains("(not accepted") {
         style::text_error(badge).into_any_element()
     } else {
         badge.into_any_element()
@@ -321,6 +335,27 @@ mod tests {
             code_only: None,
             authority: authority.to_string(),
         }
+    }
+
+    #[test]
+    fn a_static_verdict_on_a_live_obligation_is_not_accepted() {
+        let item = |method: Option<&str>, code_only: bool| {
+            let mut ob = obligation("agent");
+            if code_only {
+                ob.code_only = Some("docs".to_string());
+            }
+            ObligationItem {
+                obligation: ob,
+                struck: false,
+                marker: None,
+                standing: Some(VERDICT_VERIFIED.to_string()),
+                method: method.map(str::to_string),
+            }
+        };
+        assert!(unaccepted_verdict(&item(Some("static"), false)));
+        assert!(unaccepted_verdict(&item(Some("unit"), false)));
+        assert!(!unaccepted_verdict(&item(Some("live"), false)));
+        assert!(!unaccepted_verdict(&item(Some("static"), true)));
     }
 
     /// Approve is on offer for an obligation the user has not yet stood

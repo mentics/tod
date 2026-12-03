@@ -458,15 +458,11 @@ impl NeedsHuman {
 
     /// Whether this is one of the node's requests (`crate::attention`): the
     /// user answers it where requests are answered, and once none is left
-    /// the run can simply continue.
+    /// the run can simply continue. A failing gate is not one: no decision
+    /// stands behind it, so it is a stop (`run_state::kind::GATE_FAILING`),
+    /// as the persisted run state records it (gap 164).
     pub fn is_request(&self) -> bool {
-        matches!(
-            self,
-            Self::Decision { .. }
-                | Self::BlockedSteps { .. }
-                | Self::FailingCriteria { .. }
-                | Self::GateNotPassed { .. }
-        )
+        matches!(self, Self::Decision { .. } | Self::BlockedSteps { .. })
     }
 
     /// What happened and what the user can do about it, in plain words (no

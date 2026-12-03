@@ -42,6 +42,23 @@ pub struct CheckNow {
     pub needs_agent: bool,
 }
 
+impl CheckNow {
+    /// Whether the check found what stopped the run gone: the gate is clear
+    /// (the node may have moved on). The daemon then continues the run.
+    pub fn cleared(&self) -> bool {
+        self.advanced.is_some() || self.gate.clear()
+    }
+}
+
+/// The daemon's own re-check of a node stopped on a failing gate
+/// (`run_state::kind::GATE_FAILING`, gap 164): exactly Check now, so a fixed PR
+/// link or a check that now passes moves the node on with no click and no agent
+/// session. Returns what the check found; the caller continues the run when
+/// [`CheckNow::cleared`].
+pub fn recheck_failing_gate(fleet: &FleetStore, node: Uuid, data_root: &std::path::Path) -> Result<CheckNow> {
+    check_now(fleet, node, data_root)
+}
+
 /// The states whose standing depends on the node's pull requests.
 fn reads_github(state: &str) -> bool {
     matches!(state, "pr_draft" | "approved" | "merged")
@@ -274,6 +291,27 @@ mod tests {
         assert_eq!(row.reason_kind, kind::CHECKED);
         assert_eq!(row.phase, tod_store::run_state::Phase::Stopped, "a check never starts a run");
         assert!(row.reason_text.contains("moved to design"), "{}", row.reason_text);
+    }
+
+    /// Gap 164: a gate failure the world can fix is found clear by the
+    /// daemon's own re-check, which moves the node on and says so.
+    #[test]
+    fn a_gate_failing_stop_is_rechecked_without_a_click_and_without_an_agent() {
+        use crate::run_state::kind;
+        let fx = fixture();
+        enable_lifecycle(&fx, "approved");
+        stop_with(&fx, crate::autopilot::NeedsHuman::FailingCriteria { criteria: vec!["PR links missing".into()] });
+        assert_eq!(crate::run_state::failing_gate_nodes(&fx.fleet).unwrap(), [fx.node]);
+        // Still failing: the stop stands and nothing is cleared.
+        let found = recheck_failing_gate(&fx.fleet, fx.node, &fx.root).unwrap();
+        assert!(!found.cleared(), "{found:?}");
+        assert_eq!(run_row(&fx).reason_kind, kind::GATE_FAILING);
+        // The world fixes it (here: nothing is required any more).
+        retire_all_criteria(&fx);
+        let found = recheck_failing_gate(&fx.fleet, fx.node, &fx.root).unwrap();
+        assert!(found.cleared(), "{found:?}");
+        assert_eq!(run_row(&fx).reason_kind, kind::CHECKED);
+        assert!(crate::run_state::failing_gate_nodes(&fx.fleet).unwrap().is_empty());
     }
 
     #[test]

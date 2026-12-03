@@ -240,7 +240,7 @@ pub fn task_snapshot(fleet: &FleetStore, task: Uuid) -> Result<BTreeMap<String, 
             ("obligation_count".into(), count(obligations.len())),
             (
                 "unverified_obligations".into(),
-                count(verdicts.iter().filter(|v| v.is_unchecked()).count()),
+                count(verdicts.iter().filter(|v| v.needs_verdict()).count()),
             ),
             (
                 "failed_obligations".into(),

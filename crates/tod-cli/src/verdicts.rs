@@ -112,7 +112,7 @@ fn list(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
         .client()
         .read(|conn| VerdictRepo::new(conn).standings(node))?
         .into_iter()
-        .filter(|s| !unchecked_only || s.is_unchecked())
+        .filter(|s| !unchecked_only || s.needs_verdict())
         .collect();
     if inv.json {
         let rows: Vec<_> = standings
