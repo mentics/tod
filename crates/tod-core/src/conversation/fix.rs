@@ -261,7 +261,7 @@ impl Protocol for FixProtocol {
         if open.is_empty() && tests.as_ref().is_some_and(TestRun::green) {
             // Uncommitted files that block the merge of origin's branch are the
             // agent's to commit or drop before the run can push (gap 176).
-            if let Some(notice) = super::implement::uncommitted_notice(&self.cwd(turn.env)?)? {
+            if let Some(notice) = super::implement::node_uncommitted_notice(turn.env.fleet, node_id(turn.env)?)? {
                 if let Some(done) = cap_or_stall(turn) {
                     return Ok(done);
                 }

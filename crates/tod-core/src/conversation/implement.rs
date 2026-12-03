@@ -120,6 +120,22 @@ pub(crate) fn uncommitted_notice(cwd: &Workdir) -> Result<Option<String>> {
     Ok(Some(out))
 }
 
+/// [`uncommitted_notice`] for `node`'s own checkout. A node with no Files, no
+/// workspace directory set, or a checkout not made yet has no tree to block a
+/// push: nothing, said by the configuration and not a git failure. A real git
+/// error is returned.
+pub(crate) fn node_uncommitted_notice(fleet: &FleetStore, node: Uuid) -> Result<Option<String>> {
+    let id = node.to_string();
+    let Some(files) = fleet.resolve_files_for_node(&id)? else { return Ok(None) };
+    if matches!(files.directory(), tod_store::fleet::FilesDirectory::Missing(_)) {
+        return Ok(None);
+    }
+    match tod_store::fleet::provision::launch_cwd_if_made(fleet, &id)? {
+        Some(cwd) => uncommitted_notice(&cwd),
+        None => Ok(None),
+    }
+}
+
 /// `message` followed by [`uncommitted_notice`], when there is one.
 pub(super) fn with_uncommitted_notice(cwd: &Workdir, message: String) -> String {
     match uncommitted_notice(cwd) {
@@ -298,7 +314,7 @@ impl Protocol for ImplementationProtocol {
             if crate::lost_work::code_missing(turn.env.fleet, node)?.is_none() {
                 // Uncommitted files that block the merge of origin's branch are
                 // the agent's to commit or drop before the run can push (gap 176).
-                if let Some(notice) = uncommitted_notice(&self.cwd(turn.env)?)? {
+                if let Some(notice) = node_uncommitted_notice(turn.env.fleet, node)? {
                     if let Some(done) = cap_or_stall(turn) {
                         return Ok(done);
                     }

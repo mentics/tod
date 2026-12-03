@@ -3195,7 +3195,13 @@ impl Autopilot {
                 let crate::fixer::FixOutcome::Committed { head: new } = outcome else { continue };
                 // A head tod pushes is its own, whatever GitHub shows next.
                 self.remember_tod_push(new.clone())?;
-                tod_store::fleet::provision::push_node_branch(fleet, &node.to_string())?;
+                if let Err(err) = tod_store::fleet::provision::push_node_branch(fleet, &node.to_string()) {
+                    // Uncommitted files git will not merge over (gap 176): the commit
+                    // stays local (the babysitter adopts it as a held change) and the
+                    // PR agent's turn is told which files; never a failed step.
+                    note_uncommitted_block(fleet, node, phase, err)?;
+                    continue;
+                }
                 crate::pr_pushes::record_mechanical(fleet, node, &p.pr, Some(head.clone()), &new, phase)?;
                 crate::pr_readiness::forget_snapshot(&p.pr);
                 pushed = true;
@@ -5045,4 +5051,25 @@ enum OwnReview {
     Again,
     /// The run stops.
     Stop(Outcome),
+}
+
+/// A push of the node's branch failed with `err`. When that is uncommitted files
+/// blocking the merge of origin's branch (gap 176), says so on the node's
+/// Activity (naming the files, repository and what to do) and returns `Ok`: the
+/// agent that can commit is told in its turn, and a run with none ends at the
+/// named failed-push wait. Any other failure is returned as it was.
+pub(crate) fn note_uncommitted_block(fleet: &FleetStore, node: Uuid, phase: &str, err: anyhow::Error) -> Result<()> {
+    let Some(blocker) = tod_store::fleet::provision::uncommitted_blocker(&err) else { return Err(err) };
+    tracing::warn!(%node, "not pushing the branch: {blocker}");
+    let entry = tod_store::node_timeline::TimelineEntry::new(
+        node,
+        tod_store::node_timeline::KIND_NOTE,
+        phase,
+        "The branch was not pushed: uncommitted files block merging origin's branch in",
+        true,
+        blocker.agent_note(),
+    );
+    fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(entry)))?;
+    fleet.writer().flush()?;
+    Ok(())
 }

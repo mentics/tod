@@ -517,18 +517,7 @@ fn push_branch_notifying(
         // same boundary before any turn. With no turn to follow (the run's end),
         // it is the stop below, which names the files and the repository.
         Err(err) if agent_turn_follows && tod_store::fleet::provision::uncommitted_blocker(&err).is_some() => {
-            let blocker = tod_store::fleet::provision::uncommitted_blocker(&err).expect("checked above");
-            tracing::warn!(%node, "not pushing the branch: {blocker}");
-            let entry = tod_store::node_timeline::TimelineEntry::new(
-                node,
-                tod_store::node_timeline::KIND_NOTE,
-                &crate::lifecycle::current_state(fleet, node)?,
-                "The branch was not pushed: uncommitted files block merging origin's branch in",
-                true,
-                blocker.agent_note(),
-            );
-            fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(entry)))?;
-            fleet.writer().flush()?;
+            super::note_uncommitted_block(fleet, node, &crate::lifecycle::current_state(fleet, node)?, err)?;
             Ok(None)
         }
         Err(err) => {

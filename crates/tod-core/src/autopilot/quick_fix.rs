@@ -306,7 +306,12 @@ impl Autopilot {
         for (_, local, _) in &targets {
             self.remember_tod_push(local.clone())?;
         }
-        tod_store::fleet::provision::push_node_branch(fleet, &node.to_string())?;
+        if let Err(err) = tod_store::fleet::provision::push_node_branch(fleet, &node.to_string()) {
+            // Left local, the babysitter adopts the lot as a held change; the PR
+            // agent's turn is told which uncommitted files block the push (gap 176).
+            super::note_uncommitted_block(fleet, node, lifecycle, err)?;
+            return Ok(None);
+        }
         for (pr, local, previous) in targets {
             if previous.as_deref() != Some(local.as_str()) {
                 crate::pr_pushes::record_small_reviewed(fleet, node, &pr, previous, &local, lifecycle, review.id)?;
