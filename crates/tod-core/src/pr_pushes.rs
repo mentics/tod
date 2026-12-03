@@ -114,7 +114,7 @@ pub fn check(
             VERDICT_TOD
         } else if cleared.contains(&head) {
             VERDICT_REVIEWED
-        } else if is_bring_in_merge(fleet, node, pr, &head, latest.as_ref().map(|l| l.head.as_str()), expected.iter().chain(cleared.iter()))? {
+        } else if is_bring_in_merge(fleet, node, pr, &head, latest.as_ref().map(|l| l.head.as_str()), expected, &cleared)? {
             // tod's own merge of origin's branch into the checkout before a
             // push (`provision::bring_in_origin`, in the app's push and the
             // supervisor's): nothing but the reviewed head and what origin
@@ -157,9 +157,10 @@ pub fn check(
 /// 1. two parents, the first one already `covered` (pushed by tod, or cleared
 ///    by its review);
 /// 2. the second parent was on origin before the push: it is (an ancestor of)
-///    the pull request's previous head, or a tip origin's remote-tracking
-///    branch held earlier (its reflog, never the head itself, which the push
-///    set). A local-only commit is never that;
+///    a head tod recorded for the pull request that was not flagged, or one
+///    tod pushed or had GitHub make. A local-only commit is never that, and
+///    nothing the checkout can write counts; and it launders no flagged head:
+///    no recorded unreviewed head that no review cleared comes in through it;
 /// 3. the head's tree is exactly what a clean merge of the two parents gives
 ///    (`git merge-tree --write-tree`): a conflict resolution, an extra change
 ///    and a dropped side all differ.
@@ -168,13 +169,14 @@ pub fn check(
 /// not have, or a git too old for `merge-tree --write-tree` (git 2.38), is not
 /// covered, so the head stays unreviewed, as before. Only asked of a head that
 /// would otherwise be unreviewed.
-fn is_bring_in_merge<'a>(
+fn is_bring_in_merge(
     fleet: &FleetStore,
     node: Uuid,
     pr: &NodePr,
     head: &str,
     previous: Option<&str>,
-    covered: impl Iterator<Item = &'a String>,
+    expected: &[String],
+    cleared: &[String],
 ) -> Result<bool> {
     let Some(cwd) = tod_store::fleet::provision::launch_cwd_if_made(fleet, &node.to_string())? else {
         return Ok(false);
@@ -189,33 +191,54 @@ fn is_bring_in_merge<'a>(
     let [_, first, second] = ids.as_slice() else {
         return Ok(false);
     };
-    if !covered.into_iter().any(|c| c == first) {
+    if !expected.iter().chain(cleared.iter()).any(|c| c == first) {
         return Ok(false);
     }
-    // The second parent was on origin before this push.
-    let mut tips: Vec<String> = previous.map(str::to_string).into_iter().collect();
-    let branch = dir.git(&["rev-parse", "--abbrev-ref", "HEAD"])?;
-    let tracking = format!("refs/remotes/origin/{branch}");
-    let reflog = dir.git_output(&["reflog", "show", "--format=%H", &tracking])?;
-    if reflog.status.success() {
-        tips.extend(
-            String::from_utf8_lossy(&reflog.stdout)
-                .lines()
-                .map(str::trim)
-                .filter(|t| !t.is_empty() && *t != head)
-                .map(str::to_string),
-        );
-    }
+    // The second parent was on origin before this push, by what tod itself
+    // recorded: every head it recorded for the pull request that was not
+    // flagged, the previous head, and the heads tod pushed or made GitHub make
+    // (its Update branch), which the run holds. Nothing the checkout can write
+    // (a remote-tracking ref or its reflog) counts: an agent can put a local
+    // commit there. Residual limit: a base merge a person made on GitHub that
+    // tod never recorded is not recognised, and stays unreviewed.
+    let (recorded, reviewed) = fleet.read(|conn| {
+        let reviewed = match crate::pr_draft_review::latest_review(conn, node)? {
+            Some(review) => crate::pr_draft_review::reviewed_heads(conn, review.id)?.unwrap_or_default(),
+            None => Default::default(),
+        };
+        Ok((PrPushRepo::new(conn).list_for_node(node)?, reviewed))
+    })?;
+    let label = pr_label(pr);
+    let recorded: Vec<PrPush> = recorded.into_iter().filter(|p| p.pr == label).collect();
+    let is_ancestor = |a: &str, b: &str| -> Result<bool> { Ok(dir.git_output(&["merge-base", "--is-ancestor", a, b])?.status.success()) };
+    let mut tips: Vec<&str> = previous.into_iter().collect();
+    tips.extend(expected.iter().map(String::as_str));
+    tips.extend(recorded.iter().filter(|p| !p.is_unreviewed()).map(|p| p.head.as_str()));
     let mut on_origin = false;
-    for tip in &tips {
-        let out = dir.git_output(&["merge-base", "--is-ancestor", second, tip])?;
-        if out.status.success() {
+    for tip in tips {
+        if is_ancestor(second, tip)? {
             on_origin = true;
             break;
         }
     }
     if !on_origin {
         return Ok(false);
+    }
+    // The merge must not launder a head flagged unreviewed: one that no review
+    // has cleared since (a cleared or reviewed head that has it in its history
+    // covers it) and that the second parent brings in over the first.
+    let excusers: Vec<&str> = cleared.iter().map(String::as_str).chain(reviewed.values().map(String::as_str)).collect();
+    for u in recorded.iter().filter(|p| p.is_unreviewed()) {
+        let mut excused = false;
+        for r in &excusers {
+            if is_ancestor(&u.head, r)? {
+                excused = true;
+                break;
+            }
+        }
+        if !excused && is_ancestor(&u.head, second)? && !is_ancestor(&u.head, first)? {
+            return Ok(false);
+        }
     }
     // The head is exactly the clean merge of its parents.
     let merged = dir.git_output(&["merge-tree", "--write-tree", first, second])?;

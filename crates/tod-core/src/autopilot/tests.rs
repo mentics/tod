@@ -6889,6 +6889,7 @@ fn tods_bring_in_merge_of_origins_branch_is_not_an_unreviewed_push() {
         ("conflict_to_first", true, true),
         ("forged_local_second_parent", true, true),
         ("drops_origins_side", true, true),
+        ("launders_a_flagged_head", true, true),
     ];
     for (case, told, flagged) in cases {
         let fx = setup();
@@ -6913,6 +6914,12 @@ fn tods_bring_in_merge_of_origins_branch_is_not_an_unreviewed_push() {
         git_in(&dir, &["add", "-A"]);
         git_in(&dir, &["commit", "-q", "-m", "origin moved"]);
         git_in(&dir, &["update-ref", "refs/remotes/origin/task", "HEAD"]);
+        let origin_tip = git_in(&dir, &["rev-parse", "HEAD"]);
+        if case == "launders_a_flagged_head" {
+            // An agent pushed it: recorded unreviewed, and no review clears it.
+            *feed.pushed.lock().unwrap() = origin_tip.clone();
+            assert_eq!(check(&[]).len(), 1, "the agent's push is flagged");
+        }
         // A commit only this checkout has.
         git_in(&dir, &["checkout", "-q", "-b", "localonly", &base]);
         std::fs::write(dir.join("local.txt"), "never on origin\n").unwrap();
@@ -6952,7 +6959,12 @@ fn tods_bring_in_merge_of_origins_branch_is_not_an_unreviewed_push() {
         // The push moves the remote-tracking branch to the merge.
         git_in(&dir, &["update-ref", "refs/remotes/origin/task", &merge]);
         *feed.pushed.lock().unwrap() = merge;
-        let told_heads = if told { vec![reviewed] } else { Vec::new() };
+        // What tod holds: its own reviewed head, and origin's tip (its Update
+        // branch's head, remembered when it called the API).
+        let mut told_heads = vec![origin_tip];
+        if told {
+            told_heads.push(reviewed);
+        }
         let unreviewed = check(&told_heads);
         assert_eq!(!unreviewed.is_empty(), flagged, "{case}: {unreviewed:?} {:?}", pr_pushes(&fx));
         assert_eq!(failed_notes(&fx).is_empty(), !flagged, "{case}: {:?}", failed_notes(&fx));
