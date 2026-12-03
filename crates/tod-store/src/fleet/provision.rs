@@ -508,6 +508,10 @@ fn make_worktree(
 }
 
 /// Treehouse's refusal when every worktree of its pool is leased or dirty.
+/// This is a substring of the message `treehouse get --lease` prints on stderr
+/// ("all N worktrees are in use or dirty (max_trees = N)", from Treehouse's pool
+/// code, not tod's), matched as text because Treehouse gives no error code;
+/// `the_treehouse_pool_full_message_is_recognised` pins the exact wording.
 const POOL_FULL: &str = "in use or dirty";
 
 /// Treehouse's pool is full and no parked node's lease could be given back:
@@ -643,7 +647,12 @@ fn release_for_full_pool(
     let locations = fleet.read(|c| FilesLocationRepo::new(c).list_all())?;
     for location in locations.into_iter().filter(|l| l.lease_id().is_some() && l.sandbox().is_none() && l.node_id != except) {
         let used_at = fleet.read(|c| FilesLocationRepo::new(c).used_at(&location.node_id))?.unwrap_or(0);
-        let Some(node) = fleet.get_node(&location.node_id)? else { continue };
+        let Some(node) = fleet.get_node(&location.node_id)? else {
+            // An orphan (its node was deleted): nothing will use it, so it
+            // is given back like a done node's, once clean and pushed.
+            candidates.push((false, used_at, location.node_id.clone(), format!("deleted node {}", location.node_id)));
+            continue;
+        };
         if !is_parked_state(&node.lifecycle) {
             continue;
         }
@@ -4764,6 +4773,32 @@ mod tests {
         let dir = node_location(&p.store, &p.node).unwrap().unwrap().directory().unwrap();
         assert!(!unpushed_commits(&dir).unwrap().is_empty(), "the every-branch view still sees it");
         assert_eq!(release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released);
+        done_with(p);
+    }
+
+    /// The pool-full text is matched as a string: pin Treehouse's exact message.
+    #[test]
+    fn the_treehouse_pool_full_message_is_recognised() {
+        let err = anyhow!("treehouse get --lease failed: all 32 worktrees are in use or dirty (max_trees = 32)");
+        assert!(format!("{err:#}").contains(POOL_FULL));
+        assert!(!format!("{:#}", anyhow!("treehouse get --lease failed: not a git repository")).contains(POOL_FULL));
+    }
+
+    /// Gap 169: a lease whose node was deleted is given back on a full pool.
+    #[test]
+    fn a_full_pool_releases_an_orphan_lease() {
+        let mut p = parked_worktree();
+        full_pool_treehouse(&mut p);
+        let newcomer = another_node(&p);
+        let conn = rusqlite::Connection::open(p.store.paths().db()).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        conn.execute("DELETE FROM nodes WHERE id = ?1", [crate::fleet::repos::node_id_blob(&p.node).unwrap()]).unwrap();
+        drop(conn);
+        p.store.reload_if_stale().unwrap();
+        assert!(p.store.get_node(&p.node).unwrap().is_none());
+        assert!(node_location(&p.store, &p.node).unwrap().is_some(), "the orphan row is still there");
+        make_location(&p.store, &p.paths, &p.settings, &newcomer, &mut |_| {}).unwrap();
+        assert!(node_location(&p.store, &p.node).unwrap().is_none(), "the orphan's lease went back");
         done_with(p);
     }
 

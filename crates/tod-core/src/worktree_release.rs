@@ -58,7 +58,11 @@ pub fn due(fleet: &FleetStore) -> Result<Vec<(String, String)>> {
         let used_at = fleet
             .read(|c| tod_store::fleet::repos::files_location::FilesLocationRepo::new(c).used_at(&location.node_id))?
             .unwrap_or(0);
-        let Some(task) = fleet.get_node(&location.node_id)? else { continue };
+        let Some(task) = fleet.get_node(&location.node_id)? else {
+            // An orphan lease (its node was deleted) is nothing's to keep.
+            out.push((location.node_id.clone(), format!("deleted node {}", location.node_id)));
+            continue;
+        };
         // A done node's files will not be used again: no idle wait (gap 169).
         if task.lifecycle != "done" && now - used_at < provision::RELEASE_IDLE_MS {
             continue;
@@ -90,7 +94,7 @@ pub fn release_due(fleet: &FleetStore) -> Result<Released> {
     let settings = tod_store::settings::TodSettings::load(&paths)?;
     let mut first_error: Option<anyhow::Error> = None;
     for (node_id, name) in due {
-        let done = fleet.get_node(&node_id)?.is_some_and(|n| n.lifecycle == "done");
+        let done = fleet.get_node(&node_id)?.is_none_or(|n| n.lifecycle == "done");
         let result = if done {
             provision::release_done_worktree(fleet, &paths, &settings, &node_id)
         } else {
