@@ -851,6 +851,15 @@ pub fn check_now(fleet: &FleetStore, node: uuid::Uuid, data_root: &std::path::Pa
     }
 }
 
+/// The `pr_draft → pr_review` criteria that only a person can satisfy: the
+/// draft marked ready for review, and a person put on it as reviewer. A gate
+/// failing on these alone is a wait for that step (`check_ready_for_review`
+/// records it), never a stopped run (gap 168).
+pub(crate) fn is_person_step(criterion: &tod_store::outline::repos::gate::GateCriterion) -> bool {
+    use tod_store::outline::repos::gate::{PR_PR_REVIEW_READY_SLUG, PR_PR_REVIEW_REVIEWER_SLUG};
+    criterion.slug == PR_PR_REVIEW_READY_SLUG || criterion.slug == PR_PR_REVIEW_REVIEWER_SLUG
+}
+
 impl Autopilot {
     /// The wait that `lifecycle` (`pr`, `approved` or `merged`) calls for, as the
     /// run's end, or `None` when there is nothing to wait for.

@@ -27,6 +27,7 @@ mod default_parity;
 mod guidance;
 mod lost_work;
 mod push_failure;
+mod person_only_gate;
 mod quiet_resume;
 mod process_review;
 mod triage;

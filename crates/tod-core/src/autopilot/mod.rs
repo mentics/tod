@@ -701,6 +701,10 @@ pub const PR_HOUSEKEEPING_GAP: Duration = Duration::from_secs(30 * 60);
 /// ...and at most this many in a row before the run stops for the user, since
 /// a pull request that never gets ahead of its base is not converging. Seen
 /// live: two or three agent sessions per merge, all night.
+/// Rounds of the babysitter one gate check allows when GitHub keeps showing
+/// work for the agent right after it said the pull request was clear.
+const SETTLE_ROUNDS: u32 = 3;
+
 const PR_HOUSEKEEPING_LIMIT: u32 = 8;
 
 /// How often tod's configured fixer runs for one failing CI check of a pull
@@ -1793,6 +1797,54 @@ impl Autopilot {
         Ok(Outcome::Waiting { what, due_at_ms })
     }
 
+    /// The pull request, settled before the gate reads it: the babysitter, then
+    /// a fresh look at GitHub. `Some` ends the run: waiting for a person's
+    /// step (mark ready, a reviewer), a failed look, or a babysitter's stop.
+    /// What the look finds as work for the agent (a conflict with the base, a
+    /// check, a thread: the base moves while the babysitter's own review runs)
+    /// sends the babysitter round again, never on to the gate, whose
+    /// criteria then read as a person's to fix. `None` when the pull request
+    /// shows nothing to wait on or do.
+    fn settle_pull_request<A: AgentAccess + ?Sized, H: StepHook + ?Sized>(
+        &mut self,
+        fleet: &FleetStore,
+        agent: &mut A,
+        hook: &mut H,
+        from: &str,
+    ) -> Result<Option<Outcome>> {
+        let mut rounds = 0u32;
+        loop {
+            if let Some(outcome) = self.babysit(fleet, agent, hook, from == "pr_draft")? {
+                return Ok(Some(outcome));
+            }
+            match github_wait::check_github(fleet, self.node, &self.config.data_root, from)? {
+                github_wait::GithubCheck::Feedback { what } => {
+                    rounds += 1;
+                    if rounds >= SETTLE_ROUNDS {
+                        return Ok(Some(Outcome::NeedsHuman {
+                            reason: NeedsHuman::PrStuck {
+                                why: format!(
+                                    "the pull request still shows work for the agent after {rounds} rounds of the babysitter ({what})"
+                                ),
+                            },
+                        }));
+                    }
+                }
+                // `pr_review`'s person's review is held at the top of the run.
+                _ if from != "pr_draft" => return Ok(None),
+                github_wait::GithubCheck::Waiting { what, due_at_ms } => {
+                    hook.waiting(None, None);
+                    return Ok(Some(Outcome::Waiting { what, due_at_ms }));
+                }
+                github_wait::GithubCheck::Unreadable(why) => {
+                    hook.waiting(None, None);
+                    return Ok(Some(github_wait::github_look_failed(fleet, self.node, false, &why)?));
+                }
+                github_wait::GithubCheck::NothingToWaitOn | github_wait::GithubCheck::Clear => return Ok(None),
+            }
+        }
+    }
+
     /// Settle the gate and advance through it: the `GateCheck` step.
     fn gate<A: AgentAccess + ?Sized, H: StepHook + ?Sized>(
         &mut self,
@@ -1817,18 +1869,11 @@ impl Autopilot {
             return Ok(None);
         }
         // `pr_draft` stops short of waiting on a human reviewer (it is what
-        // gets the draft ready for one).
+        // gets the draft ready for one), and in `pr_review` the babysitter
+        // comes first too.
         if (from == "pr_draft" || from == "pr_review")
-            && let Some(outcome) = self.babysit(fleet, agent, hook, from == "pr_draft")?
+            && let Some(outcome) = self.settle_pull_request(fleet, agent, hook, from)?
         {
-            return Ok(Some(outcome));
-        }
-        // The draft is as ready as the agent can make it: now wait for a
-        // person to mark it ready and review it.
-        if from == "pr_draft"
-            && let Some(outcome) = self.hold_for_github(fleet, from)?
-        {
-            hook.waiting(None, None);
             return Ok(Some(outcome));
         }
         let branch_template = tod_store::TodSettings::load(&tod_store::TodPaths::at(&self.config.data_root))?.branch_template;
@@ -1849,6 +1894,17 @@ impl Autopilot {
                 ChecksStep::Stop(outcome) => return Ok(Some(outcome)),
                 ChecksStep::Fixed | ChecksStep::Proceed => return Ok(None),
             }
+        }
+        // What only a person can do (mark the draft ready, put a reviewer on
+        // it) is never a stopped run: the node waits on that step, after the
+        // babysitter has looked once more for work the agent owes (the gate's
+        // checks can take long enough for the base to move or conflict).
+        if !gate.clear()
+            && from == "pr_draft"
+            && gate.failing().all(|c| github_wait::is_person_step(&c.criterion))
+            && let Some(outcome) = self.settle_pull_request(fleet, agent, hook, from)?
+        {
+            return Ok(Some(outcome));
         }
         if !gate.clear() {
             let failing: Vec<String> = gate

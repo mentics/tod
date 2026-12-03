@@ -287,6 +287,21 @@ impl Autopilot {
                 gate.from
             )));
         }
+        // What only a person can do is a wait for that step, never a stop.
+        if !gate.clear()
+            && phase == "pr_draft"
+            && gate.failing().all(|check| github_wait::is_person_step(&check.criterion))
+        {
+            match github_wait::check_github(fleet, self.node, &self.config.data_root, phase)? {
+                github_wait::GithubCheck::Waiting { what, due_at_ms } => {
+                    return Ok(native::StepResult::Suspended(Outcome::Waiting { what, due_at_ms }));
+                }
+                github_wait::GithubCheck::Unreadable(why) => {
+                    return Ok(native::StepResult::Suspended(github_wait::github_look_failed(fleet, self.node, false, &why)?));
+                }
+                _ => {}
+            }
+        }
         if !gate.clear() {
             let criteria = gate
                 .failing()
