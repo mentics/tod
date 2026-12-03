@@ -1939,7 +1939,14 @@ impl Autopilot {
             return Ok(Some(Outcome::NeedsHuman {
                 reason: NeedsHuman::PrStuck {
                     why: format!(
-                        "tod waited {UP_TO_DATE_WAITS} times for the pull request to be brought up to date with its base and it is still behind ({key}): update the branch by hand, or look at why tod's update did not happen"
+                        "tod waited {UP_TO_DATE_WAITS} times for the pull request to be brought up to date with its base and it is still behind ({key}){}: update the branch by hand, or look at why tod's update did not happen",
+                        match &self.state.pr_change {
+                            Some(c) => format!(
+                                "; tod does not update the branch while a change the agent made is awaiting review or push (round started {}, made at {:?}, held {})",
+                                c.started_ms, c.made_at_ms, c.held
+                            ),
+                            None => String::new(),
+                        }
                     ),
                 },
             }));
@@ -3171,7 +3178,7 @@ impl Autopilot {
         phase: &str,
     ) -> Result<bool> {
         use tod_store::node_timeline::{KIND_NOTE, TimelineEntry};
-        if settings.check_fixes.is_empty() || self.state.pr_change.is_some() {
+        if settings.check_fixes.is_empty() || self.state.pr_change.as_ref().is_some_and(|c| !c.holds_nothing()) {
             return Ok(false);
         }
         let node = self.node;
@@ -3508,6 +3515,12 @@ impl Autopilot {
         before_review: bool,
     ) -> Result<BranchUpdate> {
         use crate::pr_readiness::{self, HumanReview, Work};
+        // A round that holds nothing (its turn never recorded a change: a stop
+        // or a restart in it) is dropped, not waited on for ever (gap 179).
+        if self.state.pr_change.as_ref().is_some_and(PrChange::holds_nothing) {
+            self.state.pr_change = None;
+            self.save()?;
+        }
         if self.state.pr_change.is_some() {
             return Ok(BranchUpdate::None);
         }

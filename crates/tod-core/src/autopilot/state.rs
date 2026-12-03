@@ -202,6 +202,16 @@ pub struct PrChange {
     pub held: bool,
 }
 
+impl PrChange {
+    /// A round that began and holds nothing: the agent's turn for it never
+    /// ended with a change recorded (a stop, a restart or a deploy in the
+    /// turn), and nothing was adopted. It owes no review and no push, so it
+    /// blocks nothing (gap 179); a round with work still to do makes a new one.
+    pub fn holds_nothing(&self) -> bool {
+        self.made_at_ms.is_none() && !self.held
+    }
+}
+
 /// The run's sessions by where they were spent, and the current stay
 /// ([`AutopilotState::session_counts`]). The run's totals are
 /// [`AutopilotState::sessions`] and [`AutopilotState::elapsed`]; this says

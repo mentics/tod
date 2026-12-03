@@ -7286,6 +7286,50 @@ mod up_to_date_net {
         );
     }
 
+    fn pr_change(made_at_ms: Option<i64>) -> super::super::state::PrChange {
+        super::super::state::PrChange {
+            started_ms: crate::autopilot::state::now_ms(),
+            before: "Cofactr/flagship#6827=d7ac92".into(),
+            made_at_ms,
+            changed: false,
+            conflict: false,
+            held: false,
+        }
+    }
+
+    /// Gap 179 (ENG-3557): a round that began and never recorded a change (a
+    /// stop or a restart in its turn) stayed `pr_change` for hours and kept
+    /// tod from updating an approved, behind branch.
+    #[test]
+    fn a_stale_empty_pr_change_does_not_stop_tod_updating_an_approved_behind_branch() {
+        let feed = Feed::new(true, false, false);
+        let fx = node(feed.clone());
+        let mut agent = FakeAgent::new(&fx.fleet);
+        let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO);
+        pilot.state.pr_change = Some(pr_change(None));
+        let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+        assert!(feed.updates.load(Ordering::SeqCst) >= 1, "{outcome:?}");
+        assert!(pilot.state.pr_change.is_none(), "the empty round is dropped");
+    }
+
+    /// A change the agent made and tod has not reviewed or pushed does block
+    /// the update, and the stop says so.
+    #[test]
+    fn a_pending_change_blocks_the_update_and_the_stuck_message_names_it() {
+        let feed = Feed::new(true, false, false);
+        let fx = node(feed.clone());
+        let gate = gate(&fx);
+        let mut pilot = autopilot(&fx, Budget::default());
+        pilot.state.pr_change = Some(pr_change(Some(crate::autopilot::state::now_ms())));
+        assert!(matches!(pilot.up_to_date_net(&fx.fleet, &mut (), "pr_review", &gate).unwrap(), Some(Outcome::Waiting { .. })));
+        pilot.state.loops.up_to_date_waits = 20;
+        let last = pilot.up_to_date_net(&fx.fleet, &mut (), "pr_review", &gate).unwrap();
+        assert!(
+            matches!(&last, Some(Outcome::NeedsHuman { reason: NeedsHuman::PrStuck { why } }) if why.contains("awaiting review or push")),
+            "{last:?}"
+        );
+    }
+
     #[test]
     fn a_conflict_never_gets_the_wait() {
         let fx = node(Feed::new(true, true, false));
