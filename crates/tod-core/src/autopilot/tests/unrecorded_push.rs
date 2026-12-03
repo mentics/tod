@@ -125,3 +125,43 @@ fn a_clean_merge_of_covered_heads_is_not_held_and_a_merge_with_a_change_inside_i
     git_in(&ws, &["commit", "-q", "--no-edit"]);
     assert!(held(&told), "a merge with a change inside is held");
 }
+
+/// Gap 179: a round that began and never recorded a change is dropped, but a
+/// commit its turn made and left unrecorded is still adopted and reviewed before
+/// anything is pushed (a new round must not take it as its own starting point).
+#[test]
+fn a_stale_empty_round_does_not_hide_a_local_commit_from_review() {
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let ws = workspace_is_a_clone(&fx);
+    node_works_in(&fx, &ws);
+    with_pr_draft_review(&fx);
+    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
+    let origin = fx.root.join("origin.git");
+    git_in(&ws, &["push", "-q", "origin", "task/x"]);
+    let feed = BranchFeed::new(&ws, vec![review_thread("PRRT_1", "u.txt", 1, "Rename b.")], false);
+    let feed_dyn: Arc<dyn crate::pr_readiness::PrFeed> = feed.clone();
+    crate::pr_readiness::set_feed_override(Some(feed.clone()));
+    assert!(crate::pr_pushes::check(&fx.fleet, feed_dyn.as_ref(), fx.node, None, &[]).unwrap().unwrap().is_empty());
+    let tip = git_in(&ws, &["rev-parse", "HEAD"]);
+    *feed.pushed.lock().unwrap() = tip.clone();
+
+    std::fs::write(ws.join("u.txt"), "committed by a turn that never recorded its change\n").unwrap();
+    git_in(&ws, &["add", "-A"]);
+    git_in(&ws, &["commit", "-q", "-m", "Turn's commit"]);
+
+    let mut agent = branch_agent(&fx, &ws, &feed, |_| {});
+    let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO);
+    pilot.state.pr_change = Some(crate::autopilot::state::PrChange {
+        started_ms: crate::autopilot::state::now_ms(),
+        before: String::new(),
+        made_at_ms: None,
+        changed: false,
+        conflict: false,
+        held: false,
+    });
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    let steps = steps_of(&turn_labels(&agent));
+    assert!(steps.iter().any(|s| s == "review"), "reviewed before any push: {steps:?} {outcome:?}");
+    let _ = (&origin, &tip);
+}

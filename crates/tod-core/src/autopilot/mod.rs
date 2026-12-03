@@ -2377,6 +2377,14 @@ impl Autopilot {
             // In `pr_review` too: commits a conversation held back are a
             // change awaiting review there (the head pushed without one is
             // reviewed at once only in `pr_draft`, by `own_review`).
+            // A round that holds nothing is dropped first, so commits its turn
+            // made and never recorded are found here and adopted as a held
+            // change to be reviewed before any push (gap 179): left in place it
+            // would hide them, and a new round would take them as its start.
+            if self.state.pr_change.as_ref().is_some_and(PrChange::holds_nothing) {
+                self.state.pr_change = None;
+                self.save()?;
+            }
             if self.state.pr_change.is_none() && fleet.read(|conn| crate::pr_draft_review::enabled(conn, node))? {
                 // Commits on top of origin's head (`held_for`), or commits no
                 // record covers though origin has moved on without them

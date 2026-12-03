@@ -151,7 +151,7 @@ impl Autopilot {
         settings: &tod_store::PrReadinessSettings,
         phase: &str,
     ) -> Result<CiQuick> {
-        if self.state.pr_change.is_some() {
+        if self.state.pr_change.as_ref().is_some_and(|c| !c.holds_nothing()) {
             return Ok(CiQuick::Nothing);
         }
         let node = self.node;

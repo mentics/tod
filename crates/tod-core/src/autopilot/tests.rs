@@ -7219,7 +7219,10 @@ mod up_to_date_net {
         }
         fn snapshot(&self, pr: &tod_store::github::NodePr) -> Result<tod_store::github::PrSnapshot, String> {
             let mut snap = AwaitingReview.snapshot(pr)?;
-            snap.status.behind_by = Some(4);
+            // Once tod has updated the branch it shows as up to date (else tod waits two minutes for GitHub to show it).
+            let updated = !self.update_error && self.updates.load(Ordering::SeqCst) > 0;
+            snap.status.behind_by = Some(if updated { 0 } else { 4 });
+            snap.status.head_sha = Some(format!("head{}", if self.update_error { 0 } else { self.updates.load(Ordering::SeqCst) }));
             snap.status.base_ref = Some("main".into());
             if self.conflict {
                 snap.status.mergeable = Some(false);
