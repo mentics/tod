@@ -82,6 +82,15 @@ commits what it changed as **its own mechanical commit** (subject
   command runs under the container's `timeout` and `docker exec` is killed
   shortly after as a backstop), the sandbox failing) is *broken*: the run stops for the
   user (`NeedsHuman::CheckBroken`), nothing is sent to an agent.
+- **A timeout is load, not a verdict** (gap 177): every run of a check
+  (`checks::run_command`, so the round, `run_one` for quick fixes, Check now and the
+  gate alike) that times out is run again once after 30 seconds
+  (`TIMEOUT_RETRIES`, `TIMEOUT_BACKOFF`). A retry that passes or fails is recorded with a
+  note that the first run timed out; a second timeout is broken with "timed out 2
+  times", the limit and the place. At most `MAX_CHECKS_PER_PLACE` (2) checks run at once
+  in one container or on the host, within one process (`tod-agentd` hosts every local
+  run; a check run by another process is not counted). Not kept: a per-check timeout
+  count in `tod-cli stats`; the retry note is in the stored run's output only.
 - **Killed for memory** is broken too, never a finding: exit 137 (SIGKILL; the host's own
   signal is mapped to 128 + signal, and the relay and `docker exec` already report it that
   way), V8's heap abort or a `bad_alloc` (exit 134, with its message), Python's uncaught

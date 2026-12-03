@@ -538,7 +538,15 @@ pub fn free_sandbox_memory(cwd: &Workdir) -> Result<MemoryFreed> {
 /// (an environment problem for the user, never a finding for the Fix agent).
 /// In a sandbox a first kill for memory frees memory and runs the check once more.
 pub fn run_command(cwd: &Workdir, check: &Check, files: &[String]) -> (Verdict, String) {
-    let (verdict, out) = run_command_with(cwd, &|| run_command_once(cwd, check, files), &free_sandbox_memory);
+    let (verdict, out) = run_command_retrying(
+        cwd,
+        &|| {
+            let _slot = PlaceSlot::acquire(cwd);
+            run_command_once(cwd, check, files)
+        },
+        &free_sandbox_memory,
+        &std::thread::sleep,
+    );
     match missing_dependencies_hint(check, verdict, &out) {
         Some(hint) => (verdict, format!("{hint}\n\n{out}")),
         None => (verdict, out),
@@ -662,6 +670,102 @@ fn ensure_setup(fleet: &FleetStore, node: Uuid, key: &str, dir: &str, cwd: &Work
 struct SetupOutcome {
     verdict: Verdict,
     output: String,
+}
+
+/// How many times a check that timed out is run again before it stops the node.
+pub const TIMEOUT_RETRIES: u32 = 1;
+
+/// How long to wait before running a timed-out check again, so load can ease.
+pub const TIMEOUT_BACKOFF: Duration = Duration::from_secs(30);
+
+/// How many checks may run at once in one place (a dev container, this
+/// machine). A heavy linter timed out at 10 minutes when several nodes' checks
+/// shared one loaded container. This is in-process: `tod-agentd` hosts every
+/// local run, so it bounds them all; a second process (the app or `tod-cli`
+/// running a check by hand) is not counted, and a sandbox is one node's own.
+pub const MAX_CHECKS_PER_PLACE: usize = 2;
+
+type SlotCell = std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>;
+
+fn slot_cells() -> &'static std::sync::Mutex<std::collections::HashMap<String, SlotCell>> {
+    static CELLS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, SlotCell>>> = std::sync::OnceLock::new();
+    CELLS.get_or_init(Default::default)
+}
+
+/// One of a place's [`MAX_CHECKS_PER_PLACE`] slots, held while a check runs.
+pub(crate) struct PlaceSlot {
+    cell: SlotCell,
+}
+
+impl PlaceSlot {
+    pub(crate) fn acquire(cwd: &Workdir) -> Self {
+        let place = match cwd {
+            Workdir::Host(_) => "host".to_string(),
+            Workdir::Container { container, .. } => format!("container {container}"),
+            Workdir::Sandbox { sandbox, .. } => format!("sandbox {sandbox}"),
+        };
+        Self::acquire_in(&place, MAX_CHECKS_PER_PLACE)
+    }
+
+    pub(crate) fn acquire_in(place: &str, max: usize) -> Self {
+        let cell = slot_cells().lock().unwrap_or_else(|e| e.into_inner()).entry(place.to_string()).or_default().clone();
+        {
+            let (count, cv) = &*cell;
+            let mut n = count.lock().unwrap_or_else(|e| e.into_inner());
+            while *n >= max {
+                n = cv.wait(n).unwrap_or_else(|e| e.into_inner());
+            }
+            *n += 1;
+        }
+        PlaceSlot { cell }
+    }
+}
+
+impl Drop for PlaceSlot {
+    fn drop(&mut self) {
+        let (count, cv) = &*self.cell;
+        *count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        cv.notify_one();
+    }
+}
+
+/// Whether a run is a timeout (the host's, the container's, or a sandbox's).
+pub fn is_timeout(verdict: Verdict, out: &str) -> bool {
+    verdict == Verdict::Broken && (out.contains("did not finish in") || out.starts_with("timed out after"))
+}
+
+/// [`run_command_with`], and a run that timed out is run again after
+/// [`TIMEOUT_BACKOFF`], up to [`TIMEOUT_RETRIES`] times: a timeout says the
+/// place was busy, not that the code is wrong. A retry that passes or fails
+/// says so in its output; one that times out again ends broken, naming how many
+/// times it timed out, under what limit, and where.
+fn run_command_retrying(
+    cwd: &Workdir,
+    run: &dyn Fn() -> (Verdict, String),
+    free: &dyn Fn(&Workdir) -> Result<MemoryFreed>,
+    wait: &dyn Fn(Duration),
+) -> (Verdict, String) {
+    let (mut verdict, mut out) = run_command_with(cwd, run, free);
+    let mut timeouts = 0u32;
+    while is_timeout(verdict, &out) && timeouts < TIMEOUT_RETRIES {
+        timeouts += 1;
+        wait(TIMEOUT_BACKOFF);
+        (verdict, out) = run_command_with(cwd, run, free);
+    }
+    if timeouts == 0 {
+        return (verdict, out);
+    }
+    let place = place_name(cwd);
+    let limit_min = CHECK_TIMEOUT.as_secs() / 60;
+    if is_timeout(verdict, &out) {
+        let n = timeouts + 1;
+        return (
+            Verdict::Broken,
+            format!("{out}\n\nThe check timed out {n} times (each run limited to {limit_min} minutes, {}s apart) in {place}. That is the place being too busy or the check hanging, not a verdict on the code.", TIMEOUT_BACKOFF.as_secs()),
+        );
+    }
+    let how = if verdict == Verdict::Passed { "passed" } else { "ended without timing out" };
+    (verdict, format!("(timed out {timeouts} time(s) at {limit_min} minutes in {place}, then {how} on the retry)\n{out}"))
 }
 
 /// [`run_command`] with the run and the memory-freeing step given (for tests). `free` is
@@ -1442,6 +1546,80 @@ mod tests {
         assert!(out.contains("It ran in this machine."), "{out}");
         // The shell's own exit 137 reads the same, as it does through a relay.
         assert_eq!(run_command(&cwd, &check("exit 137"), &[]).0, Verdict::Broken);
+    }
+
+    #[test]
+    fn a_check_that_times_out_once_is_run_again_and_its_pass_stands() {
+        use std::cell::Cell;
+        let cwd = Workdir::container("workspace-dev-app-1", "/app");
+        let runs = Cell::new(0);
+        let waits = Cell::new(0);
+        let run = || {
+            runs.set(runs.get() + 1);
+            if runs.get() == 1 {
+                (Verdict::Broken, "the command did not finish in 10 minutes and was stopped".to_string())
+            } else {
+                (Verdict::Passed, "All checks passed!".to_string())
+            }
+        };
+        let free = |_: &Workdir| -> Result<MemoryFreed> { unreachable!() };
+        let (v, out) = run_command_retrying(&cwd, &run, &free, &|d| {
+            assert_eq!(d, TIMEOUT_BACKOFF);
+            waits.set(waits.get() + 1)
+        });
+        assert_eq!((v, runs.get(), waits.get()), (Verdict::Passed, 2, 1));
+        assert!(out.contains("timed out 1 time(s)") && out.contains("then passed on the retry") && out.contains("All checks passed!"), "{out}");
+    }
+
+    #[test]
+    fn a_check_that_keeps_timing_out_stops_with_how_many_times_under_what_limit_and_where() {
+        use std::cell::Cell;
+        let cwd = Workdir::container("workspace-dev-app-1", "/app");
+        let runs = Cell::new(0);
+        let run = || {
+            runs.set(runs.get() + 1);
+            (Verdict::Broken, "the command did not finish in 10 minutes and was stopped".to_string())
+        };
+        let free = |_: &Workdir| -> Result<MemoryFreed> { unreachable!() };
+        let (v, out) = run_command_retrying(&cwd, &run, &free, &|_| {});
+        assert_eq!((v, runs.get()), (Verdict::Broken, TIMEOUT_RETRIES + 1));
+        assert!(out.contains("timed out 2 times") && out.contains("10 minutes") && out.contains("dev container workspace-dev-app-1"), "{out}");
+    }
+
+    #[test]
+    fn a_failure_is_not_a_timeout_and_a_sandbox_timeout_is() {
+        assert!(!is_timeout(Verdict::Failed, "the command did not finish in"));
+        assert!(is_timeout(Verdict::Broken, "timed out after 600s in sandbox s: sh"));
+        let cwd = Workdir::host(std::path::Path::new("/tmp"));
+        let runs = std::cell::Cell::new(0);
+        let run = || {
+            runs.set(runs.get() + 1);
+            (Verdict::Failed, "E501".to_string())
+        };
+        let free = |_: &Workdir| -> Result<MemoryFreed> { unreachable!() };
+        assert_eq!(run_command_retrying(&cwd, &run, &free, &|_| panic!("no wait")), (Verdict::Failed, "E501".to_string()));
+        assert_eq!(runs.get(), 1);
+    }
+
+    #[test]
+    fn only_so_many_checks_run_at_once_in_one_place() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let now = std::sync::Arc::new(AtomicUsize::new(0));
+        let peak = std::sync::Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let (now, peak) = (now.clone(), peak.clone());
+                std::thread::spawn(move || {
+                    let _slot = PlaceSlot::acquire_in("test-place-limit", 2);
+                    let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(n, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(50));
+                    now.fetch_sub(1, Ordering::SeqCst);
+                })
+            })
+            .collect();
+        handles.into_iter().for_each(|h| h.join().unwrap());
+        assert_eq!(peak.load(Ordering::SeqCst), 2);
     }
 
     #[test]
