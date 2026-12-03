@@ -484,13 +484,14 @@ pub(crate) fn push_branch(fleet: &FleetStore, node: Uuid) -> Result<Option<Outco
 }
 
 fn push_branch_as(fleet: &FleetStore, node: Uuid, retrier: PushRetrier) -> Result<Option<Outcome>> {
-    push_branch_notifying(fleet, node, retrier, || {})
+    push_branch_notifying(fleet, node, retrier, false, || {})
 }
 
 fn push_branch_notifying(
     fleet: &FleetStore,
     node: Uuid,
     retrier: PushRetrier,
+    agent_turn_follows: bool,
     on_push: impl FnOnce(),
 ) -> Result<Option<Outcome>> {
     // The one local place every runner push goes through: commits tod's records
@@ -507,6 +508,27 @@ fn push_branch_notifying(
             if let Some(branch) = pushed {
                 tracing::debug!(%node, %branch, "pushed the branch");
             }
+            Ok(None)
+        }
+        // Uncommitted files git will not merge over (gap 176): at a step boundary
+        // an agent turn follows, and its opening and continuations name the files
+        // (`conversation::implement`), so the run goes on rather than stop on
+        // something only a commit or a discard clears; resuming would fail at the
+        // same boundary before any turn. With no turn to follow (the run's end),
+        // it is the stop below, which names the files and the repository.
+        Err(err) if agent_turn_follows && tod_store::fleet::provision::uncommitted_blocker(&err).is_some() => {
+            let blocker = tod_store::fleet::provision::uncommitted_blocker(&err).expect("checked above");
+            tracing::warn!(%node, "not pushing the branch: {blocker}");
+            let entry = tod_store::node_timeline::TimelineEntry::new(
+                node,
+                tod_store::node_timeline::KIND_NOTE,
+                &crate::lifecycle::current_state(fleet, node)?,
+                "The branch was not pushed: uncommitted files block merging origin's branch in",
+                true,
+                blocker.agent_note(),
+            );
+            fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(entry)))?;
+            fleet.writer().flush()?;
             Ok(None)
         }
         Err(err) => {
@@ -681,7 +703,7 @@ impl<F: FnMut(LocalEvent)> StepHook for Hook<'_, F> {
             // boundary where the remote already has the branch says nothing
             // (gap 81): only the push's own callback makes the claim.
             let node = self.node;
-            let pushed = push_branch_notifying(fleet, node, PushRetrier::Run, || {
+            let pushed = push_branch_notifying(fleet, node, PushRetrier::Run, true, || {
                 self.begin_work(Some("saving the branch to GitHub"));
                 self.say("saving the branch to GitHub");
             })?;

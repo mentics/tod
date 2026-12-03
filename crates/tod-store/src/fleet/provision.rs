@@ -2541,6 +2541,7 @@ const DIVERGED_MARKER: &str = "has diverged from origin/";
 pub fn is_transient_push_error(message: &str) -> bool {
     const PERSISTENT: &[&str] = &[
         DIVERGED_MARKER,
+        UNCOMMITTED_MARKER,
         // The server refusing this user or this branch.
         "authentication failed",
         "permission denied (publickey",
@@ -2642,6 +2643,25 @@ pub fn bring_in_origin(repo: &Workdir, branch: &str, label: &str) -> Result<Opti
         String::from_utf8_lossy(&out.stdout).trim(),
         String::from_utf8_lossy(&out.stderr).trim()
     );
+    // Git refuses a merge over uncommitted edits before it starts: that is not a
+    // divergence and not a conflict, it is work left in the tree that only its
+    // owner can commit or drop (gap 176). Name the files; never stash them.
+    let lower = why.to_lowercase();
+    if lower.contains("would be overwritten") || lower.contains("local changes") || lower.contains("uncommitted changes") {
+        let mut files = merge_blockers(repo, branch).unwrap_or_default();
+        if files.is_empty() {
+            files = dirty_files(repo)?;
+        }
+        if !files.is_empty() {
+            return Err(anyhow::Error::new(UncommittedBlocksMerge {
+                label: label.to_string(),
+                repo: repo.to_string(),
+                branch: branch.to_string(),
+                behind,
+                files,
+            }));
+        }
+    }
     let abort_note = match repo.git_output(&["merge", "--abort"]) {
         Ok(a) if a.status.success() => String::new(),
         // No merge was in progress (git refused before starting): nothing to undo.
@@ -2651,6 +2671,114 @@ pub fn bring_in_origin(repo: &Workdir, branch: &str, label: &str) -> Result<Opti
     };
     Err(diverged_error(label, repo, branch, ahead, behind)
         .context(format!("merging origin/{branch} in was not possible ({}).{abort_note}", why.trim())))
+}
+
+/// Marker in the message of [`UncommittedBlocksMerge`] (read by
+/// [`is_transient_push_error`]: asking again changes nothing until the files are
+/// dealt with).
+const UNCOMMITTED_MARKER: &str = "blocked by uncommitted changes";
+
+/// Origin's branch has commits this checkout lacks, and merging them in is
+/// refused by git because of uncommitted changes in `repo` (the checkout or a
+/// submodule; shepherd gap 176, ENG-2927: a staged edit left in a submodule
+/// failed every push, and a resume failed at the same boundary before any agent
+/// turn could commit it). Typed so a runner can hand the agent a turn about
+/// exactly these files rather than stop; its message is what a person sees when
+/// no agent can take the turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncommittedBlocksMerge {
+    pub label: String,
+    pub repo: String,
+    pub branch: String,
+    pub behind: u64,
+    pub files: Vec<String>,
+}
+
+impl UncommittedBlocksMerge {
+    /// What an agent is told: which files, where, and what to do. Its own
+    /// judgment decides commit or discard (a staged diff may be stale).
+    pub fn agent_note(&self) -> String {
+        format!(
+            "{} uncommitted file(s) in {} (branch {}): {}. origin/{} has {} commit(s) tod must merge into this checkout \
+             before it can push, and git refuses while these are uncommitted. Look at each (`git diff HEAD -- <file>` shows \
+             staged and unstaged edits): commit it if the work is wanted and current, or discard it if it is stale \
+             (`git restore --staged --worktree -- <file>`). tod never stashes or discards your work itself.",
+            self.files.len(),
+            self.repo,
+            self.branch,
+            self.files.join(", "),
+            self.branch,
+            self.behind
+        )
+    }
+}
+
+impl std::fmt::Display for UncommittedBlocksMerge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: merging origin/{} ({} new commit(s)) is {UNCOMMITTED_MARKER}: {}. In {}: commit them or discard them \
+             (`git restore --staged --worktree -- <file>`), then resume the node. tod never stashes or discards work itself",
+            self.label,
+            self.branch,
+            self.behind,
+            self.files.join(", "),
+            self.repo
+        )
+    }
+}
+
+impl std::error::Error for UncommittedBlocksMerge {}
+
+/// The [`UncommittedBlocksMerge`] an error (or the context around it) carries.
+pub fn uncommitted_blocker(err: &anyhow::Error) -> Option<&UncommittedBlocksMerge> {
+    err.downcast_ref::<UncommittedBlocksMerge>()
+}
+
+/// Uncommitted paths in `repo`, submodules aside (each is its own repository).
+fn dirty_files(repo: &Workdir) -> Result<Vec<String>> {
+    let out = repo.git(&["status", "--porcelain", "--ignore-submodules=all"])?;
+    Ok(out
+        .lines()
+        .filter(|l| l.len() > 3)
+        .map(|l| {
+            let path = &l[3..];
+            path.rsplit_once(" -> ").map_or(path, |(_, to)| to).trim_matches('"').to_string()
+        })
+        .collect())
+}
+
+/// The uncommitted paths of `repo` that origin's branch also changed since the
+/// two diverged: the ones a merge cannot go over.
+fn merge_blockers(repo: &Workdir, branch: &str) -> Result<Vec<String>> {
+    let range = format!("HEAD...refs/remotes/origin/{branch}");
+    let theirs = repo.git(&["diff", "--name-only", &range])?;
+    let theirs: std::collections::HashSet<&str> = theirs.lines().collect();
+    Ok(dirty_files(repo)?.into_iter().filter(|f| theirs.contains(f.as_str())).collect())
+}
+
+/// Every repository of `dir` (itself and its submodules, on a branch) whose
+/// merge of origin's branch git would refuse over uncommitted files, from what
+/// was last fetched. Empty when none. Runs git: never on the UI thread.
+pub fn uncommitted_blockers(dir: &Workdir) -> Result<Vec<UncommittedBlocksMerge>> {
+    let mut found = Vec::new();
+    for repo in repos_deepest_first(dir)? {
+        let Some(branch) = worktree::current_branch(&repo) else { continue };
+        let tracking = format!("refs/remotes/origin/{branch}");
+        if repo.git(&["rev-parse", "--verify", "-q", &tracking]).is_err() {
+            continue;
+        }
+        let (_, behind) = ahead_behind(&repo, &branch)?;
+        if behind == 0 {
+            continue;
+        }
+        let files = merge_blockers(&repo, &branch)?;
+        if !files.is_empty() {
+            let label = if repo == *dir { format!("repository {repo}") } else { format!("submodule {repo}") };
+            found.push(UncommittedBlocksMerge { label, repo: repo.to_string(), branch, behind, files });
+        }
+    }
+    Ok(found)
 }
 
 /// After the superproject's HEAD moved (origin brought in by [`bring_in_origin`]),
@@ -2722,8 +2850,18 @@ pub fn sync_submodules_to_recorded(repo: &Workdir) -> Result<()> {
                     sub.git_output(&["checkout", "--quiet", "--detach", recorded])?
                 };
                 if !moved.status.success() {
+                    // Uncommitted edits git will not move over are named, with what to do (gap 176).
+                    let dirty = dirty_files(&sub).unwrap_or_default();
+                    let uncommitted = if dirty.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            " (uncommitted in {sub}: {}; commit them or discard them with `git restore --staged --worktree -- <file>`, then resume the node; tod never stashes or discards work itself)",
+                            dirty.join(", ")
+                        )
+                    };
                     bail!(
-                        "submodule {path} in {repo} could not be moved from {head} to {recorded}, the commit the merged branch records: {}",
+                        "submodule {path} in {repo} could not be moved from {head} to {recorded}, the commit the merged branch records: {}{uncommitted}",
                         String::from_utf8_lossy(&moved.stderr).trim()
                     );
                 }
@@ -3850,6 +3988,119 @@ mod tests {
         assert_eq!(git(&work, &["rev-parse", "HEAD"]), before, "the checkout is as it was");
         assert!(git(&work, &["status", "--porcelain"]).is_empty(), "the merge was aborted");
         assert!(!git(&remote, &["log", "--format=%s", "task/x"]).contains("our a"), "never force-pushed");
+    }
+
+    /// Origin has moved and a file it changed is edited, uncommitted, in the
+    /// checkout: git refuses the merge. That is a typed error naming the file
+    /// and the repository, never a stash or a discard, the same every time
+    /// until the file is dealt with, and a clean push once it is (gap 176).
+    #[test]
+    fn an_uncommitted_edit_that_blocks_the_merge_is_named_and_never_touched() {
+        let (tmp, remote, work) = unpushed_fixture();
+        let dir = Workdir::host(&work);
+        commit_file(&work, "a", "1", "node work");
+        push_branches(&dir).unwrap();
+        let other = tmp.path().join("other");
+        git(tmp.path(), &["clone", "-q", "-b", "task/x", &remote.to_string_lossy(), &other.to_string_lossy()]);
+        git(&other, &["config", "user.email", "o@example.com"]);
+        git(&other, &["config", "user.name", "o"]);
+        commit_file(&other, "a", "theirs", "their a");
+        git(&other, &["push", "-q", "origin", "task/x"]);
+        commit_file(&work, "b", "fix", "quick fix");
+        // The agent's staged edit, left uncommitted.
+        std::fs::write(work.join("a"), "stale staged edit").unwrap();
+        git(&work, &["add", "a"]);
+
+        for _ in 0..2 {
+            let err = push_branches(&dir).unwrap_err();
+            let blocker = uncommitted_blocker(&err).expect("typed, not a divergence");
+            assert_eq!(blocker.files, vec!["a".to_string()]);
+            let text = format!("{err:#}");
+            assert!(text.contains("blocked by uncommitted changes") && text.contains("a"), "{text}");
+            assert!(text.contains("commit them or discard them") && text.contains("repository"), "{text}");
+            assert!(!is_transient_push_error(&text), "asking again changes nothing: {text}");
+            assert_eq!(std::fs::read_to_string(work.join("a")).unwrap(), "stale staged edit", "work untouched");
+            assert!(git(&work, &["status", "--porcelain"]).contains("M  a"), "still staged");
+            assert!(git(&work, &["stash", "list"]).is_empty(), "never stashed");
+        }
+        let found = uncommitted_blockers(&dir).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].agent_note().contains("a") && found[0].agent_note().contains("commit it"), "{:?}", found[0]);
+
+        // The agent judged it stale and discarded it: the merge and push go through.
+        git(&work, &["restore", "--staged", "--worktree", "--", "a"]);
+        assert!(uncommitted_blockers(&dir).unwrap().is_empty());
+        push_branches(&dir).expect("clean once the file is dealt with");
+        assert!(git(&remote, &["log", "--format=%s", "task/x"]).contains("their a"));
+    }
+
+    /// The same for a submodule (ENG-2927: the edit was staged in `flagship`):
+    /// the error names the submodule's path, not the superproject.
+    #[test]
+    fn a_dirty_submodule_blocks_the_merge_and_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let git = |d: &Path, args: &[&str]| {
+            let mut all = vec!["-c", "protocol.file.allow=always"];
+            all.extend_from_slice(args);
+            git(d, &all)
+        };
+        let ident = |d: &Path| {
+            git(d, &["config", "user.email", "t@example.com"]);
+            git(d, &["config", "user.name", "t"]);
+            git(d, &["config", "protocol.file.allow", "always"]);
+        };
+        let sub_origin = root.join("sub.git");
+        let sub_seed = root.join("sub-seed");
+        let parent_origin = root.join("parent.git");
+        let parent_seed = root.join("parent-seed");
+        let work = root.join("work");
+        for d in [&sub_origin, &sub_seed, &parent_origin, &parent_seed] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        git(&sub_origin, &["init", "-q", "--bare", "-b", "main"]);
+        git(&sub_seed, &["init", "-q", "-b", "main"]);
+        ident(&sub_seed);
+        git(&sub_seed, &["commit", "-q", "--allow-empty", "-m", "a"]);
+        git(&sub_seed, &["remote", "add", "origin", &sub_origin.to_string_lossy()]);
+        git(&sub_seed, &["push", "-q", "origin", "main"]);
+        git(&parent_origin, &["init", "-q", "--bare", "-b", "main"]);
+        git(&parent_seed, &["init", "-q", "-b", "main"]);
+        ident(&parent_seed);
+        git(&parent_seed, &["submodule", "add", "-q", &sub_origin.to_string_lossy(), "flagship"]);
+        git(&parent_seed, &["commit", "-q", "-m", "add flagship"]);
+        git(&parent_seed, &["remote", "add", "origin", &parent_origin.to_string_lossy()]);
+        git(&parent_seed, &["push", "-q", "origin", "main"]);
+        git(root, &["clone", "-q", "--recurse-submodules", &parent_origin.to_string_lossy(), &work.to_string_lossy()]);
+        ident(&work);
+        let sub = work.join("flagship");
+        ident(&sub);
+        git(&work, &["checkout", "-q", "-b", "task/x"]);
+        git(&sub, &["checkout", "-q", "-b", "task/x"]);
+        commit_file(&sub, "part_matching.py", "1", "agent work");
+        git(&sub, &["push", "-q", "-u", "origin", "task/x"]);
+        // Someone else changes the same file on the submodule's branch.
+        let other = root.join("other");
+        git(root, &["clone", "-q", "-b", "task/x", &sub_origin.to_string_lossy(), &other.to_string_lossy()]);
+        ident(&other);
+        commit_file(&other, "part_matching.py", "theirs", "their change");
+        git(&other, &["push", "-q", "origin", "task/x"]);
+        // The node has a commit of its own on top, and a staged edit left over.
+        commit_file(&sub, "other.py", "x", "own commit");
+        std::fs::write(sub.join("part_matching.py"), "stale staged").unwrap();
+        git(&sub, &["add", "part_matching.py"]);
+
+        let dir = Workdir::host(&work);
+        let err = push_branches(&dir).unwrap_err();
+        let blocker = uncommitted_blocker(&err).expect("typed");
+        assert!(blocker.label.starts_with("submodule ") && blocker.label.contains("flagship"), "{blocker:?}");
+        assert_eq!(blocker.files, vec!["part_matching.py".to_string()]);
+        let text = format!("{err:#}");
+        assert!(text.contains("flagship") && text.contains("part_matching.py") && text.contains("commit them or discard"), "{text}");
+        let found = uncommitted_blockers(&dir).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].repo.contains("flagship"));
+        assert_eq!(std::fs::read_to_string(sub.join("part_matching.py")).unwrap(), "stale staged");
     }
 
     /// Seen live (shepherd gap 69, ENG-2157): Reset environment refused with

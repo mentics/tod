@@ -96,6 +96,37 @@ pub(crate) fn with_sent_back(fleet: &FleetStore, node: Uuid, opening: String) ->
     Ok(format!("{}\n\n{}", opening.trim_end(), section.trim_end()))
 }
 
+/// What the agent must clear before tod can bring origin's branch in and push:
+/// the uncommitted files git will not merge over, per repository (a submodule
+/// included), from [`tod_store::fleet::provision::uncommitted_blockers`]. `None`
+/// when nothing blocks, and when git cannot be read: the push itself then says
+/// so, this note is only a help (gap 176).
+pub(crate) fn uncommitted_notice(cwd: &Workdir) -> Option<String> {
+    let blockers = tod_store::fleet::provision::uncommitted_blockers(cwd).ok()?;
+    if blockers.is_empty() {
+        return None;
+    }
+    let mut out = String::from(
+        "# Uncommitted files are blocking the push\n\ntod could not bring the branch's newer commits from origin into this \
+         checkout, so it cannot push your work. Decide for each repository below, using your own judgment (a staged diff may be \
+         stale), before you go on:\n",
+    );
+    for blocker in &blockers {
+        out.push_str("\n- ");
+        out.push_str(&blocker.agent_note());
+    }
+    out.push_str("\n\nThen tod merges origin's commits in itself.\n");
+    Some(out)
+}
+
+/// `message` followed by [`uncommitted_notice`], when there is one.
+pub(super) fn with_uncommitted_notice(cwd: &Workdir, message: String) -> String {
+    match uncommitted_notice(cwd) {
+        Some(notice) => format!("{}\n\n{notice}", message.trim_end()),
+        None => message,
+    }
+}
+
 pub struct ImplementationProtocol;
 
 impl Protocol for ImplementationProtocol {
@@ -196,7 +227,8 @@ impl Protocol for ImplementationProtocol {
                 pull_requests: crate::pr_context::for_node(fleet, node_id),
             },
         )?;
-        with_sent_back(fleet, node_id, opening)
+        let opening = with_sent_back(fleet, node_id, opening)?;
+        Ok(with_uncommitted_notice(&cwd, opening))
     }
 
     /// A fresh session gets the same opening: the plan and obligations it
@@ -258,6 +290,14 @@ impl Protocol for ImplementationProtocol {
             // Steps closed and tests green are claims: the work must also be
             // on the branch, or it is lost with the checkout.
             if crate::lost_work::code_missing(turn.env.fleet, node)?.is_none() {
+                // Uncommitted files that block the merge of origin's branch are
+                // the agent's to commit or drop before the run can push (gap 176).
+                if let Some(notice) = self.cwd(turn.env).ok().and_then(|cwd| uncommitted_notice(&cwd)) {
+                    if let Some(done) = cap_or_stall(turn) {
+                        return Ok(done);
+                    }
+                    return Ok(Next::Continue { message: notice, reason: "uncommitted files block the push".to_string() });
+                }
                 return Ok(Next::Done(Stop::Complete));
             }
             if let Some(done) = cap_or_stall(turn) {

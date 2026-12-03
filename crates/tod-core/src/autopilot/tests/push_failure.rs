@@ -526,3 +526,69 @@ fn a_change_held_for_tod_s_review_is_not_pushed_by_the_runner() {
     assert_eq!(run_at_step(&mut hook, &fx), None);
     assert!(log_of(&outage.origin, "task/x").contains("the fix"), "pushed once nothing holds it");
 }
+
+/// Shepherd gap 176 (ENG-2927): origin's branch moved, and the agent left a
+/// staged edit to a file origin changed. The merge before the push is refused by
+/// git. At a step boundary that must not stop the run (Resume re-failed there
+/// before any agent turn, so the file was never committed): the run goes on to
+/// the agent's turn, whose opening names the file; at the run's end, with no turn
+/// to follow, it stops failed naming the file and the repository. Nothing is
+/// stashed or discarded.
+#[test]
+fn uncommitted_files_that_block_the_merge_hand_the_agent_a_turn_and_never_loop_the_run() {
+    let fx = setup();
+    let workspace = workspace_is_a_clone(&fx);
+    node_works_in(&fx, &workspace);
+    git_in(&workspace, &["commit", "-q", "--allow-empty", "-m", "the fix"]);
+    assert!(crate::autopilot::local::push_branch(&fx.fleet, fx.node).unwrap().is_none());
+    // Someone (tod's Update branch on GitHub) changes `a` on the branch.
+    let other = fx.root.join("other");
+    git_in(&fx.root, &["clone", "-q", "-b", "task/x", fx.root.join("origin.git").to_str().unwrap(), other.to_str().unwrap()]);
+    git_in(&other, &["config", "user.email", "o@example.com"]);
+    git_in(&other, &["config", "user.name", "o"]);
+    std::fs::write(other.join("a"), "theirs").unwrap();
+    git_in(&other, &["commit", "-qam", "their a"]);
+    git_in(&other, &["push", "-q", "origin", "task/x"]);
+    // The node has a commit of its own and a stale staged edit of `a`.
+    git_in(&workspace, &["commit", "-q", "--allow-empty", "-m", "own"]);
+    std::fs::write(workspace.join("a"), "stale staged edit").unwrap();
+    git_in(&workspace, &["add", "a"]);
+
+    let mut sink = |_: LocalEvent| {};
+    let mut boundary = hook(&fx, &mut sink);
+    // The step boundary, twice (a Resume is the second): neither stops the run.
+    for _ in 0..2 {
+        assert_eq!(run_at_step(&mut boundary, &fx), None, "an agent turn follows; the run is not stopped");
+    }
+    assert!(push_waits(&fx).is_empty(), "no failed push to retry: the files are the agent's");
+    let timeline = fx.fleet.read(|c| tod_store::node_timeline::TimelineRepo::new(c).list(fx.node)).unwrap();
+    let note = timeline.iter().find(|e| e.title.contains("uncommitted files block")).expect("said on the node");
+    assert!(note.failed && note.detail.contains("commit it"), "{note:?}");
+
+    // The agent's turn is told which files, where, and what to do.
+    let notice = crate::conversation::implement::uncommitted_notice(&tod_store::fleet::Workdir::host(&workspace)).expect("a notice");
+    assert!(notice.contains("workspace") && notice.contains(": a.") && notice.contains("commit it"), "{notice}");
+
+    // No turn to follow (the run's end): a stop that names the file and the repository.
+    let ended = push_at_run_end(&fx.fleet, fx.fleet.paths().root(), fx.node, Outcome::Done, false).unwrap();
+    // A refusal the branch's own state makes leaves the outcome alone and is the
+    // user's by the failed push wait, which carries the error.
+    assert_eq!(ended, Outcome::Done);
+    let waits = push_waits(&fx);
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert!(waits[0].exhausted(), "{:?}", waits[0]);
+    let reason = waits[0].last_error.clone().expect("the error is on the node");
+    assert!(reason.contains("blocked by uncommitted changes") && reason.contains("workspace"), "{reason}");
+    assert!(reason.contains("commit them or discard them") && reason.contains("a"), "{reason}");
+    // Nothing was stashed or discarded.
+    assert_eq!(std::fs::read_to_string(workspace.join("a")).unwrap(), "stale staged edit");
+    let stash = std::process::Command::new("git").arg("-C").arg(&workspace).args(["stash", "list"]).output().unwrap();
+    assert!(stash.stdout.is_empty(), "never stashed");
+
+    // The agent dealt with it: the next boundary merges origin in and pushes.
+    git_in(&workspace, &["restore", "--staged", "--worktree", "--", "a"]);
+    assert_eq!(run_at_step(&mut boundary, &fx), None);
+    assert!(push_waits(&fx).is_empty(), "the push went through and the failure ended");
+    assert!(crate::conversation::implement::uncommitted_notice(&tod_store::fleet::Workdir::host(&workspace)).is_none());
+    assert!(log_of(&fx.root.join("origin.git"), "task/x").contains("own"), "pushed");
+}
