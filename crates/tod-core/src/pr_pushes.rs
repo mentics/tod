@@ -13,7 +13,8 @@
 //! `PrFeed::pushed_head`) and records each new one (`tod_store::pr_pushes`):
 //! the first seen in a `pr_draft` stay as its baseline, one tod expected
 //! (`expected`: the push turn's local head, GitHub's Update branch) or one its
-//! review cleared as accounted for, and anything else as **unreviewed**, with
+//! review cleared as accounted for, tod's own merge of origin's branch into the
+//! checkout ([`is_bring_in_merge`]), and anything else as **unreviewed**, with
 //! the turn it appeared around, a failed note in the node's Activity, and the
 //! journey's `DataChanged` row. In `pr_draft` the autopilot then reviews that
 //! head at once ([`review_owed_now`]); there is no `pre-push` hook.
@@ -113,6 +114,12 @@ pub fn check(
             VERDICT_TOD
         } else if cleared.contains(&head) {
             VERDICT_REVIEWED
+        } else if is_bring_in_merge(fleet, node, pr, &head, expected.iter().chain(cleared.iter()))? {
+            // tod's own merge of origin's branch into the checkout before a
+            // push (`provision::bring_in_origin`, in the app's push and the
+            // supervisor's): nothing but the reviewed head and what origin
+            // already had, so no review is owed and it is tod's own push.
+            VERDICT_TOD
         } else {
             VERDICT_UNREVIEWED
         };
@@ -140,6 +147,47 @@ pub fn check(
         fleet.writer().flush()?;
     }
     Ok(Ok(unreviewed))
+}
+
+/// Whether `head` is the merge tod made when it brought origin's branch into
+/// the node's checkout before a push (`tod_store::fleet::provision::bring_in_origin`,
+/// which both the app's push and the supervisor's `push_repo` use) and adds
+/// nothing a review owes a look: a merge commit of exactly two parents whose
+/// first is a head already covered (`covered`: pushed by tod, or cleared by its
+/// review), whose message is git's for merging the remote-tracking branch (so
+/// its second parent is a commit origin already has, never a local one), and
+/// that holds no change of its own (`git show --cc` is empty: a merge that
+/// resolved a conflict shows what it chose). Anything else, including a head
+/// the checkout does not have, is not one. Only asked of a head that would
+/// otherwise be unreviewed.
+fn is_bring_in_merge<'a>(
+    fleet: &FleetStore,
+    node: Uuid,
+    pr: &NodePr,
+    head: &str,
+    covered: impl Iterator<Item = &'a String>,
+) -> Result<bool> {
+    let Some(cwd) = tod_store::fleet::provision::launch_cwd_if_made(fleet, &node.to_string())? else {
+        return Ok(false);
+    };
+    let dir = crate::pr_draft_review::repo_dir(&cwd, &pr.owner, &pr.repo)?;
+    let object = format!("{head}^{{commit}}");
+    if !dir.git_output(&["cat-file", "-e", &object])?.status.success() {
+        return Ok(false);
+    }
+    let parents = dir.git(&["rev-list", "--parents", "-n1", head])?;
+    let ids: Vec<&str> = parents.split_whitespace().collect();
+    let [_, first, _second] = ids.as_slice() else {
+        return Ok(false);
+    };
+    if !covered.into_iter().any(|c| c == first) {
+        return Ok(false);
+    }
+    let subject = dir.git(&["log", "-1", "--format=%s", head])?;
+    if !subject.starts_with("Merge remote-tracking branch 'origin/") {
+        return Ok(false);
+    }
+    Ok(dir.git(&["show", "--cc", "--format=", head])?.is_empty())
 }
 
 /// Records that tod's own fixer commit `head` (the pull request's `pr`, which
