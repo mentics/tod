@@ -357,52 +357,41 @@ fn the_stay_time_restarts_where_its_sessions_do() {
     assert_eq!(saved.elapsed(), Duration::from_millis(12 * HOUR_MS), "the run's time is kept");
 }
 
+/// A run whose first turn is held open for 1.5s on a request, with a budget
+/// of 0.4s, with the request filed under `protocol`.
+fn held_run(protocol: Option<&str>) -> (Outcome, Duration) {
+    let fx = setup();
+    let mut agent = FakeAgent::new(&fx.fleet);
+    agent.hold = Some((Duration::from_millis(1500), protocol.map(str::to_string), fx.node));
+    let budget = Budget {
+        max_duration: Duration::from_millis(400),
+        max_run_duration: Duration::from_millis(400),
+        ..Budget::default()
+    };
+    let mut pilot = autopilot(&fx, budget).with_poll_interval(Duration::from_millis(20));
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    (outcome, pilot.state().elapsed())
+}
+
 /// Gap 158: ENG-3095 stopped on "budget spent: 16h of work in verifying"
 /// with sessions that add up to half an hour: a session left open on a
 /// request for the user (triage escalated it and the operator answered five
-/// and a half hours later) counted as working the whole time. Time waiting on
-/// a person is not worked; time after the answer is.
+/// and a half hours later) counted as working the whole time. A turn held
+/// open on its own request, through the real poll loop, is not charged.
 #[test]
-fn hours_waiting_on_a_request_do_not_spend_the_time_budget() {
-    let fx = bare();
-    let mut pilot = autopilot(&fx, Budget { max_duration: Duration::from_millis(10 * HOUR_MS), ..Budget::default() });
-    pilot.state.session_counts.stay_state = "verifying".into();
-    pilot.state.active_ms = 30 * 60 * 1000;
-    pilot.state.begin_active();
-    // No request: the poll leaves the stretch running.
-    pilot.account_for_waiting(&fx.fleet).unwrap();
-    assert!(pilot.state.active_since_ms.is_some());
-    fx.fleet
-        .interview(
-            ACTOR_USER,
-            InterviewCommand::AskDecision {
-                node_id: fx.node,
-                conversation_id: None,
-                protocol: None,
-                decision: tod_store::decisions::NewDecision {
-                    question: "Which database?".into(),
-                    options: vec!["SQLite".into(), "Postgres".into()],
-                    ..Default::default()
-                },
-            },
-        )
-        .unwrap();
-    // The request waits: the stretch is closed, so the hours that follow add
-    // nothing. Six hours pass (the clock is the saved total's only input).
-    pilot.account_for_waiting(&fx.fleet).unwrap();
-    assert_eq!(pilot.state.active_since_ms, None);
-    let at_request = pilot.state.elapsed();
-    assert_eq!(pilot.state.elapsed(), at_request, "no stretch is running");
-    // The answer comes in: work counts again, from now.
-    let d = bot_free_decision(&fx);
-    crate::lifecycle::send_back::answer_decision(&fx.fleet, d, Some(1), None).unwrap();
-    pilot.account_for_waiting(&fx.fleet).unwrap();
-    assert!(pilot.state.active_since_ms.is_some());
-    // A short turn after six hours of waiting is not over budget.
-    pilot.state.active_ms = at_request.as_millis() as u64 + 5 * 60 * 1000;
-    assert_eq!(pilot.over_budget_in("verifying"), None);
+fn a_turn_held_open_on_its_own_request_does_not_spend_the_time_budget() {
+    let (outcome, elapsed) = held_run(None);
+    assert!(!matches!(outcome, Outcome::BudgetExhausted { .. }), "{outcome:?}");
+    assert!(elapsed < Duration::from_millis(1200), "the 1.5s wait was counted: {elapsed:?}");
 }
 
-fn bot_free_decision(fx: &Fixture) -> Uuid {
-    fx.fleet.read(|conn| Ok(DecisionRepo::new(conn).list_pending_for_node(fx.node)?)).unwrap().remove(0).id
+/// The other half: a request the run works beside (a silent bot's question)
+/// does not stop the clock, so a turn that keeps working is still charged and
+/// stopped by the budget.
+#[test]
+fn a_turn_beside_a_bot_silence_request_is_still_charged_to_the_budget() {
+    let (outcome, _) = held_run(Some(crate::bot_silence::PROTOCOL));
+    assert!(matches!(outcome, Outcome::BudgetExhausted { .. }), "{outcome:?}");
+    let (outcome, _) = held_run(Some(crate::check_unrelated::PROTOCOL));
+    assert!(matches!(outcome, Outcome::BudgetExhausted { .. }), "{outcome:?}");
 }

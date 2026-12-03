@@ -3859,16 +3859,28 @@ impl Autopilot {
     }
 
     /// Time spent waiting on a person is not time worked. Called on every
-    /// poll of a running conversation: while the node holds a request waiting
-    /// on the user (a pending decision, a permission nobody granted, an
-    /// escalated triage question) the working stretch is closed, and it opens
-    /// again when the answer is in. Without this a session left open on an
-    /// answer for hours spent the time budget (gap 158: 16h "worked" in a stay
-    /// whose sessions add up to 30 minutes). The budget still counts a loop of
-    /// real sessions, which never waits on one.
-    fn account_for_waiting(&mut self, fleet: &FleetStore) -> Result<()> {
+    /// poll of a running conversation with the conversations in flight: while
+    /// the turn is held on a request for the user (a pending decision filed
+    /// by one of them, or an escalated triage request linked to one) the
+    /// working stretch is closed, and it opens again when the answer is in.
+    /// Without this a session left open on an answer for hours spent the time
+    /// budget (gap 158: 16h "worked" in a stay whose sessions add up to 30
+    /// minutes). Requests the run works beside (a silent bot's question, a
+    /// claim a check is unrelated) and requests of other conversations do not
+    /// stop the clock, so a loop of real turns is still charged.
+    fn account_for_waiting(&mut self, fleet: &FleetStore, running: &[Uuid]) -> Result<()> {
         let node = self.node;
-        let waiting = fleet.read(|conn| Ok(!DecisionRepo::new(conn).list_pending_for_node(node)?.is_empty()))?;
+        let waiting = fleet.read(|conn| {
+            Ok(DecisionRepo::new(conn).list_pending_for_node(node)?.iter().any(|d| {
+                let beside = matches!(
+                    d.protocol.as_deref(),
+                    Some(p) if p == crate::bot_silence::PROTOCOL || p == crate::check_unrelated::PROTOCOL
+                );
+                !beside
+                    && (d.conversation_id.is_some_and(|c| running.contains(&c))
+                        || d.triage_conversation_id.is_some_and(|c| running.contains(&c)))
+            }))
+        })?;
         if waiting {
             if self.state.active_since_ms.is_some() {
                 self.state.end_active();
@@ -4169,7 +4181,7 @@ impl Autopilot {
                     answered = Some(request.title);
                 }
             }
-            self.account_for_waiting(fleet)?;
+            self.account_for_waiting(fleet, &conversation_id.into_iter().collect::<Vec<_>>())?;
             if let Some(limit) = self.over_time_budget() {
                 driver.cancel(fleet, agent)?;
                 return Ok(Some(Outcome::BudgetExhausted { limit }));
@@ -4366,7 +4378,8 @@ impl Autopilot {
                     }
                 }
             }
-            self.account_for_waiting(fleet)?;
+            let running: Vec<Uuid> = lanes.iter().filter_map(Lane::id).collect();
+            self.account_for_waiting(fleet, &running)?;
             if let Some(limit) = self.over_time_budget() {
                 cancel_lanes(fleet, agent, &mut lanes)?;
                 return Ok(Some(Outcome::BudgetExhausted { limit }));

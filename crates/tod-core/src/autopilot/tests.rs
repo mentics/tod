@@ -80,6 +80,11 @@ struct FakeAgent {
     /// Called with what a pull request turn was sent, before the mock plays
     /// it: what the agent does to the checkout and on GitHub.
     pr_hook: Option<PrHook>,
+    /// Every turn stays in flight this long and files a pending request
+    /// (with this protocol) on this node as the turn's own conversation: an
+    /// agent held open on a question.
+    hold: Option<(Duration, Option<String>, Uuid)>,
+    started: HashMap<RunId, std::time::Instant>,
 }
 
 type PrHook = Arc<dyn Fn(&str) + Send + Sync>;
@@ -112,6 +117,8 @@ impl FakeAgent {
             broken_ask_result: Default::default(),
             log: Default::default(),
             pr_hook: None,
+            hold: None,
+            started: HashMap::new(),
         }
     }
 
@@ -393,6 +400,25 @@ impl AgentProvider for FakeAgent {
             shared.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         self.runs.insert(id, state);
+        if let Some((_, protocol, node)) = self.hold.clone() {
+            self.started.insert(id, std::time::Instant::now());
+            let conversation = turn.key.strip_prefix("conversation-").and_then(|k| Uuid::parse_str(k).ok());
+            self.fleet
+                .interview(
+                    ACTOR_USER,
+                    InterviewCommand::AskDecision {
+                        node_id: node,
+                        conversation_id: conversation,
+                        protocol,
+                        decision: tod_store::decisions::NewDecision {
+                            question: "Held?".into(),
+                            options: vec!["Yes".into(), "No".into()],
+                            ..Default::default()
+                        },
+                    },
+                )
+                .unwrap();
+        }
         Ok(AgentRunHandle { id })
     }
 
@@ -413,6 +439,11 @@ impl AgentProvider for FakeAgent {
     }
 
     fn poll_run(&mut self, id: RunId) -> Option<AgentRunState> {
+        if let (Some((hold, _, _)), Some(at)) = (&self.hold, self.started.get(&id))
+            && at.elapsed() < *hold
+        {
+            return Some(AgentRunState::InFlight(None));
+        }
         self.runs.get(&id).cloned()
     }
 
