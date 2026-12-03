@@ -236,14 +236,15 @@ pub fn classify(live: &[LivePr], c: &Ctx<'_>) -> Classification {
     let own_review = c.own_review_owed || waits.iter().any(|w| matches!(w, Wait::OwnReview { .. }));
     // A base that moved: tod merges it in on GitHub before any agent turn, so
     // an agent never merges a base that only moved; otherwise at most every
-    // housekeeping gap, in `pr_draft` or once a person approved. Not while
+    // housekeeping gap, in `pr_draft`; once a person approved, at once (gap 174:
+    // the gate asks it up to date, so it is not housekeeping). Not while
     // checks run (a new head would restart them).
     if !running {
         let gap_due = c.now_ms >= c.base_updated_at_ms + c.housekeeping_gap_ms;
         let other_work = any_non_behind || !work.is_empty() || own_review;
         for p in &open {
             let a = &p.assessment;
-            if a.behind() && !a.conflicted() && (other_work || (gap_due && (c.before_review || a.human_review == HumanReview::Approved))) {
+            if a.behind() && !a.conflicted() && (other_work || a.human_review == HumanReview::Approved || (gap_due && c.before_review)) {
                 api.push(ApiAction::UpdateBranch { pr: pr_readiness::pr_label(&p.pr) });
             }
         }

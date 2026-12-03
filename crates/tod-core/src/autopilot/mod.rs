@@ -1917,6 +1917,18 @@ impl Autopilot {
         {
             return Ok(Some(outcome));
         }
+        // Behind its base is never a person's: tod merges the base in itself
+        // (`update_branches`), so when that did not happen this round (a
+        // change held for review, checks running) the node waits and looks
+        // again, never stops for a person (gap 174).
+        if !gate.clear()
+            && from == "pr_review"
+            && gate.failing().all(|c| c.criterion.slug == tod_store::outline::repos::gate::PR_APPROVED_UP_TO_DATE_SLUG)
+        {
+            hook.waiting(None, None);
+            let what = "the pull request to be brought up to date with its base branch by tod".to_string();
+            return Ok(Some(self.wait_until(fleet, state::now_ms() + self.pr_poll.as_millis() as i64, what)?));
+        }
         if !gate.clear() {
             let failing: Vec<String> = gate
                 .failing()
@@ -3367,8 +3379,9 @@ impl Autopilot {
     ///
     /// When: before any other work goes to the agent, so the agent never
     /// merges a base that only moved; otherwise at most every housekeeping gap,
-    /// in `pr_draft`, or in `pr_review` once a person approved (merging needs
-    /// it up to date, and the person's review is not disturbed before that).
+    /// in `pr_draft`; in `pr_review` as soon as a person approved, with no gap
+    /// (merging needs it up to date and the gate asks it; the person's review
+    /// is not disturbed before that).
     /// Not while a change the agent made is waiting for tod's review or its
     /// push (`AutopilotState::pr_change`). Each update is noted on the node's
     /// Activity. A failed update, or one GitHub does not show within two
@@ -3396,7 +3409,12 @@ impl Autopilot {
         let now = state::now_ms();
         let gap_due = now >= self.state.loops.pr_base_updated_at_ms + self.housekeeping_gap.as_millis() as i64;
         let wanted = |p: &&pr_readiness::LivePr| {
-            other_work || (gap_due && (before_review || p.assessment.human_review == HumanReview::Approved))
+            // Approved and behind: merging needs it up to date and the gate
+            // (`pr-approved.up-to-date`) fails on it, so it is not housekeeping
+            // to space out by the gap (gap 174): a node that sat on an approved,
+            // behind pull request stopped for a person, or waited for a review
+            // it already had.
+            other_work || p.assessment.human_review == HumanReview::Approved || (gap_due && before_review)
         };
         let behind: Vec<&pr_readiness::LivePr> = behind.into_iter().filter(wanted).collect();
         if behind.is_empty() {

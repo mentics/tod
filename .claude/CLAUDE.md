@@ -321,7 +321,7 @@ approved` criteria (`pr-approved.up-to-date`, `.threads-resolved`,
 tod merges the base in on GitHub itself, as its Update branch button does
 (`Autopilot::update_branches`, noted on the node's Activity), before any
 other work goes to the agent, else at most every housekeeping gap in
-`pr_draft` (in `pr_review` only once approved); no review, checks or turn
+`pr_draft` (in `pr_review` once approved, at once with no gap: the gate asks it up to date, gap 174); no review, checks or turn
 follow. Tests replace GitHub with
 `pr_readiness::set_feed_override`.
 

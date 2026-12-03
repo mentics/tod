@@ -806,6 +806,10 @@ fn check_in_review(fleet: &FleetStore, node: uuid::Uuid, data_root: &std::path::
                 cancel_github_waits(fleet, node)?;
                 Ok(GithubCheck::Clear)
             }
+            // An approved pull request that is only behind its base is tod's
+            // to update (`Autopilot::update_branches`), not a wait for a
+            // review it already has (gap 174): the run goes on to do it.
+            api_work::Classification::ApiOnly(_) => Ok(GithubCheck::NothingToWaitOn),
             _ => {
                 // Only a person's review is missing.
                 let (spec, what) = review_wait_of(&live);

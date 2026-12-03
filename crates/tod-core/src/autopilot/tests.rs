@@ -6973,3 +6973,59 @@ fn tods_bring_in_merge_of_origins_branch_is_not_an_unreviewed_push() {
         assert_eq!(failed_notes(&fx).is_empty(), !flagged, "{case}: {:?}", failed_notes(&fx));
     }
 }
+
+/// Gap 174 (ENG-3557): an approved pull request that is only behind its base
+/// (no conflict) is updated by tod at once, whatever the housekeeping gap, and
+/// the node never waits for "a review" it already has nor stops for a person
+/// over "behind its base".
+#[test]
+fn an_approved_pull_request_behind_its_base_is_updated_by_tod_not_waited_on() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct ApprovedBehind {
+        behind: std::sync::Mutex<bool>,
+        updates: AtomicUsize,
+    }
+    impl crate::pr_readiness::PrFeed for ApprovedBehind {
+        fn viewer_login(&self) -> Result<String, String> {
+            Ok("tod-test-user".to_string())
+        }
+        fn snapshot(&self, pr: &tod_store::github::NodePr) -> Result<tod_store::github::PrSnapshot, String> {
+            let mut snap = AwaitingReview.snapshot(pr)?;
+            snap.status.mergeable_state = Some("clean".into());
+            snap.status.behind_by = Some(if *self.behind.lock().unwrap() { 4 } else { 0 });
+            snap.status.head_sha = Some(format!("head{}", self.updates.load(Ordering::SeqCst)));
+            snap.status.base_ref = Some("main".into());
+            snap.reviews = vec![tod_store::github::PrReview {
+                author: Some("sunnyp06".into()),
+                submitted_at: "2026-11-24T17:26:52Z".into(),
+                state: "APPROVED".into(),
+                body: String::new(),
+            }];
+            Ok(snap)
+        }
+        fn update_branch(&self, _: &tod_store::github::NodePr) -> Result<crate::pr_readiness::BaseMerge, String> {
+            self.updates.fetch_add(1, Ordering::SeqCst);
+            *self.behind.lock().unwrap() = false;
+            Ok(crate::pr_readiness::BaseMerge::Merged)
+        }
+    }
+    // The observing look (the run's own hold, Check now) is no wait for a review.
+    let fx = bare();
+    retire_outside_criteria(&fx);
+    let feed = Arc::new(ApprovedBehind { behind: std::sync::Mutex::new(true), updates: AtomicUsize::new(0) });
+    crate::pr_readiness::set_feed_override(Some(feed.clone()));
+    linked_to_prs(&fx, "pr_review", &["https://github.com/acme/app/pull/42"]);
+    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(!matches!(found, super::GithubCheck::Waiting { .. }), "approved, so no review to wait for: {found:?}");
+    assert_eq!(feed.updates.load(Ordering::SeqCst), 0, "an observing look does not act");
+
+    // The run updates it, though the last update was a moment ago.
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO).with_housekeeping_gap(Duration::from_secs(3600));
+    pilot.state.loops.pr_base_updated_at_ms = state::now_ms();
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    assert_eq!(feed.updates.load(Ordering::SeqCst), 1, "{outcome:?}");
+    assert!(!matches!(outcome, Outcome::NeedsHuman { reason: NeedsHuman::FailingCriteria { .. } }), "{outcome:?}");
+    assert!(!matches!(&outcome, Outcome::Waiting { what, .. } if what.contains("a review")), "{outcome:?}");
+    assert_eq!(agent.turns, 0, "no agent turn for a base that only moved");
+}
