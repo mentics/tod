@@ -307,7 +307,7 @@ pub struct Passed {
     /// Nodes stopped as a failure of the incident's own cause, brought under
     /// it by this pass (gap 157): the caller rewrites each one's run state as
     /// a wait.
-    pub adopted: Vec<Uuid>,
+    pub adopted: Vec<(Uuid, String)>,
 }
 
 /// Every write, run on the fleet writer.
@@ -994,18 +994,20 @@ fn requires_proof(incident: &Incident) -> bool {
     incident.signature == "auth:agent"
 }
 
-/// An agent turn of `node` finished without an error: the agent is signed in.
-/// It resolves an open `auth:agent` incident whose probe `node` is (gap 157);
-/// every other node's success is no evidence about the probe.
+/// An agent turn of a local `node` finished without an error: this machine's
+/// agent is signed in (gap 157), whichever node it was, probe or not. Every
+/// open `auth:agent` incident resolves. A cloud node's turn proves nothing
+/// here (its sandbox has its own login; its probe keeps the grace).
 pub fn agent_ok(conn: &Connection, node: Uuid, now: i64) -> Result<Vec<Uuid>> {
-    let probed: Vec<Uuid> = {
-        let mut stmt = conn.prepare(
-            "SELECT id FROM incidents WHERE probe_node = ?1 AND status != 'resolved' AND signature = 'auth:agent'",
-        )?;
-        let rows = stmt.query_map(params![uuid_to_blob(node)], |r| blob_to_uuid_sql(&r.get::<_, Vec<u8>>(0)?))?;
+    if is_cloud_node(conn, node) {
+        return Ok(Vec::new());
+    }
+    let open: Vec<Uuid> = {
+        let mut stmt = conn.prepare("SELECT id FROM incidents WHERE status != 'resolved' AND signature = 'auth:agent' AND notice = 0")?;
+        let rows = stmt.query_map([], |r| blob_to_uuid_sql(&r.get::<_, Vec<u8>>(0)?))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    for incident in &probed {
+    for incident in &open {
         conn.execute(
             "UPDATE incident_nodes SET resumed_at = COALESCE(resumed_at, ?3), consumed_at = COALESCE(consumed_at, ?3), release_at = NULL
              WHERE incident_id = ?1 AND node_id = ?2",
@@ -1013,7 +1015,7 @@ pub fn agent_ok(conn: &Connection, node: Uuid, now: i64) -> Result<Vec<Uuid>> {
         )?;
         resolve(conn, *incident, now)?;
     }
-    Ok(probed)
+    Ok(open)
 }
 
 /// An agent-filed `broken` or `access` request carrying `error`. If an open
@@ -1285,9 +1287,9 @@ fn repark(conn: &Connection, node: Uuid, now: i64) -> Result<()> {
     )?;
     conn.execute(
         "UPDATE incidents SET probe_node = NULL, probe_started_at = NULL,
-             probe_attempts = probe_attempts + 1, next_probe_at = ?2 + (?3 << MIN(probe_attempts + 1, 5))
+             probe_attempts = probe_attempts + 1, next_probe_at = ?2 + MIN(?3 << MIN(probe_attempts + 1, 5), ?4)
          WHERE probe_node = ?1 AND status != 'resolved'",
-        params![uuid_to_blob(node), now, PROBE_FIRST_MS],
+        params![uuid_to_blob(node), now, PROBE_FIRST_MS, PROBE_MAX_MS],
     )?;
     Ok(())
 }
@@ -1407,7 +1409,16 @@ pub fn pass(conn: &Connection, now: i64) -> Result<Passed> {
             && now - started >= if is_cloud_node(conn, probe) { CLOUD_PROBE_GRACE_MS } else { PROBE_GRACE_MS }
         {
             if requires_proof(&incident) && !is_cloud_node(conn, probe) {
-                repark(conn, probe, now)?;
+                // A real turn can run longer than the grace: while the probe
+                // node still holds a live activity lease it is running, not
+                // timed out; its finished turn is the proof.
+                let running = crate::activity::ActivityRepo::new(conn)
+                    .list_for_nodes(&[probe])?
+                    .iter()
+                    .any(|l| l.is_live(now));
+                if !running {
+                    repark(conn, probe, now)?;
+                }
             } else {
                 resolve(conn, incident.id, now)?;
                 out.resolved.push(incident.id);
@@ -1496,7 +1507,7 @@ pub fn pass(conn: &Connection, now: i64) -> Result<Passed> {
 /// Nodes whose local run stopped as a failure with this incident's own
 /// signature (the sign-in text) are parked under it rather than left as a
 /// separate failed stop each (gap 157).
-fn adopt_failed_stops(conn: &Connection, incident: &Incident, now: i64) -> Result<Vec<Uuid>> {
+fn adopt_failed_stops(conn: &Connection, incident: &Incident, now: i64) -> Result<Vec<(Uuid, String)>> {
     let mut adopted = Vec::new();
     for row in crate::run_state::list_stopped(conn)? {
         if row.writer != "local" || row.reason_kind != "failed" {
@@ -1514,7 +1525,13 @@ fn adopt_failed_stops(conn: &Connection, incident: &Incident, now: i64) -> Resul
             continue;
         }
         park_row(conn, incident.id, row.node_id, "an agent turn", now)?;
-        adopted.push(row.node_id);
+        // The node's own failure text stays on record (never hidden).
+        add_sample(
+            conn,
+            incident,
+            Sample { node: row.node_id, at: now, operation: "an agent turn".into(), error: clip(&row.reason_text) },
+        )?;
+        adopted.push((row.node_id, row.reason_text.clone()));
     }
     Ok(adopted)
 }

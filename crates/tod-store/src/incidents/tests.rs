@@ -482,10 +482,7 @@ mod agent_login {
         let (_dir, conn, n) = setup(2);
         let (id, _) = open(&conn, &n);
         let probe = pass(&conn, PROBE_FIRST_MS).unwrap().resumed[0];
-        // Another node's finished turn is no proof about the probe.
         let other = if probe == n[0] { n[1] } else { n[0] };
-        assert!(agent_ok(&conn, other, PROBE_FIRST_MS + 1).unwrap().is_empty());
-        assert!(get(&conn, id).unwrap().unwrap().is_open());
         // A GitHub read going through is none either.
         node_ok(&conn, probe, PROBE_FIRST_MS + 2).unwrap();
         assert!(get(&conn, id).unwrap().unwrap().is_open());
@@ -500,6 +497,48 @@ mod agent_login {
         }
         assert_eq!(resumed, vec![other]);
         assert!(parking_for_nodes(&conn, &n).unwrap().is_empty());
+    }
+
+    #[test]
+    fn another_local_nodes_finished_turn_resolves_it() {
+        let (_dir, conn, n) = setup(3);
+        let (id, _) = open(&conn, &n[..2]);
+        assert_eq!(agent_ok(&conn, n[2], MIN).unwrap(), vec![id]);
+        assert_eq!(get(&conn, id).unwrap().unwrap().status, STATUS_RESOLVED);
+    }
+
+    #[test]
+    fn a_probe_whose_turn_runs_past_the_grace_is_not_timed_out_and_resolves_when_it_finishes() {
+        let (_dir, conn, n) = setup(2);
+        let (id, _) = open(&conn, &n);
+        let at = PROBE_FIRST_MS;
+        let probe = pass(&conn, at).unwrap().resumed[0];
+        crate::activity::ActivityRepo::new(&conn).start(Uuid::new_v4(), probe, "implement", "daemon", at).unwrap();
+        // Past the grace, the lease still live: not reparked.
+        let t = at + PROBE_GRACE_MS + 1_000;
+        crate::activity::ActivityRepo::new(&conn).list_for_nodes(&[probe]).unwrap().iter().for_each(|l| {
+            crate::activity::ActivityRepo::new(&conn).beat(l.id, t).unwrap();
+        });
+        pass(&conn, t).unwrap();
+        let incident = get(&conn, id).unwrap().unwrap();
+        assert_eq!((incident.probe_node, incident.probe_attempts), (Some(probe), 0));
+        assert_eq!(agent_ok(&conn, probe, t + MIN).unwrap(), vec![id]);
+        assert_eq!(get(&conn, id).unwrap().unwrap().status, STATUS_RESOLVED);
+    }
+
+    #[test]
+    fn the_backoff_of_failed_probes_never_passes_thirty_minutes() {
+        let (_dir, conn, n) = setup(2);
+        let (id, _) = open(&conn, &n);
+        let mut now = PROBE_FIRST_MS;
+        for _ in 0..8 {
+            pass(&conn, now).unwrap();
+            now += PROBE_GRACE_MS;
+            pass(&conn, now).unwrap();
+            let i = get(&conn, id).unwrap().unwrap();
+            assert!(i.next_probe_at.unwrap() - now <= PROBE_MAX_MS, "{i:?}");
+            now = i.next_probe_at.unwrap();
+        }
     }
 
     #[test]
@@ -546,7 +585,9 @@ mod agent_login {
         )
         .unwrap();
         let passed = pass(&conn, MIN).unwrap();
-        assert_eq!(passed.adopted, vec![n[2]]);
+        assert_eq!(passed.adopted.iter().map(|(n, _)| *n).collect::<Vec<_>>(), vec![n[2]]);
+        let kept = get(&conn, id).unwrap().unwrap().samples;
+        assert!(kept.iter().any(|s| s.node == n[2] && s.error.contains("not signed in")), "the original error survives: {kept:?}");
         assert_eq!(parking_of(&conn, n[2]).unwrap().unwrap().incident_id, id);
         assert!(pass(&conn, 2 * MIN).unwrap().adopted.is_empty(), "adopted once");
     }

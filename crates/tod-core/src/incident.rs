@@ -324,12 +324,20 @@ pub fn tick(fleet: &FleetStore) -> Result<Passed> {
     }
     // Nodes stopped as failures of this very cause are parked under the
     // incident now: their run reads as a wait, not a failed stop.
-    for node in &passed.adopted {
+    for (node, original) in &passed.adopted {
+        // Only while nothing has moved the node since the pass adopted it: still
+        // parked, and its run state still the failed stop it was.
+        let still_stopped = fleet
+            .read(|conn| tod_store::run_state::get(conn, *node))?
+            .is_some_and(|row| row.phase == tod_store::run_state::Phase::Stopped && row.reason_text == *original);
+        if !still_stopped {
+            continue;
+        }
         if let Some(parking) = parking_unchecked(fleet, *node)? {
             crate::run_state::record(
                 fleet,
                 *node,
-                crate::run_state::waiting_outside(&parked_text(&parking)),
+                crate::run_state::waiting_outside(&format!("{}. It had stopped: {original}", parked_text(&parking))),
                 crate::run_state::LOCAL_WRITER,
             )?;
         }
