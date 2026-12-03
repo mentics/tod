@@ -70,6 +70,9 @@ struct FakeAgent {
     quick_fix_writes: Option<(PathBuf, String)>,
     /// The small-change reviewer records a finding.
     small_review_finds: bool,
+    /// Called when a small-change review turn plays (before tod pushes what it
+    /// reviewed): what happens on GitHub or in the checkout meanwhile.
+    small_review_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Every node turn fails with this error (the agent run, not the change).
     fail_turns: Option<String>,
     /// The provider refuses to start a turn at all (a launch that fails).
@@ -114,6 +117,7 @@ impl FakeAgent {
             fix_writes: None,
             quick_fix_writes: None,
             small_review_finds: false,
+            small_review_hook: None,
             fail_turns: None,
             send_error: None,
             broken_ask: None,
@@ -329,6 +333,16 @@ impl FakeAgent {
                     },
                 })?;
                 *self.broken_ask_result.lock().unwrap() = Some(result);
+            }
+            if let Some(hook) = &self.small_review_hook {
+                let protocol = self.fleet.read(|conn| {
+                    Ok(tod_store::conversation::ConversationRepo::new(conn)
+                        .get(conversation.parse()?)?
+                        .map(|c| c.protocol))
+                })?;
+                if protocol == Some(tod_store::conversation::ProtocolKind::SmallReview) {
+                    hook();
+                }
             }
             if self.small_review_finds {
                 let protocol = self.fleet.read(|conn| {

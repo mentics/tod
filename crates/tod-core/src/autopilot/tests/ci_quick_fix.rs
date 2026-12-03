@@ -201,3 +201,44 @@ fn a_small_review_finding_blocks_the_push_and_the_full_review_takes_the_commit()
     let findings = ci.fx.fleet.read(|conn| Ok(tod_store::review::ReviewRepo::new(conn).list_for_node(ci.fx.node)?)).unwrap();
     assert!(findings.iter().any(|f| f.summary.contains("small review")), "{findings:?}");
 }
+
+/// Gap 176: the quick fix's push is blocked by an uncommitted file that origin's
+/// branch also changed. The commit stays local, recorded with its verdict
+/// (small-reviewed, so it is neither adopted as a held change nor reviewed
+/// again), the node says it was not pushed, and once the file is dealt with the
+/// next push of the branch sends it.
+#[test]
+fn a_ci_quick_fix_blocked_by_uncommitted_files_is_kept_recorded_and_pushed_once_they_clear() {
+    let ci = ci_node(true);
+    let mut agent = FakeAgent::new(&ci.fx.fleet);
+    agent.quick_fix_writes = Some((ci.workspace.join("lint.txt"), "fixed".into()));
+    // While the small review runs: someone changes `a` on the branch, and a stale
+    // staged edit of `a` is left in the checkout.
+    let (workspace, origin) = (ci.workspace.clone(), ci.fx.root.join("origin.git"));
+    let other = ci.fx.root.join("other");
+    agent.small_review_hook = Some(Arc::new(move || {
+        git_in(&other.parent().unwrap().to_path_buf(), &["clone", "-q", "-b", "task/x", origin.to_str().unwrap(), other.to_str().unwrap()]);
+        std::fs::write(other.join("a"), "theirs").unwrap();
+        git_in(&other, &["commit", "-qam", "their a"]);
+        git_in(&other, &["push", "-q", "origin", "task/x"]);
+        std::fs::write(workspace.join("a"), "stale staged").unwrap();
+        git_in(&workspace, &["add", "a"]);
+    }));
+    let _ = run(&ci, &mut agent);
+    let local = git_out(&ci.workspace, &["rev-parse", "HEAD"]);
+    assert_ne!(ci.feed.head(), local, "not pushed: the merge is blocked");
+    let notes = ci.fx.fleet.read(|c| Ok(tod_store::node_timeline::TimelineRepo::new(c).list(ci.fx.node)?)).unwrap();
+    assert!(notes.iter().any(|e| e.title.contains("uncommitted files block") && e.failed), "{notes:?}");
+    // Recorded as small-reviewed, not unreviewed; not held for another review.
+    let pushes = pushes_of(&ci.fx);
+    let kept: Vec<_> = pushes.iter().filter(|p| p.head == local).collect();
+    assert_eq!(kept.len(), 1, "{pushes:?}");
+    assert_eq!((kept[0].verdict.as_str(), kept[0].protocol.as_deref()), ("mechanical", Some("small_review")));
+    assert!(!crate::autopilot::holds_change(&ci.fx.fleet, ci.fx.node).unwrap(), "recorded, so not a held change");
+    assert_eq!(std::fs::read_to_string(ci.workspace.join("a")).unwrap(), "stale staged", "never touched");
+    // The files are dealt with: the next push merges origin in and sends the quick fix.
+    git_in(&ci.workspace, &["restore", "--staged", "--worktree", "--", "a"]);
+    tod_store::fleet::provision::push_node_branch(&ci.fx.fleet, &ci.fx.node.to_string()).unwrap();
+    let log = git_out(&ci.fx.root.join("origin.git"), &["log", "--format=%H", "task/x"]);
+    assert!(log.contains(&local), "the quick fix commit reached the remote");
+}

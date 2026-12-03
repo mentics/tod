@@ -3223,18 +3223,37 @@ impl Autopilot {
                     ),
                     crate::fixer::FixOutcome::Failed(why) => (format!("The configured fix for \"{check}\" on {label} failed"), why.clone(), true),
                 };
-                fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(TimelineEntry::new(node, KIND_NOTE, phase, title, failed, detail))))?;
-                fleet.writer().flush()?;
-                let crate::fixer::FixOutcome::Committed { head: new } = outcome else { continue };
-                // A head tod pushes is its own, whatever GitHub shows next.
-                self.remember_tod_push(new.clone())?;
+                let note = TimelineEntry::new(node, KIND_NOTE, phase, title, failed, detail);
+                let crate::fixer::FixOutcome::Committed { head: new } = outcome else {
+                    fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(note)))?;
+                    fleet.writer().flush()?;
+                    continue;
+                };
                 if let Err(err) = tod_store::fleet::provision::push_node_branch(fleet, &node.to_string()) {
                     // Uncommitted files git will not merge over (gap 176): the commit
-                    // stays local (the babysitter adopts it as a held change) and the
-                    // PR agent's turn is told which files; never a failed step.
+                    // stays local, and is recorded now as tod's own mechanical head
+                    // (exempt from review, so it is not adopted as a held change), so
+                    // the next push of the branch, once the files are dealt with,
+                    // sends it. It is not remembered as pushed, and the note does not
+                    // say it was.
                     note_uncommitted_block(fleet, node, phase, err)?;
+                    crate::pr_pushes::record_mechanical(fleet, node, &p.pr, Some(head.clone()), &new, phase)?;
+                    let kept = TimelineEntry::new(
+                        node,
+                        KIND_NOTE,
+                        phase,
+                        format!("Fixed \"{check}\" on {label} with its configured fix: committed {} locally, not pushed yet", new.chars().take(7).collect::<String>()),
+                        true,
+                        format!("tod ran `{}` and committed what it changed as its own mechanical commit, but uncommitted files block merging origin's branch in, so it is not on GitHub yet; the next push sends it.", fix.fix),
+                    );
+                    fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(kept)))?;
+                    fleet.writer().flush()?;
                     continue;
                 }
+                fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(note)))?;
+                fleet.writer().flush()?;
+                // A head tod pushes is its own, whatever GitHub shows next.
+                self.remember_tod_push(new.clone())?;
                 crate::pr_pushes::record_mechanical(fleet, node, &p.pr, Some(head.clone()), &new, phase)?;
                 crate::pr_readiness::forget_snapshot(&p.pr);
                 pushed = true;

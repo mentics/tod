@@ -303,14 +303,23 @@ impl Autopilot {
             fleet.writer().flush()?;
             return Ok(None);
         }
+        if let Err(err) = tod_store::fleet::provision::push_node_branch(fleet, &node.to_string()) {
+            // Uncommitted files git will not merge over (gap 176): the commit stays
+            // local and is recorded now with its verdict (small-reviewed, exempt from
+            // review), so it is not adopted as a held change and the next push of
+            // the branch, once the files are dealt with, sends it. It is not
+            // remembered as pushed; the PR agent's turn is told which files block.
+            super::note_uncommitted_block(fleet, node, lifecycle, err)?;
+            for (pr, local, previous) in targets {
+                if previous.as_deref() != Some(local.as_str()) {
+                    crate::pr_pushes::record_small_reviewed(fleet, node, &pr, previous, &local, lifecycle, review.id)?;
+                }
+            }
+            return Ok(None);
+        }
+        // A head tod pushes is its own, whatever GitHub shows next.
         for (_, local, _) in &targets {
             self.remember_tod_push(local.clone())?;
-        }
-        if let Err(err) = tod_store::fleet::provision::push_node_branch(fleet, &node.to_string()) {
-            // Left local, the babysitter adopts the lot as a held change; the PR
-            // agent's turn is told which uncommitted files block the push (gap 176).
-            super::note_uncommitted_block(fleet, node, lifecycle, err)?;
-            return Ok(None);
         }
         for (pr, local, previous) in targets {
             if previous.as_deref() != Some(local.as_str()) {
