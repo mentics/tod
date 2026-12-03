@@ -159,6 +159,17 @@ pub(crate) fn node_ok_unchecked(fleet: &FleetStore, node: Uuid) -> Result<()> {
     Ok(())
 }
 
+/// An agent turn of `node` finished without an error: the proof that ends a
+/// parked agent-login incident (`tod_store::incidents::agent_ok`). A cloud
+/// supervisor's turn is not reported (its probe keeps the grace).
+pub fn agent_ok(fleet: &FleetStore, node: Uuid) -> Result<()> {
+    if cloud_reporting() || !enabled() {
+        return Ok(());
+    }
+    write(fleet, Op::AgentOk { node, now: now_ms() })?;
+    Ok(())
+}
+
 /// A cause that parks nothing was seen on `node` (a review bot silent): one
 /// notice for all the nodes it affects.
 pub fn notice(fleet: &FleetStore, node: Uuid, signature: &str, summary: &str, detail: &str) -> Result<()> {
@@ -309,6 +320,18 @@ pub fn tick(fleet: &FleetStore) -> Result<Passed> {
         // One failed request is retried by the next tick (its claim is released).
         if let Err(err) = escalate_request(fleet, *incident, *node) {
             tracing::warn!(%incident, %node, "an incident's request could not be made: {err:#}");
+        }
+    }
+    // Nodes stopped as failures of this very cause are parked under the
+    // incident now: their run reads as a wait, not a failed stop.
+    for node in &passed.adopted {
+        if let Some(parking) = parking_unchecked(fleet, *node)? {
+            crate::run_state::record(
+                fleet,
+                *node,
+                crate::run_state::waiting_outside(&parked_text(&parking)),
+                crate::run_state::LOCAL_WRITER,
+            )?;
         }
     }
     Ok(passed)

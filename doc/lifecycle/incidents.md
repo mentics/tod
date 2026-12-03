@@ -173,3 +173,7 @@ node.
 
 - A daemon-level conversation runner: the investigation borrows a node's
   autopilot.
+
+## The agent's login (gap 157)
+
+`auth:agent` opens on the first node's failure (one machine, one login; no retries first) and is never resolved by a quiet probe: only an agent turn of the probe node that finished (`incidents::agent_ok`) resolves it. A probe whose grace passes with no proof is a failed probe (the node is parked again, the next is tried with backoff). The incident's request is the user's: a deploy sweep never withdraws it (`decision_recheck`), a withdrawn one is asked again, and only an answered one starts a probe at once. Nodes already stopped as failures with the sign-in text are parked under the open incident by the pass (`Passed::adopted`). Cloud supervisors' probes keep the grace (they do not report turns). The measure that would have shown it: incidents resolved with `probe_attempts = 0` and no proof, and nodes failed with a signature that has an open or just-resolved incident.

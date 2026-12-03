@@ -304,6 +304,10 @@ pub struct Passed {
     /// Escalations claimed for an investigation session, run by the node's
     /// autopilot: (incident, node).
     pub investigations: Vec<(Uuid, Uuid)>,
+    /// Nodes stopped as a failure of the incident's own cause, brought under
+    /// it by this pass (gap 157): the caller rewrites each one's run state as
+    /// a wait.
+    pub adopted: Vec<Uuid>,
 }
 
 /// Every write, run on the fleet writer.
@@ -340,6 +344,8 @@ pub enum Op {
     /// The node's operation went through: it is no longer parked, and if it
     /// was the probe, the incident is resolved.
     NodeOk { node: Uuid, now: i64 },
+    /// An agent turn of `node` finished: proof for an `auth:agent` probe.
+    AgentOk { node: Uuid, now: i64 },
     /// A look at GitHub failed with `error` (the measure
     /// [`github_look_failures`]).
     GithubLookFailure { node: Uuid, operation: String, error: String, now: i64 },
@@ -379,6 +385,7 @@ pub fn run_op(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
             serde_json::Value::Null
         }
         Op::NodeOk { node, now } => serde_json::to_value(node_ok(conn, *node, *now)?)?,
+        Op::AgentOk { node, now } => serde_json::to_value(agent_ok(conn, *node, *now)?)?,
         Op::Pass { now } => serde_json::to_value(pass(conn, *now)?)?,
         Op::TakeReleased { now } => serde_json::to_value(take_released(conn, *now)?)?,
         Op::Repark { node, now } => {
@@ -642,7 +649,7 @@ pub fn observe_in(
         log_sighting(conn, node, &c, error, now)?;
         return Ok(Observed::none());
     }
-    observe_classified(conn, node, &c, operation, error, now, None, environment)
+    observe_classified(conn, node, &c, operation, error, now, None, environment, true)
 }
 
 /// Logs a failed look at GitHub, classified by its text
@@ -776,9 +783,10 @@ fn observe_classified(
     now: i64,
     decision: Option<Uuid>,
     environment: Option<&EnvironmentSeen>,
+    first_opens: bool,
 ) -> Result<Observed> {
     log_sighting(conn, node, c, error, now)?;
-    let observed = observe_classified_inner(conn, node, c, operation, error, now, decision)?;
+    let observed = observe_classified_inner(conn, node, c, operation, error, now, decision, first_opens)?;
     if c.kind == Kind::Auth {
         let unresolved = EnvironmentSeen::unresolved();
         let env = environment.unwrap_or(&unresolved);
@@ -859,6 +867,7 @@ pub fn environment_seen(kind: &str, name: String, start: impl Fn(&str) -> Result
     EnvironmentSeen { kind: kind.to_string(), name, started_at_ms, start_unknown }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn observe_classified_inner(
     conn: &Connection,
     node: Uuid,
@@ -867,6 +876,7 @@ fn observe_classified_inner(
     error: &str,
     now: i64,
     decision: Option<Uuid>,
+    first_opens: bool,
 ) -> Result<Observed> {
     let sample = Sample { node, at: now, operation: operation.to_string(), error: clip(error) };
     if let Some(incident) = open_by_signature(conn, &c.signature)? {
@@ -925,6 +935,18 @@ fn observe_classified_inner(
         )
         .map(|n| n as u32)?;
     let Some((other, other_decision, other_operation, other_error)) = prior else {
+        // The agent's login is one this machine's agent either has or lacks:
+        // a single node's "not signed in" is already the cause every node
+        // shares, and retrying it three times only ended as a failed stop per
+        // node with no incident to hold it (gap 157).
+        if c.signature == "auth:agent" && first_opens {
+            let incident = open_incident(conn, c, false, now)?;
+            park_row(conn, incident.id, node, operation, now)?;
+            write_samples(conn, incident.id, &[Sample { node, at: now, operation: operation.to_string(), error: clip(error) }])?;
+            conn.execute("DELETE FROM incident_sightings WHERE signature = ?1", params![c.signature])?;
+            let incident = get(conn, incident.id)?;
+            return Ok(Observed { verdict: Verdict::Parked, attempt: attempts, incident, opened: true });
+        }
         return Ok(Observed { verdict: Verdict::Retry, attempt: attempts, incident: None, opened: false });
     };
     // A second node: the incident opens covering both.
@@ -954,12 +976,44 @@ fn observe_classified_inner(
     Ok(Observed { verdict: Verdict::Parked, attempt: attempts, incident, opened: true })
 }
 
-fn decision_pending(conn: &Connection, id: Uuid) -> bool {
+fn decision_status(conn: &Connection, id: Uuid) -> Option<String> {
     conn.query_row("SELECT status FROM decisions WHERE id = ?1", params![uuid_to_blob(id)], |r| r.get::<_, String>(0))
         .optional()
         .ok()
         .flatten()
-        .is_some_and(|s| s == crate::decisions::DECISION_PENDING)
+}
+
+fn decision_pending(conn: &Connection, id: Uuid) -> bool {
+    decision_status(conn, id).is_some_and(|s| s == crate::decisions::DECISION_PENDING)
+}
+
+/// Whether only proof ends `incident`, never a quiet period: the agent's
+/// login. A node resumed for it that does not fail again may simply not have
+/// run.
+fn requires_proof(incident: &Incident) -> bool {
+    incident.signature == "auth:agent"
+}
+
+/// An agent turn of `node` finished without an error: the agent is signed in.
+/// It resolves an open `auth:agent` incident whose probe `node` is (gap 157);
+/// every other node's success is no evidence about the probe.
+pub fn agent_ok(conn: &Connection, node: Uuid, now: i64) -> Result<Vec<Uuid>> {
+    let probed: Vec<Uuid> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM incidents WHERE probe_node = ?1 AND status != 'resolved' AND signature = 'auth:agent'",
+        )?;
+        let rows = stmt.query_map(params![uuid_to_blob(node)], |r| blob_to_uuid_sql(&r.get::<_, Vec<u8>>(0)?))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for incident in &probed {
+        conn.execute(
+            "UPDATE incident_nodes SET resumed_at = COALESCE(resumed_at, ?3), consumed_at = COALESCE(consumed_at, ?3), release_at = NULL
+             WHERE incident_id = ?1 AND node_id = ?2",
+            params![uuid_to_blob(*incident), uuid_to_blob(node), now],
+        )?;
+        resolve(conn, *incident, now)?;
+    }
+    Ok(probed)
 }
 
 /// An agent-filed `broken` or `access` request carrying `error`. If an open
@@ -1013,13 +1067,13 @@ pub fn observe_request_in(
             if conversation.is_some() && incident.investigation_conversation == conversation {
                 return Ok(Observed::none());
             }
-            return observe_classified(conn, node, candidate, operation, error, now, None, environment);
+            return observe_classified(conn, node, candidate, operation, error, now, None, environment, false);
         }
     }
     // No incident yet: note the sighting under the first candidate; a second
     // node asking the same opens the incident (and adopts this request).
     match candidates.first() {
-        Some(first) => observe_classified(conn, node, first, operation, error, now, None, environment),
+        Some(first) => observe_classified(conn, node, first, operation, error, now, None, environment, false),
         None => {
             // No rule matched (or one that never parks): counted so a run of
             // them that start alike shows (`incident_misses`).
@@ -1338,19 +1392,46 @@ pub fn pass(conn: &Connection, now: i64) -> Result<Passed> {
             out.resumed.push(blob_to_uuid_sql(&node)?);
         }
     }
+    for incident in list_open(conn)?.into_iter().filter(|i| !i.notice && requires_proof(i)) {
+        out.adopted.extend(adopt_failed_stops(conn, &incident, now)?);
+    }
     for incident in list_open(conn)?.into_iter().filter(|i| !i.notice) {
-        // A probe that did not park again within the grace succeeded.
+        // A probe that did not park again within the grace succeeded, except
+        // for the agent's login (gap 157): a resumed node whose run never
+        // reached the agent (it waits on something else, or was not started)
+        // did not park again either, and four incidents resolved that way with
+        // zero probes while the CLI was still signed out. That login is proved
+        // only by an agent turn that finished ([`agent_ok`]); a grace with no
+        // proof parks the node again and counts a failed probe.
         if let (Some(probe), Some(started)) = (incident.probe_node, incident.probe_started_at)
             && now - started >= if is_cloud_node(conn, probe) { CLOUD_PROBE_GRACE_MS } else { PROBE_GRACE_MS }
         {
-            resolve(conn, incident.id, now)?;
-            out.resolved.push(incident.id);
-            continue;
+            if requires_proof(&incident) && !is_cloud_node(conn, probe) {
+                repark(conn, probe, now)?;
+            } else {
+                resolve(conn, incident.id, now)?;
+                out.resolved.push(incident.id);
+                continue;
+            }
         }
+        // The escalated request was withdrawn, not answered (a deploy sweep, a
+        // run's end): the user has not been asked, or has not answered. It is
+        // not a fix, so no probe starts; the one request is made again.
+        if let Some(decision) = incident.escalation_decision
+            && incident.kind == Kind::Auth
+            && decision_status(conn, decision).as_deref() == Some(crate::decisions::DECISION_WITHDRAWN)
+        {
+            conn.execute(
+                "UPDATE incidents SET escalated_at = NULL, escalation_decision = NULL, escalation_node = NULL
+                 WHERE id = ?1 AND escalation_decision = ?2",
+                params![uuid_to_blob(incident.id), uuid_to_blob(decision)],
+            )?;
+        }
+        let incident = get(conn, incident.id)?.unwrap_or(incident);
         // Answering the escalated request means the user fixed it: look now.
         if let Some(decision) = incident.escalation_decision
             && incident.probe_node.is_none()
-            && !decision_pending(conn, decision)
+            && decision_status(conn, decision).as_deref() == Some(crate::decisions::DECISION_ANSWERED)
         {
             let acked: i64 =
                 conn.query_row("SELECT escalation_acked FROM incidents WHERE id = ?1", params![uuid_to_blob(incident.id)], |r| r.get(0))?;
@@ -1410,6 +1491,32 @@ pub fn pass(conn: &Connection, now: i64) -> Result<Passed> {
         }
     }
     Ok(out)
+}
+
+/// Nodes whose local run stopped as a failure with this incident's own
+/// signature (the sign-in text) are parked under it rather than left as a
+/// separate failed stop each (gap 157).
+fn adopt_failed_stops(conn: &Connection, incident: &Incident, now: i64) -> Result<Vec<Uuid>> {
+    let mut adopted = Vec::new();
+    for row in crate::run_state::list_stopped(conn)? {
+        if row.writer != "local" || row.reason_kind != "failed" {
+            continue;
+        }
+        if classify(Source::Agent, &row.reason_text).signature != incident.signature {
+            continue;
+        }
+        let held: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM incident_nodes WHERE incident_id = ?1 AND node_id = ?2 AND resumed_at IS NULL)",
+            params![uuid_to_blob(incident.id), uuid_to_blob(row.node_id)],
+            |r| r.get(0),
+        )?;
+        if held {
+            continue;
+        }
+        park_row(conn, incident.id, row.node_id, "an agent turn", now)?;
+        adopted.push(row.node_id);
+    }
+    Ok(adopted)
 }
 
 /// The incident whose investigation `node`'s autopilot owes: claimed for the

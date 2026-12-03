@@ -216,7 +216,7 @@ fn quota_retries_survive_restart_and_stop_at_each_windows_own_limit() {
 }
 
 #[test]
-fn a_failing_agent_turn_retries_once_then_parks_with_a_second_node_on_one_incident() {
+fn a_failing_agent_login_parks_at_once_and_a_second_node_joins_one_incident() {
     incident::set_enabled(true);
     let fx = setup();
     retire_outside_criteria(&fx);
@@ -224,13 +224,14 @@ fn a_failing_agent_turn_retries_once_then_parks_with_a_second_node_on_one_incide
     let mut agent = FakeAgent::new(&fx.fleet);
     agent.fail_turns = Some(AUTH.into());
 
-    // The first sighting retries with backoff, as before: no request, no incident.
+    // The agent's login is the cause every node shares: the first sighting
+    // opens the incident and parks (gap 157), with no retries.
     let first = run_node(&fx, fx.node, &mut agent);
-    assert!(waiting_what(&first).contains("1 of 3 retries"), "{first:?}");
-    assert!(open_incidents(&fx).is_empty());
+    assert!(waiting_what(&first).contains("parked on an incident"), "{first:?}");
+    assert_eq!(open_incidents(&fx).len(), 1);
     assert_eq!(pending_for(&fx, fx.node), 0);
 
-    // A second node failing the same way opens one covering both; it parks.
+    // A second node failing the same way joins it.
     let second = run_node(&fx, other, &mut agent);
     let what = waiting_what(&second);
     assert!(what.contains("parked on an incident") && what.contains("2 nodes"), "{what}");

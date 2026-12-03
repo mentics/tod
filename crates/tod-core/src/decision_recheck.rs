@@ -75,6 +75,10 @@ pub fn cause_can_be_fixed_by_a_deploy(decision: &Decision) -> bool {
         // The autopilot withdraws it itself once the check stops failing the
         // same way ([`crate::check_unrelated`]).
         Some(p) if p == crate::check_unrelated::PROTOCOL => false,
+        // An incident's one request (the agent's login, a credential): a deploy
+        // never signs anyone in. Withdrawing it left the incident with no
+        // request and let it resolve unproved (gap 157).
+        Some(p) if p == tod_store::incidents::PROTOCOL => false,
         // A person's expired login or a change in another repository awaiting
         // their review is not something tod provides: a deploy cannot fix it,
         // and withdrawing it only made the agent file it again under a new id
@@ -409,12 +413,15 @@ mod tests {
         // too, but a deploy cannot change CI: withdrawing it sent the agent
         // back to a failure it had explained, into a no-change stop.
         let unrelated = ask(&fleet, node, REASON_BROKEN, crate::check_unrelated::PROTOCOL);
+        // Gap 157: an incident's one request (the agent's login) is the
+        // user's; a deploy withdrawing it let the incident resolve unproved.
+        let incident = ask(&fleet, node, REASON_ACCESS, tod_store::incidents::PROTOCOL);
         // A build older than every request: nothing predates it.
         assert!(sweep(&fleet, 1).unwrap().is_empty());
         let done: Vec<Uuid> = sweep(&fleet, later()).unwrap().into_iter().map(|d| d.id).collect();
         assert_eq!(done, vec![broken]);
         let left = pending(&fleet);
-        for id in [intent, risk, budget, bot, permission, unrelated] {
+        for id in [intent, risk, budget, bot, permission, unrelated, incident] {
             assert!(left.contains(&id), "{id} should still be pending");
         }
     }

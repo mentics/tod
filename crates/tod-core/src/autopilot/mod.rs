@@ -4098,6 +4098,9 @@ impl Autopilot {
                     }
                     ConversationEvent::TurnFinished { error: None } => {
                         self.state.acp_quota_retries = Default::default();
+                        // The agent is signed in: the proof an agent-login
+                        // incident's probe waits for (gap 157).
+                        crate::incident::agent_ok(fleet, self.node)?;
                         finished = true;
                         turn_ended = true;
                     }

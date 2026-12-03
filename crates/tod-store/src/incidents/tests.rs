@@ -310,12 +310,12 @@ fn auth_failures_are_measured_per_environment_with_the_time_since_it_started() {
     let (_dir, conn, n) = setup(3);
     let start = 1_000 * MIN;
     let env = container("workspace-dev-app-1", Some(start));
-    // The first sighting retries (no incident yet) and is still measured.
+    // The agent's login opens the incident on the first sighting (gap 157).
     let first = observe_in(&conn, n[0], Source::Agent, "an agent turn", AGENT_AUTH, start + 2 * MIN, Some(&env)).unwrap();
-    assert_eq!(first.verdict, Verdict::Retry);
-    // The second opens the incident.
+    assert!(first.opened);
+    // The second joins it.
     let second = observe_in(&conn, n[1], Source::Agent, "an agent turn", AGENT_AUTH, start + 5 * MIN, Some(&env)).unwrap();
-    assert!(second.opened);
+    assert_eq!(second.verdict, Verdict::Parked);
     // Much later, in an environment whose start could not be read.
     let other = container("other-dev", None);
     observe_in(&conn, n[2], Source::Agent, "an agent turn", AGENT_AUTH, start + 600 * MIN, Some(&other)).unwrap();
@@ -327,7 +327,7 @@ fn auth_failures_are_measured_per_environment_with_the_time_since_it_started() {
     let a = &by["container:workspace-dev-app-1"];
     assert_eq!(
         (a.failures, a.in_incident, a.within_restart_window, a.start_unknown, a.latest_age_secs),
-        (2, 1, 2, 0, Some(300))
+        (2, 2, 2, 0, Some(300))
     );
     let b = &by["container:other-dev"];
     // The incident was already open, so this one parks on it too.
@@ -337,7 +337,7 @@ fn auth_failures_are_measured_per_environment_with_the_time_since_it_started() {
     let stats = crate::lesson_stats::compute(&conn, None).unwrap();
     assert_eq!(stats.incidents.auth_by_environment["container:workspace-dev-app-1"].within_restart_window, 2);
     let text = stats.render();
-    assert!(text.contains("container:workspace-dev-app-1: 2 failure(s), 1 in an incident, 2 within the window"), "{text}");
+    assert!(text.contains("container:workspace-dev-app-1: 2 failure(s), 2 in an incident, 2 within the window"), "{text}");
 
     // `since` leaves out the old ones.
     assert_eq!(auth_by_environment(&conn, Some(start + 100 * MIN)).unwrap().len(), 1);
@@ -412,4 +412,142 @@ fn three_nodes_reporting_a_postgres_reset_on_different_hosts_are_one_incident() 
     assert!(parking_of(&conn, n[2]).unwrap().is_some());
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM incidents", [], |r| r.get(0)).unwrap();
     assert_eq!(count, 1);
+}
+
+// Gap 157: the agent's login stays an open incident, its nodes parked, until a
+// turn of a probe node finishes. Four live incidents resolved about five
+// minutes after opening with zero probes while the CLI was still signed out.
+mod agent_login {
+    use super::*;
+    use crate::decisions::REASON_ACCESS;
+
+    const SIGNED_OUT: &str = "Claude Code is not signed in on this machine. In a terminal, run `claude` and sign in with `/login`, then send again. (ACP: Authentication required)";
+
+    fn agent_fail(conn: &Connection, node: Uuid, now: i64) -> Observed {
+        observe(conn, node, Source::Agent, "an agent turn", SIGNED_OUT, now).unwrap()
+    }
+
+    /// An open `auth:agent` incident over two nodes, escalated with its request.
+    fn open(conn: &Connection, n: &[Uuid]) -> (Uuid, Uuid) {
+        let first = agent_fail(conn, n[0], 0);
+        assert_eq!(first.verdict, Verdict::Parked, "one node's sign-in failure is the cause");
+        let id = first.incident.unwrap().id;
+        assert_eq!(agent_fail(conn, n[1], 0).verdict, Verdict::Parked);
+        let decision = DecisionRepo::new(conn)
+            .create(
+                n[0],
+                None,
+                Some(PROTOCOL),
+                &NewDecision {
+                    question: "sign in".into(),
+                    reason: REASON_ACCESS.into(),
+                    brief: Brief { need: "sign in".into(), ..Default::default() },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        conn.execute(
+            "UPDATE incidents SET escalated_at = 1, escalation_node = ?2, escalation_decision = ?3 WHERE id = ?1",
+            params![uuid_to_blob(id), uuid_to_blob(n[0]), uuid_to_blob(decision.id)],
+        )
+        .unwrap();
+        (id, decision.id)
+    }
+
+    #[test]
+    fn a_probe_that_never_reached_the_agent_does_not_resolve_and_the_nodes_stay_parked() {
+        let (_dir, conn, n) = setup(2);
+        let (id, _) = open(&conn, &n);
+        let at = PROBE_FIRST_MS;
+        let probe = pass(&conn, at).unwrap().resumed[0];
+        // Nothing runs the probe: well past the five-minute point it is open.
+        let later = at + PROBE_GRACE_MS + 2 * MIN;
+        let passed = pass(&conn, later).unwrap();
+        assert!(passed.resolved.is_empty(), "{passed:?}");
+        let incident = get(&conn, id).unwrap().unwrap();
+        assert!(incident.is_open());
+        assert_eq!(incident.probe_attempts, 1, "an inconclusive probe is a failed probe");
+        let held = parking_for_nodes(&conn, &n).unwrap();
+        assert_eq!(held.len(), 2, "both nodes are parked, none failed");
+        assert!(members(&conn, id).unwrap().iter().all(|m| m.parked()), "{probe}");
+        // Far later still, and many passes on: still open.
+        for k in 1..20 {
+            pass(&conn, later + k * 10 * MIN).unwrap();
+        }
+        assert!(get(&conn, id).unwrap().unwrap().is_open());
+    }
+
+    #[test]
+    fn an_agent_turn_that_finished_resolves_it_and_the_nodes_resume() {
+        let (_dir, conn, n) = setup(2);
+        let (id, _) = open(&conn, &n);
+        let probe = pass(&conn, PROBE_FIRST_MS).unwrap().resumed[0];
+        // Another node's finished turn is no proof about the probe.
+        let other = if probe == n[0] { n[1] } else { n[0] };
+        assert!(agent_ok(&conn, other, PROBE_FIRST_MS + 1).unwrap().is_empty());
+        assert!(get(&conn, id).unwrap().unwrap().is_open());
+        // A GitHub read going through is none either.
+        node_ok(&conn, probe, PROBE_FIRST_MS + 2).unwrap();
+        assert!(get(&conn, id).unwrap().unwrap().is_open());
+
+        assert_eq!(agent_ok(&conn, probe, PROBE_FIRST_MS + 3).unwrap(), vec![id]);
+        assert_eq!(get(&conn, id).unwrap().unwrap().status, STATUS_RESOLVED);
+        let mut resumed = vec![];
+        let mut now = PROBE_FIRST_MS + 3;
+        for _ in 0..3 {
+            resumed.extend(pass(&conn, now).unwrap().resumed);
+            now += RELEASE_STAGGER_MS;
+        }
+        assert_eq!(resumed, vec![other]);
+        assert!(parking_for_nodes(&conn, &n).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_withdrawn_or_answered_request_is_not_a_proof_and_a_withdrawn_one_is_asked_again() {
+        let (_dir, conn, n) = setup(2);
+        let (id, decision) = open(&conn, &n);
+        // The deploy sweep withdrew the request: no probe starts at once, and
+        // the one request is claimed again by the next pass.
+        DecisionRepo::new(&conn).withdraw(decision).unwrap();
+        let passed = pass(&conn, MIN).unwrap();
+        assert!(passed.resumed.is_empty(), "a withdrawn request is not 'done': {passed:?}");
+        let incident = get(&conn, id).unwrap().unwrap();
+        assert!(incident.is_open() && incident.probe_node.is_none());
+        assert!(passed.requests.iter().any(|(i, _)| *i == id), "asked again: {passed:?}");
+
+        // Answered "done": probe at once, but it resolves only on proof.
+        let (_dir, conn, n) = setup(2);
+        let (id, decision) = open(&conn, &n);
+        DecisionRepo::new(&conn).answer(decision, None, Some("done"), "user").unwrap();
+        let passed = pass(&conn, MIN).unwrap();
+        assert_eq!(passed.resumed.len(), 1, "probed at once");
+        assert!(passed.resolved.is_empty());
+        pass(&conn, MIN + PROBE_GRACE_MS + MIN).unwrap();
+        assert!(get(&conn, id).unwrap().unwrap().is_open(), "a quiet probe proves nothing");
+        let probe = get(&conn, id).unwrap().unwrap();
+        assert!(probe.probe_attempts >= 1);
+    }
+
+    #[test]
+    fn nodes_already_failed_with_the_sign_in_text_come_under_the_open_incident() {
+        let (_dir, conn, n) = setup(3);
+        let (id, _) = open(&conn, &n[..2]);
+        crate::run_state::set(
+            &conn,
+            n[2],
+            &crate::run_state::Draft {
+                phase: crate::run_state::Phase::Stopped,
+                reason_kind: "failed".into(),
+                reason_text: format!("the agent's turn failed: {SIGNED_OUT}. Run it again to retry"),
+                resumable_by: "you".into(),
+            },
+            "local",
+            1,
+        )
+        .unwrap();
+        let passed = pass(&conn, MIN).unwrap();
+        assert_eq!(passed.adopted, vec![n[2]]);
+        assert_eq!(parking_of(&conn, n[2]).unwrap().unwrap().incident_id, id);
+        assert!(pass(&conn, 2 * MIN).unwrap().adopted.is_empty(), "adopted once");
+    }
 }
