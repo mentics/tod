@@ -5116,6 +5116,56 @@ fn bot_node(feed: Arc<BotFeed>, bot_yaml: &str) -> (Fixture, FakeAgent) {
     (fx, agent)
 }
 
+/// Gap 178 (ENG-3447): two pull requests in `pr_review`, one APPROVED and only
+/// behind its base (tod updates it), the other blocked on its reviewer. The plan
+/// is API-only (update the approved one's branch). Gap 174 read any API-only plan
+/// as "approved and only behind" and ended the look with nothing to wait on, so
+/// the run reached the gate, which fails (not approved, behind) and stopped. The
+/// node keeps waiting for the other's review, never stops.
+#[test]
+fn an_approved_behind_pull_request_beside_an_unapproved_one_keeps_waiting_for_the_review() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Two {
+        updates: AtomicUsize,
+    }
+    impl crate::pr_readiness::PrFeed for Two {
+        fn viewer_login(&self) -> Result<String, String> {
+            Ok("tod-test-user".to_string())
+        }
+        fn snapshot(&self, pr: &tod_store::github::NodePr) -> Result<tod_store::github::PrSnapshot, String> {
+            let mut snap = AwaitingReview.snapshot(pr)?;
+            snap.status.base_ref = Some("main".into());
+            snap.status.behind_by = Some(4);
+            if pr.pr_number == 43 {
+                snap.status.mergeable_state = Some("clean".into());
+                snap.reviews = vec![tod_store::github::PrReview {
+                    author: Some("sunnyp06".into()),
+                    submitted_at: "2026-11-24T17:26:52Z".into(),
+                    state: "APPROVED".into(),
+                    body: String::new(),
+                }];
+            }
+            Ok(snap)
+        }
+        fn update_branch(&self, _: &tod_store::github::NodePr) -> Result<crate::pr_readiness::BaseMerge, String> {
+            self.updates.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::pr_readiness::BaseMerge::Merged)
+        }
+    }
+    let fx = bare();
+    retire_outside_criteria(&fx);
+    let feed = Arc::new(Two { updates: AtomicUsize::new(0) });
+    crate::pr_readiness::set_feed_override(Some(feed.clone()));
+    linked_to_prs(&fx, "pr_review", &["https://github.com/acme/app/pull/42", "https://github.com/acme/ui/pull/43"]);
+    // The observing look (Check now, the run's own hold).
+    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(matches!(found, super::GithubCheck::Waiting { .. }), "one is not approved: still a review to wait for: {found:?}");
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let outcome = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO).run(&fx.fleet, &mut agent).unwrap();
+    assert!(matches!(&outcome, Outcome::Waiting { what, .. } if what.contains("a review")), "{outcome:?}");
+    assert_eq!(agent.turns, 0);
+}
+
 #[test]
 fn a_silent_bot_is_asked_a_bounded_number_of_times_by_tod_then_the_user_is_asked_once() {
     let feed = BotFeed::new("2020-01-01T00:00:00Z", None);

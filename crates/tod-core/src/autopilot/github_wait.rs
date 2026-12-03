@@ -809,7 +809,18 @@ fn check_in_review(fleet: &FleetStore, node: uuid::Uuid, data_root: &std::path::
             // An approved pull request that is only behind its base is tod's
             // to update (`Autopilot::update_branches`), not a wait for a
             // review it already has (gap 174): the run goes on to do it.
-            api_work::Classification::ApiOnly(_) => Ok(GithubCheck::NothingToWaitOn),
+            // Only when every open pull request is approved: an unapproved one
+            // with API work (a bot to ask, a branch to update) is still waiting
+            // for its person's review, and ending the look with nothing to wait
+            // on sent the run to a gate that fails on that very review (gap 178).
+            api_work::Classification::ApiOnly(_)
+                if live
+                    .iter()
+                    .filter(|p| !p.assessment.merged)
+                    .all(|p| p.assessment.human_review == crate::pr_readiness::HumanReview::Approved) =>
+            {
+                Ok(GithubCheck::NothingToWaitOn)
+            }
             _ => {
                 // Only a person's review is missing.
                 let (spec, what) = review_wait_of(&live);
