@@ -296,6 +296,9 @@ impl Autopilot {
         {
             return Ok(native::StepResult::Suspended(outcome));
         }
+        if let Some(outcome) = self.up_to_date_net(fleet, hook, phase, &gate)? {
+            return Ok(native::StepResult::Suspended(outcome));
+        }
         if !gate.clear() {
             let criteria = gate
                 .failing()

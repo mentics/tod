@@ -332,6 +332,14 @@ pub struct LoopCounters {
     /// (`Autopilot::update_branches`; ms since the epoch).
     #[serde(default)]
     pub pr_base_updated_at_ms: i64,
+    /// Consecutive gate looks that waited only for tod to bring an approved
+    /// pull request up to date (`Autopilot::up_to_date_net`), and the failing
+    /// detail they were for (it names the pull request); bounded so the wait
+    /// is never endless.
+    #[serde(default)]
+    pub up_to_date_waits: u32,
+    #[serde(default)]
+    pub up_to_date_key: String,
     /// Evaluator rejections in the current stay in the state being judged.
     #[serde(default)]
     pub evaluator_rejections: u32,

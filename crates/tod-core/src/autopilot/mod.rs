@@ -715,6 +715,10 @@ const CI_FIX_ATTEMPTS: u32 = 2;
 /// review once nothing but a person is left.
 const AT_ONCE_TRIES: u32 = 3;
 
+/// Gate looks in a row that wait for tod to bring an approved pull request up
+/// to date before the run stops naming why (`Autopilot::up_to_date_net`).
+const UP_TO_DATE_WAITS: u32 = 20;
+
 /// How long tod waits for GitHub to show a branch it updated
 /// (`Autopilot::update_branches`), and how often it looks meanwhile.
 const BRANCH_UPDATE_WAIT: Duration = Duration::from_secs(120);
@@ -1856,6 +1860,56 @@ impl Autopilot {
         }
     }
 
+    /// Behind its base is never a person's: tod merges the base in itself
+    /// (`update_branches`), so when that did not happen this round (a change
+    /// held for review, checks running) and the gate fails on that alone in
+    /// `pr_review`, the node waits and looks again (gap 174). A conflict is
+    /// not this (the agent resolves it; it is the gate's failure to report),
+    /// and the wait is bounded: after [`UP_TO_DATE_WAITS`] in a row for the
+    /// same failure the run stops naming why, never waits for ever. Shared by
+    /// the local gate and the workflow's gate.
+    pub(super) fn up_to_date_net<H: StepHook + ?Sized>(
+        &mut self,
+        fleet: &FleetStore,
+        hook: &mut H,
+        from: &str,
+        gate: &crate::phase::GateCheck,
+    ) -> Result<Option<Outcome>> {
+        use tod_store::outline::repos::gate::PR_APPROVED_UP_TO_DATE_SLUG;
+        let behind_only = !gate.clear()
+            && from == "pr_review"
+            && gate.failing().all(|c| {
+                c.criterion.slug == PR_APPROVED_UP_TO_DATE_SLUG && c.detail.ends_with(crate::gate::derived::BEHIND_DETAIL)
+            });
+        if !behind_only {
+            if self.state.loops.up_to_date_waits != 0 {
+                self.state.loops.up_to_date_waits = 0;
+                self.state.loops.up_to_date_key.clear();
+                self.save()?;
+            }
+            return Ok(None);
+        }
+        let key = gate.failing().map(|c| c.detail.clone()).collect::<Vec<_>>().join("; ");
+        if self.state.loops.up_to_date_key != key {
+            self.state.loops.up_to_date_key = key.clone();
+            self.state.loops.up_to_date_waits = 0;
+        }
+        hook.waiting(None, None);
+        if self.state.loops.up_to_date_waits >= UP_TO_DATE_WAITS {
+            return Ok(Some(Outcome::NeedsHuman {
+                reason: NeedsHuman::PrStuck {
+                    why: format!(
+                        "tod waited {UP_TO_DATE_WAITS} times for the pull request to be brought up to date with its base and it is still behind ({key}): update the branch by hand, or look at why tod's update did not happen"
+                    ),
+                },
+            }));
+        }
+        self.state.loops.up_to_date_waits += 1;
+        self.save()?;
+        let what = "the pull request to be brought up to date with its base branch by tod".to_string();
+        Ok(Some(self.wait_until(fleet, state::now_ms() + self.pr_poll.as_millis() as i64, what)?))
+    }
+
     /// Settle the gate and advance through it: the `GateCheck` step.
     fn gate<A: AgentAccess + ?Sized, H: StepHook + ?Sized>(
         &mut self,
@@ -1917,17 +1971,8 @@ impl Autopilot {
         {
             return Ok(Some(outcome));
         }
-        // Behind its base is never a person's: tod merges the base in itself
-        // (`update_branches`), so when that did not happen this round (a
-        // change held for review, checks running) the node waits and looks
-        // again, never stops for a person (gap 174).
-        if !gate.clear()
-            && from == "pr_review"
-            && gate.failing().all(|c| c.criterion.slug == tod_store::outline::repos::gate::PR_APPROVED_UP_TO_DATE_SLUG)
-        {
-            hook.waiting(None, None);
-            let what = "the pull request to be brought up to date with its base branch by tod".to_string();
-            return Ok(Some(self.wait_until(fleet, state::now_ms() + self.pr_poll.as_millis() as i64, what)?));
+        if let Some(outcome) = self.up_to_date_net(fleet, hook, from, &gate)? {
+            return Ok(Some(outcome));
         }
         if !gate.clear() {
             let failing: Vec<String> = gate

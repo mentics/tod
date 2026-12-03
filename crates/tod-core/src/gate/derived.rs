@@ -955,6 +955,11 @@ fn pr_readiness_outcome(conn: &Connection, node_id: Uuid, which: Readiness) -> R
     Ok(readiness_outcome(which, &assessed))
 }
 
+/// What the up-to-date criterion says of a pull request that is only behind
+/// its base (no conflict): `Autopilot::up_to_date_net` tells it from a conflict
+/// by this, since tod merges the base in itself for the one and not the other.
+pub const BEHIND_DETAIL: &str = "is behind its base branch.";
+
 /// [`pr_readiness_outcome`] over assessments already made.
 fn readiness_outcome(which: Readiness, assessed: &[(String, crate::pr_readiness::Assessment)]) -> DerivedOutcome {
     use crate::pr_readiness::BotStanding;
@@ -970,7 +975,7 @@ fn readiness_outcome(which: Readiness, assessed: &[(String, crate::pr_readiness:
                     return fail(format!("{url} conflicts with its base branch."));
                 }
                 if a.behind() {
-                    return fail(format!("{url} is behind its base branch."));
+                    return fail(format!("{url} {BEHIND_DETAIL}"));
                 }
                 passed.push(format!("{url} is up to date with its base."));
             }

@@ -7029,3 +7029,128 @@ fn an_approved_pull_request_behind_its_base_is_updated_by_tod_not_waited_on() {
     assert!(!matches!(&outcome, Outcome::Waiting { what, .. } if what.contains("a review")), "{outcome:?}");
     assert_eq!(agent.turns, 0, "no agent turn for a base that only moved");
 }
+
+/// Gap 175: the gate's safety net for an approved pull request that is only
+/// behind its base (`Autopilot::up_to_date_net`, shared by the local gate and
+/// the workflow's): it waits and is bounded, a conflict skips it, and a
+/// refused update surfaces as a failed look.
+mod up_to_date_net {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Feed {
+        approved: bool,
+        conflict: bool,
+        update_error: bool,
+        updates: AtomicUsize,
+    }
+    impl Feed {
+        fn new(approved: bool, conflict: bool, update_error: bool) -> Arc<Self> {
+            Arc::new(Self { approved, conflict, update_error, updates: AtomicUsize::new(0) })
+        }
+    }
+    impl crate::pr_readiness::PrFeed for Feed {
+        fn viewer_login(&self) -> Result<String, String> {
+            Ok("tod-test-user".to_string())
+        }
+        fn snapshot(&self, pr: &tod_store::github::NodePr) -> Result<tod_store::github::PrSnapshot, String> {
+            let mut snap = AwaitingReview.snapshot(pr)?;
+            snap.status.behind_by = Some(4);
+            snap.status.base_ref = Some("main".into());
+            if self.conflict {
+                snap.status.mergeable = Some(false);
+                snap.status.mergeable_state = Some("dirty".into());
+            } else if self.approved {
+                snap.status.mergeable_state = Some("clean".into());
+            }
+            if self.approved {
+                snap.reviews = vec![tod_store::github::PrReview {
+                    author: Some("sunnyp06".into()),
+                    submitted_at: "2026-11-24T17:26:52Z".into(),
+                    state: "APPROVED".into(),
+                    body: String::new(),
+                }];
+            }
+            Ok(snap)
+        }
+        fn update_branch(&self, _: &tod_store::github::NodePr) -> Result<crate::pr_readiness::BaseMerge, String> {
+            self.updates.fetch_add(1, Ordering::SeqCst);
+            if self.update_error {
+                return Err("GitHub said 502 on update-branch".into());
+            }
+            Ok(crate::pr_readiness::BaseMerge::Merged)
+        }
+    }
+
+    fn node(feed: Arc<Feed>) -> Fixture {
+        let fx = bare();
+        retire_outside_criteria(&fx);
+        // Only the up-to-date criterion is live, as it alone is under test.
+        let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
+        conn.execute(
+            "UPDATE gate_criteria SET active = 1 WHERE slug = ?1",
+            [tod_store::outline::repos::gate::PR_APPROVED_UP_TO_DATE_SLUG],
+        )
+        .unwrap();
+        drop(conn);
+        fx.fleet.reload_if_stale().ok();
+        crate::pr_readiness::set_feed_override(Some(feed));
+        linked_to_prs(&fx, "pr_review", &["https://github.com/acme/app/pull/42"]);
+        fx
+    }
+
+    fn gate(fx: &Fixture) -> crate::phase::GateCheck {
+        crate::phase::settle_gate_notifying(&fx.fleet, fx.node, "task/{slug}", &mut |_| {}).unwrap()
+    }
+
+    #[test]
+    fn a_gate_failing_only_on_behind_waits_and_is_bounded() {
+        let fx = node(Feed::new(true, false, false));
+        let gate = gate(&fx);
+        assert!(!gate.clear());
+        let mut pilot = autopilot(&fx, Budget::default());
+        // Another phase's gate is never this wait.
+        assert!(pilot.up_to_date_net(&fx.fleet, &mut (), "pr_draft", &gate).unwrap().is_none());
+        let first = pilot.up_to_date_net(&fx.fleet, &mut (), "pr_review", &gate).unwrap();
+        assert!(matches!(&first, Some(Outcome::Waiting { what, .. }) if what.contains("up to date")), "{first:?}");
+        // The same failure over and over stops, naming why.
+        pilot.state.loops.up_to_date_waits = 20;
+        let last = pilot.up_to_date_net(&fx.fleet, &mut (), "pr_review", &gate).unwrap();
+        assert!(
+            matches!(&last, Some(Outcome::NeedsHuman { reason: NeedsHuman::PrStuck { why } }) if why.contains("still behind")),
+            "{last:?}"
+        );
+    }
+
+    #[test]
+    fn a_conflict_never_gets_the_wait() {
+        let fx = node(Feed::new(true, true, false));
+        let gate = gate(&fx);
+        assert!(!gate.clear());
+        let mut pilot = autopilot(&fx, Budget::default());
+        assert!(pilot.up_to_date_net(&fx.fleet, &mut (), "pr_review", &gate).unwrap().is_none());
+    }
+
+    #[test]
+    fn unapproved_and_behind_keeps_waiting_for_the_person() {
+        let feed = Feed::new(false, false, false);
+        let fx = node(feed.clone());
+        let mut agent = FakeAgent::new(&fx.fleet);
+        let outcome = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO).run(&fx.fleet, &mut agent).unwrap();
+        assert!(matches!(&outcome, Outcome::Waiting { what, .. } if what.contains("a review")), "{outcome:?}");
+        assert_eq!(feed.updates.load(Ordering::SeqCst), 0, "a review not yet given: the base is not merged in");
+        assert_eq!(agent.turns, 0);
+    }
+
+    #[test]
+    fn a_refused_update_is_a_failed_look_not_a_stop_for_a_person() {
+        let feed = Feed::new(true, false, true);
+        let fx = node(feed.clone());
+        let mut agent = FakeAgent::new(&fx.fleet);
+        let outcome = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO).run(&fx.fleet, &mut agent).unwrap();
+        assert!(feed.updates.load(Ordering::SeqCst) >= 1);
+        let text = format!("{outcome:?}");
+        assert!(text.contains("502 on update-branch"), "{text}");
+        assert!(!matches!(outcome, Outcome::NeedsHuman { reason: NeedsHuman::FailingCriteria { .. } }), "{text}");
+    }
+}
