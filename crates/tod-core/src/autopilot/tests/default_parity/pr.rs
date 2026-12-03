@@ -751,3 +751,42 @@ fn a_workflow_gate_reached_with_a_conflict_sends_it_to_the_agent() {
     assert!(matches!(outcome, Outcome::Waiting { .. }), "{outcome:?}");
     assert!(agent.turns >= 2, "the entry turn, then one to merge the base: {}", agent.turns);
 }
+
+/// Gap 178 (ENG-3447) on the workflow path: one linked PR already merged, the
+/// other open, review required and behind its base, in `pr_review`. The
+/// workflow's tend-pr step settles the pull request, which for `pr_review`
+/// recorded the review wait and then went on to the gate, which fails (not
+/// approved, behind) and stopped the node. It waits for the review.
+#[test]
+fn a_workflow_run_waits_for_the_review_of_an_open_pr_beside_a_merged_one() {
+    struct MergedAndOpen;
+    impl crate::pr_readiness::PrFeed for MergedAndOpen {
+        fn viewer_login(&self) -> Result<String, String> {
+            Ok("tod-test-user".to_string())
+        }
+        fn snapshot(&self, pr: &NodePr) -> Result<PrSnapshot, String> {
+            let mut snap = crate::pr_readiness::PrFeed::snapshot(&AwaitingReview, pr)?;
+            snap.status.base_ref = Some("main".into());
+            if pr.pr_number == 7 {
+                snap.status.merged = true;
+                snap.status.open = false;
+                snap.status.behind_by = None;
+            } else {
+                snap.status.behind_by = Some(4);
+            }
+            Ok(snap)
+        }
+    }
+    let mut pair = Pair::with_tasks(automated_default(), "pr_review", &[APP_PR, INFRA_PR], configured_task);
+    crate::pr_readiness::set_feed_override(Some(Arc::new(MergedAndOpen)));
+    let legacy = pair.run_legacy();
+    let workflow = pair.run_workflow();
+    crate::pr_readiness::set_feed_override(None);
+    for (engine, outcome) in [("legacy", &legacy), ("workflow", &workflow)] {
+        assert!(
+            !matches!(outcome, Outcome::NeedsHuman { reason: NeedsHuman::FailingCriteria { .. } }),
+            "{engine}: {outcome:?}"
+        );
+        assert!(matches!(outcome, Outcome::Waiting { what, .. } if what.contains("a review")), "{engine}: {outcome:?}");
+    }
+}

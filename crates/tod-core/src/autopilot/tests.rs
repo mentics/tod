@@ -5166,6 +5166,66 @@ fn an_approved_behind_pull_request_beside_an_unapproved_one_keeps_waiting_for_th
     assert_eq!(agent.turns, 0);
 }
 
+/// Gap 178 (ENG-3447), the live shape: one linked PR already MERGED (approved),
+/// one OPEN, review required (blocked on its reviewer) and behind its base. The
+/// node keeps waiting for the review; it never stops over "not approved" and
+/// "behind".
+#[test]
+fn a_merged_pull_request_beside_an_unapproved_behind_one_keeps_waiting_for_the_review() {
+    struct MergedAndOpen;
+    impl crate::pr_readiness::PrFeed for MergedAndOpen {
+        fn viewer_login(&self) -> Result<String, String> {
+            Ok("tod-test-user".to_string())
+        }
+        fn snapshot(&self, pr: &tod_store::github::NodePr) -> Result<tod_store::github::PrSnapshot, String> {
+            let mut snap = AwaitingReview.snapshot(pr)?;
+            snap.status.base_ref = Some("main".into());
+            if pr.pr_number == 43 {
+                snap.status.merged = true;
+                snap.status.open = false;
+                snap.status.behind_by = None;
+                snap.reviews = vec![tod_store::github::PrReview {
+                    author: Some("sunnyp06".into()),
+                    submitted_at: "2026-11-24T17:26:52Z".into(),
+                    state: "APPROVED".into(),
+                    body: String::new(),
+                }];
+            } else {
+                snap.status.behind_by = Some(4);
+            }
+            Ok(snap)
+        }
+        fn update_branch(&self, _: &tod_store::github::NodePr) -> Result<crate::pr_readiness::BaseMerge, String> {
+            Ok(crate::pr_readiness::BaseMerge::Merged)
+        }
+    }
+    // The phase has skills, so its entry runs before the run's hold on the
+    // review, and the run reaches the gate itself (the live node's shape).
+    let fx = setup();
+    crate::pr_readiness::set_feed_override(Some(Arc::new(MergedAndOpen)));
+    set_phase_skills(&fx, "pr_review", "simplify; code-review");
+    linked_to_prs(&fx, "pr_review", &["https://github.com/acme/app/pull/42", "https://github.com/acme/ui/pull/43"]);
+    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(matches!(found, super::GithubCheck::Waiting { .. }), "{found:?}");
+    let gate = crate::phase::settle_gate_notifying(&fx.fleet, fx.node, "task/{slug}", &mut |_| {}).unwrap();
+    assert!(!gate.clear(), "the real gate fails: not approved, behind: {:?}", gate.failing().map(|c| c.detail.clone()).collect::<Vec<_>>());
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let outcome = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO).run(&fx.fleet, &mut agent).unwrap();
+    assert!(matches!(&outcome, Outcome::Waiting { what, .. } if what.contains("a review")), "{outcome:?}");
+    // The gate reached directly (the run's hold on the review skipped: the
+    // phase's entry ran first, or a look saw only API work) never stops on it.
+    let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO);
+    let reached = pilot.gate(&fx.fleet, &mut agent, &mut (), "pr_review").unwrap();
+    assert!(matches!(&reached, Some(Outcome::Waiting { what, .. }) if what.contains("a review")), "{reached:?}");
+    // And the gate's own net, for the live shape: "not mergeable yet (state:
+    // blocked)" with "behind its base" is a review to wait for, not a stop.
+    let failing: Vec<String> = gate.failing().map(|c| c.detail.clone()).collect();
+    assert!(failing.iter().any(|d| d.contains("(state: blocked)")), "{failing:?}");
+    let net = pilot.review_wait_net(&fx.fleet, &mut (), "pr_review", &gate).unwrap();
+    assert!(matches!(&net, Some(Outcome::Waiting { what, .. }) if what.contains("a review")), "{net:?}");
+    assert!(pilot.review_wait_net(&fx.fleet, &mut (), "pr_draft", &gate).unwrap().is_none(), "only pr_review");
+}
+
 #[test]
 fn a_silent_bot_is_asked_a_bounded_number_of_times_by_tod_then_the_user_is_asked_once() {
     let feed = BotFeed::new("2020-01-01T00:00:00Z", None);

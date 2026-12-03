@@ -1845,8 +1845,6 @@ impl Autopilot {
                         }));
                     }
                 }
-                // `pr_review`'s person's review is held at the top of the run.
-                _ if from != "pr_draft" => return Ok(None),
                 github_wait::GithubCheck::Waiting { what, due_at_ms } => {
                     hook.waiting(None, None);
                     return Ok(Some(Outcome::Waiting { what, due_at_ms }));
@@ -1856,6 +1854,38 @@ impl Autopilot {
                     return Ok(Some(github_wait::github_look_failed(fleet, self.node, false, &why)?));
                 }
                 github_wait::GithubCheck::NothingToWaitOn | github_wait::GithubCheck::Clear => return Ok(None),
+            }
+        }
+    }
+
+    /// `pr_review` with the gate failing only because the person's review is
+    /// missing (GitHub says `blocked`; a branch behind its base may fail with
+    /// it): the node waits for that review, never stops (gap 178). The run's
+    /// hold on the review can be skipped (the phase's entry ran first, a look
+    /// saw only API work), so this is the gate's own net, shared with the
+    /// workflow's gate. `None` when the failures are anything else.
+    pub(super) fn review_wait_net<H: StepHook + ?Sized>(
+        &mut self,
+        fleet: &FleetStore,
+        hook: &mut H,
+        from: &str,
+        gate: &crate::phase::GateCheck,
+    ) -> Result<Option<Outcome>> {
+        use tod_store::outline::repos::gate::{PR_APPROVED_MERGEABLE_SLUG, PR_APPROVED_UP_TO_DATE_SLUG};
+        let blocked_on_review = !gate.clear()
+            && from == "pr_review"
+            && gate.failing().all(|c| c.criterion.slug == PR_APPROVED_MERGEABLE_SLUG || c.criterion.slug == PR_APPROVED_UP_TO_DATE_SLUG)
+            && gate.failing().any(|c| c.criterion.slug == PR_APPROVED_MERGEABLE_SLUG && c.detail.contains("(state: blocked)"));
+        if !blocked_on_review {
+            return Ok(None);
+        }
+        hook.waiting(None, None);
+        match github_wait::check_github(fleet, self.node, &self.config.data_root, from)? {
+            github_wait::GithubCheck::Waiting { what, due_at_ms } => Ok(Some(Outcome::Waiting { what, due_at_ms })),
+            github_wait::GithubCheck::Unreadable(why) => Ok(Some(github_wait::github_look_failed(fleet, self.node, false, &why)?)),
+            _ => {
+                let what = "a review of the pull request, which GitHub shows as blocked".to_string();
+                Ok(Some(self.wait_until(fleet, state::now_ms() + self.pr_poll.as_millis() as i64, what)?))
             }
         }
     }
@@ -1969,6 +1999,9 @@ impl Autopilot {
             && gate.failing().all(|c| github_wait::is_person_step(&c.criterion))
             && let Some(outcome) = self.settle_pull_request(fleet, agent, hook, from)?
         {
+            return Ok(Some(outcome));
+        }
+        if let Some(outcome) = self.review_wait_net(fleet, hook, from, &gate)? {
             return Ok(Some(outcome));
         }
         if let Some(outcome) = self.up_to_date_net(fleet, hook, from, &gate)? {
