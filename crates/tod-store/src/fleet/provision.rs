@@ -57,7 +57,12 @@ pub fn resolve_launch_cwd_with(
     {
         let lock = node_lock(node_id);
         let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let files = resolve_files(fleet, node_id)?;
+        let mut files = resolve_files(fleet, node_id)?;
+        // A recorded tree whose lease is no longer this node's is never used
+        // (gap 170): the row is forgotten and the files are made again below.
+        if forget_if_lease_lost(fleet, node_id)? {
+            files = resolve_files(fleet, node_id)?;
+        }
         if let FilesDirectory::Ready(dir) = files.directory()
             && dir.sandbox_name().is_none()
         {
@@ -513,6 +518,30 @@ fn make_worktree(
     Ok((location, handle.warnings))
 }
 
+/// Forgets `node_id`'s location row when it records a Treehouse lease that
+/// Treehouse no longer holds for it (its own state says the tree is back in
+/// the pool, or leased under another id), so the tree is never used or pushed
+/// from: another node may lease it at any moment (gap 170). The node's lock
+/// must be held. True when the row was forgotten; the node is then "not made"
+/// and its next launch leases again, checking the branch out from the shared
+/// repository (its commits are in the branch, not in the tree).
+fn forget_if_lease_lost(fleet: &FleetStore, node_id: &str) -> Result<bool> {
+    let Some(location) = node_location(fleet, node_id)? else { return Ok(false) };
+    let Some(lease_id) = location.lease_id().map(str::to_string) else { return Ok(false) };
+    if location.sandbox().is_some() {
+        return Ok(false);
+    }
+    let dir = location_dir(&location)?;
+    match worktree::lease_state(&dir, &lease_id)? {
+        worktree::LeaseState::Held | worktree::LeaseState::Unknown => Ok(false),
+        worktree::LeaseState::Lost(why) => {
+            tracing::warn!("files for {node_id}: its recorded worktree is no longer its own ({why}); the record is forgotten and the files are made again");
+            forget_removed_location(fleet, node_id, &location)?;
+            Ok(true)
+        }
+    }
+}
+
 /// Forgets every other node's location row that names the tree just leased to
 /// `owner` (see [`make_worktree`]): the lease it recorded is gone, so the
 /// node is simply "not made" and leases again when it next needs files.
@@ -774,6 +803,8 @@ fn release_worktree(
         record(fleet, &location).with_context(|| format!("{err:#}; and the location could not be recorded again"))?;
         return Err(err);
     }
+    // Any other row naming the tree just given back is as stale (no lease).
+    forget_stale_rows_for_path(fleet, node_id, &location)?;
     Ok(Release::Released)
 }
 
@@ -2403,6 +2434,11 @@ pub fn push_node_branch_notifying(fleet: &FleetStore, node_id: &str, on_push: im
     let Some(location) = node_location(fleet, node_id)? else {
         return Ok(None);
     };
+    // A tree that is no longer this node's has nothing of the node's to push:
+    // its commits are in the branch, which the next launch checks out again.
+    if forget_if_lease_lost(fleet, node_id)? {
+        return Ok(None);
+    }
     let dir = location_dir(&location)?;
     // A detached HEAD is put back on the node's branch when that loses nothing
     // (gap 170); otherwise the error names why.
@@ -4907,6 +4943,86 @@ mod tests {
         fresh.worktree_lease_id = Some("lease-2".into());
         forget_stale_rows_for_path(&p.store, &newcomer, &fresh).unwrap();
         assert!(node_location(&p.store, &p.node).unwrap().is_none(), "the stale record is gone");
+        done_with(p);
+    }
+
+    /// Treehouse's own state file for the parked node's tree, saying `lease`.
+    fn write_treehouse_state(path: &Path, lease: Option<&str>) {
+        let pool = path.parent().unwrap().parent().unwrap();
+        let entry = match lease {
+            Some(id) => format!(r#"{{"name":"1","path":"{}","kind":"root","leased":true,"lease_id":"{id}","lease_holder":"h"}}"#, path.display()),
+            None => format!(r#"{{"name":"1","path":"{}","kind":"root"}}"#, path.display()),
+        };
+        std::fs::write(pool.join("treehouse-state.json"), format!(r#"{{"worktrees":[{entry}]}}"#)).unwrap();
+    }
+
+    /// Gap 170: a launch on a recorded tree whose lease Treehouse no longer
+    /// holds for the node forgets the row and leases again, never reusing it.
+    #[test]
+    fn a_launch_on_a_tree_whose_lease_went_back_to_the_pool_leases_again() {
+        let p = parked_worktree();
+        let (_, path, _) = parked_dir(&p);
+        write_treehouse_state(&path, None);
+        resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
+        let location = node_location(&p.store, &p.node).unwrap().unwrap();
+        assert_eq!(location.lease_id(), None, "the old lease-1 record is gone: the files were made again");
+        done_with(p);
+    }
+
+    /// Gap 170: the same for a tree leased under another id; a lease still
+    /// held is kept.
+    #[test]
+    fn a_launch_keeps_a_tree_whose_lease_is_still_held() {
+        let p = parked_worktree();
+        let (_, path, _) = parked_dir(&p);
+        write_treehouse_state(&path, Some("lease-1"));
+        resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
+        assert_eq!(node_location(&p.store, &p.node).unwrap().unwrap().lease_id(), Some("lease-1"));
+        write_treehouse_state(&path, Some("someone-else"));
+        resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
+        assert_eq!(node_location(&p.store, &p.node).unwrap().unwrap().lease_id(), None);
+        done_with(p);
+    }
+
+    /// Gap 170: a push from a tree whose lease is lost pushes nothing and
+    /// forgets the row, instead of touching a tree another node may hold.
+    #[test]
+    fn a_push_from_a_tree_whose_lease_is_lost_forgets_it() {
+        let p = parked_worktree();
+        let (_, path, _) = parked_dir(&p);
+        write_treehouse_state(&path, None);
+        assert_eq!(push_node_branch(&p.store, &p.node).unwrap(), None);
+        assert!(node_location(&p.store, &p.node).unwrap().is_none());
+        done_with(p);
+    }
+
+    /// Gap 170: releasing a tree also forgets another row that names it.
+    #[test]
+    fn a_release_forgets_another_row_naming_the_same_tree() {
+        let p = parked_worktree();
+        let newcomer = another_node(&p);
+        let mut other = node_location(&p.store, &p.node).unwrap().unwrap();
+        other.node_id = newcomer.clone();
+        other.worktree_lease_id = None;
+        record(&p.store, &other).unwrap();
+        assert_eq!(release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released);
+        assert!(node_location(&p.store, &newcomer).unwrap().is_none());
+        done_with(p);
+    }
+
+    /// A short ref name must not stand for the branch: local `dev` is not
+    /// `task/dev`.
+    #[test]
+    fn a_branch_named_dev_is_not_mistaken_for_the_nodes_task_dev() {
+        let p = parked_worktree();
+        let (_, path, _) = parked_dir(&p);
+        git(&path, &["checkout", "-q", "-b", "task/dev"]);
+        git(&path, &["checkout", "-q", "--detach"]);
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "ahead"]);
+        git(&path, &["branch", "dev", "HEAD"]);
+        let dir = Workdir::Host(path.clone());
+        let err = worktree::reattach_detached_head(&dir, "task/dev").unwrap_err();
+        assert!(format!("{err:#}").contains("also on dev"), "{err:#}");
         done_with(p);
     }
 

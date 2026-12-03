@@ -758,6 +758,61 @@ pub fn ensure_on_branch(worktree: &Workdir, branch: &str) -> Result<()> {
     })
 }
 
+/// Whether Treehouse still holds a lease on a tree for the node that recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeaseState {
+    Held,
+    /// No longer this node's, with what Treehouse's own state says instead.
+    Lost(String),
+    /// Treehouse's state could not be found, so nothing can be said (a stub
+    /// Treehouse, or a layout this does not know).
+    Unknown,
+}
+
+/// Reads Treehouse's own lease state for the tree `tree` (a pool slot,
+/// `<pool>/<n>/<repo>`; the pool's `treehouse-state.json` sits beside the
+/// slots) and compares it with the lease `lease_id` the node recorded: a tree
+/// that is not leased, leased under another id, or not in the pool at all is
+/// [`LeaseState::Lost`]. `treehouse status` is not asked: it walks every
+/// worktree and runs for minutes on a full pool. An unreadable state file is
+/// an error, never a guess. Runs a process for a container: not on the UI
+/// thread.
+pub fn lease_state(tree: &Workdir, lease_id: &str) -> Result<LeaseState> {
+    let storage = tree.storage();
+    let Some(pool) = Path::new(&storage).parent().and_then(Path::parent) else {
+        return Ok(LeaseState::Unknown);
+    };
+    let state_path = format!("{}/treehouse-state.json", pool.display());
+    let output = tree.output("cat", &[&state_path])?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("No such file") || stderr.contains("not found") {
+            return Ok(LeaseState::Unknown);
+        }
+        bail!("read Treehouse's state {state_path}: {}", stderr.trim());
+    }
+    let state: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .with_context(|| format!("Treehouse's state {state_path} is not valid JSON"))?;
+    let entries = state.get("worktrees").and_then(|w| w.as_array()).with_context(|| format!("Treehouse's state {state_path} has no worktrees list"))?;
+    let root = entries.iter().find(|e| {
+        e.get("path").and_then(|p| p.as_str()) == Some(storage.as_str()) && e.get("kind").and_then(|k| k.as_str()).is_none_or(|k| k == "root")
+    });
+    Ok(match root {
+        None => LeaseState::Lost(format!("{storage} is not in Treehouse's pool any more")),
+        Some(e) if e.get("leased").and_then(|l| l.as_bool()) != Some(true) => {
+            LeaseState::Lost(format!("Treehouse has {storage} back in the pool (not leased)"))
+        }
+        Some(e) => match e.get("lease_id").and_then(|l| l.as_str()) {
+            Some(id) if id == lease_id => LeaseState::Held,
+            other => LeaseState::Lost(format!(
+                "Treehouse leased {storage} under {} ({}), not {lease_id}",
+                other.unwrap_or("no id"),
+                e.get("lease_holder").and_then(|h| h.as_str()).unwrap_or("no holder")
+            )),
+        },
+    })
+}
+
 /// Re-attaches a detached HEAD in `worktree` to the node's `branch`, when
 /// that loses nothing (gap 170), so a push has a branch to push. Does nothing
 /// on a checkout that is on a branch. Safe cases: HEAD is the branch's tip; HEAD
@@ -789,8 +844,14 @@ pub fn reattach_detached_head(worktree: &Workdir, branch: &str) -> Result<()> {
     }
     if is_ancestor(&tip, &head) {
         let own = [format!("refs/heads/{branch}"), format!("refs/remotes/{REMOTE}/{branch}")];
-        let holders = run_git(worktree, &["for-each-ref", "--contains", &head, "--format=%(refname:short)"])?;
-        let others: Vec<&str> = holders.lines().map(str::trim).filter(|r| !r.is_empty() && !own.iter().any(|o| o.ends_with(r))).collect();
+        // Full names, compared exactly: a short name would let local `main`
+        // pass for `task/main`.
+        let holders = run_git(worktree, &["for-each-ref", "--contains", &head, "--format=%(refname)"])?;
+        let others: Vec<&str> = holders
+            .lines()
+            .map(str::trim)
+            .filter(|r| !r.is_empty() && !own.iter().any(|o| o == r))
+            .collect();
         if others.is_empty() {
             run_git(worktree, &["checkout", "-q", "-B", branch, &head])
                 .with_context(|| format!("move {branch} forward to the detached HEAD ({}) and check it out", short(&head)))?;
@@ -800,7 +861,7 @@ pub fn reattach_detached_head(worktree: &Workdir, branch: &str) -> Result<()> {
             "its checkout is on a detached HEAD ({}) that descends from {branch} ({}) but is also on {}, so it is not the node's work and {branch} is not moved onto it (the Treehouse worktree was probably given back to the pool)",
             short(&head),
             short(&tip),
-            others.join(", ")
+            others.iter().map(|r| r.trim_start_matches("refs/heads/").trim_start_matches("refs/remotes/")).collect::<Vec<_>>().join(", ")
         );
     }
     bail!(
