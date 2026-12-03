@@ -122,3 +122,80 @@ fn unblocking_lets_the_node_run_again_and_an_agent_cannot_unblock() {
     let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
     assert_eq!(outcome, Outcome::Done);
 }
+
+/// A cloud supervisor's database is a slice with no other node in it: the
+/// blocker cannot be read there, so the node waits (never "no longer exists")
+/// and the user's machine is what clears the block.
+#[test]
+fn in_a_slice_replica_an_unreadable_blocker_is_a_wait_not_an_error() {
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let other = blocker(&fx, "active");
+    block_on(&fx, fx.node, other);
+    let db = fx.fleet.paths().db().to_path_buf();
+    let conn = tod_store::fleet::schema::open_writer_connection(&db).unwrap();
+    conn.execute("DELETE FROM nodes WHERE id = ?1", [tod_store::outline::uuid_blob::uuid_to_blob(other)]).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sync_slice (id INTEGER PRIMARY KEY CHECK (id = 1), node_id BLOB NOT NULL, slice_id TEXT NOT NULL, last_seq INTEGER NOT NULL);
+         INSERT INTO sync_slice (id, node_id, slice_id, last_seq) VALUES (1, zeroblob(16), 's', 0);",
+    )
+    .unwrap();
+    drop(conn);
+
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
+    assert!(matches!(outcome, Outcome::Waiting { .. }), "{outcome:?}");
+    assert_eq!(agent.turns, 0);
+    assert!(active(&fx, fx.node).is_some());
+    // Cleared on the user's side, the row syncs down and the run goes on.
+    fx.fleet.interview("autopilot", InterviewCommand::UnblockNode { node_id: fx.node }).unwrap();
+    let after = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
+    assert!(!matches!(&after, Outcome::Waiting { what, .. } if what.contains("blocked on")), "{after:?}");
+}
+
+#[test]
+fn clear_if_shipped_clears_for_a_caller_that_does_not_run_the_node() {
+    let fx = setup();
+    let other = blocker(&fx, "merged");
+    block_on(&fx, fx.node, other);
+    assert!(!crate::node_block::clear_if_shipped(&fx.fleet, fx.node).unwrap());
+    set_state(&fx, other, "done");
+    assert!(crate::node_block::clear_if_shipped(&fx.fleet, fx.node).unwrap());
+    assert!(active(&fx, fx.node).is_none());
+}
+
+#[test]
+fn an_evaluator_may_not_block_a_node() {
+    let fx = setup();
+    let other = blocker(&fx, "active");
+    let db = fx.fleet.paths().db().to_path_buf();
+    let conn = tod_store::fleet::schema::open_writer_connection(&db).unwrap();
+    let conversation = tod_store::conversation::ConversationRepo::new(&conn)
+        .create(tod_store::conversation::Focus::Node(fx.node), tod_store::conversation::ProtocolKind::Evaluate, None, None, None)
+        .unwrap()
+        .id;
+    drop(conn);
+    let actor = tod_store::conversation::actor_for(conversation);
+    let err = fx
+        .fleet
+        .interview(&actor, InterviewCommand::BlockNode { node_id: fx.node, on: other, reason: "r".into() })
+        .unwrap_err();
+    assert!(err.to_string().contains("evaluator"), "{err}");
+    assert!(active(&fx, fx.node).is_none());
+}
+
+#[test]
+fn check_now_holds_a_blocked_node_and_goes_on_once_the_blocker_shipped() {
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let other = blocker(&fx, "active");
+    block_on(&fx, fx.node, other);
+    let held = crate::lifecycle::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(held.advanced.is_none());
+    assert!(held.held.as_deref().is_some_and(|h| h.contains("blocked on")), "{:?}", held.held);
+    assert!(active(&fx, fx.node).is_some());
+    set_state(&fx, other, "released");
+    let after = crate::lifecycle::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(!after.held.as_deref().is_some_and(|h| h.contains("blocked on")), "{:?}", after.held);
+    assert!(active(&fx, fx.node).is_none());
+}

@@ -808,10 +808,14 @@ impl Runners {
     }
 
     /// A node blocked on another whose blocker has shipped (gap 172) goes on
-    /// at once, not at its wait's fallback time: the run is started, its
-    /// guard clears the block (noted in the node's Activity) and the steps
-    /// follow. A node the user paused or stopped is left to the user
-    /// (`start_auto` says so); one that is busy is looked at next tick.
+    /// at once, not at its wait's fallback time. A node run here is started:
+    /// its guard clears the block (noted in the node's Activity) and the
+    /// steps follow. A node whose runner is a cloud supervisor is resolved
+    /// here, on the user's side, because the supervisor's copy holds no other
+    /// node and cannot see the blocker ship: the block is cleared (the row
+    /// syncs down) and the supervisor woken. A node the user paused or stopped
+    /// is left to the user (`start_auto` says so); one that is busy is looked
+    /// at next tick.
     fn blocked_pass(&self) {
         let ready = match tod_core::node_block::clearable(&self.inner.store) {
             Ok(ready) => ready,
@@ -821,14 +825,42 @@ impl Runners {
             }
         };
         for node in ready {
+            let place = match RunnerPlace::of(&self.inner.store, node) {
+                Ok(place) => place,
+                Err(err) => {
+                    tracing::error!(%node, "could not tell where a blocked node runs: {err:#}");
+                    continue;
+                }
+            };
+            if place == RunnerPlace::Supervisor {
+                tracing::info!(%node, "the node it was blocked on has shipped; waking its supervisor");
+                let store = self.inner.store.clone();
+                std::thread::spawn(move || {
+                    let root = store.paths().root().to_path_buf();
+                    let result = tod_core::node_block::clear_if_shipped(&store, node).and_then(|cleared| {
+                        if cleared {
+                            tod_core::cloud_sync::wake_node_requesting(
+                                &store,
+                                &root,
+                                &node.to_string(),
+                                tod_core::cloud_sync::REQUEST_CHECK_NOW,
+                            )
+                            .map(|_| ())
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    if let Err(err) = result {
+                        tracing::error!(%node, "could not clear the block of a cloud node and wake it: {err:#}");
+                    }
+                });
+                continue;
+            }
             let idle = {
                 let slots = self.inner.slots.lock().expect("runner slots");
                 slots.get(&node).is_none_or(|slot| slot.run.is_none() && !slot.starting)
             };
-            // A node whose runner is a cloud supervisor wakes on its own
-            // schedule and meets the same guard there.
-            let local = matches!(RunnerPlace::of(&self.inner.store, node), Ok(RunnerPlace::Local));
-            if !idle || !local {
+            if !idle {
                 continue;
             }
             tracing::info!(%node, "the node it was blocked on has shipped; continuing");

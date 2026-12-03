@@ -48,12 +48,18 @@ pub struct Blocker {
     pub state: Option<String>,
     /// The blocker node no longer exists.
     pub missing: bool,
+    /// This database is a cloud supervisor's slice (`tod_store::sync::slice`),
+    /// which holds no other node: the blocker is not there to be read, so its
+    /// state is not known here. The user's machine resolves the block (the
+    /// daemon's `blocked_pass` clears it when the blocker ships and wakes the
+    /// supervisor), and until then the node waits; it is never an error.
+    pub unknown: bool,
 }
 
 impl Blocker {
     /// The block holds: the blocker exists, has a lifecycle and has not shipped.
     pub fn holds(&self) -> bool {
-        self.state.as_deref().is_some_and(|state| !shipped(state))
+        self.unknown || self.state.as_deref().is_some_and(|state| !shipped(state))
     }
 
     /// The blocker shipped: the block is satisfied.
@@ -72,7 +78,9 @@ impl Blocker {
 
     /// Why the block can never be satisfied, when it cannot.
     pub fn broken(&self) -> Option<String> {
-        if self.missing {
+        if self.unknown {
+            None
+        } else if self.missing {
             Some(format!(
                 "blocked on {}, which no longer exists; unblock it or block it on another node ({})",
                 self.label, self.block.reason
@@ -96,7 +104,8 @@ fn describe(conn: &rusqlite::Connection, block: NodeBlock) -> Result<Blocker> {
         Some(node) => (format!("{} ({})", node.slug, node.title), false),
         None => (block.blocked_on_node_id.to_string(), true),
     };
-    Ok(Blocker { block, label, state, missing })
+    let unknown = missing && tod_store::sync::slice::slice_info(conn)?.is_some();
+    Ok(Blocker { block, label, state, missing: missing && !unknown, unknown })
 }
 
 /// `node`'s active block with its blocker, if it has one.
@@ -148,6 +157,21 @@ pub fn guard(fleet: &FleetStore, node: Uuid) -> Result<Option<Outcome>> {
         what: blocker.what(),
         due_at_ms: tod_store::outline::uuid_blob::now_ms() + RECHECK_MS,
     }))
+}
+
+/// Clears `node`'s block if its blocker has shipped, as the guard does, for a
+/// caller that does not run the node itself (the daemon, for a node whose
+/// runner is a cloud supervisor: the cleared row syncs down, and the caller
+/// wakes the supervisor). Whether it cleared one.
+pub fn clear_if_shipped(fleet: &FleetStore, node: Uuid) -> Result<bool> {
+    let Some(blocker) = fleet.read(|conn| blocker_of(conn, node))? else {
+        return Ok(false);
+    };
+    if !blocker.satisfied() {
+        return Ok(false);
+    }
+    clear_satisfied(fleet, node, &blocker)?;
+    Ok(true)
 }
 
 /// Clears a block whose blocker shipped, and says so in the node's Activity.

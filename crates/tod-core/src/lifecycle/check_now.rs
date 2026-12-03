@@ -93,6 +93,24 @@ pub fn check_now(fleet: &FleetStore, node: Uuid, data_root: &std::path::Path) ->
     if held {
         bail!("this node is being run: check it once the run has ended, or pause it first");
     }
+    // A node blocked on another is held, never advanced (`crate::node_block`):
+    // the same guard the autopilot uses, so a block that has shipped is cleared
+    // here and the check goes on.
+    if let Some(outcome) = crate::node_block::guard(fleet, node)? {
+        let from = current_state(fleet, node)?;
+        let held = match outcome {
+            crate::autopilot::Outcome::Waiting { what, .. } => what,
+            crate::autopilot::Outcome::Stopped { reason } => reason,
+            other => format!("blocked: {other:?}"),
+        };
+        return Ok(CheckNow {
+            gate: GateCheck { to: crate::task::model::next_lifecycle(&from).map(str::to_string), from, criteria: Vec::new() },
+            advanced: None,
+            github: None,
+            held: Some(held),
+            needs_agent: false,
+        });
+    }
     let branch_template = tod_store::TodSettings::load(&tod_store::TodPaths::at(data_root))?.branch_template;
     let gate = match settle_gate(fleet, node, &branch_template) {
         Ok(gate) => gate,
