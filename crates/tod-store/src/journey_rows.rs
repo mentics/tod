@@ -70,6 +70,7 @@ pub const ROW_KEYS: &[(&str, &[(&str, KeyKind)])] = &[
     ("node_guidance", &[("id", Blob)]),
     ("node_guidance_runs", &[("id", Blob)]),
     ("node_suggestions", &[("id", Blob)]),
+    ("node_blocks", &[("id", Blob)]),
     ("node_quick_fixes", &[("id", Blob)]),
     ("improvement_lessons", &[("id", Blob)]),
 ];

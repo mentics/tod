@@ -1007,6 +1007,13 @@ impl Autopilot {
             runner::{RunStatus, Runner},
         };
 
+        // A node blocked on another takes no step, whichever way it would run
+        // (`crate::node_block`, gap 172): the one guard at the top of every
+        // run, and again at every step boundary in `steps`.
+        if let Some(outcome) = crate::node_block::guard(fleet, self.node)? {
+            self.begin_run(fleet)?;
+            return self.finish(outcome);
+        }
         if let Some(run) = Runner::new(fleet).current(self.node)?
             && fleet.read(|conn| tod_store::workflow_run::allows_local_execution(conn, self.node))?
         {
@@ -1144,6 +1151,11 @@ impl Autopilot {
         loop {
             if let Some(reason) = hook.at(fleet, Boundary::Step)? {
                 return Ok(Outcome::Stopped { reason });
+            }
+            // A block an agent or the user recorded since the run began stops
+            // it here, before any step (or its budget) is looked at.
+            if let Some(outcome) = crate::node_block::guard(fleet, self.node)? {
+                return Ok(outcome);
             }
             if let Some(limit) = self.over_budget(fleet)? {
                 return Ok(Outcome::BudgetExhausted { limit });

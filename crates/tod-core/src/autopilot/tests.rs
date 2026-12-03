@@ -21,6 +21,7 @@ use tod_store::outline::{Capability, OutlineMutation};
 use tod_store::settings::InterviewContextSettings;
 
 mod agent_incident;
+mod blocked;
 mod budget;
 mod ci_quick_fix;
 mod default_parity;

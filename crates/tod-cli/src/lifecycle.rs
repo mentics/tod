@@ -34,6 +34,8 @@ tod-cli lifecycle — move a node's lifecycle state
 COMMANDS:
     set <NODE> <STATE> --reason <TEXT>
     workflow help
+    block [<NODE>] --on <NODE> --reason <TEXT>
+    unblock <NODE>
     send-back --to <STATE> --reason <TEXT> [--evidence <KIND>:<ID>]... [--obligation <ID>]...
     resolve-dispute --as <fixed|upheld|passed-up> --note <TEXT> [--send-back <ID>]
 
@@ -45,6 +47,16 @@ node's Linear ticket, as the chip does. <NODE> is a node slug or full UUID.
 It is for the operator only and is refused in an agent session. It also
 refuses `pr_review` and every state after it: marking the pull request ready
 and choosing a reviewer are the user's step.
+
+`block` records that a node cannot go on until another node has shipped
+(reached `released` or `done`): <NODE> (default: the node the session is
+about) takes no agent step while --on's node has not, shows as waiting on
+that node rather than on the user, and goes on by itself when it ships (the
+block clears itself and says so in the node's activity). --reason says why.
+Use it when the user's answer says the task is blocked on another task. A
+node has one block at a time; a block on itself, on a node that does not
+exist or that would make a cycle is refused. `unblock` removes a block the
+operator or the user no longer wants and is refused in an agent session.
 
 `send-back` sends the session's own node back to an earlier state, before
 `pr_review`, with the reason and evidence that phase starts from. Only a
@@ -79,10 +91,50 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
     let args = Args::parse(&rest)?;
     match command.as_str() {
         "set" => set(&inv, &args, |name| std::env::var(name).ok()),
+        "block" => block(&inv, &args),
+        "unblock" => unblock(&inv, &args, |name| std::env::var(name).ok()),
         "send-back" => send_back(&inv, &args, |name| std::env::var(name).ok()),
         "resolve-dispute" => resolve_dispute(&inv, &args, |name| std::env::var(name).ok()),
         other => anyhow::bail!("unknown command `{other}`\n\n{}", USAGE.trim_end()),
     }
+}
+
+/// Records that a node is blocked on another (`tod_store::node_blocks`).
+fn block(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
+    let node = match args.positional.first() {
+        Some(raw) => crate::node::resolve(inv, raw)?,
+        None => crate::review::env_uuid(tod_core::conversation::implement::IMPLEMENT_NODE_ENV)?
+            .ok_or_else(|| anyhow::anyhow!("usage: tod-cli lifecycle block <NODE> --on <NODE> --reason <TEXT>"))?,
+    };
+    let on = crate::node::resolve(inv, args.require("--on")?)?;
+    let reason = args.require("--reason")?.trim().to_string();
+    let result = inv.client().interview(InterviewCommand::BlockNode { node_id: node, on, reason })?;
+    if inv.json {
+        return Ok(serde_json::to_string(&result)?);
+    }
+    let blocker = inv.client().read(|conn| {
+        Ok(tod_core::node_block::blocker_of(conn, node)?.map(|b| b.label).unwrap_or_else(|| on.to_string()))
+    })?;
+    Ok(format!("ok blocked on {blocker}; it takes no step until that is released, then goes on by itself"))
+}
+
+/// Removes a node's block: the operator's, written as the user.
+fn unblock(inv: &Invocation, args: &Args, env: impl Fn(&str) -> Option<String>) -> anyhow::Result<String> {
+    operator::refuse_agent_session_for(
+        "removing a node's block",
+        " Only the user decides a block no longer holds.",
+        env,
+    )?;
+    let Some(raw) = args.positional.first() else {
+        anyhow::bail!("usage: tod-cli lifecycle unblock <NODE>");
+    };
+    let node = crate::node::resolve(inv, raw)?;
+    let client = InterviewClient::new(&inv.data_root, ACTOR_USER);
+    let result = client.interview(InterviewCommand::UnblockNode { node_id: node })?;
+    if inv.json {
+        return Ok(serde_json::to_string(&result)?);
+    }
+    Ok("ok unblocked".to_string())
 }
 
 /// `env` is the process environment, passed in so a test can play an agent.
@@ -304,6 +356,35 @@ mod tests {
 
     fn session(conversation: Uuid) -> impl Fn(&str) -> Option<String> {
         move |name| (name == IMPLEMENT_CONVERSATION_ENV).then(|| conversation.to_string())
+    }
+
+    #[test]
+    fn block_records_it_unblock_clears_it_and_an_agent_cannot_unblock() {
+        let (root, node) = crate::tests::data_root();
+        let other = Uuid::new_v4();
+        {
+            let db = tod_store::fleet::FleetStore::open(&root).unwrap().paths().db().to_path_buf();
+            let conn = tod_store::fleet::schema::open_writer_connection(&db).unwrap();
+            NodeRepo::new(&conn).create_with_id(other, "eng-3707", "Adds history").unwrap();
+        }
+        let id = node.to_string();
+        let (i, a) = inv(&root, &[&id, "--on", "eng-3707", "--reason", "needs the history table"]);
+        let out = block(&i, &a).unwrap();
+        assert!(out.starts_with("ok blocked on eng-3707"), "{out}");
+        let active = || {
+            InterviewClient::new(&root, ACTOR_USER)
+                .read(|conn| Ok(tod_store::node_blocks::active_for_node(conn, node)?))
+                .unwrap()
+        };
+        assert_eq!(active().unwrap().blocked_on_node_id, other);
+
+        let (i, a) = inv(&root, &[&id]);
+        let err = unblock(&i, &a, |n| (n == "TOD_INTERVIEW_ACTOR").then(|| "conversation:abc".into())).unwrap_err();
+        assert!(err.to_string().contains("operator only"), "{err}");
+        assert!(active().is_some());
+        assert_eq!(unblock(&i, &a, no_env).unwrap(), "ok unblocked");
+        assert!(active().is_none());
+        assert!(unblock(&i, &a, no_env).unwrap_err().to_string().contains("not blocked"));
     }
 
     #[test]

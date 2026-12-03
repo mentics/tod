@@ -807,9 +807,41 @@ impl Runners {
         });
     }
 
+    /// A node blocked on another whose blocker has shipped (gap 172) goes on
+    /// at once, not at its wait's fallback time: the run is started, its
+    /// guard clears the block (noted in the node's Activity) and the steps
+    /// follow. A node the user paused or stopped is left to the user
+    /// (`start_auto` says so); one that is busy is looked at next tick.
+    fn blocked_pass(&self) {
+        let ready = match tod_core::node_block::clearable(&self.inner.store) {
+            Ok(ready) => ready,
+            Err(err) => {
+                tracing::error!("could not look for blocked nodes whose blocker has shipped: {err:#}");
+                return;
+            }
+        };
+        for node in ready {
+            let idle = {
+                let slots = self.inner.slots.lock().expect("runner slots");
+                slots.get(&node).is_none_or(|slot| slot.run.is_none() && !slot.starting)
+            };
+            // A node whose runner is a cloud supervisor wakes on its own
+            // schedule and meets the same guard there.
+            let local = matches!(RunnerPlace::of(&self.inner.store, node), Ok(RunnerPlace::Local));
+            if !idle || !local {
+                continue;
+            }
+            tracing::info!(%node, "the node it was blocked on has shipped; continuing");
+            if let Err(err) = self.start_auto(node) {
+                tracing::error!(%node, "could not continue a node whose blocker has shipped: {err:#}");
+            }
+        }
+    }
+
     fn tick(&self) {
         self.incident_pass();
         self.process_review_pass();
+        self.blocked_pass();
         self.start_due();
         self.resume_stale_request_waits();
         self.wake_answered_supervisors();

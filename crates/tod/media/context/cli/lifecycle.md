@@ -40,6 +40,21 @@ obligation stands, and `--note` says how it is meant), or `passed-up`
 `--note` is required. You cannot record the phase ready or certify it while
 a dispute sent to it is open.
 
+```
+tod-cli --data-root <DATA_ROOT> lifecycle block [<NODE>] --on <NODE> --reason <TEXT>
+```
+
+`block` records that a node cannot go on until another node has shipped
+(`released` or `done`). Use it when the user's answer says the task is
+blocked on another task: `<NODE>` defaults to the node this session is about,
+`--on` is the node it waits on (slug or id) and `--reason` says why. The
+node then takes no agent step and shows as waiting on that node, and it goes
+on by itself, noted in its activity, when the other ships. End your turn
+after recording it. A node has one block at a time; a block on itself, on a
+node that does not exist or that makes a cycle is refused. `tod-cli node
+show` shows a block. `lifecycle unblock <NODE>` removes one and is the
+operator's own, refused in an agent session.
+
 `lifecycle set <NODE> <STATE> --reason <TEXT>` is the operator's own move
 and is refused in an agent session.
 

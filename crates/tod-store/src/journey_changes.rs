@@ -69,6 +69,8 @@
 //! - `node_guidance`, `node_guidance_runs` (`tod_store::guidance`, the
 //!   project guidance selected for each node and the runs that selected
 //!   it), created by [`guidance_triggers_sql`] in the v104 migration.
+//! - `node_blocks` (`tod_store::node_blocks`, a node blocked on another),
+//!   created by [`node_blocks_triggers_sql`] in the v125 migration.
 //! - `node_suggestions` (`tod_store::suggestions`, out-of-scope work filed on
 //!   a node), created by [`suggestions_triggers_sql`] in the v109 migration.
 //! - `node_quick_fixes` (`tod_store::quick_fixes`, each quick-fix attempt on a
@@ -487,6 +489,12 @@ pub fn guidance_triggers_sql() -> String {
 /// place (duplicates found, accepted, dismissed).
 pub fn suggestions_triggers_sql() -> String {
     simple_id_triggers("node_suggestions")
+}
+
+/// Triggers for `node_blocks` (`crate::node_blocks`): rows updated in place
+/// (cleared).
+pub fn node_blocks_triggers_sql() -> String {
+    simple_id_triggers("node_blocks")
 }
 
 /// Triggers for `node_quick_fixes` (`crate::quick_fixes`): attempts updated in

@@ -99,6 +99,10 @@ pub(crate) struct TaskHeader {
     pub cost_label: Option<String>,
     /// The node's guidance selection and what the user may add.
     pub guidance: crate::unified::panels::guidance::GuidanceView,
+    /// The node it is blocked on (`tod_core::node_block`), when it is; or why
+    /// that could not be read.
+    pub block: Option<tod_core::node_block::Blocker>,
+    pub block_error: Option<String>,
 }
 
 impl TaskHeader {
@@ -183,6 +187,10 @@ fn load(fleet: &FleetStore, node_id: Uuid) -> TaskHeader {
         Err(err) => Some(format!("Cost could not be read: {err:#}")),
     };
     header.guidance = crate::unified::panels::guidance::GuidanceView::load(fleet, node_id);
+    match fleet.read(|conn| tod_core::node_block::blocker_of(conn, node_id)) {
+        Ok(block) => header.block = block,
+        Err(err) => header.block_error = Some(format!("The block could not be read: {err:#}")),
+    }
     header
 }
 
@@ -801,6 +809,85 @@ impl TaskPanel {
             let _ = this.update(cx, |this: &mut TaskPanel, cx| {
                 if let Err(err) = result {
                     this.runner.cloud_note = Some(format!("Could not change the guidance: {err:#}"));
+                    this.runner.cloud_failed = true;
+                }
+                this.pending_refresh = true;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The node's block on another node, when it has one: what it waits on and
+    /// why, with Unblock (the user's own removal, off the UI thread). Nothing
+    /// for a node that is not blocked.
+    fn render_block(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(error) = &self.header.block_error {
+            return Some(
+                selectable_text_colored("unified-task-block-error", error.clone(), style::color::danger(), window, cx)
+                    .into_any_element(),
+            );
+        }
+        let blocker = self.header.block.as_ref()?;
+        let text = match blocker.broken() {
+            Some(broken) => broken,
+            None => format!(
+                "Blocked on {} ({}): {}",
+                blocker.label,
+                blocker.state.as_deref().unwrap_or("no lifecycle"),
+                blocker.block.reason
+            ),
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(selectable_text("unified-task-block", text, window, cx)))
+                .child(
+                    Button::new("unified-task-unblock")
+                        .label("Unblock")
+                        .ghost()
+                        .compact()
+                        .on_click(cx.listener(|this, _, _, cx| this.unblock(cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The user removes the node's block: a journey `UserAction` naming the
+    /// one button shown, then the change off the UI thread.
+    fn unblock(&mut self, cx: &mut Context<Self>) {
+        use tod_store::interview::{ACTOR_USER, InterviewCommand};
+        let node = self.node_id;
+        crate::ui::journey::record_action(
+            cx,
+            Focus::Node(node),
+            "Unblock",
+            crate::ui::journey::Source::Click,
+            "task_panel",
+            Presented {
+                actions: vec![PresentedAction {
+                    id: "Unblock".to_string(),
+                    label: "Unblock".to_string(),
+                    primary: true,
+                    disabled: false,
+                }],
+                focused: None,
+                notices: Vec::new(),
+            },
+        );
+        let fleet = self.fleet.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    fleet.interview(ACTOR_USER, InterviewCommand::UnblockNode { node_id: node }).map_err(anyhow::Error::from)
+                })
+                .await;
+            let _ = this.update(cx, |this: &mut TaskPanel, cx| {
+                if let Err(err) = result {
+                    this.runner.cloud_note = Some(format!("Could not unblock: {err:#}"));
                     this.runner.cloud_failed = true;
                 }
                 this.pending_refresh = true;
@@ -1981,6 +2068,7 @@ impl Render for TaskPanel {
         let pr_controls = self.pr_controls.clone();
         let artifacts = self.render_artifacts(cx);
         let guidance = self.render_guidance(window, cx);
+        let block = self.render_block(window, cx);
         let runner = self.render_runner_line(window, cx);
         let requests = self.render_requests(cx);
         let suggestions = self.suggestions.clone();
@@ -2007,6 +2095,7 @@ impl Render for TaskPanel {
                     .child(pr_controls)
                     .child(artifacts)
                     .children(guidance)
+                    .children(block)
                     .children(runner),
             ))
             // Requests scroll; the drawer stays at the bottom.

@@ -53,6 +53,7 @@ pub mod quick_fixes;
 pub mod request_feedback;
 pub mod sandbox_http;
 pub mod send_back;
+pub mod node_blocks;
 pub mod suggestions;
 pub mod guidance;
 pub mod review;

@@ -223,6 +223,13 @@ pub enum InterviewCommand {
     /// A write of cross-node incidents (`crate::incidents`): an observation,
     /// the daemon's tick, a release. Returns the operation's result.
     Incident(crate::incidents::Op),
+    /// Record that a node is blocked on another (`tod-cli lifecycle block`,
+    /// `crate::node_blocks::block`). Any actor but an evaluator may.
+    BlockNode { node_id: Uuid, on: Uuid, reason: String },
+    /// Clear a node's block (`tod-cli lifecycle unblock`, the task panel's
+    /// Unblock, and the autopilot when the blocker shipped): the user or the
+    /// autopilot only (`crate::node_blocks::clear`).
+    UnblockNode { node_id: Uuid },
     /// File a suggestion on a node (`tod-cli suggest ticket`, the app, triage;
     /// `crate::suggestions::file`). Never blocks the node.
     FileSuggestion(crate::suggestions::NewSuggestion),
@@ -834,6 +841,17 @@ pub fn execute(
         InterviewCommand::Incident(op) => crate::incidents::run_op(conn, op),
         InterviewCommand::Triage(op) => crate::triage::run_op(conn, actor, op),
         InterviewCommand::Lessons(op) => crate::lessons::run_op(conn, actor, op),
+        InterviewCommand::BlockNode { node_id, on, reason } => {
+            let block = crate::node_blocks::block(conn, actor, *node_id, *on, reason)?;
+            Ok(json!({ "id": block.id.to_string(), "node": node_id.to_string(), "on": on.to_string() }))
+        }
+        InterviewCommand::UnblockNode { node_id } => {
+            if actor != ACTOR_USER && actor != crate::node_blocks::CLEARED_BY_AUTOPILOT {
+                bail!("only the user clears a block (an agent records one, it never removes it)");
+            }
+            let block = crate::node_blocks::clear(conn, *node_id, actor)?;
+            Ok(json!({ "id": block.id.to_string(), "node": node_id.to_string(), "was_on": block.blocked_on_node_id.to_string() }))
+        }
         InterviewCommand::FileSuggestion(new) => crate::suggestions::file_json(conn, new),
         InterviewCommand::SetSuggestionDuplicates { id, duplicates, checked, note } => {
             crate::suggestions::set_duplicates(conn, *id, duplicates, *checked, note)?;

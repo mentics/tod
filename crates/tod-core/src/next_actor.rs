@@ -412,6 +412,10 @@ pub struct Facts<'a> {
     /// The open incident the node is parked on, if any
     /// (`tod_store::incidents`): not its own failure, so not the user's.
     pub parked: Option<&'a tod_store::incidents::Parking>,
+    /// The node's active block on another node (`crate::node_block`, gap
+    /// 172): while that node has not shipped, the node waits on it, not on
+    /// the user.
+    pub blocked: Option<&'a crate::node_block::Blocker>,
     pub deferral: Option<Deferral>,
     pub now_ms: i64,
 }
@@ -471,6 +475,7 @@ pub fn for_nodes(
         problems.entry(problem.node_id).or_default().push(problem);
     }
     let parked = tod_store::incidents::parking_for_nodes(conn, node_ids)?;
+    let blocked = crate::node_block::blockers_for_nodes(conn, node_ids)?;
     let no_run = RunFacts::default();
     let no_attention = NodeAttention::default();
     let mut out = HashMap::new();
@@ -503,6 +508,7 @@ pub fn for_nodes(
             run: inputs.runs.get(&node_id).unwrap_or(&no_run),
             problems: problems.get(&node_id).map(Vec::as_slice).unwrap_or(&[]),
             parked: parked.get(&node_id),
+            blocked: blocked.get(&node_id),
             deferral: deferrals.get(&node_id).copied(),
             now_ms: inputs.now_ms,
         });
@@ -929,6 +935,23 @@ fn actor_for(facts: &Facts<'_>) -> (NextActor, i64) {
     if let Some((why, since)) = run_end(facts) {
         return (NextActor::You { why, since }, since);
     }
+    // Blocked on another node (`tod_store::node_blocks`): it waits on that
+    // node's release, which the user cannot hasten from here, and takes no
+    // step until then. A block that can never be satisfied (the blocker was
+    // deleted, or has no lifecycle) is not a wait: the run stops with that
+    // error and the node reads as the user's below.
+    if let Some(blocker) = facts.blocked.filter(|b| b.holds()) {
+        let wait = ExternalWait {
+            kind: WaitKind::Other,
+            who: Some(blocker.label.clone()),
+            detail: Some(blocker.what()),
+            since: blocker.block.created_at,
+            next_check_ms: None,
+            overdue: false,
+            retry: None,
+        };
+        return (NextActor::Others { wait }, 0);
+    }
     // Parked on an incident (`tod_store::incidents`): a cause shared with
     // other nodes that tod probes and, when only the user can fix it, asks
     // about once. Not this node's failure, so not its owner's to look at; it
@@ -1204,6 +1227,7 @@ mod tests {
         cloud_lost: Option<CloudLost>,
         stop_answer: Option<StopAnswer>,
         run_state: Option<RunState>,
+        blocked: Option<crate::node_block::Blocker>,
     }
 
     fn case(lifecycle: &'static str) -> Case {
@@ -1217,6 +1241,7 @@ mod tests {
             cloud_lost: None,
             stop_answer: None,
             run_state: None,
+            blocked: None,
             run: RunFacts::default(),
             deferral: None,
         }
@@ -1238,6 +1263,7 @@ mod tests {
             run: &c.run,
             problems: &c.problems,
             parked: None,
+            blocked: c.blocked.as_ref(),
             deferral: c.deferral,
             now_ms: NOW,
         })
@@ -2126,6 +2152,32 @@ mod tests {
             assert!(wait.next_check_ms.is_some(), "the next probe is shown");
             assert!(!got[&n].on_you());
         }
+    }
+
+    /// Gap 172: a node blocked on another is waited on by others while the
+    /// blocker has not shipped, with `who` naming it; once it has shipped (or
+    /// cannot ever) the block no longer makes the node `Others`.
+    #[test]
+    fn a_blocked_node_is_others_naming_its_blocker() {
+        let fx = fixture();
+        let blocked = node(&fx.conn, "eng-3296", Some("active"));
+        let blocker = node(&fx.conn, "eng-3707", Some("pr_review"));
+        tod_store::node_blocks::block(&fx.conn, "user", blocked, blocker, "needs the history table").unwrap();
+        let inputs = Inputs { now_ms: NOW, ..Default::default() };
+        let got = for_nodes(&fx.conn, &[blocked], &inputs).unwrap();
+        let NextActor::Others { wait } = &got[&blocked].actor else { panic!("{:?}", got[&blocked].actor) };
+        assert!(wait.who.as_deref().unwrap().starts_with("eng-3707"), "{:?}", wait.who);
+        assert!(!got[&blocked].on_you());
+
+        // Shipped: no longer a wait on the blocker.
+        fx.conn
+            .execute(
+                "UPDATE node_lifecycle SET state = 'released' WHERE node_id = ?1",
+                rusqlite::params![tod_store::outline::uuid_blob::uuid_to_blob(blocker)],
+            )
+            .unwrap();
+        let got = for_nodes(&fx.conn, &[blocked], &inputs).unwrap();
+        assert!(!matches!(got[&blocked].actor, NextActor::Others { .. }), "{:?}", got[&blocked].actor);
     }
 
     #[test]

@@ -159,13 +159,14 @@ fn list(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
 
 fn show(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
     let id = resolve(inv, args.target("a node")?)?;
-    let (node, parent_id, lifecycle) = inv.client().read(move |conn| {
+    let (node, parent_id, lifecycle, blocker) = inv.client().read(move |conn| {
         let node = NodeRepo::new(conn)
             .get(id)?
             .ok_or_else(|| anyhow::anyhow!("node not found"))?;
         let parent_id = OutlineRepo::new(conn).get_entry(id)?.and_then(|e| e.parent_id);
         let lifecycle = NodeRepo::new(conn).get_lifecycle(id)?;
-        Ok::<_, anyhow::Error>((node, parent_id, lifecycle))
+        let blocker = tod_core::node_block::blocker_of(conn, id)?;
+        Ok::<_, anyhow::Error>((node, parent_id, lifecycle, blocker))
     })?;
     if inv.json {
         return Ok(serde_json::json!({
@@ -174,6 +175,12 @@ fn show(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
             "title": node.title,
             "parent_id": parent_id.map(|p| p.to_string()),
             "lifecycle": lifecycle,
+            "blocked_on": blocker.as_ref().map(|b| serde_json::json!({
+                "node": b.block.blocked_on_node_id.to_string(),
+                "label": b.label,
+                "state": b.state,
+                "reason": b.block.reason,
+            })),
         })
         .to_string());
     }
@@ -181,8 +188,18 @@ fn show(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
         .map(|p| p.to_string())
         .unwrap_or_else(|| "(root)".to_string());
     let lifecycle = lifecycle.unwrap_or_else(|| "(none)".to_string());
+    let blocked = blocker
+        .map(|b| {
+            format!(
+                "\nblocked on: {} ({}); {}",
+                b.label,
+                b.state.as_deref().unwrap_or("no lifecycle"),
+                b.block.reason
+            )
+        })
+        .unwrap_or_default();
     Ok(format!(
-        "{} ({})\nid: {}\nparent: {parent}\nlifecycle: {lifecycle}",
+        "{} ({})\nid: {}\nparent: {parent}\nlifecycle: {lifecycle}{blocked}",
         node.title, node.slug, node.id
     ))
 }

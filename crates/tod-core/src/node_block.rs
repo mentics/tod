@@ -1,0 +1,172 @@
+//! A node blocked on another node (gap 172; `tod_store::node_blocks`), the
+//! policy half.
+//!
+//! The store says what is blocked on what; this module is what the autopilot,
+//! the daemon and `tod_core::next_actor` ask. A blocked node takes **no agent
+//! step** while its blocker is not `released` or `done`: the autopilot's
+//! guard ([`guard`], called at the top of every run and at every step
+//! boundary, so a block recorded mid-run stops it at the next one) ends the
+//! run as a wait that names the blocker. When the blocker ships the guard
+//! clears the block itself (noted in the node's Activity) and the run goes
+//! on; the daemon's tick does not wait for the fallback timer, it starts the
+//! run of every blocked node whose blocker has shipped ([`clearable`]).
+//!
+//! A blocker that was deleted, or that has no lifecycle and so can never be
+//! released, is an error for the user (the run stops with it), never a block
+//! that waits forever or one that quietly goes away.
+
+use crate::autopilot::Outcome;
+use anyhow::Result;
+use std::collections::HashMap;
+use tod_store::fleet::FleetStore;
+use tod_store::interview::InterviewCommand;
+use tod_store::node_blocks::{self, NodeBlock};
+use tod_store::node_timeline::{KIND_NOTE, TimelineEntry};
+use tod_store::outline::repos::NodeRepo;
+use uuid::Uuid;
+
+const ACTOR: &str = node_blocks::CLEARED_BY_AUTOPILOT;
+
+/// How long a blocked run's wait lasts when nothing wakes it sooner. The
+/// daemon's tick starts it as soon as the blocker ships ([`clearable`]), so
+/// this is only the fallback that keeps it from reading as overdue.
+pub const RECHECK_MS: i64 = 2 * 60_000;
+
+/// Whether a blocker in lifecycle `state` has shipped.
+pub fn shipped(state: &str) -> bool {
+    matches!(state, "released" | "done")
+}
+
+/// What a block's blocker is, as the views and the guard read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blocker {
+    pub block: NodeBlock,
+    /// The blocker as a person names it: its slug (the ticket) and title.
+    pub label: String,
+    /// The blocker's lifecycle state; `None` when it has none (or the node is
+    /// gone: see [`Blocker::missing`]).
+    pub state: Option<String>,
+    /// The blocker node no longer exists.
+    pub missing: bool,
+}
+
+impl Blocker {
+    /// The block holds: the blocker exists, has a lifecycle and has not shipped.
+    pub fn holds(&self) -> bool {
+        self.state.as_deref().is_some_and(|state| !shipped(state))
+    }
+
+    /// The blocker shipped: the block is satisfied.
+    pub fn satisfied(&self) -> bool {
+        self.state.as_deref().is_some_and(shipped)
+    }
+
+    /// What the wait says, in words.
+    pub fn what(&self) -> String {
+        format!(
+            "blocked on {} until it is released ({}); it goes on by itself when that ships",
+            self.label,
+            self.block.reason
+        )
+    }
+
+    /// Why the block can never be satisfied, when it cannot.
+    pub fn broken(&self) -> Option<String> {
+        if self.missing {
+            Some(format!(
+                "blocked on {}, which no longer exists; unblock it or block it on another node ({})",
+                self.label, self.block.reason
+            ))
+        } else if self.state.is_none() {
+            Some(format!(
+                "blocked on {}, which has no lifecycle and so is never released; unblock it ({})",
+                self.label, self.block.reason
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+fn describe(conn: &rusqlite::Connection, block: NodeBlock) -> Result<Blocker> {
+    let nodes = NodeRepo::new(conn);
+    let node = nodes.get(block.blocked_on_node_id)?;
+    let state = nodes.get_lifecycle(block.blocked_on_node_id)?;
+    let (label, missing) = match node {
+        Some(node) => (format!("{} ({})", node.slug, node.title), false),
+        None => (block.blocked_on_node_id.to_string(), true),
+    };
+    Ok(Blocker { block, label, state, missing })
+}
+
+/// `node`'s active block with its blocker, if it has one.
+pub fn blocker_of(conn: &rusqlite::Connection, node: Uuid) -> Result<Option<Blocker>> {
+    node_blocks::active_for_node(conn, node)?.map(|block| describe(conn, block)).transpose()
+}
+
+/// The active blocks of `nodes` with their blockers, batched.
+pub fn blockers_for_nodes(conn: &rusqlite::Connection, nodes: &[Uuid]) -> Result<HashMap<Uuid, Blocker>> {
+    let mut out = HashMap::new();
+    for (node, block) in node_blocks::list_active(conn)? {
+        if nodes.contains(&node) {
+            out.insert(node, describe(conn, block)?);
+        }
+    }
+    Ok(out)
+}
+
+/// The nodes whose block is satisfied and still recorded: nothing has run
+/// them since the blocker shipped.
+pub fn clearable(fleet: &FleetStore) -> Result<Vec<Uuid>> {
+    fleet.read(|conn| {
+        let mut out = Vec::new();
+        for (node, block) in node_blocks::list_active(conn)? {
+            if describe(conn, block)?.satisfied() {
+                out.push(node);
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// The autopilot's guard, the one place that decides a blocked node takes no
+/// step. `None`: the node is free to go on (not blocked, or the block just
+/// cleared). `Some`: the run ends with this outcome, a wait naming the
+/// blocker, or a stop with the error when the block can never be satisfied.
+pub fn guard(fleet: &FleetStore, node: Uuid) -> Result<Option<Outcome>> {
+    let Some(blocker) = fleet.read(|conn| blocker_of(conn, node))? else {
+        return Ok(None);
+    };
+    if let Some(reason) = blocker.broken() {
+        return Ok(Some(Outcome::Stopped { reason }));
+    }
+    if blocker.satisfied() {
+        clear_satisfied(fleet, node, &blocker)?;
+        return Ok(None);
+    }
+    Ok(Some(Outcome::Waiting {
+        what: blocker.what(),
+        due_at_ms: tod_store::outline::uuid_blob::now_ms() + RECHECK_MS,
+    }))
+}
+
+/// Clears a block whose blocker shipped, and says so in the node's Activity.
+fn clear_satisfied(fleet: &FleetStore, node: Uuid, blocker: &Blocker) -> Result<()> {
+    fleet
+        .interview(ACTOR, InterviewCommand::UnblockNode { node_id: node })
+        .map_err(|e| anyhow::anyhow!("clear the block of {node} on {}: {e}", blocker.label))?;
+    let phase = fleet.read(|conn| Ok(NodeRepo::new(conn).get_lifecycle(node)?.unwrap_or_default()))?;
+    let state = blocker.state.as_deref().unwrap_or("released");
+    let entry = TimelineEntry::new(
+        node,
+        KIND_NOTE,
+        &phase,
+        format!("Unblocked: {} is {state}", blocker.label),
+        false,
+        format!("{} (blocked because: {})", blocker.label, blocker.block.reason),
+    );
+    fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(entry)))?;
+    fleet.writer().flush()?;
+    Ok(())
+}
+
