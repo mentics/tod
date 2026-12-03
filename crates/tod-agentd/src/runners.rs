@@ -827,6 +827,15 @@ impl Runners {
                 return;
             }
         };
+        // Only a satisfied block is a local node's to continue; a broken one
+        // is stopped by the run's own guard and must not be restarted here.
+        let shipped = match tod_core::node_block::clearable(&self.inner.store) {
+            Ok(shipped) => shipped,
+            Err(err) => {
+                tracing::error!("could not look for blocked nodes whose blocker has shipped: {err:#}");
+                return;
+            }
+        };
         for node in ready {
             // A node owed a wake is a supervisor's by definition.
             let place = if self.inner.cloud_blocks.owes_wake(node) {
@@ -843,6 +852,9 @@ impl Runners {
             };
             if place == RunnerPlace::Supervisor {
                 self.resolve_cloud_block(node);
+                continue;
+            }
+            if !shipped.contains(&node) {
                 continue;
             }
             let idle = {
@@ -3496,6 +3508,30 @@ mod tests {
         fleet.writer().flush().unwrap();
         fleet.reload_if_stale().unwrap();
         assert_eq!(RunnerPlace::of(fleet, fx.node).unwrap(), RunnerPlace::Supervisor);
+    }
+
+    /// Gap 173: a local node with a broken block is never started by
+    /// `blocked_pass`, however many ticks pass.
+    #[test]
+    fn a_local_node_with_a_broken_block_is_not_restarted_by_the_tick() {
+        use tod_store::outline::repos::NodeRepo;
+        let fx = fixture();
+        let store = fx.runners.inner.store.clone();
+        let blocker = Uuid::new_v4();
+        {
+            let conn = tod_store::fleet::schema::open_writer_connection(store.paths().db()).unwrap();
+            NodeRepo::new(&conn).create_with_id(blocker, "eng-2", "The history table").unwrap();
+            tod_store::node_blocks::block(&conn, "user", fx.node, blocker, "needs its table").unwrap();
+            conn.execute("DELETE FROM nodes WHERE id = ?1", [tod_store::outline::uuid_blob::uuid_to_blob(blocker)])
+                .unwrap();
+        }
+        store.reload_if_stale().ok();
+        for _ in 0..3 {
+            fx.runners.blocked_pass();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let slots = fx.runners.inner.slots.lock().unwrap();
+        assert!(slots.get(&fx.node).is_none_or(|slot| slot.run.is_none() && !slot.starting), "started");
     }
 
     /// Gap 173: the tick's `blocked_pass` takes a supervised node whose
