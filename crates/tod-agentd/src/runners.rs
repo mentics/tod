@@ -141,6 +141,8 @@ struct Inner {
     last_github_probe_failures: Mutex<Vec<String>>,
     /// When each gate-failing stop's gate is next re-checked (gap 164).
     gate_rechecks: Mutex<tod_core::run_state::GateRecheckSchedule>,
+    /// Blocks on supervised nodes in flight or owed a wake (gap 173).
+    cloud_blocks: tod_core::node_block::CloudBlocks,
 }
 
 /// How often the reconciler sweeps waits nothing serves.
@@ -341,6 +343,7 @@ impl Runners {
                 wake_cooldown: Mutex::new(Default::default()),
                 last_github_probe_failures: Mutex::new(Vec::new()),
                 gate_rechecks: Mutex::new(Default::default()),
+                cloud_blocks: Default::default(),
             }),
         }
     }
@@ -817,15 +820,21 @@ impl Runners {
     /// is left to the user (`start_auto` says so); one that is busy is looked
     /// at next tick.
     fn blocked_pass(&self) {
-        let ready = match tod_core::node_block::clearable(&self.inner.store) {
+        let ready = match self.inner.cloud_blocks.candidates(&self.inner.store) {
             Ok(ready) => ready,
             Err(err) => {
-                tracing::error!("could not look for blocked nodes whose blocker has shipped: {err:#}");
+                tracing::error!("could not look for blocked nodes whose blocker has shipped or is gone: {err:#}");
                 return;
             }
         };
         for node in ready {
-            let place = match RunnerPlace::of(&self.inner.store, node) {
+            // A node owed a wake is a supervisor's by definition.
+            let place = if self.inner.cloud_blocks.owes_wake(node) {
+                Ok(RunnerPlace::Supervisor)
+            } else {
+                RunnerPlace::of(&self.inner.store, node)
+            };
+            let place = match place {
                 Ok(place) => place,
                 Err(err) => {
                     tracing::error!(%node, "could not tell where a blocked node runs: {err:#}");
@@ -833,27 +842,7 @@ impl Runners {
                 }
             };
             if place == RunnerPlace::Supervisor {
-                tracing::info!(%node, "the node it was blocked on has shipped; waking its supervisor");
-                let store = self.inner.store.clone();
-                std::thread::spawn(move || {
-                    let root = store.paths().root().to_path_buf();
-                    let result = tod_core::node_block::clear_if_shipped(&store, node).and_then(|cleared| {
-                        if cleared {
-                            tod_core::cloud_sync::wake_node_requesting(
-                                &store,
-                                &root,
-                                &node.to_string(),
-                                tod_core::cloud_sync::REQUEST_CHECK_NOW,
-                            )
-                            .map(|_| ())
-                        } else {
-                            Ok(())
-                        }
-                    });
-                    if let Err(err) = result {
-                        tracing::error!(%node, "could not clear the block of a cloud node and wake it: {err:#}");
-                    }
-                });
+                self.resolve_cloud_block(node);
                 continue;
             }
             let idle = {
@@ -868,6 +857,37 @@ impl Runners {
                 tracing::error!(%node, "could not continue a node whose blocker has shipped: {err:#}");
             }
         }
+    }
+
+    /// One step of a supervised node's block (`tod_core::node_block::CloudBlocks`):
+    /// clear it and wake the supervisor, retry a wake that failed, or record
+    /// that the blocker is gone. On a thread (the wake takes as long as
+    /// Blaxel takes); a node with a step in flight is skipped.
+    fn resolve_cloud_block(&self, node: Uuid) {
+        let inner = self.inner.clone();
+        std::thread::spawn(move || {
+            let root = inner.store.paths().root().to_path_buf();
+            let store = inner.store.clone();
+            let mut wake = |node: Uuid| -> Result<()> {
+                tod_core::cloud_sync::wake_node_requesting(
+                    &store,
+                    &root,
+                    &node.to_string(),
+                    tod_core::cloud_sync::REQUEST_CHECK_NOW,
+                )
+                .map(|_| ())
+            };
+            match inner.cloud_blocks.step(&inner.store, node, &mut wake) {
+                Ok(tod_core::node_block::CloudStep::Woken) => {
+                    tracing::info!(%node, "the node it was blocked on has shipped; woke its supervisor");
+                }
+                Ok(tod_core::node_block::CloudStep::Broken(reason)) => {
+                    tracing::warn!(%node, "a cloud node's block can never be satisfied: {reason}");
+                }
+                Ok(_) => {}
+                Err(err) => tracing::error!(%node, "could not resolve the block of a cloud node: {err:#}"),
+            }
+        });
     }
 
     fn tick(&self) {
@@ -3476,6 +3496,37 @@ mod tests {
         fleet.writer().flush().unwrap();
         fleet.reload_if_stale().unwrap();
         assert_eq!(RunnerPlace::of(fleet, fx.node).unwrap(), RunnerPlace::Supervisor);
+    }
+
+    /// Gap 173: the tick's `blocked_pass` takes a supervised node whose
+    /// blocker was deleted (its slice cannot see that) as the user's: stopped
+    /// with the error, the block kept, and no wake of a supervisor.
+    #[test]
+    fn a_supervised_node_blocked_on_a_deleted_node_is_stopped_by_the_tick() {
+        use tod_store::outline::repos::NodeRepo;
+        let fx = fixture();
+        move_to_sandbox(&fx);
+        let store = fx.runners.inner.store.clone();
+        let blocker = Uuid::new_v4();
+        {
+            let conn = tod_store::fleet::schema::open_writer_connection(store.paths().db()).unwrap();
+            NodeRepo::new(&conn).create_with_id(blocker, "eng-1", "The history table").unwrap();
+            tod_store::node_blocks::block(&conn, "user", fx.node, blocker, "needs its table").unwrap();
+            conn.execute("DELETE FROM nodes WHERE id = ?1", [tod_store::outline::uuid_blob::uuid_to_blob(blocker)])
+                .unwrap();
+        }
+        store.reload_if_stale().ok();
+        fx.runners.blocked_pass();
+        for _ in 0..200 {
+            if store.read(|c| tod_store::run_state::get(c, fx.node)).unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let row = store.read(|c| tod_store::run_state::get(c, fx.node)).unwrap().unwrap();
+        assert_eq!(row.phase, tod_store::run_state::Phase::Stopped);
+        assert!(row.reason_text.contains("no longer exists"), "{}", row.reason_text);
+        assert!(store.read(|c| tod_store::node_blocks::active_for_node(c, fx.node)).unwrap().is_some());
     }
 
     /// Gap 139: a supervised run stopped for the user is woken by the daemon

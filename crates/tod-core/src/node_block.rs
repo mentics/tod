@@ -17,7 +17,8 @@
 
 use crate::autopilot::Outcome;
 use anyhow::Result;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use tod_store::fleet::FleetStore;
 use tod_store::interview::InterviewCommand;
 use tod_store::node_blocks::{self, NodeBlock};
@@ -136,6 +137,119 @@ pub fn clearable(fleet: &FleetStore) -> Result<Vec<Uuid>> {
         }
         Ok(out)
     })
+}
+
+/// The nodes whose block can never be satisfied (the blocker was deleted, or
+/// has no lifecycle), with the error that says so. Empty in a slice, where
+/// the blocker is only unknown.
+pub fn broken(fleet: &FleetStore) -> Result<Vec<(Uuid, String)>> {
+    fleet.read(|conn| {
+        let mut out = Vec::new();
+        for (node, block) in node_blocks::list_active(conn)? {
+            if let Some(reason) = describe(conn, block)?.broken() {
+                out.push((node, reason));
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// What one [`CloudBlocks::step`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudStep {
+    /// Nothing to do (not blocked, or the blocker has not shipped).
+    Idle,
+    /// Another thread is already working on this node.
+    Busy,
+    /// The block was cleared (or had been) and the supervisor was woken.
+    Woken,
+    /// The block can never be satisfied: the node's run state now says so
+    /// (`run_state::runner_failed`, which `next_actor` shows as the user's),
+    /// the block kept.
+    Broken(String),
+}
+
+/// The user-side resolution of blocks on nodes a cloud supervisor runs (gaps
+/// 172, 173). The supervisor's database is a slice that holds no other node,
+/// so it can neither see the blocker ship (it waits) nor see it deleted (it
+/// waits too): this machine, which holds every node, does both, one step per
+/// node at a time.
+///
+/// - A satisfied block is cleared (the row syncs down) and the supervisor
+///   woken. The clear comes first because the wake carries it. A wake that
+///   fails leaves the node **owed** a wake: the block is gone, so it would
+///   never be found clearable again, and the owed set makes every later
+///   step retry just the wake until it succeeds. The set is in memory: after
+///   a restart the failed wake is not retried, but the node is `runner_failed`
+///   (`cloud_sync::wake_node_requesting`) and the user's Resume wakes it.
+/// - A broken block is recorded on the node as a stop naming the blocker
+///   (`runner_failed`, as an unreachable supervisor is), the block kept;
+///   `run_state::record` writes nothing when it is unchanged, so a tick that
+///   finds it again is quiet.
+#[derive(Default)]
+pub struct CloudBlocks {
+    busy: Mutex<HashSet<Uuid>>,
+    wake_owed: Mutex<HashSet<Uuid>>,
+}
+
+struct BusyGuard<'a>(&'a CloudBlocks, Uuid);
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.busy.lock().expect("busy").remove(&self.1);
+    }
+}
+
+impl CloudBlocks {
+    /// The nodes worth a [`step`](Self::step): satisfied blocks, broken
+    /// ones, and the nodes owed a wake. The caller keeps those whose runner
+    /// is a supervisor.
+    pub fn candidates(&self, fleet: &FleetStore) -> Result<Vec<Uuid>> {
+        let mut out = clearable(fleet)?;
+        out.extend(broken(fleet)?.into_iter().map(|(node, _)| node));
+        out.extend(self.wake_owed.lock().expect("owed").iter().copied());
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
+    /// Whether a wake is still owed to `node`.
+    pub fn owes_wake(&self, node: Uuid) -> bool {
+        self.wake_owed.lock().expect("owed").contains(&node)
+    }
+
+    /// Does what `node` needs, calling `wake` to start its supervisor. An
+    /// error (reading the store, clearing, or the wake) is returned for the
+    /// caller to log; a failed wake is remembered and retried by the next
+    /// step.
+    pub fn step(&self, fleet: &FleetStore, node: Uuid, wake: &mut dyn FnMut(Uuid) -> Result<()>) -> Result<CloudStep> {
+        if !self.busy.lock().expect("busy").insert(node) {
+            return Ok(CloudStep::Busy);
+        }
+        let _guard = BusyGuard(self, node);
+        if !self.owes_wake(node) {
+            let Some(blocker) = fleet.read(|conn| blocker_of(conn, node))? else {
+                return Ok(CloudStep::Idle);
+            };
+            if let Some(reason) = blocker.broken() {
+                let draft = crate::run_state::runner_failed(&reason);
+                crate::run_state::record(fleet, node, draft, "app")?;
+                return Ok(CloudStep::Broken(reason));
+            }
+            if !blocker.satisfied() {
+                return Ok(CloudStep::Idle);
+            }
+            clear_satisfied(fleet, node, &blocker)?;
+            self.wake_owed.lock().expect("owed").insert(node);
+        }
+        match wake(node) {
+            Ok(()) => {
+                self.wake_owed.lock().expect("owed").remove(&node);
+                Ok(CloudStep::Woken)
+            }
+            Err(err) => Err(err.context("wake the supervisor of a node whose block was cleared (retried on the next tick)")),
+        }
+    }
 }
 
 /// The autopilot's guard, the one place that decides a blocked node takes no

@@ -199,3 +199,100 @@ fn check_now_holds_a_blocked_node_and_goes_on_once_the_blocker_shipped() {
     assert!(!after.held.as_deref().is_some_and(|h| h.contains("blocked on")), "{:?}", after.held);
     assert!(active(&fx, fx.node).is_none());
 }
+
+fn delete_row(fx: &Fixture, node: Uuid) {
+    let conn = tod_store::fleet::schema::open_writer_connection(fx.fleet.paths().db()).unwrap();
+    conn.execute("DELETE FROM nodes WHERE id = ?1", [tod_store::outline::uuid_blob::uuid_to_blob(node)]).unwrap();
+}
+
+/// Gap 173: a supervised node whose blocker is deleted cannot see it in its
+/// slice and would wait forever; the user's side records the error on the
+/// node, keeps the block, wakes nothing, and writes nothing more when it
+/// finds it again.
+#[test]
+fn a_supervised_node_blocked_on_a_deleted_node_is_stopped_with_the_error() {
+    let fx = setup();
+    let other = blocker(&fx, "active");
+    block_on(&fx, fx.node, other);
+    delete_row(&fx, other);
+    let cloud = crate::node_block::CloudBlocks::default();
+    assert_eq!(cloud.candidates(&fx.fleet).unwrap(), vec![fx.node]);
+    let mut wakes = 0;
+    let step = cloud
+        .step(&fx.fleet, fx.node, &mut |_| {
+            wakes += 1;
+            Ok(())
+        })
+        .unwrap();
+    let crate::node_block::CloudStep::Broken(reason) = step else { panic!("{step:?}") };
+    assert!(reason.contains("no longer exists"), "{reason}");
+    assert_eq!(wakes, 0);
+    assert!(active(&fx, fx.node).is_some(), "the block is kept");
+    let row = fx.fleet.read(|conn| tod_store::run_state::get(conn, fx.node)).unwrap().unwrap();
+    assert_eq!(row.phase, tod_store::run_state::Phase::Stopped);
+    assert!(row.reason_text.contains("no longer exists"), "{}", row.reason_text);
+    // Found again: unchanged.
+    let at = row.updated_at;
+    cloud.step(&fx.fleet, fx.node, &mut |_| Ok(())).unwrap();
+    let again = fx.fleet.read(|conn| tod_store::run_state::get(conn, fx.node)).unwrap().unwrap();
+    assert_eq!(again.updated_at, at, "no rewrite every tick");
+}
+
+/// Gap 173: a satisfied block is cleared and the supervisor woken; a wake that
+/// fails is retried on later ticks (the block is gone, so nothing else would).
+#[test]
+fn a_failed_wake_after_the_block_cleared_is_retried_until_it_succeeds() {
+    let fx = setup();
+    let other = blocker(&fx, "active");
+    block_on(&fx, fx.node, other);
+    let cloud = crate::node_block::CloudBlocks::default();
+    let idle = cloud.step(&fx.fleet, fx.node, &mut |_| panic!("not shipped")).unwrap();
+    assert_eq!(idle, crate::node_block::CloudStep::Idle);
+
+    set_state(&fx, other, "released");
+    let mut attempts = 0;
+    let err = cloud
+        .step(&fx.fleet, fx.node, &mut |_| {
+            attempts += 1;
+            anyhow::bail!("sandbox unreachable")
+        })
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("sandbox unreachable"), "{err:#}");
+    assert!(active(&fx, fx.node).is_none(), "cleared");
+    assert!(cloud.owes_wake(fx.node));
+    assert!(crate::node_block::clearable(&fx.fleet).unwrap().is_empty());
+    assert_eq!(cloud.candidates(&fx.fleet).unwrap(), vec![fx.node], "still found, for its wake");
+
+    let second = cloud.step(&fx.fleet, fx.node, &mut |_| {
+        attempts += 1;
+        anyhow::bail!("still down")
+    });
+    assert!(second.is_err());
+    let woken = cloud
+        .step(&fx.fleet, fx.node, &mut |_| {
+            attempts += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(woken, crate::node_block::CloudStep::Woken);
+    assert_eq!(attempts, 3);
+    assert!(!cloud.owes_wake(fx.node));
+    assert!(cloud.candidates(&fx.fleet).unwrap().is_empty(), "done: nothing more to find");
+}
+
+#[test]
+fn one_node_has_one_cloud_block_step_in_flight() {
+    let fx = setup();
+    let other = blocker(&fx, "released");
+    block_on(&fx, fx.node, other);
+    let cloud = crate::node_block::CloudBlocks::default();
+    let mut inner = None;
+    let outer = cloud
+        .step(&fx.fleet, fx.node, &mut |node| {
+            inner = Some(cloud.step(&fx.fleet, node, &mut |_| panic!("a second wake")).unwrap());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(outer, crate::node_block::CloudStep::Woken);
+    assert_eq!(inner, Some(crate::node_block::CloudStep::Busy));
+}
