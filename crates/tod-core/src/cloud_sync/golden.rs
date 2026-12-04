@@ -1,6 +1,7 @@
 //! A project's golden sandbox: the one every node of the repository forks,
-//! carrying the toolchain, the checkout and tod's own files (a node's fork
-//! gets tod's files again, because its proxy update redeploys it from its image)
+//! carrying the toolchain, the checkout and tod's own files, which a node's
+//! fork keeps (a fork without this build's files gets them again: see
+//! `make_sandbox` in `tod_store::fleet::provision`)
 //! (`doc/runner-menu/design.md`, "The golden sandbox").
 //!
 //! [`ensure_golden_current`] is the entry a creator calls before any fork;
@@ -760,14 +761,12 @@ fn build_golden(
         sandboxes.save()?;
         step!("wake it", bx.wait_reachable(&url, tod_sandbox::blaxel::WAKE_CEILING).with_context(|| format!("wake {name}")))?;
         label_golden(bx, &name, repo, mine, &policy, &say, None, Some(&proxy))?;
-        // A node's fork is redeployed from this sandbox's image by its proxy
-        // update, which wipes whatever is installed here afterwards. So the
-        // packages tod needs must be in the image itself; installing them
-        // below would make a golden whose every fork fails. Refuse it now.
-        step!("check the image has what forks need", tod_sandbox::provision::require_fork_prerequisites(bx, &url, true, &mut |m| say(m)))
-            .with_context(|| format!("the image {image} is what every fork of this golden is redeployed from"))?;
         // An image holds only what it was built with: tod's dependencies
-        // first (git among them), then its own files.
+        // first (git among them), then its own files. A node's fork keeps
+        // what is installed here across its proxy update (checked live
+        // 2026-12-04; see `label_golden` for the Blaxel bug that once lost
+        // it), so the image need not carry it; the check after the install
+        // refuses a golden whose forks would lack something.
         say("installing tod's dependencies…");
         sandboxes.ensure_as(bx, &name, tod_sandbox::provision::Mode::Install, &mut |m| say(m))?;
         let payload = node::NodePayload {
@@ -784,6 +783,8 @@ fn build_golden(
         };
         say("installing tod's files…");
         step!("install tod's files", node::install(bx, &url, &payload, &mut |m| say(m)))?;
+        step!("check what a fork needs", tod_sandbox::provision::require_fork_prerequisites(bx, &url, true, &mut |m| say(m)))
+            .with_context(|| format!("{name} was built from {image} and given tod's dependencies, and still lacks what a node's fork needs"))?;
         say(&format!("cloning {repo} into {}…", node::WORKSPACE_DIR));
         let cloned = bx.run(&url, &format!("sh -c {} 2>&1", tod_sandbox::relay::shell_quote(&script)), 900)?;
         if cloned.exit_code != 0 {
@@ -812,15 +813,16 @@ fn build_golden(
 
 /// Labels the sandbox with this build's stamp, `tod-kind=golden`,
 /// `keep-when-idle=true` (so the idle prune never deletes it), the repository
-/// it holds (`tod-repo`) and `ready=true`, in **one** update, and **before**
-/// tod's files go in. Seen live: a node's fork of a golden that was updated
-/// after files were installed in it loses everything on its own network
-/// update (its disk goes back to the image's), from the second fork on; the
-/// same update made right after the fork, before any install, never does.
-/// So nothing may update the golden after its install; `verify_ready` only
-/// reads. (A fork inherits `ready=true` from its original anyway; this
-/// golden is not used until `sandboxes.toml` points at it, and a failure
-/// deletes it.)
+/// it holds (`tod-repo`) and `ready=true`, in one update, before tod's files
+/// go in. That order was once required: until Blaxel fixed it on 2026-11-11,
+/// a node's fork of a golden updated after its install lost every file on
+/// its own network update (`scripts/repro-blaxel-network-update-wipe.sh`).
+/// The fix covers only sandboxes made after it, and a fork of a current
+/// golden that was updated keeps its files (checked live 2026-12-04). The
+/// order stays because it costs nothing and a golden source made before the
+/// fix (`golden_sources` may name any sandbox) still has the bug. (A fork
+/// inherits `ready=true` from its original anyway; this golden is not used
+/// until `sandboxes.toml` points at it, and a failure deletes it.)
 fn label_golden(
     bx: &Blaxel,
     name: &str,
@@ -968,11 +970,11 @@ fn refresh_attempt(
             bail!("a sandbox named {name} already exists; try again in a moment");
         }
         progress(&format!("forking {origin} to {name}…"));
-        // A plain fork, with no environment set on it: seen live, a golden forked
-        // with environment variables loses its files in every node fork's network
-        // update once tod's files are installed in it (the same fork without
-        // them keeps them). The node's own fork sets the proxy variables
-        // (`node::fork_golden`).
+        // A plain fork, with no environment set on it: the node's own fork sets
+        // the proxy variables (`node::fork_golden`). (Before Blaxel's 2026-11-11
+        // fix, a golden forked with environment variables also lost its files
+        // in every node fork's network update; an original made before the fix
+        // still does.)
         let Err(err) = bx.fork(&origin, &name) else { break };
         // The call may have made the sandbox before it failed.
         let err = err.context(format!("fork {origin}"));
@@ -1021,16 +1023,17 @@ fn refresh_attempt(
         };
     }
     let made = (|| -> Result<()> {
-        // No network update here, ever: a fork of an updated fork redeploys
-        // from its image and loses everything installed (see
-        // `scripts/repro-blaxel-network-update-wipe.sh`). The original has the
-        // proxy; this fork inherits none, and only a node's own fork, one
-        // level down, is given rules (verified live: its files and boot
-        // survive that one update, and its credentials work).
+        // No proxy update here: none is needed. The original has the proxy,
+        // and only a node's own fork, one level down, is given rules. (Until
+        // Blaxel fixed it on 2026-11-11, a network update here would also have
+        // made every node's fork lose its files; an original made before the
+        // fix still has that bug.)
         let info = step!("wait until deployed", bx.wait_deployed(&name, Duration::from_secs(300)))?;
         let url = info.url.ok_or_else(|| anyhow!("sandbox {name} has no URL"))?;
         step!("wake it", bx.wait_reachable(&url, tod_sandbox::blaxel::WAKE_CEILING).with_context(|| format!("wake {name}")))?;
         label_golden(bx, &name, repo, mine, &policy, &say, Some(origin), None)?;
+        // A refresh installs tod's files, not the toolchain: an original that
+        // lacks it would make a golden no node can use, so refuse it now.
         step!("check what a fork needs", tod_sandbox::provision::require_fork_prerequisites(bx, &url, true, &mut |m| say(m)))?;
         let payload = tod_sandbox::node::NodePayload {
             relay: &files.relay,

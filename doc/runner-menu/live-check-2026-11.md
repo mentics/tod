@@ -154,6 +154,9 @@ golden twice, see bug 4).
 
 ### Bugs found in pass 3
 
+(Bugs 1 and 2 were a Blaxel bug, fixed by Blaxel on 2026-11-11 for sandboxes
+made after it: see [design.md](design.md), "The lineage rule that was".)
+
 1. **A fork of the golden loses everything tod installed in it.** `fork_golden` ends
    with the node's proxy update, which redeploys the fork from its image: the
    golden's relay, manifest, supervisor and bundles are gone (a plain

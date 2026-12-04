@@ -53,7 +53,7 @@ golden refresh <owner/name>
                          install tod's files (relay, shim, Linux tod-cli, supervisor,
                          bundles, Claude adapter), point the repository at it, and
                          delete the old tod golden. It never updates the fork's
-                         network, so node forks of it keep their files. Refuses a
+                         network (it needs no proxy of its own). Refuses a
                          golden a newer tod made. With none (or only an account-wide
                          golden holding another repository): build one from a fresh
                          sandbox of the default image, install tod's dependencies and

@@ -259,8 +259,9 @@ pub fn missing_in_fork_message(missing: &[String]) -> String {
 }
 
 /// Whether a sandbox's `tod-kind` label says it is a node's (or the node
-/// base's). Unlike the manifest, the label survives a redeploy that wipes
-/// `/opt/tod`.
+/// base's). Unlike the manifest, the label survives losing `/opt/tod` (a
+/// sandbox made before Blaxel's 2026-11-11 fix loses its files on a network
+/// update).
 pub fn is_node_kind(kind_label: Option<&str>) -> bool {
     matches!(kind_label, Some("node" | "node-base"))
 }
@@ -283,8 +284,9 @@ pub enum RelayRevival {
     /// tod's node files are installed: starting the relay with the
     /// supervisor's environment is all it needs.
     Start,
-    /// The files are not there (a redeploy from the image wiped `/opt/tod`):
-    /// only the node's own provisioning can put them back.
+    /// The files are not there (`/opt/tod` was removed, or lost to a network
+    /// update on a sandbox made before Blaxel's 2026-11-11 fix): only the
+    /// node's own provisioning can put them back.
     FilesMissing,
 }
 
@@ -326,9 +328,10 @@ pub fn revive_node_relay(
 }
 
 /// Whether a fork whose golden carried tod's files needs them installed
-/// anyway: the fork's own update may have redeployed it from its image,
-/// wiping them. `reported` is what the fork's relay says (`None`: it does
-/// not answer); only this build's node manifest means the files are there.
+/// anyway. A fork keeps them, but one whose lineage predates Blaxel's
+/// 2026-11-11 fix loses them on its own proxy update, and a golden may carry
+/// another build's. `reported` is what the fork says (`None`: nothing); only
+/// this build's node manifest means the files are there.
 pub fn fork_needs_tod_files(golden_has_tod_files: bool, reported: Option<&str>, expected_node_manifest: &str) -> bool {
     !golden_has_tod_files || reported.map(str::trim) != Some(expected_node_manifest)
 }

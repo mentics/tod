@@ -263,8 +263,10 @@ sandbox serves a chat, a shell, or the supervisor: it is named
 `tod-<slug>-<6 hex>`, forked from the repository's **golden** (one per
 repository, carrying the toolchain, the checkout and tod's files;
 `tod-sandbox golden`, refreshed when this build is newer) or created from an
-image, and then given the node's environment, proxy rules, checkout and a copy
-of tod's files (a fork's proxy update wipes what the golden had installed). A
+image, and then given the node's environment, proxy rules and checkout. A fork
+keeps the golden's copy of tod's files; one that lacks this build's gets them
+again (a golden made before Blaxel fixed its network-update bug on 2026-11-11
+still loses them in each fork's proxy update). A
 sandbox an older build recorded only in `cloud_nodes` is adopted. At `done`
 the daemon deletes the node's sandbox (with a checkpoint) unless the lifecycle
 config's **Delete sandbox** is off, and the runner menu's Delete sandbox does

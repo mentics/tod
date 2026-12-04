@@ -553,8 +553,9 @@ system as built:
   the orchestrator is next redeployed).
 - Corrections to this plan, found by the live check
   ([live-check-2026-11.md](live-check-2026-11.md), Pass 3): B2's "a fork
-  installs nothing" does not hold on Blaxel, because the proxy update that
-  ends `fork_golden` redeploys the fork from its image; `make_sandbox` installs
+  installs nothing" did not hold on Blaxel then, because the proxy update that
+  ends `fork_golden` redeployed the fork from its image (a Blaxel bug, fixed
+  2026-11-11 for sandboxes made after it; the install stays as a safety net); `make_sandbox` installs
   tod's files into each fork (`node::install_into_fork`, no packages) and
   `golden refresh` sets the golden's proxy before installing.
 

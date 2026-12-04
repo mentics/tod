@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Repro for Blaxel support: updating the network (proxy) configuration of a
-# sandbox that is a fork of an UPDATED FORK reboots it from its image and
-# discards every file written since the image was built.
+# Regression check for a Blaxel bug, FIXED by Blaxel on 2026-11-11: updating
+# the network (proxy) configuration of a sandbox that is a fork of an UPDATED
+# FORK rebooted it from its image and discarded every file written since the
+# image was built. Written as the repro for Blaxel support; it passes since
+# their patch, which covers only sandboxes (and forks of sandboxes) made after
+# it. Sandboxes made before 2026-11-11 still have the bug. Run it again if
+# files go missing after a proxy or label update
+# (doc/cloud-sandboxes/blaxel-pitfalls.md, "Fixed by Blaxel").
 #
 # Needs only the Blaxel CLI (`bl`, logged in to a workspace), python3 and the
 # default image `blaxel/base-image:latest`. Creates throwaway sandboxes and
@@ -10,15 +15,15 @@
 #   CHAIN  A (new sandbox, marker m1)
 #            -> bl fork -> B, bl apply a network proxy to B, marker m2 in B
 #            -> bl fork B -> C, bl apply a network proxy to C
-#          Expected: C keeps m1 and m2, as B kept m1 after its own update.
-#          Observed: C's /proc/sys/kernel/random/boot_id changes and BOTH
-#          markers are gone.
+#          Expected (and seen since 2026-11-11): C keeps m1 and m2 and its
+#          /proc/sys/kernel/random/boot_id does not change.
+#          The bug: C's boot_id changed and BOTH markers were gone.
 #   CONTROL same, but B is NOT updated before C is forked from it: C keeps
-#          everything after its update.
+#          everything after its update (it did even with the bug).
 #
-# Every other variant I tried keeps its files: updating a plain sandbox,
-# updating a first-generation fork, forking an idle (STANDBY) source,
-# updating twice.
+# Every other variant tried before the fix kept its files: updating a plain
+# sandbox, updating a first-generation fork, forking an idle (STANDBY)
+# source, updating twice.
 set -u
 SUFFIX="$(date +%s)-$$"
 A="net-wipe-a-$SUFFIX"; B="net-wipe-b-$SUFFIX"; C="net-wipe-c-$SUFFIX"

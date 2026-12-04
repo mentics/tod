@@ -692,8 +692,9 @@ pub fn install(bx: &Blaxel, url: &str, payload: &NodePayload, progress: &mut dyn
 pub const TRUST_PROXY_CA_SCRIPT: &str = include_str!("../../../assets/sandbox/trust-proxy-ca.sh");
 
 /// Makes the proxy's CA trusted system-wide (apt, pip, Java, ... ignore
-/// `SSL_CERT_FILE`). Runs on every install and every fork, since a fork's proxy
-/// update replaces the files. A no-op without a proxy; with one, a missing CA
+/// `SSL_CERT_FILE`). Runs on every install and every fork: it is cheap, and a
+/// fork whose lineage predates Blaxel's 2026-11-11 fix loses it on its proxy
+/// update. A no-op without a proxy; with one, a missing CA
 /// or a failed install is the error.
 pub fn trust_proxy_ca(bx: &Blaxel, url: &str, progress: &mut dyn FnMut(&str)) -> Result<()> {
     progress("trusting the sandbox proxy's CA system-wide…");
@@ -737,9 +738,10 @@ fn upload_tod_files(bx: &Blaxel, url: &str, payload: &NodePayload, progress: &mu
     // Each binary is written beside its old copy, then renamed over it.
     let bytes = (payload.relay.len() + payload.supervisor.map_or(0, <[u8]>::len) + payload.local_cli.map_or(0, <[u8]>::len)) as u64;
     bx.ensure_free_space(url, "/", INSTALL_MIN_FREE.max(bytes * 3), url)?;
-    // A sandbox that was never provisioned (a golden whose network was just
-    // reconfigured, which redeploys it from its image) has no directory yet,
-    // and the large upload checks the space where it will write.
+    // A sandbox that was never provisioned (fresh from an image, or one made
+    // before Blaxel's 2026-11-11 fix whose network update dropped its files)
+    // has no directory yet, and the large upload checks the space where it
+    // will write.
     let made = bx.run(url, &format!("mkdir -p {TOD_DIR}/bin"), 30)?;
     if made.exit_code != 0 {
         bail!("making {TOD_DIR} failed: {}", made.output());

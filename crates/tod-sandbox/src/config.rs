@@ -94,8 +94,8 @@ pub struct Account {
     /// The original each repository's tod golden is forked from
     /// (`[blaxel.golden_sources]`, same keys and spelling as
     /// [`Self::goldens`]): the workspace's golden, a name or a `prefix*`. A
-    /// tod golden is a fork of it with tod's files and no network update, so
-    /// nodes forked from it keep a clean lineage (see `doc/runner-menu/design.md`).
+    /// tod golden is a fork of it with tod's files and no network update of
+    /// its own, which it does not need (see `doc/runner-menu/design.md`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub golden_sources: BTreeMap<String, String>,
 }

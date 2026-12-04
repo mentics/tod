@@ -146,10 +146,15 @@ regression test, merge, rebuild, relaunch, and rerun from the failing step.
   reads. If none covers the node's repository the gate logs "pull request not
   found (GitHub also answers 404 when tod's token cannot see the repository)"
   and wakes the sandbox instead; the supervisor then looks itself.
-- **Updating a sandbox's proxy redeploys it from its image.** Whatever was
-  installed into it before (tod's relay, manifest, supervisor, bundles) is gone;
-  a plain `tod-sandbox fork` of a sandbox keeps them. So install after any proxy
-  update (`golden refresh`, `fork_golden`), never before.
+- **Updating a sandbox's proxy used to wipe it (fixed by Blaxel 2026-11-11).**
+  On a fork of an updated fork, the update redeployed it from its image and
+  lost everything installed since (tod's relay, manifest, supervisor,
+  bundles). Sandboxes made after the fix keep their files (checked live
+  2026-12-04 on a fork of the current golden); one made before it, and every
+  fork of it, still loses them. If files go missing after a proxy or label
+  update, check the sandbox's lineage dates and rerun
+  `scripts/repro-blaxel-network-update-wipe.sh`
+  ([blaxel-pitfalls.md](cloud-sandboxes/blaxel-pitfalls.md), "Fixed by Blaxel").
 - **A second `tod` on the root** (another session's) overwrites
   `sandboxes.toml` with its stale copy and logs "Could not checkpoint" for your
   sandboxes; check `ps aux | grep 'debug/tod '` first, use your own port, and

@@ -3,11 +3,12 @@
 //! meets newer golden").
 //!
 //! The golden carries tod's own files (relay, shim, Linux `tod-cli`,
-//! supervisor, bundles) and a fork's own proxy update wipes them again, so
-//! each node's fork gets tod's files from the app, without packages
-//! (`node::install_into_fork`); the golden still holds what a fork cannot
-//! have installed per node (the toolchain, the checkout) and the stamp that
-//! says whether this build can use it. The install stamp is a
+//! supervisor, bundles), the toolchain and the checkout, which each node's
+//! fork keeps, and the stamp that says whether this build can use it. A fork
+//! that does not report this build's files gets them from the app, without
+//! packages (`node::install_into_fork`): a cheap safety net, since a golden
+//! made before Blaxel's 2026-11-11 fix still loses them in its forks' proxy
+//! updates (`scripts/repro-blaxel-network-update-wipe.sh`). The install stamp is a
 //! hash: it says "different", not "newer". The golden is therefore also
 //! labelled with an order: the sync contract (`schema`, `wire`) and the
 //! commit time of the build that made it. Making one is `tod_core`'s

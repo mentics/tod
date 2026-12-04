@@ -1626,11 +1626,13 @@ fn reuse_sandbox(
 ///   [`SandboxHost::current_golden`](super::sandbox_host::SandboxHost), or a
 ///   sandbox the Files setting names): the node's environment, proxy rules and
 ///   labels ([`tod_sandbox::node::fork_golden`]) and then only the node's own
-///   setup. Tod's own files are installed into the fork without packages
-///   ([`tod_sandbox::node::install_into_fork`]), because the proxy update that
-///   ends `fork_golden` redeploys the fork from its image and wipes what the
-///   golden carried (seen live); the relay is then restarted, and a fork that
-///   does not answer with this build's manifest fails its check.
+///   setup. The fork keeps the golden's files across the proxy update that
+///   ends `fork_golden`; one that does not carry this build's manifest gets
+///   tod's files without packages ([`tod_sandbox::node::install_into_fork`]).
+///   That reinstall is a cheap safety net: a golden made before Blaxel's
+///   2026-11-11 fix still loses its files in that update. The relay is then
+///   restarted, and a fork that does not answer with this build's manifest
+///   fails its check.
 /// - From an **image**: [`tod_sandbox::node::create`], the image's own
 ///   dependencies, and the full [`tod_sandbox::node::install`].
 /// - The node's own setup, either way: the branch and its submodules, the
@@ -1856,9 +1858,9 @@ fn make_sandbox_once(
         // is not reachable until it has resumed.
         bx.wait_reachable(&url, tod_sandbox::blaxel::WAKE_CEILING).with_context(|| format!("wake {name}"))?;
         // The golden's label says the golden has tod's files, not that this
-        // fork kept them: its proxy update may have redeployed it from its
-        // image (timing-dependent). Only this build's node manifest from the
-        // fork's relay is taken as the files being there.
+        // fork kept them: a fork of a golden made before Blaxel's 2026-11-11
+        // fix loses them in its proxy update. Only this build's node manifest
+        // in the fork is taken as the files being there.
         let golden_has_tod_files = golden_has_tod_files && {
             // Read from the file, not asked of the relay: a golden runs no
             // relay (a fork starts its own below), and asking one that is not
@@ -1895,26 +1897,25 @@ fn make_sandbox_once(
             progress("installing tod's files…");
             node::install(&bx, &url, &payload, progress)?;
         } else if golden_has_tod_files {
-            // Nothing to upload: the fork's own relay just reported this
-            // build's manifest (`golden_has_tod_files` is true only then), so
-            // the golden's files came through the network update. When Blaxel
-            // redeploys the fork from its image on that update and drops them,
-            // the relay does not report it and the files are put in below,
-            // with the user told.
+            // Nothing to upload: the fork just reported this build's
+            // manifest (`golden_has_tod_files` is true only then), so the
+            // golden's files came through the network update, as they do on
+            // a golden made after Blaxel's 2026-11-11 fix. When they did not,
+            // the files are put in below, with the user told.
             node::prepare_shell(&bx, &url, progress)?;
             node::start_relay(&bx, &url, &supervisor_env)?;
         } else {
             progress("installing tod's files…");
-            // A fork's files come from tod's own bundle, not its golden's:
-            // `fork_golden` ends by giving the fork the node's proxy, and that
-            // update redeploys it from its image, which drops whatever the
-            // golden had installed (checked live: a plain fork of the golden
-            // has the node manifest, relay and bundles; the node's fork, after
-            // its proxy update, had none). No package is installed here: the
-            // golden's image has them.
+            // The safety net: the golden carries another build's files, or
+            // its lineage predates Blaxel's 2026-11-11 fix and the proxy
+            // update that ends `fork_golden` dropped them (before the fix: a
+            // plain fork of the golden had the node manifest, relay and
+            // bundles; the node's fork, after its proxy update, had none).
+            // tod's own bundle goes in; no package is installed here: the
+            // golden has them.
             node::install_into_fork(&bx, &url, &payload, progress)?;
-            // The fork's relay did not survive that update either, and the
-            // steps below reach the sandbox through it.
+            // The relay must run the binary just installed, and the steps
+            // below reach the sandbox through it.
             node::start_relay(&bx, &url, &supervisor_env)?;
         }
         // A fork is "deployed" before its proxy rules and environment are in

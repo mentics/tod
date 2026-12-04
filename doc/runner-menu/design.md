@@ -75,26 +75,34 @@ What it holds, and what each node's fork still gets:
 |---|---|
 | Toolchain: git, curl, tar, bash, ssh tools, Node >= 20.10, `claude-agent-acp`, `claude` | Environment: `TOD_NODE`, `TOD_USER`, orchestrator URL, scheduler, workspace (`fork_with_envs`) |
 | The repository checkout | Proxy rules and labels: the user's and the node's credentials, Blaxel, orchestrator (`update_proxy`), `tod-kind=node`, `tod-creds` |
-| tod's files: the relay, `tod-cli` shim and Linux `tod-cli`, the supervisor, the process, media and skills bundles, the node manifest (a **tod golden**, below) | Nothing to upload: the relay is restarted, and the Ready check fails naming the golden if it lacks this build's files |
+| tod's files: the relay, `tod-cli` shim and Linux `tod-cli`, the supervisor, the process, media and skills bundles, the node manifest (a **tod golden**, below) | Nothing to upload when the fork carries this build's manifest: the relay is restarted. Otherwise tod's files go in without packages (`install_into_fork`, a safety net for a golden of another build or of a lineage older than Blaxel's 2026-11-11 fix), and the Ready check fails naming the golden if the fork still lacks them |
 | Labels `tod-install` (the install stamp), `tod-schema`, `tod-wire`, `tod-built` (commit time), `tod-kind=golden`, `tod-from=<original>` (or `tod-origin=true` for one built from an image), `tod-repo=<owner>--<name>` (the repository it holds; read from the listing to find a node's repository, so no golden is woken or asked), `keep-when-idle=true` (spared by the workspace's idle prune; a gone golden is built again), `ready` | The branch checked out, submodules on it; supervisor settings; session logs and runner state restored |
 
-**A tod golden, and why the lineage must stay clean.** On Blaxel, updating the
-network (proxy) of a sandbox whose lineage holds an *updated fork* redeploys it
-from its image and drops every file written since (`scripts/repro-blaxel-network-update-wipe.sh`
-reproduces it with `bl` alone; reported to Blaxel). A node's fork needs one
-such update, to get its rules, so nothing above it may have been updated, and
-a golden **never is**: it is a plain fork of the workspace's own golden (the
-*original*, which has a proxy from its creation: a fork inherits none, and the
-node's update brings it up), with tod's files installed and no network update.
-Verified live: original → tod golden (files, labels) → node fork + one
-`update_proxy` keeps its files and boot, and its credentials inject through the
-sandbox's local proxy. Two traps found doing it, both in `refresh_with`:
-the golden is forked with **no environment** (`fork_with_envs` on it makes every
-node fork lose its files once tod's files are in it), and it is labelled
-**once, before** tod's files go in (`label_golden`; a label update after the
-install has the same effect), so nothing updates it afterwards. A node's fork
-of a tod golden (`tod-from` set; it holds no proxy routes, which `fork_golden`
-accepts for exactly that case) uploads no files. The original is named by
+**A tod golden.** It is a plain fork of the workspace's own golden (the
+*original*, which has a proxy from its creation; the node's update brings the
+proxy up in its fork), with tod's files installed and no network update of its
+own, which it does not need. A node's fork of a tod golden (`tod-from` set; it
+holds no proxy routes, which `fork_golden` accepts for exactly that case) keeps
+the golden's files across its one `update_proxy` and uploads none; its
+credentials inject through the sandbox's local proxy.
+
+*The lineage rule that was.* Until Blaxel fixed it on 2026-11-11, updating the
+network (proxy) of a sandbox whose lineage held an *updated fork* redeployed it
+from its image and dropped every file written since
+(`scripts/repro-blaxel-network-update-wipe.sh`, now a regression check that
+passes; [blaxel-pitfalls.md](../cloud-sandboxes/blaxel-pitfalls.md), "Fixed by
+Blaxel"). tod therefore never updated a golden: `refresh_with` forks the
+original with **no environment** (`fork_with_envs` set it off too) and labels
+the fork **once, before** tod's files go in (`label_golden`; a label update
+after the install set it off too), and `build_golden` refused an image that
+lacked what forks need rather than install it. The fix covers only sandboxes
+made after it: a fork of the current golden that was itself updated keeps its
+files (checked live 2026-12-04). So `build_golden` now installs what the image
+lacks and checks the finished golden instead (`require_fork_prerequisites`
+after the install). The label order and the plain fork stay only because they
+cost nothing and an original made before the fix still has the bug, and so
+does the reinstall into a fork that lacks
+this build's files (table above). The original is named by
 `[blaxel.golden_sources]` (a name or `prefix*`, recorded by the first refresh
 from what `[blaxel.goldens]` said then); `tod-sandbox golden <owner/name>
 <workspace golden or prefix*>` points a repository back at one, which is also
