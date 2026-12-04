@@ -131,7 +131,7 @@ fn install_output(mut command: Command, environment: &str) -> Result<String> {
         bail!(
             "Could not {operation} ({}): {}",
             output.status,
-            stderr.trim()
+            crate::devcontainer::command_failure_text(&output)
         );
     }
     // The installer can still return a cached adapter after a registry error.

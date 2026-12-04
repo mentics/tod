@@ -619,10 +619,51 @@ pub fn prepare(launch: &DevContainerLaunch) -> Result<PreparedContainer> {
         path: path.join(":"),
         env: launch.env.clone(),
     };
+    ensure_directory(&prepared)?;
     for file in &launch.files {
         write_file(&prepared.id, file)?;
     }
     Ok(prepared)
+}
+
+/// Fail, naming the directory, when `prepared.cwd` is not a directory in the
+/// container. Without it every `docker exec -w` there fails with exit status
+/// 127 and only an OCI message on stdout, which callers that report stderr
+/// show as an empty error.
+fn ensure_directory(prepared: &PreparedContainer) -> Result<()> {
+    validate_container_ref(&prepared.id)?;
+    let out = output(docker_command()?.args(["exec", "-u", "0", &prepared.id, "test", "-d", &prepared.cwd]))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    if out.status.code() == Some(1) {
+        bail!(
+            "The directory `{}` does not exist in dev container `{}`. Check the Files \
+             location's workspace directory (a path inside the container), or create it there.",
+            prepared.cwd,
+            prepared.name,
+        );
+    }
+    bail!(
+        "Could not check the directory `{}` in dev container `{}` ({}): {}",
+        prepared.cwd,
+        prepared.name,
+        out.status,
+        command_failure_text(&out),
+    )
+}
+
+/// What a failed command said: its stderr, else its stdout (`docker exec`
+/// prints an OCI runtime failure, such as a missing `-w` directory, on
+/// stdout), else that it said nothing.
+pub fn command_failure_text(out: &Output) -> String {
+    for stream in [&out.stderr, &out.stdout] {
+        let text = String::from_utf8_lossy(stream).trim().to_string();
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    "(no output)".to_string()
 }
 
 /// Where this machine keeps Codex's sign-in: `$CODEX_HOME/auth.json`, else
@@ -1000,6 +1041,41 @@ pub fn prepare_sshd(container: &str, user: &str, public_key: &str) -> Result<()>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_says_what_docker_printed_even_on_stdout() {
+        use std::os::unix::process::ExitStatusExt;
+        let out = |stdout: &str, stderr: &str| Output {
+            status: std::process::ExitStatus::from_raw(127 << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        assert_eq!(command_failure_text(&out("OCI runtime exec failed\n", "")), "OCI runtime exec failed");
+        assert_eq!(command_failure_text(&out("ignored", " npm broke \n")), "npm broke");
+        assert_eq!(command_failure_text(&out("", "")), "(no output)");
+    }
+
+    /// Needs `TOD_TEST_DEV_CONTAINER`: a running Docker container.
+    #[test]
+    fn a_missing_directory_in_the_container_is_named() {
+        let Ok(container) = std::env::var("TOD_TEST_DEV_CONTAINER") else {
+            return;
+        };
+        let missing = format!("/tmp/tod-missing-{}", uuid::Uuid::new_v4());
+        let launch = DevContainerLaunch {
+            container: container.clone(),
+            host_dir: PathBuf::from("/unused"),
+            directory: Some(missing.clone()),
+            env: Vec::new(),
+            path_prepend: Vec::new(),
+            files: Vec::new(),
+        };
+        let err = prepare(&launch).unwrap_err().to_string();
+        assert!(err.contains(&format!("The directory `{missing}` does not exist")), "{err}");
+        let found = DevContainerLaunch { directory: Some("/".into()), ..launch };
+        prepare(&found).unwrap();
+    }
 
     /// Needs `TOD_TEST_DEV_CONTAINER`: a running disposable Docker container.
     #[test]
