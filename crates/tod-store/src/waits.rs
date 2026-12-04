@@ -150,6 +150,14 @@ impl GiveUp {
     }
 }
 
+/// The `match_spec` of an `until` wait the autopilot records for its own run
+/// ("come back at this time": files not ready, an agent quota, the pull
+/// request being brought up to date). Unlike the usage-limit wait (an `until`
+/// with no spec, which outlives any state) it belongs to the stay that
+/// recorded it: it ends with the stay ([`cancel_for_node`], [`sweep`]) and
+/// when the same node records its next one ([`WaitRepo::create`]).
+pub const SPEC_AUTOPILOT_UNTIL: &str = "autopilot";
+
 /// The shortest a wait may be past due before it is a fault.
 pub const OVERDUE_MIN_GRACE_MS: i64 = 2 * 60 * 1000;
 /// The longest a wait that a scheduler serves may be past due before it is a
@@ -160,6 +168,22 @@ pub const OVERDUE_MAX_GRACE_MS: i64 = 60 * 60 * 1000;
 pub const UNSERVED_GRACE_MS: i64 = 10 * 60 * 1000;
 
 impl Wait {
+    /// An `until` wait the autopilot recorded for its own run
+    /// ([`SPEC_AUTOPILOT_UNTIL`]), as opposed to the usage-limit wait or an
+    /// agent's `tod-cli wait --until`. Rows recorded before the marker have
+    /// an empty spec and always a `detail` (the autopilot says what it waits
+    /// for; the other two never do), which is the only place `detail` is
+    /// read for this.
+    pub fn is_autopilot_until(&self) -> bool {
+        self.kind == KIND_UNTIL
+            && (self.match_spec == SPEC_AUTOPILOT_UNTIL || (self.match_spec.is_empty() && self.detail.is_some()))
+    }
+
+    /// Whether the wait ends with the lifecycle stay that recorded it.
+    pub fn ends_with_stay(&self) -> bool {
+        self.is_autopilot_until() || GiveUp::for_kind(&self.kind).is_some_and(GiveUp::ends_with_stay)
+    }
+
     /// The looks have failed as often as they may, or failed in a way asking
     /// again cannot fix: the user has to act.
     pub fn exhausted(&self) -> bool {
@@ -207,6 +231,17 @@ impl NewWait {
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
+    }
+
+    /// The autopilot's own `until` wait ([`SPEC_AUTOPILOT_UNTIL`]).
+    pub fn autopilot_until(at_ms: i64, detail: impl Into<String>) -> Self {
+        Self {
+            kind: KIND_UNTIL.into(),
+            match_spec: SPEC_AUTOPILOT_UNTIL.into(),
+            every_secs: None,
+            due_at: at_ms,
+            detail: Some(detail.into()),
+        }
     }
 
     pub fn until(at_ms: i64) -> Self {
@@ -335,6 +370,16 @@ impl<'a> WaitRepo<'a> {
         let id = Uuid::new_v4();
         let now = now_ms();
         let stay = current_stay(self.conn, node_id)?;
+        if wait.kind == KIND_UNTIL && spec == SPEC_AUTOPILOT_UNTIL {
+            // The run is recording its next wait, so it ran again since the
+            // last: those it left have been served.
+            self.conn.execute(
+                "UPDATE waits SET state = 'satisfied', updated_at = ?2
+                 WHERE node_id = ?1 AND state = 'pending' AND kind = 'until'
+                   AND (match_spec = ?3 OR (match_spec = '' AND detail IS NOT NULL))",
+                params![uuid_to_blob(node_id), now, SPEC_AUTOPILOT_UNTIL],
+            )?;
+        }
         self.conn.execute(
             &format!("INSERT INTO waits ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?7, ?8, ?9)"),
             params![uuid_to_blob(id), uuid_to_blob(node_id), wait.kind, spec, wait.every_secs, wait.due_at, now, wait.detail, stay],
@@ -496,9 +541,11 @@ fn has_waits_table(conn: &Connection) -> Result<bool> {
 }
 
 /// Ends the node's pending `event` and `check` waits (GitHub's among them)
-/// with `detail`: the state that recorded them is over. `until` waits stay:
-/// the usage-limit path records one that outlives any state
-/// (`tod_supervisor::usage_limit::record`; an `until` wait with no spec).
+/// and the autopilot's own `until` waits ([`SPEC_AUTOPILOT_UNTIL`], and the
+/// unmarked ones older rows hold) with `detail`: the state that recorded them
+/// is over. Other `until` waits stay: the usage-limit path records one that
+/// outlives any state (`tod_supervisor::usage_limit::record`; an `until` wait
+/// with no spec and no detail).
 /// Returns how many it ended.
 pub fn cancel_for_node(conn: &Connection, node: Uuid, detail: &str) -> Result<usize> {
     if !has_waits_table(conn)? {
@@ -506,8 +553,10 @@ pub fn cancel_for_node(conn: &Connection, node: Uuid, detail: &str) -> Result<us
     }
     Ok(conn.execute(
         "UPDATE waits SET state = 'cancelled', detail = ?2, updated_at = ?3
-         WHERE node_id = ?1 AND state = 'pending' AND kind IN ('event','check')",
-        params![uuid_to_blob(node), format!("{LIFECYCLE_ACTOR}: {detail}"), now_ms()],
+         WHERE node_id = ?1 AND state = 'pending'
+           AND (kind IN ('event','check')
+                OR (kind = 'until' AND (match_spec = ?4 OR (match_spec = '' AND detail IS NOT NULL))))",
+        params![uuid_to_blob(node), format!("{LIFECYCLE_ACTOR}: {detail}"), now_ms(), SPEC_AUTOPILOT_UNTIL],
     )?)
 }
 
@@ -562,9 +611,17 @@ pub fn sweep(conn: &Connection, now: i64) -> Result<Vec<Swept>> {
     if !has_waits_table(conn)? {
         return Ok(Vec::new());
     }
-    let pending = WaitRepo::new(conn).query("state = 'pending' AND kind IN ('event','check')", [])?;
+    let pending = WaitRepo::new(conn).query(
+        "state = 'pending' AND (kind IN ('event','check')
+            OR (kind = 'until' AND (match_spec = ?1 OR (match_spec = '' AND detail IS NOT NULL))))",
+        [SPEC_AUTOPILOT_UNTIL],
+    )?;
     let mut ended = Vec::new();
-    for wait in &pending {
+    for (i, wait) in pending.iter().enumerate() {
+        // An autopilot `until` is served by the run that records its next: a
+        // later one on the node leaves this one nothing to wake for.
+        let superseded = wait.is_autopilot_until()
+            && pending[i + 1..].iter().any(|later| later.node_id == wait.node_id && later.is_autopilot_until());
         let state: Option<String> = conn
             .query_row("SELECT state FROM node_lifecycle WHERE node_id = ?1", [uuid_to_blob(wait.node_id)], |r| r.get(0))
             .optional()?;
@@ -576,12 +633,14 @@ pub fn sweep(conn: &Connection, now: i64) -> Result<Vec<Swept>> {
             Some("the node's sandbox is lost".to_string())
         } else if let (Some(recorded), Some(current)) = (wait.stay, current_stay)
             && recorded != current
-            && GiveUp::for_kind(&wait.kind).is_some_and(GiveUp::ends_with_stay)
+            && wait.ends_with_stay()
         {
             // The wait was recorded in a stay that has ended: the node moved
             // on (or back) since, and the move that ended it did not reach
             // this copy of the database (a replica that synced late).
             Some(format!("the stay in {} that recorded it has ended", state.as_deref().unwrap_or("its state")))
+        } else if superseded {
+            Some("the run recorded a later wait".to_string())
         } else if let (Some(state), Some(allowed)) = (state.as_deref(), spec_states(&wait.match_spec)) {
             (wait.kind == KIND_EVENT && !allowed.contains(&state))
                 .then(|| format!("a wait of {} does not belong to {state}", allowed.join("/")))
@@ -984,6 +1043,55 @@ mod tests {
         let again = repo.create(node, &NewWait::event("github:pr:1:review", 5)).unwrap();
         assert!(sweep(&r.conn, 100).unwrap().is_empty());
         assert_eq!(again.stay, current_stay(&r.conn, node).unwrap());
+    }
+
+    #[test]
+    fn an_autopilot_until_is_served_by_the_next_and_ends_with_its_stay_but_the_usage_limit_stays() {
+        let r = real();
+        let node = node_in(&r, "pr_review");
+        let repo = WaitRepo::new(&r.conn);
+        let limit = repo.create(node, &NewWait::until(9_999_999_999_999)).unwrap();
+        let cli = repo.create(node, &NewWait::until(9_999_999_999_998)).unwrap();
+        let first = repo.create(node, &NewWait::autopilot_until(1_000, "brought up to date")).unwrap();
+        let second = repo.create(node, &NewWait::autopilot_until(2_000, "brought up to date")).unwrap();
+        assert_eq!(repo.get(first.id).unwrap().unwrap().state, WAIT_SATISFIED, "the next wait serves the last");
+        assert_eq!(repo.get(second.id).unwrap().unwrap().state, WAIT_PENDING);
+        assert_eq!(repo.list_pending_for_node(node).unwrap().len(), 3);
+        NodeRepo::new(&r.conn).set_lifecycle(node, "approved").unwrap();
+        let ids: Vec<_> = repo.list_pending_for_node(node).unwrap().iter().map(|w| w.id).collect();
+        assert_eq!(ids, [cli.id, limit.id], "only the autopilot's own wait ended with the stay");
+        assert_eq!(repo.get(second.id).unwrap().unwrap().state, WAIT_CANCELLED);
+    }
+
+    #[test]
+    fn the_sweep_heals_leaked_autopilot_untils_and_leaves_the_usage_limit() {
+        let r = real();
+        let node = node_in(&r, "pr_review");
+        let repo = WaitRepo::new(&r.conn);
+        // Rows as the old code left them: no marker, a detail, one per pass.
+        let legacy = |due: i64| {
+            let id = Uuid::new_v4();
+            r.conn
+                .execute(
+                    "INSERT INTO waits (id, node_id, kind, match_spec, due_at, state, created_at, updated_at, detail, stay)
+                     VALUES (?1, ?2, 'until', '', ?3, 'pending', ?3, ?3, 'the pull request to be brought up to date', ?4)",
+                    params![uuid_to_blob(id), uuid_to_blob(node), due, current_stay(&r.conn, node).unwrap()],
+                )
+                .unwrap();
+            id
+        };
+        let old = [legacy(1_000), legacy(2_000), legacy(3_000)];
+        let limit = repo.create(node, &NewWait::until(9_999_999_999_999)).unwrap();
+        let swept = sweep(&r.conn, 10_000).unwrap();
+        assert_eq!(swept.len(), 2, "the two the newest supersedes; the newest is in its live stay");
+        assert!(swept.iter().all(|s| s.reason.contains("later wait")));
+        assert_eq!(repo.get(old[2]).unwrap().unwrap().state, WAIT_PENDING);
+        // The node moves on without this copy hearing of it: the stay has ended.
+        r.conn.execute("UPDATE node_lifecycle SET updated_at = updated_at + 5, state = 'approved'", []).unwrap();
+        let swept = sweep(&r.conn, 10_000).unwrap();
+        assert_eq!(swept.len(), 1);
+        assert!(swept[0].reason.contains("stay"), "{}", swept[0].reason);
+        assert_eq!(repo.list_pending_for_node(node).unwrap().iter().map(|w| w.id).collect::<Vec<_>>(), [limit.id]);
     }
 
     #[test]

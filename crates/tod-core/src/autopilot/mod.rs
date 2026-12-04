@@ -1805,7 +1805,7 @@ impl Autopilot {
                 "autopilot",
                 tod_store::interview::InterviewCommand::RecordWait {
                     node_id: self.node,
-                    wait: tod_store::waits::NewWait::until(due_at_ms).with_detail(&what),
+                    wait: tod_store::waits::NewWait::autopilot_until(due_at_ms, &what),
                 },
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
