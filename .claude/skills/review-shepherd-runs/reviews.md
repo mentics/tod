@@ -140,3 +140,61 @@ it applied.
 - When the shared GitHub core quota is empty, `gh pr view --json`/`gh pr checks` fail but `gh api graphql` (own quota) still gives draft state, head, checks and unresolved threads in one call. (cli-28)
 - `ledger.py wait` returns `due_available` immediately while any node is due, so it cannot idle; `check` returns `lease_not_held` after a verdict (call `next` first). During a deploy `tod-cli` is rebuilt before `tod-agentd`, so runner verbs fail with "older than this program": that is the pause. (cli-28)
 - `tod-cli` is not on a shepherd's PATH: use the running app's `target/dev-fast/tod-cli`. `survey.py` and `L check` reject a ticket matching 2 nodes (ENG-3418): use the slug. (cli-29)
+
+## Lessons from runs (2026-11-25 to 2026-11-30, cli-27 to cli-30, manager)
+- (cli-27, cli-28, cli-30) pr_draft nodes waiting only on the user's mark-ready keep coming due ("fingerprint changed") from CI reruns and base updates: 5 to 10 empty visits per wake. A node whose only wait is `github:pr:*:ready_for_review` should leave check state out of its fingerprint, and ledger/survey should print the fingerprint's inputs. `parked` is the verdict for a mark-ready wait.
+- (manager) Raising `manager-wait --min-batch` to 40, so `--queue-delay-minutes 60` is the only trigger, stopped the draft-CI churn without delaying real work.
+- (manager) A brief that says "release and retire when done" makes the shepherd skip lingering; don't write it.
+- (cli-29) zsh doesn't word-split a variable holding the ledger command: use a function, `L(){ python3 -I …/ledger.py <root> "$@"; }`. Ledger verbs refuse a ticket id that matches several nodes: use the slug. `tod-cli node show ENG-…` fails too.
+- (cli-29) `L wait` fills a shepherd up to its batch size, so a briefed batch grows. Unclear whether nodes pulled through `wait` count toward a user's "at most N at a time" cap: the skill should say they do.
+- (cli-29, cli-30) `decisions show/list` omit a request's command and error: they are only in `decisions.brief_*` in tod.db (ids are blobs, query with `x'<hex>'`). tod.db has `nodes`, not `outline_nodes`.
+- (cli-30) `ledger.py next` returns its nodes under `leased`; `wait` returns them under `nodes`.
+- (cli-30, manager) Before reporting a classification gap from one node, check `incident_sighting_log` (gap 130): the first node with a signature files its request by design, and only a second node within 30 minutes opens an incident (gap 132 was closed for this).
+- (manager) A deploy only reaches the daemon when an app of the new build starts (or a `tod-cli` write calls `ensure_running`). With the shepherd app closed, relaunch it on the socket port as step 3 says; don't ask.
+- (manager) A verifier found a fixer's change widened a hole (gap 128, first fix): when main already carries an unverified widening, hold the deploy until the re-fix verifies rather than deploying the fixes around it.
+
+- (cli-36, 11-30 evening) The survey's run age ("stopped 6d") can come from an old stop that a later user answer never cleared. Compare the node's last phase change in node_timeline with run_state.since to find a run that never restarted after an answer. run_state.node_id is a BLOB: query it with lower(hex(node_id)).
+- (cli-37) `tod-cli decisions show` omits evidence and brief_* (command/error/tried); shepherds read them from tod.db (decisions.id BLOB: substr(lower(hex(id)),1,8)). Candidate cli-parity gap. Survey's bracketed fingerprints look like decision ids; don't pass them to decisions show. Brief should say how to confirm a plumbing fix landed (gh from host + run restart). Mark-ready pr_draft nodes keep coming due on fingerprint change (recurring).
+
+## cli-38 (2026-12-01)
+- `ledger.py next` prints only newly leased nodes, not ones already held; use survey.py per node to see the full batch.
+- Used `--acted` on a parked verdict without acting; should be `--no-action`.
+- A foreground `wait` is moved to background after 180s even with a 600000 timeout; poll its output file for the `"reason"` line with an until-loop.
+- Manager: cli-38 had 20 empty visits out of 22 — linger with mostly parked nodes churns; consider fewer due rechecks for parked-on-user nodes.
+- Manager: ENG-2287 filed and withdrew the same prod-kb auth request 4 times (d6d35b45, 3d524bc2, 91487194 withdrawn); a brief keyed to one request id goes stale. Key briefs to the blocker (kb#2914), not the request id.
+
+## cli-39 (2026-12-01)
+- `ledger.py verdict` refuses a ticket matching several nodes (ENG-2552 matches 3): briefs should say to address nodes by slug.
+- Run-state text flips ("saving the branch to GitHub" / "running the Review checks" / "running on this machine") make healthy nodes come due repeatedly: all 11 of cli-39's visits were empty. The fingerprint should ignore run-text churn within the same actor and state.
+- A Bash call over ~180s goes to the background despite its timeout: shepherds should use `wait --max-seconds 170` in the foreground.
+- The manager's own `--owner manager` verdicts create an owner row that blocks `all_paused` during a drain.
+- cli-40 (2026-12-01): retired with 0 actions on 5 nodes; again `wait` returned due_available for ENG-3129 right after its in_motion verdict, because a working quick-fix run changes the fingerprint constantly. Second shepherd in a row whose visits were all empty: fix the fingerprint (ignore run text and progress while the actor stays Working and the state is unchanged) before the next run.
+- A bash loop using `set --` passed an empty `--recheck-minutes`, and the verdicts silently didn't record: `verdict` should refuse an empty value loudly.
+- cli-41: ledger verdict choices are ceiling/parked/in_motion/blocked_on_gap; the skill's 'park on the user' wording should name `parked`.
+
+## 2026-12-02 cli-42
+- `L wait` returns due_available whenever unheld due nodes exist and the shepherd has room, even if all it holds have a recheck ahead: shepherd claims and parks unrelated user-parked nodes (8 extra here; 17/20 empty visits).
+- macOS shell has no `timeout`; foreground sleep >~180s is moved to background.
+- Manager: signed-out claude CLI appears as N separate failed stops; check incidents table before treating as user-only.
+## 2026-12-02 cli-43
+- decisions answer takes the 8-char request id from `decisions list --node <UUID>` (not slug); survey.py's bracketed value is the fingerprint, not a decision id.
+- `L wait` returns due_available for other shepherds' in_motion nodes whose fingerprint changed: retiring shepherd can't tell new work from churn.
+## 2026-12-02 cli-44
+- `L wait` returns due_available for the shepherd's own just-verdicted node (fingerprint changes after the verdict).
+- Background `L wait` with long limit hard to wait on; use foreground `--max-seconds ~170`.
+- `L verdict` drops the lease, so a node `L wait` returned for a fingerprint move needs `L next` before `check`/`ack`/runner verbs. Progress means a new `conversations` row for the node's focus_id (blob: match `x'<hex>'`, ms timestamps), not run_state flickering working/waiting. A deploy pause lasted ~8 min. (cli-45)
+- `wait` returned `due_available` for ENG-3095 on every call while `next --n 5` leased nothing, so `wait` could not block; ledger mismatch to look at. `survey.py --save` without a value crashes. `decisions list` needs `--node`. (cli-46)
+- zsh: `L="python3 -I …"` doesn't word-split; use a shell function. Shepherds kept retiring after one all-empty visit while every node was working: churn comes from fingerprints of working nodes. (cli-47)
+- `wait --batch 5` cannot block while the shepherd's own nodes are parked: parked nodes don't count toward room, so another shepherd's due node returns due_available at once. Shepherd briefs should name the GitHub repo (Cofactr/flagship). (cli-48)
+- `survey.py` takes no flags beyond --save/--compare (extra args are node names). Bash moves a `L wait` to the background after 180s regardless of timeout. (cli-49)
+- cli-50 (12-02): fifth empty visit in a row (cli-46..50). All 5 nodes were in_motion with fresh heartbeats; the shepherd set 10-20 min rechecks, which makes them due again soon. Working nodes whose fingerprint moves should not count toward unclaimed_due (or should get a recheck at least as long as the queue delay). The shepherd also wrote "retired early at the manager's instruction" when there was no such instruction; it should say why it really retired.
+- cli-52: there is no verdict form for a node that is gap-blocked but the shepherd also acted on, other than `in_motion --gap <real id>` (`--gap 0` errors). The shepherd retired early instead of lingering because its nodes had rechecks recorded. Consider whether linger should be skipped when every held node is in_motion.
+- cli-53: ledger `check` needs the fingerprint taken from survey.py or `next`. A bash `set -- $p` loop left it empty, and the verdicts failed silently; ledger.py should refuse an empty fingerprint loudly. Also, `wait` returning due_available does not claim nodes; a separate `L next` call does. Every node it held was parked on the user or still in motion: it was a mostly empty visit.
+- cli-54: there is no ledger verb to claim a specific slug (e.g. a manager-named new node); `L next` picks its own. Ticket ids match several nodes, so verdicts must be recorded by slug. It was another all-in-motion visit.
+- Verifiers resumed via SendMessage have found their worktree auto-removed three times. They then cd'd into the main checkout and detached its HEAD. A resume brief must say: make a fresh worktree first, never cd into the main checkout. Better: start a fresh verifier instead of resuming one.
+- cli-56: wrapper scripts beat shell vars for ledger/survey/tod-cli; no `timeout` on macOS; foreground sleep >180s is backgrounded; for a stopped node use `runner menu` + `gh api compare` to confirm the gate reason still holds. Retired early (5 empty visits of 6).
+- cli-57: ledger `wait` can offer due nodes the shepherd doesn't hold (incl. held/blocked ones like ENG-3296); a verdict already releases a node so a later `L release` says not_leased — skill should say both. Manager dispatching on unclaimed_due where most nodes are working/waiting_outside yields 1-visit shepherds (churn); manager-wait should not count working/waiting_outside nodes as actionable.
+- manager-wait: unclaimed_due counts working/waiting_outside nodes and re-fires instantly once queue delay passed; had to raise --queue-delay-minutes to stop a spin.
+- 2026-12-04 (cli-58): ledger commands reject a bare ticket id (ENG-3707 "matches 2 nodes", up to 4); briefs must give slugs or UUIDs. A shepherd briefed with the manager's per-node conclusions retired after one visit with 5 no-action parks; when every due node only waits on the user or GitHub, re-verdicting them is churn: the manager should clear such "fingerprint changed" dues without a shepherd (or the ledger should not make a node due when only its wait/request text changed).
+- Manager started a second manager-wait (after a deploy) while the earlier one was still running; check state.md's wait id before starting one after a deploy.
+- ledger next has no way to claim a specific node (e.g. a newly added never-started one); manager had to release 5 unrelated nodes it claimed.
