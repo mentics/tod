@@ -104,7 +104,7 @@ fn acp_reset_ms(data: &serde_json::Value) -> Option<i64> {
 }
 
 /// A launch setting the provider refused ("OpenAI does not offer model
-/// `gpt-5.6-sol` for this session"): a configuration fault shared by every
+/// `tier:opus` for this session"): a configuration fault shared by every
 /// node that launches it, never one node's work (gap 167).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotOffered {

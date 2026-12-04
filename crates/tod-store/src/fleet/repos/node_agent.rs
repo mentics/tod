@@ -124,8 +124,8 @@ mod tests {
         };
         let opts = agent.launch_options(&fallback);
         assert_eq!(opts.platform, AgentPlatform::Cursor);
-        assert_eq!(opts.model, "auto");
-        assert_eq!(opts.effort, "auto");
+        assert_eq!(opts.model, "tier:sonnet");
+        assert_eq!(opts.effort, "medium");
     }
 
     #[test]

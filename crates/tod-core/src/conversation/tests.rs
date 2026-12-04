@@ -2489,10 +2489,10 @@ fn quota_failure_switches_the_in_flight_turn_and_future_conversations() {
     let id = driver.conversation_id().unwrap();
     let run = *agent.runs.keys().next().unwrap();
     let now = tod_store::outline::uuid_blob::now_ms();
-    agent.runs.insert(run, AgentRunState::Failure(format!("Weekly limit reached|{}", now + 60_000)));
+    agent.runs.insert(run, AgentRunState::Failure(format!("Weekly limit reached|{}", now + 600_000)));
     assert_eq!(driver.tick(&fx.fleet, &mut agent), vec![ConversationEvent::Rotated]);
     let fallback = agent.last();
-    assert_eq!(fallback.options, AgentLaunchOptions::from_settings(AgentPlatform::OpenAi, "gpt-5.6-sol", "medium"));
+    assert_eq!(fallback.options, AgentLaunchOptions::from_settings(AgentPlatform::OpenAi, "tier:opus", "medium"));
     assert!(fallback.resume_session_id.is_none());
     assert!(fallback.opening.as_ref().unwrap().context.as_ref().unwrap().contains("Keep the earlier context"));
     assert!(fallback.message.contains("Preserve completed work"));
@@ -2505,12 +2505,31 @@ fn quota_failure_switches_the_in_flight_turn_and_future_conversations() {
     another.send(&fx.fleet, &mut agent, "Start another conversation").unwrap();
     assert_eq!(agent.last().options.platform, AgentPlatform::OpenAi);
     let run = *agent.runs.keys().next().unwrap();
-    agent.runs.insert(run, AgentRunState::Success(Some(format!("You've hit your usage limit|{}", now + 120_000))));
+    agent.runs.insert(run, AgentRunState::Success(Some(format!("You've hit your usage limit|{}", now + 1_200_000))));
     let events = another.tick(&fx.fleet, &mut agent);
     assert!(events.iter().any(|event| matches!(event, ConversationEvent::TurnFinished { error: Some(message) }
-        if message.contains("usage limit reached") && message.ends_with(&(now + 60_000).to_string()))));
+        if message.contains("usage limit reached") && message.ends_with(&(now + 600_000).to_string()))));
     assert!(!another.status().running);
     assert_eq!(agent.turns.len(), 4);
+}
+
+#[test]
+fn a_usage_limit_that_resets_within_the_threshold_waits_instead_of_falling_back() {
+    let fx = fixture();
+    let mut config = config(&fx, 100_000);
+    config.launch = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "sonnet", "high");
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let mut driver = ConversationDriver::new(config, Focus::Project, ProtocolKind::Chat);
+    driver.send(&fx.fleet, &mut agent, "Finish the report").unwrap();
+    let run = *agent.runs.keys().next().unwrap();
+    let reset = tod_store::outline::uuid_blob::now_ms() + 60_000;
+    agent.runs.insert(run, AgentRunState::Failure(format!("Weekly limit reached|{reset}")));
+    let events = driver.tick(&fx.fleet, &mut agent);
+    assert!(!events.contains(&ConversationEvent::Rotated), "{events:?}");
+    let retry_at = reset + 5_000;
+    assert!(events.iter().any(|event| matches!(event, ConversationEvent::TurnFinished { error: Some(message) }
+        if crate::autopilot::Outcome::acp_quota_wait(message).and_then(|outcome| outcome.acp_quota_due_at()) == Some(retry_at))),
+        "{events:?}");
 }
 
 #[test]
@@ -2523,27 +2542,27 @@ fn a_refused_failover_model_is_remembered_and_never_launched_again() {
     let mut driver = ConversationDriver::new(config.clone(), Focus::Project, ProtocolKind::Chat);
     driver.send(&fx.fleet, &mut agent, "Finish the report").unwrap();
     let first = *agent.runs.keys().next().unwrap();
-    let reset = tod_store::outline::uuid_blob::now_ms() + 60_000;
+    let reset = tod_store::outline::uuid_blob::now_ms() + 3_600_000;
     agent.runs.insert(first, AgentRunState::Failure(format!("Weekly limit reached|{reset}")));
     assert!(driver.tick(&fx.fleet, &mut agent).contains(&ConversationEvent::Rotated));
     let fallback = *agent.runs.keys().find(|run| **run != first).unwrap();
     agent.runs.insert(fallback, AgentRunState::Failure(
-        "OpenAI does not offer model `gpt-5.6-sol` for this session".into()));
+        "OpenAI does not offer model `tier:opus` for this session".into()));
     let events = driver.tick(&fx.fleet, &mut agent);
     // The refusal reaches the autopilot with the time the fallen-back-from
     // provider is back, so the incident it parks on probes then.
     assert!(events.iter().any(|event| matches!(event, ConversationEvent::TurnFinished { error: Some(message) }
-        if message.contains("does not offer model `gpt-5.6-sol`")
+        if message.contains("does not offer model `tier:opus`")
             && super::quota::refusal_resume_at(message) == Some(reset))), "{events:?}");
     let root = fx.fleet.paths().root();
-    assert!(super::quota::is_refused(root, AgentPlatform::OpenAi, "gpt-5.6-sol", tod_store::outline::uuid_blob::now_ms()).unwrap());
+    assert!(super::quota::is_refused(root, AgentPlatform::OpenAi, "tier:opus", tod_store::outline::uuid_blob::now_ms()).unwrap());
 
     // Another conversation is not launched on it: no run starts, and the
     // error names the refused model.
     let runs = agent.runs.len();
     let mut another = ConversationDriver::new(config, Focus::Project, ProtocolKind::Chat);
     let error = another.send(&fx.fleet, &mut agent, "Start another conversation").unwrap_err().to_string();
-    assert!(error.contains("does not offer model `gpt-5.6-sol`"), "{error}");
+    assert!(error.contains("does not offer model `tier:opus`"), "{error}");
     assert_eq!(super::quota::refusal_resume_at(&error), Some(reset));
     assert_eq!(agent.runs.len(), runs, "no session was started on the refused model");
 }
@@ -2556,7 +2575,7 @@ fn unavailable_codex_leaves_the_original_quota_retry_in_place() {
         let mut driver = ConversationDriver::new(config(&fx, 100_000), Focus::Project, ProtocolKind::Chat);
         driver.send(&fx.fleet, &mut agent, "Finish the report").unwrap();
         let first = *agent.runs.keys().next().unwrap();
-        let reset = tod_store::outline::uuid_blob::now_ms() + 60_000;
+        let reset = tod_store::outline::uuid_blob::now_ms() + 3_600_000;
         agent.runs.insert(first, AgentRunState::Failure(format!("Weekly limit reached|{reset}")));
         agent.refuse_codex = sync_failure;
         let mut events = driver.tick(&fx.fleet, &mut agent);

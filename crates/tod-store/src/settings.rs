@@ -1047,7 +1047,7 @@ impl PlatformLaunchSettings {
     pub fn for_platform(platform: AgentPlatform) -> Self {
         Self {
             model: crate::agent_launch::default_model_for(platform).to_string(),
-            effort: crate::agent_launch::DEFAULT_EFFORT.to_string(),
+            effort: crate::agent_launch::default_effort_for(platform).to_string(),
         }
     }
 }
@@ -1478,8 +1478,9 @@ mod tests {
     fn legacy_platform_settings_get_new_provider_defaults() {
         let settings: super::AgentLaunchByPlatform = serde_yaml::from_str("claude:\n  model: sonnet\n  effort: high\ncursor:\n  model: auto\n  effort: auto\n").unwrap();
         assert_eq!(settings.claude.model, "sonnet");
-        assert_eq!(settings.open_ai.model, "auto");
-        assert_eq!(settings.google.model, "auto");
+        assert_eq!(settings.open_ai.model, "tier:sonnet");
+        assert_eq!(settings.open_ai.effort, "medium");
+        assert_eq!(settings.google.model, "tier:sonnet");
     }
     use super::*;
     use crate::paths::{clear_data_root_override, set_data_root};
@@ -1803,7 +1804,7 @@ mod tests {
         let chat = settings.launch_options_for(AgentRole::Chat);
         assert_eq!(chat.platform, AgentPlatform::Cursor);
         assert_eq!(chat.model, "composer-2.5");
-        assert_eq!(chat.effort, "auto");
+        assert_eq!(chat.effort, "medium");
 
         let default = settings.launch_options_for(AgentRole::Default);
         assert_eq!(default.platform, AgentPlatform::Claude);

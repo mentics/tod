@@ -187,7 +187,7 @@ fn a_refused_failover_model_parks_every_node_on_one_incident_and_resumes_at_the_
         &crate::conversation::quota::UsageLimit { reset_at_ms: reset, parsed: true },
         now,
     ).unwrap();
-    for model in ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-astra"] {
+    for model in ["tier:opus", "tier:sonnet", "tier:haiku", "tier:fable"] {
         crate::conversation::quota::refuse(fx.fleet.paths().root(), AgentPlatform::OpenAi, model, now).unwrap();
     }
     let mut agent = FakeAgent::new(&fx.fleet);

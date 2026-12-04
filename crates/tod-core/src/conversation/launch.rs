@@ -284,7 +284,7 @@ mod tests {
         let settings = TodSettings::default();
         let focus = Focus::Node(node);
         assert_eq!(resolve(&store, &settings, focus, ProtocolKind::Implementation),
-            AgentLaunchOptions::from_settings(AgentPlatform::OpenAi, "gpt-5.6-sol", "medium"));
+            AgentLaunchOptions::from_settings(AgentPlatform::OpenAi, "tier:opus", "medium"));
         assert_eq!(resolve(&store, &settings, focus, ProtocolKind::Chat),
             AgentLaunchOptions::from_settings(AgentPlatform::Claude, "sonnet", "max"));
         let _ = std::fs::remove_dir_all(root);
@@ -315,12 +315,12 @@ mod tests {
         store.writer().flush().unwrap();
         let fallback = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "sonnet", "high");
         let focus = Focus::Node(node);
-        assert_eq!(try_for_focus(&store, focus, Some("implement"), fallback.clone()).unwrap().model, "gpt-5.6-sol");
+        assert_eq!(try_for_focus(&store, focus, Some("implement"), fallback.clone()).unwrap().model, "tier:opus");
         super::super::quota::refuse(
-            store.paths().root(), AgentPlatform::OpenAi, "gpt-5.6-sol", tod_store::outline::uuid_blob::now_ms(),
+            store.paths().root(), AgentPlatform::OpenAi, "tier:opus", tod_store::outline::uuid_blob::now_ms(),
         ).unwrap();
         let error = format!("{:#}", try_for_focus(&store, focus, Some("implement"), fallback).unwrap_err());
-        assert!(error.contains("does not offer model `gpt-5.6-sol`"), "{error}");
+        assert!(error.contains("does not offer model `tier:opus`"), "{error}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -330,7 +330,7 @@ mod tests {
         let mut settings = TodSettings::default();
         settings.set_platform_for(AgentRole::Default, AgentPlatform::OpenAi);
         let launch = resolve(&store, &settings, Focus::Node(node), ProtocolKind::Guidance);
-        assert_eq!(launch, AgentLaunchOptions::from_settings(AgentPlatform::OpenAi, "gpt-5.6-luna", "low"));
+        assert_eq!(launch, AgentLaunchOptions::from_settings(AgentPlatform::OpenAi, "tier:haiku", "low"));
     }
 
     fn settings() -> TodSettings {

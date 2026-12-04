@@ -11,9 +11,33 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
+use tod_agent::agent_launch::ModelTier;
 use tod_agent::{AgentLaunchOptions, AgentPlatform};
 /// When an unreadable reset is assumed to be.
 pub const FALLBACK: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// How near a usage limit's reset must be for the node to wait for it instead
+/// of falling back to the other provider: 4 minutes 30 seconds. Claude's
+/// prompt cache lives 5 minutes by default, so the wait must stay under that,
+/// with room for the time to wake and send the first request. A wait that
+/// short returns to the session with its cached context still warm; falling
+/// back starts a whole new session on the other provider, which has to read
+/// the context in again and costs more.
+pub const WAIT_BEFORE_FALLBACK: std::time::Duration = std::time::Duration::from_secs(270);
+
+/// How long past the reset the wait ends, so the retry never lands on the
+/// limit's own edge.
+pub const WAIT_PAST_RESET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// When to retry instead of falling back, for a usage limit seen at `now_ms`:
+/// `Some(reset + `[`WAIT_PAST_RESET`]`)` when the reset was read from the
+/// message and is less than [`WAIT_BEFORE_FALLBACK`] away, else `None` (an
+/// unread reset is only a guess, so it is never waited for).
+pub fn wait_instead_of_fallback(limit: &UsageLimit, now_ms: i64) -> Option<i64> {
+    let remaining = limit.reset_at_ms.checked_sub(now_ms)?;
+    (limit.parsed && remaining < WAIT_BEFORE_FALLBACK.as_millis() as i64)
+        .then(|| limit.reset_at_ms + WAIT_PAST_RESET.as_millis() as i64)
+}
 
 /// A usage limit found in an agent's message.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -321,7 +345,13 @@ pub fn route(root: &Path, desired: AgentLaunchOptions, now_ms: i64) -> Result<Ag
         }
         return Ok(equivalent);
     }
-    bail!("{} usage limit reached|{reset}", desired.platform.label());
+    bail!("{}|{reset}", usage_limit_reason(desired.platform));
+}
+
+/// `Claude usage limit reached`: the reason half of a failure that carries
+/// its retry time after a `|` ([`scheduled_reset`]).
+pub(crate) fn usage_limit_reason(platform: AgentPlatform) -> String {
+    format!("{} usage limit reached", platform.label())
 }
 
 const BOTH_EXHAUSTED: &str = "Claude and OpenAI usage limit reached";
@@ -349,21 +379,30 @@ pub(crate) fn retry_error(message: &str, platform: AgentPlatform, reset_at_ms: i
     {
         return message.to_string();
     }
-    format!("{} usage limit reached|{reset_at_ms}", platform.label())
+    format!("{}|{reset_at_ms}", usage_limit_reason(platform))
 }
 
-/// Approximate capability tiers shared by Claude Code and Codex. ACP still
-/// validates the chosen model and effort against the destination account.
+/// The effort a launch on a provider that is never launched on `auto` gets
+/// when the Claude one it stands in for has none.
+const EXPLICIT_DEFAULT_EFFORT: &str = "medium";
+
+/// Approximate capability tiers shared by Claude Code and Codex. The other
+/// provider is asked for a tier and an effort, never a model id: the agent's
+/// own catalog says which model the tier is, when the session opens
+/// ([`ModelTier::newest_in`]), and ACP validates the effort against the
+/// destination account.
 pub fn equivalent(desired: &AgentLaunchOptions) -> Option<AgentLaunchOptions> {
     let model = desired.model.to_ascii_lowercase();
     let effort = desired.effort.as_str();
     let (platform, model, effort) = match desired.platform {
         AgentPlatform::Claude => {
-            let (model, effort) = if model.contains("haiku") {
-                ("gpt-5.6-luna", effort)
+            // `auto` is Claude's own choice; the destination needs a value.
+            let plain = if effort == "auto" { EXPLICIT_DEFAULT_EFFORT } else { effort };
+            let (tier, effort) = if model.contains("haiku") {
+                (ModelTier::Haiku, plain)
             } else if model.contains("fable") {
                 (
-                    "gpt-6-astra",
+                    ModelTier::Fable,
                     match effort {
                         "low" => "medium",
                         "medium" => "high",
@@ -373,27 +412,22 @@ pub fn equivalent(desired: &AgentLaunchOptions) -> Option<AgentLaunchOptions> {
                 )
             } else if model.contains("opus") || model == "best" {
                 match effort {
-                    "low" | "medium" | "auto" => ("gpt-5.6-sol", "medium"),
-                    _ => ("gpt-6-astra", effort),
+                    "low" | "medium" | "auto" => (ModelTier::Opus, "medium"),
+                    _ => (ModelTier::Fable, effort),
                 }
             } else {
                 match effort {
-                    "high" => ("gpt-5.6-sol", "medium"),
-                    "xhigh" => ("gpt-5.6-sol", "high"),
-                    "max" => ("gpt-5.6-sol", "max"),
-                    _ => ("gpt-5.6-terra", effort),
+                    "high" => (ModelTier::Opus, "medium"),
+                    "xhigh" => (ModelTier::Opus, "high"),
+                    "max" => (ModelTier::Opus, "max"),
+                    _ => (ModelTier::Sonnet, plain),
                 }
             };
-            (AgentPlatform::OpenAi, model, effort)
+            (AgentPlatform::OpenAi, tier.token().to_string(), effort.to_string())
         }
         AgentPlatform::OpenAi => {
-            let model = if model.contains("luna") || model.ends_with("-mini") {
-                "haiku"
-            } else if model.contains("astra") {
-                "opus"
-            } else {
-                "sonnet"
-            };
+            let tier = ModelTier::from_token(&model).or_else(|| ModelTier::of_model(&model));
+            let model = tier.map_or("sonnet", ModelTier::name);
             let effort = match effort {
                 "none" | "minimal" => "low",
                 "ultra" => "max",
@@ -403,7 +437,7 @@ pub fn equivalent(desired: &AgentLaunchOptions) -> Option<AgentLaunchOptions> {
                     .find(|value| *value == effort)
                     .unwrap_or("auto"),
             };
-            (AgentPlatform::Claude, model, effort)
+            (AgentPlatform::Claude, model.to_string(), effort.to_string())
         }
         _ => return None,
     };
@@ -707,7 +741,7 @@ mod tests {
     fn the_refusal_the_producer_writes_is_one_the_incident_waits_on() {
         let root = tempfile::tempdir().unwrap();
         let claude = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "sonnet", "high");
-        refuse(root.path(), AgentPlatform::OpenAi, "gpt-5.6-sol", NOON).unwrap();
+        refuse(root.path(), AgentPlatform::OpenAi, "tier:opus", NOON).unwrap();
         let error = equivalent_offered(root.path(), &claude, NOON + 1, Some(NOON + 5)).unwrap_err().to_string();
         assert_eq!(refusal_resume_at(&error), Some(NOON + 5));
         assert!(error.contains(&tod_store::incidents::back_clause("Claude", Some(NOON + 5))), "{error}");
@@ -801,7 +835,7 @@ mod tests {
         let root = root.path();
         let claude = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "sonnet", "high");
         let codex =
-            AgentLaunchOptions::from_settings(AgentPlatform::OpenAi, "gpt-5.6-sol", "medium");
+            AgentLaunchOptions::from_settings(AgentPlatform::OpenAi, "tier:opus", "medium");
         assert_eq!(route(root, claude.clone(), NOON).unwrap(), claude);
         remember(
             root,
@@ -852,19 +886,19 @@ mod tests {
         let root = root.path();
         let claude = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "sonnet", "high");
         remember(root, AgentPlatform::Claude, &UsageLimit { reset_at_ms: NOON + 1_000, parsed: true }, NOON).unwrap();
-        assert_eq!(route(root, claude.clone(), NOON).unwrap().model, "gpt-5.6-sol");
-        refuse(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON).unwrap();
+        assert_eq!(route(root, claude.clone(), NOON).unwrap().model, "tier:opus");
+        refuse(root, AgentPlatform::OpenAi, "tier:opus", NOON).unwrap();
         // Another process reads the same file: the cache is no help.
         CACHE.lock().unwrap().remove(root);
         let error = route(root, claude.clone(), NOON + 1).unwrap_err().to_string();
-        assert!(error.contains("OpenAI does not offer model `gpt-5.6-sol`"), "{error}");
+        assert!(error.contains("OpenAI does not offer model `tier:opus`"), "{error}");
         assert_eq!(refusal_resume_at(&error), Some(NOON + 1_000));
         // Claude back: no fallback needed. Another tier is not refused.
         assert_eq!(route(root, claude.clone(), NOON + 1_000).unwrap(), claude);
         let haiku = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "haiku", "low");
-        assert_eq!(route(root, haiku, NOON + 1).unwrap().model, "gpt-5.6-luna");
+        assert_eq!(route(root, haiku, NOON + 1).unwrap().model, "tier:haiku");
         // Forgiven after the time to live, so an account that gains the model recovers.
-        assert!(!is_refused(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON + REFUSAL_TTL_MS).unwrap());
+        assert!(!is_refused(root, AgentPlatform::OpenAi, "tier:opus", NOON + REFUSAL_TTL_MS).unwrap());
     }
 
     #[test]
@@ -873,10 +907,10 @@ mod tests {
         let root = root.path();
         let week = 7 * REFUSAL_TTL_MS;
         remember(root, AgentPlatform::Claude, &UsageLimit { reset_at_ms: NOON + week, parsed: true }, NOON).unwrap();
-        refuse(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON).unwrap();
-        assert!(is_refused(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON + REFUSAL_TTL_MS + 1).unwrap());
-        assert!(is_refused(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON + week - 1).unwrap());
-        assert!(!is_refused(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON + week).unwrap());
+        refuse(root, AgentPlatform::OpenAi, "tier:opus", NOON).unwrap();
+        assert!(is_refused(root, AgentPlatform::OpenAi, "tier:opus", NOON + REFUSAL_TTL_MS + 1).unwrap());
+        assert!(is_refused(root, AgentPlatform::OpenAi, "tier:opus", NOON + week - 1).unwrap());
+        assert!(!is_refused(root, AgentPlatform::OpenAi, "tier:opus", NOON + week).unwrap());
     }
 
     #[test]
@@ -884,10 +918,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let claude = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "sonnet", "high");
-        assert_eq!(equivalent_offered(root, &claude, NOON, None).unwrap().unwrap().model, "gpt-5.6-sol");
-        refuse(root, AgentPlatform::OpenAi, "gpt-5.6-sol", NOON).unwrap();
+        assert_eq!(equivalent_offered(root, &claude, NOON, None).unwrap().unwrap().model, "tier:opus");
+        refuse(root, AgentPlatform::OpenAi, "tier:opus", NOON).unwrap();
         let error = equivalent_offered(root, &claude, NOON + 1, None).unwrap_err().to_string();
-        assert!(error.contains("OpenAI does not offer model `gpt-5.6-sol`"), "{error}");
+        assert!(error.contains("OpenAI does not offer model `tier:opus`"), "{error}");
         assert!(tod_store::incident_class::not_offered(&error).is_some());
         // An effort refused the same way is not chosen either.
         let haiku = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "haiku", "low");
@@ -900,18 +934,51 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_is_never_mapped_onto_auto_or_a_model_id() {
+        use AgentPlatform::{Claude, OpenAi};
+        let auto = equivalent(&AgentLaunchOptions::from_settings(Claude, "sonnet", "auto")).unwrap();
+        assert_eq!(auto, AgentLaunchOptions::from_settings(OpenAi, "tier:sonnet", "medium"));
+        let back = equivalent(&AgentLaunchOptions::from_settings(OpenAi, "tier:fable", "high")).unwrap();
+        assert_eq!(back, AgentLaunchOptions::from_settings(Claude, "fable", "high"));
+        let by_family = equivalent(&AgentLaunchOptions::from_settings(OpenAi, "some-3-luna", "none")).unwrap();
+        assert_eq!(by_family, AgentLaunchOptions::from_settings(Claude, "haiku", "low"));
+    }
+
+    #[test]
+    fn a_reset_under_the_threshold_waits_until_five_seconds_past_it() {
+        let limit = |reset_at_ms, parsed| UsageLimit { reset_at_ms, parsed };
+        assert_eq!(WAIT_BEFORE_FALLBACK, std::time::Duration::from_secs(270));
+        let under = NOON + WAIT_BEFORE_FALLBACK.as_millis() as i64 - 1;
+        assert_eq!(wait_instead_of_fallback(&limit(under, true), NOON), Some(under + 5_000));
+        assert_eq!(wait_instead_of_fallback(&limit(NOON + 60_000, true), NOON), Some(NOON + 65_000));
+    }
+
+    #[test]
+    fn a_reset_at_or_over_the_threshold_falls_back() {
+        let at = NOON + WAIT_BEFORE_FALLBACK.as_millis() as i64;
+        assert_eq!(wait_instead_of_fallback(&UsageLimit { reset_at_ms: at, parsed: true }, NOON), None);
+        assert_eq!(wait_instead_of_fallback(&UsageLimit { reset_at_ms: NOON + 3_600_000, parsed: true }, NOON), None);
+    }
+
+    #[test]
+    fn a_guessed_reset_never_waits_even_when_near() {
+        let guess = UsageLimit { reset_at_ms: NOON + 60_000, parsed: false };
+        assert_eq!(wait_instead_of_fallback(&guess, NOON), None);
+    }
+
+    #[test]
     fn claude_model_tiers_translate_to_the_codex_mapping() {
         use AgentPlatform::{Claude, OpenAi};
         for (source, effort, model, mapped_effort) in [
-            ("haiku", "low", "gpt-5.6-luna", "low"),
-            ("sonnet[1m]", "low", "gpt-5.6-terra", "low"),
-            ("sonnet", "high", "gpt-5.6-sol", "medium"),
-            ("sonnet", "xhigh", "gpt-5.6-sol", "high"),
-            ("sonnet", "max", "gpt-5.6-sol", "max"),
-            ("opusplan", "medium", "gpt-5.6-sol", "medium"),
-            ("opus", "high", "gpt-6-astra", "high"),
-            ("fable", "medium", "gpt-6-astra", "high"),
-            ("fable", "max", "gpt-6-astra", "max"),
+            ("haiku", "low", "tier:haiku", "low"),
+            ("sonnet[1m]", "low", "tier:sonnet", "low"),
+            ("sonnet", "high", "tier:opus", "medium"),
+            ("sonnet", "xhigh", "tier:opus", "high"),
+            ("sonnet", "max", "tier:opus", "max"),
+            ("opusplan", "medium", "tier:opus", "medium"),
+            ("opus", "high", "tier:fable", "high"),
+            ("fable", "medium", "tier:fable", "high"),
+            ("fable", "max", "tier:fable", "max"),
         ] {
             let desired = AgentLaunchOptions::from_settings(Claude, source, effort);
             assert_eq!(

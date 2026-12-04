@@ -2126,6 +2126,32 @@ fn set_config_option(
     Ok(response.get("configOptions").cloned())
 }
 
+/// The model a launch on `host` runs: a tier (`tier:sonnet`) becomes the
+/// newest model of that tier in the catalog the agent returned from
+/// `session/new`; anything else must be an explicit model id. Never `auto`:
+/// a tier the catalog lacks is an error naming it and what was offered.
+fn resolve_launch_model(host: AcpHost, model: &str, catalog: &AcpSessionCatalog) -> Result<String> {
+    let model = model.trim();
+    anyhow::ensure!(
+        !model.is_empty() && !model.eq_ignore_ascii_case("auto"),
+        "{} needs an explicit model or tier; `{model}` is not one (tod never launches it on `auto`)",
+        host.label()
+    );
+    let Some(tier) = crate::agent_launch::ModelTier::from_token(model) else {
+        return Ok(model.to_string());
+    };
+    match tier.newest_in(&catalog.models) {
+        Some(found) => Ok(found.to_string()),
+        None => anyhow::bail!(
+            "{} does not offer model `{}` for this session: its catalog has no {} model (it offers: {})",
+            host.label(),
+            tier.token(),
+            tier.name(),
+            if catalog.models.is_empty() { "no models listed".to_string() } else { catalog.models.join(", ") }
+        ),
+    }
+}
+
 /// Put the session on `model` and `effort`, through its config options, or
 /// for an agent that predates them, its `models` (`session/set_model`); then
 /// note what the agent says it runs, for the view to show beside what was
@@ -2139,15 +2165,24 @@ fn apply_session_config_options(
 ) -> Result<()> {
     let mut config_options = session_result.get("configOptions").cloned();
 
-    if matches!(session.host, AcpHost::OpenAi | AcpHost::Google) {
+    let resolved;
+    let mut model = model;
+    if session.host != AcpHost::Claude {
         let catalog = acp_session_catalog(&Value::Null, session_result);
-        if model != "auto" { anyhow::ensure!(catalog.models.iter().any(|m| m == model), "{} does not offer model `{model}` for this session (it offers: {})", session.host.label(), if catalog.models.is_empty() { "no models listed".to_string() } else { catalog.models.join(", ") }); }
-        if let Some(value) = effort_for_acp(effort) { anyhow::ensure!(catalog.efforts.iter().any(|e| e == value), "{} does not offer effort `{value}` for this session", session.host.label()); }
+        resolved = resolve_launch_model(session.host, model, &catalog)?;
+        model = &resolved;
+        anyhow::ensure!(
+            effort_for_acp(effort).is_some(),
+            "{} needs an explicit effort; `{effort}` is not one (tod never launches it on `auto`)",
+            session.host.label()
+        );
+        if matches!(session.host, AcpHost::OpenAi | AcpHost::Google) {
+            anyhow::ensure!(catalog.models.iter().any(|m| m == model), "{} does not offer model `{model}` for this session (it offers: {})", session.host.label(), if catalog.models.is_empty() { "no models listed".to_string() } else { catalog.models.join(", ") });
+            if let Some(value) = effort_for_acp(effort) { anyhow::ensure!(catalog.efforts.iter().any(|e| e == value), "{} does not offer effort `{value}` for this session", session.host.label()); }
+        }
     }
 
-    if matches!(session.host, AcpHost::OpenAi | AcpHost::Google) && model == "auto" {
-        // Keep the adapter default.
-    } else if let Some(model_option) = pick_model_option(config_options.as_ref()) {
+    if let Some(model_option) = pick_model_option(config_options.as_ref()) {
         match set_config_option(session, session_id, &model_option, model, "model")? {
             Some(updated) => config_options = Some(updated),
             // Set without the options coming back: the agent runs it now.
@@ -2801,7 +2836,7 @@ while True:
     if method == "initialize":
         result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"resume": {}}}, "authMethods": []}
     elif method == "session/new":
-        result = {"sessionId": "fake-session-1"}
+        result = {"sessionId": "fake-session-1", "configOptions": [{"id": "model", "category": "model", "currentValue": "fake-4-luna", "options": [{"value": "fake-4-luna"}, {"value": "fake-5-terra"}, {"value": "fake-5.1-terra"}, {"value": "fake-5-sol"}]}, {"id": "effort", "category": "effort", "currentValue": "medium", "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}]}]}
     elif method == "session/prompt":
         texts = [block.get("text", "") for block in params.get("prompt", [])]
         update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "reply to: " + " | ".join(texts)}}
@@ -2853,13 +2888,13 @@ while True:
         let dir = scratch_dir("fake-session-catalog");
         let bin = dir.join("fake.py");
         let script = FAKE_ACP_AGENT.replace(
-            "result = {\"sessionId\": \"fake-session-1\"}",
+            "result = {\"sessionId\": \"fake-session-1\", \"configOptions\": [{\"id\": \"model\", \"category\": \"model\", \"currentValue\": \"fake-4-luna\", \"options\": [{\"value\": \"fake-4-luna\"}, {\"value\": \"fake-5-terra\"}, {\"value\": \"fake-5.1-terra\"}, {\"value\": \"fake-5-sol\"}]}, {\"id\": \"effort\", \"category\": \"effort\", \"currentValue\": \"medium\", \"options\": [{\"value\": \"low\"}, {\"value\": \"medium\"}, {\"value\": \"high\"}]}]}",
             "result = {\"sessionId\": \"fake-session-1\", \"configOptions\": [{\"id\": \"model\", \"category\": \"model\", \"options\": [{\"value\": \"adapter-model\"}]}, {\"id\": \"effort\", \"category\": \"effort\", \"options\": [{\"value\": \"high\"}]}]}"
         );
         std::fs::write(&bin, script).unwrap();
         let mut provider = CursorAcpProvider::with_agent_bin(AcpHost::OpenAi, bin);
         assert_eq!(provider.session_catalog("chat"), None);
-        let run = provider.send_session_turn(SessionTurn { key: "chat".into(), owner_id: "test".into(), title: String::new(), cwd: dir, options: crate::AgentLaunchOptions::for_platform(crate::AgentPlatform::OpenAi), resume_session_id: None, opening: None, message: "hello".into(), images: vec![], purpose: crate::provider::SessionPurpose::Chat, env: vec![], environment: AgentEnvironment::Host }).unwrap();
+        let run = provider.send_session_turn(SessionTurn { key: "chat".into(), owner_id: "test".into(), title: String::new(), cwd: dir, options: crate::AgentLaunchOptions::from_settings(crate::AgentPlatform::OpenAi, "adapter-model", "high"), resume_session_id: None, opening: None, message: "hello".into(), images: vec![], purpose: crate::provider::SessionPurpose::Chat, env: vec![], environment: AgentEnvironment::Host }).unwrap();
         assert_eq!(wait_for_reply(&mut provider, run.id), "reply to: hello");
         assert_eq!(provider.session_catalog("chat"), Some(AcpSessionCatalog { models: vec!["adapter-model".into()], efforts: vec!["high".into()], accepts_images: false, can_resume: true }));
         provider.close_session("chat");
@@ -2897,7 +2932,7 @@ while True:
         let bin = dir.join("fake.py");
         std::fs::write(&bin, FAKE_ACP_AGENT).unwrap();
         let mut provider = CursorAcpProvider::with_agent_bin(AcpHost::OpenAi, bin);
-        let run = provider.send_session_turn(SessionTurn { key: "model".into(), owner_id: "test".into(), title: String::new(), cwd: dir, options: crate::AgentLaunchOptions::from_settings(crate::AgentPlatform::OpenAi, "missing-model", "auto"), resume_session_id: None, opening: None, message: "hello".into(), images: vec![], purpose: crate::provider::SessionPurpose::Chat, env: vec![], environment: AgentEnvironment::Host }).unwrap();
+        let run = provider.send_session_turn(SessionTurn { key: "model".into(), owner_id: "test".into(), title: String::new(), cwd: dir, options: crate::AgentLaunchOptions::from_settings(crate::AgentPlatform::OpenAi, "missing-model", "medium"), resume_session_id: None, opening: None, message: "hello".into(), images: vec![], purpose: crate::provider::SessionPurpose::Chat, env: vec![], environment: AgentEnvironment::Host }).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
             match provider.poll_run(run.id) {
@@ -2906,6 +2941,54 @@ while True:
                 _ => { assert!(std::time::Instant::now() < deadline); thread::sleep(Duration::from_millis(20)); }
             }
         }
+    }
+
+    fn failure_of(options: crate::AgentLaunchOptions) -> String {
+        let dir = scratch_dir("fake-launch-failure");
+        let bin = dir.join("fake.py");
+        std::fs::write(&bin, FAKE_ACP_AGENT).unwrap();
+        let mut provider = CursorAcpProvider::with_agent_bin(AcpHost::OpenAi, bin);
+        let run = provider.send_session_turn(SessionTurn { key: "fail".into(), owner_id: "test".into(), title: String::new(), cwd: dir, options, resume_session_id: None, opening: None, message: "hello".into(), images: vec![], purpose: crate::provider::SessionPurpose::Chat, env: vec![], environment: AgentEnvironment::Host }).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match provider.poll_run(run.id) {
+                Some(AgentRunState::Failure(e)) => return e,
+                Some(AgentRunState::Success(_)) => panic!("the launch was accepted"),
+                _ => { assert!(std::time::Instant::now() < deadline); thread::sleep(Duration::from_millis(20)); }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tier_resolves_to_the_newest_model_in_the_session_catalog() {
+        if !python_available() { return; }
+        let dir = scratch_dir("fake-tier-model");
+        let bin = dir.join("fake.py");
+        std::fs::write(&bin, FAKE_ACP_AGENT).unwrap();
+        let mut provider = CursorAcpProvider::with_agent_bin(AcpHost::OpenAi, bin);
+        let run = provider.send_session_turn(SessionTurn { key: "tier".into(), owner_id: "test".into(), title: String::new(), cwd: dir.clone(), options: crate::AgentLaunchOptions::from_settings(crate::AgentPlatform::OpenAi, "tier:sonnet", "high"), resume_session_id: None, opening: None, message: "hello".into(), images: vec![], purpose: crate::provider::SessionPurpose::Chat, env: vec![], environment: AgentEnvironment::Host }).unwrap();
+        assert_eq!(wait_for_reply(&mut provider, run.id), "reply to: hello");
+        let log = std::fs::read_to_string(dir.join("requests.jsonl")).unwrap();
+        assert!(log.contains("\"value\": \"fake-5.1-terra\""), "{log}");
+        assert!(!log.contains("\"value\": \"fake-5-terra\""), "{log}");
+    }
+
+    #[test]
+    fn a_tier_the_catalog_lacks_is_an_error_naming_it_and_what_was_offered() {
+        if !python_available() { return; }
+        let error = failure_of(crate::AgentLaunchOptions::from_settings(crate::AgentPlatform::OpenAi, "tier:fable", "medium"));
+        assert!(error.contains("does not offer model `tier:fable`"), "{error}");
+        assert!(error.contains("no fable model"), "{error}");
+        assert!(error.contains("fake-5.1-terra"), "{error}");
+    }
+
+    #[test]
+    fn auto_is_never_accepted_for_the_new_hosts() {
+        if !python_available() { return; }
+        let model = failure_of(crate::AgentLaunchOptions::from_settings(crate::AgentPlatform::OpenAi, "auto", "medium"));
+        assert!(model.contains("needs an explicit model"), "{model}");
+        let effort = failure_of(crate::AgentLaunchOptions::from_settings(crate::AgentPlatform::OpenAi, "tier:sonnet", "auto"));
+        assert!(effort.contains("needs an explicit effort"), "{effort}");
     }
 
     #[test]

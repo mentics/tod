@@ -910,7 +910,18 @@ impl ConversationDriver {
         {
             let root = fleet.paths().root();
             quota::remember(root, launch.platform, limit, now)?;
-            match quota::route(root, launch.clone(), now) {
+            // A reset a few minutes off is waited for: the session's prompt
+            // cache is still warm then, and a fallback starts a new one. The
+            // wait is the autopilot's own quota wait, which reads the retry
+            // time from this error (`Outcome::acp_quota_wait`).
+            let routed = match quota::wait_instead_of_fallback(limit, now) {
+                Some(retry_at) => Err(anyhow::anyhow!(
+                    "{}|{retry_at}",
+                    quota::usage_limit_reason(launch.platform)
+                )),
+                None => quota::route(root, launch.clone(), now),
+            };
+            match routed {
                 Ok(next) => {
                     let (conversation, text, images) = Self::read_retry(fleet, id, run.user_seq)?;
                     let mut handoff = String::from(
