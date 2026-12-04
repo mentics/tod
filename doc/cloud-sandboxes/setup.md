@@ -2,7 +2,8 @@
 
 A cloud sandbox is a Linux machine on Blaxel that sleeps when nothing uses it
 and wakes in under a second. tod works in it through `tod-sandbox`, and Zed
-edits in it. How it works: [blaxel-remote.md](blaxel-remote.md).
+edits in it. How it works: [blaxel-remote.md](blaxel-remote.md). Platform pitfalls:
+[blaxel-pitfalls.md](blaxel-pitfalls.md).
 
 ## Install
 
