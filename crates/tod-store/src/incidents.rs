@@ -974,7 +974,9 @@ fn observe_classified_inner(
     // Unless only time ends it: nobody can answer that, so it is withdrawn.
     let time_only = get(conn, incident.id)?.is_some_and(|i| waits_on_time(&i));
     if time_only && let Some(decision) = other_decision.filter(|d| decision_pending(conn, *d)) {
-        crate::decisions::DecisionRepo::new(conn).withdraw(decision)?;
+        if let Some(opened) = get(conn, incident.id)? {
+            withdraw_noted(conn, decision, &opened, "ends only when time passes, so nobody is asked")?;
+        }
     } else if let Some(decision) = other_decision.filter(|d| decision_pending(conn, *d)) {
         conn.execute(
             "UPDATE incidents SET escalated_at = ?2, escalation_node = ?3, escalation_decision = ?4 WHERE id = ?1",
@@ -1272,27 +1274,62 @@ pub fn resolve(conn: &Connection, incident: Uuid, now: i64) -> Result<()> {
     Ok(())
 }
 
+/// Withdraws a pending request because `incident` ended or cannot use it, and
+/// says so: a note on the request's node and a log line, naming both. Never
+/// silent (gap 183).
+fn withdraw_noted(conn: &Connection, decision: Uuid, incident: &Incident, why: &str) -> Result<()> {
+    let repo = crate::decisions::DecisionRepo::new(conn);
+    let Some(found) = repo.get(decision)? else { return Ok(()) };
+    repo.withdraw(decision)?;
+    let title = format!(
+        "Request {} withdrawn: incident {} ({}) {why}",
+        crate::interview::short_id(decision),
+        crate::interview::short_id(incident.id),
+        incident.summary
+    );
+    tracing::info!(request = %decision, incident = %incident.id, "{title}");
+    let lifecycle: String = conn
+        .query_row("SELECT state FROM node_lifecycle WHERE node_id = ?1", params![uuid_to_blob(found.node_id)], |r| r.get(0))
+        .optional()?
+        .unwrap_or_default();
+    crate::node_timeline::TimelineRepo::new(conn).record(&crate::node_timeline::TimelineEntry::new(
+        found.node_id,
+        crate::node_timeline::KIND_NOTE,
+        &lifecycle,
+        title,
+        false,
+        found.question,
+    ))
+}
+
 /// Withdraws the pending `incident`-protocol requests `incident`'s
-/// investigation filed: by its conversation, or from its escalation node.
+/// investigation filed: by its conversation, or from its escalation node when
+/// no other open incident owns them (as its escalation request or through its
+/// investigation conversation).
 fn withdraw_investigation_requests(conn: &Connection, incident: &Incident) -> Result<()> {
     let mut stmt = conn.prepare(
         "SELECT id FROM decisions WHERE status IN ('pending','triage') AND protocol = ?1
-           AND ((?2 IS NOT NULL AND conversation_id = ?2) OR (?3 IS NOT NULL AND node_id = ?3))",
+           AND ((?2 IS NOT NULL AND conversation_id = ?2) OR (?3 IS NOT NULL AND node_id = ?3))
+           AND id NOT IN (SELECT escalation_decision FROM incidents
+                           WHERE id != ?4 AND status != 'resolved' AND escalation_decision IS NOT NULL)
+           AND (conversation_id IS NULL OR conversation_id NOT IN
+                 (SELECT investigation_conversation FROM incidents
+                   WHERE id != ?4 AND status != 'resolved' AND investigation_conversation IS NOT NULL))",
     )?;
     let blobs: Vec<Vec<u8>> = stmt
         .query_map(
             params![
                 PROTOCOL,
                 incident.investigation_conversation.map(uuid_to_blob),
-                incident.escalation_node.map(uuid_to_blob)
+                incident.escalation_node.map(uuid_to_blob),
+                uuid_to_blob(incident.id)
             ],
             |r| r.get::<_, Vec<u8>>(0),
         )?
         .collect::<rusqlite::Result<_>>()?;
-    let repo = crate::decisions::DecisionRepo::new(conn);
     for blob in blobs {
         if let Ok(id) = Uuid::from_slice(&blob) {
-            repo.withdraw(id)?;
+            withdraw_noted(conn, id, incident, "was resolved")?;
         }
     }
     Ok(())

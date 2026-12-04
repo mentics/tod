@@ -720,3 +720,61 @@ fn a_request_the_first_node_filed_for_a_time_only_cause_is_not_adopted() {
         crate::decisions::DECISION_WITHDRAWN
     );
 }
+
+fn notes_of(conn: &Connection, node: Uuid) -> Vec<crate::node_timeline::TimelineEntry> {
+    crate::node_timeline::TimelineRepo::new(conn)
+        .list(node)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == crate::node_timeline::KIND_NOTE && e.title.contains("withdrawn"))
+        .collect()
+}
+
+#[test]
+fn resolving_one_incident_leaves_another_incidents_request_on_the_same_node_and_notes_its_own() {
+    let (_dir, conn, n) = setup(2);
+    // Two incidents sharing one escalation node.
+    let (a, a_request) = agent_login::open(&conn, &n);
+    let b = Uuid::new_v4();
+    conn.execute(
+        "INSERT INTO incidents (id, signature, kind, summary, status, first_seen, last_seen) VALUES (?1, 'auth:other', 'auth', 'other', 'open', 0, 0)",
+        params![uuid_to_blob(b)],
+    )
+    .unwrap();
+    let b_request = incident_request(&conn, n[0], "b's request");
+    conn.execute(
+        "UPDATE incidents SET escalation_node = ?2, escalation_decision = ?3 WHERE id = ?1",
+        params![uuid_to_blob(b), uuid_to_blob(n[0]), uuid_to_blob(b_request)],
+    )
+    .unwrap();
+    let orphan = incident_request(&conn, n[0], "a's investigation request");
+    resolve(&conn, a, MIN).unwrap();
+    let repo = DecisionRepo::new(&conn);
+    assert_eq!(repo.get(b_request).unwrap().unwrap().status, crate::decisions::DECISION_PENDING);
+    assert_eq!(repo.get(a_request).unwrap().unwrap().status, crate::decisions::DECISION_WITHDRAWN);
+    assert_eq!(repo.get(orphan).unwrap().unwrap().status, crate::decisions::DECISION_WITHDRAWN);
+    // The withdrawn orphan is named on the node, with the incident that ended it.
+    let notes = notes_of(&conn, n[0]);
+    let short = crate::interview::short_id(orphan);
+    assert!(
+        notes.iter().any(|e| e.title.contains(&short) && e.title.contains(&crate::interview::short_id(a))),
+        "{notes:?}"
+    );
+    assert!(!notes.iter().any(|e| e.title.contains(&crate::interview::short_id(b_request))), "{notes:?}");
+}
+
+#[test]
+fn a_time_only_withdrawal_at_opening_is_noted_on_the_node() {
+    let (_dir, conn, n) = setup(2);
+    let bare = r#"ACP error -32603: Internal error: rate limited ({"errorKind":"rate_limit"})"#;
+    observe(&conn, n[0], Source::Agent, "an agent turn", bare, 0).unwrap();
+    let request = incident_request(&conn, n[0], "confirm the reset?");
+    conn.execute(
+        "UPDATE incident_sightings SET decision_id = ?2 WHERE node_id = ?1",
+        params![uuid_to_blob(n[0]), uuid_to_blob(request)],
+    )
+    .unwrap();
+    observe(&conn, n[1], Source::Agent, "an agent turn", bare, MIN).unwrap();
+    let notes = notes_of(&conn, n[0]);
+    assert!(notes.iter().any(|e| e.title.contains(&crate::interview::short_id(request)) && e.title.contains("only when time passes")), "{notes:?}");
+}
