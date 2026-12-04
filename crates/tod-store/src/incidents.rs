@@ -1335,10 +1335,39 @@ pub fn take_released(conn: &Connection, now: i64) -> Result<Vec<Uuid>> {
 /// failing the same way at once, the rest once they have lasted
 /// [`ESCALATE_AFTER_MS`] (the model API overloaded usually clears itself).
 fn escalation_due(incident: &Incident, now: i64) -> bool {
+    if waits_on_time(incident) {
+        return false;
+    }
     match incident.kind {
         Kind::Auth | Kind::ToolBroken => true,
         _ => now - incident.first_seen >= ESCALATE_AFTER_MS,
     }
+}
+
+/// Whether only the passing of time ends `incident`: a provider's usage or
+/// rate limit, or a failover refused until the provider tod fell back from is
+/// back (its error carries `is back|<epoch ms>`). Nobody can answer such a
+/// cause, so it is never escalated, neither to an investigation session nor
+/// to a request. Its probe retries at the recorded reset (an unreadable one
+/// is an hour, backing off) and reads the reset again from each refusal; the
+/// status bar still lists the incident with its next probe time.
+pub fn waits_on_time(incident: &Incident) -> bool {
+    incident.signature == "provider:rate_limit"
+        || (incident.signature.starts_with("provider:not_offered:")
+            && incident.samples.iter().any(|s| s.error.contains("is back|")))
+}
+
+/// The refusal of an `incident` request filed for `node` while the incident
+/// it investigates ends only with time ([`waits_on_time`]); `None` otherwise.
+pub fn refuse_time_request(conn: &Connection, node: Uuid) -> Result<Option<String>> {
+    Ok(list_open(conn)?.into_iter().find(|i| i.escalation_node == Some(node) && waits_on_time(i)).map(|i| {
+        format!(
+            "incident {} ({}) ends only when time passes; tod's probe retries it and reads the reset again from \
+             each refusal, so nobody is asked to confirm it. Do not file a request: end your turn.",
+            crate::interview::short_id(i.id),
+            i.summary
+        )
+    }))
 }
 
 fn start_probe(conn: &Connection, incident: Uuid, node: Uuid, now: i64) -> Result<()> {

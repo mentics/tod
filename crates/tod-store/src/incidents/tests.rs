@@ -592,3 +592,40 @@ mod agent_login {
         assert!(pass(&conn, 2 * MIN).unwrap().adopted.is_empty(), "adopted once");
     }
 }
+
+const NOT_OFFERED_UNTIL: &str = "OpenAI does not offer model `gpt-5.6-sol` for this session (it refused it before); no failover to it until Claude is back|1796346596366";
+
+/// 2026-12-04: a refusal that lasts until Claude's limit resets was
+/// investigated, and the session asked a person to "confirm the reset".
+#[test]
+fn an_incident_only_time_ends_is_never_escalated_and_no_request_is_taken_for_it() {
+    let (_dir, conn, n) = setup(2);
+    let seen = observe(&conn, n[0], Source::Agent, "an agent turn", NOT_OFFERED_UNTIL, 0).unwrap();
+    assert_eq!(seen.verdict, Verdict::Parked);
+    let id = seen.incident.unwrap().id;
+    assert!(waits_on_time(&get(&conn, id).unwrap().unwrap()));
+    // A session that was already claimed cannot file the request either.
+    conn.execute(
+        "UPDATE incidents SET escalation_node = ?2 WHERE id = ?1",
+        params![uuid_to_blob(id), uuid_to_blob(n[0])],
+    )
+    .unwrap();
+    let refusal = refuse_time_request(&conn, n[0]).unwrap().expect("refused");
+    assert!(refusal.contains("only when time passes"), "{refusal}");
+    assert!(refuse_time_request(&conn, n[1]).unwrap().is_none());
+    conn.execute("UPDATE incidents SET escalation_node = NULL WHERE id = ?1", params![uuid_to_blob(id)]).unwrap();
+
+    // However long it lasts, the daemon's pass never claims it.
+    let passed = pass(&conn, 2 * ESCALATE_AFTER_MS).unwrap();
+    assert!(passed.requests.is_empty() && passed.investigations.is_empty());
+    let incident = get(&conn, id).unwrap().unwrap();
+    assert!(incident.escalated_at.is_none() && incident.escalation_node.is_none());
+}
+
+#[test]
+fn a_refusal_with_no_reset_in_it_is_still_investigated() {
+    let (_dir, conn, n) = setup(1);
+    let error = "OpenAI does not offer model `gpt-5.6-sol` for this session";
+    let id = observe(&conn, n[0], Source::Agent, "an agent turn", error, 0).unwrap().incident.unwrap().id;
+    assert!(!waits_on_time(&get(&conn, id).unwrap().unwrap()));
+}

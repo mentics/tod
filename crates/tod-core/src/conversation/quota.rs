@@ -35,6 +35,15 @@ pub fn detect(text: &str, now_ms: i64) -> Option<UsageLimit> {
         });
     }
     if let Some(window) = acp_usage_window_without_reset(text) {
+        // Claude's message still says when ("resets 8:10pm (UTC)") even when
+        // its structured data has no `resetsAt`: read that before guessing an
+        // hour (the live 2026-12-04 incident).
+        if let Some(reset_at_ms) = clock_time(&text.to_lowercase(), now_ms).filter(|at| *at > now_ms) {
+            return Some(UsageLimit {
+                reset_at_ms,
+                parsed: true,
+            });
+        }
         return Some(UsageLimit {
             reset_at_ms: check_after(window, now_ms),
             parsed: false,
@@ -557,6 +566,11 @@ fn parse_clock(token: &str) -> Option<NaiveTime> {
 /// which only costs an hour of sleep.
 fn zone_offset(zone: &str) -> Option<FixedOffset> {
     let minutes = match zone.to_ascii_lowercase().as_str() {
+        "pst" => -8 * 60,
+        "pdt" | "mst" => -7 * 60,
+        "est" | "cdt" => -5 * 60,
+        "edt" => -4 * 60,
+        "cst" => -6 * 60,
         "utc" | "etc/utc" | "gmt" | "europe/london" | "europe/dublin" | "europe/lisbon" => 0,
         "america/new_york" | "america/toronto" | "america/detroit" | "us/eastern" => -5 * 60,
         "america/chicago" | "us/central" | "america/mexico_city" => -6 * 60,
@@ -604,6 +618,37 @@ mod tests {
                 reset_at_ms: utc(20, 0, 0),
                 parsed: true
             })
+        );
+    }
+
+    /// The live errors (2026-11-20, 2026-12-03): an ACP `rate_limit` error
+    /// with no `resetsAt` still says when, in words. It was read as an
+    /// unparsed one-hour guess, which a person was then asked to confirm.
+    #[test]
+    fn the_reset_in_an_acp_five_hour_message_without_resets_at_is_read() {
+        let utc_text = r#"ACP error -32603: Internal error: You've hit your 5-hour limit · resets 8:10pm (UTC) ({"errorKind":"rate_limit"})"#;
+        assert_eq!(
+            detect(utc_text, NOON),
+            Some(UsageLimit { reset_at_ms: utc(20, 10, 0), parsed: true })
+        );
+        let early = r#"ACP error -32603: Internal error: You've hit your 5-hour limit · resets 2:10am (UTC) ({"errorKind":"rate_limit"})"#;
+        assert_eq!(detect(early, NOON), Some(UsageLimit { reset_at_ms: utc(2, 10, 1), parsed: true }));
+        let la = r#"ACP error -32603: Internal error: You've hit your 5-hour limit · resets 12:10pm (America/Los_Angeles) ({"errorKind":"rate_limit"})"#;
+        // 12:10pm at -8 is 20:10 UTC.
+        assert_eq!(detect(la, NOON), Some(UsageLimit { reset_at_ms: utc(20, 10, 0), parsed: true }));
+        let weekly = r#"ACP error -32603: Internal error: You've hit your weekly limit · resets 10am (UTC) ({"errorKind":"rate_limit"})"#;
+        assert_eq!(detect(weekly, NOON), Some(UsageLimit { reset_at_ms: utc(10, 0, 1), parsed: true }));
+        let pt = r#"ACP error -32603: Internal error: You've hit your 5-hour limit · resets 8:30pm (PST) ({"errorKind":"rate_limit"})"#;
+        // 8:30pm at -8 is 04:30 UTC the next day.
+        assert_eq!(detect(pt, NOON), Some(UsageLimit { reset_at_ms: utc(4, 30, 1), parsed: true }));
+    }
+
+    #[test]
+    fn a_window_message_with_no_readable_time_is_still_the_fallback() {
+        let text = r#"ACP error -32603: Internal error: You've hit your 5-hour limit ({"errorKind":"rate_limit"})"#;
+        assert_eq!(
+            detect(text, NOON),
+            Some(UsageLimit { reset_at_ms: NOON + FALLBACK.as_millis() as i64, parsed: false })
         );
     }
 

@@ -674,6 +674,13 @@ pub fn execute(
             )? {
                 return Ok(json!({ "parked_on": parked }));
             }
+            // Only time ends a quota incident: its probe retries it, and no
+            // person is asked to confirm a reset.
+            if protocol.as_deref() == Some(crate::incidents::PROTOCOL)
+                && let Some(refusal) = crate::incidents::refuse_time_request(conn, *node_id)?
+            {
+                bail!("{refusal}");
+            }
             // An agent's judgment request from a lifecycle session is read by
             // triage first (`crate::decisions::goes_to_triage`).
             let mut filed = decision.clone();
