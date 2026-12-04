@@ -270,11 +270,10 @@ pub fn equivalent_offered(
     } else {
         return Ok(Some(found));
     };
-    let suffix = resume_at.map(|at| format!("|{at}")).unwrap_or_default();
     bail!(
-        "{} does not offer {what} `{value}` for this session (it refused it before); no failover to it until {} is back{suffix}",
+        "{} does not offer {what} `{value}` for this session (it refused it before); no failover to it until {}",
         found.platform.label(),
-        desired.platform.label(),
+        tod_store::incidents::back_clause(desired.platform.label(), resume_at),
     )
 }
 
@@ -520,11 +519,15 @@ fn clock_time(lower: &str, now_ms: i64) -> Option<i64> {
             .single()
             .map(|at| at.timestamp_millis());
     }
-    let token = when
-        .split_whitespace()
-        .next()?
-        .trim_end_matches(['.', ',', ')']);
-    let time = parse_clock(token)?;
+    let mut words = when.split_whitespace();
+    let mut token = words.next()?.trim_end_matches(['.', ',', ')']).to_string();
+    // `8:10 pm`: the meridiem is a word of its own.
+    if let Some(next) = words.next().map(|w| w.trim_end_matches(['.', ',', ')']))
+        && matches!(next, "am" | "pm")
+    {
+        token.push_str(next);
+    }
+    let time = parse_clock(&token)?;
     let mut candidate = offset
         .from_local_datetime(&now.date_naive().and_time(time))
         .single()?;
@@ -690,6 +693,24 @@ mod tests {
     fn reads_a_claude_weekly_reset_with_a_calendar_date() {
         let text = "Weekly limit reached · resets Sep 29 at 3pm (UTC).";
         assert_eq!(detect(text, NOON).unwrap().reset_at_ms, utc(15, 0, 3));
+    }
+
+    #[test]
+    fn a_clock_time_with_a_spaced_meridiem_is_read_in_the_right_half_of_the_day() {
+        let at = |text: &str| clock_time(&text.to_lowercase(), NOON).unwrap();
+        assert_eq!(at("resets 8:10 pm (UTC)"), at("resets 8:10pm (UTC)"));
+        assert_eq!(at("resets 8:10 PM (UTC)"), utc(20, 10, 0));
+        assert_eq!(at("resets 3 pm (UTC)"), at("resets 3pm (UTC)"));
+    }
+
+    #[test]
+    fn the_refusal_the_producer_writes_is_one_the_incident_waits_on() {
+        let root = tempfile::tempdir().unwrap();
+        let claude = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "sonnet", "high");
+        refuse(root.path(), AgentPlatform::OpenAi, "gpt-5.6-sol", NOON).unwrap();
+        let error = equivalent_offered(root.path(), &claude, NOON + 1, Some(NOON + 5)).unwrap_err().to_string();
+        assert_eq!(refusal_resume_at(&error), Some(NOON + 5));
+        assert!(error.contains(&tod_store::incidents::back_clause("Claude", Some(NOON + 5))), "{error}");
     }
 
     #[test]

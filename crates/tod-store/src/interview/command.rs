@@ -677,7 +677,7 @@ pub fn execute(
             // Only time ends a quota incident: its probe retries it, and no
             // person is asked to confirm a reset.
             if protocol.as_deref() == Some(crate::incidents::PROTOCOL)
-                && let Some(refusal) = crate::incidents::refuse_time_request(conn, *node_id)?
+                && let Some(refusal) = crate::incidents::refuse_time_request(conn, *node_id, crate::outline::uuid_blob::now_ms())?
             {
                 bail!("{refusal}");
             }

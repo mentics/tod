@@ -971,7 +971,11 @@ fn observe_classified_inner(
     write_samples(conn, incident.id, &samples)?;
     // A request the first node already filed for this cause is the incident's
     // one request: not asked again.
-    if let Some(decision) = other_decision.filter(|d| decision_pending(conn, *d)) {
+    // Unless only time ends it: nobody can answer that, so it is withdrawn.
+    let time_only = get(conn, incident.id)?.is_some_and(|i| waits_on_time(&i));
+    if time_only && let Some(decision) = other_decision.filter(|d| decision_pending(conn, *d)) {
+        crate::decisions::DecisionRepo::new(conn).withdraw(decision)?;
+    } else if let Some(decision) = other_decision.filter(|d| decision_pending(conn, *d)) {
         conn.execute(
             "UPDATE incidents SET escalated_at = ?2, escalation_node = ?3, escalation_decision = ?4 WHERE id = ?1",
             params![uuid_to_blob(incident.id), now, uuid_to_blob(other), uuid_to_blob(decision)],
@@ -1248,6 +1252,10 @@ pub fn resolve(conn: &Connection, incident: Uuid, now: i64) -> Result<()> {
     {
         crate::decisions::DecisionRepo::new(conn).withdraw(decision)?;
     }
+    // The investigation session may have filed its own request (the incident
+    // records no `escalation_decision` for it): with the cause gone it is
+    // answered by nobody, so it leaves the user's list too (gap 183).
+    withdraw_investigation_requests(conn, &found)?;
     let parked: Vec<Vec<u8>> = {
         let mut stmt = conn.prepare(
             "SELECT node_id FROM incident_nodes WHERE incident_id = ?1 AND resumed_at IS NULL ORDER BY parked_at, rowid",
@@ -1260,6 +1268,32 @@ pub fn resolve(conn: &Connection, incident: Uuid, now: i64) -> Result<()> {
             "UPDATE incident_nodes SET release_at = ?3 WHERE incident_id = ?1 AND node_id = ?2",
             params![uuid_to_blob(incident), node, now + i as i64 * RELEASE_STAGGER_MS],
         )?;
+    }
+    Ok(())
+}
+
+/// Withdraws the pending `incident`-protocol requests `incident`'s
+/// investigation filed: by its conversation, or from its escalation node.
+fn withdraw_investigation_requests(conn: &Connection, incident: &Incident) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM decisions WHERE status IN ('pending','triage') AND protocol = ?1
+           AND ((?2 IS NOT NULL AND conversation_id = ?2) OR (?3 IS NOT NULL AND node_id = ?3))",
+    )?;
+    let blobs: Vec<Vec<u8>> = stmt
+        .query_map(
+            params![
+                PROTOCOL,
+                incident.investigation_conversation.map(uuid_to_blob),
+                incident.escalation_node.map(uuid_to_blob)
+            ],
+            |r| r.get::<_, Vec<u8>>(0),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    let repo = crate::decisions::DecisionRepo::new(conn);
+    for blob in blobs {
+        if let Ok(id) = Uuid::from_slice(&blob) {
+            repo.withdraw(id)?;
+        }
     }
     Ok(())
 }
@@ -1335,7 +1369,7 @@ pub fn take_released(conn: &Connection, now: i64) -> Result<Vec<Uuid>> {
 /// failing the same way at once, the rest once they have lasted
 /// [`ESCALATE_AFTER_MS`] (the model API overloaded usually clears itself).
 fn escalation_due(incident: &Incident, now: i64) -> bool {
-    if waits_on_time(incident) {
+    if waits_on_time_at(incident, now) {
         return false;
     }
     match incident.kind {
@@ -1354,13 +1388,66 @@ fn escalation_due(incident: &Incident, now: i64) -> bool {
 pub fn waits_on_time(incident: &Incident) -> bool {
     incident.signature == "provider:rate_limit"
         || (incident.signature.starts_with("provider:not_offered:")
-            && incident.samples.iter().any(|s| s.error.contains("is back|")))
+            && incident.samples.iter().any(|s| s.error.contains(&resume_marker())))
+}
+
+/// The words and separator a failover refusal ends with, `<provider> is
+/// back|<epoch ms>`: written by [`back_clause`], read by [`waits_on_time`].
+const BACK_WORDS: &str = "is back";
+const RESUME_SEP: char = '|';
+
+fn resume_marker() -> String {
+    format!("{BACK_WORDS}{RESUME_SEP}")
+}
+
+/// `<provider> is back` plus `|<epoch ms>` when the reset is known: the end of
+/// a refusal that waits on the provider tod fell back from.
+pub fn back_clause(provider: &str, resume_at: Option<i64>) -> String {
+    match resume_at {
+        Some(at) => format!("{provider} {BACK_WORDS}{RESUME_SEP}{at}"),
+        None => format!("{provider} {BACK_WORDS}"),
+    }
+}
+
+/// A time-only incident this long past its reset (or open this long with no
+/// reset read) is escalated after all: a 429 that never clears is a billing or
+/// key problem only a person can fix (gap 183).
+pub const TIME_ONLY_GRACE_MS: i64 = 2 * 60 * 60 * 1000;
+pub const TIME_ONLY_MAX_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// The latest reset the incident's samples recorded, if any.
+fn recorded_reset(incident: &Incident) -> Option<i64> {
+    incident
+        .samples
+        .iter()
+        .filter_map(|s| {
+            crate::incident_class::acp_rate_limit_reset_ms(&s.error).or_else(|| {
+                let (_, tail) = s.error.split_once(&resume_marker())?;
+                let digits: String = tail.trim().chars().take_while(char::is_ascii_digit).collect();
+                digits.parse::<i64>().ok()
+            })
+        })
+        .max()
+}
+
+/// [`waits_on_time`] while time has not run out: the incident is not yet
+/// [`TIME_ONLY_GRACE_MS`] past its reset (or [`TIME_ONLY_MAX_MS`] old when no
+/// reset was read).
+pub fn waits_on_time_at(incident: &Incident, now: i64) -> bool {
+    if !waits_on_time(incident) {
+        return false;
+    }
+    let deadline = match recorded_reset(incident) {
+        Some(reset) => (reset + TIME_ONLY_GRACE_MS).max(incident.first_seen + ESCALATE_AFTER_MS),
+        None => incident.first_seen + TIME_ONLY_MAX_MS,
+    };
+    now < deadline
 }
 
 /// The refusal of an `incident` request filed for `node` while the incident
 /// it investigates ends only with time ([`waits_on_time`]); `None` otherwise.
-pub fn refuse_time_request(conn: &Connection, node: Uuid) -> Result<Option<String>> {
-    Ok(list_open(conn)?.into_iter().find(|i| i.escalation_node == Some(node) && waits_on_time(i)).map(|i| {
+pub fn refuse_time_request(conn: &Connection, node: Uuid, now: i64) -> Result<Option<String>> {
+    Ok(list_open(conn)?.into_iter().find(|i| i.escalation_node == Some(node) && waits_on_time_at(i, now)).map(|i| {
         format!(
             "incident {} ({}) ends only when time passes; tod's probe retries it and reads the reset again from \
              each refusal, so nobody is asked to confirm it. Do not file a request: end your turn.",

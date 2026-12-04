@@ -428,7 +428,7 @@ mod agent_login {
     }
 
     /// An open `auth:agent` incident over two nodes, escalated with its request.
-    fn open(conn: &Connection, n: &[Uuid]) -> (Uuid, Uuid) {
+    pub(super) fn open(conn: &Connection, n: &[Uuid]) -> (Uuid, Uuid) {
         let first = agent_fail(conn, n[0], 0);
         assert_eq!(first.verdict, Verdict::Parked, "one node's sign-in failure is the cause");
         let id = first.incident.unwrap().id;
@@ -502,7 +502,7 @@ mod agent_login {
     #[test]
     fn another_local_nodes_finished_turn_resolves_it() {
         let (_dir, conn, n) = setup(3);
-        let (id, _) = open(&conn, &n[..2]);
+        let (id, _) = agent_login::open(&conn, &n[..2]);
         assert_eq!(agent_ok(&conn, n[2], MIN).unwrap(), vec![id]);
         assert_eq!(get(&conn, id).unwrap().unwrap().status, STATUS_RESOLVED);
     }
@@ -570,7 +570,7 @@ mod agent_login {
     #[test]
     fn nodes_already_failed_with_the_sign_in_text_come_under_the_open_incident() {
         let (_dir, conn, n) = setup(3);
-        let (id, _) = open(&conn, &n[..2]);
+        let (id, _) = agent_login::open(&conn, &n[..2]);
         crate::run_state::set(
             &conn,
             n[2],
@@ -610,9 +610,9 @@ fn an_incident_only_time_ends_is_never_escalated_and_no_request_is_taken_for_it(
         params![uuid_to_blob(id), uuid_to_blob(n[0])],
     )
     .unwrap();
-    let refusal = refuse_time_request(&conn, n[0]).unwrap().expect("refused");
+    let refusal = refuse_time_request(&conn, n[0], 0).unwrap().expect("refused");
     assert!(refusal.contains("only when time passes"), "{refusal}");
-    assert!(refuse_time_request(&conn, n[1]).unwrap().is_none());
+    assert!(refuse_time_request(&conn, n[1], 0).unwrap().is_none());
     conn.execute("UPDATE incidents SET escalation_node = NULL WHERE id = ?1", params![uuid_to_blob(id)]).unwrap();
 
     // However long it lasts, the daemon's pass never claims it.
@@ -628,4 +628,95 @@ fn a_refusal_with_no_reset_in_it_is_still_investigated() {
     let error = "OpenAI does not offer model `gpt-5.6-sol` for this session";
     let id = observe(&conn, n[0], Source::Agent, "an agent turn", error, 0).unwrap().incident.unwrap().id;
     assert!(!waits_on_time(&get(&conn, id).unwrap().unwrap()));
+}
+
+fn incident_request(conn: &Connection, node: Uuid, question: &str) -> Uuid {
+    DecisionRepo::new(conn)
+        .create(
+            node,
+            None,
+            Some(PROTOCOL),
+            &NewDecision {
+                question: question.into(),
+                reason: REASON_BROKEN.into(),
+                brief: Brief { need: question.into(), ..Default::default() },
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id
+}
+
+/// ENG-2504: the investigation's own request (the incident's
+/// `escalation_decision` was null) stayed pending after the incident resolved.
+#[test]
+fn resolving_withdraws_a_request_the_investigation_filed() {
+    let (_dir, conn, n) = setup(3);
+    let (id, _) = agent_login::open(&conn, &n[..2]);
+    conn.execute("UPDATE incidents SET escalation_decision = NULL WHERE id = ?1", params![uuid_to_blob(id)]).unwrap();
+    let orphan = incident_request(&conn, n[0], "confirm the reset?");
+    // Another node's request of the same protocol is not this incident's.
+    let other = incident_request(&conn, n[2], "someone else's");
+    resolve(&conn, id, MIN).unwrap();
+    let repo = DecisionRepo::new(&conn);
+    assert_eq!(repo.get(orphan).unwrap().unwrap().status, crate::decisions::DECISION_WITHDRAWN);
+    assert_eq!(repo.get(other).unwrap().unwrap().status, crate::decisions::DECISION_PENDING);
+}
+
+/// The marker is built by the real producer, not retyped here.
+#[test]
+fn the_marker_waits_on_time_reads_is_the_one_the_producer_writes() {
+    let (_dir, conn, n) = setup(1);
+    let error = format!(
+        "OpenAI does not offer model `gpt-5.6-sol` for this session (it refused it before); no failover to it until {}",
+        back_clause("Claude", Some(1796346596366))
+    );
+    let id = observe(&conn, n[0], Source::Agent, "an agent turn", &error, 0).unwrap().incident.unwrap().id;
+    assert!(waits_on_time(&get(&conn, id).unwrap().unwrap()));
+    assert_eq!(recorded_reset(&get(&conn, id).unwrap().unwrap()), Some(1796346596366));
+}
+
+#[test]
+fn a_time_only_incident_far_past_its_reset_is_escalated_after_all() {
+    let (_dir, conn, n) = setup(2);
+    let id = observe(&conn, n[0], Source::Agent, "an agent turn", NOT_OFFERED_UNTIL, 0).unwrap().incident.unwrap().id;
+    let reset = 1796346596366;
+    assert!(waits_on_time_at(&get(&conn, id).unwrap().unwrap(), reset));
+    assert!(!escalation_due(&get(&conn, id).unwrap().unwrap(), reset));
+    let late = reset + TIME_ONLY_GRACE_MS + 1;
+    assert!(!waits_on_time_at(&get(&conn, id).unwrap().unwrap(), late));
+    pass(&conn, late).unwrap();
+    assert!(get(&conn, id).unwrap().unwrap().escalated_at.is_some(), "escalated once past its reset");
+}
+
+#[test]
+fn a_rate_limit_with_no_reset_is_escalated_after_a_day() {
+    let (_dir, conn, n) = setup(2);
+    let bare = r#"ACP error -32603: Internal error: rate limited ({"errorKind":"rate_limit"})"#;
+    observe(&conn, n[0], Source::Agent, "an agent turn", bare, 0).unwrap();
+    let id = observe(&conn, n[1], Source::Agent, "an agent turn", bare, 0).unwrap().incident.unwrap().id;
+    assert!(!escalation_due(&get(&conn, id).unwrap().unwrap(), TIME_ONLY_MAX_MS - 1));
+    pass(&conn, TIME_ONLY_MAX_MS + 1).unwrap();
+    assert!(get(&conn, id).unwrap().unwrap().escalated_at.is_some());
+}
+
+#[test]
+fn a_request_the_first_node_filed_for_a_time_only_cause_is_not_adopted() {
+    let (_dir, conn, n) = setup(2);
+    let bare = r#"ACP error -32603: Internal error: rate limited ({"errorKind":"rate_limit"})"#;
+    let first = observe(&conn, n[0], Source::Agent, "an agent turn", bare, 0).unwrap();
+    assert_eq!(first.verdict, Verdict::Retry);
+    let request = incident_request(&conn, n[0], "confirm the reset?");
+    conn.execute(
+        "UPDATE incident_sightings SET decision_id = ?2 WHERE node_id = ?1",
+        params![uuid_to_blob(n[0]), uuid_to_blob(request)],
+    )
+    .unwrap();
+    let second = observe(&conn, n[1], Source::Agent, "an agent turn", bare, MIN).unwrap();
+    let incident = second.incident.unwrap();
+    assert!(incident.escalation_decision.is_none() && incident.escalated_at.is_none());
+    assert_eq!(
+        DecisionRepo::new(&conn).get(request).unwrap().unwrap().status,
+        crate::decisions::DECISION_WITHDRAWN
+    );
 }
