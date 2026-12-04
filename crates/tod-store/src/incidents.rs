@@ -1252,7 +1252,7 @@ pub fn resolve(conn: &Connection, incident: Uuid, now: i64) -> Result<()> {
     if let Some(decision) = found.escalation_decision
         && decision_pending(conn, decision)
     {
-        crate::decisions::DecisionRepo::new(conn).withdraw(decision)?;
+        withdraw_noted(conn, decision, &found, "was resolved")?;
     }
     // The investigation session may have filed its own request (the incident
     // records no `escalation_decision` for it): with the cause gone it is
@@ -1309,7 +1309,7 @@ fn withdraw_noted(conn: &Connection, decision: Uuid, incident: &Incident, why: &
 fn withdraw_investigation_requests(conn: &Connection, incident: &Incident) -> Result<()> {
     let mut stmt = conn.prepare(
         "SELECT id FROM decisions WHERE status IN ('pending','triage') AND protocol = ?1
-           AND ((?2 IS NOT NULL AND conversation_id = ?2) OR (?3 IS NOT NULL AND node_id = ?3))
+           AND ((?2 IS NOT NULL AND conversation_id = ?2) OR (?3 IS NOT NULL AND node_id = ?3 AND (conversation_id IS NULL OR conversation_id = ?2)))
            AND id NOT IN (SELECT escalation_decision FROM incidents
                            WHERE id != ?4 AND status != 'resolved' AND escalation_decision IS NOT NULL)
            AND (conversation_id IS NULL OR conversation_id NOT IN

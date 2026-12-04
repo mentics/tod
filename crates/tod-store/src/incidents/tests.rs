@@ -761,6 +761,22 @@ fn resolving_one_incident_leaves_another_incidents_request_on_the_same_node_and_
         "{notes:?}"
     );
     assert!(!notes.iter().any(|e| e.title.contains(&crate::interview::short_id(b_request))), "{notes:?}");
+    // The incident's own escalation request is noted too.
+    assert!(notes.iter().any(|e| e.title.contains(&crate::interview::short_id(a_request))), "{notes:?}");
+}
+
+#[test]
+fn an_already_answered_request_is_untouched_by_the_resolve() {
+    let (_dir, conn, n) = setup(2);
+    let (id, _) = agent_login::open(&conn, &n);
+    let answered = incident_request(&conn, n[0], "already answered");
+    DecisionRepo::new(&conn).answer(answered, None, Some("done"), "user").unwrap();
+    resolve(&conn, id, MIN).unwrap();
+    assert_eq!(
+        DecisionRepo::new(&conn).get(answered).unwrap().unwrap().status,
+        crate::decisions::DECISION_ANSWERED
+    );
+    assert!(!notes_of(&conn, n[0]).iter().any(|e| e.title.contains(&crate::interview::short_id(answered))));
 }
 
 #[test]
