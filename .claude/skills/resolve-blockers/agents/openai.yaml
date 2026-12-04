@@ -1,0 +1,4 @@
+interface:
+  display_name: "Resolve Blockers"
+  short_description: "Walk through tasks that need your input"
+  default_prompt: "Use $resolve-blockers to walk through tasks waiting for me in this scope."
