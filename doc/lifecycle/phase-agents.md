@@ -102,10 +102,10 @@ so both the local runner and the cloud supervisor use it.
   **Loop guard.** A rejection whose digest equals the digest of an earlier
   rejection in the same stay means the phase agent changed nothing in
   between. The runner then stops with `NeedsHuman::EvaluationStuck` and shows
-  both sides. Rejections that lead to real changes are not capped, other than
-  by the runner's session and time budget for one stay in a state (and their
-  ceilings for the whole run; `doc/cloud-sandboxes/autonomous-nodes.md`, "A
-  runaway loop").
+  both sides. If the evaluator keeps finding new problems, Autopilot stops
+  after five rejections in the same stay and shows the latest requested fixes.
+  An explicit resume gives the phase another five rounds. A restart preserves
+  the count. The runner's session and time budgets also apply.
 - **Off:** one phase-agent session does the work, evaluates it against the same
   checklist, fixes whatever it finds, and certifies. No evaluator runs.
 

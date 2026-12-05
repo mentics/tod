@@ -68,6 +68,22 @@ API's answer. Prose that says it was checked, or a conclusion with nothing
 behind it, does not hold; reject it with a `--fix` naming what is missing.
 Spot-check a claim yourself when it is cheap (one query, one file read).
 
+## In `design`: check the whole affected boundary
+
+Trace the affected entry points to their real authorization and persistence
+boundaries. For a shared transaction, retry, lock, or write change, check the
+design against the existing sync, bulk and deferred writers it affects.
+Review sibling paths and both orders of competing writes, and check that the
+verification obligations cover distinct writers and the claimed failure
+cases. When judging a revision, revisit every path governed by the revised
+rule. Continue the review after finding the first blocker, then return all
+confirmed blockers together, grouping gaps that have a shared cause.
+
+Tie each blocking finding to a requirement or to behavior the design changes
+or makes reachable. Leave independent baseline defects for follow-up.
+If the resolution requires a material choice about scope or behavior, ask
+for that choice with the evidence for each option.
+
 ## In `verifying`: audit the evidence
 
 In `verifying` you judge verification's evidence, not a phase agent's work.

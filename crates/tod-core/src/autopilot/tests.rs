@@ -49,6 +49,8 @@ struct FakeAgent {
     /// Every phase-agent turn first adds an obligation, so the work the
     /// evaluator judges is new each time.
     phase_churn: bool,
+    /// Evaluations always reject, naming a different problem each time.
+    novel_evaluator_fixes: bool,
     /// Every review turn records a new finding and finishes: a reviewer that
     /// never comes back clean.
     review_never_clean: bool,
@@ -108,6 +110,7 @@ impl FakeAgent {
             verify_script: None,
             verify_rounds: std::sync::atomic::AtomicUsize::new(0),
             phase_churn: false,
+            novel_evaluator_fixes: false,
             review_never_clean: false,
             review_root_cause: None,
             review_growing: false,
@@ -268,13 +271,14 @@ impl FakeAgent {
                     return Ok(String::new());
                 }
             }
-            if self.phase_churn {
-                let protocol = self.fleet.read(|conn| {
-                    Ok(tod_store::conversation::ConversationRepo::new(conn)
-                        .get(conversation.parse()?)?
-                        .map(|c| c.protocol))
-                })?;
-                if protocol == Some(tod_store::conversation::ProtocolKind::Phase) {
+            if self.phase_churn || self.novel_evaluator_fixes {
+                let record = self
+                    .fleet
+                    .read(|conn| {
+                        tod_store::conversation::ConversationRepo::new(conn).get(conversation.parse()?)
+                    })?
+                    .expect("mock conversation exists");
+                if self.phase_churn && record.protocol == ProtocolKind::Phase {
                     self.fleet.interview(
                         &format!("conversation:{conversation}"),
                         InterviewCommand::Outline {
@@ -290,6 +294,18 @@ impl FakeAgent {
                             },
                         },
                     )?;
+                }
+                if self.novel_evaluator_fixes && record.protocol == ProtocolKind::Evaluate {
+                    self.fleet.interview(
+                        &format!("conversation:{conversation}"),
+                        InterviewCommand::PhaseReject {
+                            node_id: node.parse()?,
+                            state: record.from_state.expect("evaluation has a phase"),
+                            fixes: vec![format!("New finding in turn {}", self.turns)],
+                            reopen: vec![],
+                        },
+                    )?;
+                    return Ok(String::new());
                 }
             }
             if let Some((path, content)) = &self.fix_writes {
@@ -3260,6 +3276,42 @@ fn the_real_loop_stops_an_evaluator_that_rejects_changed_work_with_the_same_asks
     let evaluations = steps.iter().filter(|s| *s == "evaluate").count();
     assert_eq!(evaluations, CYCLE_LIMIT as usize, "{steps:?}");
     assert!(pilot.state().sessions < budget.max_sessions);
+}
+
+#[test]
+fn new_evaluator_findings_reach_the_round_limit_until_explicit_resume() {
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let mut agent = FakeAgent::new(&fx.fleet);
+    agent.phase_churn = true;
+    agent.novel_evaluator_fixes = true;
+
+    let mut pilot = autopilot(&fx, Budget::default());
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    let latest_fixes = fx.fleet.read(|conn| {
+        let rejections = PhaseRepo::new(conn).rejections_in_stay(fx.node, "proposed")?;
+        Ok(rejections.last().expect("the evaluator rejected the phase").fixes())
+    }).unwrap();
+    assert!(matches!(
+        outcome,
+        Outcome::NeedsHuman { reason: NeedsHuman::EvaluationNotConverging { ref phase, rounds, ref fixes } }
+            if phase == "proposed" && rounds == EVALUATION_ROUND_LIMIT
+                && *fixes == latest_fixes
+    ), "{outcome:?}");
+    let evaluations = || openings(&fx, ProtocolKind::Evaluate).len();
+    assert_eq!(evaluations(), EVALUATION_ROUND_LIMIT);
+
+    let mut pilot = autopilot(&fx, Budget::default());
+    assert_eq!(pilot.run(&fx.fleet, &mut agent).unwrap(), outcome);
+    assert_eq!(evaluations(), EVALUATION_ROUND_LIMIT);
+
+    let mut pilot = autopilot(&fx, Budget::default());
+    pilot.user_go_on().unwrap();
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    assert!(matches!(outcome, Outcome::NeedsHuman {
+        reason: NeedsHuman::EvaluationNotConverging { rounds: EVALUATION_ROUND_LIMIT, .. }
+    }), "{outcome:?}");
+    assert_eq!(evaluations(), 2 * EVALUATION_ROUND_LIMIT);
 }
 
 /// Turns on the review steps in `pr_draft` for the fixture's node.

@@ -254,7 +254,9 @@ pub fn for_outcome(outcome: &Outcome, words: Words<'_>) -> Draft {
                 // thing: no decision stands behind it either (gap 164).
                 NeedsHuman::FailingCriteria { .. } | NeedsHuman::GateNotPassed { .. } => draft(Phase::Stopped, kind::GATE_FAILING, text, RESUMABLE_BY_YOU),
                 NeedsHuman::NoPlan => draft(Phase::Stopped, kind::NO_PLAN, text, RESUMABLE_BY_YOU),
-                NeedsHuman::EvaluationStuck { .. } => draft(Phase::Stopped, kind::EVALUATION_STUCK, text, RESUMABLE_BY_YOU),
+                NeedsHuman::EvaluationStuck { .. } | NeedsHuman::EvaluationNotConverging { .. } => {
+                    draft(Phase::Stopped, kind::EVALUATION_STUCK, text, RESUMABLE_BY_YOU)
+                }
                 NeedsHuman::PrBlocked { .. } => draft(Phase::Stopped, kind::PR_BLOCKED, text, RESUMABLE_BY_YOU),
                 NeedsHuman::PrStuck { .. } => draft(Phase::Stopped, kind::PR_STUCK, text, RESUMABLE_BY_YOU),
                 NeedsHuman::Permission { .. } => draft(Phase::Stopped, kind::PERMISSION, text, RESUMABLE_BY_YOU),

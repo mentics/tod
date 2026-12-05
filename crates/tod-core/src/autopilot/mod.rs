@@ -10,7 +10,7 @@
 //! round starts the new state's work. It has no stopping points of its own:
 //! it stops when the node is `done`, when a human is needed (a pending
 //! decision, a `blocked` plan step, a failing criterion no agent can fix, an
-//! evaluator that rejected the same work twice, a step that changed nothing),
+//! evaluator that keeps rejecting a phase, a step that changed nothing),
 //! or when its budget (sessions started and time spent working, in one stay
 //! in a state, or over the whole run against larger ceilings) runs out.
 //! Spec: `doc/lifecycle/phase-agents.md`.
@@ -98,6 +98,8 @@ pub const STAY_DURATION: Duration = Duration::from_secs(16 * 60 * 60);
 /// The default [`Budget::max_run_duration`]: four stays' worth, as for the
 /// sessions.
 pub const RUN_DURATION: Duration = Duration::from_secs(4 * 16 * 60 * 60);
+/// Independent rejections allowed in one phase before asking the user to intervene.
+const EVALUATION_ROUND_LIMIT: usize = 5;
 
 impl Default for Budget {
     fn default() -> Self {
@@ -399,6 +401,12 @@ pub enum NeedsHuman {
     /// An independent evaluator rejected the same work twice: the phase agent
     /// changed nothing in between. `fixes` are what it asked for last.
     EvaluationStuck { fixes: Vec<String> },
+    /// The evaluator kept finding new problems after several revisions.
+    EvaluationNotConverging {
+        phase: String,
+        rounds: usize,
+        fixes: Vec<String>,
+    },
     /// The pull request's agent handed back.
     PrBlocked { why: String },
     /// The pull request keeps needing work: a review thread answered as
@@ -492,6 +500,11 @@ impl NeedsHuman {
             Self::EvaluationStuck { fixes } => format!(
                 "the reviewer sent the same work back twice and the agent changed nothing in between. \
                  Still asked for: {}. Tell the agent what to do differently, or do it yourself",
+                fixes.join("; ")
+            ),
+            Self::EvaluationNotConverging { phase, rounds, fixes } => format!(
+                "Independent evaluation rejected {phase} {rounds} times. Latest requested fixes: {}. \
+                 Review the findings and adjust the scope or approach, then resume for another set of rounds.",
                 fixes.join("; ")
             ),
             Self::PrBlocked { why } => {
@@ -839,6 +852,7 @@ impl Autopilot {
         // (renew, rerun) is the one thing allowed to start a merge at once.
         self.state.loops.clear();
         self.state.loops.review_floor_ms = state::now_ms();
+        self.state.loops.evaluation_floor_ms = self.state.loops.review_floor_ms;
         self.save()
     }
 
@@ -850,6 +864,14 @@ impl Autopilot {
     /// limit would never hold. An explicit resume after exhausting quota
     /// retries also restores the retry allowance.
     pub fn user_go_on(&mut self) -> Result<()> {
+        if matches!(
+            &self.state.outcome,
+            Some(Outcome::NeedsHuman { reason: NeedsHuman::EvaluationNotConverging { .. } })
+        ) {
+            self.state.restart_stay();
+            self.state.loops.evaluation_floor_ms = state::now_ms();
+            return self.save();
+        }
         let limit_stop = matches!(
             &self.state.outcome,
             Some(Outcome::NeedsHuman {
@@ -1316,6 +1338,11 @@ impl Autopilot {
                 return Ok(outcome);
             }
             if step == NextStep::Review && let Some(reason) = self.review_limit_reached(fleet)? {
+                return Ok(Outcome::NeedsHuman { reason });
+            }
+            if matches!(step, NextStep::Phase | NextStep::Verify)
+                && let Some(reason) = self.evaluation_limit_reached(fleet, &lifecycle)?
+            {
                 return Ok(Outcome::NeedsHuman { reason });
             }
             let stopped = match step {
@@ -2080,6 +2107,27 @@ impl Autopilot {
             None => None,
         };
         self.converse(fleet, agent, hook, ProtocolKind::Phase, reopen)
+    }
+
+    /// Read the current stay's verdicts so a restart preserves the limit.
+    fn evaluation_limit_reached(&self, fleet: &FleetStore, phase: &str) -> Result<Option<NeedsHuman>> {
+        fleet.read(|conn| {
+            let events = PhaseRepo::new(conn).events_in_stay(self.node, phase)?;
+            let counts_toward_limit = |event: &tod_store::phase::PhaseEvent| {
+                event.kind == tod_store::phase::PHASE_REJECT
+                    && event.certifier == tod_store::phase::CERTIFIER_INDEPENDENT
+                    && event.created_at >= self.state.loops.evaluation_floor_ms
+            };
+            let Some(latest) = events.last().filter(|event| counts_toward_limit(event)) else {
+                return Ok(None);
+            };
+            let rounds = events.iter().filter(|event| counts_toward_limit(event)).count();
+            Ok((rounds >= EVALUATION_ROUND_LIMIT).then(|| NeedsHuman::EvaluationNotConverging {
+                phase: phase.into(),
+                rounds,
+                fixes: latest.fixes(),
+            }))
+        })
     }
 
     /// Run an independent evaluator on the phase its agent recorded ready:

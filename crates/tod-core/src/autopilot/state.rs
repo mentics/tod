@@ -353,6 +353,9 @@ pub struct LoopCounters {
     /// Evaluator rejections in the current stay in the state being judged.
     #[serde(default)]
     pub evaluator_rejections: u32,
+    /// Rejections before an explicit resume or rerun do not spend the new allowance.
+    #[serde(default)]
+    pub evaluation_floor_ms: i64,
     /// Reviews started in the current stay in `review`. Each is a round of
     /// review, then fix; the run stops for the user at [`REVIEW_ROUND_LIMIT`].
     #[serde(default)]
@@ -505,6 +508,7 @@ impl AutopilotState {
         state.pending_groups = None;
         state.loops.clear();
         state.loops.review_floor_ms = now_ms();
+        state.loops.evaluation_floor_ms = state.loops.review_floor_ms;
         // Redone from the top: the stay's sessions and time count from here
         // (the run's ceiling still holds).
         state.restart_stay();

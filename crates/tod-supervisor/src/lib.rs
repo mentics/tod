@@ -565,6 +565,7 @@ pub fn stop_reason(outcome: &Outcome, budget: &Budget) -> Option<String> {
             | NeedsHuman::GateNotPassed { .. }
             | NeedsHuman::NoPlan
             | NeedsHuman::EvaluationStuck { .. }
+            | NeedsHuman::EvaluationNotConverging { .. }
             | NeedsHuman::PrBlocked { .. }
             | NeedsHuman::PrStuck { .. }
             | NeedsHuman::Permission { .. }
