@@ -140,7 +140,7 @@ impl Outcome {
     const ACP_QUOTA_DAILY_WAIT: &str =
         "the agent's weekly usage limit (no exact reset reported, checking daily)";
 
-    /// A provider quota failure or an exhausted pair has a timed retry.
+    /// A provider quota failure or an exhausted provider order has a timed retry.
     pub fn acp_quota_wait(error: &str) -> Option<Self> {
         let due_at_ms = tod_store::incident_class::acp_rate_limit_reset_ms(error)
             .or_else(|| crate::conversation::quota::scheduled_reset(error))?;

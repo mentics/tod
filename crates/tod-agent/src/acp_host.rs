@@ -34,12 +34,7 @@ impl AcpHost {
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Cursor => "Cursor",
-            Self::OpenAi => "OpenAI",
-            Self::Google => "Google",
-            Self::Claude => "Claude",
-        }
+        self.platform().label()
     }
 
     pub fn client_name(self) -> &'static str {

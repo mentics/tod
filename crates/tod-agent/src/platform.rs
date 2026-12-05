@@ -24,7 +24,7 @@ impl AgentPlatform {
     pub fn label(self) -> &'static str {
         match self {
             Self::Cursor => "Cursor",
-            Self::OpenAi => "OpenAI",
+            Self::OpenAi => "Codex",
             Self::Google => "Google",
             Self::Claude => "Claude",
         }

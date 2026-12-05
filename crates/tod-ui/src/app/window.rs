@@ -420,7 +420,7 @@ impl Shell {
             }
             AgentPlatformSocketCommand::Set(raw) => {
                 let platform = tod_agent::agent_launch::parse_platform(&raw)
-                    .ok_or_else(|| format!("unknown agent platform `{raw}` (expected cursor|claude|openai|google)"))?;
+                    .ok_or_else(|| format!("unknown agent platform `{raw}` (expected cursor|claude|codex|google)"))?;
                 self.settings.update(cx, |settings, cx| {
                     settings.set_agent_platform(platform, cx);
                 });
@@ -1390,7 +1390,9 @@ pub fn open(cx: &mut AsyncApp, opts: LaunchOptions) -> Result<()> {
     let no_focus = opts.no_focus;
     let traffic_log = shared_log();
     let paths = TodPaths::discover()?;
-    let app_settings = TodSettings::load(&paths).unwrap_or_default();
+    let app_settings = resolve_fleet_root()
+        .and_then(|root| TodSettings::load_for_fleet(&paths.settings_path(), &root))
+        .unwrap_or_default();
     let agent_backend = if opts.agent_backend_from_cli {
         opts.agent_backend
     } else {
@@ -1398,15 +1400,15 @@ pub fn open(cx: &mut AsyncApp, opts: LaunchOptions) -> Result<()> {
     };
     tod_agent::claude_adapter::set_local_dir(tod_store::install::claude_adapter_dir());
     tod_agent::codex_adapter::set_local_dir(tod_store::install::codex_adapter_dir());
-    // Whether a missing or outdated Claude adapter is worth saying at start.
-    let uses_claude = !matches!(agent_backend, AgentBackend::Mock)
-        && tod_store::AgentRole::ALL
-            .iter()
-            .any(|role| app_settings.platform_for(*role) == AgentPlatform::Claude);
-    let uses_openai = !matches!(agent_backend, AgentBackend::Mock)
-        && tod_store::AgentRole::ALL
-            .iter()
-            .any(|role| app_settings.platform_for(*role) == AgentPlatform::OpenAi);
+    let uses_provider = |platform| {
+        !matches!(agent_backend, AgentBackend::Mock)
+            && app_settings.agent_provider_order.as_deref().map_or_else(
+                || tod_store::AgentRole::ALL.iter().any(|role| app_settings.platform_for(*role) == platform),
+                |order| order.contains(&platform),
+            )
+    };
+    let uses_claude = uses_provider(AgentPlatform::Claude);
+    let uses_codex = uses_provider(AgentPlatform::OpenAi);
     let agent: SharedAgent = agent_backend.create(traffic_log.clone());
 
     let fleet_open = open_fleet_store(traffic_log.clone());
@@ -1730,8 +1732,8 @@ pub fn open(cx: &mut AsyncApp, opts: LaunchOptions) -> Result<()> {
                             .detach();
                             // Codex ACP is managed by tod and normally installed on
                             // first use. Check it now so setup errors are visible
-                            // before an OpenAI agent is started.
-                            if uses_openai {
+                            // before a Codex agent is started.
+                            if uses_codex {
                                 let adapter_entity = cx.weak_entity();
                                 let check = cx.background_spawn(async {
                                     tod_agent::codex_adapter::resolve_bin()
@@ -1740,7 +1742,7 @@ pub fn open(cx: &mut AsyncApp, opts: LaunchOptions) -> Result<()> {
                                     if let Err(err) = check.await {
                                         let _ = adapter_entity.update(cx, |shell, cx| {
                                             shell.queue_error_toast(
-                                                format!("Could not set up the OpenAI ACP adapter: {err:#}"),
+                                                format!("Could not set up the Codex ACP adapter: {err:#}"),
                                                 cx,
                                             );
                                         });

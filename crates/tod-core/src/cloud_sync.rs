@@ -1575,6 +1575,9 @@ fn supervisor_uses_codex(fleet: &FleetStore, root: &Path, node_id: &str) -> Resu
     }
     let node = uuid::Uuid::parse_str(node_id).context("read the node's agent settings")?;
     let path = tod_store::TodPaths::at(root).settings_path();
+    if let Some(order) = tod_store::TodSettings::load_for_fleet(&path, fleet.paths().root())?.agent_provider_order {
+        return Ok(order.first() == Some(&tod_agent::AgentPlatform::OpenAi));
+    }
     let options = crate::conversation::launch::try_resolve_from(
         fleet, &path, tod_store::conversation::Focus::Node(node),
         tod_store::conversation::ProtocolKind::Implementation, None,
@@ -1720,7 +1723,14 @@ pub fn ensure_supervisor(
     let _own = tod_store::fleet::sandbox::NodeProvisioningScope::enter();
     let (task, repo_url, branch) = node_source(fleet, node_id)?;
     let uses_codex = supervisor_uses_codex(fleet, root, node_id)?;
-    let claude_oauth_token = if uses_codex {
+    let settings = tod_store::TodSettings::load_for_fleet(
+        &tod_store::TodPaths::at(root).settings_path(), fleet.paths().root(),
+    )?;
+    let claude_enabled = settings.agent_provider_order.as_deref()
+        .is_none_or(|order| order.contains(&tod_agent::AgentPlatform::Claude));
+    let claude_oauth_token = if !claude_enabled {
+        None
+    } else if uses_codex {
         CredentialStore::from_data_root(root).get(CredentialKind::ClaudeOauthToken)
     } else {
         claude_token_for_node(root)?
@@ -1811,7 +1821,9 @@ pub fn ensure_supervisor(
 
     if uses_codex {
         node::ensure_codex_adapter(&bx, &url, progress)?;
-    } else if cloud_agent().as_deref() != Some("mock")
+    } else if settings.agent_provider_order.as_deref()
+        .is_none_or(|order| order.contains(&tod_agent::AgentPlatform::OpenAi))
+        && cloud_agent().as_deref() != Some("mock")
         && let Err(err) = node::ensure_codex_adapter(&bx, &url, progress)
     {
         progress(&format!("Codex fallback is unavailable in {name}: {err:#}"));
@@ -2182,24 +2194,22 @@ fn older_orchestrator_hint(err: anyhow::Error) -> anyhow::Error {
 /// request by the defaults, and waits for a release a `merge` repository
 /// never makes.
 pub fn supervisor_settings(root: &Path) -> Result<String> {
-    let all = tod_store::TodSettings::load(&tod_store::TodPaths::at(root))?;
+    let paths = tod_store::TodPaths::at(root);
+    let fleet_root = tod_store::TodSettings::load(&paths)?.resolve_fleet_storage_root(&paths)?;
+    let all = tod_store::TodSettings::load_for_fleet(&paths.settings_path(), &fleet_root)?;
     let mut shared = tod_store::TodSettings::default();
     shared.lifecycle = all.lifecycle;
     shared.pr_readiness = all.pr_readiness;
     shared.default_agent = all.default_agent;
+    shared.chat_agent = all.chat_agent;
+    shared.agent_provider_order = all.agent_provider_order;
     serde_yaml::to_string(&shared).context("serialize the supervisor's settings")
 }
 
 /// Writes [`supervisor_settings`] into the node's sandbox, where its
 /// supervisor loads them from its state directory.
 fn push_supervisor_settings(bx: &tod_sandbox::blaxel::Blaxel, url: &str, root: &Path, node_id: &str) -> Result<()> {
-    let path = format!(
-        "{}/{node_id}/{}",
-        tod_store::fleet::cli_relay::SUPERVISOR_STATE_ROOT,
-        tod_store::paths::SETTINGS_FILE
-    );
-    bx.upload(url, &path, supervisor_settings(root)?.as_bytes(), "0644")
-        .with_context(|| format!("send the settings to the supervisor ({path})"))?;
+    upload_supervisor_settings(bx, url, root, node_id)?;
     // Which databases the user set up for it (names only), so its agent is
     // told about `tod-cli db` exactly when it has something to use.
     let databases = format!("{}/{node_id}/{}", tod_store::fleet::cli_relay::SUPERVISOR_STATE_ROOT, crate::databases_context::FILE);
@@ -2209,6 +2219,35 @@ fn push_supervisor_settings(bx: &tod_sandbox::blaxel::Blaxel, url: &str, root: &
     let services = format!("{}/{node_id}/{}", tod_store::fleet::cli_relay::SUPERVISOR_STATE_ROOT, crate::access_context::FILE);
     bx.upload(url, &services, crate::access_context::snapshot(root)?.as_bytes(), "0644")
         .with_context(|| format!("send the declared services to the supervisor ({services})"))
+}
+
+fn upload_supervisor_settings(bx: &tod_sandbox::blaxel::Blaxel, url: &str, root: &Path, node_id: &str) -> Result<()> {
+    use tod_sandbox::relay::shell_quote;
+
+    // Serialize refreshes and wakes for this data root and read the settings
+    // after acquiring the lock, so queued refreshes send the latest order.
+    let node = uuid::Uuid::parse_str(node_id)?;
+    let paths = tod_store::TodPaths::at(root);
+    let fleet_root = tod_store::TodSettings::load(&paths)?.resolve_fleet_storage_root(&paths)?;
+    let locks = fleet_root.join("locks");
+    std::fs::create_dir_all(&locks)?;
+    let lock = std::fs::File::options().create(true).truncate(false).write(true)
+        .open(locks.join(format!("supervisor-settings-{node}.lock")))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    let path = format!(
+        "{}/{node_id}/{}",
+        tod_store::fleet::cli_relay::SUPERVISOR_STATE_ROOT,
+        tod_store::paths::SETTINGS_FILE
+    );
+    let staged = format!("{path}.pending");
+    bx.upload(url, &staged, supervisor_settings(root)?.as_bytes(), "0644")
+        .with_context(|| format!("send the settings to the supervisor ({staged})"))?;
+    let staged = shell_quote(&staged);
+    let path = shell_quote(&path);
+    let command = format!("if test -f {staged}; then mv -f -- {staged} {path}; else test -f {path}; fi");
+    let result = bx.run(url, &command, 10)?;
+    anyhow::ensure!(result.exit_code == 0, "activate the supervisor settings: {}", result.output());
+    Ok(())
 }
 
 /// Wakes `node_id`'s supervisor now, instead of at its next scheduled check:
@@ -2243,6 +2282,38 @@ pub use tod_store::node_requests::{
 pub fn record_starting(fleet: &FleetStore, node_id: &str) -> Result<()> {
     let node = uuid::Uuid::parse_str(node_id).with_context(|| format!("node id {node_id}"))?;
     crate::run_state::record(fleet, node, crate::run_state::sending(), "app")?;
+    Ok(())
+}
+
+/// Refresh the settings of existing cloud supervisors after the provider
+/// order changes. New or replaced sandboxes receive it during provisioning.
+pub fn refresh_cloud_agent_settings(fleet: &FleetStore, root: &Path) -> Result<()> {
+    let nodes = fleet.read(tod_store::cloud_nodes::list)?;
+    if nodes.is_empty() {
+        return Ok(());
+    }
+    let user = resolve_user(root)?;
+    let bx = tod_store::fleet::sandbox::Sandboxes::load(root)?.blaxel()?;
+    let mut failures = Vec::new();
+    for row in nodes.into_iter().filter(|row| row.user == user && row.lost_at.is_none()) {
+        let node = row.node_id.to_string();
+        let result = (|| -> Result<()> {
+            let Some(sandbox) = cloud_sandbox_if_any(fleet, &node)? else { return Ok(()) };
+            let Some(info) = bx.get(&sandbox)? else { return Ok(()) };
+            if !sandbox_is_dead(&info)
+                && let Some(url) = info.url
+            {
+                upload_supervisor_settings(&bx, &url, root, &node)?;
+            }
+            Ok(())
+        })();
+        if let Err(err) = result {
+            failures.push(format!("{node}: {err:#}"));
+        }
+    }
+    if !failures.is_empty() {
+        bail!("{}", failures.join("\n"));
+    }
     Ok(())
 }
 

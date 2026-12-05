@@ -11,7 +11,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
-use tod_agent::agent_launch::ModelTier;
+use tod_agent::agent_launch::{ModelTier, default_effort_for, efforts_for};
 use tod_agent::{AgentLaunchOptions, AgentPlatform};
 /// When an unreadable reset is assumed to be.
 pub const FALLBACK: std::time::Duration = std::time::Duration::from_secs(60 * 60);
@@ -207,9 +207,16 @@ const REFUSED: &str = "provider-models-refused.json";
 /// later.
 pub const REFUSAL_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// `platform label (lowercase) -> model (or "effort:<value>") -> when the
-/// refusal expires`.
+/// `provider key -> model (or "effort:<value>") -> when the refusal expires`.
 type Refused = HashMap<String, HashMap<String, i64>>;
+
+fn refusal_provider_key(platform: AgentPlatform) -> String {
+    // Keep the original on-disk key when the display name changes.
+    match platform {
+        AgentPlatform::OpenAi => "openai".into(),
+        _ => platform.label().to_lowercase(),
+    }
+}
 
 fn read_refused(root: &Path) -> Result<Refused> {
     match fs::read(root.join(REFUSED)) {
@@ -243,7 +250,7 @@ fn remember_refusal(root: &Path, platform: AgentPlatform, key: String, now_ms: i
         .max()
         .unwrap_or(0);
     let until = (now_ms + REFUSAL_TTL_MS).max(back);
-    let slot = refused.entry(platform.label().to_lowercase()).or_default().entry(key).or_insert(0);
+    let slot = refused.entry(refusal_provider_key(platform)).or_default().entry(key).or_insert(0);
     *slot = (*slot).max(until);
     let path = root.join(REFUSED);
     let tmp = path.with_extension("tmp");
@@ -265,7 +272,7 @@ pub fn refuse_effort(root: &Path, platform: AgentPlatform, effort: &str, now_ms:
 
 fn refused_key(root: &Path, platform: AgentPlatform, key: &str, now_ms: i64) -> Result<bool> {
     Ok(read_refused(root)?
-        .get(&platform.label().to_lowercase())
+        .get(&refusal_provider_key(platform))
         .and_then(|models| models.get(key))
         .is_some_and(|until| *until > now_ms))
 }
@@ -287,12 +294,23 @@ pub fn equivalent_offered(
     resume_at: Option<i64>,
 ) -> Result<Option<AgentLaunchOptions>> {
     let Some(found) = equivalent(desired) else { return Ok(None) };
+    check_offered(root, desired, &found, now_ms, resume_at)?;
+    Ok(Some(found))
+}
+
+fn check_offered(
+    root: &Path,
+    desired: &AgentLaunchOptions,
+    found: &AgentLaunchOptions,
+    now_ms: i64,
+    resume_at: Option<i64>,
+) -> Result<()> {
     let (what, value) = if is_refused(root, found.platform, &found.model, now_ms)? {
         ("model", found.model.as_str())
     } else if refused_key(root, found.platform, &effort_key(&found.effort), now_ms)? {
         ("effort", found.effort.as_str())
     } else {
-        return Ok(Some(found));
+        return Ok(());
     };
     bail!(
         "{} does not offer {what} `{value}` for this session (it refused it before); no failover to it until {}",
@@ -315,6 +333,15 @@ pub(crate) fn retry_reset(retry: &str) -> Option<i64> {
 /// Resolve quota eligibility from a shared memory cache. The file metadata
 /// check lets the desktop see updates from its resident daemon and vice versa.
 pub fn route(root: &Path, desired: AgentLaunchOptions, now_ms: i64) -> Result<AgentLaunchOptions> {
+    route_with_order(root, desired, None, now_ms)
+}
+
+pub fn route_with_order(
+    root: &Path,
+    desired: AgentLaunchOptions,
+    order: Option<&[AgentPlatform]>,
+    now_ms: i64,
+) -> Result<AgentLaunchOptions> {
     let path = root.join(REGISTRY);
     let mut cache = CACHE.lock().unwrap_or_else(|err| err.into_inner());
     let stamp = modified(&path)?;
@@ -330,6 +357,34 @@ pub fn route(root: &Path, desired: AgentLaunchOptions, now_ms: i64) -> Result<Ag
             .map(|limit| limit.reset_at_ms)
             .filter(|reset| *reset > now_ms)
     };
+    if let Some(order) = order {
+        let &first = order.first().context("No providers enabled in Settings → Agents")?;
+        let mut retry_at = None;
+        let mut refusal = None;
+        for &platform in order {
+            if let Some(reset) = until(platform) {
+                retry_at = Some(retry_at.map_or(reset, |earliest: i64| earliest.min(reset)));
+                continue;
+            }
+            let launch = for_provider(&desired, platform);
+            if platform != first
+                && let Err(err) = check_offered(root, &for_provider(&desired, first), &launch, now_ms, retry_at)
+            {
+                refusal = Some(err);
+                continue;
+            }
+            return Ok(launch);
+        }
+        if let Some(err) = refusal {
+            return Err(err);
+        }
+        let reason = if order.iter().all(|platform| *platform == first) {
+            usage_limit_reason(first)
+        } else {
+            ALL_ENABLED_EXHAUSTED.to_string()
+        };
+        bail!("{reason}|{}", retry_at.expect("all providers are exhausted"));
+    }
     let Some(reset) = until(desired.platform) else {
         return Ok(desired);
     };
@@ -354,15 +409,21 @@ pub(crate) fn usage_limit_reason(platform: AgentPlatform) -> String {
     format!("{} usage limit reached", platform.label())
 }
 
-const BOTH_EXHAUSTED: &str = "Claude and OpenAI usage limit reached";
+const BOTH_EXHAUSTED: &str = "Claude and Codex usage limit reached";
+const ALL_ENABLED_EXHAUSTED: &str = "All enabled providers reached their usage limit";
 
 /// The registry's retry deadline carried in a conversation failure.
 pub(crate) fn scheduled_reset(message: &str) -> Option<i64> {
     let (reason, _) = message.rsplit_once('|')?;
     if [
         BOTH_EXHAUSTED,
+        ALL_ENABLED_EXHAUSTED,
+        "Claude and OpenAI usage limit reached",
         "Claude usage limit reached",
         "OpenAI usage limit reached",
+        "Codex usage limit reached",
+        "Cursor usage limit reached",
+        "Google usage limit reached",
     ]
     .iter()
     .any(|suffix| reason.trim().ends_with(suffix))
@@ -385,6 +446,28 @@ pub(crate) fn retry_error(message: &str, platform: AgentPlatform, reset_at_ms: i
 /// The effort a launch on a provider that is never launched on `auto` gets
 /// when the Claude one it stands in for has none.
 const EXPLICIT_DEFAULT_EFFORT: &str = "medium";
+
+/// Keep the model tier and reasoning effort when applying an explicit order.
+/// Claude accepts model aliases, while Codex resolves the tier from its catalog.
+pub(crate) fn for_provider(
+    desired: &AgentLaunchOptions,
+    platform: AgentPlatform,
+) -> AgentLaunchOptions {
+    if desired.platform == platform {
+        return desired.clone();
+    }
+    let tier = ModelTier::from_token(&desired.model)
+        .or_else(|| ModelTier::of_model(&desired.model))
+        .unwrap_or(if desired.model == "best" { ModelTier::Opus } else { ModelTier::Sonnet });
+    let model = if platform == AgentPlatform::Claude { tier.name() } else { tier.token() };
+    let effort = match desired.effort.as_str() {
+        "none" | "minimal" => "low",
+        "ultra" => "max",
+        effort if efforts_for(platform).contains(&effort) => effort,
+        _ => default_effort_for(platform),
+    };
+    AgentLaunchOptions::from_settings(platform, model, effort)
+}
 
 /// Approximate capability tiers shared by Claude Code and Codex. The other
 /// provider is asked for a tier and an effort, never a model id: the agent's
@@ -881,6 +964,26 @@ mod tests {
     }
 
     #[test]
+    fn an_order_can_skip_multiple_exhausted_providers() {
+        use AgentPlatform::{Claude, Cursor, OpenAi};
+
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let desired = AgentLaunchOptions::from_settings(Claude, "sonnet", "high");
+        let order = [OpenAi, Claude, Cursor];
+        let route = || route_with_order(root, desired.clone(), Some(&order), NOON);
+        assert_eq!(route().unwrap().platform, OpenAi);
+
+        for (platform, delay) in [(OpenAi, 300), (Claude, 100)] {
+            remember(root, platform, &UsageLimit { reset_at_ms: NOON + delay, parsed: true }, NOON).unwrap();
+        }
+        assert_eq!(route().unwrap(), AgentLaunchOptions::from_settings(Cursor, "tier:sonnet", "high"));
+
+        remember(root, Cursor, &UsageLimit { reset_at_ms: NOON + 200, parsed: true }, NOON).unwrap();
+        assert_eq!(scheduled_reset(&route().unwrap_err().to_string()), Some(NOON + 100));
+    }
+
+    #[test]
     fn a_model_refused_once_is_not_chosen_again_until_the_refusal_expires() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
@@ -891,7 +994,7 @@ mod tests {
         // Another process reads the same file: the cache is no help.
         CACHE.lock().unwrap().remove(root);
         let error = route(root, claude.clone(), NOON + 1).unwrap_err().to_string();
-        assert!(error.contains("OpenAI does not offer model `tier:opus`"), "{error}");
+        assert!(error.contains("Codex does not offer model `tier:opus`"), "{error}");
         assert_eq!(refusal_resume_at(&error), Some(NOON + 1_000));
         // Claude back: no fallback needed. Another tier is not refused.
         assert_eq!(route(root, claude.clone(), NOON + 1_000).unwrap(), claude);
@@ -921,7 +1024,7 @@ mod tests {
         assert_eq!(equivalent_offered(root, &claude, NOON, None).unwrap().unwrap().model, "tier:opus");
         refuse(root, AgentPlatform::OpenAi, "tier:opus", NOON).unwrap();
         let error = equivalent_offered(root, &claude, NOON + 1, None).unwrap_err().to_string();
-        assert!(error.contains("OpenAI does not offer model `tier:opus`"), "{error}");
+        assert!(error.contains("Codex does not offer model `tier:opus`"), "{error}");
         assert!(tod_store::incident_class::not_offered(&error).is_some());
         // An effort refused the same way is not chosen either.
         let haiku = AgentLaunchOptions::from_settings(AgentPlatform::Claude, "haiku", "low");

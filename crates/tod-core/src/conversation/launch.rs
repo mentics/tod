@@ -170,6 +170,56 @@ pub fn try_for_focus(
     Ok(options)
 }
 
+/// Apply node and phase model/effort overrides before choosing a provider.
+/// A provider saved with an override identifies its model catalog.
+pub(super) fn ordered_intent(
+    fleet: &FleetStore,
+    focus: Focus,
+    phase: Option<&str>,
+    mut options: AgentLaunchOptions,
+) -> anyhow::Result<AgentLaunchOptions> {
+    let Some(node) = focus.node_id() else {
+        return Ok(options);
+    };
+    if let Some(resolved) = fleet.resolve_agent_for_node(&node.to_string())? {
+        let agent = resolved.agent;
+        if let Some(model) = agent.model.filter(|value| !value.trim().is_empty()) {
+            set_ordered_model(&mut options, model, agent.platform.as_deref().and_then(tod_agent::agent_launch::parse_platform));
+        }
+        if let Some(effort) = agent.effort.filter(|value| !value.trim().is_empty()) {
+            options.effort = effort;
+        }
+    }
+    if let Some(phase) = phase {
+        let configured = fleet.read(|conn| lifecycle_config::resolve_agent(conn, node, phase))?;
+        let preset = lifecycle_config::default_agent(phase);
+        let model = configured.model.map(|(model, _)| model)
+            .or_else(|| preset.map(|(model, _)| model.to_string()));
+        if let Some(model) = model {
+            set_ordered_model(&mut options, model, configured.platform.map(|(platform, _)| platform));
+        }
+        let effort = configured.effort.map(|(effort, _)| effort)
+            .or_else(|| preset.map(|(_, effort)| effort.to_string()));
+        if let Some(effort) = effort {
+            options.effort = effort;
+        }
+    }
+    Ok(options)
+}
+
+fn set_ordered_model(options: &mut AgentLaunchOptions, model: String, catalog: Option<AgentPlatform>) {
+    options.platform = if tod_agent::agent_launch::CLAUDE_MODELS.contains(&model.as_str())
+        || model.starts_with("claude-")
+    {
+        AgentPlatform::Claude
+    } else if model.starts_with("gpt-") || model.starts_with("tier:") {
+        AgentPlatform::OpenAi
+    } else {
+        catalog.unwrap_or(options.platform)
+    };
+    options.model = model;
+}
+
 /// The launch for a conversation of `kind` about `focus`, from `settings`.
 pub fn resolve(
     fleet: &FleetStore,
@@ -190,7 +240,15 @@ pub fn resolve_reviewer(
     reviewer: Option<Reviewer>,
 ) -> AgentLaunchOptions {
     let phase = phase_for(fleet, focus, kind, reviewer);
-    for_focus(fleet, focus, phase.as_deref(), settings.launch_options_for(role_for(kind)))
+    let fallback = settings.launch_options_for(role_for(kind));
+    if let Some(platform) = settings.agent_provider_order.as_ref().and_then(|order| order.first()) {
+        let intent = ordered_intent(fleet, focus, phase.as_deref(), fallback.clone()).unwrap_or_else(|err| {
+            tracing::warn!("reading model and effort overrides: {err:#}");
+            fallback
+        });
+        return super::quota::for_provider(&intent, *platform);
+    }
+    for_focus(fleet, focus, phase.as_deref(), fallback)
 }
 
 /// [`resolve_reviewer`] with the settings read from `settings_path`; the
@@ -222,7 +280,14 @@ pub fn try_resolve_from(
     let settings = TodSettings::load_from_path(settings_path)
         .map_err(|err| err.context("reading the settings for the agent's launch"))?;
     let phase = phase_for(fleet, focus, kind, reviewer);
-    try_for_focus(fleet, focus, phase.as_deref(), settings.launch_options_for(role_for(kind)))
+    let fallback = settings.launch_options_for(role_for(kind));
+    if let Some(order) = &settings.agent_provider_order {
+        let intent = ordered_intent(fleet, focus, phase.as_deref(), fallback)?;
+        return super::quota::route_with_order(
+            fleet.paths().root(), intent, Some(order), tod_store::outline::uuid_blob::now_ms(),
+        );
+    }
+    try_for_focus(fleet, focus, phase.as_deref(), fallback)
 }
 
 #[cfg(test)]

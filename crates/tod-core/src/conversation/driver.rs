@@ -38,7 +38,7 @@ use tod_store::fleet::FleetStore;
 use tod_store::fleet::Workdir;
 use tod_store::interview::{ACTOR_USER, InterviewCommand};
 use tod_store::outline::uuid_blob::now_ms;
-use tod_store::settings::InterviewContextSettings;
+use tod_store::settings::{InterviewContextSettings, TodSettings};
 use uuid::Uuid;
 
 /// How the driver reaches the agent: for one provider call at a time.
@@ -428,27 +428,52 @@ impl ConversationDriver {
         }
     }
 
-    /// [`Self::launch_options`] for a launch: an unreadable setting is an
-    /// error, never a quiet change of what the agent runs with.
-    fn try_launch_options(&self, fleet: &FleetStore) -> Result<AgentLaunchOptions> {
-        if let Some(launch) = &self.launch_override {
-            return Ok(launch.clone());
-        }
-        let kind = self.protocol.kind();
-        match &self.config.settings_path {
-            Some(path) => crate::conversation::launch::try_resolve_from(fleet, path, self.focus, kind, self.reviewer()),
-            None => {
-                let phase = crate::conversation::launch::phase_for(fleet, self.focus, kind, self.reviewer());
-                crate::conversation::launch::try_for_focus(fleet, self.focus, phase.as_deref(), self.config.launch.clone())
-            }
-        }
+    fn load_settings(&self, fleet: &FleetStore) -> Result<TodSettings> {
+        let default_path = tod_store::TodPaths::at(&self.config.data_root).settings_path();
+        TodSettings::load_for_fleet(
+            self.config.settings_path.as_ref().unwrap_or(&default_path),
+            fleet.paths().root(),
+        ).context("reading the settings for the agent's launch")
     }
 
-    /// What the next turn launches with: the settings for this kind of
-    /// conversation, the focus node's Agent capability over them, and the
-    /// Lifecycle config's model and effort for the phase over that. Reads
-    /// the settings file and the store.
+    fn routed_launch(
+        &self,
+        fleet: &FleetStore,
+        settings: &TodSettings,
+        previous: Option<AgentLaunchOptions>,
+        now: i64,
+    ) -> Result<AgentLaunchOptions> {
+        use crate::conversation::launch;
+        let order = settings.agent_provider_order.as_deref();
+        let desired = match (order, previous, &self.launch_override) {
+            (None, Some(previous), _) => previous,
+            (_, _, Some(launch)) => launch.clone(),
+            (order, _, None) => {
+                let kind = self.protocol.kind();
+                let phase = launch::phase_for(fleet, self.focus, kind, self.reviewer());
+                let fallback = if self.config.settings_path.is_some() {
+                    settings.launch_options_for(launch::role_for(kind))
+                } else {
+                    self.config.launch.clone()
+                };
+                if order.is_some() {
+                    launch::ordered_intent(fleet, self.focus, phase.as_deref(), fallback)?
+                } else {
+                    launch::try_for_focus(fleet, self.focus, phase.as_deref(), fallback)?
+                }
+            }
+        };
+        quota::route_with_order(fleet.paths().root(), desired, order, now)
+    }
+
+    /// Preview the next launch, including the configured provider order.
     pub fn launch_options(&self, fleet: &FleetStore) -> AgentLaunchOptions {
+        if let Ok(settings) = self.load_settings(fleet)
+            && settings.agent_provider_order.is_some()
+            && let Ok(launch) = self.routed_launch(fleet, &settings, None, now_ms())
+        {
+            return launch;
+        }
         if let Some(launch) = &self.launch_override {
             return launch.clone();
         }
@@ -602,8 +627,8 @@ impl ConversationDriver {
         self.continuations = 0;
         self.quiet_streak = 0;
 
-        let launch = match self.try_launch_options(fleet)
-            .and_then(|desired| quota::route(fleet.paths().root(), desired, now_ms()))
+        let launch = match self.load_settings(fleet)
+            .and_then(|settings| self.routed_launch(fleet, &settings, None, now_ms()))
         {
             Ok(launch) => launch,
             Err(err) => {
@@ -906,7 +931,6 @@ impl ConversationDriver {
         }
         if let Some(limit) = &quota_limit
             && let Some(launch) = self.launched.clone()
-            && quota::equivalent(&launch).is_some()
         {
             let root = fleet.paths().root();
             quota::remember(root, launch.platform, limit, now)?;
@@ -914,13 +938,14 @@ impl ConversationDriver {
             // cache is still warm then, and a fallback starts a new one. The
             // wait is the autopilot's own quota wait, which reads the retry
             // time from this error (`Outcome::acp_quota_wait`).
-            let routed = match quota::wait_instead_of_fallback(limit, now) {
-                Some(retry_at) => Err(anyhow::anyhow!(
-                    "{}|{retry_at}",
-                    quota::usage_limit_reason(launch.platform)
-                )),
-                None => quota::route(root, launch.clone(), now),
-            };
+            let routed = self.load_settings(fleet).and_then(|settings| {
+                if settings.agent_provider_order.is_none()
+                    && let Some(retry_at) = quota::wait_instead_of_fallback(limit, now)
+                {
+                    bail!("{}|{retry_at}", quota::usage_limit_reason(launch.platform));
+                }
+                self.routed_launch(fleet, &settings, Some(launch.clone()), now)
+            });
             match routed {
                 Ok(next) => {
                     let (conversation, text, images) = Self::read_retry(fleet, id, run.user_seq)?;
@@ -1294,7 +1319,9 @@ impl ConversationDriver {
             Ok((conversation, last_seq))
         })?;
         let previous = self.launched.clone().context("no launch for the conversation being continued")?;
-        let launch = match quota::route(fleet.paths().root(), previous.clone(), now_ms()) {
+        let launch = match self.load_settings(fleet)
+            .and_then(|settings| self.routed_launch(fleet, &settings, Some(previous.clone()), now_ms()))
+        {
             Ok(launch) => launch,
             Err(err) => {
                 self.start_failed(fleet, id, &err)?;
@@ -1302,9 +1329,9 @@ impl ConversationDriver {
             }
         };
         if launch.platform != previous.platform {
-            let marker = quota_switch_note(previous.platform, launch.platform);
+            let marker = format!("Switched from {} to {}", previous.platform.label(), launch.platform.label());
             return self.rotate_and_start(fleet, agent, &conversation, last_seq, "", &message,
-                Vec::new(), "provider quota exhausted", Some(&marker), launch, None);
+                Vec::new(), "provider changed", Some(&marker), launch, None);
         }
         let live = agent.with(|a| a.session_id(&Self::session_key(id)).is_some());
         let resume = conversation.agent_session_id.clone().filter(|_| !live);
@@ -1657,6 +1684,19 @@ impl ConversationDriver {
         };
         if let Some(before_launch) = before_launch {
             before_launch()?;
+        }
+        // Preparation can take time. Recheck removal before dispatching a
+        // turn that was routed against an earlier version of the settings.
+        let permitted = self.load_settings(fleet).and_then(|settings| {
+            if let Some(order) = settings.agent_provider_order {
+                anyhow::ensure!(order.contains(&options.platform),
+                    "{} is disabled in Settings → Agents", options.platform.label());
+            }
+            Ok(())
+        });
+        if let Err(err) = permitted {
+            self.start_failed(fleet, id, &err)?;
+            return Err(err);
         }
         // Everything sent besides the user's text is kept on the user turn,
         // so the transcript can show it: the opening context or snapshot

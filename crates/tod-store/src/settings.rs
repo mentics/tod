@@ -1235,6 +1235,10 @@ pub struct TodSettings {
     /// Platform / model / effort for "chat with agent", where the node's Agent capability leaves them unset.
     #[serde(default)]
     pub chat_agent: AgentRoleSettings,
+    /// An explicit priority list for all agent turns. Unset preserves legacy
+    /// per-role routing. An empty list disables agent launches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_provider_order: Option<Vec<AgentPlatform>>,
     /// How many agent sessions batch work (checking incoming changes on
     /// several nodes) runs at once.
     #[serde(default = "default_max_parallel_agent_sessions")]
@@ -1294,6 +1298,7 @@ impl Default for TodSettings {
             treehouse_executable: None,
             default_agent: AgentRoleSettings::default(),
             chat_agent: AgentRoleSettings::default(),
+            agent_provider_order: None,
             max_parallel_agent_sessions: DEFAULT_MAX_PARALLEL_AGENT_SESSIONS,
             terminal: TerminalSettings::default(),
             window_geometry: None,
@@ -1380,6 +1385,19 @@ impl TodSettings {
         Self::load_from_path(&paths.settings_path())
     }
 
+    /// The desktop's settings and the daemon's fleet storage can live in
+    /// different directories. Use the saved fleet policy in both processes.
+    pub fn load_for_fleet(settings_path: &Path, fleet_root: &Path) -> Result<Self> {
+        let mut settings = Self::load_from_path(settings_path)?;
+        let fleet_path = fleet_root.join(crate::paths::SETTINGS_FILE);
+        if settings_path != fleet_path
+            && let Some(order) = Self::load_from_path(&fleet_path)?.agent_provider_order
+        {
+            settings.agent_provider_order = Some(order);
+        }
+        Ok(settings)
+    }
+
     pub fn load_from_path(path: &Path) -> Result<Self> {
         if !path.exists() {
             return Ok(Self::default());
@@ -1404,10 +1422,18 @@ impl TodSettings {
     }
 
     pub fn save_to_path(&self, path: &Path) -> Result<()> {
+        use std::io::Write;
+
         self.validate()?;
         let contents = serde_yaml::to_string(self).context("failed to serialize settings YAML")?;
-        std::fs::write(path, contents)
-            .with_context(|| format!("failed to write settings to {}", path.display()))
+        let directory = path.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let save = || -> Result<()> {
+            let mut file = tempfile::NamedTempFile::new_in(directory)?;
+            file.write_all(contents.as_bytes())?;
+            file.persist(path)?;
+            Ok(())
+        };
+        save().with_context(|| format!("failed to write settings to {}", path.display()))
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -1696,6 +1722,7 @@ mod tests {
                 },
             },
             chat_agent: AgentRoleSettings::default(),
+            agent_provider_order: Some(vec![AgentPlatform::OpenAi, AgentPlatform::Claude]),
             max_parallel_agent_sessions: 2,
             terminal: TerminalSettings {
                 program: Some(r"C:\app\dev\Git\git-bash.exe".into()),
@@ -1747,6 +1774,25 @@ mod tests {
         let loaded = TodSettings::load_from_path(&path).unwrap();
         assert_eq!(loaded, settings);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_separate_fleet_root_can_disable_all_providers_for_the_desktop() {
+        let dir = tod_test_util::scratch_dir("tod-settings-split-roots");
+        let desktop = TodPaths::at(dir.join("desktop"));
+        let fleet = TodPaths::at(dir.join("fleet"));
+        let desktop_settings = TodSettings {
+            agent_provider_order: Some(vec![AgentPlatform::Claude]),
+            ..TodSettings::default()
+        };
+        desktop_settings.save(&desktop).unwrap();
+        let fleet_settings = TodSettings {
+            agent_provider_order: Some(vec![]),
+            ..TodSettings::default()
+        };
+        fleet_settings.save(&fleet).unwrap();
+        let loaded = TodSettings::load_for_fleet(&desktop.settings_path(), fleet.data_root()).unwrap();
+        assert_eq!(loaded.agent_provider_order, Some(vec![]));
     }
 
     #[test]

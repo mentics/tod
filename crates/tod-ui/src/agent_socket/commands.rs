@@ -325,7 +325,7 @@ pub fn parse_line(line: &str) -> Result<Command, String> {
                 "set" => {
                     let value = parts
                         .next()
-                        .ok_or_else(|| "agent-platform set requires cursor|claude|openai|google".to_string())?;
+                        .ok_or_else(|| "agent-platform set requires cursor|claude|codex|google".to_string())?;
                     if parts.next().is_some() {
                         return Err("agent-platform set takes exactly one value".into());
                     }

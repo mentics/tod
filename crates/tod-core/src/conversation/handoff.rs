@@ -45,12 +45,13 @@ pub struct TerminalHandoff {
 pub fn terminal_handoff(
     fleet: &FleetStore,
     media: &MediaPaths,
+    settings: &tod_store::TodSettings,
     platform: AgentPlatform,
     protocol_kind: ProtocolKind,
     focus: Focus,
     conversation_id: Option<Uuid>,
 ) -> Result<TerminalHandoff> {
-    let (protocol_kind, focus, platform, session) = match conversation_id {
+    let (protocol_kind, focus, mut platform, session) = match conversation_id {
         Some(id) => {
             let conversation = fleet
                 .read(|conn| ConversationRepo::new(conn).get(id))?
@@ -64,6 +65,14 @@ pub fn terminal_handoff(
         }
         None => (protocol_kind, focus, platform, None),
     };
+    if let Some(order) = &settings.agent_provider_order {
+        let first = *order.first().context("No providers enabled in Settings → Agents")?;
+        if session.is_some() {
+            anyhow::ensure!(order.contains(&platform), "{} is disabled in Settings → Agents", platform.label());
+        } else {
+            platform = first;
+        }
+    }
     let command = launch_command(platform, session.as_deref())?;
     let protocol = protocol_for(protocol_kind);
     let env = ProtocolEnv {

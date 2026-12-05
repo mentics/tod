@@ -2435,7 +2435,7 @@ fn switching_provider_carries_history_and_resumes_the_new_session_after_reopen()
     assert_eq!(turn.resume_session_id, None);
     let context = turn.opening.as_ref().unwrap().context.as_ref().unwrap();
     assert!(context.contains("Remember the copper notebook"));
-    assert!(turns(&fx, id).contains(&(TurnRole::Rotation, "Switched from Claude to OpenAI".into())));
+    assert!(turns(&fx, id).contains(&(TurnRole::Rotation, "Switched from Claude to Codex".into())));
     let openai_session = agent.session_id(&key).unwrap();
     assert_ne!(openai_session, claude_session);
 
@@ -2443,7 +2443,7 @@ fn switching_provider_carries_history_and_resumes_the_new_session_after_reopen()
     assert_eq!(saved.platform.as_deref(), Some("open_ai"));
     assert_eq!(saved.agent_session_id.as_deref(), Some(openai_session.as_str()));
     let handoff = super::handoff::terminal_handoff(
-        &fx.fleet, &config.media, AgentPlatform::Claude, ProtocolKind::Chat, Focus::Project, Some(id),
+        &fx.fleet, &config.media, &settings, AgentPlatform::Claude, ProtocolKind::Chat, Focus::Project, Some(id),
     ).unwrap();
     assert_eq!(handoff.command, format!("codex resume {openai_session}"));
 
@@ -2511,6 +2511,86 @@ fn quota_failure_switches_the_in_flight_turn_and_future_conversations() {
         if message.contains("usage limit reached") && message.ends_with(&(now + 600_000).to_string()))));
     assert!(!another.status().running);
     assert_eq!(agent.turns.len(), 4);
+}
+
+#[test]
+fn provider_order_applies_to_an_existing_chat_and_removal_blocks_quota_fallback() {
+    use tod_store::{AgentRole, TodPaths, TodSettings};
+
+    let fx = fixture();
+    let paths = TodPaths::at(&fx.root);
+    let mut settings = TodSettings::default();
+    settings.set_model_for(AgentRole::Chat, "opus");
+    settings.set_effort_for(AgentRole::Chat, "high");
+    settings.agent_provider_order = Some(vec![AgentPlatform::Claude, AgentPlatform::OpenAi]);
+    settings.save(&paths).unwrap();
+    let mut config = config(&fx, 100_000);
+    config.settings_path = Some(paths.settings_path());
+    let mut driver = ConversationDriver::new(config, Focus::Project, ProtocolKind::Chat);
+    let mut agent = FakeAgent::new(&fx.fleet);
+    say(&mut driver, &fx, &mut agent, "Remember this context");
+    assert_eq!(agent.last().options.platform, AgentPlatform::Claude);
+    agent.runs.clear();
+
+    settings.agent_provider_order = Some(vec![AgentPlatform::OpenAi, AgentPlatform::Claude]);
+    settings.save(&paths).unwrap();
+    driver.send(&fx.fleet, &mut agent, "Continue").unwrap();
+    assert_eq!(agent.last().options, AgentLaunchOptions::from_settings(AgentPlatform::OpenAi, "tier:opus", "high"));
+    assert!(agent.last().resume_session_id.is_none());
+    assert!(agent.last().opening.as_ref().unwrap().context.as_ref().unwrap().contains("Remember this context"));
+
+    settings.agent_provider_order = Some(vec![AgentPlatform::OpenAi]);
+    settings.save(&paths).unwrap();
+    let reset = tod_store::outline::uuid_blob::now_ms() + 600_000;
+    let run = *agent.runs.keys().next().unwrap();
+    agent.runs.insert(run, AgentRunState::Failure(format!("Usage limit reached|{reset}")));
+    let events = driver.tick(&fx.fleet, &mut agent);
+    assert!(events.iter().any(|event| matches!(event, ConversationEvent::TurnFinished { error: Some(message) }
+        if message == &format!("Codex usage limit reached|{reset}"))), "{events:?}");
+    assert_eq!(agent.turns.len(), 2);
+    assert!(driver.send(&fx.fleet, &mut agent, "Try again").is_err());
+    assert_eq!(agent.turns.len(), 2);
+}
+
+#[test]
+fn ordered_quota_fallback_keeps_the_node_model_level_and_effort() {
+    use tod_store::{TodPaths, TodSettings, fleet::FleetMutation, outline::Capability};
+
+    let fx = fixture();
+    fx.fleet.enqueue_outline(OutlineMutation::EnableCapabilities {
+        node_id: fx.node,
+        capabilities: vec![Capability::Agent],
+    }).unwrap();
+    fx.fleet.enqueue(FleetMutation::UpsertNodeAgent {
+        node_id: fx.node.to_string(),
+        platform: Some("claude".into()),
+        model: Some("fable".into()),
+        effort: Some("high".into()),
+    }).unwrap();
+    fx.fleet.writer().flush().unwrap();
+    fx.fleet.reload_if_stale().unwrap();
+    let paths = TodPaths::at(&fx.root);
+    let mut settings = TodSettings {
+        agent_provider_order: Some(vec![AgentPlatform::OpenAi, AgentPlatform::Claude]),
+        ..TodSettings::default()
+    };
+    settings.save(&paths).unwrap();
+    let mut driver = ConversationDriver::new(config(&fx, 100_000), Focus::Node(fx.node), ProtocolKind::Chat);
+    let mut agent = FakeAgent::new(&fx.fleet);
+    driver.send(&fx.fleet, &mut agent, "Start").unwrap();
+    assert_eq!(agent.last().options, AgentLaunchOptions::from_settings(AgentPlatform::OpenAi, "tier:fable", "high"));
+    let run = *agent.runs.keys().next().unwrap();
+    let reset = tod_store::outline::uuid_blob::now_ms() + 60_000;
+    agent.runs.insert(run, AgentRunState::Failure(format!("Usage limit reached|{reset}")));
+    assert!(driver.tick(&fx.fleet, &mut agent).contains(&ConversationEvent::Rotated));
+    assert_eq!(agent.last().options, AgentLaunchOptions::from_settings(AgentPlatform::Claude, "fable", "high"));
+    assert!(driver.tick(&fx.fleet, &mut agent).contains(&DONE));
+
+    settings.agent_provider_order = Some(vec![]);
+    settings.save(&paths).unwrap();
+    let error = driver.send(&fx.fleet, &mut agent, "Nothing is enabled").unwrap_err();
+    assert!(error.to_string().contains("No providers enabled"), "{error}");
+    assert_eq!(agent.turns.len(), 2);
 }
 
 #[test]

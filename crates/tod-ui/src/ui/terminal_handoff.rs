@@ -235,16 +235,20 @@ pub fn continue_in_terminal<T: 'static>(
         "Opening a terminal…".to_string(),
         move |progress| {
             progress("Preparing the agent's session…");
+            let paths = TodPaths::discover()?;
+            let settings = TodSettings::load_for_fleet(
+                &paths.settings_path(),
+                fleet.paths().root(),
+            )?;
             let handoff = terminal_handoff(
                 &fleet,
                 &config.media,
+                &settings,
                 config.launch.platform,
                 protocol,
                 focus,
                 conversation_id,
             )?;
-            let paths = TodPaths::discover()?;
-            let settings = TodSettings::load(&paths).unwrap_or_default();
             if let Some(id) = conversation_id {
                 release_session(&mut SharedAgentAccess(&agent), id);
             }

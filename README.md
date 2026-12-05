@@ -153,28 +153,32 @@ it.
 
 ### Run TOD with Codex
 
-Choose **OpenAI** under **Settings → Default Agent** for lifecycle work or
-under **Chat Agent** for chat. The `auto` model uses the adapter's default.
+Open **Settings → Agents → Provider order**. Move **Codex** above **Claude**
+to use Codex first and keep Claude available as a fallback. Remove Claude
+to use Codex exclusively. An empty list disables agent turns.
+
 TOD installs Codex ACP and the Codex CLI on demand on the desktop, in dev
 containers, and in cloud sandboxes. It checks the managed install for updates
 when opening a new session, at most once a day after a successful check.
 The environment needs Node.js and npm. `TOD_CODEX_ACP_BIN` selects a custom
 adapter executable for host runs.
 
-Set a task's preference under its **Agent** capability, or choose a provider
-for a specific step under **Lifecycle Config**. When Claude or Codex reports
-that its usage limit has been reached, TOD continues the turn in a fresh
-session on the other provider. The conversation and working files carry over.
+The provider order applies to chats and lifecycle work. The agent role, the
+task's **Agent** capability, and **Lifecycle Config** supply model and effort
+preferences. TOD maps model families across providers by tier, from Haiku
+and Luna through Sonnet and Terra, Opus and Sol, and Fable and Astra. The
+destination uses the matching effort when available.
+
+When a provider reaches its usage limit, TOD tries the next available
+provider in the order. The conversation and working files carry over.
 TOD stores quota reset times in `provider-quota.json` under its data root and
 skips an exhausted provider until its reset. Without an exact reset, TOD
-checks hourly, or daily for Claude's weekly ACP usage window. If both
-providers are exhausted, the runner waits until the earlier retry time.
+checks hourly, or daily for Claude's weekly ACP usage window. When all
+enabled providers are exhausted, the runner waits for the earliest retry.
 
-Claude-to-Codex fallback looks up a model and effort by capability tier. For
-example, Haiku at low effort maps to GPT-5.6 Luna at low effort, Sonnet at
-high effort maps to GPT-5.6 Sol at medium effort, and Opus at high effort maps
-to GPT-6 Astra at high effort. The destination's adapter must support the
-selected model and effort. Both providers must be signed in to switch.
+Until you apply the list, existing provider settings in **Default agent**,
+**Chat with agent**, and individual tasks and phases continue to decide
+which provider runs.
 
 A node already parked on a quota wait from an older build can be resumed by
 finding the wait with `tod-cli wait list --node <NODE>` and cancelling it with
@@ -259,7 +263,7 @@ If the chosen port is already in use, startup fails immediately with a bind erro
 | `act <selector> [click\|focus\|set-value <text>\|scroll-into-view]` | Do something to the one element a selector matches (default `click`). Goes through the accessibility action path; if the element has no handler for it, falls back to a synthetic click at its centre and says so. `set-value` also focuses the field, so a following `key enter` or `text` goes to it (the reply says `(focused)`). `err no-match <selector>` or `err ambiguous <n> matches: …` otherwise. Counts as input, like `click`. |
 | `wait-for <selector> [--gone] [--timeout-ms N]` | Wait until the selector matches (or, with `--gone`, stops matching); `ok N matches` or `err timeout …`. Default timeout 5000 ms. |
 | `coverage [frames N]` | Clickable elements this frame versus how many the tree exposes (`ok C clickable E exposed X explicit M missing`, then M lines naming each missing one). With `frames N`, first times N forced draws with the tree off and on. |
-| `agent-platform get` / `cycle` / `set <platform>` | Read or change the default platform in Settings. Accepts `claude`, `cursor`, `openai`, or `google`. OpenAI's saved ID is `open_ai`. |
+| `agent-platform get` / `cycle` / `set <platform>` | Read or change the platform in the **Default agent** row. Accepts `claude`, `cursor`, `codex`, or `google`. Codex's saved ID is `open_ai`. |
 
 Selectors: `#<id-path-suffix>` (the tail of an element's id path, on a `/` boundary), `<role>:<label>` (case-insensitive substring of the label or value, e.g. `button:Start`; `textinput` also matches a multi-line input), and `<sel> >> <sel>` to scope the right one to what is inside the left one (`#unified-task-panel >> button:Start`). An element with no id of its own gets `#~file.rs:LINE` (where it was built; `#1`, `#2` for repeats). Double quotes protect spaces, `>>` and action words, in `act`, `tree --within`/`--label`/`--role` and `wait-for`: `act "textinput:Item title" set-value Cov node`, `act button:"Run now" click`, `"#a >> button:Go now"` (inside quotes `\"` is a quote); unquoted forms work as before. `tree` lists a node whose id path is a number or has a long run of digits (`#input-4294967389`) by `role:label` instead. A request's free-text answer field is a text input named `Answer: <question>`: `act "textinput:Answer: What retention" set-value 30 days`, then `key ctrl-enter` submits it. Run `tree` to see what is there. The tree is switched on by the first of these commands and off again after 30 s without one; with the socket idle it costs nothing.
 

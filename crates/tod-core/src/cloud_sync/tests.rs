@@ -632,6 +632,8 @@ fn the_supervisor_gets_release_profiles_and_coding_agent_settings() {
     settings.lifecycle.repo_profiles = vec![RepoProfileSetting { repo: "acme/*".into(), profile: RepoProfile::Merge }];
     settings.pr_readiness.max_rounds = 7;
     settings.set_platform_for(tod_store::AgentRole::Default, tod_agent::AgentPlatform::OpenAi);
+    settings.set_platform_for(tod_store::AgentRole::Chat, tod_agent::AgentPlatform::Cursor);
+    settings.agent_provider_order = Some(vec![tod_agent::AgentPlatform::OpenAi]);
     settings.log_max_size_kb = 4321;
     settings.save(&tod_store::TodPaths::at(&dir)).unwrap();
 
@@ -643,6 +645,8 @@ fn the_supervisor_gets_release_profiles_and_coding_agent_settings() {
     assert_eq!(seen.lifecycle.profile_for("acme", "app"), RepoProfile::Merge);
     assert_eq!(seen.pr_readiness.max_rounds, 7);
     assert_eq!(seen.platform_for(tod_store::AgentRole::Default), tod_agent::AgentPlatform::OpenAi);
+    assert_eq!(seen.platform_for(tod_store::AgentRole::Chat), tod_agent::AgentPlatform::Cursor);
+    assert_eq!(seen.agent_provider_order, settings.agent_provider_order);
     assert_eq!(seen.log_max_size_kb, tod_store::TodSettings::default().log_max_size_kb);
     let _ = std::fs::remove_dir_all(&dir);
 }

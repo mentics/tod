@@ -372,11 +372,15 @@ pub fn classify(source: Source, error: &str) -> Classification {
 
     if source == Source::Agent {
         if let Some(refused) = not_offered(error) {
+            let provider_key = match refused.host.to_lowercase().as_str() {
+                "codex" => "openai".to_string(),
+                host => host.to_string(),
+            };
             return Classification {
                 kind: Kind::Provider,
                 signature: format!(
                     "provider:not_offered:{}:{}:{}",
-                    refused.host.to_lowercase(), refused.what, refused.value.to_lowercase()
+                    provider_key, refused.what, refused.value.to_lowercase()
                 ),
                 summary: format!(
                     "{} does not offer {} `{}` (a launch or failover setting is wrong)",
@@ -484,6 +488,9 @@ mod tests {
         let class = classify(Source::Agent, error);
         assert_eq!(class.kind, Kind::Provider);
         assert_eq!(class.signature, "provider:not_offered:openai:model:gpt-5.6-sol");
+        let renamed = classify(Source::Agent, &error.replace("OpenAI", "Codex"));
+        assert_eq!(renamed.signature, class.signature);
+        assert!(renamed.summary.starts_with("Codex"));
         assert!(class.summary.contains("gpt-5.6-sol"), "{}", class.summary);
         assert_eq!(not_offered(&format!("{error}; it offers: a, b|1796272200000")).unwrap().value, "gpt-5.6-sol");
         assert!(not_offered("the agent does not offer the model asked for; it keeps its own").is_none());

@@ -340,6 +340,7 @@ impl SettingField {
 }
 
 const PLATFORM_ORDER: [AgentPlatform; 4] = [AgentPlatform::Claude, AgentPlatform::Cursor, AgentPlatform::OpenAi, AgentPlatform::Google];
+const ORDERABLE_PROVIDERS: [AgentPlatform; 2] = [AgentPlatform::Claude, AgentPlatform::OpenAi];
 /// Platform, model, effort — the dropdowns in one agent role row.
 const AGENT_ROW_COLUMNS: usize = 3;
 /// The fields edited as text, each in its own input (`SettingsView::text_input`).
@@ -452,6 +453,8 @@ impl AgentRoleSelects {
 pub struct SettingsView {
     paths: TodPaths,
     settings: TodSettings,
+    provider_order_status: Option<SharedString>,
+    provider_order_generation: u64,
     log_dir_display: SharedString,
     terminal_program_input: Entity<InputState>,
     visual_design_browser_input: Entity<InputState>,
@@ -553,7 +556,8 @@ impl SettingsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, fleet: Arc<tod_store::fleet::FleetStore>) -> Self {
         let paths = TodPaths::discover().expect("failed to resolve tod paths");
         let presets_root = paths.data_root().to_path_buf();
-        let settings = TodSettings::load(&paths).expect("failed to load tod settings");
+        let settings = TodSettings::load_for_fleet(&paths.settings_path(), fleet.paths().root())
+            .expect("failed to load tod settings");
         let log_dir_display = SharedString::from(
             logging::absolute_log_dir(&paths.log_dir())
                 .display()
@@ -784,6 +788,8 @@ impl SettingsView {
         Self {
             paths,
             settings,
+            provider_order_status: None,
+            provider_order_generation: 0,
             log_dir_display,
             terminal_program_input,
             visual_design_browser_input,
@@ -2024,10 +2030,10 @@ impl SettingsView {
         .detach();
     }
 
-    fn flush_save(&mut self, cx: &mut Context<Self>) {
+    fn flush_save(&mut self, cx: &mut Context<Self>) -> bool {
         if let Err(err) = self.settings.save(&self.paths) {
             tracing::error!("failed to save settings: {err:#}");
-            return;
+            return false;
         }
         if let Err(err) = self.settings.sync_treehouse_config(&self.paths) {
             tracing::warn!("failed to sync treehouse config: {err:#}");
@@ -2039,6 +2045,71 @@ impl SettingsView {
         for key in std::mem::take(&mut self.pending_changed_keys) {
             crate::ui::journey::record_settings_changed(cx, key, "");
         }
+        cx.notify();
+        true
+    }
+
+    fn provider_order(&self) -> Vec<AgentPlatform> {
+        self.settings.agent_provider_order.clone().unwrap_or_else(|| {
+            let mut order = ORDERABLE_PROVIDERS.to_vec();
+            if self.settings.platform_for(AgentRole::Default) == AgentPlatform::OpenAi {
+                order.swap(0, 1);
+            }
+            order
+        })
+    }
+
+    fn save_provider_order(&mut self, order: Vec<AgentPlatform>, cx: &mut Context<Self>) {
+        let previous = self.settings.agent_provider_order.replace(order);
+        // Provider removal takes effect as soon as it is saved.
+        let fleet_settings = self.fleet.paths().root().join(tod_store::paths::SETTINGS_FILE);
+        let saved = if fleet_settings == self.paths.settings_path() {
+            self.pending_changed_keys.push("agent_provider_order".into());
+            let saved = self.flush_save(cx);
+            if !saved {
+                self.pending_changed_keys.pop();
+            }
+            saved
+        } else {
+            let result = TodSettings::load_from_path(&fleet_settings).and_then(|mut settings| {
+                settings.agent_provider_order = self.settings.agent_provider_order.clone();
+                settings.save_to_path(&fleet_settings)
+            });
+            match result {
+                Ok(()) => {
+                    crate::ui::journey::record_settings_changed(cx, "agent_provider_order", "");
+                    true
+                }
+                Err(err) => {
+                    tracing::error!("failed to save the fleet provider order: {err:#}");
+                    false
+                }
+            }
+        };
+        if !saved {
+            self.settings.agent_provider_order = previous;
+            self.provider_order_status = Some("Could not save the provider order.".into());
+            cx.notify();
+            return;
+        }
+        self.provider_order_generation = self.provider_order_generation.wrapping_add(1);
+        let generation = self.provider_order_generation;
+        self.provider_order_status = Some("Updating any cloud agents…".into());
+        let fleet = self.fleet.clone();
+        let root = self.paths.data_root().to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move {
+                tod_core::cloud_sync::refresh_cloud_agent_settings(&fleet, &root)
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.provider_order_generation == generation {
+                    this.provider_order_status = result.err().map(|err| {
+                        format!("Saved locally. Could not update all cloud agents: {err:#}").into()
+                    });
+                    cx.notify();
+                }
+            });
+        }).detach();
         cx.notify();
     }
 
@@ -2604,7 +2675,7 @@ impl SettingsView {
     ) -> impl IntoElement {
         match self.active_section {
             SettingsSection::Agents => {
-                let mut rows = v_flex().gap_1();
+                let mut rows = v_flex().gap_1().child(provider_order_editor(cx, self, theme));
                 for role in AgentRole::ALL {
                     rows = rows.child(agent_role_row(cx, self, role, theme));
                 }
@@ -3285,6 +3356,87 @@ const AGENT_ROLE_LABEL_WIDTH: f32 = 130.0;
 const AGENT_PLATFORM_SELECT_WIDTH: f32 = 110.0;
 const AGENT_LAUNCH_SELECT_WIDTH: f32 = 160.0;
 
+fn provider_order_editor(
+    cx: &mut Context<SettingsView>,
+    view: &SettingsView,
+    theme: &gpui_component::Theme,
+) -> impl IntoElement {
+    let order = view.provider_order();
+    let configured = view.settings.agent_provider_order.is_some();
+    let mut rows = v_flex()
+        .gap_2()
+        .px_3()
+        .py_3()
+        .child(div().text_sm().font_semibold().child("Provider order"))
+        .child(div().text_sm().text_color(theme.muted_foreground).child(
+            "TOD tries enabled providers from top to bottom as usage limits are reached. Remove a provider to keep TOD from using it.",
+        ));
+    if order.is_empty() {
+        rows = rows.child(div().text_sm().child("Agent turns are disabled until you add a provider."));
+    }
+    for (index, provider) in order.iter().copied().enumerate() {
+        let mut row = h_flex()
+            .gap_1()
+            .items_center()
+            .child(div().flex_1().text_sm().child(provider.label()));
+        for (delta, label) in [(-1, "Move up"), (1, "Move down")] {
+            let target = index.checked_add_signed(delta).filter(|target| *target < order.len());
+            row = row.child(
+                Button::new(SharedString::from(format!("provider-{index}-{delta}")))
+                    .label(label)
+                    .disabled(target.is_none())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut order = this.provider_order();
+                        if let Some(index) = order.iter().position(|entry| *entry == provider)
+                            && let Some(target) = index.checked_add_signed(delta).filter(|target| *target < order.len())
+                        {
+                            order.swap(index, target);
+                            this.save_provider_order(order, cx);
+                        }
+                    })),
+            );
+        }
+        rows = rows.child(row.child(
+            Button::new(SharedString::from(format!("provider-{index}-remove")))
+                .label("Remove")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut order = this.provider_order();
+                    order.retain(|entry| *entry != provider);
+                    this.save_provider_order(order, cx);
+                })),
+        ));
+    }
+    let mut actions = h_flex().gap_2();
+    for provider in ORDERABLE_PROVIDERS {
+        if !order.contains(&provider) {
+            actions = actions.child(
+                Button::new(SharedString::from(format!("add-provider-{}", provider.label())))
+                    .label(SharedString::from(format!("Add {}", provider.label())))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut order = this.provider_order();
+                        if !order.contains(&provider) {
+                            order.push(provider);
+                            this.save_provider_order(order, cx);
+                        }
+                    })),
+            );
+        }
+    }
+    if !configured {
+        actions = actions.child(Button::new("enable-provider-order").label("Use this order")
+            .on_click(cx.listener(|this, _, _, cx| this.save_provider_order(this.provider_order(), cx))));
+    }
+    rows.child(actions).when_some(view.provider_order_status.clone(), |rows, status| {
+        rows.child(div().text_sm().whitespace_normal().child(status))
+    }).child(
+        div().text_sm().text_color(theme.muted_foreground).child(if configured {
+            "The agent settings below supply model and effort preferences. TOD translates them when it changes providers."
+        } else {
+            "Apply the order to both agent roles by using it or editing the list."
+        }),
+    )
+}
+
 /// One line per agent role: label, then platform / model / effort.
 fn agent_role_row(
     cx: &mut Context<SettingsView>,
@@ -3317,7 +3469,7 @@ fn agent_role_row(
         )
         .child(select_control(
             &selects.platform,
-            "Platform",
+            if view.settings.agent_provider_order.is_some() { "Model catalog" } else { "Platform" },
             AGENT_PLATFORM_SELECT_WIDTH,
             row_selected && view.selected_agent_column == 0,
             theme,
