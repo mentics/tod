@@ -500,16 +500,24 @@ fn shipping_observation(
                 standing.push(format!("{label} released in {}", release.tag));
                 evidence.push(release.url);
             }
+            Ok(Inclusion::Deployed(deploy)) => {
+                standing.push(format!("{label} deployed in {}", deploy.sha));
+                evidence.push(deploy.url);
+            }
             Ok(Inclusion::Pending) => {
                 standing.push(format!("{label} merged, no release names it yet"));
                 pending.get_or_insert_with(|| format!("a release whose notes name {}", pr.url));
+            }
+            Ok(Inclusion::PendingDeploy) => {
+                standing.push(format!("{label} merged, waiting for production deploy"));
+                pending.get_or_insert_with(|| format!("a production deploy that includes {}", pr.url));
             }
             Err(cause) => {
                 return github_failure(
                     metadata,
                     field,
                     GithubOperation::Releases,
-                    format!("releases of {label} not readable: {cause}"),
+                    format!("shipping status of {label} not readable: {cause}"),
                 );
             }
         }
@@ -1102,6 +1110,7 @@ mod tests {
                 title: "A task change".into(),
                 merged: self.merged,
                 merged_at: Some("2026-11-20T12:00:00Z".into()),
+                merge_commit_sha: None,
             })
         }
 

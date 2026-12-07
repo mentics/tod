@@ -546,6 +546,7 @@ fn finished_merge() -> tod_store::github::PrMerge {
         title: "Mock change".into(),
         merged: true,
         merged_at: Some("2026-03-01T00:00:00Z".into()),
+        merge_commit_sha: None,
     }
 }
 
@@ -2486,6 +2487,7 @@ impl crate::pr_readiness::PrFeed for AfterReview {
             title: if pr.pr_number == 7 { "Apply the infra change" } else { "Add the widget" }.into(),
             merged,
             merged_at: merged.then(|| "2026-03-01T00:00:00Z".to_string()),
+            merge_commit_sha: None,
         })
     }
 
@@ -5901,7 +5903,7 @@ impl crate::pr_readiness::PrFeed for FailingCheckFeed {
 
     }
     fn merge(&self, _: &tod_store::github::NodePr) -> Result<tod_store::github::PrMerge, String> {
-        Ok(tod_store::github::PrMerge { title: "t".into(), merged: false, merged_at: None })
+        Ok(tod_store::github::PrMerge { title: "t".into(), merged: false, merged_at: None, merge_commit_sha: None })
     }
 
     fn snapshot(&self, _: &tod_store::github::NodePr) -> Result<tod_store::github::PrSnapshot, String> {

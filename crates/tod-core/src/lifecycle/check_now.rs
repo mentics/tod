@@ -120,12 +120,16 @@ pub fn check_now(fleet: &FleetStore, node: Uuid, data_root: &std::path::Path) ->
         Err(err) => return Err(err),
     };
     let from = current_state(fleet, node)?;
-    // `pr_draft` reads GitHub before the gate, as the autopilot's
-    // `hold_for_github` does: a draft waiting for a person to mark it ready
-    // and review it is not advanced past.
-    let mut github = if from == "pr_draft" { Some(check_github(fleet, node, data_root, &from)?) } else { None };
+    // Check GitHub before advancing past a draft or the release wait, as
+    // the autopilot does.
+    let mut github = if matches!(from.as_str(), "pr_draft" | "merged") {
+        Some(check_github(fleet, node, data_root, &from)?)
+    } else {
+        None
+    };
     let mut held = match &github {
         Some(GithubCheck::Waiting { what, .. }) => Some(what.clone()),
+        Some(GithubCheck::Unreadable(why)) if from == "merged" => Some(why.clone()),
         // The autopilot's babysitter gives the agent this before the gate.
         Some(GithubCheck::Feedback { what }) => Some(format!("the pull request needs the agent: {what}")),
         _ => None,

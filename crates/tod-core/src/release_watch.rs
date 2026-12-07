@@ -1,4 +1,4 @@
-//! Which published release carries a merged pull request.
+//! Which production deploy or published release carries a merged pull request.
 //!
 //! A node in `merged` waits for its change to be released
 //! (`crate::autopilot`, "Waiting on GitHub"). The next release is not assumed
@@ -6,15 +6,19 @@
 //! Instead the release notes are searched, since the project's notes list the
 //! pull requests' titles (GitHub's generated notes also link each pull
 //! request by number). A release counts only if it was published after the
-//! pull request was merged. Pure: the caller reads GitHub.
+//! pull request was merged. The deploy policy checks the actual checkout's
+//! ancestry through the same GitHub feed.
 
 use chrono::{DateTime, FixedOffset};
-use tod_store::github::{NodePr, PrMerge, Release};
+use tod_store::RepoProfile;
+use tod_store::github::{NodePr, PrMerge, ProductionDeploy, Release};
 
 pub(crate) enum Inclusion {
     MergedWithoutRelease,
     Published(Release),
+    Deployed(ProductionDeploy),
     Pending,
+    PendingDeploy,
 }
 
 /// Check release policy and evidence for one merged change.
@@ -22,16 +26,22 @@ pub(crate) fn inclusion(
     feed: &dyn crate::pr_readiness::PrFeed,
     pr: &NodePr,
     merge: &PrMerge,
-    profile: tod_store::RepoProfile,
+    profile: RepoProfile,
 ) -> Result<Inclusion, String> {
-    if profile == tod_store::RepoProfile::Merge {
-        return Ok(Inclusion::MergedWithoutRelease);
+    match profile {
+        RepoProfile::Merge => Ok(Inclusion::MergedWithoutRelease),
+        RepoProfile::Deploy => Ok(match feed.deployment_carrying(pr, merge)? {
+            Some(deploy) => Inclusion::Deployed(deploy),
+            None => Inclusion::PendingDeploy,
+        }),
+        RepoProfile::Release => {
+            let releases = feed.releases(pr, merge)?;
+            Ok(match release_carrying(pr, merge, &releases) {
+                Some(release) => Inclusion::Published(release.clone()),
+                None => Inclusion::Pending,
+            })
+        }
     }
-    let releases = feed.releases(pr, merge)?;
-    Ok(match release_carrying(pr, merge, &releases) {
-        Some(release) => Inclusion::Published(release.clone()),
-        None => Inclusion::Pending,
-    })
 }
 
 /// The newest release in `releases` (newest first, as GitHub lists them)
@@ -91,7 +101,7 @@ mod tests {
     }
 
     fn merge(at: Option<&str>) -> PrMerge {
-        PrMerge { title: "Add the widget".into(), merged: true, merged_at: at.map(str::to_string) }
+        PrMerge { title: "Add the widget".into(), merged: true, merged_at: at.map(str::to_string), merge_commit_sha: None }
     }
 
     fn release(tag: &str, published: &str, body: &str) -> Release {
@@ -148,7 +158,7 @@ mod tests {
 
     #[test]
     fn an_empty_title_matches_nothing_by_itself() {
-        let m = PrMerge { title: "  ".into(), merged: true, merged_at: None };
+        let m = PrMerge { title: "  ".into(), merged: true, merged_at: None, merge_commit_sha: None };
         assert!(release_carrying(&pr(), &m, &[release("a", "2026-03-02T00:00:00Z", "anything")]).is_none());
     }
 }

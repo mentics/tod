@@ -852,16 +852,12 @@ person's review:
 
 - **`approved`** — until every linked pull request is merged. The run ends as
   `Outcome::Waiting` with an `event` wait on `github:pr:<n>:merged`.
-- **`merged`** — before the phase agent runs, until a published release's
-  notes name each linked pull request. The wait is on
-  `github:release:published`. The next release is not assumed to include the
-  change (a cherry-pick or another release branch breaks that), so the notes
-  are searched (`release_watch::release_carrying`): the pull request's title
-  (case and spacing ignored), its link, or its `#number`, in a release
-  published after the merge. Drafts and pre-releases do not count. The phase
-  agent then runs with the release already out and records its evidence. A
-  node with no linked pull request waits for nothing: its phase agent drives
-  the release.
+- **`merged`** — before the phase agent runs, until each linked pull request
+  meets its [repository's shipping policy](repo-profiles.md). For a published
+  release, TOD looks for the PR's title, link, or number in notes published
+  after the merge. For a deploy, TOD checks the actual checkout of a successful
+  production workflow run for the PR's merge commit. The phase agent then
+  records the evidence. With no linked PR, the phase agent drives the release.
 
 When a node has several pull requests the wait lists where each stands
 (`acme/app#42 released in v1.4.2; acme/infra#7 merged, no release names it

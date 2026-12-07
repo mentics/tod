@@ -3,7 +3,7 @@
 //! Once a pull request is approved, a person merges it, and some time after
 //! that a release carries it; neither is work for an agent. So in `approved`
 //! the run ends as [`Outcome::Waiting`] until every linked pull request is
-//! merged, and in `merged` until a published release's notes name each one
+//! merged, and in `merged` until each meets its repository's shipping policy
 //! (`crate::release_watch`). The wait is an `event` wait, like the one for a
 //! person's review: its deadline is the next scheduled look
 //! (`crate::wait_cadence`), which the scheduler wakes the node at, and a
@@ -503,7 +503,7 @@ fn look_at_github(
             feed.as_ref(), pr, &merge, lifecycle_settings.profile_for(&pr.owner, &pr.repo),
         ) {
             Ok(inclusion) => inclusion,
-            Err(err) => return Ok(GithubCheck::Unreadable(format!("releases of {label} not readable: {err}"))),
+            Err(err) => return Ok(GithubCheck::Unreadable(format!("shipping status of {label} not readable: {err}"))),
         };
         match inclusion {
             Inclusion::MergedWithoutRelease => {
@@ -513,9 +513,17 @@ fn look_at_github(
                 tracing::info!(%node, pr = %pr.url, tag = %release.tag, "release found");
                 standing.push(format!("{label} released in {}", release.tag));
             }
+            Inclusion::Deployed(deploy) => {
+                tracing::info!(%node, pr = %pr.url, run = %deploy.url, sha = %deploy.sha, "production deploy found");
+                standing.push(format!("{label} deployed in {}", deploy.sha));
+            }
             Inclusion::Pending => {
                 standing.push(format!("{label} merged, no release names it yet"));
                 pending.get_or_insert((pr, format!("a release whose notes name {}", pr.url)));
+            }
+            Inclusion::PendingDeploy => {
+                standing.push(format!("{label} merged, waiting for production deploy"));
+                pending.get_or_insert((pr, format!("a production deploy that includes {}", pr.url)));
             }
         }
     }

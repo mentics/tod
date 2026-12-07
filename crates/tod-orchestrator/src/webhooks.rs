@@ -477,9 +477,10 @@ fn merge_seen(conn: &Connection, node: Uuid, pr: &NodePr) -> PrMerge {
             title: s(&payload, &["pull_request", "title"]).unwrap_or("").to_string(),
             merged: true,
             merged_at: s(&payload, &["pull_request", "merged_at"]).map(str::to_string),
+            merge_commit_sha: None,
         })
     });
-    found.unwrap_or(PrMerge { title: String::new(), merged: true, merged_at: None })
+    found.unwrap_or(PrMerge { title: String::new(), merged: true, merged_at: None, merge_commit_sha: None })
 }
 
 /// Routes `event` (raw `payload`) across every user; returns what it did.

@@ -2046,7 +2046,91 @@ impl Github {
             title: raw.title,
             merged: raw.merged.unwrap_or(false) || raw.merged_at.is_some(),
             merged_at: raw.merged_at,
+            merge_commit_sha: raw.merge_commit_sha,
         })
+    }
+
+    /// Find a successful production workflow attempt that deployed this merge.
+    pub fn deployment_carrying(&self, pr: &NodePr, merge: &PrMerge) -> Result<Option<ProductionDeploy>, GithubError> {
+        let base = merge.merge_commit_sha.as_deref().filter(|sha| is_full_sha(sha))
+            .ok_or_else(|| GithubError::Api(format!("{} has no merge commit SHA", pr.url)))?;
+        let merged_at = merge.merged_at.as_deref().and_then(github_time)
+            .ok_or_else(|| GithubError::Api(format!("{} has no merge timestamp", pr.url)))?;
+        let repo = format!("/repos/{}/{}", pr.owner, pr.repo);
+        let mut unreadable = None;
+        for page in 1..=10 {
+            let runs: DeployRuns = self.get_json(&format!(
+                "{repo}/actions/workflows/deploy.yaml/runs?status=success&per_page=100&page={page}"
+            ))?;
+            let full = runs.workflow_runs.len() == 100;
+            for run in runs.workflow_runs {
+                if run.conclusion != "success" || run.updated_at < merged_at {
+                    continue;
+                }
+                match self.deploy_attempt_sha(&repo, &run, merged_at) {
+                    Ok(Some(sha)) => {
+                        let includes_merge = if sha.eq_ignore_ascii_case(base) {
+                            true
+                        } else {
+                            let compare: CommitAncestry = self.get_json(&format!(
+                                "{repo}/compare/{base}...{sha}?per_page=1"
+                            ))?;
+                            matches!(compare.status.as_str(), "ahead" | "identical")
+                        };
+                        if includes_merge {
+                            return Ok(Some(ProductionDeploy { sha, url: run.html_url }));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => { unreadable.get_or_insert(err); }
+                }
+            }
+            if !full {
+                return unreadable.map_or(Ok(None), Err);
+            }
+        }
+        Err(unreadable.unwrap_or_else(|| GithubError::Api(format!("{repo}: deploy run search reached GitHub's result limit"))))
+    }
+
+    fn deploy_attempt_sha(
+        &self,
+        repo: &str,
+        run: &DeployRun,
+        merged_at: chrono::DateTime<chrono::FixedOffset>,
+    ) -> Result<Option<String>, GithubError> {
+        let response: DeployJobs = self.get_json(&format!(
+            "{repo}/actions/runs/{}/attempts/{}/jobs?per_page=100", run.id, run.run_attempt
+        ))?;
+        let mut deployed = response.jobs.iter().filter(|job| {
+            job.conclusion.as_deref() == Some("success") && job.steps.iter().any(|step| {
+                step.name == "Deploy" && step.conclusion.as_deref() == Some("success")
+            })
+        });
+        let Some(job) = deployed.next() else { return Ok(None) };
+        if deployed.next().is_some() || response.total_count > response.jobs.len() {
+            return Err(GithubError::Api(format!("{}: expected one successful production deploy job", run.html_url)));
+        }
+        let completed_at = job.completed_at
+            .ok_or_else(|| GithubError::Api(format!("{}: deploy job has no completion time", run.html_url)))?;
+        if completed_at < merged_at {
+            return Ok(None);
+        }
+        let checkout_window = (|| {
+            let checkout = job.steps.iter().find(|step| {
+                step.name == "Checkout" && step.conclusion.as_deref() == Some("success")
+            })?;
+            let start = github_time(checkout.started_at.as_deref()?)?;
+            // The Jobs API gives seconds. The log includes fractional seconds.
+            let end = github_time(checkout.completed_at.as_deref()?)? + chrono::Duration::seconds(1);
+            Some((start, end))
+        })();
+        if let Some((start, end)) = checkout_window {
+            let log = self.get_text(&format!("{repo}/actions/jobs/{}/logs", job.id), LOG_LIMIT_BYTES)?;
+            if let Some(sha) = checkout_sha(&log, start, end) {
+                return Ok(Some(sha));
+            }
+        }
+        Err(GithubError::Api(format!("{}: could not verify the production checkout SHA", run.html_url)))
     }
 
     /// The repository's published releases, newest first. Drafts and
@@ -2268,6 +2352,81 @@ pub struct PrMerge {
     pub merged: bool,
     /// When it was merged (RFC 3339).
     pub merged_at: Option<String>,
+    pub merge_commit_sha: Option<String>,
+}
+
+/// Evidence that a commit was deployed by the production workflow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductionDeploy {
+    pub sha: String,
+    pub url: String,
+}
+
+#[derive(Deserialize)]
+struct DeployRuns {
+    workflow_runs: Vec<DeployRun>,
+}
+
+#[derive(Deserialize)]
+struct DeployRun {
+    id: u64,
+    run_attempt: u32,
+    conclusion: String,
+    updated_at: chrono::DateTime<chrono::FixedOffset>,
+    html_url: String,
+}
+
+#[derive(Deserialize)]
+struct DeployJobs {
+    total_count: usize,
+    jobs: Vec<DeployJob>,
+}
+
+#[derive(Deserialize)]
+struct DeployJob {
+    id: u64,
+    conclusion: Option<String>,
+    completed_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+    steps: Vec<JobStepRaw>,
+}
+
+#[derive(Deserialize)]
+struct CommitAncestry {
+    status: String,
+}
+
+fn github_time(value: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_rfc3339(value).ok()
+}
+
+fn is_full_sha(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The final commit printed by actions/checkout, within the Checkout step only.
+fn checkout_sha(
+    log: &str,
+    start: chrono::DateTime<chrono::FixedOffset>,
+    end: chrono::DateTime<chrono::FixedOffset>,
+) -> Option<String> {
+    let mut after_command = false;
+    for line in log.lines() {
+        let Some((time, message)) = line.split_once(' ') else { continue };
+        let Some(time) = github_time(time) else { continue };
+        if time >= end {
+            break;
+        }
+        if time < start {
+            continue;
+        }
+        let message = strip_ansi(message);
+        let message = message.trim();
+        if after_command && is_full_sha(message) {
+            return Some(message.to_string());
+        }
+        after_command = message.starts_with("[command]") && message.ends_with("git log -1 --format=%H");
+    }
+    None
 }
 
 /// A published GitHub release.
@@ -2288,6 +2447,7 @@ struct PrMergeRaw {
     title: String,
     merged: Option<bool>,
     merged_at: Option<String>,
+    merge_commit_sha: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -4181,6 +4341,36 @@ mod tests {
     fn client(url: &str, delays: &[u64]) -> Github {
         let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
         Github::with_agent(GithubAuth::Token("t".into()), agent, url).with_retry_delays(delays)
+    }
+
+    #[test]
+    fn deployment_carrying_checks_the_checkout_from_the_successful_attempt() {
+        const RUNS: &str = r#"{"workflow_runs":[
+            {"id":1,"run_attempt":2,"conclusion":"success","updated_at":"2026-12-07T19:00:00Z","html_url":"https://example.test/runs/1"}
+        ]}"#;
+        const JOBS: &str = r#"{"total_count":1,"jobs":[
+            {"id":2,"conclusion":"success","completed_at":"2026-12-07T18:59:59Z","steps":[
+                {"name":"Checkout","conclusion":"success","started_at":"2026-12-07T18:56:00Z","completed_at":"2026-12-07T18:56:01Z"},
+                {"name":"Deploy","conclusion":"success"}
+            ]}
+        ]}"#;
+        const LOG: &str = concat!(
+            "2026-12-07T18:56:01.9770491Z [command]/usr/bin/git log -1 --format=%H\n",
+            "2026-12-07T18:56:01.9789204Z aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+        );
+        let pr = NodePr::new("cofactr", "ui", 7);
+        let merge = PrMerge {
+            title: "A merged change".into(),
+            merged: true,
+            merged_at: Some("2026-12-07T18:00:00Z".into()),
+            merge_commit_sha: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
+        };
+        for (compare, ships) in [(r#"{"status":"ahead"}"#, true), (r#"{"status":"diverged"}"#, false)] {
+            let (url, handle) = serve_canned(vec![("200 OK", RUNS), ("200 OK", JOBS), ("200 OK", LOG), ("200 OK", compare)]);
+            let deploy = client(&url, &[]).deployment_carrying(&pr, &merge).unwrap();
+            handle.join().unwrap();
+            assert_eq!(deploy.map(|deploy| deploy.url), ships.then(|| "https://example.test/runs/1".to_string()));
+        }
     }
 
     #[test]

@@ -232,7 +232,7 @@ pub struct LifecycleSettings {
     pub quick_fix_turns: u32,
     /// How each repository ships (`doc/lifecycle/repo-profiles.md`). The
     /// first entry that matches a pull request's repository applies; a
-    /// repository nothing matches uses [`RepoProfile::Release`].
+    /// repository without an entry uses its built-in profile.
     #[serde(default)]
     pub repo_profiles: Vec<RepoProfileSetting>,
 }
@@ -256,7 +256,13 @@ impl LifecycleSettings {
             .iter()
             .find(|entry| entry.matches(owner, repo))
             .map(|entry| entry.profile)
-            .unwrap_or_default()
+            .unwrap_or_else(|| {
+                if owner.eq_ignore_ascii_case("Cofactr") && repo.eq_ignore_ascii_case("ui") {
+                    RepoProfile::Deploy
+                } else {
+                    RepoProfile::Release
+                }
+            })
     }
 }
 
@@ -265,12 +271,14 @@ impl LifecycleSettings {
 #[serde(rename_all = "kebab-case")]
 pub enum RepoProfile {
     /// A published GitHub release whose notes name the pull request carries
-    /// the change out. The behavior of every repository not listed.
+    /// the change out. The default for repositories without a built-in deployment policy.
     #[default]
     Release,
     /// Merging is shipping: the repository publishes no releases, so a
     /// merged pull request waits for nothing.
     Merge,
+    /// A successful production run of deploy.yaml included the merge commit.
+    Deploy,
 }
 
 /// One `repo_profiles` entry: which repositories, and how they ship.
@@ -289,7 +297,7 @@ impl RepoProfileSetting {
         for entry in text.split(',').map(str::trim).filter(|e| !e.is_empty()) {
             let (repo, profile) = entry
                 .split_once('=')
-                .ok_or_else(|| format!("\"{entry}\": write it as owner/repo=release or owner/repo=merge"))?;
+                .ok_or_else(|| format!("\"{entry}\": write it as owner/repo=release, owner/repo=merge, or owner/repo=deploy"))?;
             let repo = repo.trim();
             let valid_repo = repo == "*"
                 || repo.split_once('/').is_some_and(|(o, r)| {
@@ -301,7 +309,8 @@ impl RepoProfileSetting {
             let profile = match profile.trim().to_lowercase().as_str() {
                 "release" => RepoProfile::Release,
                 "merge" => RepoProfile::Merge,
-                other => return Err(format!("unknown profile \"{other}\" (release or merge)")),
+                "deploy" => RepoProfile::Deploy,
+                other => return Err(format!("unknown profile \"{other}\" (release, merge, or deploy)")),
             };
             out.push(Self { repo: repo.to_string(), profile });
         }
@@ -314,6 +323,7 @@ impl RepoProfileSetting {
             let profile = match e.profile {
                 RepoProfile::Release => "release",
                 RepoProfile::Merge => "merge",
+                RepoProfile::Deploy => "deploy",
             };
             format!("{}={profile}", e.repo)
         };
@@ -1830,9 +1840,13 @@ mod tests {
 
     #[test]
     fn repo_profiles_round_trip_through_the_settings_text() {
-        let list = RepoProfileSetting::parse_list("acme/infra = merge, acme/* = release, *=merge").unwrap();
-        assert_eq!(list.len(), 3);
-        assert_eq!(RepoProfileSetting::format_list(&list), "acme/infra=merge, acme/*=release, *=merge");
+        let list = RepoProfileSetting::parse_list("acme/ui=deploy, acme/infra = merge, acme/* = release, *=merge").unwrap();
+        assert_eq!(list.len(), 4);
+        assert_eq!(RepoProfileSetting::format_list(&list), "acme/ui=deploy, acme/infra=merge, acme/*=release, *=merge");
+        let defaults = LifecycleSettings::default();
+        assert_eq!(defaults.profile_for("cofactr", "UI"), RepoProfile::Deploy);
+        assert_eq!(defaults.profile_for("Cofactr", "kb"), RepoProfile::Release);
+        assert_eq!(defaults.profile_for("Cofactr", "flagship"), RepoProfile::Release);
         assert!(RepoProfileSetting::parse_list("").unwrap().is_empty());
         assert!(RepoProfileSetting::parse_list("acme/infra").is_err());
         assert!(RepoProfileSetting::parse_list("acme/infra=atlantis").is_err());

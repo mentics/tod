@@ -40,7 +40,7 @@ impl PrFeed for Github {
         Err("not read here".into())
     }
     fn merge(&self, _: &NodePr) -> Result<PrMerge, String> {
-        Ok(PrMerge { title: "Add ingest".into(), merged: true, merged_at: Some("2026-03-01T00:00:00Z".into()) })
+        Ok(PrMerge { title: "Add ingest".into(), merged: true, merged_at: Some("2026-03-01T00:00:00Z".into()), merge_commit_sha: None })
     }
     fn releases(&self, _: &NodePr, _merge: &PrMerge) -> Result<Vec<Release>, String> {
         Ok(self

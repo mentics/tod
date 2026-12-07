@@ -2770,6 +2770,13 @@ pub trait PrFeed: Send + Sync {
     fn releases(&self, _pr: &tod_store::github::NodePr, _merge: &tod_store::github::PrMerge) -> Result<Vec<tod_store::github::Release>, String> {
         Err("this feed does not read releases".to_string())
     }
+    fn deployment_carrying(
+        &self,
+        _pr: &tod_store::github::NodePr,
+        _merge: &tod_store::github::PrMerge,
+    ) -> Result<Option<tod_store::github::ProductionDeploy>, String> {
+        Err("this feed does not read production deploys".to_string())
+    }
     /// The pull request's review threads as they are now, never cached: what
     /// a review just posted became.
     fn threads(&self, pr: &tod_store::github::NodePr) -> Result<Vec<tod_store::github::ReviewThread>, String> {
@@ -2948,6 +2955,14 @@ impl PrFeed for GithubFeed {
         merge: &tod_store::github::PrMerge,
     ) -> Result<Vec<tod_store::github::Release>, String> {
         self.0.list_releases(&pr.owner, &pr.repo, merge.merged_at.as_deref()).map_err(|err| err.to_string())
+    }
+
+    fn deployment_carrying(
+        &self,
+        pr: &tod_store::github::NodePr,
+        merge: &tod_store::github::PrMerge,
+    ) -> Result<Option<tod_store::github::ProductionDeploy>, String> {
+        self.0.deployment_carrying(pr, merge).map_err(|err| err.to_string())
     }
 
     fn snapshot(&self, pr: &tod_store::github::NodePr) -> Result<PrSnapshot, String> {

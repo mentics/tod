@@ -1,26 +1,28 @@
 # Repository lifecycle profiles
 
-Status: partly built. `lifecycle.repo_profiles` (`tod_store::settings`,
-`RepoProfile` = `release` | `merge`) is read by `autopilot::github_wait`, so a
-`merge` repository's pull request never waits for a release. Editing it in
-Settings → Lifecycle ("How repositories ship", a text field of `owner/repo=profile`) is built; the profile trait and `atlantis` are not.
+A repository profile controls when a merged pull request counts as shipped.
+Both the default lifecycle and saved workflows use this policy.
 
-The lifecycle assumes one way of shipping: PR, human review, merge, then a
-GitHub release that names the PR. Some repositories ship differently. The
-first alternative is an infrastructure repository applied with Atlantis,
-where the change is applied *before* it merges. A **profile** says how a
-repository ships; the default profile is today's behavior, unchanged.
+- `release` looks for a published GitHub release whose notes name the pull request.
+- `merge` considers the change shipped at merge.
+- `deploy` looks for a successful production attempt of `deploy.yaml` with a
+  successful `Checkout` and `Deploy` in the same job. TOD reads the commit
+  printed by `actions/checkout` and checks whether it contains the PR's merge
+  commit. One run can ship many PRs. TOD checks on the next scheduled
+  GitHub look and links to the workflow run as evidence. GitHub Actions read
+  access and retained checkout logs are required for this check.
 
 ## Setting
 
 `tod.yml` gains a list keyed by GitHub `owner/repo`; edited in Settings →
-Lifecycle. A repository not listed uses `default`.
+Lifecycle. The built-in profile for `Cofactr/ui` is `deploy`. Other
+repositories default to `release`. An explicit matching entry takes precedence.
 
 ```yaml
 lifecycle:
   repo_profiles:
     - repo: acme/infra
-      profile: merge        # release (default) | merge | atlantis (design)
+      profile: merge        # release | merge | deploy
     - repo: acme/*          # `owner/repo`, `owner/*` or `*`; first match wins
       profile: release
 ```

@@ -20,6 +20,7 @@ impl crate::pr_readiness::PrFeed for BotFeed {
             title: "Fixture pull request".into(),
             merged: false,
             merged_at: None,
+            merge_commit_sha: None,
         })
     }
 }

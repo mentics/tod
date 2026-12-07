@@ -711,7 +711,7 @@ impl SettingsView {
         });
         let repo_profiles_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("owner/repo=merge, owner/*=release")
+                .placeholder("owner/repo=deploy, owner/*=release")
                 .default_value(RepoProfileSetting::format_list(&settings.lifecycle.repo_profiles))
         });
         let _repo_profiles_subscription = cx.subscribe(&repo_profiles_input, |this, _, event, cx| {
@@ -3117,7 +3117,7 @@ impl SettingsView {
                     "How repositories ship",
                     match &self.repo_profiles_error {
                         Some(why) => format!("Not saved: {why}."),
-                        None => "Comma-separated owner/repo=profile (also owner/* or *); the first match wins. release (default): a merged pull request waits for a published release naming it. merge: the repository publishes no releases, so merging is shipping.".to_string(),
+                        None => "Comma-separated owner/repo=profile (also owner/* or *); the first match wins. release: wait for a published release naming the pull request. deploy: wait for a successful deploy.yaml run that includes it. merge: merging is shipping. Cofactr/ui defaults to deploy, and other repositories default to release.".to_string(),
                     },
                     &self.repo_profiles_input,
                     theme,
