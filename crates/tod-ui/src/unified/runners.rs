@@ -58,10 +58,10 @@ enum Host {
 }
 
 impl Host {
-    fn start(&self, node: Uuid, renew_budget: bool) -> Result<(), String> {
+    fn start(&self, node: Uuid, renew_budget: bool, resume_at: Option<i64>) -> Result<(), String> {
         match self {
-            Host::Daemon(daemon) => daemon.runner_start(node, renew_budget).map_err(|e| format!("{e:#}")),
-            Host::Local(runners) => runners.start(node, renew_budget).map_err(|e| format!("{e:#}")),
+            Host::Daemon(daemon) => daemon.start_runner(node, renew_budget, resume_at).map_err(|e| format!("{e:#}")),
+            Host::Local(runners) => runners.start_requested(node, renew_budget, resume_at).map_err(|e| format!("{e:#}")),
         }
     }
 
@@ -216,6 +216,10 @@ impl NodeRunners {
     /// conversations is working on the node. The host starts it off this
     /// thread; a failure comes back as [`Self::error`].
     pub fn start(&mut self, node: Uuid, renew_budget: bool, cx: &mut Context<Self>) -> Result<(), String> {
+        self.start_requested(node, renew_budget, None, cx)
+    }
+
+    pub fn start_requested(&mut self, node: Uuid, renew_budget: bool, resume_at: Option<i64>, cx: &mut Context<Self>) -> Result<(), String> {
         if self.is_running(node) {
             return Ok(());
         }
@@ -228,7 +232,7 @@ impl NodeRunners {
         self.errors.remove(&node);
         let host = self.host.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { host.start(node, renew_budget) }).await;
+            let result = cx.background_executor().spawn(async move { host.start(node, renew_budget, resume_at) }).await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(err) = result {
                     this.errors.insert(node, err);

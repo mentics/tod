@@ -134,7 +134,12 @@ pub enum Command {
     /// The undo history, as the `value` (a list of `EntrySummary`).
     History,
     /// Start a node's runner, or continue its last run.
-    RunnerStart { node: Uuid, renew_budget: bool },
+    RunnerStart {
+        node: Uuid,
+        renew_budget: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_at: Option<i64>,
+    },
     /// Stop a node's run once the agent's turn ends.
     RunnerPause { node: Uuid },
     /// Read GitHub now, for a run waiting on it.

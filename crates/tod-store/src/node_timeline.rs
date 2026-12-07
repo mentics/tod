@@ -3,11 +3,12 @@
 //! The activity panel (`tod_ui::unified::panels::transcript`) interleaves them
 //! with the node's conversations, grouped by stay in a phase.
 //!
-//! One row per event, append-only. `detail` is JSON, shaped by `kind`:
+//! One row per event. `detail` is JSON or text, shaped by `kind`:
 //!
 //! - [`KIND_GATE`]: `Vec<`[`GateLine`]`>`, one per criterion the check read;
 //! - [`KIND_CHECKS`]: `Vec<`[`CommandResult`]`>`, one per command that ran;
 //! - [`KIND_PHASE`]: [`PhaseChange`], the state the node left;
+//! - [`KIND_RESUME`]: [`ResumeDetail`], updated as the requested run progresses;
 //! - [`KIND_NOTE`] and [`KIND_SEND_BACK`]: plain text, not JSON.
 //!
 //! Synced, so a cloud node's supervisor shows its work in the app; not in
@@ -25,6 +26,7 @@ pub const TABLE: &str = "node_timeline";
 pub const KIND_GATE: &str = "gate";
 pub const KIND_CHECKS: &str = "checks";
 pub const KIND_PHASE: &str = "phase";
+pub const KIND_RESUME: &str = "resume";
 /// A note the app left on the node's activity about something it did by
 /// itself (`tod_core::lost_work`): the title says what, the detail why.
 pub const KIND_NOTE: &str = "note";
@@ -83,6 +85,20 @@ pub struct PhaseChange {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeDetail {
+    pub steps: Vec<ResumeStep>,
+    pub outcome: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeStep {
+    pub label: String,
+    pub started_at: i64,
+    pub elapsed_ms: Option<i64>,
+    pub failed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimelineEntry {
     pub id: Uuid,
@@ -123,6 +139,10 @@ impl TimelineEntry {
     }
 
     pub fn phase_change(&self) -> Option<PhaseChange> {
+        serde_json::from_str(&self.detail).ok()
+    }
+
+    pub fn resume_detail(&self) -> Option<ResumeDetail> {
         serde_json::from_str(&self.detail).ok()
     }
 }

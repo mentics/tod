@@ -172,7 +172,9 @@ pub fn fetch_origin(repo: &Workdir) -> Result<()> {
     // A partial clone's connectivity check can ask the remote for an object
     // by id that a branch moved past meanwhile ("not our ref"); the objects
     // the first try did get are kept, so a second try normally succeeds.
-    let fetch = || run_git(repo, &["fetch", "--quiet", "--prune", REMOTE]);
+    let fetch = || crate::resume_activity::measure("git fetch --quiet --prune origin", || {
+        run_git(repo, &["fetch", "--quiet", "--prune", REMOTE])
+    });
     // A transient failure was already retried (with backoff) by `Workdir`, so
     // it is not tried a further two times here.
     fetch()
@@ -1164,7 +1166,7 @@ fn run_container_treehouse(dir: &Workdir, configured: Option<&str>, args: &[&str
     if !dir.is_remote() {
         bail!("not a container or sandbox directory: {dir}");
     }
-    let program = remote_treehouse(dir, configured)?.with_context(|| {
+    let program = crate::resume_activity::measure("Find Treehouse in the workspace", || remote_treehouse(dir, configured))?.with_context(|| {
         format!(
             "No `treehouse` on the PATH where {dir} is (tod looked with `sh -c` and `bash -lc`, never an \
              interactive shell): install it there, or give its path under Treehouse in the location (Locations)"
@@ -1182,7 +1184,17 @@ fn run_container_treehouse(dir: &Workdir, configured: Option<&str>, args: &[&str
         program.as_str(),
     ];
     all.extend_from_slice(args);
-    dir.output("sh", &all)
+    run_tracked_treehouse(args, || dir.output("sh", &all))
+}
+
+fn run_tracked_treehouse(
+    args: &[&str],
+    run: impl FnOnce() -> Result<std::process::Output>,
+) -> Result<std::process::Output> {
+    let step = crate::resume_activity::begin(format!("treehouse {}", args.join(" ")));
+    let result = run();
+    step.finish(!result.as_ref().is_ok_and(|output| output.status.success()));
+    result
 }
 
 /// Whether `repo` declares submodules. Talks to Docker for a container.
@@ -1217,12 +1229,9 @@ fn treehouse_get_lease(
         match repo {
             Workdir::Host(repo) => {
                 let invocation = TreehouseInvocation::resolve(settings, paths)?;
-                invocation
-                    .command()
-                    .current_dir(repo)
-                    .args(&args)
-                    .output()
-                    .context("spawn treehouse get --lease")
+                run_tracked_treehouse(&args, || {
+                    invocation.command().current_dir(repo).args(&args).output().context("spawn treehouse get --lease")
+                })
             }
             Workdir::Container { .. } | Workdir::Sandbox { .. } => {
                 run_container_treehouse(repo, configured, &args)
@@ -1456,7 +1465,9 @@ pub fn ensure_worktree(
     fetch_origin(repo)?;
 
     let who = format!("{lease_holder} on branch {branch_key}");
-    with_creation_lock(data_root, &repo.to_string(), &who, CREATION_LOCK_WAIT, |progress| {
+    let mut queue = Some(crate::resume_activity::begin("Wait for the repository's worktree lock"));
+    let result = with_creation_lock(data_root, &repo.to_string(), &who, CREATION_LOCK_WAIT, |progress| {
+        queue.take().expect("creation lock callback called once").finish(false);
         if let Some(path) = shared()? {
             return Ok(WorktreeHandle {
                 path,
@@ -1523,7 +1534,7 @@ pub fn ensure_worktree(
 
         // From here on a failure must not leave the lease behind: nothing
         // records it yet, so nothing would ever give it back (gap 180).
-        let setup = (|| -> Result<()> {
+        let setup = crate::resume_activity::measure("Check out the branch and set up submodules", || -> Result<()> {
             // Git only allows a branch to be checked out in one worktree at a
             // time. A git worktree made above was made for the branch, so a
             // holder elsewhere is not a concern; a freshly leased tree
@@ -1564,7 +1575,7 @@ pub fn ensure_worktree(
                 }
             }
             Ok(())
-        })();
+        });
         if let Err(err) = setup {
             return Err(give_back_fresh_lease(&handle, treehouse, settings, paths, err));
         }
@@ -1572,7 +1583,11 @@ pub fn ensure_worktree(
             tracing::warn!("{warning}");
         }
         Ok(handle)
-    })
+    });
+    if let Some(queue) = queue {
+        queue.finish(true);
+    }
+    result
 }
 
 /// The tree that holds `branch` when Treehouse has it leased under `holder`
@@ -1879,14 +1894,9 @@ pub fn treehouse_return(
     let output = match worktree {
         Workdir::Host(path) => {
             let invocation = TreehouseInvocation::resolve(settings, paths)?;
-            invocation
-                .command()
-                .arg("return")
-                .arg(path)
-                .arg("--if-lease-id")
-                .arg(lease_id)
-                .output()
-                .context("spawn treehouse return")?
+            run_tracked_treehouse(&["return", &path.to_string_lossy(), "--if-lease-id", lease_id], || {
+                invocation.command().arg("return").arg(path).arg("--if-lease-id").arg(lease_id).output().context("spawn treehouse return")
+            })?
         }
         Workdir::Container { path, .. } | Workdir::Sandbox { path, .. } => run_container_treehouse(
             &worktree.at("/"),

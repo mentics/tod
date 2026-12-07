@@ -489,7 +489,7 @@ fn make_worktree(
     let repo = files
         .repo_dir()
         .context("Set a workspace directory before a worktree can be made")?;
-    let repo_path = validate_git_repo(&repo)?;
+    let repo_path = crate::resume_activity::measure("Locate the workspace Git repository", || validate_git_repo(&repo))?;
     let node = fleet
         .get_node(&files.node_id)?
         .ok_or_else(|| anyhow!("no node {}", files.node_id))?;
@@ -517,7 +517,10 @@ fn make_worktree(
         // longest-unused parked lease that is clean and pushed, and try again.
         Err(err) if format!("{err:#}").contains(POOL_FULL) => {
             progress("the worktree pool is full; giving back a parked node's lease…");
-            let (freed, kept) = release_for_full_pool(fleet, paths, settings, &files.node_id)?;
+            let reclaim = crate::resume_activity::begin("Look for a parked worktree to reclaim (pool full)");
+            let released = release_for_full_pool(fleet, paths, settings, &files.node_id);
+            reclaim.finish(!released.as_ref().is_ok_and(|(freed, _)| freed.is_some()));
+            let (freed, kept) = released?;
             why_none_freed = kept;
             match freed {
                 Some(_) => ensure(),
@@ -4894,6 +4897,62 @@ mod tests {
     /// An inheriting node gets a worktree of its own on its own branch the
     /// first time it needs one; removing it refuses uncommitted work until
     /// it is committed, then pushes the branch and deletes the worktree.
+    #[test]
+    #[cfg(unix)]
+    fn resume_activity_groups_a_failed_treehouse_lease_with_its_worktree_setup() {
+        use crate::node_timeline::{KIND_RESUME, TimelineRepo};
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_fleet_root();
+        let (repo, _origin) = repo_with_origin(&root);
+        let program = root.join("treehouse");
+        std::fs::write(&program, format!("#!/bin/sh\nprintf '%s\\n' '{POOL_FULL}' >&2\nexit 1\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::paths::set_data_root(root.join("data"));
+        let paths = TodPaths::discover().unwrap();
+        crate::paths::clear_data_root_override();
+        let settings = TodSettings {
+            treehouse_executable: Some(program),
+            worktree_backend: WorktreeBackend::TreehouseRequired,
+            fleet_storage_root: Some(root.join("data")),
+            ..TodSettings::default()
+        };
+        let store = Arc::new(FleetStore::open(root.join("fleet")).unwrap());
+        let (_parent, child) = tree(&store, &repo);
+        let node = Uuid::parse_str(&child).unwrap();
+        let clicked_at = crate::outline::uuid_blob::now_ms() - 7_000;
+        let scope = crate::resume_activity::start(store.clone(), node, clicked_at);
+        let load = || {
+            store.writer().flush().unwrap();
+            let rows = store.read(|conn| TimelineRepo::new(conn).list(node)).unwrap();
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0].kind, KIND_RESUME);
+            rows.into_iter().next().unwrap()
+        };
+        let first = load();
+        let err = make_location(&store, &paths, &settings, &child, &mut |_| {}).unwrap_err();
+        assert!(format!("{err:#}").contains(POOL_FULL));
+        crate::resume_activity::complete("Waiting", false);
+        drop(scope);
+
+        let entry = load();
+        assert_eq!((entry.id, entry.at), (first.id, clicked_at));
+        let detail = entry.resume_detail().unwrap();
+        assert_eq!(detail.outcome.as_deref(), Some("Waiting"));
+        assert!(detail.steps[0].elapsed_ms.unwrap() >= 7_000);
+        let queue = detail.steps.iter().position(|s| s.label.contains("worktree lock")).unwrap();
+        let lease = detail.steps.iter().position(|s| s.label.starts_with("treehouse get --lease")).unwrap();
+        let reclaim = detail.steps.iter().position(|s| s.label.contains("pool full")).unwrap();
+        assert!(queue < lease && lease < reclaim);
+        assert!(!detail.steps[queue].failed);
+        assert!(detail.steps[lease].failed && detail.steps[reclaim].failed);
+        assert!(detail.steps.iter().all(|s| s.elapsed_ms.is_some()));
+
+        // Work done later on the same worker cannot append to the old click.
+        crate::resume_activity::begin("automatic retry").finish(false);
+        assert_eq!(load(), entry);
+    }
+
     #[test]
     fn a_node_gets_its_own_worktree_and_removing_it_pushes_first() {
         let root = temp_fleet_root();

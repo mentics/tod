@@ -1183,6 +1183,7 @@ fn a_local_run_takes_the_node_to_done_on_its_own_thread() {
         false,
         false,
         Some(Duration::ZERO),
+        None,
         move |event| {
             let _ = tx.send(event);
         },
@@ -1225,6 +1226,7 @@ fn a_local_run_asked_to_pause_stops_at_the_first_boundary() {
         false,
         false,
         Some(Duration::ZERO),
+        None,
         move |event| {
             if let Some(go) = first.take() {
                 let _ = go.recv();
@@ -1263,6 +1265,7 @@ fn local_run_asked(request: impl FnOnce(&super::local::LocalRun)) -> (Fixture, V
         false,
         false,
         Some(Duration::ZERO),
+        None,
         move |event: LocalEvent| {
             if let Some(go) = first.take() {
                 let _ = go.recv();

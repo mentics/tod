@@ -542,7 +542,10 @@ pub fn run_command(cwd: &Workdir, check: &Check, files: &[String]) -> (Verdict, 
         cwd,
         &|| {
             let _slot = PlaceSlot::acquire(cwd);
-            run_command_once(cwd, check, files)
+            let step = tod_store::resume_activity::begin(check.command.as_str());
+            let result = run_command_once(cwd, check, files);
+            step.finish(result.0 != Verdict::Passed);
+            result
         },
         &free_sandbox_memory,
         &std::thread::sleep,
@@ -629,7 +632,9 @@ fn ensure_setup(fleet: &FleetStore, node: Uuid, key: &str, dir: &str, cwd: &Work
         return Ok(None);
     }
     let place = format!("{cwd:?}");
+    let step = tod_store::resume_activity::begin(setup);
     let (verdict, output) = run_shell(cwd, setup, &[], SETUP_TIMEOUT);
+    step.finish(verdict != Verdict::Passed);
     let (verdict, output) = if verdict == Verdict::Passed {
         match run_shell(cwd, &format!("touch {marker}"), &[], CHECK_TIMEOUT) {
             (Verdict::Passed, _) => (verdict, output),
@@ -1025,10 +1030,13 @@ pub fn run_stale_notifying(fleet: &FleetStore, node: Uuid, state: &str, on_work:
         return Ok(Round::default());
     }
     // Current runs of a node with no worktree need none made to say so.
-    if let Some(round) = current_without_files(fleet, node, key, &checks)? {
-        return Ok(round);
-    }
-    if let Some(round) = current_in_made_files(fleet, node, key, &checks)? {
+    let current = tod_store::resume_activity::measure("Check whether earlier command results still apply", || {
+        match current_without_files(fleet, node, key, &checks)? {
+            current @ Some(_) => Ok(current),
+            None => current_in_made_files(fleet, node, key, &checks),
+        }
+    })?;
+    if let Some(round) = current {
         return Ok(round);
     }
     // The cheap looks could not answer. Resolving the files and fingerprinting

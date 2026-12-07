@@ -23,6 +23,7 @@ use std::thread::JoinHandle;
 use tod_agent::SharedAgent;
 use tod_store::conversation::ProtocolKind;
 use tod_store::fleet::FleetStore;
+use tod_store::resume_activity;
 use uuid::Uuid;
 
 /// Who a local run names as the writer of its run state.
@@ -145,7 +146,22 @@ impl LocalRun {
         user_go_on: bool,
         on_event: impl FnMut(LocalEvent) + Send + 'static,
     ) -> Result<Self> {
-        Self::start_with(fleet, agent, config, node, budget, renew_budget, user_go_on, None, on_event)
+        Self::start_requested(fleet, agent, config, node, budget, renew_budget, user_go_on, None, on_event)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_requested(
+        fleet: Arc<FleetStore>,
+        agent: SharedAgent,
+        config: ConversationConfig,
+        node: Uuid,
+        budget: Budget,
+        renew_budget: bool,
+        user_go_on: bool,
+        resume_at: Option<i64>,
+        on_event: impl FnMut(LocalEvent) + Send + 'static,
+    ) -> Result<Self> {
+        Self::start_with(fleet, agent, config, node, budget, renew_budget, user_go_on, None, resume_at, on_event)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -158,6 +174,7 @@ impl LocalRun {
         renew_budget: bool,
         user_go_on: bool,
         poll: Option<std::time::Duration>,
+        resume_at: Option<i64>,
         mut on_event: impl FnMut(LocalEvent) + Send + 'static,
     ) -> Result<Self> {
         let request = Arc::new(AtomicU8::new(Request::Run as u8));
@@ -171,12 +188,13 @@ impl LocalRun {
         let thread = std::thread::Builder::new()
             .name(format!("autopilot-{node}"))
             .spawn(move || {
+                let _resume = resume_at.map(|at| resume_activity::start(fleet.clone(), node, at));
                 // The run reads GitHub as the thread that started it does.
                 crate::pr_readiness::set_feed_override(feed_override);
                 let mut hook = Hook::new(node, fleet.clone(), hook_request, hook_poll, &mut on_event);
                 let result = (|| -> Result<Outcome> {
-                    hook.resume(&fleet)?;
-                    let mut pilot = Autopilot::new(config, node, budget)?;
+                    resume_activity::measure("Restore runner state", || hook.resume(&fleet))?;
+                    let mut pilot = resume_activity::measure("Load the saved run", || Autopilot::new(config, node, budget))?;
                     if let Some(poll) = poll {
                         pilot = pilot.with_poll_interval(poll);
                     }
@@ -245,6 +263,15 @@ impl LocalRun {
                     )?;
                     Ok(outcome)
                 })();
+                let outcome = match &result {
+                    Ok(Outcome::Done) => "Finished",
+                    Ok(Outcome::NeedsHuman { .. }) => "Needs your input",
+                    Ok(Outcome::BudgetExhausted { .. }) => "Budget exhausted",
+                    Ok(Outcome::Stopped { .. }) => "Stopped",
+                    Ok(Outcome::Waiting { .. }) => "Waiting",
+                    Err(_) => "Failed",
+                };
+                resume_activity::complete(outcome, result.is_err());
                 let result = result.map_err(|err| {
                     let error = format!("{err:#}");
                     tracing::warn!(%node, %error, "autopilot failed");
@@ -692,9 +719,11 @@ impl<F: FnMut(LocalEvent)> StepHook for Hook<'_, F> {
             // boundary where the remote already has the branch says nothing
             // (gap 81): only the push's own callback makes the claim.
             let node = self.node;
-            let pushed = push_branch_notifying(fleet, node, PushRetrier::Run, true, || {
-                self.begin_work(Some("saving the branch to GitHub"));
-                self.say("saving the branch to GitHub");
+            let pushed = resume_activity::measure("Check whether the branch needs pushing", || {
+                push_branch_notifying(fleet, node, PushRetrier::Run, true, || {
+                    self.begin_work(Some("saving the branch to GitHub"));
+                    self.say("saving the branch to GitHub");
+                })
             })?;
             self.push_failed |= pushed.is_some();
             match pushed {

@@ -250,6 +250,7 @@ fn local_wake(fx: &Fixture, user_go_on: bool) -> Outcome {
         false,
         user_go_on,
         Some(Duration::ZERO),
+        None,
         move |event| {
             if let LocalEvent::Finished(result) = event {
                 tx.send(result).unwrap();

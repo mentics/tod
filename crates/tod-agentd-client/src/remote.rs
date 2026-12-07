@@ -119,7 +119,11 @@ impl RemoteWriter for DaemonWriter {
 
 impl DaemonWriter {
     pub fn runner_start(&self, node: Uuid, renew_budget: bool) -> Result<()> {
-        self.call(Command::RunnerStart { node, renew_budget })?;
+        self.start_runner(node, renew_budget, None)
+    }
+
+    pub fn start_runner(&self, node: Uuid, renew_budget: bool, resume_at: Option<i64>) -> Result<()> {
+        self.call(Command::RunnerStart { node, renew_budget, resume_at })?;
         Ok(())
     }
 

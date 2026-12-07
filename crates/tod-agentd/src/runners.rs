@@ -1727,16 +1727,20 @@ impl Runners {
     /// is left alone. When it cannot be started the failure is recorded as
     /// the run's outcome (the node shows it) and returned.
     pub fn start(&self, node: Uuid, renew_budget: bool) -> Result<()> {
-        self.start_as(node, renew_budget, true)
+        self.start_requested(node, renew_budget, None)
+    }
+
+    pub fn start_requested(&self, node: Uuid, renew_budget: bool, resume_at: Option<i64>) -> Result<()> {
+        self.start_as(node, renew_budget, true, resume_at)
     }
 
     /// A start nobody asked for (a restart, a due wait, an answered request):
     /// a stop at a round limit stays in force.
     fn start_auto(&self, node: Uuid) -> Result<()> {
-        self.start_as(node, false, false)
+        self.start_as(node, false, false, None)
     }
 
-    fn start_as(&self, node: Uuid, renew_budget: bool, user_go_on: bool) -> Result<()> {
+    fn start_as(&self, node: Uuid, renew_budget: bool, user_go_on: bool, resume_at: Option<i64>) -> Result<()> {
         // Refused before anything is recorded: the run is not this daemon's, so
         // a failure outcome saved here would only mask the supervisor's.
         match RunnerPlace::of(&self.inner.store, node)? {
@@ -1786,7 +1790,7 @@ impl Runners {
             slot.starting = true;
             // The callback takes the same lock, so even a run that ends
             // immediately cannot finish before its handle is installed.
-            self.spawn(node, renew_budget, user_go_on).map(|run| {
+            self.spawn(node, renew_budget, user_go_on, resume_at).map(|run| {
                 slot.starting = false;
                 slot.run = Some(run);
                 slot.live = Live::default();
@@ -1802,17 +1806,21 @@ impl Runners {
                 Ok(())
             }
             Err(err) => {
+                if let Some(at) = resume_at {
+                    let _resume = tod_store::resume_activity::start(self.inner.store.clone(), node, at);
+                    tod_store::resume_activity::complete("Could not start the runner", true);
+                }
                 self.record_start_failure(node, &err);
                 Err(err)
             }
         }
     }
 
-    fn spawn(&self, node: Uuid, renew_budget: bool, user_go_on: bool) -> Result<LocalRun> {
+    fn spawn(&self, node: Uuid, renew_budget: bool, user_go_on: bool, resume_at: Option<i64>) -> Result<LocalRun> {
         let root = self.inner.store.paths().root().to_path_buf();
         let config = config(&root).map_err(|e| anyhow!("{e}"))?;
         let inner = self.inner.clone();
-        LocalRun::start(
+        LocalRun::start_requested(
             self.inner.store.clone(),
             self.inner.agent.clone(),
             config,
@@ -1820,6 +1828,7 @@ impl Runners {
             Budget::default(),
             renew_budget,
             user_go_on,
+            resume_at,
             move |event| Inner::on_event(&inner, node, event),
         )
         .map_err(|e| anyhow!("Starting the runner failed: {e:#}"))

@@ -1105,6 +1105,7 @@ impl TaskPanel {
     /// through `views::cloud_node`.
     fn perform(&mut self, action: RunnerAction, cx: &mut Context<Self>) {
         use RunnerAction as A;
+        let resume_at = matches!(action, A::Resume | A::ResumeFreshBudget).then(tod_store::outline::uuid_blob::now_ms);
         let (slot, live) = self.runner_status(cx);
         let run = self.run_state(live.as_ref(), cx);
         self.record(format!("{action:?}"), cx);
@@ -1116,15 +1117,15 @@ impl TaskPanel {
         let supervised = self.runner.supervised;
         match action {
             A::Start if supervised => self.supervised_go(None, cx),
-            A::Resume if supervised => self.supervised_go(Some(tod_core::cloud_sync::REQUEST_KEEP_GOING), cx),
+            A::Resume if supervised => self.supervised_go_tracked(Some(tod_core::cloud_sync::REQUEST_KEEP_GOING), resume_at, cx),
             A::Start | A::Resume => {
-                let _ = self.runners.update(cx, |r, cx| r.start(node, false, cx));
+                let _ = self.runners.update(cx, |r, cx| r.start_requested(node, false, resume_at, cx));
             }
             A::ResumeFreshBudget if supervised => {
-                self.supervised_go(Some(tod_core::cloud_sync::REQUEST_FRESH_BUDGET), cx)
+                self.supervised_go_tracked(Some(tod_core::cloud_sync::REQUEST_FRESH_BUDGET), resume_at, cx)
             }
             A::ResumeFreshBudget => {
-                let _ = self.runners.update(cx, |r, cx| r.start(node, true, cx));
+                let _ = self.runners.update(cx, |r, cx| r.start_requested(node, true, resume_at, cx));
             }
             A::RunFresh if supervised => self.supervised_go(Some(tod_core::cloud_sync::REQUEST_FRESH_SESSION), cx),
             A::RunFresh => {
@@ -1196,9 +1197,13 @@ impl TaskPanel {
     /// sandbox when it has none); a request resumes its supervisor, restoring
     /// a missing sandbox when needed.
     fn supervised_go(&mut self, kind: Option<&'static str>, cx: &mut Context<Self>) {
+        self.supervised_go_tracked(kind, None, cx);
+    }
+
+    fn supervised_go_tracked(&mut self, kind: Option<&'static str>, resume_at: Option<i64>, cx: &mut Context<Self>) {
         let node = self.node_id;
         self.cloud_started("Starting…", cx);
-        crate::views::cloud_node::submit_work(self.fleet.clone(), node.to_string(), kind, cx, move |this, update, cx| {
+        crate::views::cloud_node::submit_work(self.fleet.clone(), node, kind, resume_at, cx, move |this, update, cx| {
             this.on_cloud_update(node, update, cx)
         });
     }

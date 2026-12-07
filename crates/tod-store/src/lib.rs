@@ -63,6 +63,7 @@ pub mod triage;
 pub mod verification;
 pub mod node_events;
 pub mod node_timeline;
+pub mod resume_activity;
 pub mod node_problems;
 pub mod node_requests;
 pub mod run_state;

@@ -9,7 +9,7 @@
 //! timeline), everything is in the node's current state.
 
 use tod_store::conversation_usage::Spent;
-use tod_store::node_timeline::{KIND_CHECKS, KIND_GATE, KIND_NOTE, KIND_PHASE, KIND_SEND_BACK, TimelineEntry};
+use tod_store::node_timeline::{KIND_CHECKS, KIND_GATE, KIND_NOTE, KIND_PHASE, KIND_RESUME, KIND_SEND_BACK, TimelineEntry};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +20,8 @@ pub enum ItemKind {
     Gate(TimelineEntry),
     /// A round of the phase's configured commands; each is in the entry.
     Commands(TimelineEntry),
+    /// A user-requested Resume and its runner's timed steps.
+    Resume(TimelineEntry),
     /// Something the app did by itself and says why (`KIND_NOTE`), or an
     /// agent's send-back (`KIND_SEND_BACK`); the entry's detail is the reason.
     Note(TimelineEntry),
@@ -53,7 +55,7 @@ pub struct Item {
 impl Item {
     pub fn entry(&self) -> Option<&TimelineEntry> {
         match &self.kind {
-            ItemKind::Gate(e) | ItemKind::Commands(e) | ItemKind::Note(e) => Some(e),
+            ItemKind::Gate(e) | ItemKind::Commands(e) | ItemKind::Resume(e) | ItemKind::Note(e) => Some(e),
             ItemKind::Session => None,
         }
     }
@@ -242,6 +244,7 @@ pub fn entry_items(timeline: &[TimelineEntry]) -> Vec<Item> {
             let kind = match e.kind.as_str() {
                 KIND_GATE => ItemKind::Gate(e.clone()),
                 KIND_CHECKS => ItemKind::Commands(e.clone()),
+                KIND_RESUME => ItemKind::Resume(e.clone()),
                 KIND_NOTE | KIND_SEND_BACK => ItemKind::Note(e.clone()),
                 _ => return None,
             };

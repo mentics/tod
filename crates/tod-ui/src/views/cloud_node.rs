@@ -12,6 +12,8 @@ use std::sync::Arc;
 use tod_core::cloud_jobs::{self, JobResult};
 use tod_core::cloud_sync::{self, CloudNode};
 use tod_store::fleet::FleetStore;
+use tod_store::resume_activity;
+use uuid::Uuid;
 
 /// What a background cloud job reports.
 #[derive(Debug, Clone)]
@@ -110,17 +112,29 @@ pub fn stop_and_delete_sandbox<T: 'static>(
 /// Submit work using the same sandbox and supervisor rules as the CLI.
 pub fn submit_work<T: 'static>(
     fleet: Arc<FleetStore>,
-    node_id: String,
+    node: Uuid,
     kind: Option<&'static str>,
+    resume_at: Option<i64>,
     cx: &mut Context<T>,
     on_update: impl Fn(&mut T, CloudUpdate, &mut Context<T>) + 'static,
 ) {
     spawn(cx, on_update, move |tx| {
+        let _resume = resume_at.map(|at| resume_activity::start(fleet.clone(), node, at));
+        let handoff = resume_activity::begin("Hand off to the sandbox supervisor");
+        let node_id = node.to_string();
         let root = fleet.paths().root().to_path_buf();
         let mut progress = |msg: &str| {
             let _ = tx.send_blocking(CloudUpdate::Progress(msg.to_string()));
         };
         let started = cloud_jobs::submit_work_tracked(&fleet, &root, &node_id, kind, &mut progress);
+        let failed = started.result.is_err();
+        handoff.finish(failed);
+        let outcome = match (failed, started.accepted.is_some()) {
+            (false, _) => "Handed off to supervisor",
+            (true, true) => "The sandbox accepted Resume. Waiting for the supervisor.",
+            (true, false) => "Supervisor handoff failed",
+        };
+        resume_activity::complete(outcome, failed);
         if let Some(node) = started.accepted {
             let _ = tx.send_blocking(CloudUpdate::Accepted(node));
             if let Err(message) = started.result {

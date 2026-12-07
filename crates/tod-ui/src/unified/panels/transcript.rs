@@ -106,6 +106,7 @@ pub struct TranscriptPanel {
     reload_again: bool,
     /// The list of the node's conversations is being read.
     items_loading: bool,
+    items_reload_again: bool,
     /// A `sync_watch` is waiting out its throttle.
     sync_scheduled: bool,
     /// Platform, model, effort, and spending of the conversation shown.
@@ -265,6 +266,7 @@ impl TranscriptPanel {
             loading: false,
             reload_again: false,
             items_loading: false,
+            items_reload_again: false,
             sync_scheduled: false,
             session_info: SessionInfo::default(),
             was_running: false,
@@ -447,6 +449,7 @@ impl TranscriptPanel {
             return;
         };
         if self.items_loading {
+            self.items_reload_again = true;
             return;
         }
         self.items_loading = true;
@@ -521,6 +524,9 @@ impl TranscriptPanel {
                         }
                     }
                     Err(err) => tracing::warn!("reading the node's activity: {err:#}"),
+                }
+                if std::mem::take(&mut this.items_reload_again) {
+                    this.load_items(cx);
                 }
             })
             .ok();
@@ -799,6 +805,47 @@ impl TranscriptPanel {
                     window,
                     cx,
                 ));
+            }
+            ItemKind::Resume(_) => {
+                let detail = entry.resume_detail()?;
+                for (n, step) in detail.steps.into_iter().enumerate() {
+                    let elapsed = match step.elapsed_ms {
+                        Some(ms) if ms < 1_000 => format!("{ms} ms"),
+                        Some(ms) if ms < 60_000 => format!("{:.1} s", ms as f64 / 1_000.0),
+                        Some(ms) => format!("{}m {}s", ms / 60_000, ms / 1_000 % 60),
+                        None => "Started".to_string(),
+                    };
+                    let at = chrono::DateTime::from_timestamp_millis(step.started_at)
+                        .map(|at| at.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+                        .unwrap_or_default();
+                    let row = style::chunk(div()).px_2().py_1().flex().flex_col();
+                    let row = if step.failed { style::log_row_error(row) } else { row };
+                    let status = if step.failed { " · Failed" } else { "" };
+                    body = body.child(
+                        row.child(crate::ui::selectable_text::selectable_text_colored(
+                            SharedString::from(format!("activity-resume-time-{id}-{n}")),
+                            format!("{at} · {elapsed}{status}"),
+                            style::color::text_muted(),
+                            window,
+                            cx,
+                        ))
+                            .child(crate::ui::selectable_text::selectable_text(
+                                SharedString::from(format!("activity-resume-{id}-{n}")),
+                                step.label,
+                                window,
+                                cx,
+                            )),
+                    );
+                }
+                if let Some(outcome) = detail.outcome {
+                    body = body.child(crate::ui::selectable_text::selectable_text_colored(
+                        "activity-resume-outcome",
+                        outcome,
+                        style::color::text_muted(),
+                        window,
+                        cx,
+                    ));
+                }
             }
             ItemKind::Session => return None,
         }
@@ -1387,6 +1434,57 @@ mod tests {
         view.read_with(cx, |view, cx| {
             assert_eq!(view.conversation_id(), second);
             assert_eq!(view.panel.read(cx).entries().len(), 3);
+        });
+    }
+
+    #[gpui::test]
+    fn a_resume_remains_one_activity_entry_as_its_command_finishes(cx: &mut TestAppContext) {
+        use crate::interview::agent::SharedAgent;
+        use std::sync::{Arc, Mutex};
+        use tod_store::outline::uuid_blob::now_ms;
+        use tod_store::resume_activity;
+
+        let fixture = Fixture::new();
+        let scope = resume_activity::start(fixture.store.clone(), fixture.node_id, now_ms());
+        let command = resume_activity::begin("treehouse get --lease");
+        fixture.store.writer().flush().unwrap();
+
+        cx.update(gpui_component::init);
+        let agent: SharedAgent = Arc::new(Mutex::new(Box::new(crate::interview::agent::MockAgentProvider::new())));
+        let runs = cx.new(|_| AgentRuns::new(fixture.store.clone(), agent));
+        let (store, node) = (fixture.store.clone(), fixture.node_id);
+        let slot = std::rc::Rc::new(RefCell::new(None));
+        let slot_in = slot.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|cx| TranscriptPanel::watching(node, store, runs, window, cx));
+            *slot_in.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = slot.borrow_mut().take().unwrap();
+        settle(cx);
+        let resume = view.read_with(cx, |view, _| {
+            let items = &view.watching.as_ref().unwrap().items;
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].label, "Resume");
+            let entry = items[0].entry().unwrap();
+            assert_eq!(entry.resume_detail().unwrap().steps[1].elapsed_ms, None);
+            entry.id
+        });
+        view.update(cx, |view, cx| view.choose(Some(resume), cx));
+
+        command.finish(true);
+        resume_activity::complete("Waiting", false);
+        drop(scope);
+        fixture.store.writer().flush().unwrap();
+        view.update(cx, |view, cx| view.load_items(cx));
+        settle(cx);
+        view.read_with(cx, |view, _| {
+            let items = &view.watching.as_ref().unwrap().items;
+            assert_eq!(items.len(), 1);
+            assert_eq!(view.shown_activity, Some(resume));
+            let detail = items[0].entry().unwrap().resume_detail().unwrap();
+            assert_eq!(detail.outcome.as_deref(), Some("Waiting"));
+            assert!(detail.steps[1].elapsed_ms.is_some() && detail.steps[1].failed);
         });
     }
 
