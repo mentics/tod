@@ -6,8 +6,9 @@
 //! reason that is not the user's own pause or stop) against the node's
 //! standing ([`crate::next_actor`]). A stopped run must read as the user's to
 //! look at, a failure ([`YouReason::is_failure`]; a request or permission
-//! that the run's end sits behind counts). Any other standing is a mismatch,
-//! and `lasted_ms` says since when the run has been stopped. Read by the
+//! that the run's end sits behind counts). An independent gate check may
+//! briefly take over the standing. `lasted_ms` says since when the run has
+//! been stopped. Read by the
 //! daemon's tick (a logged line) and `tod-cli stats --section stop-mismatch`.
 //!
 //! The same check covers the run that is *claimed* rather than stopped: a
@@ -16,7 +17,7 @@
 //! Shown as anything but a failure, it is a mismatch too, and `lasted_ms` says
 //! since when nothing has held it.
 
-use crate::next_actor::{NextActor, NodeStanding, YouReason};
+use crate::next_actor::{NextActor, NodeStanding, Work, YouReason};
 use crate::run_state::kind;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -57,7 +58,8 @@ fn shown(actor: &NextActor) -> String {
 
 /// The pure rule: the stopped rows whose node's standing is not a failure.
 /// A run the user paused or stopped is the user's own act, and a `done` node
-/// has no run to show. Longest-lasting first.
+/// has no run to show. An independent gate check can still be working while
+/// the run is stopped. Longest-lasting first.
 pub fn detect(rows: &[RunState], standings: &HashMap<Uuid, NodeStanding>, now_ms: i64) -> Vec<Mismatch> {
     let mut out: Vec<Mismatch> = rows
         .iter()
@@ -65,7 +67,7 @@ pub fn detect(rows: &[RunState], standings: &HashMap<Uuid, NodeStanding>, now_ms
         .filter_map(|r| {
             let standing = standings.get(&r.node_id)?;
             let ok = match &standing.actor {
-                NextActor::Done => true,
+                NextActor::Done | NextActor::Working { what: Work::GateCheck, .. } => true,
                 NextActor::You { why, .. } => why.is_failure(),
                 _ => false,
             };
@@ -129,8 +131,9 @@ pub fn find_with(conn: &Connection, standings: &HashMap<Uuid, NodeStanding>, now
 
 /// Every mismatch now, working the standings out from `data_root`.
 pub fn find(conn: &Connection, data_root: &std::path::Path) -> Result<Vec<Mismatch>> {
-    let standings = crate::next_actor::compute_in(conn, data_root)?;
-    find_with(conn, &standings, tod_store::outline::uuid_blob::now_ms())
+    let snapshot = conn.unchecked_transaction()?;
+    let standings = crate::next_actor::compute_in(&snapshot, data_root)?;
+    find_with(&snapshot, &standings, tod_store::outline::uuid_blob::now_ms())
 }
 
 #[cfg(test)]
@@ -263,5 +266,17 @@ mod tests {
         let rows = [row(a, Phase::Stopped, kind::FAILED, 0)];
         let standings: HashMap<_, _> = [standing(a, others())].into();
         assert_eq!(detect(&rows, &standings, 5).len(), 1);
+    }
+
+    #[test]
+    fn a_gate_check_can_work_while_autopilot_is_stopped() {
+        let a = Uuid::new_v4();
+        let rows = [row(a, Phase::Stopped, kind::FAILED, 1)];
+        let found = |what| {
+            let standings = [standing(a, NextActor::Working { what, since: 2 })].into();
+            detect(&rows, &standings, 5)
+        };
+        assert!(found(Work::GateCheck).is_empty());
+        assert_eq!(found(Work::Runner).len(), 1);
     }
 }

@@ -244,6 +244,8 @@ impl LocalRun {
                     // run only to hand it back to the runner: it ends as a
                     // wait that the daemon resumes when it is due.
                     let outcome = push_retry_as_wait(&data_root, node, outcome, hook.push_retry.take())?;
+                    // End the working lease before publishing the final state.
+                    drop(hook.lease.take());
                     if handed_over(&outcome) {
                         // The checkpoint already lets the next daemon
                         // continue. Say so on a handover that finished here.
@@ -273,6 +275,7 @@ impl LocalRun {
                 };
                 resume_activity::complete(outcome, result.is_err());
                 let result = result.map_err(|err| {
+                    drop(hook.lease.take());
                     let error = format!("{err:#}");
                     tracing::warn!(%node, %error, "autopilot failed");
                     // Saved, so the next launch does not start it again.

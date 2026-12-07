@@ -68,6 +68,7 @@ fn main() -> Result<()> {
     let message = build_implement_message(
         &media,
         &ImplementRequest {
+            cloud_sandbox: false,
             data_root: &PathBuf::from(&data_root),
             working_dir: &std::env::current_dir()?,
             node: NodeSelection {

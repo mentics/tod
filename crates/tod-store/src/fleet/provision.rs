@@ -85,10 +85,13 @@ pub fn read_made_files<T>(
     node_id: &str,
     f: impl FnOnce(&Workdir) -> Result<T>,
 ) -> Result<Option<T>> {
-    let made = |fleet: &FleetStore| -> Result<Option<Workdir>> {
+    let made = |fleet: &FleetStore| -> Result<Option<(Workdir, bool)>> {
         let files = resolve_files(fleet, node_id)?;
         Ok(match files.directory() {
-            FilesDirectory::Ready(dir) if files.per_node() && dir.sandbox_name().is_none() => Some(dir),
+            FilesDirectory::Ready(dir) if files.per_node() && dir.sandbox_name().is_none() => {
+                let leased = files.location.as_ref().is_some_and(|location| location.lease_id().is_some());
+                Some((dir, leased))
+            }
             _ => None,
         })
     };
@@ -103,7 +106,14 @@ pub fn read_made_files<T>(
     forget_if_lease_lost(fleet, node_id)?;
     // Looked at again under the lock: a release may have come first.
     match made(fleet)? {
-        Some(dir) => f(&dir).map(Some),
+        Some((dir, leased)) => {
+            if leased {
+                // Checks may read an existing worktree without launching
+                // into it, so they need the same Git configuration repair.
+                repair_pooled_submodules(&dir)?;
+            }
+            f(&dir).map(Some)
+        }
         None => Ok(None),
     }
 }
@@ -140,14 +150,7 @@ fn put_on_branch(files: &ResolvedFiles, dir: &Workdir, progress: &mut dyn FnMut(
     // push that. Never a warning: nothing runs on it.
     worktree::ensure_on_branch(dir, &branch)?;
     progress("Checking the submodules…");
-    match worktree::branch_submodules(dir, &branch) {
-        Ok(warnings) => Ok(warnings),
-        // The sandbox expired: not a submodule problem. Failing here lets
-        // `retry_if_sandbox_lost` recover, instead of a shell opening on a
-        // sandbox that is not there.
-        Err(err) if sandbox_is_gone(&err) => Err(err),
-        Err(err) => Ok(vec![format!("{err:#}")]),
-    }
+    worktree::branch_submodules(dir, &branch)
 }
 
 fn resolve_launch_cwd_unlocked(
@@ -862,7 +865,13 @@ fn release_worktree(
         )));
     }
     let dir = location_dir(&location)?;
-    match location_state(fleet, paths, node_id)? {
+    let mut state = location_state(fleet, paths, node_id)?;
+    // A parked checkout may never launch again to repair this Git
+    // configuration. Recheck its actual files before keeping the lease.
+    if matches!(state, LocationState::Dirty(_)) && repair_pooled_submodules(&dir)? {
+        state = location_state(fleet, paths, node_id)?;
+    }
+    match state {
         LocationState::Clean => {}
         LocationState::Busy(reason) => return Ok(Release::Kept(reason)),
         LocationState::Dirty(lines) => {
@@ -896,6 +905,14 @@ fn release_worktree(
     // Any other row naming the tree just given back is as stale (no lease).
     forget_stale_rows_for_path(fleet, node_id, &location)?;
     Ok(Release::Released)
+}
+
+fn repair_pooled_submodules(dir: &Workdir) -> Result<bool> {
+    let mut repaired = false;
+    for submodule in worktree::submodule_dirs(dir)? {
+        repaired |= worktree::repair_submodule_worktree(&submodule)?;
+    }
+    Ok(repaired)
 }
 
 /// The head commit of `node_id`'s branch on `origin`, for a node whose
@@ -5260,6 +5277,46 @@ mod tests {
         let dir = node_location(&p.store, &p.node).unwrap().unwrap().directory().unwrap();
         assert!(!unpushed_commits(&dir).unwrap().is_empty(), "the every-branch view still sees it");
         assert_eq!(release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released);
+        done_with(p);
+    }
+
+    #[test]
+    fn reading_and_releasing_a_parked_worktree_repair_submodule_status() {
+        let p = parked_worktree();
+        let (_, path, branch) = parked_dir(&p);
+        let (_origin_fixture, child_origin, _) = unpushed_fixture();
+        let url = child_origin.to_str().unwrap();
+        git(&p.repo, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", url, "child"]);
+        let main_child = p.repo.join("child");
+        let pooled_child = path.join("child");
+        git(&main_child, &["worktree", "add", "--detach", pooled_child.to_str().unwrap()]);
+        git(&path, &["config", "-f", ".gitmodules", "submodule.child.path", "child"]);
+        git(&path, &["config", "-f", ".gitmodules", "submodule.child.url", url]);
+        git(&path, &["add", ".gitmodules"]);
+        let head = git(&pooled_child, &["rev-parse", "HEAD"]);
+        git(&path, &["update-index", "--add", "--cacheinfo", &format!("160000,{head},child")]);
+        git(&path, &["commit", "-q", "-m", "add child"]);
+        git(&path, &["push", "-q", "origin", &branch]);
+        git(&main_child, &["config", "extensions.worktreeConfig", "true"]);
+
+        let listed = read_made_files(&p.store, &p.node, |dir| {
+            dir.join("child").git(&["ls-files", "--others", "--exclude-standard"])
+        }).unwrap();
+        assert_eq!(listed.as_deref(), Some(""));
+        // Reproduce an as-yet unrepaired checkout for release's own check.
+        git(&pooled_child, &["config", "--worktree", "--unset", "core.worktree"]);
+        let edit = pooled_child.join("local.txt");
+        std::fs::write(&edit, "work to keep").unwrap();
+        assert_eq!(
+            release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(),
+            Release::Kept("1 uncommitted change(s)".into()),
+        );
+        assert_eq!(std::fs::read_to_string(&edit).unwrap(), "work to keep");
+        std::fs::remove_file(&edit).unwrap();
+        assert_eq!(
+            release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(),
+            Release::Released,
+        );
         done_with(p);
     }
 

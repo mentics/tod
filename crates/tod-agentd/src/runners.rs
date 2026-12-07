@@ -285,7 +285,8 @@ enum Action {
 ///   outcome) and is left to it.
 /// - Desired `run` on a node that now runs in a cloud sandbox: never start it
 ///   here; report it ([`Action::MovedToSandbox`]).
-/// - Desired `pause` or `stop` and a live lifecycle lease: report it.
+/// - Desired `pause` or `stop` and a live lifecycle lease: report it, except
+///   for a gate check, which can run independently of autopilot.
 fn decide(view: &SlotView, standing: Option<&NodeStanding>, leases: &[Lease], now: i64) -> Option<Action> {
     match view.desired {
         Desired::Unset => None,
@@ -318,7 +319,7 @@ fn decide(view: &SlotView, standing: Option<&NodeStanding>, leases: &[Lease], no
             }
             leases
                 .iter()
-                .find(|l| l.is_lifecycle() && l.is_live(now))
+                .find(|l| l.is_lifecycle() && l.kind != tod_store::activity::KIND_GATE_CHECK && l.is_live(now))
                 .map(|l| Action::StopForeign { owner: l.owner.clone(), kind: l.kind.clone() })
         }
     }
@@ -1466,12 +1467,19 @@ impl Runners {
                 .map_err(|e| anyhow::anyhow!("sweep the stale waits: {e}"))?;
             self.inner.last_wait_sweep.store(now, std::sync::atomic::Ordering::Relaxed);
         }
-        let standings = next_actor::compute(store, &root).context("work out who is next")?;
+        let (standings, mismatches) = store.read(|conn| {
+            // Use the same snapshot for standing and the rows it describes.
+            // A run finishing between the two reads would look inconsistent.
+            let snapshot = conn.unchecked_transaction()?;
+            let standings = next_actor::compute_in(&snapshot, &root)?;
+            let mismatches = tod_core::stop_mismatch::find_with(&snapshot, &standings, now);
+            Ok((standings, mismatches))
+        }).context("work out who is next")?;
         let mut errors: Vec<String> = Vec::new();
         // The statistic of gap 52: runs stopped or failed whose node shows
         // something else. Logged when the set changes, and every few minutes
         // while any stands; a failed check is an error of the tick.
-        match store.read(|conn| tod_core::stop_mismatch::find_with(conn, &standings, now)) {
+        match mismatches {
             Ok(found) => self.log_stop_mismatch(&found, now),
             Err(err) => errors.push(format!("check for stopped runs shown as something else: {err:#}")),
         }
@@ -2275,6 +2283,8 @@ mod tests {
             let stale = lease("tod:9", NOW - tod_store::activity::STALE_AFTER_MS - 1);
             assert_eq!(decide(&view(desired), Some(&standing), &[stale], NOW), None);
             assert_eq!(decide(&view(desired), Some(&standing), &[], NOW), None);
+            let gate = Lease { kind: tod_store::activity::KIND_GATE_CHECK.into(), ..live.clone() };
+            assert_eq!(decide(&view(desired), Some(&standing), &[gate], NOW), None);
         }
     }
 

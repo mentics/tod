@@ -59,17 +59,19 @@ mod tests {
         std::fs::read_to_string(path).ok()
     }
 
-    /// The intro lists every noun, so an agent can find one no recipe carries.
+    /// The intro and cloud guidance list the nouns available to an agent.
     #[test]
     fn the_intro_names_every_noun() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../tod/media/context/cli/intro.md");
-        let intro = std::fs::read_to_string(root).unwrap();
+        let intro = fragment("intro").unwrap();
+        let cloud = fragment("cloud-access").unwrap();
         for &(noun, _) in nouns() {
-            assert!(
-                intro.contains(&format!("`{noun}`")),
-                "cli/intro.md does not list the `{noun}` noun"
-            );
+            let name = format!("`{noun}`");
+            if matches!(noun, "db" | "access") {
+                assert!(cloud.contains(&name), "cli/cloud-access.md does not list {name}");
+                assert!(!intro.contains(&name), "cli/intro.md lists the cloud-only noun {name}");
+            } else {
+                assert!(intro.contains(&name), "cli/intro.md does not list {name}");
+            }
         }
     }
 

@@ -657,33 +657,7 @@ pub fn sync_branch_with_origin(dir: &Workdir, branch: &str) -> Result<()> {
 /// pinned commit. Fails, naming the submodule, rather than branch from
 /// stale work.
 pub fn branch_submodules_from_origin(worktree: &Workdir, branch: &str) -> Result<Vec<String>> {
-    if branch.is_empty() {
-        return Ok(Vec::new());
-    }
-    let dirs = submodule_dirs(worktree)?;
-    // A thread-local does not reach spawned threads: each re-enters it.
-    let retry_node = crate::fleet::workdir::current_retry_node();
-    let results: Vec<Result<()>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = dirs
-            .iter()
-            .map(|dir| {
-                let retry_node = retry_node.clone();
-                scope.spawn(move || {
-                    let _retries = tod_sandbox::git_retry::scope_node(retry_node);
-                    sync_branch_with_origin(dir, branch)
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("fetching a submodule panicked"))))
-            .collect()
-    });
-    let errors: Vec<String> = results.into_iter().filter_map(|r| r.err()).map(|e| format!("{e:#}")).collect();
-    if !errors.is_empty() {
-        bail!("{}", errors.join("; "));
-    }
-    branch_submodules(worktree, branch)
+    branch_submodules_inner(worktree, branch, true)
 }
 
 /// Check `branch` out in every initialized submodule of `worktree` (see
@@ -692,6 +666,10 @@ pub fn branch_submodules_from_origin(worktree: &Workdir, branch: &str) -> Result
 /// branch rather than a detached HEAD. Idempotent. Returns one warning per
 /// submodule it could not switch.
 pub fn branch_submodules(worktree: &Workdir, branch: &str) -> Result<Vec<String>> {
+    branch_submodules_inner(worktree, branch, false)
+}
+
+fn branch_submodules_inner(worktree: &Workdir, branch: &str, refresh: bool) -> Result<Vec<String>> {
     if branch.is_empty() {
         return Ok(Vec::new());
     }
@@ -699,7 +677,30 @@ pub fn branch_submodules(worktree: &Workdir, branch: &str) -> Result<Vec<String>
     // is a round trip, so they are switched side by side, not one after
     // another (the warnings stay in the submodules' order).
     let dirs = submodule_dirs(worktree)?;
+    // A thread-local does not reach spawned threads: each re-enters it.
     let retry_node = crate::fleet::workdir::current_retry_node();
+    let errors: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = dirs
+            .iter()
+            .map(|dir| {
+                let retry_node = retry_node.clone();
+                scope.spawn(move || {
+                    let _retries = tod_sandbox::git_retry::scope_node(retry_node);
+                    repair_submodule_worktree(dir)?;
+                    if refresh {
+                        sync_branch_with_origin(dir, branch)?;
+                    }
+                    Ok::<_, anyhow::Error>(())
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("preparing a submodule panicked"))).err())
+            .map(|e| format!("{e:#}"))
+            .collect()
+    });
+    anyhow::ensure!(errors.is_empty(), "{}", errors.join("; "));
     let results: Vec<Result<()>> = std::thread::scope(|scope| {
         let handles: Vec<_> = dirs
             .iter()
@@ -729,6 +730,35 @@ pub fn branch_submodules(worktree: &Workdir, branch: &str) -> Result<Vec<String>
         }
     }
     Ok(warnings)
+}
+
+/// A pooled submodule can be a linked worktree of an absorbed Git repository.
+/// With worktree-specific config enabled, Git can inherit the main checkout's
+/// relative core.worktree and resolve it from the linked worktree's Git dir.
+/// When that points into the metadata, bind just this worktree to its checkout.
+pub(super) fn repair_submodule_worktree(dir: &Workdir) -> Result<bool> {
+    let paths = run_git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"],
+    )?;
+    let mut paths = paths.lines();
+    let (Some(top), Some(git_dir), Some(common)) = (paths.next(), paths.next(), paths.next()) else {
+        bail!("could not identify the Git worktree in {dir}");
+    };
+    if top != common && top != git_dir {
+        return Ok(false);
+    }
+    // Without this extension --worktree writes the shared config instead.
+    let worktree_config = run_git(dir, &["config", "--type=bool", "--get", "extensions.worktreeConfig"]);
+    anyhow::ensure!(
+        git_dir != common && worktree_config.as_deref().ok() == Some("true"),
+        "{dir} uses its Git metadata directory as its working tree ({top})",
+    );
+    let checkout = run_git(dir, &["--work-tree=.", "rev-parse", "--show-toplevel"])?;
+    run_git(dir, &["config", "--worktree", "--replace-all", "core.worktree", &checkout])?;
+    let repaired = run_git(dir, &["rev-parse", "--show-toplevel"])?;
+    anyhow::ensure!(repaired == checkout, "Git in {dir} still uses {repaired} as its working tree");
+    Ok(true)
 }
 
 /// Puts the repository `worktree` itself (not its submodules) on the node's
@@ -2199,6 +2229,32 @@ mod tests {
             vec![("a".to_string(), true), ("b".to_string(), false)]
         );
         assert_eq!(submodule_paths(&top).unwrap(), vec!["a"]);
+    }
+
+    #[test]
+    fn a_pooled_submodule_uses_its_checkout_instead_of_git_metadata() {
+        let top = repo_with_submodules();
+        let sub = top.join("a");
+        let common = sub.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).unwrap();
+        let pool = tempfile::tempdir().unwrap();
+        let pooled_top = Workdir::host(pool.path().join("checkout"));
+        top.git(&["worktree", "add", "--detach", &pooled_top.path_text()]).unwrap();
+        let pooled = pooled_top.join("a");
+        sub.git(&["worktree", "add", "--detach", &pooled.path_text()]).unwrap();
+        sub.git(&["config", "extensions.worktreeConfig", "true"]).unwrap();
+        // Reproduce the configuration in the dev container: the absorbed
+        // submodule's shared, relative core.worktree resolves to its Git dir.
+        let checkout = pooled.git(&["--work-tree=.", "rev-parse", "--show-toplevel"]).unwrap();
+        assert_eq!(pooled.git(&["rev-parse", "--show-toplevel"]).unwrap(), common);
+        assert!(!pooled.git(&["ls-files", "-o", "--exclude-standard"]).unwrap().is_empty());
+        let main_checkout = sub.git(&["rev-parse", "--show-toplevel"]).unwrap();
+
+        assert!(branch_submodules_from_origin(&pooled_top, "repair-test").unwrap().is_empty());
+
+        assert_eq!(pooled.git(&["rev-parse", "--show-toplevel"]).unwrap(), checkout);
+        assert_eq!(current_branch(&pooled).as_deref(), Some("repair-test"));
+        assert_eq!(pooled.git(&["ls-files", "-o", "--exclude-standard"]).unwrap(), "");
+        assert_eq!(sub.git(&["rev-parse", "--show-toplevel"]).unwrap(), main_checkout);
     }
 
     #[test]

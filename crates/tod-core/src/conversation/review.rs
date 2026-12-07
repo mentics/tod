@@ -162,6 +162,7 @@ impl Protocol for ReviewProtocol {
             env.media,
             &ImplementRequest {
                 data_root: env.data_root,
+                cloud_sandbox: cwd.sandbox_name().is_some(),
                 working_dir: &working_dir,
                 node: NodeSelection {
                     id: node_id,

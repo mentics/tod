@@ -192,6 +192,8 @@ pub enum DynamicBlock {
 #[derive(Debug, Default, Clone)]
 pub struct DynamicContext<'a> {
     pub data_root: Option<&'a Path>,
+    /// The agent is launched into a cloud sandbox from another machine.
+    pub cloud_sandbox: bool,
     pub node: Option<&'a NodeSelection>,
     /// `(mode, phase_purpose)` for [`DynamicBlock::NodeProcessFields`].
     pub process_fields: Option<(&'a str, &'a str)>,
@@ -221,6 +223,13 @@ pub struct DynamicContext<'a> {
     pub skills: &'a str,
     pub pull_requests: &'a str,
     pub visual_design: Option<&'a VisualDesignState>,
+}
+
+impl DynamicContext<'_> {
+    pub(crate) fn can_use_broker(&self) -> bool {
+        self.cloud_sandbox
+            || std::env::var(tod_store::fleet::cli_relay::ORCHESTRATOR_CLI_URL_ENV).is_ok()
+    }
 }
 
 /// One finding as a fix session is shown it: a line with its id, scores (importance/impact/complexity),
@@ -650,10 +659,11 @@ pub(crate) fn render_block(block: DynamicBlock, ctx: &DynamicContext<'_>, out: &
             }
         }
 
-        DynamicBlock::Databases => {
+        DynamicBlock::Databases if ctx.can_use_broker() => {
             out.push_str(&crate::databases_context::render(&crate::databases_context::declared(ctx.data_root)));
             out.push_str(&crate::access_context::render(&crate::access_context::declared(ctx.data_root)));
         }
+        DynamicBlock::Databases => {}
 
         DynamicBlock::Workspace => {
             let Some(workspace) = ctx.workspace else { return };

@@ -59,6 +59,7 @@ pub const IMPLEMENT_SURFACE_KEY: &str = "active/implement";
 #[derive(Debug, Clone)]
 pub struct ImplementRequest<'a> {
     pub data_root: &'a Path,
+    pub cloud_sandbox: bool,
     /// Where the session runs: the node's worktree, when one is set up.
     pub working_dir: &'a Path,
     pub node: NodeSelection,
@@ -171,6 +172,7 @@ fn build_plan_session_message_with(
         role_doc,
         &DynamicContext {
             data_root: Some(request.data_root),
+            cloud_sandbox: request.cloud_sandbox,
             working_dir: Some(request.working_dir),
             node: Some(&request.node),
             obligations: &request.obligations,

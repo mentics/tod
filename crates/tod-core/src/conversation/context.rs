@@ -175,6 +175,14 @@ pub fn opening_with(
         .get(conversation_id)?
         .with_context(|| format!("conversation {conversation_id} not found"))?;
     let focus = focus_selection(conn, conversation.focus)?;
+    let cloud_sandbox = if let Some(node) = conversation.focus.node_id()
+        && recipe.blocks.contains(&DynamicBlock::Databases)
+    {
+        tod_store::fleet::node_actions::resolve_files_for_node(conn, &node.to_string())?
+            .is_some_and(|files| files.runs_in_sandbox())
+    } else {
+        false
+    };
     let environment = conversation
         .focus
         .node_id()
@@ -216,6 +224,7 @@ pub fn opening_with(
         None,
         &DynamicContext {
             data_root: Some(data_root),
+            cloud_sandbox,
             focus: Some(&focus),
             environment: &environment,
             pull_requests: &pull_requests,

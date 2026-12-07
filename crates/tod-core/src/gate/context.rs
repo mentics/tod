@@ -25,6 +25,7 @@ pub struct PlanStepWithLinks {
 #[derive(Debug, Clone)]
 pub struct GateCheckRequest<'a> {
     pub data_root: &'a Path,
+    pub cloud_sandbox: bool,
     pub node_id: Uuid,
     pub node_title: String,
     pub node_lifecycle: String,
@@ -107,6 +108,7 @@ fn dynamic_context<'a>(
 ) -> DynamicContext<'a> {
     DynamicContext {
         data_root: Some(request.data_root),
+        cloud_sandbox: request.cloud_sandbox,
         node: Some(node),
         process_fields: Some(("interactive", phase_purpose)),
         obligations: &request.obligations,
@@ -129,6 +131,7 @@ mod tests {
         let paths = MediaPaths::discover().unwrap();
         let request = GateCheckRequest {
             data_root: Path::new("/data/tod"),
+            cloud_sandbox: false,
             node_id: Uuid::nil(),
             node_title: "Ship it".into(),
             node_lifecycle: "design".into(),

@@ -105,6 +105,7 @@ fn build_request<'a>(
     };
     Ok(crate::gate::GateCheckRequest {
         data_root: env.data_root,
+        cloud_sandbox: cwd.sandbox_name().is_some(),
         node_id: node,
         node_title: node_row.title,
         node_lifecycle: from.to_string(),

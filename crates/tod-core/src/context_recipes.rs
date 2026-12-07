@@ -61,20 +61,24 @@ pub fn build_message_with(
     tail: &str,
 ) -> Result<String> {
     let mut layers: Vec<&str> = recipe.layers.to_vec();
+    let can_use_broker = ctx.can_use_broker();
+    if let Some(intro) = layers.iter().position(|l| *l == "cli/intro") {
+        layers.insert(intro + 1, if can_use_broker { "cli/cloud-access" } else { "cli/local-access" });
+    }
     let at = layers
         .iter()
         .position(|l| l.starts_with("surface/"))
         .unwrap_or(layers.len());
     // `tod-cli db` is only worth an agent's attention where the user has set
     // up a database for it: the block says which, and this says how.
-    if recipe.blocks.contains(&DynamicBlock::Databases)
+    if can_use_broker && recipe.blocks.contains(&DynamicBlock::Databases)
         && !crate::databases_context::declared(ctx.data_root).is_empty()
         && !layers.contains(&"cli/db")
     {
         layers.insert(at, "cli/db");
     }
     // The same for the read-only services of `tod-cli access`.
-    if recipe.blocks.contains(&DynamicBlock::Databases)
+    if can_use_broker && recipe.blocks.contains(&DynamicBlock::Databases)
         && !crate::access_context::declared(ctx.data_root).is_empty()
         && !layers.contains(&"cli/access")
     {
@@ -1133,11 +1137,11 @@ missing"),
         let dir = tod_test_util::scratch_dir(format!("tod-recipe-db-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let build = |root: &std::path::Path| {
-            let ctx = DynamicContext { data_root: Some(root), ..Default::default() };
+            let ctx = DynamicContext { data_root: Some(root), cloud_sandbox: true, ..Default::default() };
             build_message(&paths, &IMPLEMENT_SESSION, None, &ctx, "").unwrap()
         };
         let without = build(&dir);
-        assert!(!without.contains("tod-cli db") && !without.contains("## Databases"), "no databases, no mention");
+        assert!(!without.contains("db psql <NAME>") && !without.contains("## Databases"));
         std::fs::write(
             dir.join(crate::databases_context::FILE),
             r#"[{"name":"prod","dbname":"monolith","user":"u@x"}]"#,
@@ -1148,19 +1152,19 @@ missing"),
         assert!(with.contains("db psql <NAME>"), "the how-to comes with it");
     }
 
-    /// `tod-cli access` is described, with the services named, only where the
-    /// user has set one up; the intro always says it is where such access comes from.
+    /// Cloud prompts show the discovery command and configured services.
+    /// Local prompts show project tooling even when services are configured.
     #[test]
     fn access_is_described_only_when_services_are_declared() {
         let media = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("tod").join("media");
         let paths = MediaPaths::from_media_root(media).unwrap();
         let dir = tod_test_util::scratch_dir(format!("tod-recipe-access-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let build = |root: &std::path::Path| {
-            let ctx = DynamicContext { data_root: Some(root), ..Default::default() };
-            build_message(&paths, &IMPLEMENT_SESSION, None, &ctx, "").unwrap()
+        let build = |recipe, cloud_sandbox| {
+            let ctx = DynamicContext { data_root: Some(&dir), cloud_sandbox, ..Default::default() };
+            build_message(&paths, recipe, None, &ctx, "").unwrap()
         };
-        let without = build(&dir);
+        let without = build(&IMPLEMENT_SESSION, true);
         assert!(!without.contains("## Brokered access"), "no services, no block");
         assert!(without.contains("tod-cli access list"), "the intro still points at it");
         std::fs::write(
@@ -1168,8 +1172,13 @@ missing"),
             r#"[{"name":"hatchet-prod","kind":"hatchet","actions":["runs-list","run-get"]}]"#,
         )
         .unwrap();
-        let with = build(&dir);
+        let with = build(&IMPLEMENT_SESSION, true);
         assert!(with.contains("## Brokered access") && with.contains("`hatchet-prod` (hatchet): runs-list, run-get"));
         assert!(with.contains("access call <SERVICE> <ACTION>"), "the how-to comes with it");
+        for recipe in [&PHASE, &VERIFY_SESSION] {
+            let local = build(recipe, false);
+            assert!(local.contains("db-query"));
+            assert!(!local.contains("tod-cli access list") && !local.contains("hatchet-prod"));
+        }
     }
 }
