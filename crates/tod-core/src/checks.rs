@@ -57,6 +57,11 @@ pub fn configured(conn: &rusqlite::Connection, node: Uuid, state: &str) -> Resul
     Ok(lifecycle_config::resolve_checks(conn, node, key)?.map(|r| r.checks).unwrap_or_default())
 }
 
+/// Prints one line per path argument: `L<target>` for a symlink (even a
+/// dangling one, or one to a directory), `D` for a directory, `F` for anything
+/// else that exists, `G` for a path that is gone.
+const KIND_SCRIPT: &str = r#"for f in "$@"; do if [ -L "$f" ]; then printf 'L%s\n' "$(readlink "$f")"; elif [ -d "$f" ]; then echo D; elif [ -e "$f" ]; then echo F; else echo G; fi; done"#;
+
 /// What one repository's files look like: its `HEAD`, its diff against
 /// `HEAD`, and its untracked files' contents.
 fn repo_fingerprint(repo: &Workdir) -> Result<String> {
@@ -69,11 +74,36 @@ fn repo_fingerprint(repo: &Workdir) -> Result<String> {
     anyhow::ensure!(listed.status.success(), "git ls-files failed in {repo}: {}", String::from_utf8_lossy(&listed.stderr).trim());
     let files: Vec<&str> = listed.stdout.split(|b| *b == 0).filter(|f| !f.is_empty()).filter_map(|f| std::str::from_utf8(f).ok()).collect();
     for chunk in files.chunks(200) {
-        let mut args = vec!["hash-object", "--"];
+        // `git hash-object` follows a symlink and cannot read a directory, so
+        // each path is classified first: a symlink counts as its target text
+        // (as git stores it), a directory (a nested repository, listed with a
+        // trailing slash) as a marker, and only a regular file is hashed.
+        let mut args = vec!["-c", KIND_SCRIPT, "sh"];
         args.extend(chunk.iter().copied());
+        let kinds = repo.output("sh", &args)?;
+        anyhow::ensure!(kinds.status.success(), "classifying untracked files failed in {repo}: {}", String::from_utf8_lossy(&kinds.stderr).trim());
+        let kinds = String::from_utf8_lossy(&kinds.stdout).into_owned();
+        let kinds: Vec<&str> = kinds.split('\n').collect();
+        anyhow::ensure!(kinds.len() > chunk.len(), "classifying untracked files in {repo} answered {} lines for {} paths", kinds.len().saturating_sub(1), chunk.len());
+        let mut regular: Vec<&str> = Vec::new();
+        for (name, kind) in chunk.iter().zip(&kinds) {
+            match kind.split_at(1) {
+                ("F", _) => regular.push(name),
+                ("L", target) => hasher.update(format!("{name} link {target}\n")),
+                ("D", _) => hasher.update(format!("{name} directory\n")),
+                // Gone between the listing and now: the same as never listed.
+                ("G", _) => {}
+                _ => anyhow::bail!("classifying untracked files in {repo} answered {kind:?} for {name}"),
+            }
+        }
+        if regular.is_empty() {
+            continue;
+        }
+        let mut args = vec!["hash-object", "--"];
+        args.extend(regular.iter().copied());
         let hashed = repo.git_output(&args)?;
         anyhow::ensure!(hashed.status.success(), "git hash-object failed in {repo}: {}", String::from_utf8_lossy(&hashed.stderr).trim());
-        for (name, hash) in chunk.iter().zip(String::from_utf8_lossy(&hashed.stdout).lines()) {
+        for (name, hash) in regular.iter().zip(String::from_utf8_lossy(&hashed.stdout).lines()) {
             hasher.update(format!("{name} {hash}\n"));
         }
     }
@@ -1862,6 +1892,38 @@ mod tests {
         let committed = fingerprint(&cwd).unwrap();
         std::fs::write(dir.path().join("new.txt"), "three").unwrap();
         assert_ne!(committed, fingerprint(&cwd).unwrap(), "an edit to a tracked file counts");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_fingerprint_reads_untracked_symlinks_and_nested_repositories_in_a_submodule() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = Workdir::host(dir.path());
+        cwd.git(&["init", "-q", "-b", "main"]).unwrap();
+        cwd.git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "first"]).unwrap();
+        let sub = dir.path().join("infra");
+        let sub_at = Workdir::host(&sub);
+        std::fs::create_dir_all(&sub).unwrap();
+        sub_at.git(&["init", "-q", "-b", "main"]).unwrap();
+        sub_at.git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "first"]).unwrap();
+        // `.local/rootfs/bin -> usr/bin` (a link to a directory), a dangling
+        // link, and an untracked nested repository.
+        let rootfs = sub.join(".local/rootfs");
+        std::fs::create_dir_all(rootfs.join("usr/bin")).unwrap();
+        std::os::unix::fs::symlink("usr/bin", rootfs.join("bin")).unwrap();
+        std::os::unix::fs::symlink("nowhere", rootfs.join("dangling")).unwrap();
+        let nested = sub.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        Workdir::host(&nested).git(&["init", "-q"]).unwrap();
+        std::fs::write(rootfs.join("usr/bin/tool"), "one").unwrap();
+        let before = repo_fingerprint(&sub_at).unwrap();
+        assert_eq!(before, repo_fingerprint(&sub_at).unwrap());
+        std::fs::remove_file(rootfs.join("bin")).unwrap();
+        std::os::unix::fs::symlink("usr/sbin", rootfs.join("bin")).unwrap();
+        let retargeted = repo_fingerprint(&sub_at).unwrap();
+        assert_ne!(before, retargeted, "a symlink's target counts");
+        std::fs::write(rootfs.join("usr/bin/tool"), "two").unwrap();
+        assert_ne!(retargeted, repo_fingerprint(&sub_at).unwrap(), "a regular file under it still counts");
     }
 
     fn commit(cwd: &Workdir, message: &str) {
