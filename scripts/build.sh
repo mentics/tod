@@ -37,6 +37,21 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
+# A checkout with no build yet (a new worktree) starts from a copy-on-write
+# clone of the main checkout's dev-fast build, so the ~150s of dependency
+# compiles are not repeated: 5s and no extra disk on APFS. Cargo reuses
+# registry dependencies by version and flags, not by checkout path, and
+# rebuilds only the tod crates. Skipped (silently: it is only a speed-up) off
+# macOS or when the main checkout has no build.
+if [[ ! -d target/dev-fast && $(uname) == Darwin ]]; then
+    main_checkout="$(git worktree list --porcelain | awk 'NR==1{print $2}')"
+    if [[ -n $main_checkout && $main_checkout != "$PWD" && -d $main_checkout/target/dev-fast ]]; then
+        echo "seeding target/dev-fast from $main_checkout (copy-on-write clone)"
+        mkdir -p target
+        cp -c -R "$main_checkout/target/dev-fast" target/dev-fast
+    fi
+fi
+
 [[ -n $root ]] || root="$(default_data_root)"
 
 # Steps 1 and 2 run at the same time: they use different target directories (the
