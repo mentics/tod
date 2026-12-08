@@ -32,13 +32,17 @@ through; run `tod-sandbox orchestrator <options>` directly when you need one.
 
 1. **Host binaries** (`tod`, `tod-agentd`, `tod-cli`, `tod-sandbox`,
    `tod-zed-shim`): `cargo build --profile dev-fast`. Cargo's own fingerprints
-   make this under a second when nothing changed.
+   make this under a second when nothing changed. Steps 1 and 2 run at the
+   same time (their output is shown one after the other).
 2. **Linux sandbox binaries** (`tod-relay`, `tod-supervisor`,
    `tod-orchestrator`, `tod-cli`, `tod-watchdog` in `target/sandbox/`): a
    content hash of `crates/`, `Cargo.lock`, `.cargo/`, `assets/sandbox/` and the
    build script (~0.1s) is compared with `target/sandbox/.source-hash`.
-   Different, or a binary missing: `build-sandbox-binaries.sh` rebuilds (Docker
-   or zigbuild; it fails loudly with neither). A UI-only change does not count.
+   Different, or a binary missing: `build-sandbox-binaries.sh` rebuilds
+   (zigbuild, else Docker; it fails loudly with neither) with the
+   `sandbox-fast` profile (incremental, own crates at opt-level 1: a change to
+   `tod-store` takes seconds, not 40). `build-sandbox-binaries.sh --release`
+   builds the fully optimized ones. A UI-only change does not count.
 3. **Cloud orchestrator**: the same hash is compared with
    `<data root>/orchestrator-deployed.hash`. A stale one is **reported only**,
    pointing to `deploy.sh`. The orchestrator is shared by the whole workspace.

@@ -43,6 +43,25 @@ debug-assertions = false
 [profile.dev.package.gpui-pre-macros]
 debug-assertions = true
 
+# `sandbox-fast`: the Linux binaries that run in cloud sandboxes and the cloud
+# orchestrator, as scripts/build.sh and deploy.sh build them. Dependencies stay
+# fully optimized (they compile once: bundled SQLite, ring, tokio), and our own
+# crates are built the way dev-fast builds them, incrementally at opt-level 1,
+# which takes a change to tod-store from about 40s to a few. What they do is
+# wait on the network and on git, so the lower optimization costs nothing
+# measurable. `scripts/build-sandbox-binaries.sh --release` builds the fully
+# optimized ones.
+[profile.sandbox-fast]
+inherits = "release"
+incremental = true
+opt-level = 1
+codegen-units = 256
+
+[profile.sandbox-fast.package."*"]
+opt-level = 3
+codegen-units = 16
+incremental = false
+
 # `dev-fast`: use for day-to-day `cargo run` when you want GPUI running at real
 # release performance. This profile *inherits from release*, so build scripts
 # (including gpui's, which gates fxc.exe shader precompilation on
@@ -60,37 +79,37 @@ strip = "none"
 
 [profile.dev-fast.package.tod]
 opt-level = 0
-debug = 1
+debug = "line-tables-only"
 codegen-units = 256
 
 [profile.dev-fast.package.tod-ui]
 opt-level = 0
-debug = 1
+debug = "line-tables-only"
 codegen-units = 256
 
 [profile.dev-fast.package.tod-core]
 opt-level = 0
-debug = 1
+debug = "line-tables-only"
 codegen-units = 256
 
 [profile.dev-fast.package.tod-store]
 opt-level = 0
-debug = 1
+debug = "line-tables-only"
 codegen-units = 256
 
 [profile.dev-fast.package.tod-agent]
 opt-level = 0
-debug = 1
+debug = "line-tables-only"
 codegen-units = 256
 
 [profile.dev-fast.package.tod-cli]
 opt-level = 0
-debug = 1
+debug = "line-tables-only"
 codegen-units = 256
 
 [profile.dev-fast.package.tod-integration]
 opt-level = 0
-debug = 1
+debug = "line-tables-only"
 codegen-units = 256
 
 

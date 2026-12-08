@@ -31,6 +31,10 @@ if [[ -z $root ]]; then
 fi
 
 scripts/build.sh --data-root "$root"
+# The tod-sandbox build.sh just made (dev-fast). Not `cargo run --release`: that
+# is a second, fully optimized build of tod-sandbox-cli and everything under it
+# (about a minute) for a command that waits on the network.
+tod_sandbox=(target/dev-fast/tod-sandbox --data-root "$root")
 # The orchestrator and the watchdog are judged by the orchestrator artifact
 # alone: a supervisor-only change does not make them stale.
 want="$(sandbox_source_hash orchestrator)"
@@ -39,7 +43,7 @@ if [[ "$(recorded_hash "$root/orchestrator-deployed.hash")" == "$want" ]]; then
     echo "==> orchestrator up to date ($root)"
 else
     echo "==> deploying the orchestrator"
-    cargo run --release -q -p tod-sandbox-cli -- --data-root "$root" orchestrator
+    "${tod_sandbox[@]}" orchestrator
     record_deploy "$root/orchestrator-deployed.hash" "$want"
 fi
 
@@ -48,14 +52,13 @@ if [[ "$(recorded_hash "$root/watchdog-deployed.hash")" == "$want" ]]; then
     echo "==> watchdog up to date ($root)"
 else
     echo "==> deploying the watchdog"
-    cargo run --release -q -p tod-sandbox-cli -- --data-root "$root" watchdog deploy
+    "${tod_sandbox[@]}" watchdog deploy
     record_deploy "$root/watchdog-deployed.hash" "$want"
 fi
 
 # Each repository's golden sandbox (its tod golden: a fork of the workspace's
 # own golden with this build's files), so nodes made after a deploy fork it at
 # once. `golden` lists "<owner/name>: <setting>" lines, or "(none set)".
-tod_sandbox=(cargo run --release -q -p tod-sandbox-cli -- --data-root "$root")
 while IFS= read -r repo; do
     [[ -n $repo ]] || continue
     echo "==> refreshing the golden sandbox of $repo"
