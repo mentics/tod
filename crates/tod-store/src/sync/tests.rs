@@ -836,3 +836,32 @@ fn a_late_update_of_a_removed_cloud_node_row_does_not_bring_it_back() {
     let _ = std::fs::remove_dir_all(&a.root);
     let _ = std::fs::remove_dir_all(&b.root);
 }
+
+#[test]
+fn attribution_and_misses_sync_with_their_lesson() {
+    use crate::lessons::{self, Attribution, NewLesson, misses};
+
+    let (mut source, mut target) = pair();
+    let node = create_node(&source, None, "Review evidence");
+    let (lesson, miss) = {
+        let conn = source.conn();
+        let lesson = lessons::record(&conn, &NewLesson {
+            node_id: node,
+            source: lessons::SOURCE_REVIEW.into(),
+            category: lessons::CATEGORY_UPSTREAM_WRONG.into(),
+            summary: "A missed check".into(),
+            attribution: Attribution { origin_phase: Some("active".into()), cost_turns: Some(3), ..Default::default() },
+            ..Default::default()
+        }).unwrap();
+        let miss = misses::Miss {
+            phase: "review".into(), round: Some(1), reviewer: Some("risk".into()),
+            lens: Some("correctness".into()), cause: "shallow_review".into(),
+        };
+        assert!(misses::record(&conn, lesson.id, &miss).unwrap());
+        (lesson, miss)
+    };
+    sync(&mut source, &mut target);
+    let conn = target.conn();
+    assert_eq!(lessons::get(&conn, lesson.id).unwrap().unwrap(), lesson);
+    assert_eq!(misses::list(&conn, lesson.id).unwrap(), [miss]);
+}

@@ -24,6 +24,8 @@
 //! A lesson belongs to a node (an incident's, to the node that met it), so it
 //! is journaled and synced with it; its other links are optional.
 
+pub mod misses;
+
 use crate::outline::uuid_blob::{blob_to_uuid_sql, now_ms, uuid_to_blob};
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -35,7 +37,15 @@ pub const SOURCE_SEND_BACK: &str = "send_back";
 pub const SOURCE_INCIDENT: &str = "incident";
 pub const SOURCE_LADDER: &str = "ladder";
 pub const SOURCE_USER: &str = "user";
-pub const SOURCES: [&str; 5] = [SOURCE_TRIAGE, SOURCE_SEND_BACK, SOURCE_INCIDENT, SOURCE_LADDER, SOURCE_USER];
+pub const SOURCE_REVIEW: &str = "review";
+pub const SOURCE_OUTSIDE: &str = "outside";
+pub const SOURCE_EFFICIENCY: &str = "efficiency";
+pub const SOURCE_SHEPHERD: &str = "shepherd";
+pub const SOURCE_AUDIT: &str = "audit";
+pub const SOURCES: [&str; 10] = [
+    SOURCE_TRIAGE, SOURCE_SEND_BACK, SOURCE_INCIDENT, SOURCE_LADDER, SOURCE_USER,
+    SOURCE_REVIEW, SOURCE_OUTSIDE, SOURCE_EFFICIENCY, SOURCE_SHEPHERD, SOURCE_AUDIT,
+];
 
 /// The asker could have decided this itself.
 pub const CATEGORY_ASKER_COULD_DECIDE: &str = "asker_could_decide";
@@ -76,15 +86,12 @@ pub const CREATE_TABLE: &str = "
     CREATE TABLE IF NOT EXISTS improvement_lessons (
         id              BLOB PRIMARY KEY NOT NULL,
         node_id         BLOB NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-        source          TEXT NOT NULL
-                            CHECK (source IN ('triage','send_back','incident','ladder','user')),
+        source          TEXT NOT NULL,
         decision_id     BLOB,
         conversation_id BLOB,
         send_back_id    BLOB,
         incident_id     BLOB,
-        category        TEXT NOT NULL
-                            CHECK (category IN ('asker_could_decide','app_should_handle','upstream_unclear',
-                                                'brief_unclear','necessary','upstream_wrong')),
+        category        TEXT NOT NULL,
         target          TEXT NOT NULL DEFAULT '',
         summary         TEXT NOT NULL,
         user_quote      TEXT NOT NULL DEFAULT '',
@@ -95,7 +102,21 @@ pub const CREATE_TABLE: &str = "
         updated_at      INTEGER NOT NULL,
         event_key       TEXT NOT NULL DEFAULT '',
         run_node_id     BLOB,
-        grouped_at      INTEGER
+        grouped_at      INTEGER,
+        origin_phase    TEXT,
+        cause           TEXT,
+        platform        TEXT,
+        model           TEXT,
+        context_version TEXT,
+        review_finding_id BLOB,
+        outside_finding_id TEXT,
+        cost_tokens     INTEGER,
+        cost_turns      INTEGER,
+        urgent          INTEGER NOT NULL DEFAULT 0,
+        backfill        INTEGER NOT NULL DEFAULT 0,
+        era             TEXT,
+        run_id          BLOB,
+        attribution_reason TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_improvement_lessons_node ON improvement_lessons(node_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_improvement_lessons_decision ON improvement_lessons(decision_id);
@@ -127,6 +148,52 @@ pub fn ensure_columns(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Preserve all v113 rows while removing the source and category checks.
+pub(crate) fn ensure_attribution_schema(conn: &Connection) -> Result<()> {
+    let migrated: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('improvement_lessons') WHERE name = 'origin_phase')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !migrated {
+        // Legacy lessons have no inbound foreign keys. Keep the old indexes
+        // attached while copying, then recreate them and the writer triggers.
+        conn.execute_batch("ALTER TABLE improvement_lessons RENAME TO improvement_lessons_before_attribution")?;
+        conn.execute_batch(CREATE_TABLE)?;
+        conn.execute_batch(&format!(
+            "INSERT INTO improvement_lessons ({LEGACY_COLUMNS})
+             SELECT {LEGACY_COLUMNS} FROM improvement_lessons_before_attribution;
+             DROP TABLE improvement_lessons_before_attribution;"
+        ))?;
+        conn.execute_batch(CREATE_TABLE)?;
+        ensure_columns(conn)?;
+        conn.execute_batch(&crate::journey_changes::lessons_triggers_sql())?;
+    }
+    conn.execute_batch(misses::CREATE_TABLE)?;
+    conn.execute_batch(&crate::journey_changes::lesson_misses_triggers_sql())?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Attribution {
+    pub origin_phase: Option<String>,
+    pub cause: Option<String>,
+    pub platform: Option<String>,
+    pub model: Option<String>,
+    pub context_version: Option<String>,
+    pub review_finding_id: Option<Uuid>,
+    pub outside_finding_id: Option<String>,
+    pub cost_tokens: Option<u64>,
+    pub cost_turns: Option<u64>,
+    pub urgent: bool,
+    pub backfill: bool,
+    pub era: Option<String>,
+    pub run_id: Option<Uuid>,
+    /// Why a mechanical attribution remained undecided.
+    pub attribution_reason: Option<String>,
+}
+
 /// One recorded lesson.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Lesson {
@@ -150,6 +217,8 @@ pub struct Lesson {
     /// The process-review node that took it in.
     pub run_node_id: Option<Uuid>,
     pub grouped_at: Option<i64>,
+    #[serde(flatten)]
+    pub attribution: Attribution,
 }
 
 /// A lesson as a writer gives it.
@@ -171,10 +240,20 @@ pub struct NewLesson {
     pub summary: String,
     #[serde(default)]
     pub user_quote: String,
+    #[serde(default, flatten)]
+    pub attribution: Attribution,
 }
 
-const COLUMNS: &str = "id, node_id, source, decision_id, conversation_id, send_back_id, incident_id, category, \
+const LEGACY_COLUMNS: &str = "id, node_id, source, decision_id, conversation_id, send_back_id, incident_id, category, \
      target, summary, user_quote, status, applied_ref, created_at, updated_at, event_key, run_node_id, grouped_at";
+
+const ATTRIBUTION_COLUMNS: &str = "origin_phase, cause, platform, model, context_version, review_finding_id,
+    outside_finding_id, cost_tokens, cost_turns, urgent, backfill, era, run_id, attribution_reason";
+
+const COLUMNS: &str = "id, node_id, source, decision_id, conversation_id, send_back_id, incident_id, category,
+    target, summary, user_quote, status, applied_ref, created_at, updated_at, event_key, run_node_id, grouped_at,
+    origin_phase, cause, platform, model, context_version, review_finding_id, outside_finding_id, cost_tokens,
+    cost_turns, urgent, backfill, era, run_id, attribution_reason";
 
 fn blob_opt(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Uuid>> {
     row.get::<_, Option<Vec<u8>>>(i)?.map(|b| blob_to_uuid_sql(&b)).transpose()
@@ -200,6 +279,22 @@ fn lesson_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Lesson> {
         event_key: row.get(15)?,
         run_node_id: blob_opt(row, 16)?,
         grouped_at: row.get(17)?,
+        attribution: Attribution {
+            origin_phase: row.get(18)?,
+            cause: row.get(19)?,
+            platform: row.get(20)?,
+            model: row.get(21)?,
+            context_version: row.get(22)?,
+            review_finding_id: blob_opt(row, 23)?,
+            outside_finding_id: row.get(24)?,
+            cost_tokens: row.get(25)?,
+            cost_turns: row.get(26)?,
+            urgent: row.get(27)?,
+            backfill: row.get(28)?,
+            era: row.get(29)?,
+            run_id: blob_opt(row, 30)?,
+            attribution_reason: row.get(31)?,
+        },
     })
 }
 
@@ -245,11 +340,14 @@ fn insert(conn: &Connection, new: &NewLesson, event_key: &str) -> Result<Lesson>
     }
     let id = Uuid::new_v4();
     let now = now_ms();
+    let attribution = &new.attribution;
     conn.execute(
-        "INSERT INTO improvement_lessons
+        &format!("INSERT INTO improvement_lessons
              (id, node_id, source, decision_id, conversation_id, send_back_id, incident_id, category,
-              target, summary, user_quote, status, applied_ref, created_at, updated_at, event_key)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'new', '', ?12, ?12, ?13)",
+              target, summary, user_quote, status, applied_ref, created_at, updated_at, event_key,
+              {ATTRIBUTION_COLUMNS})
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'new', '', ?12, ?12, ?13,
+                 ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)"),
         params![
             uuid_to_blob(id),
             uuid_to_blob(new.node_id),
@@ -264,6 +362,20 @@ fn insert(conn: &Connection, new: &NewLesson, event_key: &str) -> Result<Lesson>
             new.user_quote.trim(),
             now,
             event_key,
+            attribution.origin_phase,
+            attribution.cause,
+            attribution.platform,
+            attribution.model,
+            attribution.context_version,
+            attribution.review_finding_id.map(uuid_to_blob),
+            attribution.outside_finding_id,
+            attribution.cost_tokens,
+            attribution.cost_turns,
+            attribution.urgent,
+            attribution.backfill,
+            attribution.era,
+            attribution.run_id.map(uuid_to_blob),
+            attribution.attribution_reason,
         ],
     )?;
     get(conn, id)?.ok_or_else(|| anyhow::anyhow!("lesson vanished after insert"))

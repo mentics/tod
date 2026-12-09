@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 126;
+pub const CURRENT_USER_VERSION: i32 = 127;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -531,8 +531,7 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     if version < 66 {
         // The sync change log (`crate::sync`); its triggers are recreated
         // on every open below, from the live schema.
-        crate::context_versions::ensure_schema(conn)?;
-    crate::sync::install(conn)?;
+        crate::sync::install(conn)?;
         conn.pragma_update(None, "user_version", 66)?;
     }
     if version < 67 {
@@ -838,9 +837,12 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         // Lessons and the process review (`doc/lifecycle/self-improvement.md`):
         // the lessons' event key and run link, and the rows of the retired
         // `request_feedback` as lessons (the table stays).
-        crate::lessons::ensure_columns(conn)?;
-        crate::lessons::migrate_request_feedback(conn)?;
-        conn.pragma_update(None, "user_version", 113)?;
+        let tx = conn.unchecked_transaction()?;
+        crate::lessons::ensure_columns(&tx)?;
+        crate::lessons::ensure_attribution_schema(&tx)?;
+        crate::lessons::migrate_request_feedback(&tx)?;
+        tx.pragma_update(None, "user_version", 113)?;
+        tx.commit()?;
     }
     if version < 114 {
         remove_legacy_interviews(conn)?;
@@ -903,6 +905,12 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         let tx = conn.unchecked_transaction()?;
         crate::context_versions::ensure_schema(&tx)?;
         tx.pragma_update(None, "user_version", 126)?;
+        tx.commit()?;
+    }
+    if version < 127 {
+        let tx = conn.unchecked_transaction()?;
+        crate::lessons::ensure_attribution_schema(&tx)?;
+        tx.pragma_update(None, "user_version", 127)?;
         tx.commit()?;
     }
     // Other branches (the task panel) numbered their own steps 66–67 at the
@@ -1021,6 +1029,12 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch(crate::lessons::CREATE_TABLE)?;
     crate::lessons::ensure_columns(conn)?;
     conn.execute_batch(&crate::journey_changes::lessons_triggers_sql())?;
+    {
+        let tx = conn.unchecked_transaction()?;
+        crate::context_versions::ensure_schema(&tx)?;
+        crate::lessons::ensure_attribution_schema(&tx)?;
+        tx.commit()?;
+    }
     crate::sync::install(conn)?;
     // Idempotent and cheap — keeps the gate criteria catalog's wording in
     // sync with the source on every startup, not just the migration that

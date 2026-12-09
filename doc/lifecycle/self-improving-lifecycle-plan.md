@@ -214,8 +214,9 @@ decided without a model. (Design: section 1 and its table.)
    `review_finding_id`, `outside_finding_id`, `cost_tokens`, `cost_turns`,
    `urgent`, `backfill`, `era`, `run_id`. New sources: `review`, `outside`,
    `efficiency`, `shepherd`, `audit`. New table `lesson_misses` (lesson,
-   phase, round, reviewer, lens, cause) for `missed_by`. Sync and journey
-   lists updated.
+   phase, round, reviewer, lens, cause) for `missed_by`. Its node ID scopes
+   sync and journey records. The lesson also stores `attribution_reason`
+   so an undecided origin can retain the reason required by step 3.3.
 3.2 **Outside findings stored.** Table `outside_findings` (node, PR, thread
    or review id, author, bot or person, path, line, text, time, resolved),
    written by `tod_core::outside_findings` whenever it reads GitHub, keyed by

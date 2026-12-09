@@ -178,3 +178,59 @@ fn a_flagged_request_is_a_user_lesson_linked_to_the_decision_and_its_asker() {
     assert!(run_op(&conn, &session, &Op::FlagRequest { decision: decision.id, remark: String::new() }).is_err());
     assert!(run_op(&conn, "user", &Op::FlagRequest { decision: Uuid::new_v4(), remark: String::new() }).is_err());
 }
+
+#[test]
+fn attribution_schema_migrates_and_keeps_old_lessons() {
+    let (conn, node) = setup();
+    conn.execute_batch(
+        "DROP TABLE lesson_misses;
+         DROP TABLE improvement_lessons;
+         CREATE TABLE improvement_lessons (
+             id BLOB PRIMARY KEY, node_id BLOB NOT NULL REFERENCES nodes(id),
+             source TEXT NOT NULL CHECK (source IN ('triage','send_back','incident','ladder','user')),
+             decision_id BLOB, conversation_id BLOB, send_back_id BLOB, incident_id BLOB,
+             category TEXT NOT NULL CHECK (category = 'necessary'),
+             target TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL, user_quote TEXT NOT NULL DEFAULT '',
+             status TEXT NOT NULL DEFAULT 'new', applied_ref TEXT NOT NULL DEFAULT '',
+             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, event_key TEXT NOT NULL DEFAULT '',
+             run_node_id BLOB, grouped_at INTEGER
+         );",
+    ).unwrap();
+    let id = Uuid::new_v4();
+    conn.execute(
+        "INSERT INTO improvement_lessons
+             (id, node_id, source, category, summary, status, applied_ref, created_at, updated_at, event_key)
+         VALUES (?1, ?2, 'user', 'necessary', 'Keep this lesson', 'applied', 'old-commit', 11, 12, 'old-event')",
+        params![uuid_to_blob(id), uuid_to_blob(node)],
+    ).unwrap();
+    for _ in 0..2 {
+        let tx = conn.unchecked_transaction().unwrap();
+        ensure_attribution_schema(&tx).unwrap();
+        tx.commit().unwrap();
+    }
+    let old = by_event(&conn, "old-event").unwrap().unwrap();
+    assert_eq!(old.id, id);
+    assert_eq!(old.created_at, 11);
+    assert_eq!(old.applied_ref, "old-commit");
+    assert_eq!(old.attribution, Attribution::default());
+
+    let new = NewLesson {
+        node_id: node,
+        source: SOURCE_REVIEW.into(),
+        category: CATEGORY_UPSTREAM_WRONG.into(),
+        summary: "The first round missed this.".into(),
+        attribution: Attribution { origin_phase: Some("active".into()), ..Default::default() },
+        ..Default::default()
+    };
+    let lesson = record(&conn, &new).unwrap();
+    assert_eq!(lesson.attribution, new.attribution);
+    let miss = misses::Miss { phase: "review".into(), round: Some(1), reviewer: None, lens: None, cause: "shallow_review".into() };
+    assert!(misses::record(&conn, lesson.id, &miss).unwrap());
+    assert!(!misses::record(&conn, lesson.id, &miss).unwrap());
+    assert_eq!(misses::list(&conn, lesson.id).unwrap(), [miss]);
+    assert!(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM journey_changes WHERE node_id = ?1 AND tbl = 'lesson_misses')",
+        [uuid_to_blob(node)],
+        |row| row.get::<_, bool>(0),
+    ).unwrap());
+}

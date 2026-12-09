@@ -509,6 +509,11 @@ pub fn lessons_triggers_sql() -> String {
     simple_id_triggers("improvement_lessons")
 }
 
+/// Misses ascribed to the steps that reviewed a lesson's evidence.
+pub fn lesson_misses_triggers_sql() -> String {
+    simple_id_triggers("lesson_misses")
+}
+
 /// Triggers for a table shaped `(id BLOB PRIMARY KEY, node_id BLOB, ...)`.
 fn simple_id_triggers(table: &str) -> String {
     format!(

@@ -147,6 +147,7 @@ pub const SYNCED_TABLES: &[&str] = &[
     "node_blocks",
     "node_quick_fixes",
     "improvement_lessons",
+    "lesson_misses",
 ];
 
 /// The HTTP header a client names itself by to the orchestrator
