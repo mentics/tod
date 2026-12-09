@@ -42,6 +42,7 @@ pub mod databases_context;
 pub mod db_broker;
 pub mod defer;
 pub mod codebase_rules;
+pub mod context_manifest;
 pub mod context_recipes;
 pub mod conversation;
 pub mod dynamic;

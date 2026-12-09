@@ -12,6 +12,7 @@
 //!
 //! Spec: `doc/conversation/protocols.md` §4.
 
+use crate::context_manifest::OpeningContext;
 use tod_store::fleet::Workdir;
 use super::problems::or_report;
 use super::protocol::{Next, Protocol, ProtocolEnv, RunNotice, Stop, TurnContext, cap_or_stall};
@@ -88,12 +89,12 @@ pub const IMPLEMENT_CONVERSATION_ENV: &str = "TOD_IMPLEMENT_CONVERSATION";
 /// `opening` with the send-back that brought the node into this stay, when
 /// one did (`tod_store::send_back`): the reason, the evidence, the state it
 /// came from and who sent it, so the session starts from the cause.
-pub(crate) fn with_sent_back(fleet: &FleetStore, node: Uuid, opening: String) -> Result<String> {
+pub(crate) fn with_sent_back(fleet: &FleetStore, node: Uuid, mut opening: OpeningContext) -> Result<OpeningContext> {
     let section = fleet.read(|conn| tod_store::send_back::render_for_opening(conn, node))?;
-    if section.is_empty() {
-        return Ok(opening);
+    if !section.is_empty() {
+        opening.append_paragraph("send_backs", section.trim_end());
     }
-    Ok(format!("{}\n\n{}", opening.trim_end(), section.trim_end()))
+    Ok(opening)
 }
 
 /// What the agent must clear before tod can bring origin's branch in and push:
@@ -137,13 +138,13 @@ pub(crate) fn node_uncommitted_notice(fleet: &FleetStore, node: Uuid) -> Result<
 }
 
 /// `message` followed by [`uncommitted_notice`], when there is one.
-pub(super) fn with_uncommitted_notice(cwd: &Workdir, message: String) -> String {
+pub(super) fn with_uncommitted_notice(cwd: &Workdir, mut message: OpeningContext) -> OpeningContext {
     match uncommitted_notice(cwd) {
-        Ok(Some(notice)) => format!("{}\n\n{notice}", message.trim_end()),
-        Ok(None) => message,
-        // Said, never dropped: the agent (and the transcript) see that the check failed.
-        Err(err) => format!("{}\n\n(tod could not check for uncommitted files that block its push: {err:#})", message.trim_end()),
+        Ok(Some(notice)) => message.append_paragraph("uncommitted_files", &notice),
+        Ok(None) => {}
+        Err(err) => message.append_paragraph("uncommitted_files", &format!("(tod could not check for uncommitted files that block its push: {err:#})")),
     }
+    message
 }
 
 pub struct ImplementationProtocol;
@@ -200,7 +201,7 @@ impl Protocol for ImplementationProtocol {
         resolve_launch_cwd(env.fleet, &node.to_string())
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         let node_id = node_id(env)?;
         let fleet = env.fleet;
         let node = fleet
@@ -258,9 +259,10 @@ impl Protocol for ImplementationProtocol {
         env: &ProtocolEnv<'_>,
         _budget_tokens: i64,
         _before_seq: Option<i64>,
-    ) -> Result<String> {
+    ) -> Result<OpeningContext> {
         let mut out = self.opening(env)?;
-        out.push_str(
+        out.dynamic(
+            "continuation",
             "\n\n---\n\n# Continuing an implementation\n\n\
              An earlier session was working this plan. The plan steps above \
              carry its progress: work the ones that are not yet `implemented` \
@@ -1140,7 +1142,9 @@ mod tests {
         let node = Uuid::new_v4();
         NodeRepo::new(&conn).create_with_id(node, "n", "N").unwrap();
         NodeRepo::new(&conn).set_lifecycle(node, "review").unwrap();
-        assert_eq!(with_sent_back(&fleet, node, "opening".into()).unwrap(), "opening");
+        let mut opening = OpeningContext::default();
+        opening.dynamic("test", "opening");
+        assert_eq!(&*with_sent_back(&fleet, node, opening.clone()).unwrap(), "opening");
 
         let review = ConversationRepo::new(&conn)
             .create(Focus::Node(node), ProtocolKind::Review, None, None, None)
@@ -1160,7 +1164,7 @@ mod tests {
         )
         .unwrap();
 
-        let opening = with_sent_back(&fleet, node, "opening".into()).unwrap();
+        let opening = with_sent_back(&fleet, node, opening).unwrap();
         assert!(opening.starts_with("opening\n\n## Sent back"), "{opening}");
         assert!(opening.contains("review session sent this task back from `review` to `active`"), "{opening}");
         assert!(opening.contains("never backs off"), "{opening}");

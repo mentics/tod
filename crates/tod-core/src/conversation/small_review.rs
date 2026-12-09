@@ -11,6 +11,7 @@
 //! unpushed, where the full review takes it (a conversation's unpushed commits
 //! are a change awaiting review, `crate::pr_pushes::held_for`).
 
+use crate::context_manifest::OpeningContext;
 use super::implement::{IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NODE_ENV, node_id};
 use super::protocol::{Protocol, ProtocolEnv};
 use crate::context_recipes::{SMALL_REVIEW, build_message};
@@ -94,7 +95,7 @@ impl Protocol for SmallReviewProtocol {
         vars
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         let node = node_id(env)?;
         let fix = reviewed_fix(env.fleet, node)?.with_context(|| format!("node {node} has no quick fix commit to review"))?;
         let cwd = self.cwd(env)?;
@@ -109,7 +110,7 @@ impl Protocol for SmallReviewProtocol {
         build_message(env.media, &SMALL_REVIEW, None, &ctx, "")
     }
 
-    fn resume_snapshot(&self, env: &ProtocolEnv<'_>, _budget_tokens: i64, _before_seq: Option<i64>) -> Result<String> {
+    fn resume_snapshot(&self, env: &ProtocolEnv<'_>, _budget_tokens: i64, _before_seq: Option<i64>) -> Result<OpeningContext> {
         self.opening(env)
     }
 }

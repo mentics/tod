@@ -7,6 +7,7 @@
 //! [`crate::context_recipes::build_message`]. This module's job is turning the
 //! caller's request into a [`DynamicContext`].
 
+use crate::context_manifest::OpeningContext;
 use crate::context_recipes::{FIX_SESSION, IMPLEMENT_SESSION, REVIEW_SESSION, VERIFY_SESSION};
 use crate::dynamic::DynamicContext;
 use crate::gate::PlanStepWithLinks;
@@ -35,7 +36,7 @@ pub struct ContextRequest<'a> {
 }
 
 /// Build the full first message: static fragments, then the live selection.
-pub fn build_first_message(paths: &MediaPaths, request: &ContextRequest<'_>) -> Result<String> {
+pub fn build_first_message(paths: &MediaPaths, request: &ContextRequest<'_>) -> Result<OpeningContext> {
     crate::context_recipes::build_message(
         paths,
         request.recipe,
@@ -81,7 +82,7 @@ pub struct ImplementRequest<'a> {
     pub verdicts: Vec<ObligationVerdict>,
     /// The skills block for the phase this session works in
     /// (`crate::skills_context`); empty when none are configured.
-    pub skills: String,
+    pub skills: OpeningContext,
     /// The node's linked pull requests (`crate::pr_context`); empty when none.
     pub pull_requests: String,
 }
@@ -90,7 +91,7 @@ pub struct ImplementRequest<'a> {
 pub fn build_implement_message(
     paths: &MediaPaths,
     request: &ImplementRequest<'_>,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     build_plan_session_message(paths, &IMPLEMENT_SESSION, None, request)
 }
 
@@ -101,7 +102,7 @@ pub fn build_verify_message(
     paths: &MediaPaths,
     request: &ImplementRequest<'_>,
     role_doc: &str,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     build_plan_session_message(paths, &VERIFY_SESSION, Some(role_doc), request)
 }
 
@@ -111,7 +112,7 @@ pub fn build_review_message(
     paths: &MediaPaths,
     request: &ImplementRequest<'_>,
     role_doc: &str,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     build_plan_session_message(paths, &REVIEW_SESSION, Some(role_doc), request)
 }
 
@@ -121,7 +122,7 @@ pub fn build_review_on_pr_message(
     paths: &MediaPaths,
     request: &ImplementRequest<'_>,
     role_doc: &str,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     build_plan_session_message(paths, &crate::context_recipes::REVIEW_ON_PR_SESSION, Some(role_doc), request)
 }
 
@@ -131,7 +132,7 @@ pub fn build_pr_message(
     paths: &MediaPaths,
     request: &ImplementRequest<'_>,
     role_doc: &str,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     build_plan_session_message(
         paths,
         &crate::context_recipes::PR_SESSION,
@@ -146,7 +147,7 @@ pub fn build_fix_message(
     paths: &MediaPaths,
     request: &ImplementRequest<'_>,
     findings: &[ReviewFinding],
-) -> Result<String> {
+) -> Result<OpeningContext> {
     build_plan_session_message_with(paths, &FIX_SESSION, None, request, findings)
 }
 
@@ -155,7 +156,7 @@ fn build_plan_session_message(
     recipe: &ContextRecipe,
     role_doc: Option<&str>,
     request: &ImplementRequest<'_>,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     build_plan_session_message_with(paths, recipe, role_doc, request, &[])
 }
 
@@ -165,7 +166,7 @@ fn build_plan_session_message_with(
     role_doc: Option<&str>,
     request: &ImplementRequest<'_>,
     findings: &[ReviewFinding],
-) -> Result<String> {
+) -> Result<OpeningContext> {
     crate::context_recipes::build_message(
         paths,
         recipe,
@@ -179,7 +180,7 @@ fn build_plan_session_message_with(
             ancestor_context: &request.ancestor_context,
             plan_steps: &request.plan_steps,
             verdicts: &request.verdicts,
-            skills: &request.skills,
+            skill_parts: Some(&request.skills),
             pull_requests: &request.pull_requests,
             findings,
             ..Default::default()

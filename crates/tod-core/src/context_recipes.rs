@@ -9,8 +9,9 @@
 //! See `doc/agent-context-map.md` for what each block category is for and
 //! which surfaces are still outside this registry.
 
+use crate::context_manifest::{OpeningContext, PartKind};
 use crate::dynamic::{DynamicBlock, DynamicContext};
-use crate::media::{MediaPaths, load_static_context};
+use crate::media::{MediaPaths, load_fragment};
 use anyhow::Result;
 
 /// One surface's context: which static fragments, and which dynamic blocks.
@@ -46,7 +47,7 @@ pub fn build_message(
     role_doc: Option<&str>,
     ctx: &DynamicContext<'_>,
     tail: &str,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     build_message_with(paths, recipe, &[], role_doc, ctx, tail)
 }
 
@@ -59,7 +60,7 @@ pub fn build_message_with(
     role_doc: Option<&str>,
     ctx: &DynamicContext<'_>,
     tail: &str,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     let mut layers: Vec<&str> = recipe.layers.to_vec();
     let can_use_broker = ctx.can_use_broker();
     if let Some(intro) = layers.iter().position(|l| *l == "cli/intro") {
@@ -90,19 +91,39 @@ pub fn build_message_with(
         .filter(|e| !layers.contains(e))
         .collect();
     layers.splice(at..at, extra);
-    let mut out = load_static_context(paths, &layers)?;
+    let mut out = OpeningContext::default();
+    for key in &layers {
+        let text = load_fragment(paths, key)?;
+        if !out.is_empty() {
+            out.separator("\n\n---\n\n");
+        }
+        out.push(PartKind::Fragment, *key, text.trim_end());
+    }
+    anyhow::ensure!(!out.is_empty(), "no context documents found for {layers:?} under {}", paths.context_root().display());
 
     if let Some(doc) = role_doc.map(str::trim).filter(|d| !d.is_empty()) {
-        out.push_str("\n\n---\n\n");
-        out.push_str(doc);
+        let name = ctx.node.and_then(|node| node.lifecycle.as_deref()).unwrap_or(recipe.name);
+        out.separator("\n\n---\n\n");
+        out.push(PartKind::RoleDoc, name, doc);
     }
 
-    out.push_str("\n\n---\n\n");
-    out.push_str(&crate::dynamic::render(recipe.blocks, ctx));
-
-    if !tail.is_empty() {
-        out.push_str(tail);
+    out.separator("\n\n---\n\n");
+    out.push(PartKind::Dynamic, "heading", "# Current context\n\n");
+    for block in recipe.blocks {
+        if *block == DynamicBlock::ConfiguredSkills && let Some(parts) = ctx.skill_parts {
+            out.extend(parts.clone());
+            continue;
+        }
+        let mut rendered = String::new();
+        crate::dynamic::render_block(*block, ctx, &mut rendered);
+        if *block == DynamicBlock::ProcessReviewLessons {
+            // The lessons available to a run change with its node.
+            out.push_dynamic_guidance(block.key(), &rendered);
+        } else {
+            out.push(PartKind::Dynamic, block.key(), &rendered);
+        }
     }
+    out.push(PartKind::Dynamic, "tail", tail);
 
     Ok(out)
 }
@@ -1180,5 +1201,50 @@ missing"),
             assert!(local.contains("db-query"));
             assert!(!local.contains("tod-cli access list") && !local.contains("hatchet-prod"));
         }
+    }
+
+    #[test]
+    fn opening_parts_distinguish_portable_guidance_from_live_data() {
+        let dir = tod_test_util::scratch_dir("context-manifest");
+        let media = dir.join("media");
+        std::fs::create_dir_all(media.join("context")).unwrap();
+        let fragment = media.join("context/prompt.md");
+        std::fs::write(&fragment, "Find the requirement.\n").unwrap();
+        let media = MediaPaths::from_media_root(media).unwrap();
+        let recipe = ContextRecipe {
+            name: "test recipe",
+            layers: &["prompt"],
+            blocks: &[DynamicBlock::ConfiguredSkills, DynamicBlock::WorkingDirectory],
+            situational: false,
+        };
+        let mut skills = OpeningContext::default();
+        skills.push(PartKind::Skill, "test skill", "\nRead the checklist.\n");
+        let first = build_message(
+            &media,
+            &recipe,
+            Some("  Do the work.  "),
+            &DynamicContext {
+                working_dir: Some(std::path::Path::new("/repo")),
+                skill_parts: Some(&skills),
+                ..Default::default()
+            },
+            "",
+        ).unwrap();
+        assert_eq!(
+            &*first,
+            "Find the requirement.\n\n---\n\nDo the work.\n\n---\n\n# Current context\n\n\nRead the checklist.\n**Working directory:** `/repo`\n\nAll code work happens here.\n\n",
+        );
+        let parts = first.parts();
+        assert_eq!(parts.iter().map(|part| (part.kind, part.name.as_str())).collect::<Vec<_>>(), [
+            (PartKind::Fragment, "prompt"),
+            (PartKind::RoleDoc, "test recipe"),
+            (PartKind::Dynamic, "heading"),
+            (PartKind::Skill, "test skill"),
+            (PartKind::Dynamic, "working_directory"),
+        ]);
+        assert!(parts[0].hash.is_some());
+        assert!(parts[3].grown_guidance);
+        assert!(parts[4].hash.is_none());
+        assert!(parts[4].tokens > 0);
     }
 }

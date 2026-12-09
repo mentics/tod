@@ -1,5 +1,6 @@
 //! Agent prompt assembly from bundled process docs.
 
+use crate::context_manifest::OpeningContext;
 use super::manifest::ProcessManifest;
 use crate::context_recipes::{self, FLEET_AUTONOMOUS};
 use crate::dynamic::{DynamicContext, NodeSelection, Workspace};
@@ -56,7 +57,7 @@ pub fn build_fleet_agent_prompt(
     data_root: &Path,
     task: &tod_store::fleet::repos::task::FleetTask,
     cwd: &Path,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     let role = state_role_doc(manifest, &task.lifecycle)?;
     let node = NodeSelection {
         id: Uuid::parse_str(&task.id).unwrap_or_default(),

@@ -21,6 +21,7 @@
 //! changed. A failing CI check has no command to run here, so its session
 //! takes one turn and its outcome is read from the pull request afterwards.
 
+use crate::context_manifest::OpeningContext;
 use super::implement::{IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NODE_ENV, commit_run, node_id, worktree_fingerprint};
 use super::protocol::{Next, Protocol, ProtocolEnv, RunNotice, Stop, TurnContext};
 use crate::context_recipes::{QUICK_FIX, build_message};
@@ -209,7 +210,7 @@ pub fn render_target(fix: &QuickFix, named: &[String], diff: Result<String, Stri
 }
 
 /// The opening message for `fix`'s session, working in `cwd`.
-pub fn opening_for(fleet: &FleetStore, media: &crate::media::MediaPaths, data_root: &std::path::Path, fix: &QuickFix, cwd: &Workdir) -> Result<String> {
+pub fn opening_for(fleet: &FleetStore, media: &crate::media::MediaPaths, data_root: &std::path::Path, fix: &QuickFix, cwd: &Workdir) -> Result<OpeningContext> {
     let named = named_files(cwd, &fix.output)?;
     let diff = diff_for_files(cwd, &named).map_err(|err| format!("{err:#}"));
     let usual: Vec<(String, String, String)> = fleet
@@ -262,12 +263,12 @@ impl Protocol for QuickFixProtocol {
         vars
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         let fix = current(env)?.with_context(|| format!("no quick fix is open for node {}", node_id(env).map(|n| n.to_string()).unwrap_or_default()))?;
         opening_for(env.fleet, env.media, env.data_root, &fix, &self.cwd(env)?)
     }
 
-    fn resume_snapshot(&self, env: &ProtocolEnv<'_>, _budget_tokens: i64, _before_seq: Option<i64>) -> Result<String> {
+    fn resume_snapshot(&self, env: &ProtocolEnv<'_>, _budget_tokens: i64, _before_seq: Option<i64>) -> Result<OpeningContext> {
         self.opening(env)
     }
 

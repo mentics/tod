@@ -19,6 +19,7 @@
 //! in (such as `simplify`), which is passed on by name for the agent's Skill
 //! tool, and the block says so.
 
+use crate::context_manifest::{OpeningContext, PartKind};
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
@@ -87,7 +88,7 @@ pub fn extra_groups(conn: &Connection, node: Uuid, phase: &str) -> Result<usize>
 
 /// The block for the phase agent's own session (group 0) for `phase` on
 /// `node`, for an agent working in `cwd`; empty when it has no skills.
-pub fn for_node(fleet: &FleetStore, node: Uuid, phase: &str, cwd: &Workdir) -> Result<String> {
+pub fn for_node(fleet: &FleetStore, node: Uuid, phase: &str, cwd: &Workdir) -> Result<OpeningContext> {
     for_group(fleet, node, phase, cwd, 0)
 }
 
@@ -95,7 +96,7 @@ pub fn for_node(fleet: &FleetStore, node: Uuid, phase: &str, cwd: &Workdir) -> R
 /// skills, so a session never sees another group's. Empty when the group has
 /// none. Looking a skill up may run a command in the agent's container or
 /// sandbox, so this is never called on the UI thread.
-pub fn for_group(fleet: &FleetStore, node: Uuid, phase: &str, cwd: &Workdir, group: usize) -> Result<String> {
+pub fn for_group(fleet: &FleetStore, node: Uuid, phase: &str, cwd: &Workdir, group: usize) -> Result<OpeningContext> {
     let names = fleet
         .read(|conn| configured(conn, node, phase))
         .with_context(|| format!("could not read the skills configured for the {phase} phase"))?
@@ -103,14 +104,14 @@ pub fn for_group(fleet: &FleetStore, node: Uuid, phase: &str, cwd: &Workdir, gro
         .nth(group)
         .unwrap_or_default();
     if names.is_empty() {
-        return Ok(String::new());
+        return Ok(OpeningContext::default());
     }
     let own = crate::skills::SkillsPaths::discover()?;
     let skills = names
         .iter()
         .map(|name| resolve(&own, cwd, name).with_context(|| format!("the {phase} phase's skills")))
         .collect::<Result<Vec<_>>>()?;
-    Ok(render_skills(phase, &skills))
+    Ok(render_skills_besides(phase, &skills, &[]))
 }
 
 /// Skills the agent has built in, which have no file to find: passed on by name
@@ -332,36 +333,38 @@ fn strip_frontmatter(text: &str) -> &str {
 
 /// The block: what the skills are for, then each one's text in order.
 pub fn render_skills(phase: &str, skills: &[Skill]) -> String {
-    render_skills_besides(phase, skills, &[])
+    render_skills_besides(phase, skills, &[]).into_text()
 }
 
 /// [`render_skills`], where `inlined` names the skills whose text the
 /// opening's Project guidance (`crate::guidance::render_selection`) already
 /// carries: they are named here, not repeated.
-pub fn render_skills_besides(phase: &str, skills: &[Skill], inlined: &[String]) -> String {
+pub fn render_skills_besides(phase: &str, skills: &[Skill], inlined: &[String]) -> OpeningContext {
+    let mut out = OpeningContext::default();
     if skills.is_empty() {
-        return String::new();
+        return out;
     }
     let names = skills
         .iter()
         .map(|s| format!("`{}`", skill_name(s)))
         .collect::<Vec<_>>()
         .join(", ");
-    let mut out = format!(
+    let intro = format!(
         "\n## Skills\n\nThe user chose these skills for the {phase} phase: {names}. Their \
          text is below, in that order: do the phase's work the way they direct, as part of the job. \
          A later one may fill in what an earlier one leaves to the project. They change how the work \
          is done, not what the phase must record or how.\n"
     );
+    out.dynamic("configured_skills_heading", &intro);
     for skill in skills {
         let name = skill_name(skill);
         if inlined.iter().any(|n| n == name) {
-            out.push_str(&format!(
+            out.dynamic("inline_skill_reference", &format!(
                 "\n{}\n\nIts text is in the Project guidance above.\n",
                 tod_store::guidance::inline_heading(tod_store::guidance::KIND_SKILL, name)
             ));
         } else {
-            out.push_str(&render_skill(skill));
+            append_skill(&mut out, skill);
         }
     }
     out
@@ -411,13 +414,24 @@ pub fn render_skill(skill: &Skill) -> String {
     out
 }
 
+/// Include the skill's instructions in version identity without hashing its
+/// checkout-specific path and provenance paragraph.
+pub(crate) fn append_skill(out: &mut OpeningContext, skill: &Skill) {
+    let rendered = render_skill(skill);
+    let identity = match skill {
+        Skill::Text { body, .. } | Skill::FromBranch { body, .. } => body.trim(),
+        Skill::ByName(_) => &rendered,
+    };
+    out.push_with_identity(PartKind::Skill, skill_name(skill), &rendered, identity);
+}
+
 /// The skills block of an implement, verify, review or fix opening: the
 /// node's Project guidance (its selected skills' and files' text,
 /// `crate::guidance::render_selection`), then group `group` of the phase's
 /// configured skills, which still apply. The guidance is the same in every
 /// group's session, so every reviewer is given the same.
-pub fn for_work(fleet: &FleetStore, node: Uuid, phase: &str, cwd: &Workdir, group: usize) -> Result<String> {
-    let guidance = crate::guidance::render_selection(fleet, node, cwd)?;
+pub fn for_work(fleet: &FleetStore, node: Uuid, phase: &str, cwd: &Workdir, group: usize) -> Result<OpeningContext> {
+    let mut guidance = crate::guidance::render_selection(fleet, node, cwd)?;
     let names = fleet
         .read(|conn| configured(conn, node, phase))
         .with_context(|| format!("could not read the skills configured for the {phase} phase"))?
@@ -439,7 +453,8 @@ pub fn for_work(fleet: &FleetStore, node: Uuid, phase: &str, cwd: &Workdir, grou
             }
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(format!("{guidance}{}", render_skills_besides(phase, &skills, &inlined)))
+    guidance.extend(render_skills_besides(phase, &skills, &inlined));
+    Ok(guidance)
 }
 
 #[cfg(test)]

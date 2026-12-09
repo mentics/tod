@@ -18,6 +18,7 @@
 //!
 //! Spec: `doc/conversation/protocols.md` §4b.
 
+use crate::context_manifest::OpeningContext;
 use tod_store::fleet::Workdir;
 use super::implement::{
     IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NODE_ENV, TestRun, node_id, plan_steps,
@@ -85,7 +86,7 @@ impl Protocol for VerificationProtocol {
         resolve_launch_cwd(env.fleet, &node.to_string())
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         let node_id = node_id(env)?;
         let fleet = env.fleet;
         let node = fleet
@@ -112,7 +113,7 @@ impl Protocol for VerificationProtocol {
         let working_dir = PathBuf::from(cwd.path_text());
         let skills = crate::skills_context::for_work(fleet, node_id, "verify", &cwd, env.skill_group())?;
         let fixes = fleet.read(|conn| crate::phase::evidence_fixes(conn, node_id))?;
-        let message = build_verify_message(
+        let mut message = build_verify_message(
             env.media,
             &ImplementRequest {
                 data_root: env.data_root,
@@ -134,11 +135,11 @@ impl Protocol for VerificationProtocol {
             },
             &role_doc,
         )?;
-        let opening = match evidence_fixes_section(&fixes) {
-            Some(section) => format!("{message}\n\n{section}"),
-            None => message,
-        };
-        super::implement::with_sent_back(fleet, node_id, opening)
+        if let Some(section) = evidence_fixes_section(&fixes) {
+            message.separator("\n\n");
+            message.dynamic("evidence_fixes", &section);
+        }
+        super::implement::with_sent_back(fleet, node_id, message)
     }
 
     /// A fresh session gets the same opening, read live: the verdicts the
@@ -148,9 +149,10 @@ impl Protocol for VerificationProtocol {
         env: &ProtocolEnv<'_>,
         _budget_tokens: i64,
         _before_seq: Option<i64>,
-    ) -> Result<String> {
+    ) -> Result<OpeningContext> {
         let mut out = self.opening(env)?;
-        out.push_str(
+        out.dynamic(
+            "continuation",
             "\n\n---\n\n# Continuing a verification\n\n\
              An earlier session was verifying this node. The verdicts and plan \
              steps above carry what it found: check the obligations that have \

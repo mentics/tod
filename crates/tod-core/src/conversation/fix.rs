@@ -14,6 +14,7 @@
 //!
 //! Spec: `doc/conversation/protocols.md` §4d.
 
+use crate::context_manifest::OpeningContext;
 use tod_store::fleet::Workdir;
 use super::context::ReportedStale;
 use super::implement::{
@@ -140,7 +141,7 @@ impl Protocol for FixProtocol {
         resolve_launch_cwd(env.fleet, &node.to_string())
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         let node_id = node_id(env)?;
         let fleet = env.fleet;
         let node = fleet
@@ -186,7 +187,7 @@ impl Protocol for FixProtocol {
             },
             &open_findings(fleet, node_id),
         )?;
-        message.push_str(&checks_block(fleet, node_id, &node.lifecycle)?);
+        message.dynamic("checks", &checks_block(fleet, node_id, &node.lifecycle)?);
         Ok(message)
     }
 
@@ -214,9 +215,10 @@ impl Protocol for FixProtocol {
         env: &ProtocolEnv<'_>,
         _budget_tokens: i64,
         _before_seq: Option<i64>,
-    ) -> Result<String> {
+    ) -> Result<OpeningContext> {
         let mut out = self.opening(env)?;
-        out.push_str(
+        out.dynamic(
+            "continuation",
             "\n\n---\n\n# Continuing a fix\n\n\
              An earlier session was resolving this node's review findings. The \
              ones listed above are still open; it already resolved the rest.\n",

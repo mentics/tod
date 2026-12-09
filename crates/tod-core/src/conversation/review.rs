@@ -11,6 +11,7 @@
 //!
 //! Spec: `doc/conversation/protocols.md` §4c.
 
+use crate::context_manifest::OpeningContext;
 use tod_store::fleet::Workdir;
 use super::implement::{IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NODE_ENV, node_id};
 use super::protocol::{Next, Protocol, ProtocolEnv, Stop, TurnContext, cap_or_stall};
@@ -116,7 +117,7 @@ impl Protocol for ReviewProtocol {
         resolve_launch_cwd(env.fleet, &node.to_string())
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         let node_id = node_id(env)?;
         let fleet = env.fleet;
         let node = fleet
@@ -190,9 +191,10 @@ impl Protocol for ReviewProtocol {
         env: &ProtocolEnv<'_>,
         _budget_tokens: i64,
         _before_seq: Option<i64>,
-    ) -> Result<String> {
+    ) -> Result<OpeningContext> {
         let mut out = self.opening(env)?;
-        out.push_str(
+        out.dynamic(
+            "continuation",
             "\n\n---\n\n# Continuing a review\n\n\
              An earlier session was reviewing this change. List the findings \
              already recorded on the node before you go on, so you do not \

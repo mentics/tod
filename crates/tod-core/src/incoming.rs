@@ -13,6 +13,7 @@
 //!
 //! [`TodSettings::parallel_agent_sessions`]: tod_store::settings::TodSettings::parallel_agent_sessions
 
+use crate::context_manifest::OpeningContext;
 use crate::context_recipes::{INCOMING_CHANGES, build_message};
 use crate::conversation::driver::{
     AgentAccess, ConversationConfig, ConversationDriver, ConversationEvent,
@@ -167,7 +168,7 @@ pub fn opening_message(
     media: &MediaPaths,
     data_root: &Path,
     node_id: Uuid,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     let (node, summary, obligations, lifecycle, incoming) = fleet.read(|conn| {
         let nodes = NodeRepo::new(conn);
         let node = nodes

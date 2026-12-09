@@ -8,6 +8,7 @@
 //! the usual cap; the run is finished by the autopilot, which refuses it while
 //! a lens is missing.
 
+use crate::context_manifest::OpeningContext;
 use super::implement::{IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NODE_ENV, node_id};
 use super::protocol::{Next, Protocol, ProtocolEnv, RunNotice, Stop, TurnContext, cap_or_stall, scratch_dir};
 use crate::guidance::{STARTER, opening_message};
@@ -58,11 +59,11 @@ impl Protocol for GuidanceProtocol {
         vars
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         opening_message(env.fleet, env.media, env.data_root, node_id(env)?)
     }
 
-    fn resume_snapshot(&self, env: &ProtocolEnv<'_>, _budget_tokens: i64, _before_seq: Option<i64>) -> Result<String> {
+    fn resume_snapshot(&self, env: &ProtocolEnv<'_>, _budget_tokens: i64, _before_seq: Option<i64>) -> Result<OpeningContext> {
         self.opening(env)
     }
 

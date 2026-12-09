@@ -11,6 +11,7 @@
 //! Nothing runs on its own: there are no automatic turns, no backoff, and no
 //! summaries. A turn starts only from [`ConversationDriver::send`].
 
+use crate::context_manifest::OpeningContext;
 use crate::conversation::context::{
     ReportedStale, focus_selection, last_action_at, opening_with, resume_snapshot_with,
 };
@@ -592,7 +593,9 @@ impl ConversationDriver {
             Some(at) => {
                 let since = fleet.read(|conn| last_action_at(conn, id, at))?;
                 let delta = self.protocol_delta(fleet, id, since)?;
-                self.with_tree_notice(fleet, id, delta)?
+                let mut context = OpeningContext::default();
+                context.dynamic("delta", &delta);
+                self.with_tree_notice(fleet, id, context)?.into_text()
             }
             None => String::new(),
         };
@@ -695,7 +698,7 @@ impl ConversationDriver {
                 // what `start` puts at its very end (a reviewer's assignment).
                 let shown = match self.protocol.opening_tail(&self.env(fleet, id))? {
                     Some(tail) => format!("{context}\n\n{tail}"),
-                    None => context.clone(),
+                    None => context.clone().into_text(),
                 };
                 fleet.interview(
                     ACTOR_USER,
@@ -1431,7 +1434,7 @@ impl ConversationDriver {
     /// so without this it never learns the answer and hands the step back
     /// again (ENG-2072 was answered three times). Nothing is added for a
     /// conversation without a node.
-    fn with_recent_answers(&self, fleet: &FleetStore, mut context: String, sending: &str) -> Result<String> {
+    fn with_recent_answers(&self, fleet: &FleetStore, mut context: OpeningContext, sending: &str) -> Result<OpeningContext> {
         let Some(node) = self.focus.node_id() else {
             return Ok(context);
         };
@@ -1439,8 +1442,8 @@ impl ConversationDriver {
             .read(|conn| Ok(crate::node_context::render_recent_answers(conn, node, sending)?))
             .context("could not read the user's recent answers")?;
         if !answered.is_empty() {
-            context.push_str("\n\n");
-            context.push_str(&answered);
+            context.separator("\n\n");
+            context.dynamic("recent_answers", &answered);
         }
         Ok(context)
     }
@@ -1549,7 +1552,7 @@ impl ConversationDriver {
         agent: &mut A,
         conversation: &Conversation,
         user_seq: i64,
-        context: Option<String>,
+        context: Option<OpeningContext>,
         message: String,
         images: Vec<PromptImage>,
         resume: Option<String>,
@@ -1658,7 +1661,7 @@ impl ConversationDriver {
         let context = match &cwd {
             Workdir::Host(_) => context,
             Workdir::Container { .. } | Workdir::Sandbox { .. } => {
-                context.map(crate::dynamic::for_remote_agent)
+                context.map(OpeningContext::adjust_for_remote)
             }
         };
         // Last of all, what the protocol puts at the very end of a fresh
@@ -1669,13 +1672,13 @@ impl ConversationDriver {
                 if let Some(workflow_context) = &self.workflow_context {
                     let snapshot = workflow_context.render(fleet, &cwd).map_err(ContextUnavailable)?;
                     if !snapshot.is_empty() {
-                        context.push_str("\n\n");
-                        context.push_str(&snapshot);
+                        context.separator("\n\n");
+                        context.extend(snapshot);
                     }
                 }
                 if let Some(tail) = self.protocol.opening_tail(&self.env(fleet, id))? {
-                    context.push_str("\n\n");
-                    context.push_str(&tail);
+                    context.separator("\n\n");
+                    context.dynamic("assignment", &tail);
                 }
                 Some(context)
             }
@@ -1721,7 +1724,7 @@ impl ConversationDriver {
                 .and_then(|t| t.sent_context);
             let sent_context = match delta {
                 Some(delta) => format!("{}\n\n{delta}", context.trim_end()),
-                None => context.clone(),
+                None => context.clone().into_text(),
             };
             fleet.interview(
                 ACTOR_USER,
@@ -1733,7 +1736,7 @@ impl ConversationDriver {
             )?;
         }
         let opening = context.as_ref().map(|context| SessionOpening {
-            context: Some(context.clone()),
+            context: Some(context.clone().into_text()),
         });
         let sent = context.as_deref().map_or(0, estimate_tokens)
             + estimate_tokens(&message)
@@ -1850,7 +1853,7 @@ impl ConversationDriver {
         Ok(session_name(Some(&surface), &focus.title, chrono::Local::now()))
     }
 
-    fn opening_context(&self, fleet: &FleetStore, id: Uuid) -> Result<String> {
+    fn opening_context(&self, fleet: &FleetStore, id: Uuid) -> Result<OpeningContext> {
         let env = self.env(fleet, id);
         if let Some(recipe) = self.workflow_context.as_ref().and_then(WorkflowContext::recipe) {
             fleet.read(|conn| opening_with(conn, env.media, env.data_root, id, recipe))
@@ -1863,7 +1866,7 @@ impl ConversationDriver {
     /// `text`, followed for a protocol whose agent may commit by the uncommitted
     /// files that block tod's merge of origin's branch (gap 176), so every agent
     /// that can act is told, at the opening, a rotation and every later turn.
-    fn with_tree_notice(&self, fleet: &FleetStore, id: Uuid, text: String) -> Result<String> {
+    fn with_tree_notice(&self, fleet: &FleetStore, id: Uuid, text: OpeningContext) -> Result<OpeningContext> {
         if !self.protocol.may_edit_tree() {
             return Ok(text);
         }

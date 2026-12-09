@@ -6,6 +6,7 @@
 //! recorded, never the reply. A turn that ends without one is reported, and
 //! the node's changes stay pending.
 
+use crate::context_manifest::OpeningContext;
 use tod_store::fleet::Workdir;
 use super::implement::{IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NODE_ENV, node_id};
 use super::protocol::{Protocol, ProtocolEnv, RunNotice, scratch_dir};
@@ -58,7 +59,7 @@ impl Protocol for IncomingProtocol {
         vars
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         opening_message(env.fleet, env.media, env.data_root, node_id(env)?)
     }
 
@@ -67,7 +68,7 @@ impl Protocol for IncomingProtocol {
         env: &ProtocolEnv<'_>,
         _budget_tokens: i64,
         _before_seq: Option<i64>,
-    ) -> Result<String> {
+    ) -> Result<OpeningContext> {
         self.opening(env)
     }
 

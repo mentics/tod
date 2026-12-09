@@ -94,17 +94,9 @@ fn find_dev_media_root(start: &Path) -> Option<PathBuf> {
 /// is absent is a typo or a broken install, and an agent must never be
 /// launched without instructions it was meant to have.
 pub fn load_static_context(paths: &MediaPaths, keys: &[&str]) -> Result<String> {
-    let root = paths.context_root();
-
     let mut out = String::new();
     for key in keys {
-        let layer = root.join(format!("{key}.md"));
-        let text = std::fs::read_to_string(&layer).with_context(|| {
-            format!(
-                "context fragment {key:?} is missing: could not read {}",
-                layer.display()
-            )
-        })?;
+        let text = load_fragment(paths, key)?;
         if !out.is_empty() {
             out.push_str("\n\n---\n\n");
         }
@@ -114,10 +106,17 @@ pub fn load_static_context(paths: &MediaPaths, keys: &[&str]) -> Result<String> 
     if out.is_empty() {
         anyhow::bail!(
             "no context documents found for {keys:?} under {}",
-            root.display()
+            paths.context_root().display()
         );
     }
     Ok(out)
+}
+
+pub(crate) fn load_fragment(paths: &MediaPaths, key: &str) -> Result<String> {
+    let layer = paths.context_root().join(format!("{key}.md"));
+    std::fs::read_to_string(&layer).with_context(|| {
+        format!("context fragment {key:?} is missing: could not read {}", layer.display())
+    })
 }
 
 #[cfg(test)]

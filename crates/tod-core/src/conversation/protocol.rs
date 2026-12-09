@@ -9,6 +9,7 @@
 //! calls through it. [`protocol_for`] is the registry: one match, every kind.
 //! Spec: `doc/conversation/protocols.md`.
 
+use crate::context_manifest::OpeningContext;
 use tod_store::fleet::Workdir;
 use crate::context_recipes::CHAT;
 use crate::conversation::context::{
@@ -204,7 +205,7 @@ pub trait Protocol: Send + Sync {
     }
 
     /// The first message's context.
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String>;
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext>;
 
     /// What goes at the very end of a fresh session's context (the opening
     /// or a rotation's snapshot), after everything the driver adds to it.
@@ -233,7 +234,7 @@ pub trait Protocol: Send + Sync {
         env: &ProtocolEnv<'_>,
         budget_tokens: i64,
         before_seq: Option<i64>,
-    ) -> Result<String>;
+    ) -> Result<OpeningContext>;
 
     /// The lifecycle transition a conversation of this kind is about, for the
     /// kinds that belong to one (phase work, an evaluation): recorded on
@@ -342,7 +343,7 @@ impl Protocol for RetiredProtocol {
         Err(self.refuse())
     }
 
-    fn opening(&self, _env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, _env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         Err(self.refuse())
     }
 
@@ -351,7 +352,7 @@ impl Protocol for RetiredProtocol {
         _env: &ProtocolEnv<'_>,
         _budget_tokens: i64,
         _before_seq: Option<i64>,
-    ) -> Result<String> {
+    ) -> Result<OpeningContext> {
         Err(self.refuse())
     }
 }
@@ -389,7 +390,7 @@ impl Protocol for OutlineProtocol {
         vec![(ACTOR_ENV.to_string(), actor_for(env.conversation_id))]
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         env.fleet
             .read(|conn| opening(conn, env.media, env.data_root, env.conversation_id))
     }
@@ -409,7 +410,7 @@ impl Protocol for OutlineProtocol {
         env: &ProtocolEnv<'_>,
         budget_tokens: i64,
         before_seq: Option<i64>,
-    ) -> Result<String> {
+    ) -> Result<OpeningContext> {
         env.fleet.read(|conn| {
             resume_snapshot(
                 conn,
@@ -455,7 +456,7 @@ impl Protocol for ChatProtocol {
         vec![(ACTOR_ENV.to_string(), actor_for(env.conversation_id))]
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         env.fleet
             .read(|conn| opening_with(conn, env.media, env.data_root, env.conversation_id, &CHAT))
     }
@@ -475,7 +476,7 @@ impl Protocol for ChatProtocol {
         env: &ProtocolEnv<'_>,
         budget_tokens: i64,
         before_seq: Option<i64>,
-    ) -> Result<String> {
+    ) -> Result<OpeningContext> {
         env.fleet.read(|conn| {
             resume_snapshot_with(
                 conn,
@@ -516,7 +517,7 @@ impl Protocol for VisualDesignProtocol {
         vec![(ACTOR_ENV.to_string(), actor_for(env.conversation_id))]
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         env.fleet.read(|conn| {
             opening_with(
                 conn,
@@ -543,7 +544,7 @@ impl Protocol for VisualDesignProtocol {
         env: &ProtocolEnv<'_>,
         budget_tokens: i64,
         before_seq: Option<i64>,
-    ) -> Result<String> {
+    ) -> Result<OpeningContext> {
         env.fleet.read(|conn| {
             resume_snapshot_with(
                 conn,

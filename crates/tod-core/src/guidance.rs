@@ -16,6 +16,7 @@
 //! match with a one-line reason and each lens that does not apply. It reads no
 //! skill.
 
+use crate::context_manifest::{OpeningContext, PartKind};
 use crate::context_recipes::{GUIDANCE, build_message};
 use crate::dynamic::{DynamicContext, NodeSelection};
 use crate::media::MediaPaths;
@@ -784,7 +785,7 @@ fn selection_line(g: &Guidance) -> String {
 }
 
 /// The selector's opening for the node's open run.
-pub fn opening_message(fleet: &FleetStore, media: &MediaPaths, data_root: &Path, node: Uuid) -> Result<String> {
+pub fn opening_message(fleet: &FleetStore, media: &MediaPaths, data_root: &Path, node: Uuid) -> Result<OpeningContext> {
     let (row, summary, lifecycle, obligations, run) = fleet.read(|conn| {
         let nodes = NodeRepo::new(conn);
         let row = nodes.get(node)?.with_context(|| format!("node {node} not found"))?;
@@ -828,10 +829,11 @@ pub const MISSING_FILE_MARKER: &str = "was selected as guidance but cannot be re
 /// selected skill's and file's text in it, the same for every session that
 /// gets it (implement, verify, every reviewer, fix). Empty when nothing is
 /// selected. Reads where the agent works, so never on the UI thread.
-pub fn render_selection(fleet: &FleetStore, node: Uuid, cwd: &Workdir) -> Result<String> {
+pub fn render_selection(fleet: &FleetStore, node: Uuid, cwd: &Workdir) -> Result<OpeningContext> {
+    let mut opening = OpeningContext::default();
     let live = fleet.read(|conn| store::live(conn, node))?;
     if live.is_empty() {
-        return Ok(String::new());
+        return Ok(opening);
     }
     let mut out = String::from(
         "\n## Project guidance\n\nThe project's own instructions that this task's change needs were \
@@ -864,22 +866,24 @@ pub fn render_selection(fleet: &FleetStore, node: Uuid, cwd: &Workdir) -> Result
         }
         out.push('\n');
     }
+    opening.dynamic("project_guidance_selection", &out);
     let own = crate::skills::SkillsPaths::discover()?;
     for g in reading {
         match g.kind.as_str() {
             KIND_SKILL => {
                 let skill = crate::skills_context::resolve(&own, cwd, &g.item)
                     .with_context(|| format!("the skill `{}` selected as this task's guidance", g.item))?;
-                out.push_str(&crate::skills_context::render_skill(&skill));
+                crate::skills_context::append_skill(&mut opening, &skill);
             }
             _ => {
-                out.push_str(&format!("\n{}\n\n", store::inline_heading(KIND_FILE, &g.item)));
-                out.push_str(read_file(cwd, &g.item)?.trim());
-                out.push('\n');
+                let body = read_file(cwd, &g.item)?;
+                let heading = store::inline_heading(KIND_FILE, &g.item);
+                let section = format!("\n{heading}\n\n{}\n", body.trim());
+                opening.push(PartKind::Guidance, &g.item, &section);
             }
         }
     }
-    Ok(out)
+    Ok(opening)
 }
 
 fn read_file(cwd: &Workdir, rel: &str) -> Result<String> {

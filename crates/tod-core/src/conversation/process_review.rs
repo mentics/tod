@@ -9,6 +9,7 @@
 //! once, before any phase agent; its only writes to the data are
 //! `tod-cli lessons apply` for the lessons its commits address.
 
+use crate::context_manifest::OpeningContext;
 use super::implement::{IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NODE_ENV, node_id};
 use super::protocol::{Protocol, ProtocolEnv};
 use crate::dynamic::DynamicContext;
@@ -50,7 +51,7 @@ impl Protocol for ProcessReviewProtocol {
         vars
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         let node = node_id(env)?;
         let text = env
             .fleet
@@ -60,7 +61,7 @@ impl Protocol for ProcessReviewProtocol {
         crate::context_recipes::build_message(env.media, &crate::context_recipes::PROCESS_REVIEW, None, &ctx, "")
     }
 
-    fn resume_snapshot(&self, env: &ProtocolEnv<'_>, _budget_tokens: i64, _before_seq: Option<i64>) -> Result<String> {
+    fn resume_snapshot(&self, env: &ProtocolEnv<'_>, _budget_tokens: i64, _before_seq: Option<i64>) -> Result<OpeningContext> {
         self.opening(env)
     }
 }

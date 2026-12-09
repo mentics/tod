@@ -2,6 +2,7 @@
 //! `CONVERSATION` recipe), the per-turn delta of the user's corrections, and
 //! the snapshot a fresh session gets when the driver rotates.
 
+use crate::context_manifest::OpeningContext;
 use crate::context_recipes::{CONVERSATION, ContextRecipe, build_message_with};
 use crate::dynamic::{DynamicBlock, DynamicContext, FocusSelection, VisualDesignState};
 use crate::interview::context::estimate_tokens;
@@ -157,7 +158,7 @@ pub fn opening(
     media: &MediaPaths,
     data_root: &Path,
     conversation_id: Uuid,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     opening_with(conn, media, data_root, conversation_id, &CONVERSATION)
 }
 
@@ -170,7 +171,7 @@ pub fn opening_with(
     data_root: &Path,
     conversation_id: Uuid,
     recipe: &ContextRecipe,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     let conversation = ConversationRepo::new(conn)
         .get(conversation_id)?
         .with_context(|| format!("conversation {conversation_id} not found"))?;
@@ -581,7 +582,7 @@ pub fn resume_snapshot(
     conversation_id: Uuid,
     budget_tokens: i64,
     before_seq: Option<i64>,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     resume_snapshot_with(
         conn,
         media,
@@ -602,22 +603,24 @@ pub fn resume_snapshot_with(
     budget_tokens: i64,
     before_seq: Option<i64>,
     recipe: &ContextRecipe,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     let mut out = opening_with(conn, media, data_root, conversation_id, recipe)?;
+    let mut snapshot = String::new();
     let changes = net_changes(conn, conversation_id)?;
-    out.push_str(
+    snapshot.push_str(
         "\n\n---\n\n# Continuing a conversation\n\n\
          This conversation started in an earlier agent session. Below are the \
          change set so far and the most recent turns.\n\n## Change set so far\n\n",
     );
     if changes.is_empty() {
-        out.push_str("(none)\n");
+        snapshot.push_str("(none)\n");
     }
     for line in change_set_lines(conn, &changes)? {
-        writeln!(out, "- {line}")?;
+        writeln!(snapshot, "- {line}")?;
     }
 
-    append_recent_turns(conn, conversation_id, budget_tokens, before_seq, &mut out)?;
+    append_recent_turns(conn, conversation_id, budget_tokens, before_seq, &out, &mut snapshot)?;
+    out.dynamic("snapshot", &snapshot);
     Ok(out)
 }
 
@@ -630,6 +633,7 @@ fn append_recent_turns(
     conversation_id: Uuid,
     budget_tokens: i64,
     before_seq: Option<i64>,
+    opening: &str,
     out: &mut String,
 ) -> Result<()> {
     let turns: Vec<String> = ConversationRepo::new(conn)
@@ -655,7 +659,7 @@ fn append_recent_turns(
             Some(format!("**{who}:** {body}{images}\n"))
         })
         .collect();
-    let room = (budget_tokens / 2 - estimate_tokens(&*out)).max(0);
+    let room = (budget_tokens / 2 - estimate_tokens(&format!("{opening}{out}"))).max(0);
     let mut kept: Vec<&String> = Vec::new();
     let mut used = 0;
     for turn in turns.iter().rev().take(RESUME_TURNS) {

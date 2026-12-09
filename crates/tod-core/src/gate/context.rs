@@ -3,6 +3,7 @@
 //! `media/context/`, the state's role doc, the node's context, then the phase
 //! status. The request type keeps its name from when these were gate checks.
 
+use crate::context_manifest::OpeningContext;
 use crate::context_recipes::{self, ContextRecipe};
 use crate::dynamic::{DynamicContext, NodeSelection};
 use crate::media::MediaPaths;
@@ -52,7 +53,7 @@ pub struct GateCheckRequest<'a> {
     /// retrospective is given it; empty for every other state.
     pub work_history: String,
     /// The skills block for the state's phase (`crate::skills_context`).
-    pub skills: String,
+    pub skills: OpeningContext,
     /// The node's linked pull requests (`crate::pr_context`).
     pub pull_requests: String,
     /// Every current verdict on the node's obligations. Only the evaluator
@@ -77,7 +78,7 @@ pub fn build_phase_message(
     role_doc: &str,
     phase_purpose: &str,
     tail: &str,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     let node = node_selection(request);
     context_recipes::build_message(
         paths,
@@ -115,7 +116,7 @@ fn dynamic_context<'a>(
         ancestor_context: &request.ancestor_context,
         plan_steps: &request.plan_steps,
         work_history: &request.work_history,
-        skills: &request.skills,
+        skill_parts: Some(&request.skills),
         pull_requests: &request.pull_requests,
         verdicts: &request.verdicts,
         ..Default::default()
@@ -140,7 +141,7 @@ mod tests {
             ancestor_context: String::new(),
             plan_steps: Vec::new(),
             work_history: String::new(),
-            skills: String::new(),
+            skills: OpeningContext::default(),
             pull_requests: String::new(),
             verdicts: Vec::new(),
             from_state: "design".into(),

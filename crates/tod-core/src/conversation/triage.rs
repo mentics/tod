@@ -13,6 +13,7 @@
 //! is the user's chat partner for the request (the drawer's **Discuss**), and
 //! it records one lesson when the request closes.
 
+use crate::context_manifest::OpeningContext;
 use super::implement::{IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NODE_ENV, node_id};
 use super::protocol::{Protocol, ProtocolEnv};
 use crate::dynamic::DynamicContext;
@@ -272,7 +273,7 @@ impl Protocol for TriageProtocol {
         vars
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         let text = env
             .fleet
             .read(|conn| {
@@ -285,7 +286,7 @@ impl Protocol for TriageProtocol {
         crate::context_recipes::build_message(env.media, &crate::context_recipes::TRIAGE, None, &ctx, "")
     }
 
-    fn resume_snapshot(&self, env: &ProtocolEnv<'_>, _budget_tokens: i64, _before_seq: Option<i64>) -> Result<String> {
+    fn resume_snapshot(&self, env: &ProtocolEnv<'_>, _budget_tokens: i64, _before_seq: Option<i64>) -> Result<OpeningContext> {
         self.opening(env)
     }
 }

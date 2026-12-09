@@ -9,6 +9,7 @@
 //! conversation runner. The session is the node's own focus, so its request
 //! lands on that node.
 
+use crate::context_manifest::OpeningContext;
 use super::implement::{IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NODE_ENV, node_id};
 use super::protocol::{Protocol, ProtocolEnv, scratch_dir};
 use crate::dynamic::DynamicContext;
@@ -81,14 +82,14 @@ impl Protocol for IncidentProtocol {
         vars
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         let incident = incident_for(env.fleet, node_id(env)?)?;
         let text = render(&incident);
         let ctx = DynamicContext { data_root: Some(env.data_root), incident: &text, ..Default::default() };
         crate::context_recipes::build_message(env.media, &crate::context_recipes::INCIDENT, None, &ctx, "")
     }
 
-    fn resume_snapshot(&self, env: &ProtocolEnv<'_>, _budget_tokens: i64, _before_seq: Option<i64>) -> Result<String> {
+    fn resume_snapshot(&self, env: &ProtocolEnv<'_>, _budget_tokens: i64, _before_seq: Option<i64>) -> Result<OpeningContext> {
         self.opening(env)
     }
 }

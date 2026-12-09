@@ -1,5 +1,6 @@
 //! Resolve the pinned context selectors of a workflow action at launch time.
 
+use crate::context_manifest::OpeningContext;
 use crate::context_recipes::{CHAT, ContextRecipe};
 use crate::dynamic::{self, DynamicBlock as Block, DynamicContext, NodeSelection};
 use crate::gate::PlanStepWithLinks;
@@ -52,29 +53,39 @@ impl WorkflowContext {
         (!self.selectors.is_empty()).then_some(&WORKFLOW_ACTION)
     }
 
-    pub fn render(&self, fleet: &FleetStore, workdir: &Workdir) -> Result<String> {
+    pub fn render(&self, fleet: &FleetStore, workdir: &Workdir) -> Result<OpeningContext> {
+        let mut snapshot = OpeningContext::default();
         if self.selectors.is_empty() {
-            return Ok(String::new());
+            return Ok(snapshot);
         }
-        let mut snapshot = format!(
+        snapshot.dynamic("workflow_heading", &format!(
             "{SNAPSHOT_HEADING}\n\nTask `{}`, workflow run `{}`, visit {}.\n",
             self.request.task, self.request.run, self.request.visit
-        );
+        ));
         for selector in &self.selectors {
             let source = serde_json::to_string(selector)?;
-            let value = self
-                .resolve(fleet, workdir, selector)
-                .with_context(|| format!("resolve workflow context {source}"))?;
-            let value = value.trim();
-            writeln!(
-                snapshot,
-                "\nWorkflow context source: `{source}`\n\n{}",
-                if value.is_empty() {
-                    "(No current records.)"
+            snapshot.dynamic("workflow_source", &format!("\nWorkflow context source: `{source}`\n\n"));
+            if let RuntimeContext::ConfiguredSkills { phase, group } = selector {
+                let mut skills = crate::skills_context::for_work(fleet, self.request.task, phase, workdir, *group)
+                    .with_context(|| format!("resolve workflow context {source}"))?;
+                skills.trim();
+                if skills.is_empty() {
+                    snapshot.dynamic("workflow_empty", "(No current records.)");
                 } else {
-                    value
+                    snapshot.extend(skills);
                 }
-            )?;
+            } else {
+                let value = self.resolve(fleet, workdir, selector)
+                    .with_context(|| format!("resolve workflow context {source}"))?;
+                let value = value.trim();
+                let text = if value.is_empty() { "(No current records.)" } else { value };
+                if matches!(selector, RuntimeContext::ProcessReviewLessons) {
+                    snapshot.push_dynamic_guidance("workflow_lessons", text);
+                } else {
+                    snapshot.dynamic("workflow_data", text);
+                }
+            }
+            snapshot.separator("\n");
         }
         Ok(snapshot)
     }
@@ -270,9 +281,7 @@ impl WorkflowContext {
             RuntimeContext::PullRequests => {
                 fleet.read(|conn| crate::pr_context::render(conn, task))?
             }
-            RuntimeContext::ConfiguredSkills { phase, group } => {
-                crate::skills_context::for_work(fleet, task, phase, workdir, *group)?
-            }
+            RuntimeContext::ConfiguredSkills { .. } => unreachable!("rendered with its own context parts"),
             RuntimeContext::Checks { phase } => super::fix::checks_block(fleet, task, phase)?,
             RuntimeContext::NodeOutput { node, field } => {
                 let visit = Runner::new(fleet)

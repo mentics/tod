@@ -6,6 +6,7 @@
 //! rather than loaded from the media bundle, so these rules cannot be absent
 //! from any build.
 
+use crate::context_manifest::{OpeningContext, PartKind};
 use std::path::Path;
 use tod_store::fleet::Workdir;
 
@@ -20,26 +21,26 @@ pub fn is_codebase(cwd: &Path) -> bool {
 }
 
 /// `context` with [`CODEBASE_RULES`] appended when `cwd` is a codebase.
-pub fn with_codebase_rules(context: String, cwd: &Path) -> String {
+pub fn with_codebase_rules(context: OpeningContext, cwd: &Path) -> OpeningContext {
     append_rules(context, is_codebase(cwd))
 }
 
 /// [`with_codebase_rules`] for a directory that may be inside a dev
 /// container or cloud sandbox. One there is the node's Files directory,
 /// always a checkout.
-pub fn with_codebase_rules_in(context: String, cwd: &Workdir) -> String {
+pub fn with_codebase_rules_in(context: OpeningContext, cwd: &Workdir) -> OpeningContext {
     match cwd {
         Workdir::Host(path) => with_codebase_rules(context, path),
         Workdir::Container { .. } | Workdir::Sandbox { .. } => append_rules(context, true),
     }
 }
 
-fn append_rules(mut context: String, codebase: bool) -> String {
+fn append_rules(mut context: OpeningContext, codebase: bool) -> OpeningContext {
     if codebase {
         if !context.is_empty() {
-            context.push_str("\n\n---\n\n");
+            context.separator("\n\n---\n\n");
         }
-        context.push_str(CODEBASE_RULES.trim());
+        context.push(PartKind::CodebaseRules, "workspace/codebase", CODEBASE_RULES.trim());
     }
     context
 }
@@ -53,14 +54,16 @@ mod tests {
         let root = tod_test_util::scratch_dir(format!("tod-codebase-{}", uuid::Uuid::new_v4()));
         let plain = root.join("plain");
         std::fs::create_dir_all(&plain).unwrap();
-        assert_eq!(with_codebase_rules("ctx".into(), &plain), "ctx");
+        let mut context = OpeningContext::default();
+        context.dynamic("test", "ctx");
+        assert_eq!(&*with_codebase_rules(context.clone(), &plain), "ctx");
 
         let repo = root.join("repo");
         let nested = repo.join("src").join("deep");
         std::fs::create_dir_all(&nested).unwrap();
         // A worktree's `.git` is a file, not a directory.
         std::fs::write(repo.join(".git"), "gitdir: elsewhere").unwrap();
-        let out = with_codebase_rules("ctx".into(), &nested);
+        let out = with_codebase_rules(context, &nested);
         assert!(out.starts_with("ctx"));
         assert!(out.contains("dev container"));
         // Judging sessions find scope and base with plain tools, not a project helper.

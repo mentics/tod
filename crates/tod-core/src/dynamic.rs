@@ -187,6 +187,38 @@ pub enum DynamicBlock {
     VisualDesign,
 }
 
+impl DynamicBlock {
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::DataRoot => "data_root",
+            Self::Node => "node",
+            Self::NodeProcessFields => "node_process_fields",
+            Self::SelectedObligation { .. } => "selected_obligation",
+            Self::NodeObligations { .. } => "node_obligations",
+            Self::AncestorContext => "ancestor_context",
+            Self::Plan => "plan",
+            Self::ObligationVerdicts => "obligation_verdicts",
+            Self::WorkHistory => "work_history",
+            Self::ReviewFindings => "review_findings",
+            Self::Workspace => "workspace",
+            Self::WorkingDirectory => "working_directory",
+            Self::IncomingChanges => "incoming_changes",
+            Self::GuidanceSelection => "guidance_selection",
+            Self::QuickFixTarget => "quick_fix_target",
+            Self::SmallReviewDiff => "small_review_diff",
+            Self::IncidentSamples => "incident_samples",
+            Self::TriageRequest => "triage_request",
+            Self::ProcessReviewLessons => "process_review_lessons",
+            Self::Focus => "focus",
+            Self::Environment => "environment",
+            Self::PullRequests => "pull_requests",
+            Self::ConfiguredSkills => "configured_skills",
+            Self::Databases => "databases",
+            Self::VisualDesign => "visual_design",
+        }
+    }
+}
+
 /// Everything any block might need. A surface fills in what its blocks use and
 /// leaves the rest at its default.
 #[derive(Debug, Default, Clone)]
@@ -221,6 +253,7 @@ pub struct DynamicContext<'a> {
     pub process_review: &'a str,
     pub environment: &'a str,
     pub skills: &'a str,
+    pub skill_parts: Option<&'a crate::context_manifest::OpeningContext>,
     pub pull_requests: &'a str,
     pub visual_design: Option<&'a VisualDesignState>,
 }

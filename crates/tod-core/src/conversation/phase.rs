@@ -11,6 +11,7 @@
 //! They replace the gate-check and on-entry turns. Nothing in a reply is
 //! parsed: what they decide, they record through `tod-cli phase`.
 
+use crate::context_manifest::OpeningContext;
 use super::context::{ReportedStale, delta};
 use super::implement::{IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NODE_ENV, node_id};
 use super::protocol::{
@@ -133,7 +134,7 @@ fn build_request<'a>(
                 0,
             )?
         } else {
-            String::new()
+            OpeningContext::default()
         },
         pull_requests: crate::pr_context::for_node(fleet, node),
         // The evidence evaluator audits the verdicts themselves.
@@ -198,7 +199,7 @@ fn opening_for(
     recipe: &crate::context_recipes::ContextRecipe,
     purpose: &str,
     role: Role,
-) -> Result<String> {
+) -> Result<OpeningContext> {
     let (state, to) = transition(env)?;
     let node = node_id(env)?;
     let cwd = focus_cwd_or_scratch(env, purpose)?;
@@ -290,7 +291,7 @@ impl Protocol for PhaseProtocol {
         Ok(())
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         opening_for(env, &PHASE, "phase", Role::Phase)
     }
 
@@ -311,7 +312,7 @@ impl Protocol for PhaseProtocol {
         env: &ProtocolEnv<'_>,
         _budget_tokens: i64,
         _before_seq: Option<i64>,
-    ) -> Result<String> {
+    ) -> Result<OpeningContext> {
         self.opening(env)
     }
 
@@ -405,7 +406,7 @@ impl Protocol for EvaluateProtocol {
         phase_env(env)
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         let (state, _) = transition(env)?;
         let recipe = if state == tod_store::phase::VERIFYING {
             &EVALUATE_VERIFYING
@@ -420,7 +421,7 @@ impl Protocol for EvaluateProtocol {
         env: &ProtocolEnv<'_>,
         _budget_tokens: i64,
         _before_seq: Option<i64>,
-    ) -> Result<String> {
+    ) -> Result<OpeningContext> {
         self.opening(env)
     }
 

@@ -81,7 +81,7 @@ fn main() -> Result<()> {
             plan_steps,
             obligations,
             ancestor_context,
-            skills: String::new(),
+            skills: Default::default(),
             pull_requests: String::new(),
             verdicts: {
                 let mut verdicts: Vec<_> = tod_store::verification::VerdictRepo::new(&conn)
@@ -94,7 +94,7 @@ fn main() -> Result<()> {
         },
     )?;
 
-    std::fs::write(&out_file, &message).with_context(|| format!("write {out_file}"))?;
+    std::fs::write(&out_file, message.as_bytes()).with_context(|| format!("write {out_file}"))?;
 
     let out_path = std::fs::canonicalize(&out_file).unwrap_or_else(|_| PathBuf::from(&out_file));
     println!("Node: {} ({node_id})", node.title);

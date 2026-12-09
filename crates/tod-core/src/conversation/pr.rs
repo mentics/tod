@@ -17,6 +17,7 @@
 //!
 //! Spec: `doc/conversation/protocols.md` §4e.
 
+use crate::context_manifest::OpeningContext;
 use tod_store::fleet::Workdir;
 use super::implement::{IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NODE_ENV, node_id, plan_steps};
 use super::protocol::{
@@ -129,7 +130,7 @@ impl Protocol for PrProtocol {
         resolve_launch_cwd(env.fleet, &node.to_string())
     }
 
-    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<String> {
+    fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         let node_id = node_id(env)?;
         let fleet = env.fleet;
         let node = fleet
@@ -165,11 +166,11 @@ impl Protocol for PrProtocol {
         {
             let fix = crate::skills_context::for_group(fleet, node_id, "fix", &cwd, 0)?;
             if !fix.is_empty() {
-                skills.push_str(
+                skills.dynamic("pr_fix_instruction",
                     "\nThe fix phase's skills below are for fixing what tod's own code review \
                      finds on this pull request (its review threads, and findings sent to you by id).\n",
                 );
-                skills.push_str(&fix);
+                skills.extend(fix);
             }
         }
         build_pr_message(
@@ -203,9 +204,10 @@ impl Protocol for PrProtocol {
         env: &ProtocolEnv<'_>,
         _budget_tokens: i64,
         _before_seq: Option<i64>,
-    ) -> Result<String> {
+    ) -> Result<OpeningContext> {
         let mut out = self.opening(env)?;
-        out.push_str(
+        out.dynamic(
+            "continuation",
             "\n\n---\n\n# Continuing a pull request\n\n\
              An earlier session was driving this PR. Run `tod-cli pr status` before you \
              go on, so you pick up where it left off rather than opening a second PR.\n",
