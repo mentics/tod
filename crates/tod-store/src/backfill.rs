@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::conversation_usage::{self, TurnUsage};
-use crate::improvement_runs::{self, Report};
+use crate::improvement_audit::{self, Attribution};
+use crate::improvement_runs::{self, Pass, Report};
 use crate::lessons::{self, by_event};
 use crate::outline::uuid_blob::{now_ms, uuid_to_blob};
 use crate::review_capture::FindingLesson;
@@ -69,7 +70,20 @@ pub(crate) fn apply(conn: &Connection, batch: &Batch) -> Result<Report> {
             }
         };
         report.derived += 1;
-        if by_event(conn, &key)?.is_some() {
+        let prior = by_event(conn, &key)?;
+        let (source, observed) = attribution(conn, &event.source)?;
+        improvement_audit::record(
+            conn,
+            batch.run,
+            batch.node,
+            &key,
+            source,
+            Pass::Mechanical,
+            event.at,
+            prior.as_ref(),
+            observed,
+        )?;
+        if prior.is_some() {
             report.known += 1;
             continue;
         }
@@ -87,6 +101,41 @@ pub(crate) fn apply(conn: &Connection, batch: &Batch) -> Result<Report> {
         write_profile(conn, batch.node, scope, profile, &mut report)?;
     }
     Ok(report)
+}
+
+fn attribution<'a>(conn: &Connection, source: &'a Source) -> Result<(&'a str, Attribution)> {
+    Ok(match source {
+        Source::Finding(write) => (
+            &write.lesson.source,
+            improvement_audit::derive(conn, &write.lesson)?,
+        ),
+        Source::SendBack(id) => {
+            let row = crate::send_back::SendBackRepo::new(conn)
+                .get(*id)?
+                .context("the send-back is gone")?;
+            (
+                lessons::SOURCE_SEND_BACK,
+                Attribution {
+                    origin: Some(row.to_state),
+                    ..Default::default()
+                },
+            )
+        }
+        Source::QuickFix(_) => (
+            lessons::SOURCE_LADDER,
+            Attribution {
+                origin: Some("quick_fix".into()),
+                ..Default::default()
+            },
+        ),
+        Source::Incident { .. } => (
+            lessons::SOURCE_INCIDENT,
+            Attribution {
+                cause: Some("tool_friction".into()),
+                ..Default::default()
+            },
+        ),
+    })
 }
 
 pub(crate) fn stamp_new(

@@ -70,6 +70,7 @@ pub mod patterns;
 pub mod improvement_changes;
 pub mod improvement_runs;
 pub mod improvement_import;
+pub mod improvement_audit;
 pub mod improvement_spend;
 pub mod backfill;
 pub mod settings;

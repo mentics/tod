@@ -571,8 +571,11 @@ tests exercise actual repeat mining.
    already recorded, compare origin, cause and pattern (never wording) and
    class it `known`, `unstable`, or, when absent, `capture_gap` if its date
    is after live capture began for that source and `new` otherwise. Live
-   capture's start per source is a row written when each of items 3 to 5 is
-   first deployed.
+   capture's start per source is the first successful live writer after
+   this schema is deployed. Earlier installations have no saved activation
+   dates. Mechanical and imported candidates save their structured evidence
+   before inserting the missing lesson. When the source cannot rederive a
+   field, the comparison leaves it unknown.
 9.2 **Pattern-level findings.** `recurrence` (a case after a `confirmed`
    change: the pattern reopens and the verdict drops to `no_effect`),
    `pattern_gap`, `passed_over`.

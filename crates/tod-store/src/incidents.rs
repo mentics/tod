@@ -988,6 +988,7 @@ fn observe_classified_inner(
     // A tool of tod's own broken on several nodes is a tod bug candidate: a
     // lesson (`doc/requests/design.md` 11.1), mechanical.
     if c.kind == Kind::ToolBroken {
+        crate::improvement_audit::mark_live(conn, crate::lessons::SOURCE_INCIDENT, crate::outline::now_ms())?;
         crate::lessons::record_tool_incident(conn, incident.id, other, &c.summary, &c.signature, "opened", 2)?;
         crate::lessons::stamp_tool_incident_opening(conn, incident.id, other, other_at, other_decision)?;
     }

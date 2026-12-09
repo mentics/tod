@@ -182,8 +182,15 @@ pub fn assign(conn: &Connection, lesson: &crate::lessons::Lesson) -> Result<Opti
 }
 
 fn key(conn: &Connection, lesson: &crate::lessons::Lesson) -> Result<Option<(String, String)>> {
-    let Some(cause) = lesson
-        .attribution
+    structured_key(conn, &lesson.target, &lesson.attribution)
+}
+
+pub(crate) fn structured_key(
+    conn: &Connection,
+    raw_target: &str,
+    attribution: &crate::lessons::Attribution,
+) -> Result<Option<(String, String)>> {
+    let Some(cause) = attribution
         .cause
         .as_deref()
         .map(str::trim)
@@ -194,13 +201,13 @@ fn key(conn: &Connection, lesson: &crate::lessons::Lesson) -> Result<Option<(Str
     if cause.eq_ignore_ascii_case("noise") {
         return Ok(None);
     }
-    let target = if let Some(finding) = lesson.attribution.review_finding_id {
+    let target = if let Some(finding) = attribution.review_finding_id {
         crate::review::ReviewRepo::new(conn)
             .get(finding)?
             .and_then(|finding| finding.file)
             .and_then(|file| path_key(&file))
     } else {
-        normalize_target(&lesson.target)
+        normalize_target(raw_target)
     };
     Ok(target.map(|target| (target, cause.to_ascii_lowercase())))
 }
@@ -382,7 +389,7 @@ pub fn history(conn: &Connection, id: Uuid) -> Result<(Pattern, Vec<Evidence>)> 
     Ok((pattern, evidence))
 }
 
-fn canonical(conn: &Connection, mut id: Uuid) -> Result<Uuid> {
+pub(crate) fn canonical(conn: &Connection, mut id: Uuid) -> Result<Uuid> {
     loop {
         let found: Option<Option<Vec<u8>>> = conn
             .query_row(

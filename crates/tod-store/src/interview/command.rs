@@ -683,6 +683,7 @@ pub fn execute(
         }
         InterviewCommand::FinishReviewStay { stay, writes } => {
             ensure!(actor == ACTOR_USER, "review capture runs as the operator");
+            crate::improvement_audit::mark_live(conn, crate::lessons::SOURCE_REVIEW, crate::outline::now_ms())?;
             crate::review_capture::finish(conn, stay, writes)?;
             Ok(json!({}))
         }
@@ -748,6 +749,9 @@ pub fn execute(
         }
         InterviewCommand::SaveEfficiencyPass { report } => {
             ensure!(actor == ACTOR_USER, "only the app saves the efficiency pass");
+            if report.completed {
+                crate::improvement_audit::mark_live(conn, crate::lessons::SOURCE_EFFICIENCY, crate::outline::now_ms())?;
+            }
             crate::efficiency_reads::save_pass(conn, report)?;
             Ok(json!({}))
         }
@@ -773,6 +777,9 @@ pub fn execute(
         }
         InterviewCommand::RecordOutsideFindings { scan } => {
             ensure!(actor == super::ACTOR_USER, "outside findings come from the GitHub snapshot");
+            if scan.error.is_none() {
+                crate::improvement_audit::mark_live(conn, crate::lessons::SOURCE_OUTSIDE, crate::outline::now_ms())?;
+            }
             crate::outside_findings::record(conn, scan)?;
             Ok(json!({}))
         }

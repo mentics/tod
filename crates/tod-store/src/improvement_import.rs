@@ -5,7 +5,8 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::improvement_runs::{self, Report};
+use crate::improvement_audit;
+use crate::improvement_runs::{self, Pass, Report};
 use crate::lessons::{self, Attribution, NewLesson};
 use crate::outline::uuid_blob::uuid_to_blob;
 use crate::outside_findings::{self, Finding};
@@ -81,6 +82,23 @@ pub(crate) fn record(conn: &Connection, input: &Import) -> Result<Report> {
             } => {
                 let (id, lesson) =
                     outside_findings::record_archived(conn, entry.node, pr, finding, entry.at)?;
+                let key = format!("outside:{id}");
+                let prior = if lesson.is_none() {
+                    lessons::by_event(conn, &key)?
+                } else {
+                    None
+                };
+                improvement_audit::record(
+                    conn,
+                    input.run,
+                    entry.node,
+                    &key,
+                    lessons::SOURCE_OUTSIDE,
+                    Pass::Import,
+                    entry.at,
+                    prior.as_ref(),
+                    improvement_audit::Attribution::default(),
+                )?;
                 report.derived += 1;
                 if let Some(case) = lesson {
                     crate::backfill::stamp_new(conn, case, entry.at, &entry.era, input.run)?;
@@ -114,22 +132,31 @@ pub(crate) fn record(conn: &Connection, input: &Import) -> Result<Report> {
                 }
             }
             Content::OpenFinding { target, summary } => {
-                let saved = lessons::record_once(
-                    conn,
-                    &NewLesson {
-                        node_id: entry.node,
-                        source: lessons::SOURCE_SHEPHERD.into(),
-                        category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(),
-                        target: target.clone(),
-                        summary: summary.clone(),
-                        attribution: Attribution {
-                            cause: Some("tool_friction".into()),
-                            ..Default::default()
-                        },
+                let candidate = NewLesson {
+                    node_id: entry.node,
+                    source: lessons::SOURCE_SHEPHERD.into(),
+                    category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(),
+                    target: target.clone(),
+                    summary: summary.clone(),
+                    attribution: Attribution {
+                        cause: Some("tool_friction".into()),
                         ..Default::default()
                     },
+                    ..Default::default()
+                };
+                let prior = lessons::by_event(conn, &entry.key)?;
+                improvement_audit::record(
+                    conn,
+                    input.run,
+                    entry.node,
                     &entry.key,
+                    lessons::SOURCE_SHEPHERD,
+                    Pass::Import,
+                    entry.at,
+                    prior.as_ref(),
+                    improvement_audit::derive(conn, &candidate)?,
                 )?;
+                let saved = lessons::record_once(conn, &candidate, &entry.key)?;
                 report.derived += 1;
                 if let Some(case) = saved {
                     crate::backfill::stamp_new(conn, case.id, entry.at, &entry.era, input.run)?;

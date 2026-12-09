@@ -484,8 +484,21 @@ mod tests {
                 .iter()
                 .any(|reason| reason.contains("locating the transcript failed"))
         );
-        let (_, second) = go();
+        use tod_store::improvement_audit::{Class, entries};
+        let classes = |id| {
+            fleet
+                .read(|conn| {
+                    Ok(entries(conn, id)?
+                        .iter()
+                        .map(|row| row.class)
+                        .collect::<Vec<_>>())
+                })
+                .unwrap()
+        };
+        assert_eq!(classes(run), vec![Class::New]);
+        let (repeat, second) = go();
         assert_eq!((second.new, second.known), (0, 2));
+        assert_eq!(classes(repeat), vec![Class::Known]);
         let saved = fleet
             .read(|conn| {
                 Ok(tod_store::lessons::by_event(conn, &format!("finding:{finding}"))?.unwrap())

@@ -801,6 +801,7 @@ fn record_move(conn: &Connection, m: &Mover<'_>) -> Result<Value> {
         format!("Sent back from {from} by the {sender}")
     };
     TimelineRepo::new(conn).record(&TimelineEntry::new(node, KIND_SEND_BACK, to, title, false, detail(&row)))?;
+    crate::improvement_audit::mark_live(conn, crate::lessons::SOURCE_SEND_BACK, crate::outline::now_ms())?;
     crate::lessons::record_dispute_lesson(conn, &row)?;
     Ok(json!({ "outcome": OUTCOME_MOVED, "from": from, "to": to, "id": row.id }))
 }

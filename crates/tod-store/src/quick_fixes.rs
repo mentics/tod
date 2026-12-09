@@ -233,6 +233,7 @@ pub fn upsert(conn: &Connection, fix: &QuickFix) -> Result<()> {
     )?;
     // A climb up the ladder is a lesson (`doc/requests/design.md` 11.1).
     if fix.outcome == OUTCOME_ESCALATED {
+        crate::improvement_audit::mark_live(conn, crate::lessons::SOURCE_LADDER, crate::outline::now_ms())?;
         crate::lessons::record_quick_fix_escalation(conn, fix)?;
     }
     Ok(())
