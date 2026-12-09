@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, Result, ensure};
@@ -6,7 +7,8 @@ use tod_agent::AgentPlatform;
 use tod_agent::devcontainer::{ContainerExec, docker_bin};
 
 use super::{Overlay, PROJECT_ROOT, Rendered, render, valid_commit, validate_path};
-use crate::fleet::{Workdir, sandbox::SandboxExec};
+use crate::fleet::{FleetStore, Workdir, sandbox::SandboxExec};
+use crate::github::parse_remote_url;
 
 pub const STATE: &str = "tod-overlay-state";
 const APPLY: &str = include_str!("../../../../assets/overlay/tod-overlay");
@@ -23,17 +25,27 @@ sh "$stage/tod-overlay" install "$stage" "$3"
 pub fn applied_commit(workdir: &Workdir) -> Result<Option<String>> {
     let directory = workdir.git(&["rev-parse", "--absolute-git-dir"])?;
     let marker = format!("{directory}/{STATE}/applied");
-    let out = workdir.output(
-        "sh",
-        &[
-            "-c",
-            "if test -f \"$1\"; then cat \"$1\"; fi",
-            "tod-overlay",
-            &marker,
-        ],
-    )?;
-    checked(&out, "read applied overlay commit")?;
-    let commit = std::str::from_utf8(&out.stdout)?.trim();
+    let text = match workdir {
+        Workdir::Host(_) => match fs::read_to_string(&marker) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).with_context(|| format!("read {marker}")),
+        },
+        _ => {
+            let out = workdir.output(
+                "sh",
+                &[
+                    "-c",
+                    "if test -f \"$1\"; then cat \"$1\"; fi",
+                    "tod-overlay",
+                    &marker,
+                ],
+            )?;
+            checked(&out, "read applied overlay commit")?;
+            String::from_utf8(out.stdout)?
+        }
+    };
+    let commit = text.trim();
     if commit.is_empty() {
         return Ok(None);
     }
@@ -44,16 +56,67 @@ pub fn applied_commit(workdir: &Workdir) -> Result<Option<String>> {
     Ok(Some(commit.into()))
 }
 
+pub fn has_sources(data_root: &Path) -> Result<bool> {
+    Ok(data_root.join("agent-docs").try_exists()?)
+}
+
+pub fn ensure(data_root: &Path, workdir: &Workdir) -> Result<Option<String>> {
+    if has_sources(data_root)? {
+        let remote = workdir.git_output(&["remote", "get-url", "origin"])?;
+        if remote.status.success() {
+            if let Some(project) = parse_remote_url(std::str::from_utf8(&remote.stdout)?)
+                && let Some(overlay) = Overlay::open(data_root, &project)?
+                && overlay.manifest()?.repositories[PROJECT_ROOT]
+                    .reconciled_commit
+                    .is_some()
+            {
+                return apply(&overlay, workdir).map(Some);
+            }
+        } else if remote.status.code() != Some(2) {
+            checked(&remote, "resolve overlay project remote")?;
+        }
+    }
+    applied_commit(workdir)
+}
+
+/// Only per-node locations carry overlays. Shared project checkouts remain
+/// the source for other tasks and for independent Git work.
+pub fn ensure_node(fleet: &FleetStore, node: &str, workdir: &Workdir) -> Result<Option<String>> {
+    if is_node_location(fleet, node, workdir)? {
+        return ensure(fleet.paths().root(), workdir);
+    }
+    Ok(None)
+}
+
+pub fn applied_node(fleet: &FleetStore, node: &str, workdir: &Workdir) -> Result<Option<String>> {
+    if is_node_location(fleet, node, workdir)? {
+        return applied_commit(workdir);
+    }
+    Ok(None)
+}
+
+fn is_node_location(fleet: &FleetStore, node: &str, workdir: &Workdir) -> Result<bool> {
+    let Some(files) = fleet.resolve_files_for_node(node)? else {
+        return Ok(false);
+    };
+    Ok(files.per_node()
+        && files
+            .location
+            .and_then(|location| location.directory())
+            .is_some_and(|dir| dir.same_location(workdir)))
+}
+
 pub fn apply(overlay: &Overlay, workdir: &Workdir) -> Result<String> {
+    let head = overlay.head()?;
+    if applied_commit(workdir)?.as_deref() == Some(&head) {
+        return Ok(head);
+    }
     let claude = render(overlay, AgentPlatform::Claude)?;
     let codex = render(overlay, AgentPlatform::OpenAi)?;
     ensure!(
         claude.commit == codex.commit,
         "the overlay changed while it was being rendered"
     );
-    if applied_commit(workdir)?.as_deref() == Some(&claude.commit) {
-        return Ok(claude.commit);
-    }
     let mut bundle = claude;
     bundle.files.extend(codex.files);
     bundle.removed.extend(codex.removed);
@@ -259,6 +322,49 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn ensure_refreshes_committed_guidance_and_preserves_the_previous_apply_on_conflict()
+    -> Result<()> {
+        let root = tod_test_util::scratch_dir("tod-overlay-refresh");
+        let checkout = root.join("checkout");
+        fs::create_dir_all(&checkout)?;
+        let worktree = Workdir::host(&checkout);
+        worktree.git(&["init", "--initial-branch=main"])?;
+        fs::write(checkout.join("CLAUDE.md"), "Project")?;
+        commit(&worktree, "Project rules")?;
+        worktree.git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/fixture.git",
+        ])?;
+        let overlay = crate::overlay::seed(&root, &worktree, None)?;
+        let first = ensure(&root, &worktree)?.unwrap();
+        assert_eq!(ensure(&root, &worktree)?, Some(first.clone()));
+        fs::write(overlay.path().join("CLAUDE.md"), "Changed overlay")?;
+        assert_eq!(ensure(&root, &worktree)?, Some(first.clone()));
+        let second = overlay.commit("Changed overlay")?;
+        assert_eq!(ensure(&root, &worktree)?, Some(second.clone()));
+        assert_eq!(
+            fs::read_to_string(checkout.join("CLAUDE.md"))?,
+            "Changed overlay"
+        );
+        fs::write(checkout.join("AGENTS.md"), "Manual file")?;
+        fs::write(overlay.path().join("AGENTS.md"), "New overlay file")?;
+        overlay.commit("Add Codex guidance")?;
+        assert!(ensure(&root, &worktree).is_err());
+        assert_eq!(applied_commit(&worktree)?, Some(second));
+        assert_eq!(
+            fs::read_to_string(checkout.join("CLAUDE.md"))?,
+            "Changed overlay"
+        );
+        assert_eq!(
+            fs::read_to_string(checkout.join("AGENTS.md"))?,
+            "Manual file"
+        );
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn lifts_for_a_merge_and_a_checkout_hook_repairs_an_abandoned_lift() -> Result<()> {

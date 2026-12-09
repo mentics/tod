@@ -654,10 +654,12 @@ every kind of place, for both platforms. (Design: "The project overlay".)
    chain existing hooks and defer reapplication while Git has an
    unresolved merge.
 10.6 **`overlay::ensure`.** Compares the applied commit with the head and
-   applies the difference. Called from `ensure_worktree`,
-   `cloud_sync::sync_now`, `environment_reset::reset`, and the driver before
-   an opening is built (never mid-session). The version stamp takes the
-   applied commit it returns.
+   replaces the cached render when the head changes. Called from
+   `ensure_worktree`, the node's Sync now action in `cloud_jobs`, environment
+   reset, and the driver before an opening is built (never during a turn).
+   Cloud reset uses the supervisor's setup path. The version stamp reads
+   the applied commit from the actual worktree, including on a supervisor
+   without a local copy of the overlay repository.
 10.7 **tod's own merges.** Every place tod merges or rebases a node's branch
    (`update_branches`, the PR agent's base merge, `ensure_worktree`'s
    upstream link) goes through one helper that lifts, merges and applies.

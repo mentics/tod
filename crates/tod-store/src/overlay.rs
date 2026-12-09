@@ -13,7 +13,7 @@ use crate::fleet::Workdir;
 use crate::github::GithubRepo;
 
 mod apply;
-pub use apply::{applied_commit, apply};
+pub use apply::{applied_commit, applied_node, apply, ensure, ensure_node, has_sources};
 mod render;
 pub use render::{Rendered, render};
 mod seed;

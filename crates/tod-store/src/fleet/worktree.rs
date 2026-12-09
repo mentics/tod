@@ -1525,6 +1525,7 @@ pub fn ensure_worktree(
                 handle.warnings.push(format!("{err:#}"));
             }
             handle.warnings.extend(branch_submodules_from_origin(&handle.path, &branch_key)?);
+            crate::overlay::ensure(paths.data_root(), &handle.path)?;
             for warning in &handle.warnings {
                 tracing::warn!("{warning}");
             }
@@ -1604,6 +1605,7 @@ pub fn ensure_worktree(
                     );
                 }
             }
+            crate::overlay::ensure(paths.data_root(), &handle.path)?;
             Ok(())
         });
         if let Err(err) = setup {

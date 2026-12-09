@@ -203,24 +203,30 @@ install() {
     chmod +x "$git_dir/tod-overlay.new"
     mv "$git_dir/tod-overlay.new" "$git_dir/tod-overlay"
     install_hooks
+    if [ ! -d "$state" ] && [ -d "$state.previous" ]; then mv "$state.previous" "$state"; fi
     if [ -d "$state" ]; then
         if [ "$(cat "$state/commit")" = "$(cat "$staged/commit")" ]; then
             apply_cached
+            if [ -d "$state.previous" ]; then rm -rf "$state.previous"; fi
             return
         fi
-        [ ! -f "$state/applied" ] || die "lift the current project guidance overlay before applying a new one"
-    fi
-    prepare_paths "$staged"
-    if [ -d "$state" ]; then
+        if [ -f "$state/applying" ]; then apply_cached; fi
+        lift
+        if ! (prepare_paths "$staged"); then
+            apply_cached
+            die "the replacement overlay could not be applied"
+        fi
         old="$state.previous"
         [ ! -e "$old" ] || die "the previous overlay backup needs recovery"
         mv "$state" "$old"
         mv "$staged" "$state"
+        apply_paths
         rm -rf "$old"
     else
+        prepare_paths "$staged"
         mv "$staged" "$state"
+        apply_paths
     fi
-    apply_paths
 }
 
 command=${1:-}
