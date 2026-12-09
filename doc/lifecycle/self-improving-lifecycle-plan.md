@@ -108,6 +108,12 @@ wherever the file is. (Design: "Agent platforms".)
    function calls, their outputs, reasoning and token counts. Read real
    rollouts from the live root first (read-only) and commit three trimmed
    ones as fixtures; the format is not documented and must not be guessed.
+   The sampled rollouts were located in the host Codex directory using
+   conversation session IDs from the live root. They record the prompt as
+   a completed `UserMessage` and usage as cumulative turn snapshots alongside
+   legacy token events. Count one usage sample per turn. Nested command
+   execution events in a wrapper have separate IDs, so a result without
+   explicit call-level status stays unknown.
 1.4 **Tool classes.** One table per platform from tool name to class. A
    shell command starting with `tod-cli` is `TodCli`; `rg`, `grep`, `find`
    and `ls` in a shell are `Search`; `cat`, `sed -n`, `head` are `Read`. An

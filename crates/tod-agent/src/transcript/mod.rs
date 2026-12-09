@@ -184,6 +184,11 @@ pub fn codex_rollout_path(session: &str) -> Option<std::path::PathBuf> {
 }
 
 pub fn read_codex_rollout(path: &std::path::Path) -> anyhow::Result<TranscriptRead> {
+    Ok(read_codex_session(path)?.into_transcript())
+}
+
+/// Read a normalized Codex session from an already located rollout.
+pub fn read_codex_session(path: &std::path::Path) -> anyhow::Result<SessionRead> {
     codex::read(path)
 }
 
@@ -321,12 +326,6 @@ impl Transcript {
             usage: stored.usage,
             usage_read,
         })
-    }
-
-    /// Set what the session spent, as the platform's record says; nothing
-    /// said reads as `None`.
-    pub(crate) fn set_usage(&mut self, usage: TokenUsage) {
-        self.usage = (!usage.is_empty()).then_some(usage);
     }
 
     /// Plain text, for a view or a clipboard that has no use for the parts.
@@ -481,7 +480,7 @@ mod tests {
         );
         let mut usage = TokenUsage::default();
         usage.total.input = 5;
-        transcript.set_usage(usage);
+        transcript.usage = Some(usage);
         assert_eq!(
             Transcript::from_stored(&transcript.to_stored()),
             Some(transcript)

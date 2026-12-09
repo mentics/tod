@@ -54,8 +54,8 @@ pub use routing::RoutingAgentProvider;
 pub use transcript::{
     FormatProblem, Session, SessionEvent, SessionEventKind, SessionRead, ToolCall, ToolClass,
     ToolResult, Transcript, TranscriptRead, TranscriptTurn, codex_rollout_fingerprint,
-    codex_rollout_path, read_claude_session, read_codex_rollout, read_transcript,
-    transcript_fingerprint,
+    codex_rollout_path, read_claude_session, read_codex_rollout, read_codex_session,
+    read_transcript, transcript_fingerprint,
 };
 pub use usage::{Cost, TokenCounts, TokenUsage};
 
