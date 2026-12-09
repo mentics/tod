@@ -503,7 +503,11 @@ any number of times, only when started. (Design: "Mining".)
    per stay, the existing writers for send-backs, quick fixes and incidents,
    `efficiency::profile` and lookups for every locatable transcript, usage
    from the transcript where `conversation_usage` has none. No model. Each
-   stand-in of the design's table is one function with its own test.
+   stand-in of the design's table is tested on scratch evidence. Review
+   sessions grouped by gaps are marked inferred. Historical findings retain
+   missing-blame reasons when head snapshots or a host checkout are absent.
+   The pass uses timestamped transcript usage and leaves an existing usage
+   record intact.
 8.4 **Import pass.** Readers for `improve-review`'s `data/greptile.db`
    (findings as `outside_findings` and lessons, verdicts kept), the shepherd
    ledger's open gaps, `reviews.md`. Each takes a path argument; none is

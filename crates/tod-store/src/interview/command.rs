@@ -121,6 +121,7 @@ pub enum InterviewCommand {
     SortPattern(crate::patterns::Sort),
     RecordImprovementChange(crate::improvement_changes::RecordChange),
     ImprovementRun(crate::improvement_runs::Op),
+    RecordBackfill(crate::backfill::Batch),
     MeasureImprovementChanges { node: Uuid, sizes: Vec<crate::improvement_changes::MeasuredChange> },
     RecordPatternReview { node: Uuid, selection: crate::patterns::Selection, at: i64 },
     ClaimAttributionBatch { conversation: Uuid, at: i64 },
@@ -706,6 +707,10 @@ pub fn execute(
             ensure!(actor == ACTOR_USER, "only the app measures improvement changes");
             crate::improvement_changes::set_sizes(conn, *node, sizes)?;
             Ok(json!({}))
+        }
+        InterviewCommand::RecordBackfill(batch) => {
+            ensure!(actor == ACTOR_USER, "only the app records backfill evidence");
+            Ok(serde_json::to_value(crate::backfill::apply(conn, batch)?)?)
         }
         InterviewCommand::ImprovementRun(op) => {
             ensure!(actor == ACTOR_USER, "only the operator controls mining jobs");

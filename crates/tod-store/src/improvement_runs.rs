@@ -125,6 +125,8 @@ pub struct Report {
     pub known: u64,
     pub new: u64,
     pub skipped: Vec<String>,
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

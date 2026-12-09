@@ -363,6 +363,27 @@ pub fn record_session(fleet: &FleetStore, id: Uuid, ended_at: i64) -> Result<()>
     let conversation = fleet
         .read(|conn| ConversationRepo::new(conn).get(id))?
         .context("conversation vanished before profiling")?;
+    let (observation, _) = observe_session(fleet.paths().root(), &conversation, ended_at, None);
+    let has_lookups = !observation.lookups.is_empty() && conversation.focus.node_id().is_some();
+    fleet.interview(
+        ACTOR_USER,
+        InterviewCommand::RecordSessionProfile { observation },
+    )?;
+    if has_lookups {
+        let settings =
+            tod_store::TodSettings::load(&tod_store::TodPaths::at(fleet.paths().root()))?;
+        record_common(fleet, &settings.process_review.efficiency, now_ms())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn observe_session(
+    root: &std::path::Path,
+    conversation: &tod_store::conversation::Conversation,
+    ended_at: i64,
+    range: Option<std::ops::Range<i64>>,
+) -> (Observation, Option<Session>) {
+    let id = conversation.id;
     let mut observation = Observation {
         conversation: id,
         session: conversation.agent_session_id.clone(),
@@ -372,15 +393,26 @@ pub fn record_session(fleet: &FleetStore, id: Uuid, ended_at: i64) -> Result<()>
         problems: Vec::new(),
         lookups: Vec::new(),
     };
-    match session_files::locate(fleet.paths().root(), &conversation) {
+    let mut session = None;
+    match session_files::locate(root, conversation) {
         Ok(located) => {
             observation
                 .problems
                 .extend(located.search_problems.iter().cloned());
             match located.read() {
-                Ok(read) => {
+                Ok(mut read) => {
+                    if let Some(range) = &range {
+                        let full_conversation = range.contains(&conversation.created_at) && range.contains(&conversation.updated_at);
+                        let before = read.session.events.len();
+                        read.session.events.retain(|event| event.timestamp.map_or(full_conversation,
+                            |timestamp| range.contains(&timestamp.timestamp_millis())));
+                        if read.session.events.len() != before {
+                            observation.problems.push("profile includes only transcript events in the mining range".into());
+                        }
+                    }
                     observation.profile = Some(profile(&read.session));
                     observation.lookups = lookups(&read.session);
+                    session = Some(read.session);
                     observation
                         .problems
                         .extend(read.problems.iter().map(ToString::to_string));
@@ -394,17 +426,7 @@ pub fn record_session(fleet: &FleetStore, id: Uuid, ended_at: i64) -> Result<()>
             .problems
             .push(format!("locating the transcript failed: {err:#}")),
     }
-    let has_lookups = !observation.lookups.is_empty() && conversation.focus.node_id().is_some();
-    fleet.interview(
-        ACTOR_USER,
-        InterviewCommand::RecordSessionProfile { observation },
-    )?;
-    if has_lookups {
-        let settings =
-            tod_store::TodSettings::load(&tod_store::TodPaths::at(fleet.paths().root()))?;
-        record_common(fleet, &settings.process_review.efficiency, now_ms())?;
-    }
-    Ok(())
+    (observation, session)
 }
 
 /// Re-profile an observed conversation as the collector supplies its log.

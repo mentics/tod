@@ -266,8 +266,22 @@ pub fn capture_stay(
     stay: &Stay,
     cwd: Option<&Workdir>,
 ) -> Result<()> {
+    let writes = derive_stay(fleet, node, stay, cwd, false)?;
+    fleet.interview(ACTOR_USER, InterviewCommand::FinishReviewStay { stay: stay.clone(), writes })?;
+    Ok(())
+}
+
+/// Historical stays may predate head snapshots. Those findings still have
+/// recorded evidence, with an explicit reason when blame is unavailable.
+pub(crate) fn derive_stay(
+    fleet: &FleetStore,
+    node: Uuid,
+    stay: &Stay,
+    cwd: Option<&Workdir>,
+    historical: bool,
+) -> Result<Vec<FindingLesson>> {
     ensure!(stay.node == node, "review stay is for a different node");
-    let writes = fleet.read_detached(|conn| {
+    fleet.read_detached(|conn| {
         let slug = NodeRepo::new(conn)
             .get(node)?
             .context("review stay's node vanished")?
@@ -284,9 +298,9 @@ pub fn capture_stay(
         .into_iter()
         .filter(|round| {
             round.dimensions.phase == stay.phase
-                && turns
+                && (historical || turns
                     .iter()
-                    .any(|(turn, _)| turn.conversation == round.lead && !turn.after)
+                    .any(|(turn, _)| turn.conversation == round.lead && !turn.after))
         })
         .collect();
         let mut writes = Vec::new();
@@ -402,15 +416,7 @@ pub fn capture_stay(
             }
         }
         Ok(writes)
-    })?;
-    fleet.interview(
-        ACTOR_USER,
-        InterviewCommand::FinishReviewStay {
-            stay: stay.clone(),
-            writes,
-        },
-    )?;
-    Ok(())
+    })
 }
 
 pub fn capture_pending(fleet: &FleetStore, node: Uuid, cwd: Option<&Workdir>) -> Result<()> {

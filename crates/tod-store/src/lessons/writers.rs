@@ -152,7 +152,7 @@ fn session_attribution(
     }).unwrap_or_default())
 }
 
-fn send_back_key(id: Uuid) -> String {
+pub(crate) fn send_back_key(id: Uuid) -> String {
     format!("send_back:{}", id.simple())
 }
 
@@ -229,6 +229,10 @@ pub fn record_dispute_lesson(conn: &Connection, row: &crate::send_back::SendBack
     Ok(())
 }
 
+pub(crate) fn quick_fix_key(id: Uuid) -> String {
+    format!("ladder:quick_fix:{}", id.simple())
+}
+
 /// A quick fix that had to escalate to the Fix protocol
 /// (`doc/requests/design.md` 5): rung 1 could not settle it, so either the
 /// quick-fix guidance, the check's configuration or tod's mechanics could be
@@ -256,7 +260,7 @@ pub fn record_quick_fix_escalation(conn: &Connection, fix: &crate::quick_fixes::
             attribution,
             ..Default::default()
         },
-        &format!("ladder:quick_fix:{}", fix.id.simple()),
+        &quick_fix_key(fix.id),
     )?;
     Ok(())
 }
@@ -299,7 +303,7 @@ fn clip(text: &str, chars: usize) -> String {
     out
 }
 
-fn incident_key(incident: Uuid, phase: &str) -> String {
+pub(crate) fn incident_key(incident: Uuid, phase: &str) -> String {
     format!("incident:{}:{phase}", incident.simple())
 }
 
