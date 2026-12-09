@@ -499,6 +499,13 @@ mod tests {
         let (repeat, second) = go();
         assert_eq!((second.new, second.known), (0, 2));
         assert_eq!(classes(repeat), vec![Class::Known]);
+        assert!(first.mechanical_signature.is_some());
+        assert_eq!(first.mechanical_signature, second.mechanical_signature);
+        let summary = fleet
+            .read(|conn| super::super::summary(conn, repeat))
+            .unwrap();
+        assert_eq!(summary.versions.prior.map(|prior| prior.id), Some(run));
+        assert!(summary.versions.mechanical_defects.is_empty());
         let saved = fleet
             .read(|conn| {
                 Ok(tod_store::lessons::by_event(conn, &format!("finding:{finding}"))?.unwrap())

@@ -132,6 +132,8 @@ pub struct Report {
     pub skipped: Vec<String>,
     #[serde(default)]
     pub notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mechanical_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

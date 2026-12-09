@@ -591,7 +591,10 @@ tests exercise actual repeat mining.
    observations have an existing lesson and at least one rederived field.
 9.4 **Miner version.** The report splits what is new under the same miner
    from what is new under a newer one. The mechanical pass differing under
-   the same miner is reported as a bug in the miner.
+   the same miner is reported as a bug in the miner. Compare completed
+   jobs with the same tasks, dates, platform, passes, and import options.
+   The mechanical checkpoint hashes stable events, transcript profiles,
+   and provider counts before deduplication. Older jobs have no signature.
 9.5 **The count.** `improvement_runs.audit_count`, printed first.
 
 **Tests.** A fixture where one live lesson was deleted reports one

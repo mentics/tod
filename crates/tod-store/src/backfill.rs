@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::conversation_usage::{self, TurnUsage};
@@ -56,6 +57,7 @@ pub(crate) fn apply(conn: &Connection, batch: &Batch) -> Result<Report> {
         skipped: batch.skipped.clone(),
         ..Default::default()
     };
+    let mut mechanical_evidence = Vec::new();
     for event in &batch.events {
         ensure!(
             (scope.from..scope.to).contains(&event.at),
@@ -72,6 +74,23 @@ pub(crate) fn apply(conn: &Connection, batch: &Batch) -> Result<Report> {
         report.derived += 1;
         let prior = by_event(conn, &key)?;
         let (source, observed) = attribution(conn, &event.source)?;
+        let target = match &event.source {
+            Source::Finding(write) => crate::patterns::structured_key(
+                conn,
+                &write.lesson.target,
+                &write.lesson.attribution,
+            )?,
+            _ => None,
+        };
+        mechanical_evidence.push(serde_json::to_string(&(
+            &key,
+            source,
+            event.at,
+            &event.era,
+            &observed.origin,
+            &observed.cause,
+            target,
+        ))?);
         improvement_audit::record(
             conn,
             batch.run,
@@ -98,8 +117,17 @@ pub(crate) fn apply(conn: &Connection, batch: &Batch) -> Result<Report> {
         report.new += 1;
     }
     for profile in &batch.profiles {
+        let mut observation = profile.observation.clone();
+        observation.profiled_at = 0;
+        observation.problems.clear();
+        mechanical_evidence.push(serde_json::to_string(&(observation, &profile.usage))?);
         write_profile(conn, batch.node, scope, profile, &mut report)?;
     }
+    mechanical_evidence.sort_unstable();
+    report.mechanical_signature = Some(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&mechanical_evidence)?)
+    ));
     Ok(report)
 }
 

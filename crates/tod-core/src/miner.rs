@@ -18,7 +18,7 @@ pub use models::model_pass;
 pub use patterns::patterns_pass;
 pub use report::{preview, scope, summary};
 
-pub const MINER_VERSION: u32 = 6;
+pub const MINER_VERSION: u32 = 7;
 
 pub fn plan(request: &Request) -> Vec<Unit> {
     let mut units = Vec::new();

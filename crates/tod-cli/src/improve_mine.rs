@@ -189,6 +189,35 @@ fn status(inv: &Invocation, id: Uuid) -> Result<String> {
             display_dollars(report.actual_over_budget_micros)
         );
     }
+    if let Some(prior) = &report.versions.prior {
+        let _ = writeln!(
+            out,
+            "Compared with mining job {} (miner v{})",
+            prior.id, prior.miner_version
+        );
+        let _ = writeln!(
+            out,
+            "New evidence with the same miner: {}",
+            report.versions.new_same_version
+        );
+        let _ = writeln!(
+            out,
+            "New evidence with a newer miner: {}",
+            report.versions.newer_version
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "No comparable earlier job. Newly derived audit observations: {}",
+            report.versions.new_without_prior
+        );
+    }
+    for task in &report.versions.mechanical_defects {
+        let _ = writeln!(
+            out,
+            "Miner defect: mechanical evidence differs at the same version on task {task}"
+        );
+    }
     for (pass, result) in report.reports {
         let _ = writeln!(
             out,

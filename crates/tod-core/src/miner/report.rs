@@ -161,6 +161,7 @@ pub struct Summary {
     pub reports: BTreeMap<Pass, Report>,
     pub actual_over_budget_micros: i64,
     pub patterns: Vec<PatternReport>,
+    pub versions: tod_store::improvement_audit::VersionComparison,
 }
 
 pub fn summary(conn: &Connection, run: Uuid) -> Result<Summary> {
@@ -193,6 +194,7 @@ pub fn summary(conn: &Connection, run: Uuid) -> Result<Summary> {
     Ok(Summary {
         reports: summarize(conn, run.id)?,
         actual_over_budget_micros: tod_store::improvement_spend::actual_over_budget(conn, run.id)?,
+        versions: tod_store::improvement_audit::compare_versions(conn, &run)?,
         run,
         patterns,
     })

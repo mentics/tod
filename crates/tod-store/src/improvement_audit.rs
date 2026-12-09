@@ -5,11 +5,13 @@ use anyhow::{Context, Result};
 
 mod lessons;
 mod pattern_checks;
+mod versions;
 pub(crate) use lessons::record_lessons;
 pub(crate) use pattern_checks::check_patterns;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+pub use versions::{VersionComparison, compare_versions};
 
 use crate::improvement_runs::Pass;
 use crate::lessons::Lesson;
