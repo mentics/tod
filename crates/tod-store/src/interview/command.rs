@@ -116,6 +116,7 @@ pub enum InterviewCommand {
     RecordSessionProfile { observation: crate::session_profiles::Observation },
     RecordCommonLookups { since: i64, before: i64, min_nodes: usize },
     CreateEfficiencyRead { assignment: crate::efficiency_reads::Assignment },
+    SaveEfficiencyPass { report: crate::efficiency_reads::Pass },
     ClaimAttributionBatch { conversation: Uuid, at: i64 },
     RecordAttributionResult { conversation: Uuid, error: Option<String> },
     RecordReviewTurnHead { head: crate::review_capture::TurnHead },
@@ -681,6 +682,11 @@ pub fn execute(
         InterviewCommand::RecordAttributionResult { conversation, error } => {
             ensure!(actor == ACTOR_USER, "only the app records attribution attempts");
             crate::attribution::record_result(conn, *conversation, error.as_deref())?;
+            Ok(json!({}))
+        }
+        InterviewCommand::SaveEfficiencyPass { report } => {
+            ensure!(actor == ACTOR_USER, "only the app saves the efficiency pass");
+            crate::efficiency_reads::save_pass(conn, report)?;
             Ok(json!({}))
         }
         InterviewCommand::CreateEfficiencyRead { assignment } => {

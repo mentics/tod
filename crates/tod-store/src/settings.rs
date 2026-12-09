@@ -155,7 +155,7 @@ fn default_process_review_min_lessons() -> u32 {
 }
 
 /// Observation window and threshold for attributing common lookup costs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EfficiencySettings {
     pub lookup_window_days: u32,
@@ -163,17 +163,19 @@ pub struct EfficiencySettings {
     pub sample_percent: u8,
     /// Percent above a protocol's median. Outliers are read before the sample.
     pub outlier_percent: u16,
+    /// Dollars per UTC day's reading pass.
+    pub daily_budget: f64,
 }
 
 impl Default for EfficiencySettings {
     fn default() -> Self {
-        Self { lookup_window_days: 30, lookup_min_nodes: 3, sample_percent: 5, outlier_percent: 100 }
+        Self { lookup_window_days: 30, lookup_min_nodes: 3, sample_percent: 5, outlier_percent: 100, daily_budget: 5.00 }
     }
 }
 
 /// `process_review` in `tod.yml`. The review runs only when `parent` names a
 /// node: its output is a node per run under it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProcessReviewSettings {
     /// The slug (or UUID) of the node every run's node is made under. Unset:
     /// the process review does not run.
@@ -226,6 +228,8 @@ impl ProcessReviewSettings {
             && self.efficiency.lookup_window_days > 0, "efficiency lookups need at least two tasks and one day");
         anyhow::ensure!(self.efficiency.sample_percent <= 100 && self.efficiency.outlier_percent > 0,
             "efficiency sample percent must be at most 100 and the outlier distance must be positive");
+        anyhow::ensure!(self.efficiency.daily_budget.is_finite() && self.efficiency.daily_budget >= 0.0,
+            "process_review.efficiency.daily_budget must be a nonnegative dollar amount");
         Ok(())
     }
 }

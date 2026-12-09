@@ -1,4 +1,6 @@
 //! Mechanical measures for a normalized provider transcript.
+
+pub mod daily;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path};
 

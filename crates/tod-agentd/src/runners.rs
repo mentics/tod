@@ -143,6 +143,7 @@ struct Inner {
     gate_rechecks: Mutex<tod_core::run_state::GateRecheckSchedule>,
     /// One attribution background pass at a time, independent of run slots.
     attributing: std::sync::atomic::AtomicBool,
+    efficiency_running: std::sync::atomic::AtomicBool,
     /// Blocks on supervised nodes in flight or owed a wake (gap 173).
     cloud_blocks: tod_core::node_block::CloudBlocks,
 }
@@ -347,6 +348,7 @@ impl Runners {
                 last_github_probe_failures: Mutex::new(Vec::new()),
                 gate_rechecks: Mutex::new(Default::default()),
                 attributing: std::sync::atomic::AtomicBool::new(false),
+                efficiency_running: std::sync::atomic::AtomicBool::new(false),
                 cloud_blocks: Default::default(),
             }),
         }
@@ -908,6 +910,7 @@ impl Runners {
         self.capture_review_stays();
         self.attribution_pass();
         tod_core::efficiency::refresh_collected(&self.inner.store);
+        self.efficiency_pass();
         self.blocked_pass();
         self.start_due();
         self.resume_stale_request_waits();
@@ -953,6 +956,51 @@ impl Runners {
         if let Err(err) = spawned {
             self.inner.attributing.store(false, Release);
             tracing::error!("could not start the attribution pass: {err:#}");
+        }
+    }
+
+    fn efficiency_pass(&self) {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        if self.inner.efficiency_running.swap(true, Acquire) {
+            return;
+        }
+        let day = match tod_core::efficiency::daily::due(&self.inner.store, now_ms()) {
+            Ok(Some(day)) => day,
+            other => {
+                self.inner.efficiency_running.store(false, Release);
+                if let Err(err) = other {
+                    tracing::error!("could not read the efficiency schedule: {err:#}");
+                }
+                return;
+            }
+        };
+        let inner = self.inner.clone();
+        let spawned = std::thread::Builder::new().name("tod-agentd-efficiency".into()).spawn(move || {
+            struct ReleasePass<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for ReleasePass<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            let _pass = ReleasePass(&inner.efficiency_running);
+            let result = (|| -> anyhow::Result<()> {
+                let fleet = &inner.store;
+                let root = fleet.paths().root();
+                let config = config(root).map_err(anyhow::Error::msg)?;
+                let settings = tod_store::TodSettings::load(&tod_store::TodPaths::at(root))?;
+                let mut agent = tod_core::conversation::SharedAgentAccess(&inner.agent);
+                let report = tod_core::efficiency::daily::run(fleet, config, &mut agent, day, &settings.process_review.efficiency)?;
+                tracing::info!(day, read = report.read.len(), unread = report.unread.len(),
+                    charged_micros = report.charged_micros, "recorded the daily efficiency pass");
+                Ok(())
+            })();
+            if let Err(err) = result {
+                tracing::error!(day, "the efficiency pass failed: {err:#}");
+            }
+        });
+        if let Err(err) = spawned {
+            self.inner.efficiency_running.store(false, Release);
+            tracing::error!("could not start the efficiency pass: {err:#}");
         }
     }
 

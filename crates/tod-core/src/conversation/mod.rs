@@ -38,6 +38,7 @@ pub(crate) mod workflow_context;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use driver::drive_assigned;
 pub use driver::{
     AgentAccess, ConversationConfig, ConversationDriver, ConversationEvent, ConversationStatus,
     ROTATION_NOTE, SharedAgentAccess,

@@ -92,7 +92,12 @@ impl Protocol for EfficiencyProtocol {
 
 /// Prepare an assignment from the selected conversation's current provider
 /// segment. The reader and the writer agree on the numbered turn ranges.
-pub fn prepare(fleet: &FleetStore, source: Uuid, node: Uuid, ended_at: i64) -> Result<Assignment> {
+pub fn prepare(
+    fleet: &FleetStore,
+    source: Uuid,
+    node: Uuid,
+    ended_at: i64,
+) -> Result<(Assignment, u64)> {
     let conversation = fleet
         .read(|conn| ConversationRepo::new(conn).get(source))?
         .context("the source session disappeared")?;
@@ -112,15 +117,19 @@ pub fn prepare(fleet: &FleetStore, source: Uuid, node: Uuid, ended_at: i64) -> R
         !turn_tokens.is_empty(),
         "the source session has no user turns in its log"
     );
-    Ok(Assignment {
-        reader: Uuid::new_v4(),
-        node,
-        source,
-        source_session,
-        source_platform,
-        observed_at: ended_at,
-        turn_tokens,
-    })
+    let estimate = tod_agent::estimate_tokens(&render(&session, source)) as u64;
+    Ok((
+        Assignment {
+            reader: Uuid::new_v4(),
+            node,
+            source,
+            source_session,
+            source_platform,
+            observed_at: ended_at,
+            turn_tokens,
+        },
+        estimate,
+    ))
 }
 
 pub fn read_assigned(fleet: &FleetStore, assignment: &Assignment) -> Result<Session> {

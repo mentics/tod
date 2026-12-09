@@ -188,3 +188,105 @@ pub(crate) fn record(
     )?;
     Ok(lesson.id)
 }
+
+/// The reviewing daemon's schedule and admission ledger. Sync carries the
+/// node's assignments and lessons; this machine-local table governs the
+/// local provider spending, so it is outside sync and node journeys.
+pub(crate) const CREATE_PASSES: &str = "
+    CREATE TABLE IF NOT EXISTS efficiency_passes (
+        day INTEGER PRIMARY KEY,
+        completed INTEGER NOT NULL,
+        report TEXT NOT NULL
+    );
+";
+
+pub const DAY_MS: i64 = 86_400_000;
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pass {
+    pub day: i64,
+    pub completed: bool,
+    pub budget_micros: u64,
+    pub charged_micros: u64,
+    pub read: Vec<Uuid>,
+    pub unread: Vec<(Uuid, String)>,
+}
+
+impl Pass {
+    pub fn considered(&self, conversation: Uuid) -> bool {
+        self.read.contains(&conversation) || self.unread.iter().any(|(id, _)| *id == conversation)
+    }
+
+    pub fn reserve(&mut self, conversation: Uuid, amount: u64) -> bool {
+        if self.considered(conversation) {
+            return false;
+        }
+        if self.charged_micros.saturating_add(amount) > self.budget_micros {
+            self.unread
+                .push((conversation, "daily budget exhausted".into()));
+            return false;
+        }
+        self.charged_micros += amount;
+        self.unread.push((
+            conversation,
+            "the reader started without recording a result".into(),
+        ));
+        true
+    }
+}
+
+pub(crate) fn save_pass(conn: &Connection, report: &Pass) -> Result<()> {
+    conn.execute(
+        "INSERT INTO efficiency_passes(day, completed, report) VALUES (?1, ?2, ?3)
+         ON CONFLICT(day) DO UPDATE SET completed = excluded.completed, report = excluded.report
+         WHERE efficiency_passes.completed = 0",
+        params![report.day, report.completed, serde_json::to_string(report)?],
+    )?;
+    Ok(())
+}
+
+pub fn pass(conn: &Connection, day: i64) -> Result<Option<Pass>> {
+    let report: Option<String> = conn
+        .query_row(
+            "SELECT report FROM efficiency_passes WHERE day = ?1",
+            [day],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(report
+        .map(|report| serde_json::from_str(&report))
+        .transpose()?)
+}
+
+/// The oldest closed observation day with new work. The archive only
+/// contains observations from the live driver; this never scans prior logs.
+pub fn due_day(conn: &Connection, today: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MIN((ended_at / ?1) * ?1) FROM session_profiles
+         WHERE ended_at < ?2 AND ended_at >= COALESCE(
+             (SELECT MAX(day) + ?1 FROM efficiency_passes WHERE completed = 1), 0
+         )",
+        params![DAY_MS, today],
+        |row| row.get(0),
+    )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pass_stops_reserving_work_after_its_daily_budget() {
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let mut pass = Pass {
+            budget_micros: 10,
+            ..Default::default()
+        };
+        assert!(pass.reserve(first, 8));
+        assert!(!pass.reserve(first, 1));
+        assert!(!pass.reserve(second, 4));
+        assert_eq!(pass.charged_micros, 8);
+        assert_eq!(pass.unread[1], (second, "daily budget exhausted".into()));
+    }
+}

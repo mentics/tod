@@ -354,7 +354,10 @@ counted; a sample is read. (Design: section 5.)
    sessions ended since the last pass, then 5.4 until
    `efficiency.daily_budget` is spent, recording what it left unread.
    Sessions of `Attribution` and `Efficiency` themselves are profiled but
-   never read by 5.4.
+   never read by 5.4. Schema v135 keeps a machine-local ledger for each
+   closed UTC day. The worker records reservations before dispatch and
+   settles them against priced usage where available. Unknown prices,
+   interruptions, unavailable logs and budget skips have distinct reasons.
 
 **Tests.** Fixture sessions with a retried command, a reverted edit and a
 repeated read profile as expected; the same file read in sessions of three

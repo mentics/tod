@@ -234,6 +234,27 @@ fn a_daemon_that_cannot_start_is_reported_with_who_holds_the_store() {
     stop(&root);
 }
 
+struct MockDaemon(std::process::Child, PathBuf);
+
+impl Drop for MockDaemon {
+    fn drop(&mut self) {
+        let _ = client::quit(&self.1);
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn mock_daemon(root: &Path) -> MockDaemon {
+    let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("media");
+    let daemon = MockDaemon(std::process::Command::new(exe())
+        .arg("--data-root").arg(root)
+        .env("TOD_AGENTD_AGENT", "mock").env("TOD_MEDIA_ROOT", media)
+        .spawn().unwrap(), root.to_path_buf());
+    let paths = tod_agentd_client::Paths::new(root);
+    wait_for("the mock daemon", || client::connect(&paths).is_some());
+    daemon
+}
+
 #[test]
 fn mock_daemon_attributes_two_review_rounds_after_the_task_can_move_on() {
     use tod_store::conversation::{ConversationRepo, Focus, ProtocolKind};
@@ -243,15 +264,6 @@ fn mock_daemon_attributes_two_review_rounds_after_the_task_can_move_on() {
     use uuid::Uuid;
 
     let root = root("attribution");
-    struct Daemon(std::process::Child, PathBuf);
-    impl Drop for Daemon {
-        fn drop(&mut self) {
-            let _ = client::quit(&self.1);
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
     let db = root.join("tod.db");
     let node = Uuid::new_v4();
     let rounds = {
@@ -270,13 +282,7 @@ fn mock_daemon_attributes_two_review_rounds_after_the_task_can_move_on() {
         }).collect::<Vec<_>>()
     };
 
-    let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("media");
-    let _daemon = Daemon(std::process::Command::new(exe())
-        .arg("--data-root").arg(&root)
-        .env("TOD_AGENTD_AGENT", "mock").env("TOD_MEDIA_ROOT", media)
-        .spawn().unwrap(), root.clone());
-    let paths = tod_agentd_client::Paths::new(&root);
-    wait_for("the mock daemon", || client::connect(&paths).is_some());
+    let _daemon = mock_daemon(&root);
     let store = remote::open_store(&root, Some(&exe())).unwrap();
     let conn = schema::open_read_connection(&db).unwrap();
     assert!(tod_store::attribution::pending_rounds(&conn).unwrap().is_empty());
@@ -300,4 +306,85 @@ fn mock_daemon_attributes_two_review_rounds_after_the_task_can_move_on() {
         assert_eq!(lesson.attribution.cause.as_deref(), Some("missing_rule"));
     }
     assert_eq!(NodeRepo::new(&conn).get_lifecycle(node).unwrap().as_deref(), Some("done"));
+}
+
+#[test]
+fn the_mock_daily_efficiency_pass_reads_logged_turns_and_groups_repeated_lookups() {
+    use serde_json::json;
+    use tod_store::conversation::{ConversationRepo, Focus, ProtocolKind};
+    use tod_store::efficiency_reads::{self, DAY_MS};
+    use tod_store::fleet::{FleetStore, schema};
+    use tod_store::interview::{ACTOR_USER, InterviewCommand};
+    use tod_store::outline::repos::NodeRepo;
+    use tod_store::session_profiles::Observation;
+    use uuid::Uuid;
+
+    let root = root("efficiency");
+    let db = root.join("tod.db");
+    let today = tod_store::outline::now_ms().div_euclid(DAY_MS) * DAY_MS;
+    let day = today - DAY_MS;
+    let mut settings = tod_store::TodSettings::default();
+    settings.process_review.efficiency.sample_percent = 100;
+    settings.save(&tod_store::TodPaths::at(&root)).unwrap();
+    let sources = {
+        let conn = schema::open_writer_connection(&db).unwrap();
+        let nodes = NodeRepo::new(&conn);
+        let repo = ConversationRepo::new(&conn);
+        (0..3).map(|index| {
+            let node = Uuid::new_v4();
+            nodes.create_with_id(node, &format!("efficiency-task-{index}"), "Efficiency case").unwrap();
+            nodes.set_lifecycle(node, "done").unwrap();
+            let source = repo.create(Focus::Node(node), ProtocolKind::Review, Some("claude"), None, None).unwrap().id;
+            let session = Uuid::new_v4().to_string();
+            repo.set_agent_session(source, Some(&session), None).unwrap();
+            let dir = root.join("sandbox-sessions").join(node.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            let rows = [
+                json!({"type":"user", "timestamp":"2026-01-01T00:00:00Z", "message":{"role":"user","content":"Review this change."}}),
+                json!({"type":"assistant", "timestamp":"2026-01-01T00:00:01Z",
+                    "message":{"id":"native-response","role":"assistant","model":"claude-haiku-5-5",
+                        "usage":{"input_tokens":50,"output_tokens":25},
+                        "content":[{"type":"tool_use","id":"tool-1","name":"Read","input":{"file_path":"src/shared.rs"}}]}}),
+                json!({"type":"user", "timestamp":"2026-01-01T00:00:02Z",
+                    "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-1","content":"fixture documentation"}]}}),
+            ];
+            std::fs::write(dir.join(format!("fixture__{session}.jsonl")), rows.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+            (source, session)
+        }).collect::<Vec<_>>()
+    };
+    {
+        let fleet = FleetStore::open(&root).unwrap();
+        for (source, session) in &sources {
+            fleet.interview(ACTOR_USER, InterviewCommand::RecordSessionProfile {
+                observation: Observation {
+                    conversation: *source, session: Some(session.clone()), ended_at: day + 3_000, profiled_at: day + 4_000,
+                    profile: None, problems: vec!["waiting for transcript collection".into()], lookups: Vec::new(),
+                },
+            }).unwrap();
+        }
+    }
+
+    let _daemon = mock_daemon(&root);
+    let conn = schema::open_read_connection(&db).unwrap();
+    wait_for("the closed mock efficiency day", || efficiency_reads::pass(&conn, day).unwrap().is_some_and(|pass| pass.completed));
+    let pass = efficiency_reads::pass(&conn, day).unwrap().unwrap();
+    assert_eq!(pass.read.len(), 3, "{pass:?}");
+    assert!(pass.unread.is_empty(), "{pass:?}");
+    let lessons = tod_store::lessons::list(&conn, None, Some("efficiency")).unwrap();
+    assert_eq!(lessons.len(), 4);
+    let derived = lessons.iter().find(|lesson| lesson.attribution.cause.as_deref() == Some("avoidable_research")).unwrap();
+    let cases = tod_store::efficiency::cases(&conn, derived.id).unwrap();
+    assert_eq!(cases.len(), 3);
+    assert!(derived.attribution.cost_tokens.is_some_and(|tokens| tokens > 0));
+    assert_eq!(lessons.iter().filter(|lesson| lesson.attribution.cost_tokens == Some(75)).count(), 3);
+    let mut binary = exe().with_file_name("tod-cli");
+    binary.set_extension(std::env::consts::EXE_EXTENSION);
+    if binary.is_file() {
+        let output = std::process::Command::new(binary)
+            .arg("--data-root").arg(&root).args(["lessons", "list", "--source", "efficiency"])
+            .output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let listed = String::from_utf8_lossy(&output.stdout);
+        assert!(listed.contains("estimated tool-text tokens") && listed.contains("75 recorded tokens"), "{listed}");
+    }
 }

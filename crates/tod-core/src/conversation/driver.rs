@@ -1971,6 +1971,59 @@ pub(crate) fn launch_environment(
     }
 }
 
+/// Run a bounded auxiliary reader outside the node's lifecycle.
+pub(crate) fn drive_assigned<A: AgentAccess + ?Sized>(
+    fleet: &FleetStore, config: ConversationConfig, agent: &mut A, conversation: Uuid, starter: &str,
+) -> Result<()> {
+    let mut driver = ConversationDriver::open(config, fleet, conversation)?;
+    let result = poll_assigned(fleet, agent, &mut driver, starter);
+    if driver.status().running && let Err(cleanup) = driver.cancel(fleet, agent) {
+        return match result {
+            Ok(()) => Err(cleanup),
+            Err(err) => Err(err.context(format!("canceling the reader also failed: {cleanup:#}"))),
+        };
+    }
+    agent.with(|provider| provider.close_session(&ConversationDriver::session_key(conversation)));
+    result
+}
+
+fn poll_assigned<A: AgentAccess + ?Sized>(
+    fleet: &FleetStore,
+    agent: &mut A,
+    driver: &mut ConversationDriver,
+    starter: &str,
+) -> Result<()> {
+    driver.send(fleet, agent, starter)?;
+    let began = std::time::Instant::now();
+    loop {
+        for event in driver.tick(fleet, agent) {
+            match event {
+                ConversationEvent::FilesBusy { message } => bail!("{message}"),
+                ConversationEvent::TurnFinished { error: Some(error) } => bail!("{error}"),
+                ConversationEvent::Notice(
+                    RunNotice::Warning(message) | RunNotice::Error(message),
+                ) => {
+                    tracing::warn!(conversation = ?driver.conversation_id(), "{message}");
+                }
+                _ => {}
+            }
+        }
+        let status = driver.status();
+        if let Some(request) = status.permission {
+            bail!("the reader requested permission: {}", request.title);
+        }
+        if !status.running {
+            return status
+                .last_error
+                .map_or(Ok(()), |error| Err(anyhow::anyhow!(error)));
+        }
+        if began.elapsed() >= std::time::Duration::from_secs(10 * 60) {
+            bail!("the reader passed its ten-minute deadline");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// About what one attached image adds to a session's context.
 const IMAGE_TOKENS: i64 = 1_600;
 

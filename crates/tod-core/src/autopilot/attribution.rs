@@ -1,7 +1,5 @@
 //! The review-attribution pass is separate from the node's lifecycle run.
-use std::time::{Duration, Instant};
-
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use tod_store::attribution::{self, Batch};
 use tod_store::fleet::FleetStore;
 use tod_store::interview::{ACTOR_USER, InterviewCommand};
@@ -10,9 +8,7 @@ use uuid::Uuid;
 
 use super::Autopilot;
 use crate::conversation::attribution::STARTER;
-use crate::conversation::{
-    AgentAccess, ConversationConfig, ConversationDriver, ConversationEvent, RunNotice,
-};
+use crate::conversation::{AgentAccess, ConversationConfig};
 
 impl Autopilot {
     /// The daemon's background pass. Never called from a phase or gate
@@ -135,20 +131,7 @@ fn run<A: AgentAccess + ?Sized>(
     agent: &mut A,
     batch: &Batch,
 ) -> Result<()> {
-    let mut driver = ConversationDriver::open(config, fleet, batch.conversation)?;
-    let result = drive(fleet, agent, &mut driver);
-    if driver.status().running
-        && let Err(cleanup) = driver.cancel(fleet, agent)
-    {
-        return match result {
-            Ok(()) => Err(cleanup),
-            Err(err) => Err(err.context(format!("canceling attribution also failed: {cleanup:#}"))),
-        };
-    }
-    agent.with(|provider| {
-        provider.close_session(&ConversationDriver::session_key(batch.conversation))
-    });
-    result?;
+    crate::conversation::drive_assigned(fleet, config, agent, batch.conversation, STARTER)?;
     let outstanding = fleet.read(|conn| attribution::remaining(conn, batch.conversation))?;
     if !outstanding.is_empty() {
         bail!(
@@ -157,42 +140,6 @@ fn run<A: AgentAccess + ?Sized>(
         );
     }
     Ok(())
-}
-
-fn drive<A: AgentAccess + ?Sized>(
-    fleet: &FleetStore,
-    agent: &mut A,
-    driver: &mut ConversationDriver,
-) -> Result<()> {
-    driver.send(fleet, agent, STARTER)?;
-    let began = Instant::now();
-    loop {
-        for event in driver.tick(fleet, agent) {
-            match event {
-                ConversationEvent::FilesBusy { message } => bail!("{message}"),
-                ConversationEvent::TurnFinished { error: Some(error) } => bail!("{error}"),
-                ConversationEvent::Notice(
-                    RunNotice::Warning(message) | RunNotice::Error(message),
-                ) => {
-                    tracing::warn!(conversation = ?driver.conversation_id(), "{message}");
-                }
-                _ => {}
-            }
-        }
-        let status = driver.status();
-        if let Some(request) = status.permission {
-            bail!("attribution requested permission: {}", request.title);
-        }
-        if !status.running {
-            return status
-                .last_error
-                .map_or(Ok(()), |error| Err(anyhow!(error)));
-        }
-        if began.elapsed() >= Duration::from_secs(10 * 60) {
-            bail!("attribution passed its ten-minute deadline");
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 #[cfg(test)]
