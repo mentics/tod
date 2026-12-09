@@ -12,6 +12,7 @@
 //! delete <id>
 //! move <id> under <node-slug>
 //! flag <id>: <reason>
+//! attribute <lesson>: <origin> <cause>
 //! ask <text>
 //! ask <question> | <option> | <option> ...
 //! ask <question> |
@@ -111,7 +112,9 @@ pub fn plan_turn(
         Some(tod_store::conversation::ProtocolKind::Triage) => {
             super::triage::mock_turn(access, node_id, conversation_id)
         }
-        Some(tod_store::conversation::ProtocolKind::Attribution) => Ok(String::new()),
+        Some(tod_store::conversation::ProtocolKind::Attribution) => {
+            super::attribution::mock_turn(access, conversation_id)
+        }
         Some(tod_store::conversation::ProtocolKind::ProcessReview) => {
             super::process_review::mock_turn(access, node_id, conversation_id)
         }
@@ -245,6 +248,19 @@ pub fn reply(client: &impl Access, blocks: &[String]) -> Result<MockReply> {
 
 /// Carry out one line. `Ok(Some(text))` is something to say.
 fn directive(client: &impl Access, conversation: Uuid, line: &str) -> Result<Option<String>> {
+    if let Some(text) = line.strip_prefix("attribute ") {
+        let (lesson, explanation) = text.split_once(':').context("expected attribute <lesson>: <origin> <cause>")?;
+        let words = explanation.split_whitespace().collect::<Vec<_>>();
+        let [origin, cause] = words.as_slice() else {
+            bail!("expected one origin and one cause");
+        };
+        let id = client.read(|conn| tod_store::lessons::resolve(conn, lesson))?;
+        client.interview(InterviewCommand::Lessons(tod_store::lessons::Op::Attribute {
+            id, origin: (*origin).into(), cause: (*cause).into(), missed_by: Vec::new(),
+        }))?;
+        return Ok(None);
+    }
+
     let outline = |mutation| {
         client.interview(InterviewCommand::Outline {
             mutation,

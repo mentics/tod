@@ -302,7 +302,9 @@ could not. (Design: section 1, "attribution session".)
    mechanically (3.3); `learn` supplies the origin and causes. The
    command is scoped to that task's outside lessons while it is in
    `learn`. The existing retrospective gate is unchanged.
-4.5 **Mock.** Directive `attribute <lesson>: <origin> <cause>`.
+4.5 **Mock.** Directive `attribute <lesson>: <origin> <cause>`. With
+   the normal starter, the mock gives each pending lesson a fixed fixture
+   judgment through the same validated write.
 
 **Done when.** On a mock root, a node's undecided lessons are all decided
 after it leaves `review`, in one session per round, and the node's own run

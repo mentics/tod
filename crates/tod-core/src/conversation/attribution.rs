@@ -35,10 +35,21 @@ impl Protocol for AttributionProtocol {
     }
 
     fn turn_env(&self, env: &ProtocolEnv<'_>) -> Vec<(String, String)> {
-        vec![(
-            tod_store::interview::ACTOR_ENV.into(),
-            tod_store::conversation::actor_for(env.conversation_id),
-        )]
+        use super::implement::{IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NODE_ENV};
+        let mut vars = vec![
+            (
+                tod_store::interview::ACTOR_ENV.into(),
+                tod_store::conversation::actor_for(env.conversation_id),
+            ),
+            (
+                IMPLEMENT_CONVERSATION_ENV.into(),
+                env.conversation_id.to_string(),
+            ),
+        ];
+        if let Some(node) = env.focus.node_id() {
+            vars.push((IMPLEMENT_NODE_ENV.into(), node.to_string()));
+        }
+        vars
     }
 
     fn loops(&self) -> bool {
@@ -272,6 +283,42 @@ fn round_diff(directory: &Workdir, head: &str, file: Option<&str>) -> Result<Str
     ];
     args.extend(file);
     directory.git(&args)
+}
+
+/// Stand-in judgments for the mock runner. Test messages can supply explicit
+/// attribution directives; the normal starter gives each pending row a
+/// deterministic judgment through the same mutation.
+pub fn mock_turn(access: &impl super::mock::Access, conversation: uuid::Uuid) -> Result<String> {
+    let (directives, remaining) = access.read(|conn| {
+        let turns = tod_store::conversation::ConversationRepo::new(conn).turns(conversation)?;
+        let message = turns
+            .iter()
+            .rev()
+            .find(|turn| turn.role == tod_store::conversation::TurnRole::User)
+            .map(|turn| turn.body.as_str())
+            .unwrap_or(STARTER);
+        let directives = message
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("attribute "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        Ok((directives, attribution::remaining(conn, conversation)?))
+    })?;
+    if !directives.is_empty() {
+        return Ok(super::mock::reply(access, &[directives.join("\n")])?.text);
+    }
+    for lesson in remaining {
+        access.interview(tod_store::interview::InterviewCommand::Lessons(
+            tod_store::lessons::Op::Attribute {
+                id: lesson.id,
+                origin: "active".into(),
+                cause: "missing_rule".into(),
+                missed_by: Vec::new(),
+            },
+        ))?;
+    }
+    Ok(String::new())
 }
 
 #[cfg(test)]

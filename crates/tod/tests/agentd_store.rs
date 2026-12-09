@@ -233,3 +233,71 @@ fn a_daemon_that_cannot_start_is_reported_with_who_holds_the_store() {
     drop(store);
     stop(&root);
 }
+
+#[test]
+fn mock_daemon_attributes_two_review_rounds_after_the_task_can_move_on() {
+    use tod_store::conversation::{ConversationRepo, Focus, ProtocolKind};
+    use tod_store::fleet::schema;
+    use tod_store::lessons::{self, NewLesson};
+    use tod_store::outline::{OutlineMutation, repos::NodeRepo};
+    use uuid::Uuid;
+
+    let root = root("attribution");
+    struct Daemon(std::process::Child, PathBuf);
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            let _ = client::quit(&self.1);
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let db = root.join("tod.db");
+    let node = Uuid::new_v4();
+    let rounds = {
+        let conn = schema::open_writer_connection(&db).unwrap();
+        let nodes = NodeRepo::new(&conn);
+        nodes.create_with_id(node, "mock-attribution", "Mock attribution task").unwrap();
+        nodes.set_lifecycle(node, "review").unwrap();
+        (1..=2).map(|round| {
+            let review = ConversationRepo::new(&conn).create(Focus::Node(node), ProtocolKind::Review, None, None, None).unwrap();
+            let _ = lessons::record(&conn, &NewLesson {
+                node_id: node, source: lessons::SOURCE_REVIEW.into(), conversation_id: Some(review.id),
+                category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(), summary: format!("Finding from round {round}"),
+                ..Default::default()
+            }).unwrap();
+            review.id
+        }).collect::<Vec<_>>()
+    };
+
+    let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("media");
+    let _daemon = Daemon(std::process::Command::new(exe())
+        .arg("--data-root").arg(&root)
+        .env("TOD_AGENTD_AGENT", "mock").env("TOD_MEDIA_ROOT", media)
+        .spawn().unwrap(), root.clone());
+    let paths = tod_agentd_client::Paths::new(&root);
+    wait_for("the mock daemon", || client::connect(&paths).is_some());
+    let store = remote::open_store(&root, Some(&exe())).unwrap();
+    let conn = schema::open_read_connection(&db).unwrap();
+    assert!(tod_store::attribution::pending_rounds(&conn).unwrap().is_empty());
+    for state in ["pr_draft", "done"] {
+        store.enqueue_outline(OutlineMutation::SetLifecycle { node_id: node, state: state.into() }).unwrap();
+        store.writer().flush().unwrap();
+    }
+    assert_eq!(NodeRepo::new(&conn).get_lifecycle(node).unwrap().as_deref(), Some("done"));
+
+    wait_for("both review rounds to be attributed", || {
+        rounds.iter().all(|round| lessons::needs_attribution(&conn, node, *round).unwrap().is_empty())
+    });
+    let sessions = ConversationRepo::new(&conn).conversations_for_focus(Focus::Node(node)).unwrap();
+    assert_eq!(sessions.iter().filter(|s| s.protocol == ProtocolKind::Attribution).count(), 2);
+    for round in rounds {
+        let batches = tod_store::attribution::round_batches(&conn, node, round).unwrap();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].0.lessons.len(), 1);
+        let lesson = lessons::get(&conn, batches[0].0.lessons[0]).unwrap().unwrap();
+        assert_eq!(lesson.attribution.origin_phase.as_deref(), Some("active"));
+        assert_eq!(lesson.attribution.cause.as_deref(), Some("missing_rule"));
+    }
+    assert_eq!(NodeRepo::new(&conn).get_lifecycle(node).unwrap().as_deref(), Some("done"));
+}
