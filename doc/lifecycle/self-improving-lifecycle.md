@@ -219,9 +219,64 @@ measures, not as established limits:
   with the guidance at half and at full size, and with one item removed, to
   find guidance that does nothing.
 
-Today's sizes are not yet measured. If a phase is already over its maximum
-when this ships, its allowance is zero from the first run and every change
-must consolidate until it is under.
+#### Opening baseline on 2026-12-09
+
+`tod-cli stats context` measured the latest archived opening for each
+phase, protocol, and platform from a scratch snapshot of the live database.
+The live database was opened with SQLite in read-only mode for the snapshot.
+Sizes use one token per four Unicode characters, rounded down. The report
+prefers the recorded first-turn sent context where it exists and uses the
+archived opening otherwise.
+
+These are whole-opening estimates. The live data predates version stamps,
+so the part sizes and grown-guidance totals are unavailable for these
+samples. The report includes those figures for newly stamped openings.
+A dash means no archived sample for that platform.
+
+| Phase | Protocol | Claude tokens | Codex tokens |
+| --- | --- | ---: | ---: |
+| `active` | `implementation` | 29,128 | 46,383 |
+| `approved` | `on_entry` | 7,791* | — |
+| `chat` | `chat` | 6,662* | — |
+| `design` | `evaluate` | 32,407 | 67,772 |
+| `design` | `gate_check` | 6,957* | — |
+| `design` | `on_entry` | 8,248* | — |
+| `design` | `phase` | 32,381 | 22,403 |
+| `fix` | `fix` | 35,906 | 37,952 |
+| `guidance` | `guidance` | 20,004 | 17,487 |
+| `incident` | `incident` | 4,324 | — |
+| `learn` | `phase` | 23,562 | 32,409 |
+| `merged` | `evaluate` | 18,858 | 23,970 |
+| `merged` | `phase` | 19,414 | 19,023* |
+| `outline` | `outline` | 12,236 | 12,879 |
+| `planning` | `evaluate` | 29,501 | 20,622 |
+| `planning` | `gate_check` | 9,343* | — |
+| `planning` | `on_entry` | 9,039* | — |
+| `planning` | `phase` | 26,522 | 21,209 |
+| `pr` | `on_entry` | 8,939* | — |
+| `pr` | `pr` | 22,089 | 20,161 |
+| `pr_draft` | `pr` | 27,090 | 31,157 |
+| `pr_draft` | `review` | 47,258 | 33,983 |
+| `pr_review` | `pr` | 22,949 | 24,907 |
+| `pr_review` | `review` | 33,051 | 39,111 |
+| `proposed` | `evaluate` | 26,612 | 19,049 |
+| `proposed` | `gate_check` | 6,479* | — |
+| `proposed` | `phase` | 27,275 | 19,061 |
+| `quick_fix` | `quick_fix` | 2,149 | 2,280 |
+| `released` | `evaluate` | 19,081 | 26,006 |
+| `released` | `phase` | 20,453 | 25,137 |
+| `review` | `review` | 42,765 | 85,920 |
+| `review_risk` | `review` | 47,241 | 85,886 |
+| `small_review` | `small_review` | 3,977 | 4,380 |
+| `triage` | `triage` | 6,956 | 7,545 |
+| `verifying` | `evaluate` | 23,852 | 27,167 |
+| `verifying` | `gate_check` | 9,418* | — |
+| `verifying` | `verification` | 32,015 | 33,369 |
+
+An asterisk marks a sample from the archived opening. The report also
+found one triage sample without a recorded platform, at 7,349 tokens.
+The proposed maxima still apply only to grown guidance and remain a
+decision before enforcement in item 7.
 
 ### 5. Session efficiency review
 

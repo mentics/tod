@@ -184,7 +184,10 @@ computes every number. (Design: section 6, "Version stamp", "Measures".)
    opening by part, with grown guidance totalled. The figures of the first
    run on the live root go into the design's budget section, and
    `budget.max_tokens` is revisited against them (the design's one deferred
-   decision).
+   decision). The live schema predates context stamps. For that first run,
+   use a SQLite read-only snapshot and report archived opening totals by
+   phase, platform and protocol. Part sizes and grown guidance are only
+   available from a dispatched manifest.
 2.6 **The scripts.** `usage.py`, `usage_all.py` and `burn.py` are left in
    place until item 14 removes them; `tod-cli stats` gains what they print
    that it lacks, checked by running both on the same range.
