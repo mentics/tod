@@ -877,16 +877,20 @@ pub fn render_selection(fleet: &FleetStore, node: Uuid, cwd: &Workdir) -> Result
             }
             _ => {
                 let body = read_file(cwd, &g.item)?;
-                let heading = store::inline_heading(KIND_FILE, &g.item);
-                let section = format!("\n{heading}\n\n{}\n", body.trim());
-                opening.push(PartKind::Guidance, &g.item, &section);
+                append_selection_file(&mut opening, &g.item, &body);
             }
         }
     }
     Ok(opening)
 }
 
-fn read_file(cwd: &Workdir, rel: &str) -> Result<String> {
+pub(crate) fn append_selection_file(opening: &mut OpeningContext, path: &str, body: &str) {
+    let heading = store::inline_heading(KIND_FILE, path);
+    let section = format!("\n{heading}\n\n{}\n", body.trim());
+    opening.push(PartKind::Guidance, path, &section);
+}
+
+pub(crate) fn read_file(cwd: &Workdir, rel: &str) -> Result<String> {
     let missing = |why: String| {
         anyhow::anyhow!(
             "`{rel}` {MISSING_FILE_MARKER} in {}: {why}. Restore it, or remove it from the task's guidance",

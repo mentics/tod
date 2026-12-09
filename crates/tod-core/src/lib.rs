@@ -41,6 +41,7 @@ pub mod access_context;
 pub mod databases_context;
 pub mod db_broker;
 pub mod defer;
+pub mod budget;
 pub mod codebase_rules;
 pub mod context_manifest;
 pub mod context_recipes;

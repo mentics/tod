@@ -54,6 +54,13 @@ impl OpeningContext {
         self.text
     }
 
+    pub(crate) fn grown_text(&self) -> impl Iterator<Item = &str> {
+        self.parts
+            .iter()
+            .filter(|part| part.grown_guidance)
+            .map(|part| &self.text[part.span.clone()])
+    }
+
     pub fn parts(&self) -> &[ContextPart] {
         &self.parts
     }

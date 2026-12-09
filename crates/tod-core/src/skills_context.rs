@@ -317,7 +317,7 @@ fn find_remote(cwd: &Workdir, name: &str) -> Result<Option<(String, String)>> {
 }
 
 /// `text` without a leading `---` … `---` YAML block.
-fn strip_frontmatter(text: &str) -> &str {
+pub(crate) fn strip_frontmatter(text: &str) -> &str {
     let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
         return text;
     };

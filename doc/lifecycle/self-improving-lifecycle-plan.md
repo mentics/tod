@@ -444,7 +444,12 @@ see earlier ones, and growth is capped by a check. (Design: sections 3, 4.)
    target the branch changed, tokens and distinct rules before and after
    (2.3's counter; a rule is a list item or sentence in imperative form,
    counted by one stated heuristic), and per phase the grown guidance of an
-   opening built from the branch.
+   opening built from the branch. The check reads committed Git objects at
+   HEAD and its merge base. It uses the review node’s inherited phase skill
+   groups and selected guidance. For each phase it takes the largest measured
+   opening, including risk review. Code targets still need a ledger row
+   and have no prompt size. The rule heuristic counts distinct Markdown
+   list items and imperative sentences outside fenced examples.
 7.5 **The check.** A gate criterion on process-review nodes,
    `process-review.budget`: fails when a target grew more than
    `budget.step_percent`, when a phase's grown guidance passes

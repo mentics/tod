@@ -49,8 +49,8 @@ code should do and leave the lesson unapplied.
 
 Use the strongest mechanism that fits the evidence, in this order.
 
-1. A check tod can run.
-2. Context tod can supply in the opening.
+1. A check the app can run.
+2. Context the app can supply in the opening.
 3. A sharper trigger that shows existing guidance when it applies.
 4. A rule in a prompt or skill.
 
