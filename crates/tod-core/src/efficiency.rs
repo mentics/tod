@@ -475,7 +475,7 @@ pub fn to_read(
     Ok(select(profiles, settings))
 }
 
-fn select(
+pub(crate) fn select(
     profiles: Vec<session_profiles::WindowProfile>,
     settings: &tod_store::settings::EfficiencySettings,
 ) -> Selection {

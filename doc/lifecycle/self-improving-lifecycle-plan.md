@@ -518,7 +518,12 @@ any number of times, only when started. (Design: "Mining".)
    use an explicitly named owner task when the old log names no task.
 8.5 **Model passes.** Attribution (item 4's session, costliest nodes first)
    and efficiency reading (item 5's), each until the run's `--budget` is
-   spent; what was left is in the report.
+   spent; what was left is in the report. Schema v142 records a durable
+   reservation before dispatch and the actual provider charge when
+   available. The current ACP adapters do not expose a provider-enforced
+   dollar limit, so the daemon cancels at metered exhaustion and reports
+   any overrun. The historical trial uses the mock transport for its model
+   passes to stay within the hard one-dollar limit.
 8.6 **Patterns and the changed-since check.** `patterns::assign` over
    everything the run wrote, then for each pattern `git log` on its target
    since its latest case: changed with no later case records the pattern

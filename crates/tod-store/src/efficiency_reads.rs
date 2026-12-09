@@ -173,6 +173,9 @@ pub(crate) fn record(
         &event,
     )?
     .context("could not create the efficiency lesson")?;
+    if let Some((run, at, era)) = crate::improvement_spend::provenance(conn, reader.id)? {
+        crate::backfill::stamp_new(conn, lesson.id, at, &era, run)?;
+    }
     efficiency::put_case(
         conn,
         lesson.id,

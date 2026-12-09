@@ -9,10 +9,12 @@ use uuid::Uuid;
 
 mod import;
 mod mechanical;
+mod models;
+pub use models::model_pass;
 pub use import::import;
 pub use mechanical::mechanical;
 
-pub const MINER_VERSION: u32 = 4;
+pub const MINER_VERSION: u32 = 5;
 
 pub fn plan(request: &Request) -> Vec<Unit> {
     let mut units = Vec::new();

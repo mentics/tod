@@ -98,6 +98,16 @@ pub fn prepare(
     node: Uuid,
     ended_at: i64,
 ) -> Result<(Assignment, u64)> {
+    prepare_window(fleet, source, node, ended_at, None)
+}
+
+pub(crate) fn prepare_window(
+    fleet: &FleetStore,
+    source: Uuid,
+    node: Uuid,
+    ended_at: i64,
+    range: Option<std::ops::Range<i64>>,
+) -> Result<(Assignment, u64)> {
     let conversation = fleet
         .read(|conn| ConversationRepo::new(conn).get(source))?
         .context("the source session disappeared")?;
@@ -109,9 +119,12 @@ pub fn prepare(
         .platform
         .clone()
         .context("the source session has no platform")?;
-    let session = session_files::locate(fleet.paths().root(), &conversation)?
+    let mut session = session_files::locate(fleet.paths().root(), &conversation)?
         .read()?
         .session;
+    if let Some(range) = range {
+        trim_window(&mut session, range);
+    }
     let turn_tokens = turn_tokens(&session);
     ensure!(
         !turn_tokens.is_empty(),
@@ -138,9 +151,17 @@ pub fn read_assigned(fleet: &FleetStore, assignment: &Assignment) -> Result<Sess
         .context("the source session disappeared")?;
     conversation.agent_session_id = Some(assignment.source_session.clone());
     conversation.platform = Some(assignment.source_platform.clone());
-    Ok(session_files::locate(fleet.paths().root(), &conversation)?
+    let mut session = session_files::locate(fleet.paths().root(), &conversation)?
         .read()?
-        .session)
+        .session;
+    if let Some(scope) = fleet.read(|conn| tod_store::improvement_spend::reader_scope(conn, assignment.reader))? {
+        trim_window(&mut session, scope.from..scope.to);
+    }
+    Ok(session)
+}
+
+fn trim_window(session: &mut Session, range: std::ops::Range<i64>) {
+    session.events.retain(|event| event.timestamp.is_some_and(|at| range.contains(&at.timestamp_millis())));
 }
 
 fn turn_tokens(session: &Session) -> Vec<Option<u64>> {

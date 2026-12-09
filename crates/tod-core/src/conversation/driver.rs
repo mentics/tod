@@ -1975,8 +1975,22 @@ pub(crate) fn launch_environment(
 pub(crate) fn drive_assigned<A: AgentAccess + ?Sized>(
     fleet: &FleetStore, config: ConversationConfig, agent: &mut A, conversation: Uuid, starter: &str,
 ) -> Result<()> {
+    drive_reader(fleet, config, agent, conversation, starter, None)
+}
+
+pub(crate) fn drive_assigned_capped<A: AgentAccess + ?Sized>(
+    fleet: &FleetStore, config: ConversationConfig, agent: &mut A, conversation: Uuid,
+    starter: &str, max_micros: u64,
+) -> Result<()> {
+    drive_reader(fleet, config, agent, conversation, starter, Some(max_micros))
+}
+
+fn drive_reader<A: AgentAccess + ?Sized>(
+    fleet: &FleetStore, config: ConversationConfig, agent: &mut A, conversation: Uuid,
+    starter: &str, max_micros: Option<u64>,
+) -> Result<()> {
     let mut driver = ConversationDriver::open(config, fleet, conversation)?;
-    let result = poll_assigned(fleet, agent, &mut driver, starter);
+    let result = poll_assigned(fleet, agent, &mut driver, starter, max_micros);
     if driver.status().running && let Err(cleanup) = driver.cancel(fleet, agent) {
         return match result {
             Ok(()) => Err(cleanup),
@@ -1992,6 +2006,7 @@ fn poll_assigned<A: AgentAccess + ?Sized>(
     agent: &mut A,
     driver: &mut ConversationDriver,
     starter: &str,
+    max_micros: Option<u64>,
 ) -> Result<()> {
     driver.send(fleet, agent, starter)?;
     let began = std::time::Instant::now();
@@ -2016,6 +2031,18 @@ fn poll_assigned<A: AgentAccess + ?Sized>(
             return status
                 .last_error
                 .map_or(Ok(()), |error| Err(anyhow::anyhow!(error)));
+        }
+        if let (Some(limit), Some(usage)) = (max_micros, status.live_usage) {
+            let reported = usage.cost.as_ref()
+                .filter(|cost| cost.currency.eq_ignore_ascii_case("USD"))
+                .map(|cost| cost.micros);
+            let priced = || {
+                let model = usage.model.as_deref().or_else(|| status.launch.as_ref().map(|launch| launch.model.as_str()));
+                tod_agent::price(&usage.total, model).map(|cost| cost.micros)
+            };
+            if reported.or_else(priced).is_some_and(|spent| spent >= limit) {
+                bail!("the mining reader reached its metered budget");
+            }
         }
         if began.elapsed() >= std::time::Duration::from_secs(10 * 60) {
             bail!("the reader passed its ten-minute deadline");
