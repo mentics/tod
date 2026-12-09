@@ -468,7 +468,9 @@ see earlier ones, and growth is capped by a check. (Design: sections 3, 4.)
    earlier entries for the changed files.
 7.7 **Settings.** `ProcessReviewSettings` gains the design's `budget`,
    `min_nodes`, `pattern_window_days`, `watch_nodes`, `attribution`,
-   `efficiency` and `overlay` keys with their defaults.
+   `efficiency` and `overlay` keys with their defaults. Pattern and budget
+   settings landed with their checks. An existing top-level attribution setting
+   remains effective unless the nested setting overrides it.
 
 **Tests.** A branch that grows a fragment 6 percent fails the gate and one
 that grows it 4 percent passes; at the maximum only a net-zero change passes;

@@ -225,6 +225,21 @@ impl ProcessBudget {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlayReviewSettings {
+    pub follow_every_hours: u32,
+    pub upstream_review_days: u32,
+}
+
+impl Default for OverlayReviewSettings {
+    fn default() -> Self {
+        Self { follow_every_hours: 24, upstream_review_days: 30 }
+    }
+}
+
+const fn default_watch_nodes() -> u32 { 10 }
+
 /// `process_review` in `tod.yml`. The review runs only when `parent` names a
 /// node: its output is a node per run under it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -252,6 +267,13 @@ pub struct ProcessReviewSettings {
     pub max_patterns: usize,
     #[serde(default)]
     pub budget: ProcessBudget,
+    #[serde(default = "default_watch_nodes")]
+    pub watch_nodes: u32,
+    /// The legacy top-level setting applies if this key is omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<AttributionSettings>,
+    #[serde(default)]
+    pub overlay: OverlayReviewSettings,
     #[serde(default)]
     pub efficiency: EfficiencySettings,
 }
@@ -267,6 +289,9 @@ impl Default for ProcessReviewSettings {
             pattern_min_cost_tokens: default_pattern_cost_tokens(),
             max_patterns: default_pattern_limit(),
             budget: ProcessBudget::default(),
+            watch_nodes: default_watch_nodes(),
+            attribution: None,
+            overlay: OverlayReviewSettings::default(),
             efficiency: EfficiencySettings::default(),
         }
     }
@@ -275,6 +300,11 @@ impl Default for ProcessReviewSettings {
 impl ProcessReviewSettings {
     pub fn validate(&self) -> Result<()> {
         self.budget.validate()?;
+        anyhow::ensure!(self.watch_nodes > 0, "process_review.watch_nodes must be positive");
+        anyhow::ensure!(self.attribution.as_ref().is_none_or(|settings| settings.max_findings > 0),
+            "process_review.attribution.max_findings must be at least one");
+        anyhow::ensure!(self.overlay.follow_every_hours > 0 && self.overlay.upstream_review_days > 0,
+            "process_review.overlay intervals must be positive");
         if self.project_parent.is_some() && self.parent.is_none() {
             bail!("process_review.project_parent needs process_review.parent");
         }
@@ -1572,6 +1602,10 @@ impl TodSettings {
         Ok(())
     }
 
+    pub fn improvement_attribution(&self) -> &AttributionSettings {
+        self.process_review.attribution.as_ref().unwrap_or(&self.attribution)
+    }
+
     /// The parallel-session cap, within its bounds.
     pub fn parallel_agent_sessions(&self) -> usize {
         let (lo, hi) = MAX_PARALLEL_AGENT_SESSIONS_RANGE;
@@ -1894,6 +1928,26 @@ mod tests {
         let loaded = TodSettings::load_from_path(&path).unwrap();
         assert_eq!(loaded, settings);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nested_improvement_settings_keep_the_sampled_defaults_and_legacy_attribution() {
+        let mut settings = TodSettings::default();
+        settings.attribution.max_findings = 7;
+        assert_eq!(settings.improvement_attribution().max_findings, 7);
+        let nested: ProcessReviewSettings = serde_yaml::from_str(
+            "attribution:\n  max_findings: 6\noverlay:\n  follow_every_hours: 12",
+        ).unwrap();
+        settings.process_review = nested;
+        settings.validate().unwrap();
+        assert_eq!(settings.improvement_attribution().max_findings, 6);
+        assert_eq!(settings.process_review.watch_nodes, 10);
+        assert_eq!(settings.process_review.overlay.upstream_review_days, 30);
+        assert_eq!(settings.process_review.overlay.follow_every_hours, 12);
+        assert_eq!(settings.process_review.budget.max_tokens.review, 16_000);
+        assert_eq!(settings.process_review.budget.max_tokens.fix, 12_000);
+        settings.process_review.attribution.as_mut().unwrap().max_findings = 0;
+        assert!(settings.validate().is_err());
     }
 
     #[test]

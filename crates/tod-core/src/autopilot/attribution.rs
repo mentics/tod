@@ -23,7 +23,7 @@ impl Autopilot {
             None => tod_store::TodSettings::default(),
         };
         let at = now_ms();
-        let Some((batch, create)) = next_batch(fleet, settings.attribution.max_findings, at)?
+        let Some((batch, create)) = next_batch(fleet, settings.improvement_attribution().max_findings, at)?
         else {
             return Ok(());
         };

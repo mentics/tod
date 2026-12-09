@@ -402,7 +402,7 @@ fn mock_process_review_opens_with_ranked_patterns_and_keeps_the_cases() {
     let db = root.join("tod.db");
     let checkout = root.join("checkout");
     std::fs::create_dir_all(&checkout).unwrap();
-    let initialized = std::process::Command::new("git").args(["init", "-q"])
+    let initialized = std::process::Command::new("git").args(["init", "-q", "-b", "main"])
         .current_dir(&checkout).status().unwrap();
     assert!(initialized.success());
     let committed = std::process::Command::new("git")
@@ -471,6 +471,7 @@ fn mock_process_review_opens_with_ranked_patterns_and_keeps_the_cases() {
     let opening = opening().unwrap();
     assert!(opening.find("src/costly.rs").unwrap() < opening.find("src/smaller.rs").unwrap(), "{opening}");
     assert!(opening.contains("Costly case evidence") && opening.contains("Smaller case evidence"), "{opening}");
+    assert!(opening.contains("Guidance budget") && opening.contains("16000 for either review"), "{opening}");
     let review_id = review().unwrap().id;
     wait_for("the mock process-review reply", || conversations.turns(review_id).unwrap().iter().any(|turn| {
         turn.role == tod_store::conversation::TurnRole::Agent
