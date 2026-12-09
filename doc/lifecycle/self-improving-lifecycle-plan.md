@@ -15,7 +15,7 @@ Found on 2026-12-09, so each step starts from the right place:
 
 | Design piece | Today |
 |---|---|
-| Session readers | `tod_agent::transcript` reads Claude and Cursor (`read_transcript`, `Transcript`, `TranscriptTurn`, `FormatProblem`). No Codex reader, no tool classes, no ok/error or size on tool results |
+| Session readers | `tod-agent` reads display transcripts for Claude, Cursor, and Codex. The Codex display reader and rollout lookup landed on local `main` before this work. The existing readers do not expose tool classes, result sizes, or a normalized event stream. |
 | Transcript collection | `tod_store::fleet::session_log` (interactive sandboxes) and `tod-supervisor/src/transcripts.rs` (autonomous). Both know only Claude's directory |
 | Lessons | `improvement_lessons` (`tod_store::lessons`, writers in `lessons/writers.rs`), synced, with journey triggers. `source` and `category` are `CHECK` lists in the table, so a new source needs the table rebuilt |
 | Process review | `tod_core::process_review` (`groups`, `due`, `start_run`), `autopilot/process_review.rs`, `tod-agentd` `runners.rs` `process_review_pass`, `ProcessReviewSettings` in `tod_store::settings` |
@@ -92,14 +92,15 @@ wherever the file is. (Design: "Agent platforms".)
    events (prompt, text, thought, tool call, tool result, compaction), each
    with a timestamp; a tool call carries its name, a `ToolClass` (`Read`,
    `Search`, `Edit`, `Shell`, `TodCli`, `Subagent`, `Other`), its target
-   (path, pattern or command) and its result's `ok`/`error` and size; usage
-   per assistant turn. `Transcript` stays as the view of it the app shows
-   (`Session::to_transcript`), so no caller changes.
+   (path, pattern or command). The associated result carries `ok`/`error`
+   and size in its own event linked by call ID, preserving result order.
+   Usage is recorded per assistant turn. `Transcript` stays as the view
+   the app shows (`Session::to_transcript`), so no caller changes.
 1.2 **Claude reader.** Extend `transcript/claude.rs` to fill the model:
    tool results joined to their calls by id, `is_error`, byte size, usage
    from each assistant record, compaction records, subagent sidechains
    attached to the call that started them.
-1.3 **Codex reader.** New `transcript/codex.rs` for
+1.3 **Codex reader.** Extend the existing `transcript/codex.rs` for
    `rollout-*.jsonl`: the `session_meta` record gives the session id; map
    function calls, their outputs, reasoning and token counts. Read real
    rollouts from the live root first (read-only) and commit three trimmed

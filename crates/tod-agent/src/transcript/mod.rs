@@ -11,6 +11,9 @@
 mod claude;
 mod codex;
 mod cursor;
+mod session;
+
+pub use session::{Session, SessionEvent, SessionEventKind, ToolCall, ToolClass, ToolResult};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
