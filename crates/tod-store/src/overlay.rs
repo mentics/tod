@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::fleet::Workdir;
 use crate::github::GithubRepo;
 
+mod apply;
+pub use apply::{applied_commit, apply};
 mod render;
 pub use render::{Rendered, render};
 mod seed;
@@ -159,7 +161,7 @@ pub(crate) fn validate_path(path: &str) -> Result<()> {
     ensure!(
         !path.is_empty()
             && !path.starts_with('-')
-            && !path.contains(['\\', ':', '\n', '\r', '\0'])
+            && !path.contains(['\\', ':', '\t', '\n', '\r', '\0'])
             && !path
                 .split('/')
                 .any(|part| part.is_empty() || part == "." || part == "..")

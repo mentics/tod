@@ -642,7 +642,10 @@ every kind of place, for both platforms. (Design: "The project overlay".)
    `git update-index --skip-worktree` for tracked paths, `info/exclude` for
    new ones, in the superproject and each submodule; write the applied
    commit to a file in the git directory. One tar stream per place, so a
-   sandbox pays one round trip.
+   sandbox pays one payload transfer. Linked worktrees share Git's default
+   `info/exclude`, so the applied worktree configures a private exclude file.
+   Applying refuses staged or modified guidance, and untracked files that
+   already occupy a rendered path.
 10.5 **The script and hooks.** `assets/overlay/tod-overlay` (POSIX shell:
    `lift`, `apply`, `merge <ref>`) installed in each worktree's git
    directory with `post-merge` and `post-checkout` hooks that re-apply a

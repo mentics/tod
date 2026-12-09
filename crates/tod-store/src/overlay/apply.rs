@@ -1,0 +1,323 @@
+use std::fs;
+use std::process::{Command, Output, Stdio};
+
+use anyhow::{Context, Result, ensure};
+use tod_agent::AgentPlatform;
+use tod_agent::devcontainer::{ContainerExec, docker_bin};
+
+use super::{Overlay, PROJECT_ROOT, Rendered, render, valid_commit, validate_path};
+use crate::fleet::{Workdir, sandbox::SandboxExec};
+
+pub const STATE: &str = "tod-overlay-state";
+const APPLY: &str = include_str!("apply.sh");
+const INSTALL: &str = r#"set -eu
+stage=$1
+archive=${2:--}
+umask 077
+mkdir "$stage"
+trap 'if [ "$archive" != "-" ]; then rm -f "$archive"; fi; test ! -d "$stage" || rm -rf "$stage"' EXIT
+tar -xf "$archive" -C "$stage"
+sh "$stage/apply.sh" "$stage" "$3"
+"#;
+
+pub fn applied_commit(workdir: &Workdir) -> Result<Option<String>> {
+    let directory = workdir.git(&["rev-parse", "--absolute-git-dir"])?;
+    let marker = format!("{directory}/{STATE}/applied");
+    let out = workdir.output(
+        "sh",
+        &[
+            "-c",
+            "if test -f \"$1\"; then cat \"$1\"; fi",
+            "tod-overlay",
+            &marker,
+        ],
+    )?;
+    checked(&out, "read applied overlay commit")?;
+    let commit = std::str::from_utf8(&out.stdout)?.trim();
+    if commit.is_empty() {
+        return Ok(None);
+    }
+    ensure!(
+        valid_commit(commit),
+        "invalid applied overlay commit in {workdir}"
+    );
+    Ok(Some(commit.into()))
+}
+
+pub fn apply(overlay: &Overlay, workdir: &Workdir) -> Result<String> {
+    let claude = render(overlay, AgentPlatform::Claude)?;
+    let codex = render(overlay, AgentPlatform::OpenAi)?;
+    ensure!(
+        claude.commit == codex.commit,
+        "the overlay changed while it was being rendered"
+    );
+    if applied_commit(workdir)?.as_deref() == Some(&claude.commit) {
+        return Ok(claude.commit);
+    }
+    let mut bundle = claude;
+    bundle.files.extend(codex.files);
+    bundle.removed.extend(codex.removed);
+    bundle
+        .removed
+        .retain(|file| !bundle.files.contains_key(file));
+    install(workdir, &bundle)?;
+    Ok(bundle.commit)
+}
+
+pub(crate) fn install(workdir: &Workdir, payload: &Rendered) -> Result<()> {
+    let directory = workdir.git(&["rev-parse", "--absolute-git-dir"])?;
+    let stage = format!("{directory}/tod-overlay-stage-{}", uuid::Uuid::new_v4());
+    let state = format!("{directory}/{STATE}");
+    let archive = tempfile::NamedTempFile::new()?;
+    let bytes = payload_archive(payload)?;
+    fs::write(archive.path(), &bytes)?;
+
+    let result = match workdir {
+        Workdir::Host(path) => Command::new("sh")
+            .current_dir(path)
+            .args(["-c", INSTALL, "tod-overlay", &stage, "-", &state])
+            .stdin(fs::File::open(archive.path())?)
+            .output()?,
+        Workdir::Container { container, path } => {
+            let exec = ContainerExec::connect(container)?;
+            let mut command = Command::new(docker_bin());
+            command.args(["exec", "-i", "-w", path]);
+            if let Some(user) = exec.user {
+                command.args(["-u", &user]);
+            }
+            command
+                .arg(exec.id)
+                .args(["sh", "-c", INSTALL, "tod-overlay", &stage, "-", &state])
+                .stdin(Stdio::from(fs::File::open(archive.path())?))
+                .output()?
+        }
+        Workdir::Sandbox { sandbox, .. } => {
+            let remote = format!("{stage}.tar");
+            SandboxExec::new(sandbox).upload_compressed(&remote, &bytes, "0600")?;
+            workdir.output(
+                "sh",
+                &["-c", INSTALL, "tod-overlay", &stage, &remote, &state],
+            )?
+        }
+    };
+    checked(&result, "apply project guidance overlay")
+}
+
+pub(crate) fn payload_archive(payload: &Rendered) -> Result<Vec<u8>> {
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("commit"), format!("{}\n", payload.commit))?;
+    fs::write(root.path().join("apply.sh"), APPLY)?;
+    let mut index = String::new();
+    for (path, contents) in &payload.files {
+        let relative = payload_path(payload, path)?;
+        let dest = root.path().join("files").join(path);
+        fs::create_dir_all(dest.parent().context("overlay file has no directory")?)?;
+        fs::write(dest, contents)?;
+        index.push_str(&format!("{}\tcopy\t{}\n", relative.0, relative.1));
+    }
+    for path in &payload.removed {
+        let (repo, relative) = payload_path(payload, path)?;
+        index.push_str(&format!("{repo}\tremove\t{relative}\n"));
+    }
+    fs::write(root.path().join("paths"), index)?;
+    let out = Command::new("tar")
+        .args(["-cf", "-", "-C"])
+        .arg(root.path())
+        .arg(".")
+        .output()?;
+    checked(&out, "pack rendered overlay")?;
+    Ok(out.stdout)
+}
+
+fn payload_path<'a>(payload: &'a Rendered, path: &'a str) -> Result<(&'a str, &'a str)> {
+    validate_path(path)?;
+    Ok(payload
+        .repositories
+        .iter()
+        .filter_map(|repo| {
+            path.strip_prefix(repo)?
+                .strip_prefix('/')
+                .map(|rest| (repo.as_str(), rest))
+        })
+        .max_by_key(|(repo, _)| repo.len())
+        .unwrap_or((PROJECT_ROOT, path)))
+}
+
+fn checked(out: &Output, operation: &str) -> Result<()> {
+    ensure!(
+        out.status.success(),
+        "{operation}: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::GithubRepo;
+
+    fn commit(repo: &Workdir, message: &str) -> Result<()> {
+        repo.git(&["add", "--all"])?;
+        repo.git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            message,
+        ])?;
+        Ok(())
+    }
+
+    #[test]
+    fn applies_superproject_and_submodule_without_staging_guidance() -> Result<()> {
+        let root = tod_test_util::scratch_dir("tod-overlay-apply");
+        let project_path = root.join("project");
+        let sub_path = root.join("sub");
+        fs::create_dir_all(&project_path)?;
+        fs::create_dir_all(&sub_path)?;
+        let project = Workdir::host(&project_path);
+        let sub = Workdir::host(&sub_path);
+        for (repo, path) in [(&project, &project_path), (&sub, &sub_path)] {
+            repo.git(&["init", "--initial-branch=main"])?;
+            fs::write(path.join("CLAUDE.md"), "Upstream")?;
+            fs::write(path.join("REVIEW.md"), "Upstream review")?;
+            commit(repo, "Upstream")?;
+        }
+        project.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            sub_path.to_str().unwrap(),
+            "lib",
+        ])?;
+        commit(&project, "Add submodule")?;
+        let dir = root.join("worktree");
+        project.git(&["worktree", "add", "-b", "fixture", dir.to_str().unwrap()])?;
+        let worktree = Workdir::host(&dir);
+        worktree.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+        ])?;
+        let overlay = Overlay::create(
+            &root,
+            &GithubRepo {
+                owner: "acme".into(),
+                repo: "project".into(),
+            },
+        )?;
+        let mut manifest = overlay.manifest()?;
+        manifest
+            .repositories
+            .insert("lib".into(), Default::default());
+        manifest
+            .repositories
+            .get_mut("lib")
+            .unwrap()
+            .removed_paths
+            .push("REVIEW.md".into());
+        overlay.write_manifest(&manifest)?;
+        fs::create_dir_all(overlay.path().join("lib"))?;
+        for (file, body) in [
+            ("CLAUDE.md", "Overlay"),
+            ("AGENTS.md", "Codex overlay"),
+            ("lib/CLAUDE.md", "Overlay submodule"),
+        ] {
+            fs::write(overlay.path().join(file), body)?;
+        }
+        let commit = overlay.commit("Overlay docs")?;
+        assert_eq!(apply(&overlay, &worktree)?, commit);
+        assert_eq!(applied_commit(&worktree)?, Some(commit));
+        assert_eq!(fs::read_to_string(dir.join("CLAUDE.md"))?, "Overlay");
+        assert_eq!(
+            fs::read_to_string(dir.join("lib/CLAUDE.md"))?,
+            "Overlay submodule"
+        );
+        assert!(!dir.join("lib/REVIEW.md").exists());
+        for repo in [&worktree, &worktree.join("lib")] {
+            assert_eq!(repo.git(&["status", "--porcelain"])?, "");
+            repo.git(&["add", "--all"])?;
+            assert_eq!(repo.git(&["diff", "--cached", "--name-only"])?, "");
+        }
+        assert_eq!(
+            fs::read_to_string(project_path.join("CLAUDE.md"))?,
+            "Upstream"
+        );
+        fs::write(project_path.join("AGENTS.md"), "Unrelated untracked file")?;
+        assert!(
+            project
+                .git(&["status", "--short"])?
+                .contains("?? AGENTS.md")
+        );
+        Ok(())
+    }
+    fn remote_fixture(place: Workdir) -> Result<()> {
+        let data = tod_test_util::scratch_dir("tod-remote-overlay");
+        let out = place.output("mktemp", &["-d", "/tmp/tod-overlay-fixture.XXXXXX"])?;
+        checked(&out, "create remote overlay fixture")?;
+        let path = std::str::from_utf8(&out.stdout)?.trim();
+        ensure!(
+            path.starts_with("/tmp/tod-overlay-fixture."),
+            "unexpected fixture directory {path}"
+        );
+        let checkout = place.at(path);
+        let check = || -> Result<()> {
+            checkout.git(&["init", "--initial-branch=main"])?;
+            let setup =
+                checkout.output("sh", &["-c", "printf 'Project guidance\n' > CLAUDE.md"])?;
+            checked(&setup, "write remote fixture")?;
+            commit(&checkout, "Fixture guidance")?;
+            let overlay = Overlay::create(
+                &data,
+                &GithubRepo {
+                    owner: "acme".into(),
+                    repo: "fixture".into(),
+                },
+            )?;
+            fs::write(overlay.path().join("CLAUDE.md"), "Overlay guidance\n")?;
+            fs::write(overlay.path().join("AGENTS.md"), "Codex guidance\n")?;
+            let hash = overlay.commit("Fixture overlay")?;
+            assert_eq!(apply(&overlay, &checkout)?, hash);
+            let files = checkout.output("cat", &["CLAUDE.md", "AGENTS.md"])?;
+            checked(&files, "read remote overlay")?;
+            assert_eq!(files.stdout, b"Overlay guidance\nCodex guidance\n");
+            checkout.git(&["add", "-A"])?;
+            assert_eq!(checkout.git(&["status", "--porcelain"])?, "");
+            Ok(())
+        };
+        let checked_fixture = check();
+        let removed = place.output("rm", &["-rf", "--", path])?;
+        checked(&removed, "remove remote overlay fixture")?;
+        checked_fixture
+    }
+
+    #[test]
+    fn applies_one_archive_in_a_dev_container() -> Result<()> {
+        let Ok(container) = std::env::var("TOD_TEST_DEV_CONTAINER") else {
+            eprintln!("skipped: set TOD_TEST_DEV_CONTAINER");
+            return Ok(());
+        };
+        remote_fixture(Workdir::container(container, "/tmp"))
+    }
+
+    #[test]
+    fn applies_one_archive_in_a_sandbox() -> Result<()> {
+        let (Ok(sandbox), Ok(data_root)) = (
+            std::env::var("TOD_TEST_SANDBOX"),
+            std::env::var("TOD_TEST_SANDBOX_ROOT"),
+        ) else {
+            eprintln!("skipped: set TOD_TEST_SANDBOX and TOD_TEST_SANDBOX_ROOT");
+            return Ok(());
+        };
+        crate::fleet::sandbox::set_data_root(&std::fs::canonicalize(data_root)?);
+        remote_fixture(Workdir::sandbox(sandbox, "/tmp"))
+    }
+}
