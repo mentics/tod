@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 125;
+pub const CURRENT_USER_VERSION: i32 = 126;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -531,7 +531,8 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     if version < 66 {
         // The sync change log (`crate::sync`); its triggers are recreated
         // on every open below, from the live schema.
-        crate::sync::install(conn)?;
+        crate::context_versions::ensure_schema(conn)?;
+    crate::sync::install(conn)?;
         conn.pragma_update(None, "user_version", 66)?;
     }
     if version < 67 {
@@ -897,6 +898,12 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         conn.execute_batch(crate::node_blocks::CREATE_TABLE)?;
         conn.execute_batch(&crate::journey_changes::node_blocks_triggers_sql())?;
         conn.pragma_update(None, "user_version", 125)?;
+    }
+    if version < 126 {
+        let tx = conn.unchecked_transaction()?;
+        crate::context_versions::ensure_schema(&tx)?;
+        tx.pragma_update(None, "user_version", 126)?;
+        tx.commit()?;
     }
     // Other branches (the task panel) numbered their own steps 66–67 at the
     // same time as 66–70 above, so a store may be past a version without

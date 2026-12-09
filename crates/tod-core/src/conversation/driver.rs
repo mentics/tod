@@ -1735,6 +1735,12 @@ impl ConversationDriver {
                 },
             )?;
         }
+        let stamp = context.as_ref().map(|context| {
+            let phase = self.workflow_context.as_ref().map(|workflow| workflow.request.node.clone())
+                .or_else(|| super::launch::phase_for(fleet, self.focus, self.protocol.kind(), conversation.reviewer))
+                .unwrap_or_else(|| self.protocol.kind().as_str().to_owned());
+            context.stamp(phase, options.clone())
+        });
         let opening = context.as_ref().map(|context| SessionOpening {
             context: Some(context.clone().into_text()),
         });
@@ -1777,6 +1783,20 @@ impl ConversationDriver {
                 return Err(err);
             }
         };
+        if let Some(stamp) = stamp {
+            let recorded = fleet.interview(
+                ACTOR_USER,
+                InterviewCommand::StampConversationContext {
+                    conversation_id: id,
+                    seq: user_seq,
+                    stamp,
+                },
+            );
+            if let Err(error) = recorded {
+                agent.with(|agent| agent.close_session(&key));
+                return Err(anyhow::Error::from(error).context("recording the dispatched opening context"));
+            }
+        }
         // Once sent, the chars the provider reports include this message.
         let chars_at_start = chars_at_start.max(chars_sent);
         self.run = Some(Run {

@@ -160,7 +160,10 @@ computes every number. (Design: section 6, "Version stamp", "Measures".)
    rows in `context_version_parts`) and `conversations.context_version`,
    written by the driver when the opening is sent. The hash covers the parts,
    the platform, the model and effort, and the overlay commit (empty until
-   item 10). A rotation stamps again.
+   item 10). A rotation stamps again. The global version catalog syncs even
+   to node replicas. The dispatched user turn also keeps its own manifest
+   and version because nodes and rotations can share a version while
+   receiving different live data and opening sizes.
 2.3 **Token counting.** One function in `tod-agent`, the same for both
    platforms, good to a few percent (a tokenizer crate if one is already a
    dependency, else characters over four, stated as such). The budget needs

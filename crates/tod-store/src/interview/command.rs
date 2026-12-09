@@ -2,7 +2,7 @@
 
 use super::types::*;
 use crate::outline::OutlineMutation;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -109,6 +109,12 @@ pub enum InterviewCommand {
         session_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch: Option<tod_agent::AgentLaunchOptions>,
+    },
+    /// Record the version and measured parts of a dispatched user turn.
+    StampConversationContext {
+        conversation_id: Uuid,
+        seq: i64,
+        stamp: crate::context_versions::Stamp,
     },
     /// Record the context the conversation's first turn sent.
     SetConversationOpeningContext {
@@ -625,6 +631,11 @@ pub fn execute(
                 launch.as_ref(),
             )?;
             Ok(json!({}))
+        }
+        InterviewCommand::StampConversationContext { conversation_id, seq, stamp } => {
+            ensure!(actor == super::ACTOR_USER, "context stamps are recorded by the conversation driver");
+            let version = crate::context_versions::record(conn, *conversation_id, *seq, stamp)?;
+            Ok(json!({"version": version}))
         }
         InterviewCommand::SetConversationTurnSentContext {
             conversation_id,

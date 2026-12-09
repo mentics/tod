@@ -133,6 +133,9 @@ impl Scope {
                 || (self.ancestors.contains(&owner)
                     && (INHERITED_TABLES.contains(&table) || STRUCTURE_TABLES.contains(&table))));
         }
+        if crate::context_versions::CATALOG_TABLES.contains(&table) {
+            return Ok(true);
+        }
         let id = match key.get("id") {
             Some(SqlValue::Blob(h)) => super::hex_decode(h)?,
             _ => return Ok(false),
@@ -153,6 +156,7 @@ impl Scope {
     fn admit_sql(&self, table: &str, columns: &[String], schema: &str) -> String {
         let node = blob(&self.node);
         match table {
+            table if crate::context_versions::CATALOG_TABLES.contains(&table) => "1".into(),
             "lists" => format!("r.id IN ({})", blob_list(self.lists.iter())),
             "media_assets" => format!("r.id IN (SELECT media_id FROM {schema}node_media_links WHERE node_id = {node})"),
             _ => {

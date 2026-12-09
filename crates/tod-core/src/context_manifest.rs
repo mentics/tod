@@ -19,6 +19,19 @@ pub enum PartKind {
     Dynamic,
 }
 
+impl PartKind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Fragment => "fragment",
+            Self::RoleDoc => "role_doc",
+            Self::Skill => "skill",
+            Self::Guidance => "guidance",
+            Self::CodebaseRules => "codebase_rules",
+            Self::Dynamic => "dynamic",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ContextPart {
     pub kind: PartKind,
@@ -43,6 +56,31 @@ impl OpeningContext {
 
     pub fn parts(&self) -> &[ContextPart] {
         &self.parts
+    }
+
+    pub(crate) fn stamp(
+        &self,
+        phase: String,
+        launch: tod_agent::AgentLaunchOptions,
+    ) -> tod_store::context_versions::Stamp {
+        let parts = self
+            .parts
+            .iter()
+            .map(|part| tod_store::context_versions::Part {
+                kind: part.kind.key().into(),
+                name: part.name.clone(),
+                hash: part.hash.clone(),
+                tokens: part.tokens,
+                grown_guidance: part.grown_guidance,
+            })
+            .collect();
+        tod_store::context_versions::Stamp {
+            phase,
+            launch,
+            overlay_commit: None,
+            tokens: estimate_tokens(&self.text),
+            parts,
+        }
     }
 
     pub(crate) fn separator(&mut self, text: &str) {

@@ -1065,6 +1065,22 @@ fn a_session_over_budget_rotates_to_a_snapshot() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.agent_session_id, Some(second_session));
+    fx.fleet.read(|conn| {
+        let version = tod_store::context_versions::current(conn, id)?.expect("rotated context version");
+        let parts = tod_store::context_versions::parts(conn, &version)?;
+        assert!(parts.iter().any(|part| part.name == "stance/interactive-chat"));
+        let mut query = conn.prepare(
+            "SELECT context_version, context_manifest FROM conversation_turns
+             WHERE conversation_id = ?1 AND context_manifest IS NOT NULL ORDER BY seq",
+        )?;
+        let stamps = query.query_map([id.as_bytes()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(stamps.len(), 2);
+        assert_eq!(stamps[0].0, stamps[1].0, "live state does not change the version");
+        assert_ne!(stamps[0].1, stamps[1].1, "the rotation kept the parts it sent");
+        Ok(())
+    }).unwrap();
 }
 
 #[test]
