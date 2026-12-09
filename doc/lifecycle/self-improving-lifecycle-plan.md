@@ -535,7 +535,11 @@ any number of times, only when started. (Design: "Mining".)
 8.7 **The command and report.** The design's flags, with `--dry-run`
    printing what each pass would read and its estimated cost. The report:
    per pass, derived / known / new; then new and changed patterns by cost.
-   `--then review` calls `process_review::start_run`.
+   `--then review` starts a review and records its handoff in one write
+   transaction (schema v143). The preview uses a read-only store and can show
+   previously recorded evidence from an identical run. The daemon can run
+   only mining on a copied root during the trial, bypassing live passes and
+   startup work.
 8.8 **The skill.** `assets/skills/improve-mine.md`: run the command, read the
    report, discuss. No logic of its own.
 8.9 **Trial.** On a copy of the live root (never the live root), one node

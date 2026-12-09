@@ -20,6 +20,7 @@ mod doc_sync;
 mod guidance;
 mod suggest;
 mod improve;
+mod improve_mine;
 mod lessons;
 mod triage;
 mod incoming;

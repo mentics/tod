@@ -245,10 +245,15 @@ impl Drop for MockDaemon {
 }
 
 fn mock_daemon(root: &Path) -> MockDaemon {
+    mock_daemon_with_mining_mode(root, false)
+}
+
+fn mock_daemon_with_mining_mode(root: &Path, mining_only: bool) -> MockDaemon {
     let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("media");
     let daemon = MockDaemon(std::process::Command::new(exe())
         .arg("--data-root").arg(root)
         .env("TOD_AGENTD_AGENT", "mock").env("TOD_MEDIA_ROOT", media)
+        .env("TOD_AGENTD_MINING_ONLY", if mining_only { "1" } else { "0" })
         .spawn().unwrap(), root.to_path_buf());
     let paths = tod_agentd_client::Paths::new(root);
     wait_for("the mock daemon", || client::connect(&paths).is_some());
@@ -493,4 +498,57 @@ fn mock_process_review_opens_with_ranked_patterns_and_keeps_the_cases() {
         let shown = cli_json(&["pattern", "show", &selected.ranked[0].id.to_string()]);
         assert_eq!(shown["history"][0]["lesson"]["id"], first.to_string());
     }
+}
+
+#[test]
+fn mock_mining_daemon_runs_the_saved_scope_and_preview_writes_nothing() {
+    use tod_store::conversation::{ConversationRepo, Focus, ProtocolKind};
+    use tod_store::{fleet::schema, improvement_runs, outline::repos::NodeRepo};
+    use uuid::Uuid;
+
+    let root = root("mine-scope");
+    let db = root.join("tod.db");
+    let selected = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    {
+        let conn = schema::open_writer_connection(&db).unwrap();
+        let at = 1796205600000i64; // 2026-12-02 10:00 UTC
+        for (node, title) in [(selected, "selected"), (other, "other")] {
+            NodeRepo::new(&conn).create_with_id(node, title, title).unwrap();
+            let source = ConversationRepo::new(&conn).create(Focus::Node(node), ProtocolKind::Review, None, None, None).unwrap();
+            conn.execute("UPDATE conversations SET created_at = ?2, updated_at = ?2 WHERE id = ?1",
+                (source.id.as_bytes().to_vec(), at)).unwrap();
+        }
+    }
+    let cli = exe().with_file_name("tod-cli");
+    if !cli.is_file() {
+        return;
+    }
+    let mine = |args: &[&str]| {
+        let output = std::process::Command::new(&cli).arg("--data-root").arg(&root).arg("--json")
+            .args(["improve", "mine"]).args(args).env_remove("TOD_INTERVIEW_ACTOR").output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let flags = ["--from", "2026-12-01", "--to", "2026-12-04", "--node", "selected", "--passes", "mechanical,patterns"];
+    let before = std::fs::read(&db).unwrap();
+    let preview = mine(&[flags.as_slice(), &["--dry-run"]].concat());
+    assert_eq!(preview["request"]["scope"]["nodes"][0], selected.to_string());
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    let conn = schema::open_read_connection(&db).unwrap();
+    assert!(improvement_runs::list(&conn).unwrap().is_empty());
+    let _daemon = mock_daemon_with_mining_mode(&root, true);
+    let queued = mine(&flags);
+    let id: Uuid = serde_json::from_value(queued["id"].clone()).unwrap();
+    wait_for("the saved mining scope to complete", || improvement_runs::get(&conn, id).unwrap().is_some_and(|run| run.state == "complete"));
+    let report = mine(&["status", &id.to_string()]);
+    assert_eq!(report["reports"]["mechanical"]["new"], 1);
+    let other_profiles: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM session_profiles WHERE node_id = ?1",
+        [other.as_bytes().to_vec()], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(other_profiles, 0);
+    let again = mine(&[flags.as_slice(), &["--dry-run"]].concat());
+    assert_eq!(again["prior"], id.to_string());
+    assert_eq!(again["previously_recorded"]["mechanical"], 1);
 }

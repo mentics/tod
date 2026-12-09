@@ -11,6 +11,12 @@ pub(crate) const USAGE: &str = "\
 tod-cli improve — persistent process improvement
 
 COMMANDS:
+    mine --from <DATE> --to <DATE> [--node <TASK>]... [--under <PARENT>]
+         [--platform claude|codex] [--passes <LIST>] [--budget <DOLLARS>]
+         [--then review] [--dry-run]
+    mine status [<RUN>]
+    mine stop <RUN>
+    mine resume <RUN>
     patterns [--status <STATUS>] [--target <TARGET>]
     pattern show <PATTERN>
     pattern assign <LESSON> <PATTERN>
@@ -29,6 +35,9 @@ pub(crate) fn run(inv: Invocation, env: crate::operator::Env) -> Result<String> 
             .any(|arg| matches!(arg.as_str(), "-h" | "--help"))
     {
         return Ok(USAGE.trim_end().into());
+    }
+    if inv.rest.first().is_some_and(|noun| noun == "mine") {
+        return crate::improve_mine::run(inv, env);
     }
     let args = Args::parse(&inv.rest)?;
     let positional: Vec<_> = args.positional.iter().map(String::as_str).collect();

@@ -119,6 +119,14 @@ impl InterviewClient {
         self.open_store()?.read(f)
     }
 
+    /// Read this database without starting the daemon, creating the store,
+    /// or upgrading its schema.
+    pub fn read_existing<R>(&self, f: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
+        let paths = FleetPaths::new(&self.data_root)?;
+        let conn = schema::open_read_connection(paths.db())?;
+        f(&conn)
+    }
+
     /// The daemon for this data root, when one is running.
     fn running_daemon(&self) -> Option<DaemonWriter> {
         daemon_client::connect(&Paths::new(&self.data_root))

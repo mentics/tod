@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 142;
+pub const CURRENT_USER_VERSION: i32 = 143;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1013,6 +1013,18 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(crate::improvement_spend::CREATE_TABLE)?;
         tx.pragma_update(None, "user_version", 142)?;
+        tx.commit()?;
+    }
+    if version < 143 {
+        let tx = conn.unchecked_transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('improvement_runs') WHERE name = 'review_nodes')",
+            [], |row| row.get(0),
+        )?;
+        if !exists {
+            tx.execute_batch("ALTER TABLE improvement_runs ADD COLUMN review_nodes TEXT;")?;
+        }
+        tx.pragma_update(None, "user_version", 143)?;
         tx.commit()?;
     }
     // Other branches (the task panel) numbered their own steps 66–67 at the

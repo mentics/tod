@@ -22,6 +22,7 @@ pub(crate) const CREATE_TABLES: &str = "
         spent_micros INTEGER NOT NULL DEFAULT 0 CHECK (spent_micros BETWEEN 0 AND budget_micros),
         state TEXT NOT NULL CHECK (state IN ('queued','running','stopped','complete','failed')),
         error TEXT,
+        review_nodes TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
     );
@@ -139,6 +140,7 @@ pub struct Run {
     pub request: Request,
     pub state: String,
     pub error: Option<String>,
+    pub review_nodes: Option<Vec<Uuid>>,
     pub spent_micros: i64,
     pub created_at: i64,
     pub updated_at: i64,
@@ -171,6 +173,11 @@ pub enum Op {
         unit: Uuid,
         report: Report,
         spent_micros: i64,
+    },
+    Handoff {
+        run: Uuid,
+        nodes: Vec<Uuid>,
+        error: Option<String>,
     },
     Fail {
         run: Uuid,
@@ -270,6 +277,13 @@ pub(crate) fn execute(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
             finish(conn, *run, *unit, report, *spent_micros, now)?;
             Ok(json!({}))
         }
+        Op::Handoff { run, nodes, error } => {
+            let changed = conn.execute("UPDATE improvement_runs SET review_nodes = ?2, error = ?3, updated_at = ?4
+                WHERE id = ?1 AND state = 'complete' AND review_nodes IS NULL AND json_extract(request, '$.then_review') = 1",
+                params![uuid_to_blob(*run), serde_json::to_string(nodes)?, error, now])?;
+            ensure!(changed == 1, "this mining job cannot hand off a review");
+            Ok(json!({}))
+        }
         Op::Fail { run, reason } => {
             ensure!(
                 !reason.trim().is_empty(),
@@ -367,12 +381,13 @@ fn finish(
 
 pub fn get(conn: &Connection, id: Uuid) -> Result<Option<Run>> {
     let row = conn.query_row(
-        "SELECT request, state, error, spent_micros, created_at, updated_at FROM improvement_runs WHERE id = ?1",
+        "SELECT request, state, error, spent_micros, created_at, updated_at, review_nodes FROM improvement_runs WHERE id = ?1",
         [uuid_to_blob(id)], |row| Ok((
-            row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?,
+            row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get::<_, Option<String>>(6)?,
         )),
     ).optional()?;
-    let Some((request, state, error, spent_micros, created_at, updated_at)) = row else {
+    let Some((request, state, error, spent_micros, created_at, updated_at, review_nodes)) = row
+    else {
         return Ok(None);
     };
     Ok(Some(Run {
@@ -380,6 +395,10 @@ pub fn get(conn: &Connection, id: Uuid) -> Result<Option<Run>> {
         request: serde_json::from_str(&request)?,
         state,
         error,
+        review_nodes: review_nodes
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?,
         spent_micros,
         created_at,
         updated_at,
@@ -399,6 +418,19 @@ pub fn next_run(conn: &Connection) -> Result<Option<Run>> {
         [], |row| blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?),
     ).optional()?;
     id.map(|id| get(conn, id)?.context("the queued run disappeared"))
+        .transpose()
+}
+
+pub fn pending_handoff(conn: &Connection) -> Result<Option<Run>> {
+    let id = conn
+        .query_row(
+            "SELECT id FROM improvement_runs WHERE state = 'complete' AND review_nodes IS NULL
+         AND json_extract(request, '$.then_review') = 1 ORDER BY created_at, id LIMIT 1",
+            [],
+            |row| blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?),
+        )
+        .optional()?;
+    id.map(|id| get(conn, id)?.context("the queued handoff disappeared"))
         .transpose()
 }
 

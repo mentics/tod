@@ -344,8 +344,8 @@ fn transcript_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tod_agent::TokenCounts;
     use tod_agent::SessionEvent;
+    use tod_agent::TokenCounts;
 
     fn scope(node: Uuid) -> Scope {
         Scope {

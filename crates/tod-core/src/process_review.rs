@@ -487,6 +487,16 @@ pub fn start_run(
     offered: &Selection,
     now: i64,
 ) -> Result<Vec<Uuid>> {
+    start_with_handoff(fleet, settings, offered, now, None)
+}
+
+pub(crate) fn start_with_handoff(
+    fleet: &FleetStore,
+    settings: &ProcessReviewSettings,
+    offered: &Selection,
+    now: i64,
+    handoff: Option<Uuid>,
+) -> Result<Vec<Uuid>> {
     let parent_raw = settings
         .parent
         .as_deref()
@@ -556,6 +566,11 @@ pub fn start_run(
             at: now,
         });
         made.push(node);
+    }
+    if let Some(run) = handoff {
+        commands.push(InterviewCommand::ImprovementRun(tod_store::improvement_runs::Op::Handoff {
+            run, nodes: made.clone(), error: None,
+        }));
     }
     if !commands.is_empty() {
         fleet.interview(

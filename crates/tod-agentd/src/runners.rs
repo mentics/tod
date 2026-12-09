@@ -144,6 +144,7 @@ struct Inner {
     /// One attribution background pass at a time, independent of run slots.
     attributing: std::sync::atomic::AtomicBool,
     efficiency_running: std::sync::atomic::AtomicBool,
+    mining: std::sync::atomic::AtomicBool,
     /// Blocks on supervised nodes in flight or owed a wake (gap 173).
     cloud_blocks: tod_core::node_block::CloudBlocks,
 }
@@ -349,6 +350,7 @@ impl Runners {
                 gate_rechecks: Mutex::new(Default::default()),
                 attributing: std::sync::atomic::AtomicBool::new(false),
                 efficiency_running: std::sync::atomic::AtomicBool::new(false),
+                mining: std::sync::atomic::AtomicBool::new(false),
                 cloud_blocks: Default::default(),
             }),
         }
@@ -387,7 +389,9 @@ impl Runners {
     /// only read, for what the runner line says and for their wake. Then keep
     /// the clock.
     pub fn resume_saved(&self) {
-        self.load_saved_slots();
+        if !crate::server::mining_only() {
+            self.load_saved_slots();
+        }
         let this = self.clone();
         let _ = std::thread::Builder::new().name("tod-agentd-runners".into()).spawn(move || {
             loop {
@@ -906,6 +910,10 @@ impl Runners {
     }
 
     fn tick(&self) {
+        self.mining_pass();
+        if crate::server::mining_only() {
+            return;
+        }
         self.incident_pass();
         self.process_review_pass();
         self.capture_review_stays();
@@ -925,6 +933,50 @@ impl Runners {
         self.recheck_requests();
         self.recheck_github_requests();
         self.recheck_failing_gates();
+    }
+
+    fn mining_pass(&self) {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        if self.inner.mining.load(Acquire) {
+            return;
+        }
+        match self.inner.store.read(|conn| Ok(tod_store::improvement_runs::next_run(conn)?.is_some()
+            || tod_store::improvement_runs::pending_handoff(conn)?.is_some())) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                tracing::error!("could not read the mining queue: {error:#}");
+                return;
+            }
+        }
+        if self.inner.mining.swap(true, Acquire) {
+            return;
+        }
+        let inner = self.inner.clone();
+        let spawned = std::thread::Builder::new().name("tod-agentd-mining".into()).spawn(move || {
+            struct ReleasePass<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for ReleasePass<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            let _pass = ReleasePass(&inner.mining);
+            let result = (|| -> anyhow::Result<()> {
+                let fleet = &inner.store;
+                let mut agent = tod_core::conversation::SharedAgentAccess(&inner.agent);
+                while tod_core::miner::daemon_step(fleet, &mut agent, || {
+                    config(fleet.paths().root()).map_err(anyhow::Error::msg)
+                })? {}
+                Ok(())
+            })();
+            if let Err(error) = result {
+                tracing::error!("mining pass failed: {error:#}");
+            }
+        });
+        if let Err(error) = spawned {
+            self.inner.mining.store(false, Release);
+            tracing::error!("could not start the mining pass: {error:#}");
+        }
     }
 
     fn attribution_pass(&self) {

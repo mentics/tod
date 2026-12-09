@@ -50,6 +50,10 @@ struct Shared {
 
 /// Run the daemon for `data_root` until told to quit. `Ok(false)` when
 /// another daemon already holds the data root (this one exits quietly).
+pub(crate) fn mining_only() -> bool {
+    std::env::var("TOD_AGENTD_MINING_ONLY").is_ok_and(|value| value == "1")
+}
+
 pub fn run(data_root: &Path) -> Result<bool> {
     // The runs it hosts make a node's sandbox through `tod-store`'s one creator.
     tod_core::cloud_sync::register_sandbox_host();
@@ -124,19 +128,21 @@ pub fn run(data_root: &Path) -> Result<bool> {
     if mock {
         tod_core::interview::mock::install_mock_interview_handler(data_root.to_path_buf());
     }
-    // Failures many nodes share are one incident here, not one per node
-    // (`doc/lifecycle/incidents.md`); a cloud supervisor never parks.
-    tod_core::incident::set_enabled(true);
     shared.runners.resume_saved();
-    // The cloud: the outbox and the lost-sandbox check, and the orchestrator's
-    // notifications. One process holds them, whoever has the app open.
-    tod_core::cloud_sync::sync_on_start(shared.store.clone());
-    tod_core::cloud_notify::start(shared.store.clone());
-    watch_done_sandboxes(shared.clone());
-    if !mock {
-        watch_billing(shared.clone(), data_root.to_path_buf());
+    if !mining_only() {
+        // Failures many nodes share are one incident here, not one per node
+        // (`doc/lifecycle/incidents.md`); a cloud supervisor never parks.
+        tod_core::incident::set_enabled(true);
+        // The cloud: the outbox and the lost-sandbox check, and the orchestrator's
+        // notifications. One process holds them, whoever has the app open.
+        tod_core::cloud_sync::sync_on_start(shared.store.clone());
+        tod_core::cloud_notify::start(shared.store.clone());
+        watch_done_sandboxes(shared.clone());
+        if !mock {
+            watch_billing(shared.clone(), data_root.to_path_buf());
+        }
+        tod_core::db_broker::start(shared.store.clone());
     }
-    tod_core::db_broker::start(shared.store.clone());
     // Old build copies go (this one is running from `daemon/`, not removed).
     let running = std::env::current_exe().ok();
     lifetime::prune_builds(paths.dir(), running.as_deref(), lifetime::KEEP_BUILDS);

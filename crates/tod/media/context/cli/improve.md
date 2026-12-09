@@ -28,3 +28,19 @@ for that pattern unless you narrow it with a `--lesson <LESSON>` flag per
 case. If it contradicts a prior change, pass `--contradicts <CHANGE>` and
 `--reconciled <TEXT>`. Then mark the cases addressed by that commit with
 `tod-cli lessons apply --ref <COMMIT>`.
+
+
+## Historical evidence
+
+An operator starts a bounded date range with `tod-cli improve mine`.
+Dates are UTC and the end is exclusive. Pass `--node <TASK>` for each task
+or `--under <PARENT>` for a subtree. Use `--dry-run` to see the planned work
+and estimated spending. The model budget is zero unless you pass
+`--budget <DOLLARS>`. `--then review` hands the mined patterns to a process
+review. `mine status <RUN>`, `mine stop <RUN>`, and `mine resume <RUN>` use the
+same saved job.
+
+Import input comes only from supplied paths. Use `--greptile-db`,
+`--greptile-state`, `--gaps-db`, and `--reviews-file`. For dated review
+notes, also pass `--reviews-node <TASK-UUID>`. `--prose-log <PATH>` marks
+a legacy log as unread in the report.

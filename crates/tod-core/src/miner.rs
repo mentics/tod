@@ -11,10 +11,12 @@ mod import;
 mod mechanical;
 mod models;
 mod patterns;
-pub use patterns::patterns_pass;
-pub use models::model_pass;
+mod report;
 pub use import::import;
 pub use mechanical::mechanical;
+pub use models::model_pass;
+pub use patterns::patterns_pass;
+pub use report::{preview, scope, summary};
 
 pub const MINER_VERSION: u32 = 6;
 
@@ -109,6 +111,85 @@ pub fn run_next(
         return Err(error);
     }
     Ok(true)
+}
+
+/// Dispatch one queued unit or one completed handoff. A single daemon
+/// drives this function, and every new unit checks the job's saved state.
+pub fn daemon_step(
+    fleet: &FleetStore,
+    agent: &mut impl crate::conversation::AgentAccess,
+    config: impl FnOnce() -> Result<crate::conversation::ConversationConfig>,
+) -> Result<bool> {
+    if let Some(job) = fleet.read(store::pending_handoff)? {
+        if let Err(error) = handoff(fleet, &job) {
+            fleet.interview(
+                ACTOR_USER,
+                InterviewCommand::ImprovementRun(Op::Handoff {
+                    run: job.id,
+                    nodes: Vec::new(),
+                    error: Some(format!("{error:#}")),
+                }),
+            )?;
+        }
+        return Ok(true);
+    }
+    run_next(fleet, |run, unit| match unit.pass {
+        Pass::Mechanical => mechanical(
+            fleet,
+            run,
+            unit.node.context("mechanical work needs a task")?,
+        ),
+        Pass::Import => import(fleet, run),
+        Pass::Attribute | Pass::Transcripts => model_pass(fleet, config()?, agent, run, unit),
+        Pass::Patterns => patterns_pass(fleet, run),
+    })
+}
+
+fn handoff(fleet: &FleetStore, job: &Run) -> Result<()> {
+    use tod_store::{lessons, patterns};
+    let settings = tod_store::TodSettings::load(&tod_store::TodPaths::at(fleet.paths().root()))?
+        .process_review;
+    let selection = fleet.read(|conn| {
+        let mined = lessons::for_backfill(conn, job.id)?;
+        let matches: std::collections::BTreeSet<_> =
+            mined.iter().filter_map(|case| case.pattern_id).collect();
+        let ranked: Vec<_> = patterns::eligible(conn, job.request.scope.to, &settings)?
+            .into_iter()
+            .filter(|pattern| matches.contains(&pattern.id))
+            .take(settings.max_patterns)
+            .collect();
+        let unsorted: Vec<_> = mined
+            .into_iter()
+            .filter(|case| {
+                case.pattern_id.is_none()
+                    && case.status == lessons::STATUS_NEW
+                    && case.attribution.cause.as_deref() != Some("noise")
+            })
+            .take(20)
+            .map(|case| case.id)
+            .collect();
+        let mut lessons = unsorted.clone();
+        for pattern in &ranked {
+            lessons.extend(
+                lessons::for_pattern(conn, pattern.id)?
+                    .into_iter()
+                    .map(|case| case.id),
+            );
+        }
+        Ok(patterns::Selection {
+            ranked,
+            unsorted,
+            lessons,
+        })
+    })?;
+    crate::process_review::start_with_handoff(
+        fleet,
+        &settings,
+        &selection,
+        tod_store::outline::now_ms(),
+        Some(job.id),
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
