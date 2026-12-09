@@ -15,6 +15,7 @@ mod session;
 
 pub use session::{Session, SessionEvent, SessionEventKind, ToolCall, ToolClass, ToolResult};
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -30,6 +31,70 @@ use crate::usage::TokenUsage;
 pub struct TranscriptRead {
     pub transcript: Transcript,
     pub problems: Vec<FormatProblem>,
+}
+
+/// A normalized session and the unexpected records found while reading it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionRead {
+    pub session: Session,
+    pub problems: Vec<FormatProblem>,
+}
+
+impl SessionRead {
+    fn into_transcript(self) -> TranscriptRead {
+        TranscriptRead {
+            transcript: self.session.to_transcript(),
+            problems: self.problems,
+        }
+    }
+}
+
+/// Read a Claude session from an already located JSONL file.
+pub fn read_claude_session(
+    path: &std::path::Path,
+    session_id: &str,
+) -> anyhow::Result<SessionRead> {
+    claude::read_session(path, session_id)
+}
+
+fn timestamp(record: &Value, problems: &mut Problems) -> Option<DateTime<Utc>> {
+    let value = record.get("timestamp")?;
+    match value.as_str().and_then(|text| text.parse().ok()) {
+        Some(time) => Some(time),
+        None => {
+            problems.note("an invalid record timestamp");
+            None
+        }
+    }
+}
+
+fn tool_target(args: &Value) -> Option<&str> {
+    [
+        "command",
+        "cmd",
+        "glob_pattern",
+        "pattern",
+        "file_path",
+        "path",
+        "target_file",
+        "notebook_path",
+        "url",
+        "query",
+    ]
+    .iter()
+    .find_map(|key| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+    })
+}
+
+fn output_bytes(output: &Value) -> usize {
+    match output {
+        Value::String(text) => text.len(),
+        Value::Null => 0,
+        value => value.to_string().len(),
+    }
 }
 
 /// One kind of thing a reader did not expect, and how often it met it in
@@ -69,7 +134,11 @@ impl Problems {
 
 /// `word` with its indefinite article, for a problem's description.
 fn a(word: &str) -> String {
-    let article = if word.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+    let article = if word.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
     format!("{article} {word}")
 }
 
@@ -82,7 +151,10 @@ pub fn read_transcript(
 ) -> anyhow::Result<Option<TranscriptRead>> {
     match platform {
         AgentPlatform::Google => Ok(None),
-        AgentPlatform::OpenAi => codex_rollout_path(agent_session_id).as_deref().map(read_codex_rollout).transpose(),
+        AgentPlatform::OpenAi => codex_rollout_path(agent_session_id)
+            .as_deref()
+            .map(read_codex_rollout)
+            .transpose(),
         AgentPlatform::Claude => match crate::run_state::claude_config_dir() {
             Some(dir) => claude::read(&dir, agent_session_id),
             None => Ok(None),
@@ -117,7 +189,11 @@ pub fn read_codex_rollout(path: &std::path::Path) -> anyhow::Result<TranscriptRe
 
 pub fn codex_rollout_fingerprint(path: &std::path::Path) -> Option<String> {
     let meta = path.metadata().ok()?;
-    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
     Some(format!("{}:{}", meta.len(), modified.as_nanos()))
 }
 
@@ -425,9 +501,6 @@ mod tests {
             Transcript::from_stored("User:\nHi.\n\nAssistant:\nHello."),
             None
         );
-        assert_eq!(
-            Transcript::from_stored(r#"{"version":0,"turns":[]}"#),
-            None
-        );
+        assert_eq!(Transcript::from_stored(r#"{"version":0,"turns":[]}"#), None);
     }
 }

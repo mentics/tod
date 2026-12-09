@@ -10,6 +10,8 @@ pub struct Session {
     pub id: Option<String>,
     /// Events in source order, even when records share a timestamp.
     pub events: Vec<SessionEvent>,
+    /// Subagent logs present in the source that could not be matched to a call.
+    pub unattached_subagents: Vec<Session>,
     /// Session totals as reported by the platform, including any subagents.
     pub usage: Option<TokenUsage>,
 }
@@ -158,6 +160,7 @@ mod tests {
                 kind,
             })
             .to_vec(),
+            unattached_subagents: Vec::new(),
             usage: Some(TokenUsage {
                 total: counts,
                 ..TokenUsage::default()

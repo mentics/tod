@@ -1,17 +1,22 @@
 //! Claude Code's session log: `<config>/projects/<project>/<session-id>.jsonl`,
 //! one record per line. Prompts, replies and tool results are `user` and
 //! `assistant` records carrying an API message; everything else (titles,
-//! file snapshots, attachments, modes) is bookkeeping and skipped, as are
-//! subagents' records and the ones Claude Code writes on the user's behalf.
+//! file snapshots, attachments, modes) is bookkeeping. Subagent logs are
+//! nested under the calls that started them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+
+use chrono::{DateTime, Utc};
 
 use anyhow::Context;
 use serde_json::Value;
 
-use super::{Problems, a, Transcript, TranscriptRead, tool_title};
+use super::{
+    Problems, Session, SessionEvent, SessionEventKind, SessionRead, ToolCall, ToolClass,
+    ToolResult, TranscriptRead, a, timestamp, tool_target, tool_title,
+};
 use crate::run_state::find_claude_session_log;
 use crate::usage::{
     ClaudeCostState, TokenCounts, TokenUsage, anthropic_counts, apply_cost_states,
@@ -46,28 +51,142 @@ pub(super) fn read(config_dir: &Path, session_id: &str) -> anyhow::Result<Option
     let Some(path) = find_claude_session_log(config_dir, session_id) else {
         return Ok(None);
     };
-    let mut transcript = Transcript::default();
+    Ok(Some(read_session(&path, session_id)?.into_transcript()))
+}
+
+pub(super) fn read_session(path: &Path, session_id: &str) -> anyhow::Result<SessionRead> {
+    let mut log = Log::new(Some(session_id));
     let mut problems = Problems::default();
-    let mut tally = Tally::default();
-    for_each_record(&path, &mut problems, |record, problems| {
-        tally.note(record, false);
-        push_record(&mut transcript, problems, record);
+    let mut inline = BTreeMap::new();
+    for_each_record(path, &mut problems, |record, problems| {
+        if record["isSidechain"] == true {
+            log.tally.note(record, true);
+            let id = record["agentId"].as_str();
+            inline
+                .entry(id.map(str::to_owned))
+                .or_insert_with(|| Log::new(id))
+                .note(record, true, problems);
+        } else {
+            log.note(record, false, problems);
+        }
     })?;
-    // Subagents keep logs of their own beside the session's.
     let subagents = path.with_extension("").join("subagents");
-    if let Ok(entries) = std::fs::read_dir(&subagents) {
-        for entry in entries.flatten() {
-            let log = entry.path();
-            if log.extension().is_some_and(|ext| ext == "jsonl") {
-                for_each_record(&log, &mut problems, |record, _| tally.note(record, true))?;
+    let entries = match std::fs::read_dir(&subagents) {
+        Ok(entries) => Some(entries),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(error).with_context(|| format!("listing {}", subagents.display()));
+        }
+    };
+    for entry in entries.into_iter().flatten() {
+        let path = entry
+            .with_context(|| format!("listing {}", subagents.display()))?
+            .path();
+        let Some(agent_id) = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("agent-"))
+            .filter(|_| path.extension().is_some_and(|ext| ext == "jsonl"))
+        else {
+            continue;
+        };
+        // The standalone log supersedes the inline copy of this sidechain.
+        inline.remove(&Some(agent_id.into()));
+        let mut child = Log::new(Some(agent_id));
+        for_each_record(&path, &mut problems, |record, problems| {
+            log.tally.note(record, true);
+            child.note(record, true, problems);
+        })?;
+        log.attach(Some(agent_id), child.finish(), &mut problems);
+    }
+    for (id, child) in inline {
+        log.attach(id.as_deref(), child.finish(), &mut problems);
+    }
+    for _ in &log.subagent_calls {
+        problems.note("a Claude subagent call with no readable log");
+    }
+    Ok(SessionRead {
+        session: log.finish(),
+        problems: problems.into_vec(),
+    })
+}
+
+struct Log {
+    session: Session,
+    tally: Tally,
+    usage_events: HashMap<String, usize>,
+    subagent_calls: HashMap<String, String>,
+}
+
+impl Log {
+    fn new(id: Option<&str>) -> Self {
+        Self {
+            session: Session {
+                id: id.map(str::to_owned),
+                ..Session::default()
+            },
+            tally: Tally::default(),
+            usage_events: HashMap::new(),
+            subagent_calls: HashMap::new(),
+        }
+    }
+
+    fn note(&mut self, record: &Value, subagent_log: bool, problems: &mut Problems) {
+        let response = self.tally.note(record, subagent_log);
+        let time = timestamp(record, problems);
+        push_record(
+            &mut self.session,
+            &mut self.subagent_calls,
+            time,
+            record,
+            problems,
+        );
+        if let Some(response) = response {
+            let (id, model, counts, _) = &self.tally.responses[response];
+            let index = *self
+                .usage_events
+                .entry(id.clone())
+                .or_insert(self.session.events.len());
+            let kind = SessionEventKind::Usage {
+                model: Some(model.clone()),
+                counts: counts.clone(),
+            };
+            if index == self.session.events.len() {
+                self.session.events.push(SessionEvent {
+                    timestamp: time,
+                    kind,
+                });
+            } else {
+                self.session.events[index].kind = kind;
             }
         }
     }
-    transcript.set_usage(tally.into_usage());
-    Ok(Some(TranscriptRead {
-        transcript,
-        problems: problems.into_vec(),
-    }))
+
+    fn attach(&mut self, agent_id: Option<&str>, child: Session, problems: &mut Problems) {
+        let call = agent_id
+            .and_then(|id| self.subagent_calls.remove(id))
+            .and_then(|id| {
+                self.session
+                    .events
+                    .iter_mut()
+                    .find_map(|event| match &mut event.kind {
+                        SessionEventKind::ToolCall(call) if call.id == id => Some(call),
+                        _ => None,
+                    })
+            });
+        if let Some(call) = call {
+            call.subagents.push(child);
+        } else {
+            problems.note("a Claude subagent log with no launching call");
+            self.session.unattached_subagents.push(child);
+        }
+    }
+
+    fn finish(mut self) -> Session {
+        let usage = self.tally.into_usage();
+        self.session.usage = (!usage.is_empty()).then_some(usage);
+        self.session
+    }
 }
 
 /// Call `each` with every record in the log at `path`.
@@ -118,20 +237,20 @@ struct Tally {
 }
 
 impl Tally {
-    fn note(&mut self, record: &Value, subagent_log: bool) {
+    fn note(&mut self, record: &Value, subagent_log: bool) -> Option<usize> {
         match record.get("type").and_then(Value::as_str) {
             Some("assistant") => {}
             Some("cost-state") if !subagent_log => {
                 self.cost_states.push(claude_cost_state(record));
-                return;
+                return None;
             }
-            _ => return,
+            _ => return None,
         }
         let (Some(usage), Some(id)) = (
             record.pointer("/message/usage"),
             record.pointer("/message/id").and_then(Value::as_str),
         ) else {
-            return;
+            return None;
         };
         let model = record
             .pointer("/message/model")
@@ -140,7 +259,7 @@ impl Tally {
         // Claude Code's own stand-in replies (an API error, an interrupt)
         // never reached a model.
         if model == "<synthetic>" {
-            return;
+            return None;
         }
         let sidechain = subagent_log
             || record
@@ -154,10 +273,15 @@ impl Tally {
         }
         let response = (id.to_string(), model.to_string(), counts, sidechain);
         match self.index.get(id) {
-            Some(&at) => self.responses[at] = response,
+            Some(&at) => {
+                self.responses[at] = response;
+                Some(at)
+            }
             None => {
-                self.index.insert(id.to_string(), self.responses.len());
+                let index = self.responses.len();
+                self.index.insert(id.to_string(), index);
                 self.responses.push(response);
+                Some(index)
             }
         }
     }
@@ -180,19 +304,35 @@ impl Tally {
     }
 }
 
-fn push_record(transcript: &mut Transcript, problems: &mut Problems, record: &Value) {
+fn push_record(
+    session: &mut Session,
+    subagent_calls: &mut HashMap<String, String>,
+    time: Option<DateTime<Utc>>,
+    record: &Value,
+    problems: &mut Problems,
+) {
+    let mut push = |kind| {
+        session.events.push(SessionEvent {
+            timestamp: time,
+            kind,
+        })
+    };
     let flag = |key: &str| record.get(key).and_then(Value::as_bool).unwrap_or(false);
     let Some(kind) = record.get("type").and_then(Value::as_str) else {
         problems.note("a record with no type");
         return;
     };
+    if kind == "system" && record["subtype"] == "compact_boundary" {
+        push(SessionEventKind::Compaction);
+        return;
+    }
     if kind != "user" && kind != "assistant" {
         if !BOOKKEEPING.contains(&kind) {
             problems.note(format!("an unknown record type \"{kind}\""));
         }
         return;
     }
-    if flag("isSidechain") || flag("isMeta") || flag("isCompactSummary") {
+    if flag("isMeta") || flag("isCompactSummary") {
         return;
     }
     let Some(content) = record.pointer("/message/content") else {
@@ -201,19 +341,25 @@ fn push_record(transcript: &mut Transcript, problems: &mut Problems, record: &Va
     };
     let blocks = match content {
         Value::String(text) if kind == "user" => {
-            transcript.push_prompt(text);
+            push(SessionEventKind::Prompt(text.clone()));
             return;
         }
         Value::Array(blocks) => blocks,
         _ => {
-            problems.note(format!("{} message whose content is not a list of blocks", a(kind)));
+            problems.note(format!(
+                "{} message whose content is not a list of blocks",
+                a(kind)
+            ));
             return;
         }
     };
     for block in blocks {
-        let block_kind = block.get("type").and_then(Value::as_str).unwrap_or_default();
+        let block_kind = block
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         match (kind, block_kind) {
-            ("user", "text") => transcript.push_prompt(str_at(block, "text")),
+            ("user", "text") => push(SessionEventKind::Prompt(str_at(block, "text").into())),
             ("user", "image" | "document") => {}
             ("user", "tool_result") => {
                 let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
@@ -224,11 +370,25 @@ fn push_record(transcript: &mut Transcript, problems: &mut Problems, record: &Va
                     .get("is_error")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                transcript.push_tool(id, "", if failed { "failed" } else { "completed" });
+                if let Some(agent_id) = record
+                    .pointer("/toolUseResult/agentId")
+                    .and_then(Value::as_str)
+                {
+                    subagent_calls
+                        .entry(agent_id.into())
+                        .or_insert_with(|| id.into());
+                }
+                push(SessionEventKind::ToolResult(ToolResult {
+                    call_id: id.into(),
+                    ok: Some(!failed),
+                    bytes: super::output_bytes(&block["content"]),
+                }));
             }
-            ("assistant", "text") => transcript.push_block(false, str_at(block, "text")),
-            ("assistant", "thinking") => transcript.push_block(true, str_at(block, "thinking")),
-            ("assistant", "redacted_thinking") => {}
+            ("assistant", "text") => push(SessionEventKind::Text(str_at(block, "text").into())),
+            ("assistant", "thinking") => {
+                push(SessionEventKind::Thought(str_at(block, "thinking").into()))
+            }
+            ("assistant", "redacted_thinking") => push(SessionEventKind::Thought(String::new())),
             ("assistant", "tool_use") => {
                 let (Some(id), Some(name)) = (
                     block.get("id").and_then(Value::as_str),
@@ -237,8 +397,15 @@ fn push_record(transcript: &mut Transcript, problems: &mut Problems, record: &Va
                     problems.note("a tool call with no id or name");
                     continue;
                 };
-                let args = block.get("input").cloned().unwrap_or(Value::Null);
-                transcript.push_tool(id, &tool_title(name, &args), "pending");
+                let args = &block["input"];
+                push(SessionEventKind::ToolCall(ToolCall {
+                    id: id.into(),
+                    name: name.into(),
+                    class: ToolClass::Other, // Classification is introduced in step 1.4.
+                    target: tool_target(args).map(str::to_owned),
+                    title: tool_title(name, args),
+                    subagents: Vec::new(),
+                }));
             }
             _ => problems.note(format!("an unknown {kind} content block \"{block_kind}\"")),
         }
@@ -257,7 +424,8 @@ mod tests {
 
     #[test]
     fn a_session_log_reads_as_turns() {
-        let dir = tod_test_util::scratch_dir(format!("tod-claude-transcript-{}", uuid::Uuid::new_v4()));
+        let dir =
+            tod_test_util::scratch_dir(format!("tod-claude-transcript-{}", uuid::Uuid::new_v4()));
         let project = dir.join("projects").join("C--work-repo");
         std::fs::create_dir_all(&project).unwrap();
         let lines = [
@@ -280,8 +448,14 @@ mod tests {
         std::fs::write(project.join("s1.jsonl"), lines.join("\n")).unwrap();
 
         let read = read(&dir, "s1").unwrap().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(read.problems, vec![], "a line still being written is not one");
+        assert_eq!(
+            read.problems,
+            vec![super::super::FormatProblem {
+                what: "a Claude subagent log with no launching call".into(),
+                count: 1,
+            }],
+            "the detached sidechain is reported but a half-written line is not"
+        );
         let transcript = read.transcript;
 
         let tool = |id: &str, title: &str, status: &str| ReplyPart::Tool {
@@ -319,7 +493,8 @@ mod tests {
 
     #[test]
     fn what_the_reader_does_not_know_is_skipped_and_reported() {
-        let dir = tod_test_util::scratch_dir(format!("tod-claude-transcript-{}", uuid::Uuid::new_v4()));
+        let dir =
+            tod_test_util::scratch_dir(format!("tod-claude-transcript-{}", uuid::Uuid::new_v4()));
         let project = dir.join("projects").join("C--work-repo");
         std::fs::create_dir_all(&project).unwrap();
         let lines = [
@@ -334,7 +509,6 @@ mod tests {
         std::fs::write(project.join("s1.jsonl"), lines.join("\n") + "\n").unwrap();
 
         let read = read(&dir, "s1").unwrap().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(
             read.problems
@@ -354,7 +528,8 @@ mod tests {
 
     #[test]
     fn usage_counts_each_response_once_with_its_subagents() {
-        let dir = tod_test_util::scratch_dir(format!("tod-claude-transcript-{}", uuid::Uuid::new_v4()));
+        let dir =
+            tod_test_util::scratch_dir(format!("tod-claude-transcript-{}", uuid::Uuid::new_v4()));
         let project = dir.join("projects").join("C--work-repo");
         std::fs::create_dir_all(project.join("s1").join("subagents")).unwrap();
         let usage = |input, output, read, write| {
@@ -371,7 +546,12 @@ mod tests {
         let lines = [
             r#"{"type":"user","message":{"role":"user","content":"Hi."}}"#.to_string(),
             // One response, written as a record per block.
-            assistant("m1", "opus", &usage(2, 5, 100, 10), r#"{"type":"thinking","thinking":"t"}"#),
+            assistant(
+                "m1",
+                "opus",
+                &usage(2, 5, 100, 10),
+                r#"{"type":"thinking","thinking":"t"}"#,
+            ),
             assistant("m1", "opus", &usage(2, 9, 100, 10), text),
             assistant("m2", "haiku", &usage(3, 4, 200, 0), text),
             assistant("m3", "<synthetic>", &usage(0, 0, 0, 0), text),
@@ -386,8 +566,13 @@ mod tests {
         .unwrap();
 
         let read = read(&dir, "s1").unwrap().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(read.problems, vec![]);
+        assert_eq!(
+            read.problems,
+            vec![super::super::FormatProblem {
+                what: "a Claude subagent log with no launching call".into(),
+                count: 1,
+            }]
+        );
         let usage = read.transcript.usage.unwrap();
         assert_eq!(usage.total.requests, 3);
         assert_eq!(usage.total.input, 2 + 3 + 1);
@@ -408,10 +593,47 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_timed_results_compaction_and_linked_subagents() {
+        let dir = tod_test_util::scratch_dir("tod-claude-normalized-session");
+        let path = dir.join("s1.jsonl");
+        let children = dir.join("s1/subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        std::fs::write(&path, r#"{"type":"assistant","timestamp":"2026-12-09T08:00:01Z","message":{"id":"m1","model":"haiku","usage":{"input_tokens":10,"output_tokens":2},"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"prompt":"Read it."}}]}}
+{"type":"assistant","timestamp":"2026-12-09T08:00:02Z","message":{"id":"m1","model":"haiku","usage":{"input_tokens":10,"output_tokens":7},"content":[{"type":"text","text":"Started."}]}}
+{"type":"user","timestamp":"2026-12-09T08:00:03Z","toolUseResult":{"agentId":"a1"},"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"é","is_error":true}]}}
+{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-09T08:00:04Z"}
+"#).unwrap();
+        std::fs::write(
+            children.join("agent-a1.jsonl"),
+            r#"{"type":"user","isSidechain":true,"message":{"content":"Read it."}}
+{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"Read it."}]}}
+"#,
+        )
+        .unwrap();
+
+        let read = read_session(&path, "s1").unwrap();
+        assert!(read.problems.is_empty());
+        let events = &read.session.events;
+        let SessionEventKind::ToolCall(call) = &events[0].kind else {
+            panic!("expected a tool call");
+        };
+        assert_eq!(call.name, "Agent");
+        assert_eq!(call.subagents[0].id.as_deref(), Some("a1"));
+        assert_eq!(call.subagents[0].events.len(), 2);
+        assert!(
+            matches!(&events[1].kind, SessionEventKind::Usage { counts, .. } if counts.output == 7)
+        );
+        assert_eq!(read.session.tool_result("t1").unwrap().ok, Some(false));
+        assert_eq!(read.session.tool_result("t1").unwrap().bytes, 2);
+        assert_eq!(events[3].timestamp, "2026-12-09T08:00:03Z".parse().ok());
+        assert_eq!(events[4].kind, SessionEventKind::Compaction);
+    }
+
+    #[test]
     fn a_session_with_no_log_reads_as_absent() {
-        let dir = tod_test_util::scratch_dir(format!("tod-claude-transcript-{}", uuid::Uuid::new_v4()));
+        let dir =
+            tod_test_util::scratch_dir(format!("tod-claude-transcript-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("projects").join("p")).unwrap();
         assert!(read(&dir, "missing").unwrap().is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

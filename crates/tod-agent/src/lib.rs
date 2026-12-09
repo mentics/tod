@@ -52,9 +52,10 @@ pub use provider::{
 pub use reply::ReplyPart;
 pub use routing::RoutingAgentProvider;
 pub use transcript::{
-    FormatProblem, Session, SessionEvent, SessionEventKind, ToolCall, ToolClass, ToolResult,
-    Transcript, TranscriptRead, TranscriptTurn, codex_rollout_fingerprint, codex_rollout_path,
-    read_codex_rollout, read_transcript, transcript_fingerprint,
+    FormatProblem, Session, SessionEvent, SessionEventKind, SessionRead, ToolCall, ToolClass,
+    ToolResult, Transcript, TranscriptRead, TranscriptTurn, codex_rollout_fingerprint,
+    codex_rollout_path, read_claude_session, read_codex_rollout, read_transcript,
+    transcript_fingerprint,
 };
 pub use usage::{Cost, TokenCounts, TokenUsage};
 

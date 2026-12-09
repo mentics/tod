@@ -99,7 +99,10 @@ wherever the file is. (Design: "Agent platforms".)
 1.2 **Claude reader.** Extend `transcript/claude.rs` to fill the model:
    tool results joined to their calls by id, `is_error`, byte size, usage
    from each assistant record, compaction records, subagent sidechains
-   attached to the call that started them.
+   attached to the call that started them. Claude repeats an API response's
+   usage across content blocks, so count the latest reported usage once per
+   message ID. Match subagent logs through the launching tool result's
+   `agentId` and preserve unlinked logs with a format problem.
 1.3 **Codex reader.** Extend the existing `transcript/codex.rs` for
    `rollout-*.jsonl`: the `session_meta` record gives the session id; map
    function calls, their outputs, reasoning and token counts. Read real
