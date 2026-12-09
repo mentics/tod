@@ -234,3 +234,45 @@ fn attribution_schema_migrates_and_keeps_old_lessons() {
         |row| row.get::<_, bool>(0),
     ).unwrap());
 }
+
+#[test]
+fn needs_attribution_includes_both_reviewers_and_excludes_noise_and_decided_lessons() {
+    use crate::conversation::{ConversationRepo, Focus, ProtocolKind};
+    use crate::review::Reviewer;
+    let (conn, node) = setup();
+    let repo = ConversationRepo::new(&conn);
+    let review = || repo.create(Focus::Node(node), ProtocolKind::Review, None, None, None).unwrap().id;
+    let lead = review();
+    let risk = review();
+    let later = review();
+    repo.set_reviewer(lead, Reviewer::Main, None).unwrap();
+    repo.set_reviewer(risk, Reviewer::Risk, Some(lead)).unwrap();
+    let add = |conversation, path: &str, origin: Option<&str>, cause: Option<&str>| {
+        record(&conn, &NewLesson {
+            node_id: node,
+            source: SOURCE_REVIEW.into(),
+            conversation_id: Some(conversation),
+            category: CATEGORY_APP_SHOULD_HANDLE.into(),
+            target: path.into(),
+            summary: path.into(),
+            attribution: Attribution {
+                origin_phase: origin.map(str::to_owned),
+                cause: cause.map(str::to_owned),
+                ..Default::default()
+            },
+            ..Default::default()
+        }).unwrap().id
+    };
+    let main_finding = add(lead, "z.rs", None, None);
+    let risk_finding = add(risk, "a.rs", None, None);
+    let later_finding = add(later, "b.rs", None, None);
+    add(lead, "c.rs", None, Some("noise"));
+    add(risk, "d.rs", Some("fix"), Some("fixer_regression"));
+    let declined = add(risk, "e.rs", None, None);
+    conn.execute("UPDATE improvement_lessons SET status = 'declined' WHERE id = ?1",
+                 [uuid_to_blob(declined)]).unwrap();
+    let ids = |round| needs_attribution(&conn, node, round).unwrap().into_iter().map(|lesson| lesson.id).collect::<Vec<_>>();
+    assert_eq!(ids(lead), [risk_finding, main_finding]);
+    assert_eq!(ids(later), [later_finding]);
+    assert!(needs_attribution(&conn, Uuid::new_v4(), lead).unwrap().is_empty());
+}

@@ -372,6 +372,23 @@ pub fn list(conn: &Connection, status: Option<&str>, source: Option<&str>) -> Re
     Ok(rows)
 }
 
+/// Legitimate review lessons of the round led by `round` whose origin
+/// still needs a decision. Both reviewers' conversations share the queue.
+pub fn needs_attribution(conn: &Connection, node: Uuid, round: Uuid) -> Result<Vec<Lesson>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM improvement_lessons
+         WHERE node_id = ?1 AND source = 'review' AND origin_phase IS NULL
+           AND cause IS NOT 'noise' AND status != 'declined'
+           AND (conversation_id = ?2 OR conversation_id IN (
+               SELECT id FROM conversations WHERE review_round = ?2
+           ))
+         ORDER BY target, created_at, id"
+    ))?;
+    let rows = stmt.query_map(params![uuid_to_blob(node), uuid_to_blob(round)], lesson_of)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
 /// The lesson `raw` names: the start of its id (at least 4 characters).
 pub fn resolve(conn: &Connection, raw: &str) -> Result<Uuid> {
     let raw = raw.trim().to_ascii_lowercase().replace('-', "");

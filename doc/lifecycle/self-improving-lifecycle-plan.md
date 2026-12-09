@@ -251,7 +251,9 @@ decided without a model. (Design: section 1 and its table.)
    undecided with the reason. A GitHub read records one outside lesson per
    finding and a miss by review in the same transaction, ready for `learn`.
 3.4 **What is left for the model.** `lessons::needs_attribution(node, round)`
-   lists lessons with no origin. Item 4 consumes it.
+   lists lessons with no origin. The lead conversation identifies the round,
+   including its risk reviewer. Noise and declined lessons are terminal.
+   Item 4 consumes the query.
 3.5 **Existing writers.** `record_dispute_lesson`, send-backs, quick-fix
    escalations and incidents fill `origin_phase`, `platform` and
    `context_version` where they know them.
