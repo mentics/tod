@@ -374,7 +374,10 @@ works from those. (Design: section 2.)
 6.1 **Tables.** `improvement_patterns` (target, cause, title, platforms,
    status `open`/`addressed`/`resolved`/`declined`, first and last case) and
    `improvement_lessons.pattern_id`. Cost and node count are computed over
-   `pattern_window_days`, never stored.
+   `pattern_window_days`, never stored. Schema v136 scopes a shared
+   pattern to the slices with a linked lesson. The lesson link records
+   membership in its journey, and pattern changes journal to each member
+   task.
 6.2 **Matching.** `tod_store::patterns::assign(lesson)`: a normalized target
    (a path, a fragment name, a check, a lookup key) and the cause give the
    pattern; same target and cause is the same pattern, with no model. A

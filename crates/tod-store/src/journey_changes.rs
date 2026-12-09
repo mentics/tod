@@ -515,6 +515,23 @@ pub fn lesson_misses_triggers_sql() -> String {
 }
 
 /// Outside findings and their source read outcomes, journaled by node.
+pub fn patterns_triggers_sql() -> String {
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS trg_journey_improvement_patterns_update
+         AFTER UPDATE ON improvement_patterns BEGIN
+            INSERT INTO journey_changes (node_id, tbl, row_id, op, at)
+            SELECT DISTINCT node_id, 'improvement_patterns', hex(NEW.id), 'update', {NOW}
+            FROM improvement_lessons WHERE pattern_id = NEW.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS trg_journey_improvement_patterns_delete
+         BEFORE DELETE ON improvement_patterns BEGIN
+            INSERT INTO journey_changes (node_id, tbl, row_id, op, at)
+            SELECT DISTINCT node_id, 'improvement_patterns', hex(OLD.id), 'delete', {NOW}
+            FROM improvement_lessons WHERE pattern_id = OLD.id;
+         END;"
+    )
+}
+
 pub fn session_profile_triggers_sql() -> String {
     optional_node_triggers("session_profiles")
 }

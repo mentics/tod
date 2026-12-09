@@ -146,6 +146,7 @@ pub const SYNCED_TABLES: &[&str] = &[
     "node_suggestions",
     "node_blocks",
     "node_quick_fixes",
+    "improvement_patterns",
     "improvement_lessons",
     "lesson_misses",
     "outside_findings",
@@ -395,7 +396,9 @@ pub(crate) fn owner_expr(table: &str, columns: &[String], prefix: &str, schema: 
 
 /// Tables whose rows belong to no node; [`owner_expr`] gives them `NULL` by
 /// design, and a node's slice decides on them separately.
-pub(crate) const UNOWNED_TABLES: &[&str] = &["lists", "media_assets", "context_versions", "context_version_parts"];
+pub(crate) const UNOWNED_TABLES: &[&str] = &[
+    "lists", "media_assets", "context_versions", "context_version_parts", crate::patterns::TABLE,
+];
 
 /// Creates the log tables and (re)creates every sync trigger from the live
 /// schema. Idempotent; run by the migration and on every open.

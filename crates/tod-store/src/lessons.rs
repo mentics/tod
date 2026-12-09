@@ -222,6 +222,7 @@ pub struct Lesson {
     /// The process-review node that took it in.
     pub run_node_id: Option<Uuid>,
     pub grouped_at: Option<i64>,
+    pub pattern_id: Option<Uuid>,
     #[serde(flatten)]
     pub attribution: Attribution,
 }
@@ -258,7 +259,7 @@ const ATTRIBUTION_COLUMNS: &str = "origin_phase, cause, platform, model, context
 const COLUMNS: &str = "id, node_id, source, decision_id, conversation_id, send_back_id, incident_id, category,
     target, summary, user_quote, status, applied_ref, created_at, updated_at, event_key, run_node_id, grouped_at,
     origin_phase, cause, platform, model, context_version, review_finding_id, outside_finding_id, cost_tokens,
-    cost_turns, urgent, backfill, era, run_id, attribution_reason";
+    cost_turns, urgent, backfill, era, run_id, attribution_reason, pattern_id";
 
 fn blob_opt(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Uuid>> {
     row.get::<_, Option<Vec<u8>>>(i)?.map(|b| blob_to_uuid_sql(&b)).transpose()
@@ -284,6 +285,7 @@ fn lesson_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Lesson> {
         event_key: row.get(15)?,
         run_node_id: blob_opt(row, 16)?,
         grouped_at: row.get(17)?,
+        pattern_id: blob_opt(row, 32)?,
         attribution: Attribution {
             origin_phase: row.get(18)?,
             cause: row.get(19)?,

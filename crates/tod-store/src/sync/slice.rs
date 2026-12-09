@@ -141,6 +141,10 @@ impl Scope {
             _ => return Ok(false),
         };
         Ok(match table {
+            crate::patterns::TABLE => conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM improvement_lessons WHERE node_id = ?1 AND pattern_id = ?2)",
+                rusqlite::params![self.node.as_bytes().to_vec(), id], |r| r.get(0),
+            )?,
             "lists" => self.lists.iter().any(|l| l.as_bytes()[..] == id[..]),
             "media_assets" => conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM node_media_links WHERE node_id = ?1 AND media_id = ?2)",
@@ -157,6 +161,9 @@ impl Scope {
         let node = blob(&self.node);
         match table {
             table if crate::context_versions::CATALOG_TABLES.contains(&table) => "1".into(),
+            crate::patterns::TABLE => format!(
+                "r.id IN (SELECT pattern_id FROM {schema}improvement_lessons WHERE node_id = {node})"
+            ),
             "lists" => format!("r.id IN ({})", blob_list(self.lists.iter())),
             "media_assets" => format!("r.id IN (SELECT media_id FROM {schema}node_media_links WHERE node_id = {node})"),
             _ => {
@@ -468,7 +475,9 @@ fn referenced_outside(
         };
         let owner = owner.map(|b| Uuid::from_slice(&b)).transpose()?;
         let key = decode_row(&key_json)?;
-        if scope.admits(conn, &fk.parent, owner, &key)? {
+        // A pattern can move into the slice when its first in-scope
+        // lesson links it, long after the pattern's insert event.
+        if fk.parent != crate::patterns::TABLE && scope.admits(conn, &fk.parent, owner, &key)? {
             continue;
         }
         if !brought.insert((fk.parent.clone(), key_json)) {

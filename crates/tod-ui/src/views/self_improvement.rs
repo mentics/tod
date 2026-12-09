@@ -913,6 +913,7 @@ mod tests {
 
     fn lesson(status: &str, applied_ref: &str) -> Lesson {
         Lesson {
+            pattern_id: None,
             attribution: Default::default(),
             id: Uuid::new_v4(),
             node_id: Uuid::new_v4(),

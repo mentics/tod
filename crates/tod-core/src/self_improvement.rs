@@ -255,6 +255,7 @@ mod tests {
 
     fn lesson(status: &str, run: Option<Uuid>, applied_ref: &str, at: i64) -> Lesson {
         Lesson {
+            pattern_id: None,
             attribution: Default::default(),
             id: Uuid::new_v4(),
             node_id: Uuid::new_v4(),

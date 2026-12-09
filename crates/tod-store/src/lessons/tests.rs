@@ -208,6 +208,8 @@ fn attribution_schema_migrates_and_keeps_old_lessons() {
     let (conn, node) = setup();
     conn.execute_batch(
         "DROP TABLE lesson_misses;
+         DROP TABLE efficiency_cases;
+         DROP TABLE improvement_patterns;
          DROP TABLE improvement_lessons;
          CREATE TABLE improvement_lessons (
              id BLOB PRIMARY KEY, node_id BLOB NOT NULL REFERENCES nodes(id),
@@ -230,6 +232,7 @@ fn attribution_schema_migrates_and_keeps_old_lessons() {
     for _ in 0..2 {
         let tx = conn.unchecked_transaction().unwrap();
         ensure_attribution_schema(&tx).unwrap();
+        crate::patterns::ensure_schema(&tx).unwrap();
         tx.commit().unwrap();
     }
     let old = by_event(&conn, "old-event").unwrap().unwrap();
