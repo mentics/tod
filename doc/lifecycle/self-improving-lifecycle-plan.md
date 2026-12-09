@@ -424,7 +424,10 @@ see earlier ones, and growth is capped by a check. (Design: sections 3, 4.)
    were its evidence, mechanism (`check`, `context`, `trigger`, `rule`,
    `consolidation`, `code`), why no stronger mechanism fits, expected measure
    and direction, tokens and rules added or removed, commit, context version
-   after, verdict (empty until item 12), run node.
+   after, verdict (empty until item 12), run node. Schema v139 stores
+   signed token and rule deltas. They stay empty until measured. The run
+   owns each row and journals the change. Slices copy a referenced pattern
+   once even when several ledger rows cite it.
 7.2 **Recording.** `tod-cli improve change record --pattern <ID> --target
    <PATH> --mechanism <M> --stronger-ruled-out <TEXT> --expects <TEXT>
    [--contradicts <CHANGE> --reconciled <TEXT>]`, in a process-review session

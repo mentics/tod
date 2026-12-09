@@ -378,9 +378,16 @@ fn close_references(conn: &Connection) -> Result<()> {
                     "INSERT OR IGNORE INTO main.{qt} ({names}) SELECT {names} FROM src.{qt} WHERE {clause}",
                     qt = quote(&fk.parent)
                 ),
-                params_from_iter(values),
+                params_from_iter(values.iter()),
             )?;
-            if copied == 0 {
+            // Two missing edges in this batch can point at the same row.
+            // The first one already copied it before the second reaches here.
+            let present = copied != 0 || conn.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM main.{} WHERE {clause})", quote(&fk.parent)),
+                params_from_iter(values.iter()),
+                |r| r.get(0),
+            )?;
+            if !present {
                 bail!(
                     "{table} (rowid {rowid}) references a {} row the user's database does not have",
                     fk.parent
