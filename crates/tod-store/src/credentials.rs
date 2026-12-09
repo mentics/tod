@@ -28,6 +28,10 @@ pub enum CredentialKind {
     /// Claude Code agents in autonomous nodes' cloud sandboxes. Not in
     /// [`CredentialKind::ALL`]: no agent reads it through `tod-cli secrets`.
     ClaudeOauthToken,
+    /// Project API key used by the cloud proxy. Never exposed by `tod-cli secrets`.
+    CodexCloudApiKey,
+    /// ChatGPT-backed Codex personal access token for cloud VMs.
+    CodexCloudSubscription,
 }
 
 impl CredentialKind {
@@ -49,6 +53,8 @@ impl CredentialKind {
             Self::GithubToken => "GitHub token",
             Self::BlaxelApiKey => "Blaxel API key",
             Self::ClaudeOauthToken => "Claude subscription token",
+            Self::CodexCloudApiKey => "Codex cloud API key",
+            Self::CodexCloudSubscription => "Codex cloud subscription token",
         }
     }
 
@@ -58,6 +64,8 @@ impl CredentialKind {
             Self::GithubToken => "github_token",
             Self::BlaxelApiKey => "blaxel_api_key",
             Self::ClaudeOauthToken => "claude_oauth_token",
+            Self::CodexCloudApiKey => "codex_cloud_api_key",
+            Self::CodexCloudSubscription => "codex_cloud_subscription",
         }
     }
 
@@ -67,6 +75,8 @@ impl CredentialKind {
             Self::GithubToken => "github_token.enc",
             Self::BlaxelApiKey => "blaxel_api_key.enc",
             Self::ClaudeOauthToken => "claude_oauth_token.enc",
+            Self::CodexCloudApiKey => "codex_cloud_api_key.enc",
+            Self::CodexCloudSubscription => "codex_cloud_subscription.enc",
         }
     }
 
@@ -77,8 +87,20 @@ impl CredentialKind {
             Self::BlaxelApiKey => Some("BL_API_KEY"),
             // What Claude Code itself reads.
             Self::ClaudeOauthToken => Some("CLAUDE_CODE_OAUTH_TOKEN"),
+            Self::CodexCloudApiKey => None,
+            Self::CodexCloudSubscription => None,
         }
     }
+}
+
+/// Codex hydrates this account metadata from the PAT's whoami endpoint
+/// before using it. Keep the identifiers with the secret to check replacements
+/// even when the old token has expired.
+#[derive(Deserialize, Serialize)]
+struct CodexCloudSubscription {
+    token: String,
+    chatgpt_user_id: String,
+    chatgpt_account_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +203,60 @@ impl CredentialStore {
             .filter(|value| !value.is_empty())
     }
 
+    pub fn codex_cloud_subscription_token(&self) -> Option<String> {
+        self.codex_cloud_subscription().map(|subscription| subscription.token)
+    }
+
+    fn codex_cloud_subscription(&self) -> Option<CodexCloudSubscription> {
+        serde_json::from_str(&self.get(CredentialKind::CodexCloudSubscription)?).ok()
+    }
+
+    pub fn set_codex_cloud_subscription(&self, token: &str) -> Result<CredentialBackend> {
+        use anyhow::{Context, ensure};
+        #[derive(Deserialize)]
+        struct Account {
+            chatgpt_user_id: String,
+            chatgpt_account_id: String,
+        }
+
+        let token = token.trim();
+        ensure!(
+            token.starts_with("at-") && token.len() > 3 && !token.chars().any(|ch| ch.is_whitespace() || ch.is_control()),
+            "Enter a Codex personal access token starting with at-"
+        );
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(20)))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build().into();
+        let mut response = agent.get("https://auth.openai.com/api/accounts/v1/user-auth-credential/whoami")
+            .header("Authorization", format!("Bearer {token}"))
+            .call().context("Could not verify the Codex subscription token")?;
+        ensure!(response.status().is_success(), "OpenAI rejected the Codex subscription token ({})", response.status());
+        let account: Account = response.body_mut().read_json().context("Read the Codex subscription account")?;
+        self.store_codex_cloud_subscription(CodexCloudSubscription {
+            token: token.to_string(),
+            chatgpt_user_id: account.chatgpt_user_id,
+            chatgpt_account_id: account.chatgpt_account_id,
+        })
+    }
+
+    fn store_codex_cloud_subscription(&self, subscription: CodexCloudSubscription) -> Result<CredentialBackend> {
+        anyhow::ensure!(
+            !subscription.chatgpt_account_id.is_empty() && !subscription.chatgpt_user_id.is_empty(),
+            "The Codex subscription token did not identify a ChatGPT account"
+        );
+        if let Some(previous) = self.codex_cloud_subscription() {
+            anyhow::ensure!(
+                previous.chatgpt_user_id == subscription.chatgpt_user_id
+                    && previous.chatgpt_account_id == subscription.chatgpt_account_id,
+                "Use a replacement token for the same ChatGPT user and workspace. To switch accounts, clear the current token first."
+            );
+        }
+        let secret = serde_json::to_string(&subscription)?;
+        Ok(self.set(CredentialKind::CodexCloudSubscription, &secret)?)
+    }
+
     /// Why the OS keyring could not be read for `kind`, when it could not
     /// (access denied, locked, no service): a credential stored there then
     /// looks missing. `None` when it read fine, held nothing, or is not used
@@ -228,7 +304,7 @@ impl CredentialStore {
         }
     }
 
-    fn touch_changed(&self) -> Result<i64, CredentialError> {
+    pub(crate) fn touch_changed(&self) -> Result<i64, CredentialError> {
         let now = crate::outline::uuid_blob::now_ms();
         fs::create_dir_all(&self.credentials_dir).map_err(|err| {
             CredentialError::Message(format!("create credentials dir {}: {err}", self.credentials_dir.display()))
@@ -701,8 +777,28 @@ mod tests {
         fn drop(&mut self) {
             let _ = self.store.delete(CredentialKind::LinearApiKey);
             let _ = self.store.delete(CredentialKind::GithubToken);
+            let _ = self.store.delete(CredentialKind::CodexCloudSubscription);
             let _ = fs::remove_dir_all(&self.store.credentials_dir);
         }
+    }
+
+    #[test]
+    fn codex_subscription_rotation_preserves_account_and_rejects_another_workspace() {
+        let mut isolated = IsolatedStore::new();
+        isolated.store.file_only_setting = true;
+        let store = &isolated.store;
+        let credential = |token: &str, workspace: &str| CodexCloudSubscription {
+            token: token.into(),
+            chatgpt_user_id: "fixture-user".into(),
+            chatgpt_account_id: workspace.into(),
+        };
+        store.store_codex_cloud_subscription(credential("at-first", "workspace-a")).unwrap();
+        store.store_codex_cloud_subscription(credential("at-second", "workspace-a")).unwrap();
+        assert!(store.store_codex_cloud_subscription(credential("at-other", "workspace-b")).is_err());
+        assert_eq!(store.codex_cloud_subscription_token().as_deref(), Some("at-second"));
+        assert!(CredentialKind::from_name("codex_cloud_subscription").is_none());
+        store.delete(CredentialKind::CodexCloudSubscription).unwrap();
+        assert!(store.codex_cloud_subscription_token().is_none());
     }
 
     #[test]

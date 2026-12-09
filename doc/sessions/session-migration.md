@@ -11,8 +11,10 @@ capability's "Runs in"). This is how a stopped session moves from one of
 those places to another and picks up where it left off. The next Send, or the
 terminal handoff, resumes the same session id in the new place.
 
-Scope: Claude sessions. Cursor keeps its sessions somewhere else, which has
-not been looked into (see [Open questions](#open-questions)).
+The file layout and examples below describe Claude. Codex support uses its
+dated rollout files and the same node mirror. See the
+[cloud VM parity checklist](../cloud-sandboxes/codex-parity.md) for coverage
+and live verification status. Cursor sessions are outside the transfer path.
 
 ## What moves and what doesn't
 

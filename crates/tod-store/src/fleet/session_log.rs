@@ -1,4 +1,4 @@
-//! Keeping an interactive cloud sandbox's Claude session logs across the
+//! Keeping an interactive cloud sandbox's Claude and Codex session logs across the
 //! sandbox being recreated (a changed credential, a lost sandbox).
 //!
 //! Claude writes each session to
@@ -17,7 +17,9 @@
 //! supervisor (`tod-supervisor`'s transcripts); this is the interactive
 //! counterpart, driven by the app.
 //!
-//! Everything here blocks on the network: never on the UI thread.
+//! Codex uses its dated rollout filename, represented in the mirror by
+//! `codex-<timestamp>__<thread id>.jsonl`.
+//! Remote transfers block on the network and run off the UI thread.
 
 use super::sandbox::SandboxExec;
 use anyhow::{Context, Result, bail};
@@ -25,6 +27,7 @@ use base64::Engine;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use tod_agent::{AgentPlatform, codex_rollout};
 
 const SEPARATOR: &str = "__";
 
@@ -80,27 +83,42 @@ pub trait Remote {
 
 /// Copies what each sandbox log has beyond its local copy. The bytes copied.
 pub fn pull(remote: &dyn Remote, local: &Path) -> Result<u64> {
+    pull_matching(remote, local, |_| true)
+}
+
+fn pull_claude(remote: &dyn Remote, local: &Path) -> Result<u64> {
+    pull_matching(remote, local, |log| !codex_rollout::is_project(&log.project))
+}
+
+fn pull_matching(remote: &dyn Remote, local: &Path, keep: impl Fn(&RemoteLog) -> bool) -> Result<u64> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut copied = 0;
-    for log in remote.list()? {
+    for log in remote.list()?.into_iter().filter(keep) {
         let Some(name) = file_name(&log.project, &log.session) else { continue };
         let path = local.join(name);
         let have = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         if log.size <= have {
             continue;
         }
-        let mut bytes = remote.read_from(&log.project, &log.session, have)?;
-        // Only complete lines: a line still being written is taken next time.
-        match bytes.iter().rposition(|b| *b == b'\n') {
-            Some(end) => bytes.truncate(end + 1),
-            None => continue,
-        }
-        std::fs::create_dir_all(local)?;
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
-        file.write_all(&bytes)?;
-        copied += bytes.len() as u64;
+        let bytes = if have > 0 && codex_rollout::is_project(&log.project) {
+            let incoming = remote.read_from(&log.project, &log.session, 0)?;
+            let existing = std::fs::read(&path)?;
+            anyhow::ensure!(incoming.starts_with(&existing), "Codex session {} has diverged from its retained copy", log.session);
+            incoming[existing.len()..].to_vec()
+        } else {
+            remote.read_from(&log.project, &log.session, have)?
+        };
+        copied += append_lines(&path, &bytes)?;
     }
     Ok(copied)
+}
+
+fn append_lines(path: &Path, bytes: &[u8]) -> Result<u64> {
+    let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') else { return Ok(0) };
+    std::fs::create_dir_all(path.parent().context("session log path has no directory")?)?;
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    file.write_all(&bytes[..=end])?;
+    Ok((end + 1) as u64)
 }
 
 /// Copies each local log the sandbox lacks, or has shorter, back into it.
@@ -142,6 +160,13 @@ pub fn restore_with(remote: &dyn Remote, local: &Path, progress: &mut dyn FnMut(
             continue;
         }
         let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+        if held > 0 && codex_rollout::is_project(&project) {
+            let existing = remote.read_from(&project, &session, 0)?;
+            if existing.starts_with(&bytes) {
+                continue;
+            }
+            anyhow::ensure!(bytes.starts_with(&existing), "Codex session {session} has diverged from its retained copy");
+        }
         progress(&format!("sending session log {} of {total} ({} KB)", n + 1, size / 1024));
         let one = std::time::Instant::now();
         remote
@@ -184,6 +209,7 @@ impl SandboxRemote {
     }
 }
 
+const CODEX_HOME: &str = r#"d="${CODEX_HOME:-$HOME/.codex}""#;
 const PROJECTS: &str = r#"d="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects""#;
 /// The most raw bytes sent in one command (base64 makes it a third more, and
 /// one argument is limited to 128 KiB).
@@ -194,16 +220,32 @@ const CHUNK: usize = 48 * 1024;
 const CHUNK: usize = 16 * 1024;
 
 fn list_script() -> String {
-    format!(r#"{PROJECTS}; for f in "$d"/*/*.jsonl; do [ -f "$f" ] && echo "$(wc -c < "$f") $f"; done; exit 0"#)
+    format!(r#"{PROJECTS}; for f in "$d"/*/*.jsonl; do [ -f "$f" ] && echo "$(wc -c < "$f") $f"; done
+{CODEX_HOME}; for f in "$d"/sessions/*/*/*/rollout-*.jsonl; do
+    [ -f "$f" ] && echo "codex $(wc -c < "$f") $f"
+done; exit 0"#)
 }
 
 /// `size path` lines from [`list_script`].
 fn parse_listing(out: &str) -> Vec<RemoteLog> {
     out.lines()
         .filter_map(|line| {
-            let (size, path) = line.trim().split_once(' ')?;
+            let (codex, line) = match line.strip_prefix("codex ") {
+                Some(line) => (true, line.trim()),
+                None => (false, line.trim()),
+            };
+            let (size, path) = line.split_once(' ')?;
             let size: u64 = size.trim().parse().ok()?;
-            let mut parts = path.trim().rsplit('/');
+            let path = path.trim();
+            if codex {
+                let (project, session) = codex_rollout::key(path.rsplit('/').next()?)?;
+                let relative = codex_rollout::relative_path(&project, session)?;
+                if path.strip_suffix(&relative)?.ends_with('/') {
+                    return Some(RemoteLog { project, session: session.into(), size });
+                }
+                return None;
+            }
+            let mut parts = path.rsplit('/');
             let session = parts.next()?.strip_suffix(".jsonl")?;
             let project = parts.next()?;
             file_name(project, session)?;
@@ -219,35 +261,40 @@ fn sh_list(run: Run) -> Result<Vec<RemoteLog>> {
     Ok(parse_listing(&String::from_utf8_lossy(&out)))
 }
 
+/// Shell paths are formed from validated names and passed as positional arguments.
+fn remote_path(project: &str, session: &str) -> Result<(&'static str, String)> {
+    file_name(project, session).context("not a session log name")?;
+    if codex_rollout::is_project(project) {
+        let relative = codex_rollout::relative_path(project, session).context("not a Codex rollout name")?;
+        Ok((CODEX_HOME, relative))
+    } else {
+        Ok((PROJECTS, format!("{project}/{session}.jsonl")))
+    }
+}
+
 fn sh_read_from(run: Run, project: &str, session: &str, offset: u64) -> Result<Vec<u8>> {
-    let script = format!(r#"{PROJECTS}; tail -c +"$(( $1 + 1 ))" "$d/$2/$3.jsonl""#);
-    run(&script, &[&offset.to_string(), project, session])
+    let (base, relative) = remote_path(project, session)?;
+    let script = format!(r#"{base}; tail -c +"$(( $1 + 1 ))" "$d/$2""#);
+    run(&script, &[&offset.to_string(), &relative])
 }
 
 fn sh_write(run: Run, project: &str, session: &str, bytes: &[u8]) -> Result<()> {
+    let (base, relative) = remote_path(project, session)?;
+    let script = format!(r#"{base}; f="$d/$1"; mkdir -p "${{f%/*}}" && : > "$f.restoring""#);
+    run(&script, &[&relative])?;
     // Into a file of its own first, so a cut-off copy is never a log.
-    for (n, chunk) in bytes.chunks(CHUNK).enumerate() {
+    for chunk in bytes.chunks(CHUNK) {
         let encoded = base64::engine::general_purpose::STANDARD.encode(chunk);
-        let redirect = if n == 0 { ">" } else { ">>" };
-        let script = format!(
-            r#"{PROJECTS}; mkdir -p "$d/$1" && printf %s "$3" | base64 -d {redirect} "$d/$1/$2.jsonl.restoring""#
-        );
-        run(&script, &[project, session, &encoded])?;
+        let script = format!(r#"{base}; printf %s "$2" | base64 -d >> "$d/$1.restoring""#);
+        run(&script, &[&relative, &encoded])?;
     }
-    let script = format!(
-        r#"{PROJECTS}; if [ -f "$d/$1/$2.jsonl.restoring" ]; then mv "$d/$1/$2.jsonl.restoring" "$d/$1/$2.jsonl"; else : > "$d/$1/$2.jsonl"; fi"#
-    );
-    run(&script, &[project, session])?;
+    let script = format!(r#"{base}; mv "$d/$1.restoring" "$d/$1""#);
+    run(&script, &[&relative])?;
     Ok(())
 }
 
-/// Sends a log as one compressed upload: one command to make the project
-/// directory and say where it is (`$CLAUDE_CONFIG_DIR` is the sandbox's, not
-/// ours), then `upload` of the whole file, which the sandbox side moves into
-/// place at once. A log is JSON lines and compresses about ten to one, and the
-/// upload is bandwidth-bound, so that is what matters: the chunked
-/// [`sh_write`] sent every 48 KB as its own process and relay call (about 21
-/// calls per MB, base64 on top), and took minutes for a few large logs.
+/// Sends a log in one compressed upload. The sandbox resolves the provider's
+/// directory and moves the uploaded file into place atomically.
 fn write_compressed(
     run: Run,
     upload: &dyn Fn(&str, &[u8]) -> Result<()>,
@@ -255,13 +302,12 @@ fn write_compressed(
     session: &str,
     bytes: &[u8],
 ) -> Result<()> {
-    let script = format!(r#"{PROJECTS}; mkdir -p "$d/$1" && printf %s "$d/$1""#);
-    let dir = run(&script, &[project])?;
-    let dir = String::from_utf8_lossy(&dir).trim().to_string();
-    if !dir.starts_with('/') {
-        bail!("the sandbox's session directory for {project} came back as {dir:?}, not an absolute path");
-    }
-    upload(&format!("{dir}/{session}.jsonl"), bytes).with_context(|| format!("send session log {session}"))
+    let (base, relative) = remote_path(project, session)?;
+    let script = format!(r#"{base}; f="$d/$1"; mkdir -p "${{f%/*}}" && printf %s "$f""#);
+    let path = run(&script, &[&relative])?;
+    let path = String::from_utf8(path)?;
+    anyhow::ensure!(path.starts_with('/'), "the sandbox's session path for {session} is not an absolute path: {path:?}");
+    upload(&path, bytes).with_context(|| format!("send session log {session}"))
 }
 
 impl Remote for SandboxRemote {
@@ -276,7 +322,7 @@ impl Remote for SandboxRemote {
     fn write(&self, project: &str, session: &str, bytes: &[u8]) -> Result<()> {
         write_compressed(
             &|script, args| self.sh(script, args),
-            &|path, bytes| self.exec.upload_compressed(path, bytes, "0644"),
+            &|path, bytes| self.exec.upload_compressed(path, bytes, if codex_rollout::is_project(project) { "0600" } else { "0644" }),
             project,
             session,
             bytes,
@@ -323,6 +369,7 @@ impl Remote for ContainerRemote {
 /// else `~/.claude`) or one given.
 pub struct HostRemote {
     projects: PathBuf,
+    codex_home: Option<PathBuf>,
 }
 
 impl HostRemote {
@@ -331,16 +378,20 @@ impl HostRemote {
             Some(dir) => PathBuf::from(dir),
             None => dirs::home_dir().context("no home directory")?.join(".claude"),
         };
-        Ok(Self::at(base))
+        Ok(Self { codex_home: codex_rollout::home(), ..Self::at(base) })
     }
 
     /// Logs under `<claude_dir>/projects`.
     pub fn at(claude_dir: impl Into<PathBuf>) -> Self {
-        Self { projects: claude_dir.into().join("projects") }
+        Self { projects: claude_dir.into().join("projects"), codex_home: None }
     }
 
     fn path(&self, project: &str, session: &str) -> Result<PathBuf> {
         file_name(project, session).context("not a session log name")?;
+        if codex_rollout::is_project(project) {
+            let relative = codex_rollout::relative_path(project, session).context("not a Codex rollout name")?;
+            return Ok(self.codex_home.as_ref().context("no Codex home directory")?.join(relative));
+        }
         Ok(self.projects.join(project).join(format!("{session}.jsonl")))
     }
 }
@@ -348,8 +399,16 @@ impl HostRemote {
 impl Remote for HostRemote {
     fn list(&self) -> Result<Vec<RemoteLog>> {
         let mut logs = Vec::new();
-        let Ok(projects) = std::fs::read_dir(&self.projects) else { return Ok(logs) };
-        for project in projects.flatten() {
+        if let Some(home) = &self.codex_home {
+            for path in codex_rollout::active_paths(home) {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if let Some((project, session)) = codex_rollout::key(&name) {
+                    let size = path.metadata().map(|m| m.len()).unwrap_or(0);
+                    logs.push(RemoteLog { project, session: session.into(), size });
+                }
+            }
+        }
+        for project in std::fs::read_dir(&self.projects).into_iter().flatten().flatten() {
             let Ok(files) = std::fs::read_dir(project.path()) else { continue };
             for file in files.flatten() {
                 let name = file.file_name().to_string_lossy().into_owned();
@@ -397,6 +456,36 @@ impl MirrorRemote {
     pub fn new(data_root: &Path, node_id: &str) -> Self {
         Self { dir: local_dir(data_root, node_id) }
     }
+}
+
+/// The newest retained Codex rollout for this node and thread.
+pub fn codex_mirror_path(root: &Path, node: &str, session: &str) -> Option<PathBuf> {
+    let mirror = MirrorRemote::new(root, node);
+    let log = mirror.list().ok()?.into_iter().filter(|log| {
+        log.session == session && codex_rollout::is_project(&log.project)
+    }).max_by_key(|log| log.size)?;
+    Some(mirror.dir.join(file_name(&log.project, session)?))
+}
+
+/// Cache a Codex rollout fetched from the supervisor's transcript store.
+pub fn keep_codex_copy(root: &Path, node: &str, name: &str, bytes: &[u8]) -> Result<()> {
+    let (project, session) = name.split_once(SEPARATOR).context("not a transcript name")?;
+    codex_rollout::relative_path(project, session).context("not a Codex rollout name")?;
+    let path = local_dir(root, node).join(file_name(project, session).context("not a session log name")?);
+    let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') else { return Ok(()) };
+    let bytes = &bytes[..=end];
+    let existing = match std::fs::read(&path) {
+        Ok(existing) => existing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    if existing.starts_with(bytes) {
+        return Ok(());
+    }
+    anyhow::ensure!(bytes.starts_with(&existing), "Codex session {session} has diverged from its retained copy");
+    append_lines(&path, &bytes[existing.len()..])?;
+    Ok(())
 }
 
 impl Remote for MirrorRemote {
@@ -449,7 +538,7 @@ pub fn ensure_session(
     for source in sources {
         match source.list() {
             Ok(logs) => {
-                let size = logs.iter().filter(|l| l.session == session).map(|l| l.size).max().unwrap_or(0);
+                let size = logs.iter().filter(|l| l.session == session && !codex_rollout::is_project(&l.project)).map(|l| l.size).max().unwrap_or(0);
                 if size > best.map_or(0, |(_, s)| s) {
                     best = Some((*source, size));
                 }
@@ -469,6 +558,73 @@ pub fn ensure_session(
     Ok(held > 0)
 }
 
+/// Bring a session to the agent's next working directory. Codex looks up
+/// the thread by ID under its original dated rollout name.
+pub fn bring_to(
+    fleet: &super::FleetStore,
+    node: Option<uuid::Uuid>,
+    platform: AgentPlatform,
+    cwd: &super::workdir::Workdir,
+    session: &str,
+) -> Result<bool> {
+    use super::workdir::Workdir;
+    let host = HostRemote::new()?;
+    let mirror = node.map(|node| MirrorRemote::new(fleet.paths().root(), &node.to_string()));
+    let mut sources: Vec<&dyn Remote> = Vec::new();
+    if !matches!(cwd, Workdir::Host(_)) {
+        sources.push(&host);
+    }
+    sources.extend(mirror.iter().map(|mirror| mirror as &dyn Remote));
+    let bring = |target: &dyn Remote, cwd: &str| match platform {
+        AgentPlatform::Claude => ensure_session(target, &sources, session, &project_dir_name(cwd)),
+        AgentPlatform::OpenAi => ensure_codex_session(target, &sources, session),
+        _ => Ok(false),
+    };
+    match cwd {
+        Workdir::Host(path) => bring(&host, &path.to_string_lossy()),
+        Workdir::Sandbox { sandbox, path } => bring(&SandboxRemote::new(sandbox), path),
+        Workdir::Container { container, path } => bring(&ContainerRemote::new(container)?, path),
+    }
+}
+
+fn ensure_codex_session(target: &dyn Remote, sources: &[&dyn Remote], session: &str) -> Result<bool> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let newest = |remote: &dyn Remote| -> Result<Option<RemoteLog>> {
+        Ok(remote.list()?.into_iter().filter(|log| {
+            log.session == session && codex_rollout::is_project(&log.project)
+        }).max_by_key(|log| log.size))
+    };
+    let held = newest(target)?;
+    let mut best = None;
+    for source in sources {
+        if let Some(log) = newest(*source)?
+            && log.size > best.as_ref().map_or(0, |(_, log): &(_, RemoteLog)| log.size)
+        {
+            best = Some((*source, log));
+        }
+    }
+    let Some((source, log)) = best else {
+        return Ok(held.is_some_and(|held| held.size > 0));
+    };
+    if held.as_ref().is_some_and(|held| held.size >= log.size) {
+        return Ok(true);
+    }
+    let mut bytes = source.read_from(&log.project, session, 0)?;
+    let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else { return Ok(false) };
+    bytes.truncate(end + 1);
+    if let Some(held) = held {
+        let existing = target.read_from(&held.project, session, 0)?;
+        if existing.starts_with(&bytes) {
+            return Ok(true);
+        }
+        anyhow::ensure!(bytes.starts_with(&existing), "Codex session {session} has diverged between environments");
+        target.write(&held.project, session, &bytes)?;
+    } else {
+        target.write(&log.project, session, &bytes)?;
+    }
+    Ok(true)
+}
+
 /// Move one session's log from one environment to another for a node that is
 /// moving (`doc/agentd.md`, "Moving a node"): the whole log, complete lines
 /// only, written where `to_project` (the target's working directory, as
@@ -476,7 +632,7 @@ pub fn ensure_session(
 /// resumes there. `false` when `from` has no log for `session`. The copy
 /// there is replaced only if `from`'s is longer.
 pub fn transfer(from: &dyn Remote, to: &dyn Remote, session: &str, to_project: &str) -> Result<bool> {
-    let Some(log) = from.list()?.into_iter().filter(|l| l.session == session).max_by_key(|l| l.size) else {
+    let Some(log) = from.list()?.into_iter().filter(|l| l.session == session && !codex_rollout::is_project(&l.project)).max_by_key(|l| l.size) else {
         return Ok(false);
     };
     let held = to
@@ -496,9 +652,17 @@ pub fn transfer(from: &dyn Remote, to: &dyn Remote, session: &str, to_project: &
     Ok(true)
 }
 
-/// Copy `sandbox`'s session logs into `node_id`'s local copies.
+/// Copy `sandbox`'s Claude logs into `node_id`'s local copies.
 pub fn pull_node(data_root: &Path, node_id: &str, sandbox: &str) -> Result<u64> {
-    pull(&SandboxRemote::new(sandbox), &local_dir(data_root, node_id))
+    pull_claude(&SandboxRemote::new(sandbox), &local_dir(data_root, node_id))
+}
+
+/// Keep this node's Codex sessions before a credential refresh or sandbox upgrade.
+pub fn pull_node_for_fleet(fleet: &super::FleetStore, node: &str, sandbox: &str) -> Result<u64> {
+    let local = local_dir(fleet.paths().root(), node);
+    let remote = SandboxRemote::new(sandbox);
+    let ids = node_session_ids(fleet, node)?;
+    pull_matching(&remote, &local, |log| !codex_rollout::is_project(&log.project) || ids.contains(&log.session))
 }
 
 /// Copy `node_id`'s local session logs into `sandbox`.
@@ -591,27 +755,47 @@ pub fn keep_node_state(fleet: &super::FleetStore, node_id: &str) -> Result<()> {
     let Some(sandbox) = node_sandbox(fleet, node_id)? else {
         return Ok(());
     };
+    keep_node_sessions(fleet, node_id, &sandbox)?;
     let root = fleet.paths().root();
     let remote = SandboxRemote::new(&sandbox);
-    // Only this node's sessions: a sandbox forked from a golden also holds
-    // the golden's own Claude logs, which are not the node's to carry.
-    let local = local_dir(root, node_id);
-    for session in node_session_ids(fleet, node_id)? {
-        keep_session(&remote, &local, &session)
-            .with_context(|| format!("Could not keep the agent session {session} from sandbox {sandbox}"))?;
-    }
     keep_state_via(&|script, args| remote.sh(script, args), root, node_id)
         .with_context(|| format!("Could not keep the runner state from sandbox {sandbox}"))?;
     Ok(())
 }
 
-/// The agent session ids of the conversations about `node_id`.
+/// Save only sessions belonging to the node before removing this sandbox.
+pub fn keep_node_sessions(fleet: &super::FleetStore, node_id: &str, sandbox: &str) -> Result<u64> {
+    let sessions = node_session_ids(fleet, node_id)?;
+    if sessions.is_empty() {
+        return Ok(0);
+    }
+    let local = local_dir(fleet.paths().root(), node_id);
+    pull_matching(&SandboxRemote::new(sandbox), &local, |log| sessions.contains(&log.session))
+        .with_context(|| format!("Could not keep agent sessions from sandbox {sandbox}"))
+}
+
+/// Current and rotated conversation sessions and agent runs for this node.
 fn node_session_ids(fleet: &super::FleetStore, node_id: &str) -> Result<Vec<String>> {
     let uuid = uuid::Uuid::parse_str(node_id).with_context(|| format!("node id {node_id}"))?;
     fleet.read(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT agent_session_id FROM conversations
-             WHERE (focus_node_id = ?1 OR focus_id = ?1) AND agent_session_id IS NOT NULL AND agent_session_id != ''",
+            "WITH node_conversations AS (
+                 SELECT agent_session_id, lower(hex(id)) AS conversation_hex FROM conversations
+                 WHERE focus_node_id = ?1 OR focus_id = ?1
+             )
+             SELECT agent_session_id FROM node_conversations
+             WHERE agent_session_id IS NOT NULL AND agent_session_id != ''
+             UNION
+             SELECT agent_session_id FROM agent_sessions
+             WHERE session_key IN (
+                 SELECT 'conversation-' || substr(conversation_hex, 1, 8) || '-' ||
+                        substr(conversation_hex, 9, 4) || '-' || substr(conversation_hex, 13, 4) || '-' ||
+                        substr(conversation_hex, 17, 4) || '-' || substr(conversation_hex, 21)
+                 FROM node_conversations
+             )
+             UNION
+             SELECT agent_session_id FROM agent_runs
+             WHERE node_id = ?1 AND agent_session_id IS NOT NULL AND agent_session_id != ''",
         )?;
         let ids = stmt
             .query_map([crate::outline::uuid_blob::uuid_to_blob(uuid)], |r| r.get::<_, String>(0))?
@@ -670,31 +854,28 @@ pub fn pull_node_in_background(data_root: PathBuf, node_id: String, sandbox: Str
 /// Copy what `remote` has beyond the mirror for the one `session` (not every
 /// log: a machine's Claude directory holds the user's other work too).
 pub fn keep_session(remote: &dyn Remote, local: &Path, session: &str) -> Result<u64> {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut copied = 0;
-    for log in remote.list()?.into_iter().filter(|l| l.session == session) {
-        let Some(name) = file_name(&log.project, &log.session) else { continue };
-        let path = local.join(name);
-        let have = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        if log.size <= have {
-            continue;
+    pull_matching(remote, local, |log| log.session == session)
+}
+
+/// Keep the current copy before changing the environment while a session
+/// is live in the app.
+pub fn keep_session_from(
+    data_root: &Path, node: &str, session: &str, workdir: &super::workdir::Workdir,
+) -> Result<u64> {
+    let local = local_dir(data_root, node);
+    match workdir {
+        super::workdir::Workdir::Host(_) => keep_session(&HostRemote::new()?, &local, session),
+        super::workdir::Workdir::Container { container, .. } => {
+            keep_session(&ContainerRemote::new(container)?, &local, session)
         }
-        let mut bytes = remote.read_from(&log.project, &log.session, have)?;
-        match bytes.iter().rposition(|b| *b == b'\n') {
-            Some(end) => bytes.truncate(end + 1),
-            None => continue,
+        super::workdir::Workdir::Sandbox { sandbox, .. } => {
+            keep_session(&SandboxRemote::new(sandbox), &local, session)
         }
-        std::fs::create_dir_all(local)?;
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
-        file.write_all(&bytes)?;
-        copied += bytes.len() as u64;
     }
-    Ok(copied)
 }
 
 /// [`keep_session`] for the session of a conversation that ran in `workdir`,
-/// on a thread of its own, logging a failure. A sandbox's logs are kept by
-/// [`pull_node_in_background`].
+/// on a thread of its own, logging a failure.
 pub fn keep_session_in_background(
     data_root: PathBuf,
     node_id: String,
@@ -703,16 +884,7 @@ pub fn keep_session_in_background(
 ) {
     let node = node_id.clone();
     let spawned = std::thread::Builder::new().name("tod-session-log".into()).spawn(move || {
-        let local = local_dir(&data_root, &node_id);
-        let result = match &workdir {
-            super::workdir::Workdir::Host(_) => {
-                HostRemote::new().and_then(|remote| keep_session(&remote, &local, &session))
-            }
-            super::workdir::Workdir::Container { container, .. } => {
-                ContainerRemote::new(container).and_then(|remote| keep_session(&remote, &local, &session))
-            }
-            super::workdir::Workdir::Sandbox { .. } => return,
-        };
+        let result = keep_session_from(&data_root, &node_id, &session, &workdir);
         if let Err(err) = result {
             report_problem(&node_id, format!("Could not keep the agent session's log, so a move could lose turns: {err:#}"));
         }
@@ -725,6 +897,105 @@ pub fn keep_session_in_background(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_rollout_moves_to_remote_and_back_without_forking() {
+        let dir = tod_test_util::scratch_dir(format!("tod-codex-move-{}", uuid::Uuid::new_v4()));
+        let host = HostRemote { codex_home: Some(dir.join("host")), ..HostRemote::at(dir.join("claude")) };
+        let remote = HostRemote { codex_home: Some(dir.join("remote")), ..HostRemote::at(dir.join("remote-claude")) };
+        let node = "node";
+        let local = local_dir(&dir, node);
+        let session = "aaaaaaaa-2222-4333-8444-555555555555";
+        let project = "codex-2026-12-09T08-15-00";
+        let original = b"{\"turn\":1}\n";
+        let continued = b"{\"turn\":1}\n{\"turn\":2}\n";
+        host.write(project, session, original).unwrap();
+        host.write("-claude-project", session, b"other provider\n").unwrap();
+        assert!(ensure_codex_session(&remote, &[&host], session).unwrap());
+        assert_eq!(remote.read_from(project, session, 0).unwrap(), original);
+        remote.write(project, session, continued).unwrap();
+        keep_session(&remote, &local, session).unwrap();
+        assert_eq!(std::fs::read(codex_mirror_path(&dir, node, session).unwrap()).unwrap(), continued);
+        assert!(ensure_codex_session(&host, &[&MirrorRemote::new(&dir, node)], session).unwrap());
+        assert_eq!(host.read_from(project, session, 0).unwrap(), continued);
+        assert_eq!(host.read_from("-claude-project", session, 0).unwrap(), b"other provider\n");
+
+        remote.write(project, session, b"diverged\n").unwrap();
+        assert!(ensure_codex_session(&remote, &[&host], session).is_err());
+        assert_eq!(remote.read_from(project, session, 0).unwrap(), b"diverged\n");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn codex_shell_paths_work_with_a_custom_home_and_resume_on_replacement() {
+        let dir = tod_test_util::scratch_dir(format!("tod-codex-shell-{}", uuid::Uuid::new_v4()));
+        let home = dir.join("a custom home");
+        let run = |script: &str, args: &[&str]| -> Result<Vec<u8>> {
+            let out = std::process::Command::new("sh").args(["-c", script, "sh"]).args(args)
+                .env("CODEX_HOME", &home).env("CLAUDE_CONFIG_DIR", dir.join("claude")).output()?;
+            anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            Ok(out.stdout)
+        };
+        let project = "codex-2026-12-09T08-15-00";
+        let session = "aaaaaaaa-2222-4333-8444-555555555555";
+        let upload = |path: &str, bytes: &[u8]| -> Result<()> {
+            std::fs::write(path, bytes)?;
+            Ok(())
+        };
+        write_compressed(&run, &upload, project, session, b"1\n2\npartial").unwrap();
+        let logs = sh_list(&run).unwrap();
+        assert_eq!(logs, [RemoteLog { project: project.into(), session: session.into(), size: 11 }]);
+        assert_eq!(sh_read_from(&run, project, session, 2).unwrap(), b"2\npartial");
+
+        let source = HostRemote { codex_home: Some(home), ..HostRemote::at(dir.join("claude")) };
+        let replacement = HostRemote { codex_home: Some(dir.join("replacement")), ..HostRemote::at(dir.join("other-claude")) };
+        let mirror = local_dir(&dir, "node");
+        assert_eq!(pull(&source, &mirror).unwrap(), 4);
+        assert_eq!(restore(&replacement, &mirror).unwrap(), 1);
+        assert_eq!(replacement.read_from(project, session, 0).unwrap(), b"1\n2\n");
+        assert_eq!(restore(&replacement, &mirror).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn codex_round_trip(remote: &dyn Remote) -> (String, String) {
+        let dir = tod_test_util::scratch_dir(format!("tod-codex-round-trip-{}", uuid::Uuid::new_v4()));
+        let host = HostRemote { codex_home: Some(dir.join("codex")), ..HostRemote::at(dir.join("claude")) };
+        let session = uuid::Uuid::new_v4().to_string();
+        let project = "codex-2026-12-09T08-15-00";
+        host.write(project, &session, b"1\n").unwrap();
+        assert!(ensure_codex_session(remote, &[&host], &session).unwrap());
+        assert_eq!(remote.read_from(project, &session, 0).unwrap(), b"1\n");
+        remote.write(project, &session, b"1\n2\n").unwrap();
+        assert!(ensure_codex_session(&host, &[remote], &session).unwrap());
+        assert_eq!(host.read_from(project, &session, 0).unwrap(), b"1\n2\n");
+        let _ = std::fs::remove_dir_all(dir);
+        (project.into(), session)
+    }
+
+    #[test]
+    fn codex_rollout_returns_from_a_real_dev_container() {
+        let Ok(container) = std::env::var("TOD_TEST_DEV_CONTAINER") else {
+            eprintln!("skipped: set TOD_TEST_DEV_CONTAINER");
+            return;
+        };
+        let remote = ContainerRemote::new(&container).unwrap();
+        let (project, session) = codex_round_trip(&remote);
+        let relative = codex_rollout::relative_path(&project, &session).unwrap();
+        remote.sh(r#"rm -f "${CODEX_HOME:-$HOME/.codex}/$1""#, &[&relative]).unwrap();
+    }
+
+    #[test]
+    fn codex_rollout_returns_from_a_real_cloud_vm() {
+        let (Ok(name), Ok(root)) = (std::env::var("TOD_TEST_SANDBOX"), std::env::var("TOD_TEST_SANDBOX_ROOT")) else {
+            eprintln!("skipped: set TOD_TEST_SANDBOX and TOD_TEST_SANDBOX_ROOT");
+            return;
+        };
+        crate::fleet::sandbox::set_data_root(&std::fs::canonicalize(root).unwrap());
+        let remote = SandboxRemote::new(&name);
+        let (project, session) = codex_round_trip(&remote);
+        let relative = codex_rollout::relative_path(&project, &session).unwrap();
+        remote.sh(r#"rm -f "${CODEX_HOME:-$HOME/.codex}/$1""#, &[&relative]).unwrap();
+    }
 
     /// Live: Migrate saw nothing to keep or remove for a node whose sandbox
     /// only its `cloud_nodes` row named. The Files location is the one record:
@@ -1133,9 +1404,10 @@ mod transfer_tests {
         let runs = Cell::new(0);
         let uploads: RefCell<Vec<(String, Vec<u8>)>> = RefCell::new(Vec::new());
         write_compressed(
-            &|_, _| {
+            &|_, args| {
                 runs.set(runs.get() + 1);
-                Ok(b"/home/u/.claude/projects/-proj".to_vec())
+                assert_eq!(args, ["-proj/sid.jsonl"]);
+                Ok(format!("/home/u/.claude/projects/{}", args[0]).into_bytes())
             },
             &|path, bytes| {
                 uploads.borrow_mut().push((path.to_string(), bytes.to_vec()));
@@ -1172,7 +1444,10 @@ mod transfer_tests {
         let run = |script: &str, args: &[&str]| -> Result<Vec<u8>> {
             let mut all = vec!["-c", script, "sh"];
             all.extend_from_slice(args);
-            let out = std::process::Command::new("sh").args(all).env("CLAUDE_CONFIG_DIR", &claude).output()?;
+            let out = std::process::Command::new("sh").args(all)
+                .env("CLAUDE_CONFIG_DIR", &claude)
+                .env("CODEX_HOME", dir.join("unused-codex"))
+                .output()?;
             anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             Ok(out.stdout)
         };

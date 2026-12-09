@@ -187,6 +187,11 @@ impl SettingsSection {
                 SandboxGitEmail,
                 SandboxCommandRedirects,
                 SandboxGoldenRefresh,
+                SandboxCodexCachedSignIn,
+                SandboxCodexSubscription,
+                SandboxCodexSubscriptionClear,
+                SandboxCodexKey,
+                SandboxCodexClear,
                 SandboxClaudeToken,
                 SandboxClaudeGetToken,
                 SandboxClaudeClear,
@@ -256,6 +261,11 @@ enum SettingField {
     SandboxClaudeGetToken,
     /// Forgets the stored Claude subscription token.
     SandboxClaudeClear,
+    SandboxCodexCachedSignIn,
+    SandboxCodexSubscription,
+    SandboxCodexSubscriptionClear,
+    SandboxCodexKey,
+    SandboxCodexClear,
     /// An app behind Cloudflare Access to sign in to (its URL; Enter signs in).
     SandboxCloudflareApp,
     /// Signs in again to every app behind Cloudflare Access signed in to.
@@ -313,6 +323,11 @@ impl SettingField {
             Self::SandboxCommandRedirects => "sandbox-command-redirects",
             Self::SandboxGoldenRefresh => "sandbox-golden-refresh",
             Self::SandboxClaudeToken => "sandbox-claude-token",
+            Self::SandboxCodexCachedSignIn => "sandbox-codex-cached-sign-in",
+            Self::SandboxCodexSubscription => "sandbox-codex-subscription",
+            Self::SandboxCodexSubscriptionClear => "sandbox-codex-subscription-clear",
+            Self::SandboxCodexKey => "sandbox-codex-key",
+            Self::SandboxCodexClear => "sandbox-codex-clear",
             Self::SandboxClaudeGetToken => "sandbox-claude-get-token",
             Self::SandboxClaudeClear => "sandbox-claude-clear",
             Self::SandboxCloudflareApp => "sandbox-cloudflare-app",
@@ -344,7 +359,7 @@ const ORDERABLE_PROVIDERS: [AgentPlatform; 2] = [AgentPlatform::Claude, AgentPla
 /// Platform, model, effort — the dropdowns in one agent role row.
 const AGENT_ROW_COLUMNS: usize = 3;
 /// The fields edited as text, each in its own input (`SettingsView::text_input`).
-const TEXT_FIELDS: [SettingField; 17] = [
+const TEXT_FIELDS: [SettingField; 19] = [
     SettingField::TreehouseExecutable,
     SettingField::TreehouseWorktreesRoot,
     SettingField::BranchTemplate,
@@ -357,6 +372,8 @@ const TEXT_FIELDS: [SettingField; 17] = [
     SettingField::SandboxGitEmail,
     SettingField::SandboxCommandRedirects,
     SettingField::SandboxClaudeToken,
+    SettingField::SandboxCodexSubscription,
+    SettingField::SandboxCodexKey,
     SettingField::SandboxCloudflareApp,
     SettingField::JourneysRelayCode,
     SettingField::JourneysMilestoneStates,
@@ -499,6 +516,13 @@ pub struct SettingsView {
     /// Drops a sign-in check superseded by a later change.
     sandbox_check_generation: u64,
     sandbox_status: Option<Result<SharedString, SharedString>>,
+    codex_cached_sign_in: bool,
+    codex_subscription_input: Entity<InputState>,
+    codex_subscription_set: bool,
+    codex_key_input: Entity<InputState>,
+    codex_key_set: bool,
+    codex_key_busy: bool,
+    codex_key_status: Option<Result<SharedString, SharedString>>,
     /// The Claude subscription token for autonomous nodes' sandboxes: pasted
     /// here, stored in the credential store, never shown.
     claude_token_input: Entity<InputState>,
@@ -610,14 +634,19 @@ impl SettingsView {
             InputState::new(window, cx).masked(true).placeholder("Enter to edit · Paste a Blaxel API key")
         });
         let sandbox_auth = tod_store::fleet::sandbox::sign_in_mode(paths.data_root());
+        let codex_cached_sign_in = tod_store::fleet::codex_cloud_auth::enabled(fleet.paths().root());
         {
             let root = paths.data_root().to_path_buf();
             cx.spawn(async move |this, cx| {
-                let (has_key, claude, cloudflare) = cx
+                let (has_key, claude, codex, subscription, cloudflare) = cx
                     .background_spawn(async move {
                         (
                             tod_store::fleet::sandbox::has_api_key(&root),
                             tod_store::fleet::sandbox::claude_token_backend(&root),
+                            tod_store::credentials::CredentialStore::from_data_root(&root)
+                                .backend(tod_store::credentials::CredentialKind::CodexCloudApiKey).is_some(),
+                            tod_store::credentials::CredentialStore::from_data_root(&root)
+                                .backend(tod_store::credentials::CredentialKind::CodexCloudSubscription).is_some(),
                             tod_store::cloudflare_access::status(&tod_store::credentials::CredentialStore::from_data_root(&root)),
                         )
                     })
@@ -625,6 +654,10 @@ impl SettingsView {
                 let _ = this.update(cx, |this, cx| {
                     this.sandbox_has_key = Some(has_key);
                     this.claude_token_backend = Some(claude);
+                    if !this.codex_key_busy && this.codex_key_status.is_none() {
+                        this.codex_key_set = codex;
+                        this.codex_subscription_set = subscription;
+                    }
                     this.cloudflare_apps = Some(cloudflare);
                     cx.notify();
                 });
@@ -633,6 +666,12 @@ impl SettingsView {
         }
         let cloudflare_app_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Enter to edit · An app's URL, e.g. https://dagster.cofactr.com (Enter signs in)")
+        });
+        let codex_subscription_input = cx.new(|cx| {
+            InputState::new(window, cx).masked(true).placeholder("Paste a Codex personal access token")
+        });
+        let codex_key_input = cx.new(|cx| {
+            InputState::new(window, cx).masked(true).placeholder("Enter to edit · Paste an OpenAI project API key")
         });
         let claude_token_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -810,6 +849,13 @@ impl SettingsView {
             sandbox_has_key: None,
             sandbox_check_generation: 0,
             sandbox_status: None,
+            codex_cached_sign_in,
+            codex_subscription_input,
+            codex_subscription_set: false,
+            codex_key_input,
+            codex_key_set: false,
+            codex_key_busy: false,
+            codex_key_status: None,
             claude_token_input,
             claude_token_backend: None,
             claude_status: None,
@@ -997,6 +1043,8 @@ impl SettingsView {
                 SettingField::SandboxGitEmail => &self.git_email_input,
                 SettingField::SandboxCommandRedirects => &self.command_redirects_input,
                 SettingField::SandboxClaudeToken => &self.claude_token_input,
+                SettingField::SandboxCodexSubscription if !self.codex_key_busy => &self.codex_subscription_input,
+                SettingField::SandboxCodexKey if !self.codex_key_busy => &self.codex_key_input,
                 SettingField::SandboxCloudflareApp => &self.cloudflare_app_input,
                 SettingField::JourneysRelayCode => &self.relay_code_input,
                 SettingField::JourneysMilestoneStates => &self.milestone_states_input,
@@ -1068,6 +1116,15 @@ impl SettingsView {
         match field {
             SettingField::SandboxApiKey => self.save_sandbox_key(window, cx),
             SettingField::SandboxClaudeToken => self.save_claude_token(window, cx),
+            SettingField::SandboxCodexSubscription | SettingField::SandboxCodexKey => {
+                let subscription = field == SettingField::SandboxCodexSubscription;
+                let input = if subscription { &self.codex_subscription_input } else { &self.codex_key_input };
+                let value = input.read(cx).text().to_string();
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+                if !value.trim().is_empty() {
+                    self.change_codex_credential(subscription, Some(value.trim().into()), cx);
+                }
+            }
             SettingField::SandboxCloudflareApp => self.add_cloudflare_app(window, cx),
             SettingField::SandboxWorkspace | SettingField::SandboxDefaultImage => {
                 self.save_sandbox_account(cx)
@@ -1173,6 +1230,91 @@ impl SettingsView {
         self.sandbox_auth = tod_store::fleet::sandbox::AuthMode::ApiKey;
         self.sandbox_has_key = Some(true);
         self.apply_sandbox_sign_in(Some(key), cx);
+    }
+
+    fn toggle_codex_cached_sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.codex_key_busy {
+            return;
+        }
+        let enabled = !self.codex_cached_sign_in;
+        self.codex_key_busy = true;
+        self.codex_key_status = Some(Ok("Updating cloud sign-in…".into()));
+        let fleet = self.fleet.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (active, result) = cx.background_spawn(async move {
+                let root = fleet.paths().root();
+                let changed = tod_store::fleet::codex_cloud_auth::set_enabled(root, enabled);
+                let result = changed.and_then(|()| {
+                    if !enabled {
+                        tod_store::fleet::provision::clear_cloud_codex_cached_sign_in(&fleet)?;
+                    }
+                    tod_store::fleet::provision::rotate_cloud_codex_credentials(&fleet)?;
+                    Ok(())
+                });
+                (tod_store::fleet::codex_cloud_auth::enabled(root), result)
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.codex_cached_sign_in = active;
+                this.codex_key_busy = false;
+                this.codex_key_status = Some(result.map(|()| {
+                    if active { "Cached Codex sign-in enabled." } else { "Cached Codex sign-in disabled." }.into()
+                }).map_err(|err| format!("{err:#}").into()));
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn can_clear_codex_credential(&self, subscription: bool) -> bool {
+        let is_set = if subscription { self.codex_subscription_set } else { self.codex_key_set };
+        !self.codex_key_busy && (is_set || self.codex_key_status.as_ref().is_some_and(Result::is_err))
+    }
+
+    fn change_codex_credential(&mut self, subscription: bool, value: Option<String>, cx: &mut Context<Self>) {
+        if self.codex_key_busy {
+            return;
+        }
+        self.codex_key_busy = true;
+        self.codex_key_status = Some(Ok("Updating cloud credentials…".into()));
+        cx.notify();
+        let root = self.paths.data_root().to_path_buf();
+        let fleet = self.fleet.clone();
+        cx.spawn(async move |this, cx| {
+            let (is_set, message) = cx.background_spawn(async move {
+                use tod_store::credentials::{CredentialKind, CredentialStore};
+                let store = CredentialStore::from_data_root(&root);
+                let kind = if subscription { CredentialKind::CodexCloudSubscription } else { CredentialKind::CodexCloudApiKey };
+                let clearing = value.is_none();
+                let changed: anyhow::Result<()> = match value {
+                    Some(token) if subscription => store.set_codex_cloud_subscription(&token).map(|_| ()),
+                    Some(key) if !key.chars().any(char::is_whitespace) && !key.chars().any(char::is_control) => {
+                        store.set(kind, &key).map(|_| ()).map_err(Into::into)
+                    }
+                    Some(_) => Err(anyhow::anyhow!("An API key cannot contain whitespace or control characters.")),
+                    None => store.delete(kind).map_err(Into::into),
+                };
+                let is_set = store.backend(kind).is_some();
+                let message = changed.and_then(|()| {
+                    anyhow::ensure!(!clearing || !is_set, "The credential store still holds the Codex credential.");
+                    tod_store::fleet::provision::rotate_cloud_codex_credentials(&fleet)
+                });
+                (is_set, message)
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.codex_key_busy = false;
+                if subscription {
+                    this.codex_subscription_set = is_set;
+                } else {
+                    this.codex_key_set = is_set;
+                }
+                this.codex_key_status = Some(message.map(|count| {
+                    let credential = if subscription { "Codex subscription token" } else { "Codex API key" };
+                    let action = if is_set { "saved" } else { "cleared" };
+                    format!("{credential} {action}. Updated {count} existing cloud VM(s).").into()
+                }).map_err(|err| format!("{err:#}").into()));
+                cx.notify();
+            });
+        }).detach();
     }
 
     /// Store a pasted Claude token, off the UI thread (the keyring). The
@@ -1672,6 +1814,11 @@ impl SettingsView {
             | SettingField::SandboxClaudeToken
             | SettingField::SandboxClaudeGetToken
             | SettingField::SandboxClaudeClear
+            | SettingField::SandboxCodexCachedSignIn
+            | SettingField::SandboxCodexSubscription
+            | SettingField::SandboxCodexSubscriptionClear
+            | SettingField::SandboxCodexKey
+            | SettingField::SandboxCodexClear
             | SettingField::SandboxCloudflareApp
             | SettingField::SandboxCloudflareSignIn => {}
             SettingField::SandboxSignIn => self.cycle_sandbox_sign_in(cx),
@@ -1752,6 +1899,13 @@ impl SettingsView {
             }
             SettingField::SandboxClaudeClear => {
                 self.clear_claude_token(crate::ui::journey::Source::Keyboard, cx)
+            }
+            SettingField::SandboxCodexCachedSignIn => self.toggle_codex_cached_sign_in(cx),
+            field @ (SettingField::SandboxCodexSubscriptionClear | SettingField::SandboxCodexClear) => {
+                let subscription = field == SettingField::SandboxCodexSubscriptionClear;
+                if self.can_clear_codex_credential(subscription) {
+                    self.change_codex_credential(subscription, None, cx);
+                }
             }
             SettingField::SandboxCloudflareSignIn => {
                 self.sign_in_cloudflare(Vec::new(), crate::ui::journey::Source::Keyboard, cx)
@@ -2892,6 +3046,78 @@ impl SettingsView {
                                 cx,
                             )),
                     )
+                })
+                .child(claude_button_row(
+                    cx,
+                    self,
+                    SettingField::SandboxCodexCachedSignIn,
+                    if self.codex_cached_sign_in { "Stop using this computer’s Codex sign-in" } else { "Use this computer’s Codex sign-in" },
+                    "Copies the current ChatGPT access credential to each new Blaxel node VM after creation. Golden sandboxes and dev containers use their own setup.",
+                    false,
+                    self.codex_key_busy,
+                    theme,
+                    |this, cx| this.toggle_codex_cached_sign_in(cx),
+                ))
+                .child(text_input_row(
+                    cx,
+                    self,
+                    SettingField::SandboxCodexSubscription,
+                    "Codex ChatGPT subscription",
+                    if self.codex_cached_sign_in {
+                        "This computer’s cached sign-in takes precedence while enabled."
+                    } else if self.codex_subscription_set {
+                        "Stored. Replace it with a Codex personal access token for the same ChatGPT workspace to rotate it."
+                    } else {
+                        "Paste a Codex personal access token issued by your ChatGPT workspace. It takes precedence over a stored Codex API key."
+                    },
+                    &self.codex_subscription_input,
+                    theme,
+                ))
+                .child(claude_button_row(
+                    cx,
+                    self,
+                    SettingField::SandboxCodexSubscriptionClear,
+                    "Clear Codex subscription token",
+                    if self.codex_key_set {
+                        "Clears the subscription token. Future launches use the configured OpenAI API project."
+                    } else {
+                        "Clears the subscription token from TOD and its cloud proxies."
+                    },
+                    false,
+                    !self.can_clear_codex_credential(true),
+                    theme,
+                    |this, cx| this.change_codex_credential(true, None, cx),
+                ))
+                .child(text_input_row(
+                    cx,
+                    self,
+                    SettingField::SandboxCodexKey,
+                    "Codex API key",
+                    if self.codex_key_set {
+                        "Stored. Enter a replacement to rotate it on existing cloud VMs. Usage is billed to the OpenAI API project."
+                    } else {
+                        "Optional. Uses the cloud proxy and bills the OpenAI API project. Device sign-in is available for ChatGPT subscriptions."
+                    },
+                    &self.codex_key_input,
+                    theme,
+                ))
+                .child(claude_button_row(
+                    cx,
+                    self,
+                    SettingField::SandboxCodexClear,
+                    "Clear Codex key",
+                    "Removes the managed key from TOD and its cloud proxies.",
+                    false,
+                    !self.can_clear_codex_credential(false),
+                    theme,
+                    |this, cx| this.change_codex_credential(false, None, cx),
+                ))
+                .when_some(self.codex_key_status.clone(), |el, status| {
+                    let (color, text) = match status {
+                        Ok(text) => (theme.muted_foreground, text),
+                        Err(text) => (theme.danger, text),
+                    };
+                    el.child(div().px_3().text_sm().text_color(color).child(text))
                 })
                 .child(text_input_row(
                     cx,

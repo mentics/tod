@@ -421,6 +421,9 @@ pub struct Config {
     /// `scheduler = "orchestrator" | "blaxel"`; defaults to the orchestrator.
     #[serde(default)]
     pub scheduler: SchedulerKind,
+    /// Opt in to copying this machine's Codex sign-in to owned Blaxel nodes.
+    #[serde(default)]
+    pub codex_cached_sign_in: bool,
     #[serde(default, rename = "sandbox")]
     pub sandboxes: Vec<Sandbox>,
     /// Databases sandboxes log in to through this machine (`[[database]]`).
@@ -500,6 +503,9 @@ impl Config {
 
     /// Applies to `self` what `mine` changed relative to `base`.
     fn apply_changes(&mut self, base: &Config, mine: &Config) {
+        if mine.codex_cached_sign_in != base.codex_cached_sign_in {
+            self.codex_cached_sign_in = mine.codex_cached_sign_in;
+        }
         if mine.scheduler != base.scheduler {
             self.scheduler = mine.scheduler;
         }

@@ -93,6 +93,8 @@ pub struct NodeCredentials {
     /// The user's Claude subscription token (`claude setup-token`), for the
     /// node's Claude Code. Where it goes is [`ClaudeTokenVia`].
     pub claude_oauth_token: Option<String>,
+    pub codex_api_key: Option<String>,
+    pub codex_subscription_token: Option<String>,
     /// Credentials the user defined in the node's Environment, with hosts.
     pub custom: Vec<CustomCredential>,
 }
@@ -143,6 +145,8 @@ impl std::fmt::Debug for NodeCredentials {
             .field("github_token", &self.github_token.as_ref().map(|_| "<set>"))
             .field("linear_api_key", &self.linear_api_key.as_ref().map(|_| "<set>"))
             .field("claude_oauth_token", &self.claude_oauth_token.as_ref().map(|_| "<set>"))
+            .field("codex_api_key", &self.codex_api_key.as_ref().map(|_| "<set>"))
+            .field("codex_subscription_token", &self.codex_subscription_token.as_ref().map(|_| "<set>"))
             .finish_non_exhaustive()
     }
 }
@@ -290,8 +294,60 @@ pub fn credential_rules(creds: &NodeCredentials, claude_via: ClaudeTokenVia) -> 
     {
         rules.push(rule("api.anthropic.com", "claude", "Bearer ", token.to_string()));
     }
+    match managed_codex_auth(creds) {
+        Some(CodexAuth::Subscription(token)) => {
+            rules.push(rule("auth.openai.com", "codex_subscription", "Bearer ", token.into()));
+            rules.push(rule("chatgpt.com", "codex_subscription", "Bearer ", token.into()));
+        }
+        Some(CodexAuth::ApiKey(key)) => {
+            rules.push(rule("api.openai.com", "codex", "Bearer ", key.into()));
+        }
+        None => {}
+    }
     rules.extend(custom_proxy_rules(&creds.custom));
     rules
+}
+
+enum CodexAuth<'a> {
+    Subscription(&'a str),
+    ApiKey(&'a str),
+}
+
+fn managed_codex_auth(creds: &NodeCredentials) -> Option<CodexAuth<'_>> {
+    let custom_auth = |host: &str| creds.custom.iter().any(|rule| {
+        rule.header.eq_ignore_ascii_case("Authorization") && rule.hosts.iter().any(|destination| destination == host)
+    });
+    if let Some(token) = creds.codex_subscription_token.as_deref().map(str::trim).filter(|token| !token.is_empty()) {
+        // Both routes are needed for PAT metadata and ChatGPT inference. A
+        // node override must not cause a subscription session to use API billing.
+        if !custom_auth("auth.openai.com") && !custom_auth("chatgpt.com") {
+            return Some(CodexAuth::Subscription(token));
+        }
+        return None;
+    }
+    creds.codex_api_key.as_deref().map(str::trim)
+        .filter(|key| !key.is_empty() && !custom_auth("api.openai.com"))
+        .map(CodexAuth::ApiKey)
+}
+
+/// Set the launch mode in the VM. Only the proxy receives the actual credential.
+pub fn sync_codex_auth(bx: &Blaxel, url: &str, creds: &NodeCredentials) -> Result<()> {
+    let api = format!("{TOD_DIR}/codex-cloud-api");
+    let subscription = format!("{TOD_DIR}/codex-cloud-subscription");
+    let command = match managed_codex_auth(creds) {
+        Some(CodexAuth::Subscription(_)) => {
+            format!("mkdir -p {TOD_DIR} && touch {subscription} && rm -f {api}")
+        }
+        Some(CodexAuth::ApiKey(_)) => {
+            format!("mkdir -p {TOD_DIR} && rm -f {subscription} && touch {api}")
+        }
+        None => format!("rm -f {api} {subscription}"),
+    };
+    let result = bx.run(url, &command, 30)?;
+    if result.exit_code != 0 {
+        bail!("could not update managed Codex sign-in: {}", result.output().trim());
+    }
+    Ok(())
 }
 
 /// The rules for the Environment's credentials (`NodeCredentials::custom`) alone (the Environment's
@@ -817,17 +873,23 @@ pub fn redirect_bundle(redirects: &[crate::config::CommandRedirect]) -> Vec<(Str
 /// Puts the hook in (or takes it out of) the sandbox's user-level Claude
 /// settings, keeping whatever else is there, once, by matching its command.
 fn redirect_settings_script() -> String {
+    redirect_settings_at(r#"${HOME:-/root}/.claude/settings.json"#)
+}
+
+fn redirect_settings_at(settings: &str) -> String {
     let hook = format!("{TOD_DIR}/{REDIRECT_HOOK_REL}");
-    format!(
-        "set -e\nf=\"${{HOME:-/root}}/.claude/settings.json\"; c='sh {hook}'\n\
-         if [ -f {hook} ]; then\n\
-           command -v jq >/dev/null || {{ echo 'jq is not installed in this sandbox, so the command redirects cannot be set up' >&2; exit 1; }}\n\
-           mkdir -p \"$(dirname \"$f\")\"; [ -f \"$f\" ] || echo '{{}}' > \"$f\"\n\
-           jq --arg c \"$c\" '.hooks.PreToolUse = ((.hooks.PreToolUse // []) | map(select(((.hooks // []) | map(.command) | index($c)) == null))) + [{{matcher:\"Bash\",hooks:[{{type:\"command\",command:$c}}]}}]' \"$f\" > \"$f.tmp\" && mv -f \"$f.tmp\" \"$f\"\n\
-         elif [ -f \"$f\" ] && command -v jq >/dev/null; then\n\
-           jq --arg c \"$c\" 'if .hooks.PreToolUse then .hooks.PreToolUse |= map(select(((.hooks // []) | map(.command) | index($c)) == null)) else . end' \"$f\" > \"$f.tmp\" && mv -f \"$f.tmp\" \"$f\"\n\
-         fi\n"
-    )
+    format!(r#"set -e
+f="{settings}"
+c='sh {hook}'
+if [ -f {hook} ]; then
+    command -v jq >/dev/null || {{ echo 'jq is not installed in this sandbox, so the command redirects cannot be set up' >&2; exit 1; }}
+    mkdir -p "$(dirname "$f")"
+    [ -f "$f" ] || echo '{{}}' > "$f"
+    jq --arg c "$c" '.hooks.PreToolUse = ((.hooks.PreToolUse // []) | map(select(((.hooks // []) | map(.command) | index($c)) == null))) + [{{matcher:"Bash",hooks:[{{type:"command",command:$c}}]}}]' "$f" > "$f.tmp" && mv -f "$f.tmp" "$f"
+elif [ -f "$f" ] && command -v jq >/dev/null; then
+    jq --arg c "$c" 'if .hooks.PreToolUse then .hooks.PreToolUse |= map(select(((.hooks // []) | map(.command) | index($c)) == null)) else . end' "$f" > "$f.tmp" && mv -f "$f.tmp" "$f"
+fi
+"#)
 }
 
 fn install_bundles(bx: &Blaxel, url: &str, payload: &NodePayload, progress: &mut dyn FnMut(&str)) -> Result<()> {
@@ -846,7 +908,9 @@ fn install_bundles(bx: &Blaxel, url: &str, payload: &NodePayload, progress: &mut
         if res.exit_code != 0 {
             bail!("unpacking the bundles failed: {}", res.output());
         }
-        let res = bx.run(url, &redirect_settings_script(), 30)?;
+        // Codex loads the same hook as a managed system hook.
+        let scripts = format!("{}\n{}", redirect_settings_script(), redirect_settings_at("/etc/codex/hooks.json"));
+        let res = bx.run(url, &scripts, 30)?;
         if res.exit_code != 0 {
             bail!("setting up the command redirects failed: {}", res.output());
         }
@@ -1574,12 +1638,84 @@ mod tests {
         assert!(DB_QUERY_PATH.starts_with(TOD_DIR));
     }
 
+    #[test]
+    fn managed_codex_key_is_only_in_the_openai_proxy_rule() {
+        let first = NodeCredentials { codex_api_key: Some("test-key-1".into()), ..Default::default() };
+        let second = NodeCredentials { codex_api_key: Some("test-key-2".into()), ..Default::default() };
+        let empty = NodeCredentials::default();
+        let rules = credential_rules(&first, ClaudeTokenVia::Proxy);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].destination, "api.openai.com");
+        assert_eq!(rules[0].header, "Authorization");
+        assert_eq!(rules[0].value, "Bearer {{SECRET:codex}}");
+        assert_eq!(rules[0].secret_value, "test-key-1");
+        assert!(credential_rules(&empty, ClaudeTokenVia::Proxy).is_empty());
+        assert_ne!(
+            credentials_fingerprint(&first, ClaudeTokenVia::Proxy),
+            credentials_fingerprint(&second, ClaudeTokenVia::Proxy),
+        );
+        assert!(!format!("{first:?} {rules:?}").contains("test-key-1"));
+        let body = create_body(&spec(ClaudeTokenVia::Proxy), &first);
+        assert!(!body["spec"]["runtime"]["envs"].to_string().contains("test-key-1"));
+        assert!(!agent_env(&first, ClaudeTokenVia::Proxy).iter().any(|(_, val)| val == "test-key-1"));
+        assert!(!supervisor_env(&first, ClaudeTokenVia::Proxy).iter().any(|(_, val)| val == "test-key-1"));
+
+        let overridden = NodeCredentials {
+            custom: vec![CustomCredential {
+                name: "node-openai".into(),
+                hosts: vec!["api.openai.com".into()],
+                header: "authorization".into(),
+                template: "Bearer {value}".into(),
+                secret_value: "node-key".into(),
+            }],
+            ..first
+        };
+        let rules = credential_rules(&overridden, ClaudeTokenVia::Proxy);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].secret_value, "node-key");
+    }
+
+    #[test]
+    fn codex_subscription_routes_metadata_and_chatgpt_and_rotates_without_api_fallback() {
+        let before = NodeCredentials {
+            codex_subscription_token: Some("at-fixture-old".into()),
+            codex_api_key: Some("sk-fixture-key".into()),
+            ..Default::default()
+        };
+        let rules = credential_rules(&before, ClaudeTokenVia::Proxy);
+        assert_eq!(rules.iter().map(|rule| rule.destination.as_str()).collect::<Vec<_>>(), [
+            "auth.openai.com", "chatgpt.com",
+        ]);
+        assert!(rules.iter().all(|rule| rule.secret_value == "at-fixture-old"));
+        assert!(!format!("{before:?} {rules:?}").contains("at-fixture-old"));
+        let rotated = NodeCredentials { codex_subscription_token: Some("at-fixture-new".into()), ..before.clone() };
+        assert_ne!(
+            credentials_fingerprint(&before, ClaudeTokenVia::Proxy),
+            credentials_fingerprint(&rotated, ClaudeTokenVia::Proxy)
+        );
+        let overridden = NodeCredentials {
+            custom: vec![CustomCredential {
+                name: "node-auth".into(),
+                hosts: vec!["auth.openai.com".into()],
+                header: "Authorization".into(),
+                template: "Bearer {value}".into(),
+                secret_value: "node-token".into(),
+            }],
+            ..before
+        };
+        let overridden = credential_rules(&overridden, ClaudeTokenVia::Proxy);
+        assert_eq!(overridden.len(), 1);
+        assert_eq!(overridden[0].secret_value, "node-token");
+    }
+
     fn creds() -> NodeCredentials {
         NodeCredentials {
             github_token: Some("ghp_x".into()),
             linear_api_key: Some("lin_y".into()),
             blaxel_token: "bl_z".into(),
             claude_oauth_token: Some("sk-ant-oat01-real".into()),
+            codex_api_key: None,
+            codex_subscription_token: None,
             custom: Vec::new(),
         }
     }

@@ -1,4 +1,4 @@
-//! Mirroring Claude Code's session files as they are written, and restoring
+//! Mirroring Claude Code and Codex session files as they are written, and restoring
 //! them on a new sandbox so the agent's session can be resumed by id (design:
 //! "Transcripts").
 //!
@@ -12,6 +12,7 @@
 
 use crate::orchestrator::Orchestrator;
 use anyhow::Result;
+use tod_agent::codex_rollout;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -130,13 +131,15 @@ fn mirror_name(project: &str, session: &str) -> Option<String> {
 
 fn split_name(name: &str) -> Option<(&str, &str)> {
     let (project, session) = name.split_once(SEPARATOR)?;
-    (!project.is_empty() && !session.is_empty() && !project.contains("..") && !session.contains(".."))
+    (!project.is_empty() && !session.is_empty() && !name.contains(['/', '\\'])
+        && !name.starts_with('.') && !project.contains("..") && !session.contains(".."))
         .then_some((project, session))
 }
 
 /// Follows the session files under a projects directory.
 pub struct Mirror {
     projects: PathBuf,
+    codex_home: Option<PathBuf>,
     store: Arc<dyn TranscriptStore>,
     /// Mirror name -> bytes the copy is known to hold.
     offsets: Mutex<HashMap<String, u64>>,
@@ -144,7 +147,12 @@ pub struct Mirror {
 
 impl Mirror {
     pub fn new(projects: PathBuf, store: Arc<dyn TranscriptStore>) -> Self {
-        Self { projects, store, offsets: Mutex::new(HashMap::new()) }
+        Self { projects, codex_home: None, store, offsets: Mutex::new(HashMap::new()) }
+    }
+
+    pub fn with_codex_home(mut self, home: Option<PathBuf>) -> Self {
+        self.codex_home = home;
+        self
     }
 
     /// Copies back every mirrored session missing here or shorter here than
@@ -155,12 +163,21 @@ impl Mirror {
         let mut offsets = self.offsets.lock().unwrap_or_else(|e| e.into_inner());
         for (name, size) in self.store.list()? {
             let Some((project, session)) = split_name(&name) else { continue };
-            let path = self.projects.join(project).join(format!("{session}.jsonl"));
+            let path = if codex_rollout::is_project(project) {
+                let Some(home) = &self.codex_home else { continue };
+                let Some(path) = codex_rollout::relative_path(project, session) else { continue };
+                home.join(path)
+            } else {
+                self.projects.join(project).join(format!("{session}.jsonl"))
+            };
             let local = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             if local < size {
                 let bytes = self.store.fetch(&name)?;
                 std::fs::create_dir_all(path.parent().expect("has a parent"))?;
-                std::fs::write(&path, &bytes)?;
+                anyhow::ensure!(bytes.len() as u64 >= size, "incomplete transcript fetch for {name}");
+                let temporary = path.with_extension("jsonl.restoring");
+                std::fs::write(&temporary, &bytes)?;
+                std::fs::rename(temporary, &path)?;
                 restored += 1;
                 offsets.insert(name, bytes.len() as u64);
             } else {
@@ -173,9 +190,8 @@ impl Mirror {
     /// Sends every complete line written since the last pass. The bytes sent.
     pub fn sync_once(&self) -> Result<u64> {
         let mut sent = 0;
-        let Ok(projects) = std::fs::read_dir(&self.projects) else { return Ok(0) };
         let mut offsets = self.offsets.lock().unwrap_or_else(|e| e.into_inner());
-        for project in projects.flatten() {
+        for project in std::fs::read_dir(&self.projects).into_iter().flatten().flatten() {
             let project_name = project.file_name().to_string_lossy().into_owned();
             let Ok(files) = std::fs::read_dir(project.path()) else { continue };
             for file in files.flatten() {
@@ -183,6 +199,14 @@ impl Mirror {
                 let Some(session) = file_name.strip_suffix(".jsonl") else { continue };
                 let Some(name) = mirror_name(&project_name, session) else { continue };
                 sent += sync_file(&*self.store, &file.path(), &name, &mut offsets)?;
+            }
+        }
+        if let Some(home) = &self.codex_home {
+            for path in codex_rollout::active_paths(home) {
+                let filename = path.file_name().unwrap_or_default().to_string_lossy();
+                let Some((project, session)) = codex_rollout::key(&filename) else { continue };
+                let Some(name) = mirror_name(&project, session) else { continue };
+                sent += sync_file(&*self.store, &path, &name, &mut offsets)?;
             }
         }
         Ok(sent)
@@ -327,6 +351,30 @@ mod tests {
         assert_eq!(mirror.sync_once().unwrap(), 0);
         let _ = std::fs::remove_dir_all(projects);
         let _ = std::fs::remove_dir_all(fresh);
+    }
+
+    #[test]
+    fn autonomous_codex_rollouts_round_trip_through_the_transcript_store() {
+        let root = temp("codex");
+        let home = root.join("codex");
+        let project = "codex-2026-12-09T08-15-00";
+        let session = "aaaaaaaa-2222-4333-8444-555555555555";
+        let relative = codex_rollout::relative_path(project, session).unwrap();
+        let path = home.join(&relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"1\n2").unwrap();
+        let store = Arc::new(Memory::default());
+        let mirror = Mirror::new(root.join("no-claude"), store.clone()).with_codex_home(Some(home));
+        assert_eq!(mirror.sync_once().unwrap(), 2);
+        std::fs::write(path, b"1\n2\n").unwrap();
+        assert_eq!(mirror.sync_once().unwrap(), 2);
+
+        let restored = root.join("fresh");
+        let mirror = Mirror::new(root.join("other-claude"), store).with_codex_home(Some(restored.clone()));
+        assert_eq!(mirror.restore().unwrap(), 1);
+        assert_eq!(std::fs::read(restored.join(relative)).unwrap(), b"1\n2\n");
+        assert_eq!(mirror.sync_once().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -174,10 +174,14 @@ fn requirements_script(agents: bool) -> String {
             r#"
 {NODE_OK_SH}
 node_ok || missing="$missing node>=20.10"
-command -v claude-agent-acp >/dev/null 2>&1 || missing="$missing claude-agent-acp"
+if ! command -v claude-agent-acp >/dev/null 2>&1 && ! command -v codex-acp >/dev/null 2>&1; then
+    missing="$missing ACP-adapter(claude-agent-acp-or-codex-acp)"
+fi
 # A non-login shell may not have where `claude` was installed on its PATH.
 PATH="$PATH:/usr/local/bin:$HOME/.local/bin:/root/.local/bin:$HOME/.claude/local"
 command -v claude >/dev/null 2>&1 || optional="$optional claude"
+# Older goldens remain valid. The Codex launch path installs a missing adapter.
+command -v codex >/dev/null 2>&1 || optional="$optional codex"
 "#
         )
     } else {

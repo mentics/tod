@@ -801,7 +801,7 @@ pub fn wake(config: Config) -> Result<Woke> {
     }
     let follow = match &config.transcripts {
         Some((projects, sink)) => {
-            let mirror = Arc::new(Mirror::new(projects.clone(), sink.clone()));
+            let mirror = Arc::new(Mirror::new(projects.clone(), sink.clone()).with_codex_home(tod_agent::codex_rollout::home()));
             match phase("restore agent transcripts", began, &progress, || mirror.restore()) {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(n, "restored agent transcripts"),

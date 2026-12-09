@@ -7,8 +7,8 @@
 #   - what the relay's clients run: sh, git, curl, tar/gzip (Zed downloads its
 #     remote server with curl), scp and sftp-server (Zed uploads files with scp)
 #   - with --agents: Node.js 20.10+ (the distribution's when new enough, else
-#     the official build in /opt/tod/node), the Claude Code ACP adapter, and
-#     Claude Code itself
+#     the official build in /opt/tod/node), the Claude and Codex ACP adapters, and
+#     their sign-in CLIs
 #
 # Idempotent; safe to run again. Works with apk, apt-get, dnf, microdnf, yum.
 set -eu
@@ -155,6 +155,10 @@ if [ "$AGENTS" = 1 ]; then
         echo "bootstrap: installing @agentclientprotocol/claude-agent-acp"
         # Into /usr/local, on PATH, whichever npm this is.
         npm install -g --silent --prefix /usr/local @agentclientprotocol/claude-agent-acp
+    fi
+    if ! have codex-acp || ! have codex; then
+        echo "bootstrap: installing the Codex CLI and ACP adapter"
+        npm install -g --silent --prefix /usr/local @agentclientprotocol/codex-acp @openai/codex
     fi
     # `claude` itself: signing in (`claude /login`, once per sandbox) and
     # terminal agents.

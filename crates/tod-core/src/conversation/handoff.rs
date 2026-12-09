@@ -31,6 +31,8 @@ pub struct TerminalHandoff {
     pub tod_cli_dir: Option<PathBuf>,
     /// The agent CLI resuming the session.
     pub command: String,
+    codex_node: Option<Uuid>,
+    codex_session: Option<(Uuid, String)>,
 }
 
 /// What continues `conversation_id` in a terminal, using the provider that
@@ -90,13 +92,57 @@ pub fn terminal_handoff(
     let turn_env = if conversation_id.is_some() { protocol.turn_env(&env) } else { Vec::new() };
     let environment = launch_environment(fleet, focus, &cwd)?;
     let cli = crate::interview::tod_cli_path();
+    let codex_node = (platform == AgentPlatform::OpenAi).then(|| focus.node_id()).flatten();
+    let codex_session = codex_node.zip(session);
     Ok(TerminalHandoff {
         cwd,
         environment,
         env: turn_env,
         tod_cli_dir: cli.parent().filter(|_| cli.is_file()).map(Path::to_path_buf),
         command,
+        codex_node,
+        codex_session,
     })
+}
+
+impl TerminalHandoff {
+    /// Prepare the target after the app has released its live session.
+    pub fn prepare_session(&self, fleet: &FleetStore) -> Result<()> {
+        if let (Some(node), AgentEnvironment::Sandbox(launch)) = (self.codex_node, &self.environment) {
+            tod_store::fleet::codex_cloud_auth::sync(fleet.paths().root(), &node.to_string(), &launch.sandbox)?;
+        }
+        if let Some((node, session)) = &self.codex_session {
+            anyhow::ensure!(
+                bring_session_to(fleet, Some(*node), AgentPlatform::OpenAi, &codex_workdir(&self.cwd, &self.environment), session)?,
+                "No copy of Codex session {session} is available in {}", self.cwd,
+            );
+        }
+        Ok(())
+    }
+}
+
+/// A mounted repository has a host Files path but Codex writes inside the
+/// dev container. The rollout lookup only needs the container identity.
+pub(super) fn codex_workdir(cwd: &Workdir, environment: &AgentEnvironment) -> Workdir {
+    match environment {
+        AgentEnvironment::DevContainer(launch) if matches!(cwd, Workdir::Host(_)) => Workdir::Container {
+            container: launch.container.clone(),
+            path: launch.directory.clone().unwrap_or_else(|| launch.host_dir.to_string_lossy().into_owned()),
+        },
+        _ => cwd.clone(),
+    }
+}
+
+pub(super) fn bring_session_to(
+    fleet: &FleetStore, node: Option<Uuid>, platform: AgentPlatform, cwd: &Workdir, session: &str,
+) -> Result<bool> {
+    use tod_store::fleet::session_log::bring_to;
+    let available = bring_to(fleet, node, platform, cwd, session)?;
+    if !available && platform == AgentPlatform::OpenAi && let Some(node) = node {
+        crate::cloud_sync::keep_cloud_codex_rollout(fleet, &node.to_string(), session)?;
+        return bring_to(fleet, Some(node), platform, cwd, session);
+    }
+    Ok(available)
 }
 
 /// Let go of the conversation's agent session, so the terminal is the only

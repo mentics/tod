@@ -353,35 +353,18 @@ impl ConversationDriver {
     /// sandbox), copy it here from where it is, under this working
     /// directory's project name (`doc/agentd.md`, "Moving a node"). A failure
     /// is logged: the resume then fails and the driver's recovery runs.
-    fn bring_session(&mut self, fleet: &FleetStore, conversation: Uuid, cwd: &Workdir, session: &str, moved: bool) {
-        use tod_store::fleet::session_log::{self as log, ContainerRemote, HostRemote, MirrorRemote, SandboxRemote};
-        let result = (|| -> anyhow::Result<bool> {
-            let host = HostRemote::new()?;
-            let mirror = match self.focus {
-                Focus::Node(node) | Focus::Obligation { node, .. } | Focus::PlanStep { node, .. } => {
-                    Some(MirrorRemote::new(fleet.paths().root(), &node.to_string()))
-                }
-                Focus::Project => None,
-            };
-            match cwd {
-                Workdir::Host(path) => {
-                    let sources: Vec<&dyn log::Remote> = mirror.iter().map(|m| m as &dyn log::Remote).collect();
-                    log::ensure_session(&host, &sources, session, &log::project_dir_name(&path.to_string_lossy()))
-                }
-                Workdir::Sandbox { sandbox, path } => {
-                    let target = SandboxRemote::new(sandbox);
-                    let mut sources: Vec<&dyn log::Remote> = vec![&host];
-                    sources.extend(mirror.iter().map(|m| m as &dyn log::Remote));
-                    log::ensure_session(&target, &sources, session, &log::project_dir_name(path))
-                }
-                Workdir::Container { container, path } => {
-                    let target = ContainerRemote::new(container)?;
-                    let mut sources: Vec<&dyn log::Remote> = vec![&host];
-                    sources.extend(mirror.iter().map(|m| m as &dyn log::Remote));
-                    log::ensure_session(&target, &sources, session, &log::project_dir_name(path))
-                }
-            }
-        })();
+    fn bring_session(
+        &mut self,
+        fleet: &FleetStore,
+        conversation: Uuid,
+        cwd: &Workdir,
+        platform: AgentPlatform,
+        session: &str,
+        moved: bool,
+    ) -> Result<()> {
+        let result = super::handoff::bring_session_to(
+            fleet, self.focus.node_id(), platform, cwd, session,
+        );
         // Shown to the user: a move that quietly lost the session would
         // otherwise look like an agent that forgot.
         match result {
@@ -392,10 +375,14 @@ impl ConversationDriver {
             Ok(false) => self.fail_visibly(fleet, conversation, format!(
                 "There is no copy of the agent's session log to bring to {cwd}, so it cannot continue there; a fresh session will be started."
             )),
+            Err(err) if platform == AgentPlatform::OpenAi => {
+                return Err(err.context(format!("could not prepare the Codex session in {cwd}")));
+            }
             Err(err) => self.fail_visibly(fleet, conversation, format!(
                 "Could not bring the agent's session log to {cwd}, so a fresh session will be started: {err:#}"
             )),
         }
+        Ok(())
     }
 
     /// Tell the user: a notice, and an error turn in the transcript (which an
@@ -1030,15 +1017,15 @@ impl ConversationDriver {
                 // narration around the work stays in the parts.
                 // The agent's session log leaves the sandbox with each turn,
                 // so a recreated sandbox can resume this session.
-                let claude = self.launched.as_ref().is_some_and(|launch| launch.platform == AgentPlatform::Claude);
-                if let (true, Some(sandbox), Some(node)) = (claude, run.sandbox.clone(), self.focus.node_id()) {
+                let platform = self.launched.as_ref().map(|launch| launch.platform);
+                if let (Some(AgentPlatform::Claude), Some(sandbox), Some(node)) = (platform, run.sandbox.clone(), self.focus.node_id()) {
                     tod_store::fleet::session_log::pull_node_in_background(
                         fleet.paths().root().to_path_buf(),
                         node.to_string(),
                         sandbox,
                     );
-                } else if let (true, Some(node), Some(session)) =
-                    (claude, self.focus.node_id(), agent.with(|a| a.session_id(&run.key)))
+                } else if let (Some(AgentPlatform::Claude | AgentPlatform::OpenAi), Some(node), Some(session)) =
+                    (platform, self.focus.node_id(), agent.with(|a| a.session_id(&run.key)))
                 {
                     // On this machine or in a dev container the log is kept
                     // too, so a move to another environment has it to copy.
@@ -1617,6 +1604,18 @@ impl ConversationDriver {
             (cwd, turn_env, progress)
         };
         let environment = launch_environment(fleet, self.focus, &cwd)?;
+        if options.platform == AgentPlatform::OpenAi
+            && let (Some(node), tod_agent::AgentEnvironment::Sandbox(launch)) = (self.focus.node_id(), &environment)
+            && let Err(err) = tod_store::fleet::codex_cloud_auth::sync(fleet.paths().root(), &node.to_string(), &launch.sandbox)
+        {
+            self.start_failed(fleet, id, &err)?;
+            return Err(err);
+        }
+        let session_place = if options.platform == AgentPlatform::OpenAi {
+            super::handoff::codex_workdir(&cwd, &environment)
+        } else {
+            cwd.clone()
+        };
         // The node moved while its session was live: the agent process is
         // still where it began, so end it and resume the same session here
         // (`doc/agentd.md`, "Moving a node").
@@ -1624,7 +1623,7 @@ impl ConversationDriver {
         let mut moved = false;
         if resume.is_none()
             && context.is_none()
-            && self.session_place.as_ref().is_some_and(|place| *place != cwd)
+            && self.session_place.as_ref().is_some_and(|place| *place != session_place)
         {
             moved = true;
             resume = agent.with(|a| {
@@ -1633,10 +1632,23 @@ impl ConversationDriver {
                 session
             });
         }
-        self.session_place = Some(cwd.clone());
-        if let Some(session) = &resume && options.platform == AgentPlatform::Claude {
-            self.bring_session(fleet, id, &cwd, session, moved);
+        if moved && options.platform == AgentPlatform::OpenAi
+            && let (Some(node), Some(session), Some(source)) = (self.focus.node_id(), &resume, &self.session_place)
+            && let Err(err) = tod_store::fleet::session_log::keep_session_from(
+                fleet.paths().root(), &node.to_string(), session, source,
+            )
+        {
+            tracing::warn!("retaining Codex session from {source}: {err:#}");
         }
+        if let Some(session) = &resume
+            && (options.platform == AgentPlatform::Claude
+                || (options.platform == AgentPlatform::OpenAi && self.focus.node_id().is_some()))
+            && let Err(err) = self.bring_session(fleet, id, &session_place, options.platform, session, moved)
+        {
+            self.start_failed(fleet, id, &err)?;
+            return Err(err);
+        }
+        self.session_place = Some(session_place.clone());
         self.progress_before = progress;
         // Whatever the protocol, an agent running in a codebase gets its rules.
         let context =
@@ -1671,7 +1683,7 @@ impl ConversationDriver {
         };
         // An agent inside a dev container or sandbox is started from the
         // data root here.
-        let workdir = cwd.clone();
+        let workdir = session_place;
         let sandbox = match &cwd {
             Workdir::Sandbox { sandbox, .. } => Some(sandbox.clone()),
             _ => None,
