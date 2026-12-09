@@ -578,7 +578,11 @@ tests exercise actual repeat mining.
    field, the comparison leaves it unknown.
 9.2 **Pattern-level findings.** `recurrence` (a case after a `confirmed`
    change: the pattern reopens and the verdict drops to `no_effect`),
-   `pattern_gap`, `passed_over`.
+   `pattern_gap`, `passed_over`. A pattern gap needs unmatched live cases
+   that satisfy the configured eligibility threshold on the run's date.
+   A passed-over pattern needs a finished review with a saved ranked
+   selection and no ledger change for that pattern. Older reviews do not
+   record enough information to infer patterns excluded from selection.
 9.3 **Lessons against the process.** Each audit finding is a lesson of
    source `audit` whose target is the improvement process (the attribution
    or efficiency surface doc, `patterns::assign`, a threshold). Instability

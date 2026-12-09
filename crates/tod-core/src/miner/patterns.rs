@@ -76,6 +76,15 @@ pub fn patterns_pass(fleet: &FleetStore, run: &Run) -> Result<CompletedUnit> {
             Err(error) => report.skipped.push(format!("pattern {id}: {error:#}")),
         }
     }
+    let settings = tod_store::TodSettings::load(&tod_store::TodPaths::at(fleet.paths().root()))?
+        .process_review;
+    fleet.interview(
+        ACTOR_USER,
+        InterviewCommand::AuditImprovementPatterns {
+            run: run.id,
+            settings,
+        },
+    )?;
     Ok(CompletedUnit {
         report,
         spent_micros: 0,

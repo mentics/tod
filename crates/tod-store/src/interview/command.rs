@@ -124,6 +124,7 @@ pub enum InterviewCommand {
     RecordBackfill(crate::backfill::Batch),
     RecordImprovementImport(crate::improvement_import::Import),
     RecordArchivedChange(crate::improvement_changes::ArchivedChange),
+    AuditImprovementPatterns { run: Uuid, settings: crate::settings::ProcessReviewSettings },
     ReserveImprovementRead(crate::improvement_spend::Reserve),
     SettleImprovementRead(crate::improvement_spend::Settled),
     MeasureImprovementChanges { node: Uuid, sizes: Vec<crate::improvement_changes::MeasuredChange> },
@@ -720,6 +721,11 @@ pub fn execute(
         InterviewCommand::SettleImprovementRead(actual) => {
             ensure!(actor == ACTOR_USER, "only the app settles mining budget");
             crate::improvement_spend::settle(conn, actual)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::AuditImprovementPatterns { run, settings } => {
+            ensure!(actor == ACTOR_USER, "only the app audits improvement patterns");
+            crate::improvement_audit::check_patterns(conn, *run, settings)?;
             Ok(json!({}))
         }
         InterviewCommand::RecordArchivedChange(change) => {

@@ -2,6 +2,9 @@
 //! captured by the live process.
 
 use anyhow::{Context, Result};
+
+mod pattern_checks;
+pub(crate) use pattern_checks::check_patterns;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -32,7 +35,7 @@ pub(crate) const CREATE_TABLES: &str = "
     );
 ";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PatternKey {
     pub target: String,
     pub cause: String,
@@ -52,6 +55,9 @@ pub enum Class {
     Unstable,
     CaptureGap,
     New,
+    Recurrence,
+    PatternGap,
+    PassedOver,
 }
 
 impl Class {
@@ -61,6 +67,9 @@ impl Class {
             Self::Unstable => "unstable",
             Self::CaptureGap => "capture_gap",
             Self::New => "new",
+            Self::Recurrence => "recurrence",
+            Self::PatternGap => "pattern_gap",
+            Self::PassedOver => "passed_over",
         }
     }
 }
@@ -73,6 +82,9 @@ impl std::str::FromStr for Class {
             "unstable" => Ok(Self::Unstable),
             "capture_gap" => Ok(Self::CaptureGap),
             "new" => Ok(Self::New),
+            "recurrence" => Ok(Self::Recurrence),
+            "pattern_gap" => Ok(Self::PatternGap),
+            "passed_over" => Ok(Self::PassedOver),
             _ => anyhow::bail!("unknown improvement audit classification {raw}"),
         }
     }
@@ -83,6 +95,12 @@ pub struct Evidence {
     pub before: Option<Attribution>,
     pub observed: Attribution,
     pub lesson: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supporting_lessons: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -203,12 +221,39 @@ pub(crate) fn record(
         })
         .transpose()?;
     let class = classify(before.as_ref(), &observed, enabled_at(conn, source)?, at);
-    let evidence = Evidence {
-        before,
-        observed,
-        lesson: prior.map(|lesson| lesson.id),
-    };
-    conn.execute(
+    insert(
+        conn,
+        run,
+        node,
+        key,
+        source,
+        pass,
+        at,
+        class,
+        &Evidence {
+            before,
+            observed,
+            lesson: prior.map(|lesson| lesson.id),
+            supporting_lessons: Vec::new(),
+            change: None,
+            review: None,
+        },
+    )?;
+    Ok(())
+}
+
+fn insert(
+    conn: &Connection,
+    run: Uuid,
+    node: Uuid,
+    key: &str,
+    source: &str,
+    pass: Pass,
+    at: i64,
+    class: Class,
+    evidence: &Evidence,
+) -> Result<bool> {
+    let count = conn.execute(
         "INSERT INTO improvement_audit_events
         (id, node_id, run_id, event_key, source, pass, at, class, evidence)
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
@@ -222,10 +267,10 @@ pub(crate) fn record(
             pass.label(),
             at,
             class.label(),
-            serde_json::to_string(&evidence)?
+            serde_json::to_string(evidence)?
         ],
     )?;
-    Ok(())
+    Ok(count == 1)
 }
 
 pub fn entries(conn: &Connection, run: Uuid) -> Result<Vec<Entry>> {
