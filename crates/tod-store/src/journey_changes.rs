@@ -532,6 +532,10 @@ pub fn patterns_triggers_sql() -> String {
     )
 }
 
+pub fn pattern_run_triggers_sql() -> String {
+    node_keyed_triggers("improvement_review_runs")
+}
+
 pub fn session_profile_triggers_sql() -> String {
     optional_node_triggers("session_profiles")
 }

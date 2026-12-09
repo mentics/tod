@@ -2,12 +2,12 @@
 //! `doc/lifecycle/self-improvement.md`): one session per run, in the run
 //! node's own checkout (the node inherits its parent's Files location, so the
 //! first launch makes its worktree), drafting changes to the app's process
-//! from the lessons the run took in. It never writes outside that checkout;
+//! from the patterns and cases the run offered. It never writes outside that checkout;
 //! the user approves the drafted change through the node's lifecycle.
 //!
 //! The autopilot of the run node starts it (`Autopilot::process_review_step`)
-//! once, before any phase agent; its only writes to the data are
-//! `tod-cli lessons apply` for the lessons its commits address.
+//! once, before any phase agent. It can sort the offered cases and mark
+//! the cases its commits address through the CLI.
 
 use crate::context_manifest::OpeningContext;
 use super::implement::{IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NODE_ENV, node_id};
@@ -22,7 +22,7 @@ use uuid::Uuid;
 pub struct ProcessReviewProtocol;
 
 /// What the session is told to start with.
-pub const STARTER: &str = "Run the process review for the lessons below.";
+pub const STARTER: &str = "Run the process review for the patterns and cases below.";
 
 impl Protocol for ProcessReviewProtocol {
     fn kind(&self) -> ProtocolKind {

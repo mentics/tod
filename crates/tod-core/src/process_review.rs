@@ -1,46 +1,23 @@
-//! The process review (`doc/requests/design.md` 11.2,
-//! `doc/lifecycle/self-improvement.md`): the part of tod's self-improvement
-//! loop that turns accumulated lessons into proposed changes to tod's own
-//! process.
-//!
-//! The daemon calls [`start_due`] on its tick. When a parent node is
-//! configured (`process_review.parent` in `tod.yml`), at least
-//! `min_lessons` lessons are new and `every_hours` passed since the last run
-//! took lessons in, the new lessons are grouped by target and cause
-//! ([`groups`]) and **one node per run** is made under the parent
-//! ([`start_run`]), its description listing every group with the lessons and
-//! the nodes they came from. The lessons move to `grouped`
-//! (`improvement_lessons.run_node_id`), so the next run does not take them
-//! again.
-//!
-//! The run node is an ordinary Lifecycle node: it inherits the parent's Files
-//! location, so the first launch makes its own worktree (the session works in
-//! it, `ProtocolKind::ProcessReview`'s `cwd`), and the user reaches the
-//! drafted change the way they reach any node's work: through the lifecycle,
-//! where it is reviewed and approved. The session records which lessons its
-//! changes address with `tod-cli lessons apply --ref <commit>`; those become
-//! `applied`. When a project (not tod) owns a lesson's target and
-//! `process_review.project_parent` is set, that group goes to a second node
-//! under it, in the same run.
-//!
-//! Nothing here calls a model: the autopilot's `process_review_step`
-//! (`autopilot/process_review.rs`) starts the session when the node is run.
+//! Schedule process reviews from persistent patterns. Each run records the
+//! patterns and cases it offered, and leaves their membership intact. Legacy
+//! run nodes still resolve the lessons they took in.
 
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use tod_store::fleet::FleetStore;
 use tod_store::interview::InterviewCommand;
-use tod_store::lessons::{self, CATEGORY_BRIEF_UNCLEAR, CATEGORY_NECESSARY, Lesson, STATUS_NEW};
+use tod_store::lessons::{self, CATEGORY_BRIEF_UNCLEAR, CATEGORY_NECESSARY, Lesson};
 use tod_store::outline::repos::{NodeRepo, OutlineRepo};
 use tod_store::outline::{Capability, CreatePosition, EXTRA_CONTENT_DETAILS, OutlineMutation};
+use tod_store::patterns::{self, Ranked, Selection};
 use tod_store::settings::ProcessReviewSettings;
 use uuid::Uuid;
 
 const HOUR_MS: i64 = 3_600_000;
 
 /// The actor of everything the app writes for the review.
-pub const ACTOR: &str = "process-review";
+const MAX_UNSORTED: usize = 20;
 
 /// What a group says when its lessons ask for no change.
 const NO_CHANGE: &str = "no change wanted: asking was right (counter-evidence for the others)";
@@ -56,15 +33,11 @@ pub struct Group {
 impl Group {
     /// The title the group is shown under.
     pub fn heading(&self) -> &str {
-        if self.target.is_empty() { NO_CHANGE } else { &self.target }
-    }
-
-    /// Whether the target is a project's own file (a project skill, its
-    /// `CLAUDE.md`), not tod's: such a group goes under `project_parent` when
-    /// one is set.
-    pub fn project_scope(&self) -> bool {
-        let t = self.target.to_lowercase();
-        t.starts_with("project") || t.contains(".claude/skills")
+        if self.target.is_empty() {
+            NO_CHANGE
+        } else {
+            &self.target
+        }
     }
 }
 
@@ -74,12 +47,23 @@ impl Group {
 pub fn groups(lessons: &[Lesson]) -> Vec<Group> {
     let mut by_key: BTreeMap<(String, String), Vec<Lesson>> = BTreeMap::new();
     for lesson in lessons {
-        let target = if lesson.category == CATEGORY_NECESSARY { String::new() } else { lesson.target.clone() };
-        by_key.entry((target, lesson.category.clone())).or_default().push(lesson.clone());
+        let target = if lesson.category == CATEGORY_NECESSARY {
+            String::new()
+        } else {
+            lesson.target.clone()
+        };
+        by_key
+            .entry((target, lesson.category.clone()))
+            .or_default()
+            .push(lesson.clone());
     }
     let mut out: Vec<Group> = by_key
         .into_iter()
-        .map(|((target, category), lessons)| Group { target, category, lessons })
+        .map(|((target, category), lessons)| Group {
+            target,
+            category,
+            lessons,
+        })
         .collect();
     out.sort_by(|a, b| {
         let first = |g: &Group| g.category != CATEGORY_BRIEF_UNCLEAR;
@@ -91,25 +75,55 @@ pub fn groups(lessons: &[Lesson]) -> Vec<Group> {
     out
 }
 
-/// The new lessons, when a review is due: a parent is configured, at least
-/// `min_lessons` are new, and `every_hours` passed since a run last took
-/// lessons in (since the oldest new lesson, when none ever did).
-pub fn due(conn: &rusqlite::Connection, settings: &ProcessReviewSettings, now: i64) -> Result<Option<Vec<Lesson>>> {
+/// Select the reviews due at this time, with the most costly patterns first.
+pub fn due(
+    conn: &rusqlite::Connection,
+    settings: &ProcessReviewSettings,
+    now: i64,
+) -> Result<Option<Selection>> {
     if settings.parent.is_none() {
         return Ok(None);
     }
-    let new = lessons::list(conn, Some(STATUS_NEW), None)?;
-    if new.is_empty() || (new.len() as u64) < u64::from(settings.min_lessons) {
+    let ranked: Vec<Ranked> = patterns::eligible(conn, now, settings)?
+        .into_iter()
+        .take(settings.max_patterns)
+        .collect();
+    let unsorted: Vec<_> = patterns::unassigned(conn)?
+        .into_iter()
+        .filter(|case| case.status == lessons::STATUS_NEW && case.created_at <= now)
+        .filter(|case| {
+            case.attribution.origin_phase.is_some()
+                || (case.attribution.review_finding_id.is_none()
+                    && case.attribution.outside_finding_id.is_none())
+        })
+        .take(MAX_UNSORTED)
+        .collect();
+    let earliest = ranked
+        .iter()
+        .map(|pattern| pattern.earliest)
+        .chain(unsorted.iter().map(|case| case.created_at))
+        .min();
+    let Some(earliest) = earliest else {
         return Ok(None);
-    }
-    let since = match lessons::last_grouped_at(conn)? {
-        Some(at) => at,
-        None => new.iter().map(|l| l.created_at).min().unwrap_or(now),
     };
-    if now - since < i64::from(settings.every_hours) * HOUR_MS {
+    let last = patterns::last_review(conn)?.max(lessons::last_grouped_at(conn)?);
+    if now.saturating_sub(last.unwrap_or(earliest)) < i64::from(settings.every_hours) * HOUR_MS {
         return Ok(None);
     }
-    Ok(Some(new))
+    let unsorted: Vec<_> = unsorted.into_iter().map(|case| case.id).collect();
+    let mut lessons = unsorted.clone();
+    for pattern in &ranked {
+        lessons.extend(
+            lessons::for_pattern(conn, pattern.id)?
+                .into_iter()
+                .map(|case| case.id),
+        );
+    }
+    Ok(Some(Selection {
+        ranked,
+        unsorted,
+        lessons,
+    }))
 }
 
 fn one_line(text: &str, chars: usize) -> String {
@@ -124,13 +138,22 @@ fn one_line(text: &str, chars: usize) -> String {
 
 /// The groups as markdown: each lesson with its id, where it came from (the
 /// node's slug), what it says and, when the user said something, their words.
-pub fn render_groups(conn: &rusqlite::Connection, groups: &[Group]) -> Result<String> {
+fn render_groups(conn: &rusqlite::Connection, groups: &[Group]) -> Result<String> {
     let nodes = NodeRepo::new(conn);
     let mut out = String::new();
     for group in groups {
-        let _ = writeln!(out, "### {} ({}, {} lesson(s))\n", group.heading(), group.category, group.lessons.len());
+        let _ = writeln!(
+            out,
+            "### {} ({}, {} lesson(s))\n",
+            group.heading(),
+            group.category,
+            group.lessons.len()
+        );
         for lesson in &group.lessons {
-            let slug = nodes.get(lesson.node_id)?.map(|n| n.slug).unwrap_or_else(|| lesson.node_id.simple().to_string());
+            let slug = nodes
+                .get(lesson.node_id)?
+                .map(|n| n.slug)
+                .unwrap_or_else(|| lesson.node_id.simple().to_string());
             let _ = writeln!(
                 out,
                 "- lesson `{}` ({}) on node `{slug}`: {}",
@@ -139,7 +162,11 @@ pub fn render_groups(conn: &rusqlite::Connection, groups: &[Group]) -> Result<St
                 one_line(&lesson.summary, 400)
             );
             if !lesson.user_quote.trim().is_empty() {
-                let _ = writeln!(out, "  - the user said: \"{}\"", one_line(&lesson.user_quote, 400));
+                let _ = writeln!(
+                    out,
+                    "  - the user said: \"{}\"",
+                    one_line(&lesson.user_quote, 400)
+                );
             }
         }
         out.push('\n');
@@ -151,27 +178,49 @@ pub fn render_groups(conn: &rusqlite::Connection, groups: &[Group]) -> Result<St
 /// words first (the first target is triage's brief guidance), then every
 /// group the run took in.
 pub fn render_context(conn: &rusqlite::Connection, run_node: Uuid) -> Result<String> {
+    if let Some(selection) = patterns::selection(conn, run_node)? {
+        return render_patterns(conn, &selection);
+    }
+    render_legacy_context(conn, run_node)
+}
+
+fn render_legacy_context(conn: &rusqlite::Connection, run_node: Uuid) -> Result<String> {
     let taken = lessons::for_run(conn, run_node)?;
     if taken.is_empty() {
         bail!("no lessons were grouped into node {run_node}: it is not a process-review run");
     }
     let mut out = String::new();
-    let unsorted: Vec<_> = taken.iter().filter(|case| case.pattern_id.is_none()).collect();
+    let unsorted: Vec<_> = taken
+        .iter()
+        .filter(|case| case.pattern_id.is_none())
+        .collect();
     if !unsorted.is_empty() {
         out.push_str("### Sort cases first\n\nUse `tod-cli improve pattern assign` or `new` to file the cases below.\n\n");
         for case in unsorted {
-            let _ = writeln!(out, "- `{}` · {} · {}", case.id, one_line(&case.target, 160), one_line(&case.summary, 240));
+            let _ = writeln!(
+                out,
+                "- `{}` · {} · {}",
+                case.id,
+                one_line(&case.target, 160),
+                one_line(&case.summary, 240)
+            );
         }
         out.push('\n');
     }
-    let unclear: Vec<&Lesson> = taken.iter().filter(|l| l.category == CATEGORY_BRIEF_UNCLEAR).collect();
+    let unclear: Vec<&Lesson> = taken
+        .iter()
+        .filter(|l| l.category == CATEGORY_BRIEF_UNCLEAR)
+        .collect();
     if !unclear.is_empty() {
         out.push_str(
             "### First target: the brief guidance in `surface/triage.md`\n\nThese requests reached the user with a brief that was hard to take in. The user's own words are the evidence: improve the guidance so the next brief is clear.\n\n",
         );
         let nodes = NodeRepo::new(conn);
         for lesson in unclear {
-            let slug = nodes.get(lesson.node_id)?.map(|n| n.slug).unwrap_or_else(|| lesson.node_id.simple().to_string());
+            let slug = nodes
+                .get(lesson.node_id)?
+                .map(|n| n.slug)
+                .unwrap_or_else(|| lesson.node_id.simple().to_string());
             let quote = if lesson.user_quote.trim().is_empty() {
                 "(the user gave no words)".to_string()
             } else {
@@ -191,14 +240,103 @@ pub fn render_context(conn: &rusqlite::Connection, run_node: Uuid) -> Result<Str
     Ok(out)
 }
 
+fn render_case(conn: &rusqlite::Connection, out: &mut String, case: &Lesson) -> Result<()> {
+    let slug = NodeRepo::new(conn)
+        .get(case.node_id)?
+        .map_or_else(|| case.node_id.to_string(), |n| n.slug);
+    let _ = writeln!(
+        out,
+        "- Lesson `{}` on `{slug}` ({}, {}): {}",
+        case.id,
+        case.source,
+        case.status,
+        one_line(&case.summary, 400)
+    );
+    if !case.user_quote.trim().is_empty() {
+        let _ = writeln!(
+            out,
+            "  - The user said: {}",
+            one_line(&case.user_quote, 400)
+        );
+    }
+    for evidence in tod_store::efficiency::cases(conn, case.id)? {
+        let cost = evidence.cost_tokens.map_or_else(
+            || "cost unavailable".into(),
+            |tokens| {
+                format!(
+                    "{tokens} {}tokens",
+                    if evidence.estimated { "estimated " } else { "" }
+                )
+            },
+        );
+        let _ = writeln!(
+            out,
+            "  - Task `{}`, session `{}`, turns {}–{}, {cost}",
+            evidence.node, evidence.conversation, evidence.first_turn, evidence.last_turn
+        );
+    }
+    Ok(())
+}
+
+pub fn render_patterns(conn: &rusqlite::Connection, selection: &Selection) -> Result<String> {
+    let mut out = String::new();
+    let mut cases = Vec::new();
+    for id in &selection.lessons {
+        cases.push(
+            lessons::get(conn, *id)?
+                .with_context(|| format!("process-review case {id} is unavailable"))?,
+        );
+    }
+    let unsorted: Vec<_> = cases
+        .iter()
+        .filter(|case| selection.unsorted.contains(&case.id))
+        .collect();
+    if !unsorted.is_empty() {
+        out.push_str("### Sort cases first\n\nUse `tod-cli improve pattern assign` or `new` to file the unsorted cases.\n\n");
+        for case in unsorted {
+            let _ = writeln!(out, "Target: {}", one_line(&case.target, 160));
+            render_case(conn, &mut out, case)?;
+        }
+        out.push('\n');
+    }
+    out.push_str("### Ranked patterns and their case history\n\n");
+    for ranked in &selection.ranked {
+        let pattern = patterns::get(conn, ranked.id)?
+            .with_context(|| format!("pattern {} is unavailable", ranked.id))?;
+        let _ = writeln!(
+            out,
+            "#### {} · `{}`\n\nTarget `{}`, cause `{}`. Recent evidence: {} tasks, {} cases, {} known tokens, {} known turns.\n",
+            pattern.title,
+            pattern.id,
+            pattern.target,
+            pattern.cause,
+            ranked.nodes,
+            ranked.cases,
+            ranked.tokens,
+            ranked.turns
+        );
+        for case in cases
+            .iter()
+            .filter(|case| case.pattern_id == Some(pattern.id))
+        {
+            render_case(conn, &mut out, case)?;
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
 /// Whether the session for `node` is still to run: lessons were grouped into
 /// it and no process-review conversation exists for it yet.
 pub fn owed(conn: &rusqlite::Connection, node: Uuid) -> Result<bool> {
-    if lessons::for_run(conn, node)?.is_empty() {
+    if patterns::selection(conn, node)?.is_none() && lessons::for_run(conn, node)?.is_empty() {
         return Ok(false);
     }
     let started = tod_store::conversation::ConversationRepo::new(conn)
-        .latest_for_focus_with_protocol(tod_store::conversation::Focus::Node(node), tod_store::conversation::ProtocolKind::ProcessReview)?;
+        .latest_for_focus_with_protocol(
+            tod_store::conversation::Focus::Node(node),
+            tod_store::conversation::ProtocolKind::ProcessReview,
+        )?;
     Ok(started.is_none())
 }
 
@@ -212,95 +350,152 @@ fn resolve_parent(conn: &rusqlite::Connection, raw: &str) -> Result<Uuid> {
         .with_context(|| format!("process_review parent node `{raw}` does not exist"))
 }
 
-/// Makes the run's node under `parent` with `groups` in its description and
-/// takes their lessons in. Returns the node.
-fn make_node(fleet: &FleetStore, parent: Uuid, title: &str, groups: &[Group], description: &str) -> Result<Uuid> {
-    let list_id = fleet
-        .read(|conn| Ok(OutlineRepo::new(conn).get_entry(parent)?.map(|e| e.list_id)))?
-        .with_context(|| format!("the process_review parent {parent} has no outline entry"))?;
-    let node = Uuid::new_v4();
-    fleet.enqueue_outline(OutlineMutation::CreateNode {
-        node_id: Some(node),
-        list_id,
-        parent_id: Some(parent),
-        anchor_id: None,
-        position: CreatePosition::Child,
-        title: title.to_string(),
-    })?;
-    fleet.enqueue_outline(OutlineMutation::EnableCapabilities {
-        node_id: node,
-        capabilities: vec![Capability::Spec, Capability::Lifecycle],
-    })?;
-    fleet.enqueue_outline(OutlineMutation::SetExtraContent {
-        node_id: node,
-        content_type: EXTRA_CONTENT_DETAILS.to_string(),
-        body: description.to_string(),
-    })?;
-    fleet.writer().flush()?;
-    fleet.reload_if_stale()?;
-    let ids: Vec<Uuid> = groups.iter().flat_map(|g| g.lessons.iter().map(|l| l.id)).collect();
-    fleet
-        .interview(ACTOR, InterviewCommand::Lessons(lessons::Op::Group { ids, run_node: node }))
-        .map_err(|e| anyhow::anyhow!("could not take the lessons into the review node {node}: {e}"))?;
-    Ok(node)
+fn project_target(target: &str) -> bool {
+    let target = target.to_ascii_lowercase();
+    target.starts_with("project") || target.contains(".claude/skills")
 }
 
-fn description(conn: &rusqlite::Connection, groups: &[Group], project: bool) -> Result<String> {
-    let lessons: usize = groups.iter().map(|g| g.lessons.len()).sum();
-    let mut out = format!(
-        "tod's process review: {lessons} lesson(s) in {} group(s) from the escalation ladder, triage, send-backs, incidents and the user.\n\n\
-         {}\n\n",
-        groups.len(),
-        if project {
-            "These belong to the project's own files (a project skill, its `CLAUDE.md`). Draft the changes in this node's worktree; the user approves them through the lifecycle."
-        } else {
-            "Draft changes to tod's context fragments, role docs, triage guidance, the request template and project skills in this node's worktree; the user approves them through the lifecycle."
+fn for_parent(
+    conn: &rusqlite::Connection,
+    offered: &Selection,
+    project: bool,
+    split: bool,
+) -> Result<Selection> {
+    let mut selection = Selection::default();
+    for ranked in &offered.ranked {
+        let pattern = patterns::get(conn, ranked.id)?
+            .with_context(|| format!("pattern {} is unavailable", ranked.id))?;
+        if !split || project_target(&pattern.target) == project {
+            selection.ranked.push(ranked.clone());
         }
-    );
-    out.push_str(&render_groups(conn, groups)?);
-    Ok(out)
+    }
+    for id in &offered.lessons {
+        let case = lessons::get(conn, *id)?.with_context(|| format!("case {id} is unavailable"))?;
+        if offered.unsorted.contains(id) {
+            if !split || project_target(&case.target) == project {
+                selection.unsorted.push(*id);
+                selection.lessons.push(*id);
+            }
+        } else if selection
+            .ranked
+            .iter()
+            .any(|ranked| Some(ranked.id) == case.pattern_id)
+        {
+            selection.lessons.push(*id);
+        }
+    }
+    Ok(selection)
 }
 
-/// Starts a review run now for `lessons`: the node (or two) under the
-/// configured parent(s). Returns the nodes made.
-pub fn start_run(fleet: &FleetStore, settings: &ProcessReviewSettings, lessons: &[Lesson], now: i64) -> Result<Vec<Uuid>> {
-    let parent_raw = settings.parent.as_deref().context("process_review.parent is not set")?;
-    let all = groups(lessons);
-    let (project, tod): (Vec<Group>, Vec<Group>) = if settings.project_parent.is_some() {
-        all.into_iter().partition(Group::project_scope)
-    } else {
-        (Vec::new(), all)
-    };
-    let date = chrono::DateTime::from_timestamp_millis(now).map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default();
+/// Make each new review and its selection in one writer transaction. The
+/// central store is where the run can read and update cases from other nodes.
+pub fn start_run(
+    fleet: &FleetStore,
+    settings: &ProcessReviewSettings,
+    offered: &Selection,
+    now: i64,
+) -> Result<Vec<Uuid>> {
+    let parent_raw = settings
+        .parent
+        .as_deref()
+        .context("process_review.parent is not set")?;
+    let date = chrono::DateTime::from_timestamp_millis(now)
+        .map(|t| t.format("%Y-%m-%d").to_string())
+        .unwrap_or_default();
     let mut made = Vec::new();
-    for (raw, groups, label, is_project) in [
-        (Some(parent_raw), tod, "tod process review", false),
-        (settings.project_parent.as_deref(), project, "project process review", true),
+    let mut commands = Vec::new();
+    for (raw, label, project) in [
+        (Some(parent_raw), "tod process review", false),
+        (
+            settings.project_parent.as_deref(),
+            "project process review",
+            true,
+        ),
     ] {
         let Some(raw) = raw else { continue };
-        if groups.is_empty() {
+        let selection = fleet
+            .read(|conn| for_parent(conn, offered, project, settings.project_parent.is_some()))?;
+        if selection.lessons.is_empty() {
             continue;
         }
-        let (parent, text) = fleet.read(|conn| Ok((resolve_parent(conn, raw)?, description(conn, &groups, is_project)?)))?;
-        made.push(make_node(fleet, parent, &format!("{label} {date}"), &groups, &text)?);
+        let (parent, list_id, text) = fleet.read(|conn| {
+            let parent = resolve_parent(conn, raw)?;
+            let list = OutlineRepo::new(conn)
+                .get_entry(parent)?
+                .with_context(|| {
+                    format!("the process_review parent {parent} has no outline entry")
+                })?
+                .list_id;
+            Ok((parent, list, render_patterns(conn, &selection)?))
+        })?;
+        anyhow::ensure!(
+            crate::runner_place::RunnerPlace::of(fleet, parent)?
+                == crate::runner_place::RunnerPlace::Local,
+            "process_review parent {raw} must use local Files to act on cases from other nodes"
+        );
+        let node = Uuid::new_v4();
+        let mutations = [
+            OutlineMutation::CreateNode {
+                node_id: Some(node),
+                list_id,
+                parent_id: Some(parent),
+                anchor_id: None,
+                position: CreatePosition::Child,
+                title: format!("{label} {date}"),
+            },
+            OutlineMutation::EnableCapabilities {
+                node_id: node,
+                capabilities: vec![Capability::Spec, Capability::Lifecycle],
+            },
+            OutlineMutation::SetExtraContent {
+                node_id: node,
+                content_type: EXTRA_CONTENT_DETAILS.to_string(),
+                body: text,
+            },
+        ];
+        commands.extend(
+            mutations
+                .into_iter()
+                .map(|mutation| InterviewCommand::Outline { mutation }),
+        );
+        commands.push(InterviewCommand::RecordPatternReview {
+            node,
+            selection,
+            at: now,
+        });
+        made.push(node);
+    }
+    if !commands.is_empty() {
+        fleet.interview(
+            tod_store::interview::ACTOR_USER,
+            InterviewCommand::Batch { commands },
+        )?;
     }
     Ok(made)
 }
 
-/// The daemon's pass: starts a run when one is due. Returns the nodes made.
+/// Join structured cases to patterns on the authoritative store.
 pub fn match_patterns(fleet: &FleetStore) -> Result<()> {
     let lessons = fleet.read(tod_store::patterns::ready)?;
     if !lessons.is_empty() {
-        fleet.interview(tod_store::interview::ACTOR_USER, tod_store::interview::InterviewCommand::MatchPatterns { lessons })?;
+        fleet.interview(
+            tod_store::interview::ACTOR_USER,
+            tod_store::interview::InterviewCommand::MatchPatterns { lessons },
+        )?;
     }
     Ok(())
 }
 
-pub fn start_due(fleet: &FleetStore, settings: &ProcessReviewSettings, now: i64) -> Result<Vec<Uuid>> {
-    let Some(lessons) = fleet.read(|conn| due(conn, settings, now))? else {
+/// Start the reviews due on the daemon’s current tick.
+pub fn start_due(
+    fleet: &FleetStore,
+    settings: &ProcessReviewSettings,
+    now: i64,
+) -> Result<Vec<Uuid>> {
+    let Some(selection) = fleet.read(|conn| due(conn, settings, now))? else {
         return Ok(Vec::new());
     };
-    start_run(fleet, settings, &lessons, now)
+    start_run(fleet, settings, &selection, now)
 }
 
 #[cfg(test)]
@@ -311,7 +506,12 @@ mod tests {
         let root = tod_test_util::scratch_dir(format!("tod-process-review-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let fleet = FleetStore::open(&root).unwrap();
-        fleet.enqueue_outline(OutlineMutation::CreateList { slug: "t".into(), title: "T".into() }).unwrap();
+        fleet
+            .enqueue_outline(OutlineMutation::CreateList {
+                slug: "t".into(),
+                title: "T".into(),
+            })
+            .unwrap();
         fleet.writer().flush().unwrap();
         let list_id = fleet.list_outline_lists().unwrap()[0].id;
         let mut ids = Vec::new();
@@ -334,9 +534,13 @@ mod tests {
         (root, fleet, ids[0], ids[1])
     }
 
-    fn lesson(fleet: &FleetStore, node: Uuid, category: &str, target: &str, quote: &str) {
-        let text = if quote.is_empty() { format!("a {category} lesson") } else { quote.to_string() };
-        fleet
+    fn lesson(fleet: &FleetStore, node: Uuid, category: &str, target: &str, quote: &str) -> Uuid {
+        let text = if quote.is_empty() {
+            format!("a {category} lesson")
+        } else {
+            quote.to_string()
+        };
+        let added = fleet
             .interview(
                 "user",
                 InterviewCommand::Lessons(lessons::Op::Add {
@@ -347,10 +551,16 @@ mod tests {
                 }),
             )
             .unwrap();
+        serde_json::from_value(added["id"].clone()).unwrap()
     }
 
     fn settings(parent: &str, min: u32) -> ProcessReviewSettings {
-        ProcessReviewSettings { parent: Some(parent.into()), every_hours: 1, min_lessons: min, ..Default::default() }
+        ProcessReviewSettings {
+            parent: Some(parent.into()),
+            every_hours: 1,
+            min_nodes: min,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -358,58 +568,103 @@ mod tests {
         let (root, fleet, _p, task) = fleet();
         lesson(&fleet, task, "app_should_handle", "tod code", "");
         lesson(&fleet, task, "app_should_handle", "tod code", "");
-        lesson(&fleet, task, CATEGORY_BRIEF_UNCLEAR, "brief", "I could not follow it");
+        lesson(
+            &fleet,
+            task,
+            CATEGORY_BRIEF_UNCLEAR,
+            "brief",
+            "I could not follow it",
+        );
         lesson(&fleet, task, CATEGORY_NECESSARY, "ignored", "");
-        let all = fleet.read(|conn| Ok(lessons::list(conn, None, None)?)).unwrap();
+        let all = fleet
+            .read(|conn| Ok(lessons::list(conn, None, None)?))
+            .unwrap();
         let grouped = groups(&all);
         assert_eq!(grouped[0].category, CATEGORY_BRIEF_UNCLEAR);
         assert_eq!(grouped[1].lessons.len(), 2);
-        let necessary = grouped.iter().find(|g| g.category == CATEGORY_NECESSARY).unwrap();
-        assert!(necessary.target.is_empty(), "asking was right: no target to change");
+        let necessary = grouped
+            .iter()
+            .find(|g| g.category == CATEGORY_NECESSARY)
+            .unwrap();
+        assert!(
+            necessary.target.is_empty(),
+            "asking was right: no target to change"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
+    fn pattern(fleet: &FleetStore, task: Uuid, target: &str) -> (Uuid, Uuid) {
+        let lesson = lesson(fleet, task, "app_should_handle", target, "");
+        let sorted = fleet
+            .interview(
+                "user",
+                InterviewCommand::SortPattern(patterns::Sort::New {
+                    lesson,
+                    target: target.into(),
+                    cause: "missing rule".into(),
+                    title: target.into(),
+                }),
+            )
+            .unwrap();
+        (
+            lesson,
+            serde_json::from_value(sorted["pattern"].clone()).unwrap(),
+        )
+    }
+
     #[test]
-    fn a_review_is_due_only_with_a_parent_enough_lessons_and_the_time_passed() {
+    fn a_review_needs_a_parent_eligible_patterns_and_enough_time() {
         let (root, fleet, _p, task) = fleet();
-        for _ in 0..3 {
-            lesson(&fleet, task, "app_should_handle", "t", "");
-        }
-        let far = chrono::Utc::now().timestamp_millis() + 10 * HOUR_MS;
-        let due_for = |s: &ProcessReviewSettings, now: i64| fleet.read(|conn| due(conn, s, now)).unwrap().is_some();
-        assert!(!due_for(&ProcessReviewSettings::default(), far), "no parent: never");
-        assert!(!due_for(&settings("process-improvements", 4), far), "too few lessons");
-        assert!(!due_for(&settings("process-improvements", 3), chrono::Utc::now().timestamp_millis()), "too soon");
-        assert!(due_for(&settings("process-improvements", 3), far));
+        pattern(&fleet, task, "src/rule.rs");
+        let now = chrono::Utc::now().timestamp_millis();
+        let far = now + 10 * HOUR_MS;
+        let due_for = |s: &ProcessReviewSettings, now| {
+            fleet.read(|conn| due(conn, s, now)).unwrap().is_some()
+        };
+        assert!(!due_for(&Default::default(), far));
+        assert!(!due_for(&settings("process-improvements", 2), far));
+        assert!(!due_for(&settings("process-improvements", 1), now));
+        assert!(due_for(&settings("process-improvements", 1), far));
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
-    fn a_run_makes_a_node_under_the_parent_takes_the_lessons_in_and_is_not_repeated() {
+    fn a_passed_over_pattern_returns_and_its_cases_stay_attached() {
         let (root, fleet, _parent, task) = fleet();
-        lesson(&fleet, task, CATEGORY_BRIEF_UNCLEAR, "brief", "too long");
-        lesson(&fleet, task, "app_should_handle", "tod code", "");
-        let s = settings("process-improvements", 2);
+        let (case_a, a) = pattern(&fleet, task, "src/first.rs");
+        let (case_b, b) = pattern(&fleet, task, "src/second.rs");
+        let brief = lesson(&fleet, task, CATEGORY_BRIEF_UNCLEAR, "brief", "too long");
+        let mut settings = settings("process-improvements", 1);
+        settings.max_patterns = 1;
         let far = chrono::Utc::now().timestamp_millis() + 10 * HOUR_MS;
-        let made = start_due(&fleet, &s, far).unwrap();
-        assert_eq!(made.len(), 1);
-        let run = made[0];
-        fleet.reload_if_stale().unwrap();
-        let (taken, owed_now, context) = fleet
-            .read(|conn| Ok((lessons::for_run(conn, run)?, owed(conn, run)?, render_context(conn, run)?)))
+        let run = start_due(&fleet, &settings, far).unwrap()[0];
+        let offered = fleet
+            .read(|conn| Ok(patterns::selection(conn, run)?.unwrap()))
             .unwrap();
-        assert_eq!(taken.len(), 2);
-        assert!(owed_now, "the session has not run");
-        assert!(context.contains("First target") && context.contains("too long"), "{context}");
-        let description = fleet
-            .read(|conn| {
-                Ok(tod_store::outline::repos::NodeRepo::new(conn)
-                    .get_extra_content(run, EXTRA_CONTENT_DETAILS)?
-                    .unwrap_or_default())
-            })
+        assert_eq!(offered.ranked.len(), 1);
+        assert_eq!(offered.unsorted, [brief]);
+        assert!(fleet.read(|conn| owed(conn, run)).unwrap());
+        let context = fleet.read(|conn| render_context(conn, run)).unwrap();
+        assert!(
+            context.contains("Ranked patterns") && context.contains("too long"),
+            "{context}"
+        );
+        assert!(start_due(&fleet, &settings, far).unwrap().is_empty());
+        settings.max_patterns = 2;
+        let second = start_due(&fleet, &settings, far + HOUR_MS).unwrap()[0];
+        let offered = fleet
+            .read(|conn| Ok(patterns::selection(conn, second)?.unwrap()))
             .unwrap();
-        assert!(description.contains("tod code") && description.contains("some-task"), "{description}");
-        assert!(start_due(&fleet, &s, far).unwrap().is_empty(), "nothing is new any more");
+        assert_eq!(offered.ranked.len(), 2);
+        assert!(offered.lessons.contains(&case_a) && offered.lessons.contains(&case_b));
+        for (id, pattern) in [(case_a, a), (case_b, b)] {
+            let case = fleet
+                .read(|conn| Ok(lessons::get(conn, id)?.unwrap()))
+                .unwrap();
+            assert_eq!(case.pattern_id, Some(pattern));
+            assert_eq!(case.status, lessons::STATUS_NEW);
+            assert!(case.run_node_id.is_none());
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -420,15 +675,27 @@ mod tests {
         let far = chrono::Utc::now().timestamp_millis() + 10 * HOUR_MS;
         let err = start_due(&fleet, &settings("no-such-node", 1), far).unwrap_err();
         assert!(format!("{err:#}").contains("no-such-node"), "{err:#}");
-        assert_eq!(fleet.read(|conn| Ok(lessons::list(conn, Some(STATUS_NEW), None)?)).unwrap().len(), 1);
+        assert_eq!(
+            fleet
+                .read(|conn| Ok(lessons::list(conn, Some(lessons::STATUS_NEW), None)?))
+                .unwrap()
+                .len(),
+            1
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
-    fn project_groups_go_to_a_second_parent_when_one_is_set() {
+    fn project_cases_go_to_a_second_parent_when_one_is_set() {
         let (root, fleet, _p, task) = fleet();
         lesson(&fleet, task, "app_should_handle", "tod code", "");
-        lesson(&fleet, task, "asker_could_decide", ".claude/skills/deploy/SKILL.md", "");
+        lesson(
+            &fleet,
+            task,
+            "asker_could_decide",
+            ".claude/skills/deploy/SKILL.md",
+            "",
+        );
         let mut s = settings("process-improvements", 2);
         s.project_parent = Some("some-task".into());
         let far = chrono::Utc::now().timestamp_millis() + 10 * HOUR_MS;

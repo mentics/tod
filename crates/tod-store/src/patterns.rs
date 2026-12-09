@@ -540,6 +540,58 @@ pub fn eligible(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+pub(crate) const CREATE_RUNS: &str = "
+    CREATE TABLE IF NOT EXISTS improvement_review_runs (
+        node_id BLOB PRIMARY KEY NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        selection TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_improvement_review_runs_date ON improvement_review_runs(created_at);
+";
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Selection {
+    pub ranked: Vec<Ranked>,
+    pub unsorted: Vec<Uuid>,
+    pub lessons: Vec<Uuid>,
+}
+
+pub(crate) fn record_run(
+    conn: &Connection,
+    node: Uuid,
+    selection: &Selection,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO improvement_review_runs (node_id, selection, created_at) VALUES (?1, ?2, ?3)",
+        params![uuid_to_blob(node), serde_json::to_string(selection)?, now],
+    )?;
+    Ok(())
+}
+
+pub fn selection(conn: &Connection, node: Uuid) -> Result<Option<Selection>> {
+    let saved: Option<String> = conn
+        .query_row(
+            "SELECT selection FROM improvement_review_runs WHERE node_id = ?1",
+            [uuid_to_blob(node)],
+            |row| row.get(0),
+        )
+        .optional()?;
+    saved
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(Into::into)
+}
+
+pub fn last_review(conn: &Connection) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MAX(created_at) FROM improvement_review_runs",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn unassigned(conn: &Connection) -> Result<Vec<crate::lessons::Lesson>> {
     crate::lessons::unassigned_patterns(conn)
 }

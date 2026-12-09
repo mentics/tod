@@ -144,7 +144,7 @@ fn an_escalated_quick_fix_writes_one_ladder_lesson() {
 }
 
 #[test]
-fn a_declined_lesson_reopens_to_new_or_to_grouped_and_nothing_else_does() {
+fn a_declined_lesson_reopens_to_new_even_after_a_legacy_group() {
     let (conn, node) = setup();
     let run = Uuid::new_v4();
     NodeRepo::new(&conn).create_with_id(run, "run", "Run").unwrap();
@@ -158,7 +158,7 @@ fn a_declined_lesson_reopens_to_new_or_to_grouped_and_nothing_else_does() {
     group_into(&conn, &[fresh], run, 10).unwrap();
     run_op(&conn, "user", &Op::Decline { id: fresh }).unwrap();
     run_op(&conn, "user", &Op::Reopen { id: fresh }).unwrap();
-    assert_eq!(get(&conn, fresh).unwrap().unwrap().status, STATUS_GROUPED);
+    assert_eq!(get(&conn, fresh).unwrap().unwrap().status, STATUS_NEW);
 
     run_op(&conn, "user", &Op::Apply { ids: vec![fresh], applied_ref: "abc1234".into() }).unwrap();
     assert!(run_op(&conn, "user", &Op::Reopen { id: fresh }).is_err());

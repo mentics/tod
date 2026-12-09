@@ -4,9 +4,8 @@ The app keeps a record of what went wrong or was wasted while it ran work:
 requests that should not have reached the user, tasks sent back by a later
 phase, quick fixes that did not hold, tool failures many tasks shared, and the
 user's own remarks. Each is a **lesson**. This task is one run of the review:
-the lessons below (under **The lessons of this run**) were grouped by what they
-point at and why, and your job is to draft the changes to the process that
-would have prevented them. The user reads and approves what you draft through
+the patterns below are ranked by recent cost, with each pattern’s past cases
+listed as evidence. Draft changes that address the causes those cases share. The user reads and approves what you draft through
 the task's lifecycle, as they would any change; nothing you write takes effect
 before that.
 
@@ -31,7 +30,7 @@ code should do and leave the lesson unapplied.
 1. File any unsorted cases listed in the opening with `tod-cli improve pattern`.
    Keep their existing case text. Use the same pattern for the same target and
    cause.
-2. **Start with the brief guidance** in `surface/triage.md`: the
+2. **For brief guidance cases, start with the user’s words** in `surface/triage.md`: the
    `brief_unclear` lessons come with the user's own words about requests that
    were hard to take in. Read what they said, then improve the guidance
    for wording a brief so that the next one is clear. The skill
@@ -39,12 +38,12 @@ code should do and leave the lesson unapplied.
    format (the decision first, all the context to answer it, one diagram of the
    mechanism): use it as the starting point for the format, and keep to what
    the quotes ask for.
-3. Then the other groups, the biggest first. For each: read the file it
+3. Work through the ranked patterns. For each: read the file it
    points at, find the sentence that let the mistake happen (or the missing
    one), and fix that. Prefer deleting or sharpening a rule over adding a new
    one. A lesson said to be `necessary` is counter-evidence: asking was right,
    so keep any guidance that made the agent ask.
-4. Several lessons of one group usually share one cause. Fix the cause once.
+4. Fix a shared cause once.
 
 ## Rules for the changes
 
@@ -54,8 +53,8 @@ code should do and leave the lesson unapplied.
   concern per commit, with the lesson ids in the message.
 - Run the checks the repository has for these files (the context recipes'
   tests) and fix what they report; a failing check is not an output.
-- Never edit a lesson's text or the data. You only read lessons and mark the
-  ones your commits address.
+- Keep the lesson text. File unsorted lessons and mark the cases your
+  commits address through the CLI.
 
 ## Recording what you did
 

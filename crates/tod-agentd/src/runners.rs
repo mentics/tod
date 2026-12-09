@@ -709,10 +709,8 @@ impl Runners {
 
     /// The process review's tick (`tod_core::process_review`,
     /// `doc/lifecycle/self-improvement.md`): when a parent node is configured
-    /// (`process_review.parent`), enough lessons are new and the interval has
-    /// passed, group them into a node of their own under it. Off without a
-    /// parent. A failure is logged; the next tick tries again (nothing was
-    /// taken in unless the node was made).
+    /// (`process_review.parent`), offer recent patterns and unsorted cases when
+    /// the interval has passed. A failed write leaves no partial review node.
     fn process_review_pass(&self) {
         let root = self.inner.store.paths().root().to_path_buf();
         let settings = match tod_core::interview::TodSettings::load_from_path(&tod_core::interview::TodPaths::at(&root).settings_path()) {
@@ -728,7 +726,7 @@ impl Runners {
         match tod_core::process_review::start_due(&self.inner.store, &settings, now_ms()) {
             Ok(made) => {
                 for node in made {
-                    tracing::info!(%node, "made a process-review node from the new lessons");
+                    tracing::info!(%node, "made a process-review node from ranked patterns and unsorted cases");
                 }
             }
             Err(err) => tracing::error!("the process review's pass failed: {err:#}"),

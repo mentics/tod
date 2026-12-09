@@ -400,7 +400,11 @@ works from those. (Design: section 2.)
    `start_run` take the costliest eligible patterns, up to a number the run
    can do; `render_groups` becomes `render_patterns` with each pattern's full
    case history. A lesson keeps its pattern after a run; `STATUS_GROUPED` is
-   retired (old rows read as `new`). `min_lessons` gives way to `min_nodes`.
+   retired for new runs (schema v138 reopens old grouped rows and preserves
+   their run links). `min_lessons` gives way to `min_nodes`. The run stores
+   the IDs it offered, including up to 20 unsorted cases, so selection and
+   write scope survive a restart. Process-review parents use local Files:
+   sandbox slices exclude the cross-task cases the review must update.
 6.6 **Commands.** `tod-cli improve patterns [--status] [--target]` and
    `improve pattern show <ID>`. New noun `improve`, with `cli/improve.md`.
 

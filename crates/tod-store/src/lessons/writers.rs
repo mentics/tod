@@ -497,9 +497,25 @@ pub fn resolve(conn: &Connection, raw: &str) -> Result<Uuid> {
 
 /// The lessons a process-review run took in.
 pub fn for_run(conn: &Connection, run_node: Uuid) -> Result<Vec<Lesson>> {
+    if let Some(selection) = crate::patterns::selection(conn, run_node)? {
+        let mut cases = Vec::new();
+        for id in selection.lessons {
+            let case = get(conn, id)?.ok_or_else(|| anyhow::anyhow!("process-review case {id} is unavailable"))?;
+            cases.push(case);
+        }
+        return Ok(cases);
+    }
     let mut stmt = conn
         .prepare(&format!("SELECT {COLUMNS} FROM improvement_lessons WHERE run_node_id = ?1 ORDER BY created_at, rowid"))?;
     let rows = stmt.query_map(params![uuid_to_blob(run_node)], lesson_of)?.collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+pub fn for_pattern(conn: &Connection, pattern: Uuid) -> Result<Vec<Lesson>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM improvement_lessons WHERE pattern_id = ?1 ORDER BY created_at, id"
+    ))?;
+    let rows = stmt.query_map([uuid_to_blob(pattern)], lesson_of)?.collect::<rusqlite::Result<_>>()?;
     Ok(rows)
 }
 
@@ -530,7 +546,7 @@ pub fn reopen(conn: &Connection, id: Uuid) -> Result<&'static str> {
     if found.status != STATUS_DECLINED {
         bail!("lesson {id} is {}, not declined: there is nothing to reopen", found.status);
     }
-    let status = if found.run_node_id.is_some() { STATUS_GROUPED } else { STATUS_NEW };
+    let status = STATUS_NEW;
     conn.execute(
         "UPDATE improvement_lessons SET status = ?2, updated_at = ?3 WHERE id = ?1",
         params![uuid_to_blob(id), status, now_ms()],
@@ -725,9 +741,14 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                     _ => None,
                 };
             }
+            let selected = run.map(|run| crate::patterns::selection(conn, run)).transpose()?.flatten();
             for id in ids {
                 let found = get(conn, *id)?.ok_or_else(|| anyhow::anyhow!("lesson {id} not found"))?;
-                if session.is_some() && (found.run_node_id.is_none() || found.run_node_id != run) {
+                let offered = selected.as_ref().map_or_else(
+                    || found.run_node_id.is_some() && found.run_node_id == run,
+                    |selection| selection.lessons.contains(id),
+                );
+                if session.is_some() && !offered {
                     bail!("lesson {id} is not one this review's run took in");
                 }
                 if found.status == STATUS_DECLINED {

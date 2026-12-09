@@ -144,14 +144,9 @@ impl Default for ReviewSettings {
 /// `doc/lifecycle/self-improvement.md`): how often tod's daemon groups the new
 /// improvement lessons into a node of its own.
 pub const DEFAULT_PROCESS_REVIEW_EVERY_HOURS: u32 = 24;
-pub const DEFAULT_PROCESS_REVIEW_MIN_LESSONS: u32 = 10;
 
 fn default_process_review_every_hours() -> u32 {
     DEFAULT_PROCESS_REVIEW_EVERY_HOURS
-}
-
-fn default_process_review_min_lessons() -> u32 {
-    DEFAULT_PROCESS_REVIEW_MIN_LESSONS
 }
 
 /// Observation window and threshold for attributing common lookup costs.
@@ -192,13 +187,9 @@ pub struct ProcessReviewSettings {
     #[serde(default)]
     pub project_parent: Option<String>,
     /// A review is due once this many hours passed since a run last took
-    /// lessons in (and `min_lessons` are new).
+    /// eligible patterns or unsorted cases in.
     #[serde(default = "default_process_review_every_hours")]
     pub every_hours: u32,
-    /// A review needs at least this many new lessons: a model session is
-    /// not worth running for fewer.
-    #[serde(default = "default_process_review_min_lessons")]
-    pub min_lessons: u32,
     #[serde(default = "default_pattern_min_nodes")]
     pub min_nodes: u32,
     #[serde(default = "default_pattern_window_days")]
@@ -217,7 +208,6 @@ impl Default for ProcessReviewSettings {
             parent: None,
             project_parent: None,
             every_hours: default_process_review_every_hours(),
-            min_lessons: default_process_review_min_lessons(),
             min_nodes: default_pattern_min_nodes(),
             pattern_window_days: default_pattern_window_days(),
             pattern_min_cost_tokens: default_pattern_cost_tokens(),
@@ -242,9 +232,6 @@ impl ProcessReviewSettings {
             "process review needs a positive min_nodes, pattern_window_days and max_patterns");
         anyhow::ensure!(self.pattern_min_cost_tokens > 0 && i64::try_from(self.pattern_min_cost_tokens).is_ok(),
             "process_review.pattern_min_cost_tokens must be a positive SQLite integer");
-        if self.min_lessons == 0 {
-            bail!("process_review.min_lessons must be at least 1");
-        }
         anyhow::ensure!(self.efficiency.lookup_min_nodes >= 2
             && self.efficiency.lookup_window_days > 0, "efficiency lookups need at least two tasks and one day");
         anyhow::ensure!(self.efficiency.sample_percent <= 100 && self.efficiency.outlier_percent > 0,
@@ -1841,7 +1828,6 @@ mod tests {
                 parent: Some("process-improvements".into()),
                 project_parent: Some("project-process".into()),
                 every_hours: 12,
-                min_lessons: 4,
                 ..ProcessReviewSettings::default()
             },
             sandbox_idle: SandboxIdleSettings::default(),
