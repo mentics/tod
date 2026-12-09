@@ -131,3 +131,50 @@ G. **Repeated command shapes.** The same `tod-sandbox exec` probe was rebuilt
 - Haiku verifiers given the symptom, not the fixer's conclusion, caught real
   holes in most first-round fixes.
 - Answering stale requests "Fixed, try again" after deploying the fix.
+
+## 2026-12-09 usage review (v4; run d5cd230f, 2026-12-08)
+
+Question: why does a short shepherd run use up the 5-hour block? Shepherd side
+or the nodes' own lifecycle agents? (Cost in input-token equivalents: input 1,
+cache write 1.25, cache read 0.1, output 5; Sonnet and Opus not weighted apart,
+so Opus is understated.)
+
+Run profile (manager d5cd230f, 5.5 h wall, 0 compactions, 2 errors): 6
+subagents (4 cli-shepherds, a fixer and a verifier). Shepherd side 6.4M
+(manager 2.9M Opus, cli-shepherds 1.3M, fixer and verifier 0.3M plus
+manager's later wake-ups). Lifecycle agents the same day (`conversation_usage`):
+44.5M, 15.6M of it in the first hour (19:00 UTC) and 24.6M in the second.
+Lifecycle was about 87% of the day. Shepherds started 4, visits 4 to 6 each,
+three retired after one pass (the user's "few iterations" was passed on as
+"one or two actions per node, retire").
+
+Findings:
+- Lifecycle review is the cost: Opus at high effort, main plus risk reviewer
+  per round, each session 1 to 2M. 457M of 830M since 2026-11-20 (55%);
+  Dec 1 to 8 review was 241M of 447M. Per node: flag-cleanup 113M (52 review
+  sessions), duplicate-org-parts 88M (48), PostgreSQL-14 CI 73M (46). Round
+  limit is 5, up to 10 while findings stay new, counted per stay, so a node
+  that is sent back pays again. Where: tod/product config (review model and
+  effort), shown to the user; shepherd side: Cost rules.
+- The shepherd amplifies it: in the first hour it resumed about 12 stopped
+  nodes at once (after the worktree fix deploy); four of them (flag cleanup,
+  duplicate org parts, CI tests, API 500) ran 4 to 6 review sessions each in
+  that hour and were 29M of the 44.5M. Dec 7 (no shepherd) was 4.9M, but Dec 5
+  (no shepherd) was 58M, so the nodes burn on their own too. Where: skill
+  (max_running_nodes, BURN stop).
+- Earlier heavy day: 2026-12-02 to 04 run (586c0943) 85.7M shepherd side
+  (manager 22.5M Opus, 32 gaps fixed with 30 fixers 36M and 50 verifiers 21M,
+  cli-shepherds 6.2M) against 217M lifecycle those days. Dec 3 alone was 75.7M
+  shepherd vs 63.9M lifecycle. 13 of 32 gaps had two or more verifiers (13M).
+  Where: skill (re-verify checks only what failed; trim tool output).
+- Manager context is 100 to 175K tokens per call: 110 calls cost 2.9M. Not
+  changed (the base prompt, not the skill, is most of it).
+- tod gap: `tod-cli stats` reports tokens "not available"; `conversation_usage`
+  has them. Where: tod (open finding).
+
+Applied: `shepherd-common/scripts/burn.py` (per-node lifecycle usage, running
+nodes, BURN flag); config `max_running_nodes`, `burn_stop_m`, `burn_stop_reviews`;
+shepherd-cli "Cost" section and step 4 pointer; shepherd-ui step 5; manager
+"Spend" paragraph, fixer output rule, re-verify rule, report line; triage
+`ceiling` for BURN. Tooling for later reviews: `review-shepherd-runs/scripts/usage.py`,
+`usage_all.py`.

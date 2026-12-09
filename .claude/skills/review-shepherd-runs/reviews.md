@@ -106,13 +106,24 @@ Findings a review did not apply, one line each with its count and evidence.
 Each review starts from these, bumps a count that came back, and removes what
 it applied.
 
-(none: the 2026-11-13 review's last two open points were about the retired
-`shepherd-nodes` skill)
+- (2026-12-08 usage review) Lifecycle usage dwarfs the shepherds': Opus-high
+  review rounds are 55% of all lifecycle usage (457M of 830M since 2026-11-20).
+  Not a shepherd-skill change: the user chooses the review model/effort
+  (lifecycle config key `review`, `review_risk`). Open until they decide.
+- (2026-12-08) tod gap: `tod-cli stats` says tokens are "not available" though
+  `conversation_usage` keeps them per turn; `burn.py` reads it directly. Add a
+  `--section usage` to stats.
+- (2026-12-08) Not yet checked against a run: the new Cost rules
+  (`max_running_nodes`, BURN). Next review of a run with them: did shepherds
+  pause too eagerly, did `running now` stay under the cap?
+- Eight earlier manager runs (2026-11-14 to 2026-12-04) are still NOT REVIEWED;
+  only the 2026-12-08 run was read, and for usage.
 
 ## Transcripts reviewed
 
 - `fec2b2b0-45ba-43a3-bacb-1d4613e56139` reviewed through 2026-11-12T23:12:20Z by v1 — Shepherd nodes for Eng tasks (1st run)
 - `027bd068-2c83-43fb-b125-7ee5d6a22dff` reviewed through 2026-11-13T02:04:42Z by v1 — Shepherd nodes for Eng tasks (2nd run)
+- `d5cd230f-5908-4153-90cc-af98fc990a6b` reviewed through 2026-12-09T00:25:24.800Z by v4 — Shepherd efficiency run 2026-12-08 (usage review)
 
 ## Lessons from runs (2026-11-16, cli-4)
 - `tod-cli` is not on PATH; use the built binary under target/debug/ of the main checkout.

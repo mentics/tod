@@ -96,6 +96,18 @@ After every sync:
 4. The UI shepherd gets nodes where the GUI gets real use first: a pending
    request, a stop, a runner action to take.
 
+**Spend.** Every node resumed is a lifecycle run, mostly Opus review rounds,
+and that is most of the usage: on a typical day it is several times the
+shepherds' own. A deploy or a first dispatch makes many nodes due at once, and
+shepherds resuming them all start that many runs together. So the brief gives
+every shepherd `max_running_nodes`, `burn_stop_m` and `burn_stop_reviews`
+(shepherd-cli, "Cost"), and you run
+`python3 -I .claude/skills/shepherd-common/scripts/burn.py <root> --hours 6`
+at Start, after each deploy and in each report. A user asking to be
+"efficient" or to limit iterations means these limits, not shorter shepherds:
+never tell a shepherd to retire after one pass (each start re-reads its skills
+and brief), and keep `linger_minutes`.
+
 **No churn.** A node is dispatched only when the ledger says it is due;
 never hand a shepherd nodes "to have a look". If `L owners` shows a shepherd
 with many empty visits, or shepherds retiring after a visit or two, the
@@ -129,7 +141,7 @@ shepherd that reported it.
   - every code path that does the same thing: the fixer lists them and puts
     the guard at the lowest point they share;
   - the bar: a regression test, scoped tests and `cargo check --workspace
-    --all-targets` pass, and a commit message that says the symptom, the
+    --all-targets` pass (output through `tail` or `grep`, never whole), and a commit message that says the symptom, the
     cause, the fix, and the statistic that would have shown it sooner (that
     statistic, if tod doesn't keep it, is a `measure` gap: report it).
   When done, the fixer rebases on `origin/main` and pushes straight to main
@@ -147,7 +159,8 @@ shepherd that reported it.
   "worktree"`, given the symptom, not the fixer's conclusion. It checks out
   `origin/main`, checks the diff addresses the cause and covers every path,
   and runs the regression test and scoped tests there. It passes (`L gap set <id> --status verified`) or goes back to a
-  fixer.
+  fixer. A re-verify of a reworked fix is told what failed before and the
+  diff since, and checks only those.
 - A change to another repository goes on a branch and waits for the user's
   OK to push and open a PR.
 - A gap you learn of yourself (from a fixer, a deploy, the user) goes in with
@@ -280,6 +293,8 @@ When the user asks, and at the end:
 - each node's state and verdict (`L status`);
 - open gaps and what is still open (`L gap list`), and gaps that came back
   (`recurrence`);
+- usage: `burn.py` total by model and its top nodes, and whether the nodes'
+  agents or the shepherds, fixers and verifiers spent more;
 - churn: shepherds started, visits, empty visits (`L owners` for running
   ones, `L history --event owner_gone --since-hours <run length>` for the
   rest).

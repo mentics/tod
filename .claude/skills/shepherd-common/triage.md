@@ -60,6 +60,6 @@ Every node you hold ends each visit with one verdict in the ledger:
 | `blocked_on_gap` | stuck on a tod gap you reported | when the gap is deployed |
 | `ceiling` | stuck, and no gap or action of yours can move it | when the shepherd changes, or it is cleared |
 
-`ceiling` is rare: almost every stuck node is a gap to report. Use it when the
-cause is outside tod (a broken upstream service, a repo that needs a person's
+`ceiling` is rare: almost every stuck node is a gap to report. Use it for a BURN node ("Cost" in
+shepherd-cli) and when the cause is outside tod (a broken upstream service, a repo that needs a person's
 decision) and say exactly what would unblock it.

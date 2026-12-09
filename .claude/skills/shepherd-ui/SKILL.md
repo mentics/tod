@@ -89,7 +89,11 @@ For each node you hold:
 3. **Triage every pending request** ([triage](../shepherd-common/triage.md)).
 4. **If it is not making progress, find out why** before touching it
    ([reference](../shepherd-common/reference.md), "Diagnosing").
-5. **Act through the GUI**: the runner menu (Resume, "Resume with a fresh
+5. **Cost first.** Resume, Rerun, Run with a new session and Check now start
+   the node's agents, which are most of the usage. Apply "Cost" in
+   [shepherd-cli](../shepherd-cli/SKILL.md) before each (`burn.py`, and a
+   `BURN` node is paused and parked "LATER REVIEW", not resumed).
+6. **Act through the GUI**: the runner menu (Resume, "Resume with a fresh
    budget", Check now, Rerun this phase, Run with a new session, Reset
    environment, Delete sandbox), answering a request (focus its field, `key
    enter`, `text …`, `key ctrl-enter`), the state chip for a move back. Right
@@ -99,9 +103,9 @@ For each node you hold:
    If the GUI path is broken, report the gap first; you may then use the
    shepherd `tod-cli` verbs ([operator-cli](../shepherd-common/operator-cli.md))
    so the node is not held up by it.
-6. **Report gaps** ([gap reports](../shepherd-common/gap-report.md)), UI ones
+7. **Report gaps** ([gap reports](../shepherd-common/gap-report.md)), UI ones
    included, with the selector and the reply or screenshot as evidence.
-7. **Record its verdict**: `L verdict <node> --owner <owner> --verdict <v>
+8. **Record its verdict**: `L verdict <node> --owner <owner> --verdict <v>
    --reason "…" (--acted | --no-action) [--gap <id>] [--recheck-minutes <n>]`,
    as the CLI shepherds do.
 

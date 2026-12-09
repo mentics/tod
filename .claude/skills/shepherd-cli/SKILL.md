@@ -39,6 +39,9 @@ For each node you hold:
 4. **Act**, if an action of yours can move it: `T runner menu <node>` lists
    what the runner offers now; then `T runner <verb> <node>`, `T decisions
    answer …`, or a move back with `T lifecycle set <node> <state> --reason …`.
+   An action that starts the node's agents (`start`, `resume`,
+   `resume-fresh-budget`, `run-fresh`, `rerun-phase`, a `check-now` that runs a
+   phase agent) first passes "Cost" below.
    Right before every action, run `L check <node> --owner <owner>
    --fingerprint <fp>` with the fingerprint from `next` or your last survey:
    exit 3 (the node changed, the user acted, your lease is gone; its JSON says
@@ -62,6 +65,29 @@ Between actions, run `L gate --owner <owner>` (it prints the word; exit 0, 10,
 - `pause`: a deploy is coming. Finish nothing more; go straight to `L wait`,
   which acknowledges the pause and blocks until `resume` or `retire`.
 - `retire`: record verdicts for what you hold, then retire.
+
+## Cost
+
+Most of the usage is the nodes' own agents, not yours: one Opus review round
+(main and risk reviewer) costs more than a whole shepherd visit, and a node
+that will not converge pays it again and again. Your brief gives
+`max_running_nodes`, `burn_stop_m` and `burn_stop_reviews`. Before any
+action that starts a node's agents:
+
+```bash
+python3 -I .claude/skills/shepherd-common/scripts/burn.py <root> --hours 24 --nodes <slug>
+```
+
+- **`running now` is at or above `max_running_nodes`:** don't start it.
+  Verdict `in_motion --no-action --recheck-minutes 20`, reason "waiting for a
+  run slot".
+- **The node shows `BURN`:** don't resume or rerun it, whatever stopped it.
+  If a run is going, `T runner pause <node>`. Verdict `ceiling`, reason
+  "LATER REVIEW: <n> review sessions, <x>M in 24h", with what the findings
+  keep repeating (`T stats <node> --section review`). One exception: its gap was just deployed and
+  the gap is why it kept reviewing; resume once.
+- Otherwise one action per node per visit. A node that stops again for the
+  same reason after your resume is a gap or a `ceiling`, not a second resume.
 
 ## Waiting and pulling more work
 
