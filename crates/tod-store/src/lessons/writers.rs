@@ -443,6 +443,15 @@ pub fn list(conn: &Connection, status: Option<&str>, source: Option<&str>) -> Re
     Ok(rows)
 }
 
+pub(crate) fn unassigned_patterns(conn: &Connection) -> Result<Vec<Lesson>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM improvement_lessons
+         WHERE pattern_id IS NULL AND status != 'declined' ORDER BY created_at, id"
+    ))?;
+    let rows = stmt.query_map([], lesson_of)?.collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
 /// Legitimate review lessons of the round led by `round` whose origin
 /// still needs a decision. Both reviewers' conversations share the queue.
 pub fn needs_attribution(conn: &Connection, node: Uuid, round: Uuid) -> Result<Vec<Lesson>> {

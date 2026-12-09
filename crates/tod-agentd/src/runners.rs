@@ -722,6 +722,9 @@ impl Runners {
                 return;
             }
         };
+        if let Err(err) = tod_core::process_review::match_patterns(&self.inner.store) {
+            tracing::error!("matching improvement patterns failed: {err:#}");
+        }
         match tod_core::process_review::start_due(&self.inner.store, &settings, now_ms()) {
             Ok(made) => {
                 for node in made {

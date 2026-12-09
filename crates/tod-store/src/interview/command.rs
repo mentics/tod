@@ -117,6 +117,7 @@ pub enum InterviewCommand {
     RecordCommonLookups { since: i64, before: i64, min_nodes: usize },
     CreateEfficiencyRead { assignment: crate::efficiency_reads::Assignment },
     SaveEfficiencyPass { report: crate::efficiency_reads::Pass },
+    MatchPatterns { lessons: Vec<Uuid> },
     ClaimAttributionBatch { conversation: Uuid, at: i64 },
     RecordAttributionResult { conversation: Uuid, error: Option<String> },
     RecordReviewTurnHead { head: crate::review_capture::TurnHead },
@@ -682,6 +683,15 @@ pub fn execute(
         InterviewCommand::RecordAttributionResult { conversation, error } => {
             ensure!(actor == ACTOR_USER, "only the app records attribution attempts");
             crate::attribution::record_result(conn, *conversation, error.as_deref())?;
+            Ok(json!({}))
+        }
+        InterviewCommand::MatchPatterns { lessons } => {
+            ensure!(actor == ACTOR_USER, "only the app matches pattern cases");
+            for id in lessons {
+                if let Some(lesson) = crate::lessons::get(conn, *id)? {
+                    crate::patterns::assign(conn, &lesson)?;
+                }
+            }
             Ok(json!({}))
         }
         InterviewCommand::SaveEfficiencyPass { report } => {

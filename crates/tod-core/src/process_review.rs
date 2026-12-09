@@ -280,6 +280,14 @@ pub fn start_run(fleet: &FleetStore, settings: &ProcessReviewSettings, lessons: 
 }
 
 /// The daemon's pass: starts a run when one is due. Returns the nodes made.
+pub fn match_patterns(fleet: &FleetStore) -> Result<()> {
+    let lessons = fleet.read(tod_store::patterns::ready)?;
+    if !lessons.is_empty() {
+        fleet.interview(tod_store::interview::ACTOR_USER, tod_store::interview::InterviewCommand::MatchPatterns { lessons })?;
+    }
+    Ok(())
+}
+
 pub fn start_due(fleet: &FleetStore, settings: &ProcessReviewSettings, now: i64) -> Result<Vec<Uuid>> {
     let Some(lessons) = fleet.read(|conn| due(conn, settings, now))? else {
         return Ok(Vec::new());

@@ -152,3 +152,244 @@ mod tests {
         assert!(get(&scoped, pattern).unwrap().is_none());
     }
 }
+
+/// Mechanically match a stable target and a known cause. Free text is left
+/// for the process review to sort, as is a case pending attribution.
+pub fn assign(conn: &Connection, lesson: &crate::lessons::Lesson) -> Result<Option<Uuid>> {
+    if lesson.pattern_id.is_some() || lesson.status == crate::lessons::STATUS_DECLINED {
+        return Ok(lesson.pattern_id);
+    }
+    let Some((target, cause)) = key(conn, lesson)? else {
+        return Ok(None);
+    };
+    let pattern = create(
+        conn,
+        &target,
+        &cause,
+        &format!("{target} · {}", cause.replace('_', " ")),
+    )?;
+    attach(conn, lesson.id, pattern)?;
+    Ok(Some(pattern))
+}
+
+fn key(conn: &Connection, lesson: &crate::lessons::Lesson) -> Result<Option<(String, String)>> {
+    let Some(cause) = lesson
+        .attribution
+        .cause
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    else {
+        return Ok(None);
+    };
+    let target = if let Some(finding) = lesson.attribution.review_finding_id {
+        crate::review::ReviewRepo::new(conn)
+            .get(finding)?
+            .and_then(|finding| finding.file)
+            .and_then(|file| path_key(&file))
+    } else {
+        normalize_target(&lesson.target)
+    };
+    Ok(target.map(|target| (target, cause.to_ascii_lowercase())))
+}
+
+fn normalize_target(raw: &str) -> Option<String> {
+    let target = raw.trim().trim_matches('`');
+    if let Some((kind, key)) = target.split_once(':')
+        && matches!(
+            kind,
+            "file_read"
+                | "search"
+                | "failed_command"
+                | "help_topic"
+                | "check"
+                | "fragment"
+                | "skill"
+        )
+    {
+        let name = key.split_whitespace().collect::<Vec<_>>().join(" ");
+        return (!name.is_empty()).then(|| format!("{kind}:{name}"));
+    }
+    if let Some(path) = target
+        .strip_prefix("role doc of the ")
+        .and_then(|s| s.rsplit_once(" ("))
+        .and_then(|(_, path)| path.strip_suffix(')'))
+    {
+        return path_key(path);
+    }
+    if let Some(check) = target
+        .strip_prefix("the configured fix of the check `")
+        .and_then(|s| s.split_once('`'))
+    {
+        return (!check.0.trim().is_empty()).then(|| format!("check:{}", check.0.trim()));
+    }
+    if target.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let file = target
+        .rsplit_once(':')
+        .filter(|(_, line)| !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(target, |(path, _)| path);
+    if !file.contains('/') && std::path::Path::new(file).extension().is_none() {
+        return None;
+    }
+    path_key(file)
+}
+
+fn path_key(raw: &str) -> Option<String> {
+    use std::path::{Component, Path};
+    let raw = raw.replace('\\', "/");
+    let path = Path::new(raw.trim_start_matches("./"));
+    if path.as_os_str().is_empty()
+        || path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return None;
+    }
+    let segments: Vec<_> = path
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    Some(segments.join("/"))
+}
+
+pub(crate) fn create(conn: &Connection, target: &str, cause: &str, title: &str) -> Result<Uuid> {
+    use sha2::{Digest, Sha256};
+    anyhow::ensure!(
+        !target.trim().is_empty() && !cause.trim().is_empty() && !title.trim().is_empty(),
+        "a pattern needs a target, cause and title"
+    );
+    let mut hash = Sha256::new();
+    hash.update(b"tod:improvement-pattern\0");
+    hash.update(target.as_bytes());
+    hash.update(b"\0");
+    hash.update(cause.as_bytes());
+    let hash = hash.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    // UUID version 8 uses a custom deterministic ID.
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let id = Uuid::from_bytes(bytes);
+    conn.execute(
+        "INSERT INTO improvement_patterns (id, target, cause, title, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5) ON CONFLICT DO NOTHING",
+        params![
+            uuid_to_blob(id),
+            target,
+            cause,
+            title,
+            crate::outline::now_ms()
+        ],
+    )?;
+    Ok(conn.query_row(
+        "SELECT id FROM improvement_patterns WHERE target = ?1 AND cause = ?2",
+        params![target, cause],
+        |row| blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?),
+    )?)
+}
+
+pub(crate) fn attach(conn: &Connection, lesson: Uuid, pattern: Uuid) -> Result<()> {
+    use anyhow::Context;
+    let before = crate::lessons::get(conn, lesson)?.context("the lesson has gone away")?;
+    if before.pattern_id == Some(pattern) {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE improvement_lessons SET pattern_id = ?2, updated_at = ?3 WHERE id = ?1",
+        params![
+            uuid_to_blob(lesson),
+            uuid_to_blob(pattern),
+            crate::outline::now_ms()
+        ],
+    )?;
+    refresh(conn, pattern)?;
+    if let Some(old) = before.pattern_id {
+        refresh(conn, old)?;
+    }
+    Ok(())
+}
+
+fn refresh(conn: &Connection, pattern: Uuid) -> Result<()> {
+    conn.execute(
+        "UPDATE improvement_patterns SET
+            first_case = (SELECT MIN(created_at) FROM improvement_lessons WHERE pattern_id = ?1),
+            last_case = (SELECT MAX(created_at) FROM improvement_lessons WHERE pattern_id = ?1),
+            platforms = (SELECT json_group_array(platform) FROM (
+                SELECT DISTINCT platform FROM improvement_lessons WHERE pattern_id = ?1 AND platform IS NOT NULL
+                ORDER BY platform
+            )), updated_at = ?2 WHERE id = ?1",
+        params![uuid_to_blob(pattern), crate::outline::now_ms()],
+    )?;
+    Ok(())
+}
+
+pub fn unassigned(conn: &Connection) -> Result<Vec<crate::lessons::Lesson>> {
+    crate::lessons::unassigned_patterns(conn)
+}
+
+pub fn ready(conn: &Connection) -> Result<Vec<Uuid>> {
+    let mut found = Vec::new();
+    for lesson in unassigned(conn)? {
+        if key(conn, &lesson)?.is_some() {
+            found.push(lesson.id);
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod matching_tests {
+    use super::*;
+    use crate::lessons::{self, Attribution, NewLesson};
+    use crate::outline::repos::NodeRepo;
+
+    #[test]
+    fn the_same_target_and_cause_match_a_month_apart() {
+        let root = tod_test_util::scratch_dir("tod-pattern-matching");
+        let conn = crate::fleet::schema::open_writer_connection(&root.join("tod.db")).unwrap();
+        let node = Uuid::new_v4();
+        NodeRepo::new(&conn)
+            .create_with_id(node, "case", "Case")
+            .unwrap();
+        let lesson = |target: &str, platform: &str, at: i64| {
+            let saved = lessons::record(
+                &conn,
+                &NewLesson {
+                    node_id: node,
+                    source: lessons::SOURCE_REVIEW.into(),
+                    category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(),
+                    summary: "A failure at the same target".into(),
+                    target: target.into(),
+                    attribution: Attribution {
+                        cause: Some("missing_rule".into()),
+                        platform: Some(platform.into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE improvement_lessons SET created_at = ?2 WHERE id = ?1",
+                params![uuid_to_blob(saved.id), at],
+            )
+            .unwrap();
+            lessons::get(&conn, saved.id).unwrap().unwrap()
+        };
+        let month = 30 * 86_400_000;
+        let first = lesson("./src/test.rs:12", "claude", 1);
+        let second = lesson("src/test.rs:13", "open_ai", month);
+        let unsorted = lesson("Explain how the program works", "claude", month + 1);
+        assert_eq!(ready(&conn).unwrap().len(), 2);
+        let pattern = assign(&conn, &first).unwrap().unwrap();
+        assert_eq!(assign(&conn, &second).unwrap(), Some(pattern));
+        assert_eq!(assign(&conn, &unsorted).unwrap(), None);
+        assert_eq!(unassigned(&conn).unwrap()[0].id, unsorted.id);
+        let saved = get(&conn, pattern).unwrap().unwrap();
+        assert_eq!(saved.target, "src/test.rs");
+        assert_eq!((saved.first_case, saved.last_case), (Some(1), Some(month)));
+        assert_eq!(saved.platforms, ["claude", "open_ai"]);
+    }
+}

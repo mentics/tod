@@ -381,7 +381,9 @@ works from those. (Design: section 2.)
 6.2 **Matching.** `tod_store::patterns::assign(lesson)`: a normalized target
    (a path, a fragment name, a check, a lookup key) and the cause give the
    pattern; same target and cause is the same pattern, with no model. A
-   lesson whose target is free text goes to an `unsorted` list.
+   lesson whose target is free text goes to an `unsorted` list. The daemon
+   matches on the main store so replicated cases use the same pattern.
+   Known file locations use the path without the finding's line.
 6.3 **Sorting the unsorted.** The process-review run's first action is to
    file each unsorted lesson under an existing pattern or a new one
    (`tod-cli improve pattern assign|new|merge`). This is the only place a
