@@ -629,7 +629,15 @@ every kind of place, for both platforms. (Design: "The project overlay".)
 10.3 **One source, two files.** `overlay::render(platform)`: the shared
    source plus the text marked for one platform gives `CLAUDE.md` or
    `AGENTS.md`, and the skills directory each agent reads. Every skill is
-   written with the opt-out from listing.
+   written with the opt-out from listing. Each repository can adopt the
+   shared `AGENT-DOCS.md` and mark platform sections with
+   `<!-- tod:claude -->` or `<!-- tod:codex -->` through
+   `<!-- tod:end -->`. Until consolidation, rendering keeps seeded platform
+   instructions as written. Claude skills carry `disable-model-invocation`
+   and Codex skills carry `policy.allow_implicit_invocation: false` in
+   `agents/openai.yaml`.
+   [Claude Code skills](https://code.claude.com/docs/en/skills)
+   [Codex skills](https://learn.chatgpt.com/docs/build-skills#optional-metadata)
 10.4 **Apply.** `overlay::apply(&Workdir)`: copy, delete removed paths,
    `git update-index --skip-worktree` for tracked paths, `info/exclude` for
    new ones, in the superproject and each submodule; write the applied

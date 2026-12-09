@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::fleet::Workdir;
 use crate::github::GithubRepo;
 
+mod render;
+pub use render::{Rendered, render};
 mod seed;
 pub use seed::seed;
 
@@ -20,6 +22,7 @@ pub const PROJECT_ROOT: &str = ".";
 pub const DEFAULT_GLOBS: &[&str] = &[
     "CLAUDE.md",
     "AGENTS.md",
+    "AGENT-DOCS.md",
     "REVIEW.md",
     ".claude/CLAUDE.md",
     ".claude/REVIEW.md",
