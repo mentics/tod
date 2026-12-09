@@ -160,11 +160,14 @@ fn default_process_review_min_lessons() -> u32 {
 pub struct EfficiencySettings {
     pub lookup_window_days: u32,
     pub lookup_min_nodes: usize,
+    pub sample_percent: u8,
+    /// Percent above a protocol's median. Outliers are read before the sample.
+    pub outlier_percent: u16,
 }
 
 impl Default for EfficiencySettings {
     fn default() -> Self {
-        Self { lookup_window_days: 30, lookup_min_nodes: 3 }
+        Self { lookup_window_days: 30, lookup_min_nodes: 3, sample_percent: 5, outlier_percent: 100 }
     }
 }
 
@@ -221,6 +224,8 @@ impl ProcessReviewSettings {
         }
         anyhow::ensure!(self.efficiency.lookup_min_nodes >= 2
             && self.efficiency.lookup_window_days > 0, "efficiency lookups need at least two tasks and one day");
+        anyhow::ensure!(self.efficiency.sample_percent <= 100 && self.efficiency.outlier_percent > 0,
+            "efficiency sample percent must be at most 100 and the outlier distance must be positive");
         Ok(())
     }
 }

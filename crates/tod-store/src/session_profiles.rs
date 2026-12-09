@@ -208,6 +208,38 @@ pub fn get(conn: &Connection, conversation: Uuid) -> Result<Option<RecordedProfi
     }))
 }
 
+pub struct WindowProfile {
+    pub conversation: Uuid,
+    pub node: Option<Uuid>,
+    pub protocol: String,
+    pub profile: Option<Profile>,
+    pub problems: Vec<String>,
+}
+
+pub fn within(conn: &Connection, since: i64, before: i64) -> Result<Vec<WindowProfile>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.node_id, c.protocol, p.profile, p.problems
+         FROM session_profiles p JOIN conversations c ON c.id = p.id
+         WHERE p.ended_at >= ?1 AND p.ended_at < ?2 ORDER BY p.ended_at, p.id",
+    )?;
+    let mut rows = stmt.query(params![since, before])?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: Vec<u8> = row.get(0)?;
+        let node: Option<Vec<u8>> = row.get(1)?;
+        let profile: Option<String> = row.get(3)?;
+        let problems: String = row.get(4)?;
+        found.push(WindowProfile {
+            conversation: blob_to_uuid_sql(&id)?,
+            node: node.as_deref().map(blob_to_uuid_sql).transpose()?,
+            protocol: row.get(2)?,
+            profile: profile.as_deref().map(serde_json::from_str).transpose()?,
+            problems: serde_json::from_str(&problems)?,
+        });
+    }
+    Ok(found)
+}
+
 /// Revisit only conversations already observed while the driver was live.
 pub fn observed_for_node(
     conn: &Connection,

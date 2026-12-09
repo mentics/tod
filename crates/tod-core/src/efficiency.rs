@@ -423,6 +423,145 @@ pub fn refresh_collected(fleet: &FleetStore) {
     }
 }
 
+pub const DAY_MS: i64 = 86_400_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ToRead {
+    pub conversation: Uuid,
+    pub node: Uuid,
+    /// None means it was selected by the ordinary sample.
+    pub outlier: Option<&'static str>,
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub struct Selection {
+    pub candidates: Vec<ToRead>,
+    /// Existing profiles with no usable transcript, or no task on which to
+    /// file a lesson. Keep the reason for the daily report.
+    pub unavailable: Vec<(Uuid, String)>,
+}
+
+pub fn to_read(
+    fleet: &FleetStore,
+    day_start: i64,
+    settings: &tod_store::settings::EfficiencySettings,
+) -> Result<Selection> {
+    let profiles = fleet
+        .read(|conn| session_profiles::within(conn, day_start, day_start.saturating_add(DAY_MS)))?;
+    Ok(select(profiles, settings))
+}
+
+fn select(
+    profiles: Vec<session_profiles::WindowProfile>,
+    settings: &tod_store::settings::EfficiencySettings,
+) -> Selection {
+    let mut observations = HashMap::<(&str, &str), Vec<u64>>::new();
+    for entry in &profiles {
+        if let Some(profile) = &entry.profile {
+            for (measure, value) in metrics(profile) {
+                observations
+                    .entry((&entry.protocol, measure))
+                    .or_default()
+                    .push(value);
+            }
+        }
+    }
+    let medians: HashMap<_, _> = observations
+        .into_iter()
+        .filter_map(|(key, mut values)| {
+            if values.len() < 3 {
+                return None;
+            }
+            values.sort_unstable();
+            let hi = values.len() / 2;
+            let median = if values.len() % 2 == 0 {
+                values[hi - 1] + (values[hi] - values[hi - 1]) / 2
+            } else {
+                values[hi]
+            };
+            Some((key, median))
+        })
+        .collect();
+
+    let mut selection = Selection::default();
+    let mut ordinary = Vec::new();
+    for entry in &profiles {
+        if matches!(entry.protocol.as_str(), "attribution" | "efficiency") {
+            continue;
+        }
+        let (Some(node), Some(profile)) = (entry.node, &entry.profile) else {
+            let reason = if entry.node.is_none() {
+                "the session has no task for a lesson".into()
+            } else if entry.problems.is_empty() {
+                "no usable session transcript was recorded".into()
+            } else {
+                entry.problems.join("; ")
+            };
+            selection.unavailable.push((entry.conversation, reason));
+            continue;
+        };
+        let outlier = metrics(profile).find_map(|(measure, value)| {
+            let median = *medians.get(&(entry.protocol.as_str(), measure))?;
+            let percentage = median.saturating_mul(u64::from(settings.outlier_percent)) / 100;
+            let minimum = if measure == "time to first write" {
+                1_000
+            } else {
+                1
+            };
+            (value > median.saturating_add(percentage.max(minimum))).then_some(measure)
+        });
+        let candidate = ToRead {
+            conversation: entry.conversation,
+            node,
+            outlier,
+        };
+        if candidate.outlier.is_some() {
+            selection.candidates.push(candidate);
+        } else if sampled(entry.conversation, settings.sample_percent) {
+            ordinary.push(candidate);
+        }
+    }
+    selection.candidates.extend(ordinary);
+    selection
+}
+
+fn metrics(profile: &Profile) -> impl Iterator<Item = (&'static str, u64)> {
+    [
+        ("turns", Some(profile.turns)),
+        (
+            "tokens",
+            profile
+                .tokens
+                .as_ref()
+                .map(|tokens| tokens.prompt().saturating_add(tokens.output)),
+        ),
+        ("calls", Some(profile.calls)),
+        ("failed calls", Some(profile.failed_calls)),
+        ("retried calls", Some(profile.retried_calls)),
+        ("repeated reads", Some(profile.repeated_reads)),
+        (
+            "searches before first edit",
+            Some(profile.searches_before_first_edit),
+        ),
+        (
+            "reads before first edit",
+            Some(profile.reads_before_first_edit),
+        ),
+        ("help lookups", Some(profile.help_lookups)),
+        ("time to first write", profile.time_to_first_write_ms),
+        ("turns after last change", profile.turns_after_last_change),
+        ("revert commands", Some(profile.revert_commands)),
+    ]
+    .into_iter()
+    .filter_map(|(measure, value)| value.map(|value| (measure, value)))
+}
+
+fn sampled(conversation: Uuid, percent: u8) -> bool {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(conversation.as_bytes());
+    u16::from_be_bytes([hash[0], hash[1]]) % 100 < u16::from(percent)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,6 +763,69 @@ mod tests {
         assert!(lookups.iter().any(|lookup| lookup.kind == "failed_command"
             && lookup.key == "cargo test"
             && lookup.estimated_tokens > 0));
+    }
+
+    #[test]
+    fn outliers_use_their_own_protocol_and_the_ordinary_sample_is_stable() {
+        use tod_store::settings::EfficiencySettings;
+        let review = [10, 11, 12, 45, 12];
+        let implementation = [40, 45, 51, 57, 62];
+        let id = |ix| Uuid::from_u128(ix as u128);
+        let entries = || {
+            review
+                .into_iter()
+                .enumerate()
+                .map(|(ix, turns)| (ix + 1, "review", turns))
+                .chain(
+                    implementation
+                        .into_iter()
+                        .enumerate()
+                        .map(|(ix, turns)| (ix + 6, "implementation", turns)),
+                )
+                .chain([(11, "attribution", 200), (12, "efficiency", 200)])
+                .map(|(ix, protocol, turns)| session_profiles::WindowProfile {
+                    conversation: id(ix),
+                    node: Some(id(ix + 100)),
+                    protocol: protocol.into(),
+                    profile: Some(Profile {
+                        turns,
+                        ..Default::default()
+                    }),
+                    problems: Vec::new(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let outliers = select(
+            entries(),
+            &EfficiencySettings {
+                sample_percent: 0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            outliers.candidates,
+            [ToRead {
+                conversation: id(4),
+                node: id(104),
+                outlier: Some("turns")
+            }]
+        );
+        let settings = EfficiencySettings {
+            sample_percent: 40,
+            ..Default::default()
+        };
+        let a = select(entries(), &settings);
+        let b = select(entries(), &settings);
+        assert_eq!(a.candidates, b.candidates);
+        let all = select(
+            entries(),
+            &EfficiencySettings {
+                sample_percent: 100,
+                ..Default::default()
+            },
+        );
+        assert_eq!(all.candidates.len(), 10);
+        assert_eq!(all.candidates[0].conversation, id(4));
     }
 
     #[test]

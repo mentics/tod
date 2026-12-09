@@ -338,7 +338,10 @@ counted; a sample is read. (Design: section 5.)
 5.3 **Outliers and sample.** `efficiency::to_read(day)`: sessions beyond a
    fixed distance from their protocol's median on any profile measure, plus
    `efficiency.sample_percent` of the rest chosen by a hash of the
-   conversation id (so a re-run picks the same ones).
+   conversation id (so a re-run picks the same ones). The cohort is the
+   report's day and protocol. Require three observations for a median.
+   The default reads upper outliers past twice the median before the
+   ordinary sample, and reports unavailable profiles with their reasons.
 5.4 **The reading session.** `ProtocolKind::Efficiency`, key `efficiency`,
    lowest tier. Given one session rendered turn by turn (tool results
    shortened to their size and first lines), it records each stretch of waste
