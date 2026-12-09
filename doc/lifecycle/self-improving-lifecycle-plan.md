@@ -117,7 +117,9 @@ wherever the file is. (Design: "Agent platforms".)
 1.4 **Tool classes.** One table per platform from tool name to class. A
    shell command starting with `tod-cli` is `TodCli`; `rg`, `grep`, `find`
    and `ls` in a shell are `Search`; `cat`, `sed -n`, `head` are `Read`. An
-   unknown tool is `Other` and counted as a `FormatProblem`.
+   unknown tool is `Other` and counted as a `FormatProblem`. Codex's
+   generic `exec` and `js` wrappers can run multiple kinds of work, so their
+   calls are known `Other` tools without inferring a class from script text.
 1.5 **The locator.** `tod_store::fleet::session_files::locate(conversation)`
    returns the file for a conversation or the reason there is none: the
    agent's own directory on this machine, `<data root>/sandbox-sessions/<node>/`,

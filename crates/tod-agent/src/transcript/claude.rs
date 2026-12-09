@@ -13,9 +13,10 @@ use chrono::{DateTime, Utc};
 use anyhow::Context;
 use serde_json::Value;
 
+use super::tool_classes;
 use super::{
-    Problems, Session, SessionEvent, SessionEventKind, SessionRead, ToolCall, ToolClass,
-    ToolResult, TranscriptRead, a, timestamp, tool_target, tool_title,
+    Problems, Session, SessionEvent, SessionEventKind, SessionRead, ToolCall, ToolResult,
+    TranscriptRead, a, timestamp, tool_target, tool_title,
 };
 use crate::run_state::find_claude_session_log;
 use crate::usage::{
@@ -398,11 +399,13 @@ fn push_record(
                     continue;
                 };
                 let args = &block["input"];
+                let target = tool_target(args);
+                let class = tool_classes::classify(tool_classes::CLAUDE, name, target, problems);
                 push(SessionEventKind::ToolCall(ToolCall {
                     id: id.into(),
                     name: name.into(),
-                    class: ToolClass::Other, // Classification is introduced in step 1.4.
-                    target: tool_target(args).map(str::to_owned),
+                    class,
+                    target: target.map(str::to_owned),
                     title: tool_title(name, args),
                     subagents: Vec::new(),
                 }));

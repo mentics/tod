@@ -7,9 +7,10 @@ use anyhow::Context;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
+use super::tool_classes;
 use super::{
-    Problems, Session, SessionEvent, SessionEventKind, SessionRead, ToolCall, ToolClass,
-    ToolResult, output_bytes, timestamp, tool_target, tool_title,
+    Problems, Session, SessionEvent, SessionEventKind, SessionRead, ToolCall, ToolResult,
+    output_bytes, timestamp, tool_target, tool_title,
 };
 use crate::usage::{TokenCounts, TokenUsage};
 
@@ -150,15 +151,16 @@ impl Log {
                     }
                     None => Value::Null,
                 };
+                let target = tool_target(&args).or_else(|| item["input"].as_str());
+                let class =
+                    tool_classes::classify(tool_classes::CODEX, name, target, &mut self.problems);
                 self.push(
                     time,
                     SessionEventKind::ToolCall(ToolCall {
                         id: id.into(),
                         name: name.into(),
-                        class: ToolClass::Other, // Classification is introduced in step 1.4.
-                        target: tool_target(&args)
-                            .or_else(|| item["input"].as_str())
-                            .map(str::to_owned),
+                        class,
+                        target: target.map(str::to_owned),
                         title: tool_title(name, &args),
                         subagents: Vec::new(),
                     }),

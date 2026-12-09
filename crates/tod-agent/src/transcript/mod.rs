@@ -12,6 +12,7 @@ mod claude;
 mod codex;
 mod cursor;
 mod session;
+mod tool_classes;
 
 pub use session::{Session, SessionEvent, SessionEventKind, ToolCall, ToolClass, ToolResult};
 
