@@ -102,6 +102,136 @@ pub struct Change {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordChange {
+    pub pattern: Uuid,
+    pub target: String,
+    pub mechanism: Mechanism,
+    pub stronger_ruled_out: String,
+    pub expects: String,
+    pub contradicts: Option<Uuid>,
+    pub reconciled: Option<String>,
+    pub commit: String,
+    pub evidence: Vec<Uuid>,
+}
+
+pub fn run_for_actor(conn: &Connection, actor: &str) -> Result<Uuid> {
+    use crate::conversation::{Focus, ProtocolKind};
+    use anyhow::Context;
+    let (_, session) = crate::lessons::session_of(conn, actor)?
+        .context("only a process-review session records changes")?;
+    let Focus::Node(run) = session.focus else {
+        anyhow::bail!("the process review needs a run node");
+    };
+    ensure!(
+        session.protocol == ProtocolKind::ProcessReview,
+        "only a process-review session records changes"
+    );
+    ensure!(
+        crate::patterns::selection(conn, run)?.is_some(),
+        "the review needs a ranked pattern selection"
+    );
+    Ok(run)
+}
+
+pub(crate) fn record_for_session(
+    conn: &Connection,
+    actor: &str,
+    request: &RecordChange,
+) -> Result<Uuid> {
+    use anyhow::Context;
+    let run = run_for_actor(conn, actor)?;
+    let selection =
+        crate::patterns::selection(conn, run)?.context("the review has no selection")?;
+    ensure!(
+        selection
+            .ranked
+            .iter()
+            .any(|pattern| pattern.id == request.pattern),
+        "the pattern was not ranked for this review"
+    );
+    ensure!(
+        matches!(request.commit.len(), 40 | 64)
+            && request.commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "record the full Git commit ID"
+    );
+    if let Some(previous) = request.contradicts {
+        let previous =
+            get(conn, previous)?.context("the change being reconciled does not exist")?;
+        ensure!(
+            previous.draft.target == request.target && previous.draft.commit != request.commit,
+            "reconcile an earlier change to this target"
+        );
+    }
+    let offered: Vec<_> = crate::lessons::for_run(conn, run)?
+        .into_iter()
+        .filter(|case| {
+            case.pattern_id == Some(request.pattern)
+                && case.status != crate::lessons::STATUS_DECLINED
+        })
+        .map(|case| case.id)
+        .collect();
+    let mut evidence = if request.evidence.is_empty() {
+        offered
+    } else {
+        ensure!(
+            request.evidence.iter().all(|id| offered.contains(id)),
+            "all evidence must belong to the offered pattern"
+        );
+        request.evidence.clone()
+    };
+    evidence.sort();
+    evidence.dedup();
+    record(
+        conn,
+        &NewChange {
+            run,
+            pattern: request.pattern,
+            target: request.target.clone(),
+            evidence,
+            mechanism: request.mechanism,
+            stronger_ruled_out: request.stronger_ruled_out.clone(),
+            expects: request.expects.clone(),
+            contradicts: request.contradicts,
+            reconciled: request.reconciled.clone(),
+            commit: request.commit.to_ascii_lowercase(),
+        },
+    )
+}
+
+pub(crate) fn require_evidence(
+    conn: &Connection,
+    run: Uuid,
+    commit: &str,
+    cases: &[Uuid],
+) -> Result<String> {
+    let commit = commit.trim().to_ascii_lowercase();
+    ensure!(
+        commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "name the recorded commit by Git ID"
+    );
+    let changes: Vec<_> = for_run(conn, run)?
+        .into_iter()
+        .filter(|row| row.draft.commit.starts_with(&commit))
+        .collect();
+    let recorded = &changes
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("no improvement change was recorded for {commit}"))?
+        .draft
+        .commit;
+    ensure!(
+        changes.iter().all(|row| row.draft.commit == *recorded),
+        "the commit prefix matches multiple recorded commits"
+    );
+    for case in cases {
+        ensure!(
+            changes.iter().any(|row| row.draft.evidence.contains(case)),
+            "lesson {case} is missing from the ledger for {recorded}"
+        );
+    }
+    Ok(recorded.clone())
+}
+
 pub fn record(conn: &Connection, draft: &NewChange) -> Result<Uuid> {
     ensure!(
         !draft.evidence.is_empty(),
@@ -238,6 +368,94 @@ mod tests {
     use super::*;
     use crate::fleet::schema;
     use crate::outline::repos::NodeRepo;
+
+    #[test]
+    fn only_the_ranked_review_can_record_evidence_and_apply_it() {
+        use crate::conversation::{self, ConversationRepo, Focus, ProtocolKind};
+        use crate::lessons::{self, NewLesson, Op};
+        use crate::patterns::{self, Ranked, Selection};
+
+        let root = tod_test_util::scratch_dir("tod-ledger-actor");
+        let conn = schema::open_writer_connection(&root.join("tod.db")).unwrap();
+        let run = Uuid::new_v4();
+        let task = Uuid::new_v4();
+        let nodes = NodeRepo::new(&conn);
+        nodes.create_with_id(run, "review", "Review").unwrap();
+        nodes.create_with_id(task, "task", "Task").unwrap();
+        let case = lessons::record(
+            &conn,
+            &NewLesson {
+                node_id: task,
+                source: lessons::SOURCE_REVIEW.into(),
+                category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(),
+                summary: "Validate the input".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let pattern = patterns::create(&conn, "src/input.rs", "unchecked", "Check input").unwrap();
+        patterns::attach(&conn, case.id, pattern).unwrap();
+        patterns::record_run(
+            &conn,
+            run,
+            &Selection {
+                ranked: vec![Ranked {
+                    id: pattern,
+                    cases: 1,
+                    nodes: 1,
+                    tokens: 10_000,
+                    turns: 0,
+                    urgent: false,
+                    earliest: 1,
+                }],
+                lessons: vec![case.id],
+                unsorted: Vec::new(),
+            },
+            1,
+        )
+        .unwrap();
+        let review = ConversationRepo::new(&conn)
+            .create(
+                Focus::Node(run),
+                ProtocolKind::ProcessReview,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let reviewer = conversation::agent_actor_for(review.id);
+        let commit = "abcd0123".repeat(5);
+        let op = Op::Apply {
+            ids: vec![case.id],
+            applied_ref: commit[..8].to_string(),
+        };
+        assert!(lessons::run_op(&conn, &reviewer, &op).is_err());
+
+        let mut request = RecordChange {
+            pattern,
+            target: "src/input.rs".into(),
+            evidence: vec![Uuid::new_v4()],
+            mechanism: Mechanism::Check,
+            stronger_ruled_out: "A check is strongest".into(),
+            expects: "Fewer invalid-input findings".into(),
+            contradicts: None,
+            reconciled: None,
+            commit: commit.clone(),
+        };
+        assert!(record_for_session(&conn, &reviewer, &request).is_err());
+        request.evidence.clear();
+        assert!(record_for_session(&conn, "user", &request).is_err());
+        let change = record_for_session(&conn, &reviewer, &request).unwrap();
+        assert_eq!(
+            get(&conn, change).unwrap().unwrap().draft.evidence,
+            [case.id]
+        );
+        lessons::run_op(&conn, &reviewer, &op).unwrap();
+        assert_eq!(
+            lessons::get(&conn, case.id).unwrap().unwrap().applied_ref,
+            commit
+        );
+    }
 
     #[test]
     fn ledger_round_trips_and_journals_to_its_run() {

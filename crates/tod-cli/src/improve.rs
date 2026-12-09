@@ -16,6 +16,9 @@ COMMANDS:
     pattern assign <LESSON> <PATTERN>
     pattern new <LESSON> --target <TARGET> --cause <CAUSE> --title <TITLE>
     pattern merge <FROM> <INTO>
+    change record --pattern <PATTERN> --target <PATH> --mechanism <MECHANISM>
+                  --stronger-ruled-out <TEXT> --expects <TEXT> [--ref <COMMIT>]
+                  [--lesson <LESSON> (repeatable)] [--contradicts <CHANGE> --reconciled <TEXT>]
 ";
 
 pub(crate) fn run(inv: Invocation, env: crate::operator::Env) -> Result<String> {
@@ -30,6 +33,7 @@ pub(crate) fn run(inv: Invocation, env: crate::operator::Env) -> Result<String> 
     let args = Args::parse(&inv.rest)?;
     let positional: Vec<_> = args.positional.iter().map(String::as_str).collect();
     let op = match positional.as_slice() {
+        ["change", "record"] => return record_change(&inv, &args),
         ["patterns"] => return list(&inv, &args),
         ["pattern", "show", id] => return show(&inv, id.parse()?),
         ["pattern", "assign", lesson, pattern] => Sort::Assign {
@@ -127,4 +131,66 @@ fn show(inv: &Invocation, id: Uuid) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+fn record_change(inv: &Invocation, args: &Args) -> Result<String> {
+    use tod_store::fleet::{FilesDirectory, node_actions::resolve_files_for_node};
+    use tod_store::improvement_changes::{self, RecordChange};
+
+    let client = inv.client();
+    let target = args.require("--target")?.trim().trim_start_matches("./");
+    anyhow::ensure!(
+        !target.is_empty()
+            && std::path::Path::new(target)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_))),
+        "--target must be a checkout-relative file path"
+    );
+    let workdir = client.read(|conn| {
+        let run = improvement_changes::run_for_actor(conn, client.actor())?;
+        let files =
+            resolve_files_for_node(conn, &run.to_string())?.context("the review has no Files")?;
+        match files.directory() {
+            FilesDirectory::Ready(workdir) => Ok(workdir),
+            FilesDirectory::NotMade => anyhow::bail!("the review checkout has not been made"),
+            FilesDirectory::Missing(reason) => anyhow::bail!("{reason}"),
+        }
+    })?;
+    let reference = format!("{}^{{commit}}", args.get("--ref").unwrap_or("HEAD"));
+    let commit = workdir.git(&["rev-parse", "--verify", "--end-of-options", &reference])?;
+    let commit = commit.trim().to_string();
+    let changed = workdir.git(&[
+        "diff-tree",
+        "--root",
+        "--no-commit-id",
+        "--name-only",
+        "--no-renames",
+        "-r",
+        "-z",
+        &commit,
+    ])?;
+    anyhow::ensure!(
+        changed.split('\0').any(|file| file == target),
+        "commit {commit} does not change {target}"
+    );
+    let result = client.interview(InterviewCommand::RecordImprovementChange(RecordChange {
+        pattern: args.require("--pattern")?.parse()?,
+        target: target.into(),
+        mechanism: args.require("--mechanism")?.parse()?,
+        stronger_ruled_out: args.require("--stronger-ruled-out")?.into(),
+        expects: args.require("--expects")?.into(),
+        contradicts: args.get("--contradicts").map(str::parse).transpose()?,
+        reconciled: args.get("--reconciled").map(str::to_owned),
+        commit,
+        evidence: args
+            .get_all("--lesson")
+            .into_iter()
+            .map(str::parse)
+            .collect::<std::result::Result<_, _>>()?,
+    }))?;
+    if inv.json {
+        return Ok(serde_json::to_string(&result)?);
+    }
+    let id: Uuid = serde_json::from_value(result["id"].clone())?;
+    Ok(format!("improvement change {id}"))
 }

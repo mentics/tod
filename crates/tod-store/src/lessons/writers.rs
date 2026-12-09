@@ -728,6 +728,9 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                 bail!("name the lessons that were acted on");
             }
             let session = session_of(conn, actor)?;
+            if session.is_none() && actor != crate::interview::ACTOR_USER {
+                bail!("only the process review or the user marks a lesson applied");
+            }
             let mut run = None;
             if let Some((_, conversation)) = &session {
                 if conversation.protocol != crate::conversation::ProtocolKind::ProcessReview {
@@ -755,11 +758,16 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                     bail!("lesson {id} was declined: it is not applied");
                 }
             }
+            let reference = if let Some(run) = run.filter(|_| selected.is_some()) {
+                crate::improvement_changes::require_evidence(conn, run, applied_ref, ids)?
+            } else {
+                applied_ref.trim().to_string()
+            };
             let now = now_ms();
             for id in ids {
                 conn.execute(
                     "UPDATE improvement_lessons SET status = 'applied', applied_ref = ?2, updated_at = ?3 WHERE id = ?1",
-                    params![uuid_to_blob(*id), applied_ref.trim(), now],
+                    params![uuid_to_blob(*id), reference, now],
                 )?;
             }
             Ok(serde_json::json!({ "applied": ids.len() }))

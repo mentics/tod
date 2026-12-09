@@ -119,6 +119,7 @@ pub enum InterviewCommand {
     SaveEfficiencyPass { report: crate::efficiency_reads::Pass },
     MatchPatterns { lessons: Vec<Uuid> },
     SortPattern(crate::patterns::Sort),
+    RecordImprovementChange(crate::improvement_changes::RecordChange),
     RecordPatternReview { node: Uuid, selection: crate::patterns::Selection, at: i64 },
     ClaimAttributionBatch { conversation: Uuid, at: i64 },
     RecordAttributionResult { conversation: Uuid, error: Option<String> },
@@ -698,6 +699,10 @@ pub fn execute(
         }
         InterviewCommand::SortPattern(op) => {
             Ok(json!({ "pattern": crate::patterns::sort(conn, actor, op)? }))
+        }
+        InterviewCommand::RecordImprovementChange(request) => {
+            let id = crate::improvement_changes::record_for_session(conn, actor, request)?;
+            Ok(json!({ "id": id }))
         }
         InterviewCommand::RecordPatternReview { node, selection, at } => {
             ensure!(actor == ACTOR_USER, "only the app records a process-review selection");

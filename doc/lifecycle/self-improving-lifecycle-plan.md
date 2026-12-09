@@ -431,7 +431,11 @@ see earlier ones, and growth is capped by a check. (Design: sections 3, 4.)
 7.2 **Recording.** `tod-cli improve change record --pattern <ID> --target
    <PATH> --mechanism <M> --stronger-ruled-out <TEXT> --expects <TEXT>
    [--contradicts <CHANGE> --reconciled <TEXT>]`, in a process-review session
-   only. `lessons apply --ref` stays and requires a ledger row for the commit.
+   only. The command resolves the run’s HEAD by default (override with
+   `--ref`) and checks the commit changed that target. It cites the offered
+   pattern’s cases unless `--lesson` narrows the evidence. New ranked reviews
+   require a ledger row covering every case passed to `lessons apply --ref`.
+   In-flight legacy reviews retain their previous write path.
 7.3 **The ledger in the opening.** `process_review::render_context` adds, per
    target the run's patterns name, that target's ledger: each past change,
    its evidence and its verdict. `surface/process-review.md` states the

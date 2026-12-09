@@ -301,3 +301,65 @@ fn waste_is_scoped_to_the_assigned_transcript_and_uses_its_turn_costs() {
     assert_eq!(rows.as_array().unwrap().len(), 2);
     assert_eq!(rows[0]["cases"][0]["first_turn"], 1);
 }
+
+#[test]
+fn the_ranked_review_records_the_files_its_commit_actually_changes() {
+    use tod_store::fleet::{FilesPlace, FleetMutation};
+    use tod_store::lessons::{self, Attribution, NewLesson};
+    use tod_store::outline::Capability;
+    use tod_store::patterns::{self, Selection};
+
+    let (root, task, run) = setup();
+    let checkout = root.0.join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git").args(args).current_dir(&checkout).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q"]);
+    std::fs::write(checkout.join("rules.md"), "Check input before opening the file.\n").unwrap();
+    git(&["add", "rules.md"]);
+    git(&["-c", "user.name=Tod Test", "-c", "user.email=tod@example.invalid", "-c",
+           "commit.gpgsign=false", "commit", "-qm", "Check inputs"]);
+    let commit = git(&["rev-parse", "HEAD"]);
+    let case = {
+        let conn = schema::open_writer_connection(&root.0.join("tod.db")).unwrap();
+        lessons::record(&conn, &NewLesson {
+            node_id: task, source: lessons::SOURCE_REVIEW.into(), target: "rules.md".into(),
+            category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(), summary: "Check input first".into(),
+            attribution: Attribution { cause: Some("missing_rule".into()), cost_tokens: Some(10_000), ..Default::default() },
+            ..Default::default()
+        }).unwrap()
+    };
+    let pattern = {
+        let fleet = FleetStore::open(&root.0).unwrap();
+        fleet.enqueue_outline(OutlineMutation::EnableCapabilities { node_id: run, capabilities: vec![Capability::Files] }).unwrap();
+        let place = FilesPlace { id: Uuid::new_v4().to_string(), name: "Review checkout".into(),
+            repo: Some(checkout.display().to_string()), ..Default::default() };
+        let id = place.id.clone();
+        fleet.enqueue(FleetMutation::SaveFilesPlace { place }).unwrap();
+        fleet.enqueue(FleetMutation::SetNodeFilesPlace { node_id: run.to_string(), place_id: Some(id) }).unwrap();
+        fleet.writer().flush().unwrap();
+        fleet.interview("user", InterviewCommand::MatchPatterns { lessons: vec![case.id] }).unwrap();
+        let now = tod_store::outline::now_ms();
+        let ranked = fleet.read(|conn| patterns::eligible(conn, now, &Default::default())).unwrap();
+        let pattern = ranked[0].id;
+        fleet.interview("user", InterviewCommand::RecordPatternReview { node: run, at: now,
+            selection: Selection { ranked, lessons: vec![case.id], unsorted: vec![] } }).unwrap();
+        pattern.to_string()
+    };
+    let reviewer = session(&root.0, ProtocolKind::ProcessReview, run);
+    let change = |target| cli(&root.0, Some(&reviewer), &[
+        "improve", "change", "record", "--pattern", &pattern, "--target", target, "--mechanism", "rule",
+        "--stronger-ruled-out", "This file governs writing guidance", "--expects", "Fewer rejected paths",
+    ]);
+    assert!(change("other.md").unwrap_err().contains("does not change other.md"));
+    assert!(change("rules.md").unwrap().starts_with("improvement change "));
+    let applied = cli(&root.0, Some(&reviewer), &["lessons", "apply", &case.id.to_string(), "--ref", &commit[..8]]).unwrap();
+    assert_eq!(applied, "ok applied 1");
+    let conn = schema::open_read_connection(&root.0.join("tod.db")).unwrap();
+    let ledger = tod_store::improvement_changes::for_run(&conn, run).unwrap();
+    assert_eq!(ledger.len(), 1);
+    assert_eq!(ledger[0].draft.commit, commit);
+}
