@@ -206,6 +206,56 @@ fn payload_path<'a>(payload: &'a Rendered, path: &'a str) -> Result<(&'a str, &'
         .unwrap_or((PROJECT_ROOT, path)))
 }
 
+/// Keep branch moves on the same Git path in every place. A submodule
+/// operation lifts the owning checkout's payload, which also manages the
+/// submodule, and passes Git the original working directory and arguments.
+pub(crate) fn git_with_overlay(
+    workdir: &Workdir,
+    args: &[&str],
+    limit: Option<std::time::Duration>,
+) -> Result<Option<Output>> {
+    let top = workdir.git_output(&["rev-parse", "--show-toplevel"])?;
+    if !top.status.success() {
+        return Ok(None);
+    }
+    let mut root = workdir.at(std::str::from_utf8(&top.stdout)?.trim());
+    loop {
+        let outer = root.git(&["rev-parse", "--show-superproject-working-tree"])?;
+        if outer.is_empty() {
+            break;
+        }
+        let parent = root.at(&outer);
+        ensure!(
+            !parent.same_location(&root),
+            "Git returned {root} as its own superproject"
+        );
+        root = parent;
+    }
+    let git_dir = root.git(&["rev-parse", "--absolute-git-dir"])?;
+    let script = format!("{git_dir}/tod-overlay");
+    let target = workdir.path_text();
+    let mut launch = vec!["git-at", target.as_str()];
+    launch.extend(args);
+    if let Workdir::Host(_) = &root {
+        if !Path::new(&script).try_exists()? {
+            return Ok(None);
+        }
+        return root.output(&script, &launch).map(Some);
+    }
+    let mut remote = vec![
+        "-c",
+        "if test -x \"$1\"; then script=$1; shift; exec \"$script\" \"$@\"; fi; shift; shift; cwd=$1; shift; exec git -c safe.directory='*' -C \"$cwd\" \"$@\"",
+        "tod-overlay",
+        script.as_str(),
+    ];
+    remote.extend(launch);
+    match limit {
+        Some(limit) => root.output_within(limit, "sh", &remote),
+        None => root.output("sh", &remote),
+    }
+    .map(Some)
+}
+
 fn checked(out: &Output, operation: &str) -> Result<()> {
     ensure!(
         out.status.success(),

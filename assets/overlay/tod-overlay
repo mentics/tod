@@ -104,8 +104,10 @@ apply_paths() {
 
 git_in_progress() {
     cd "$root"
-    for marker in MERGE_HEAD rebase-apply rebase-merge CHERRY_PICK_HEAD REVERT_HEAD; do
-        [ ! -e "$git_dir/$marker" ] || return 0
+    for directory in "$git_dir" "${target_git_dir:-$git_dir}"; do
+        for marker in MERGE_HEAD rebase-apply rebase-merge CHERRY_PICK_HEAD REVERT_HEAD; do
+            [ ! -e "$directory/$marker" ] || return 0
+        done
     done
     return 1
 }
@@ -233,7 +235,7 @@ command=${1:-}
 [ "$#" -eq 0 ] || shift
 case "$command" in
     repair) [ -f "$state/pending" ] || exit 0 ;;
-    install|apply|lift|merge) ;;
+    install|apply|lift|merge|git-at) ;;
     *) die "usage: tod-overlay lift | apply | merge <ref>" ;;
 esac
 lock="$git_dir/tod-overlay-lock"
@@ -251,12 +253,20 @@ case "$command" in
     install) install "$@" ;;
     repair|apply) apply_cached ;;
     lift) lift ;;
-    merge)
+    merge|git-at)
         [ "$#" -gt 0 ] || die "usage: tod-overlay merge <ref>"
+        if [ "$command" = merge ]; then
+            target=$root
+            set -- merge "$@"
+        else
+            target=$1
+            shift
+        fi
+        target_git_dir=$(git_for_overlay -C "$target" rev-parse --absolute-git-dir)
         lift
         cd "$root"
         status=0
-        TOD_OVERLAY_GIT_PID=$$ git_for_overlay merge "$@" || status=$?
+        TOD_OVERLAY_GIT_PID=$$ git_for_overlay -C "$target" "$@" || status=$?
         if ! git_in_progress; then apply_cached; fi
         exit "$status" ;;
 esac

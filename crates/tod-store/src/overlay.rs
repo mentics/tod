@@ -14,6 +14,7 @@ use crate::github::GithubRepo;
 
 mod apply;
 pub use apply::{applied_commit, applied_node, apply, ensure, ensure_node, has_sources};
+pub(crate) use apply::git_with_overlay;
 mod render;
 pub use render::{Rendered, render};
 mod seed;

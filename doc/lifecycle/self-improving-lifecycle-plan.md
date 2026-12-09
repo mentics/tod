@@ -663,7 +663,9 @@ every kind of place, for both platforms. (Design: "The project overlay".)
 10.7 **tod's own merges.** Every place tod merges or rebases a node's branch
    (`update_branches`, the PR agent's base merge, `ensure_worktree`'s
    upstream link) goes through one helper that lifts, merges and applies.
-   `workspace/codebase` tells agents to use `tod-overlay merge`.
+   `workspace/codebase` tells agents to use `tod-overlay merge` from the
+   checkout's Git directory. The shared `Workdir` Git entry point covers
+   direct merges, rebases, and pulls, including commands in submodules.
 10.8 **Checks ignore it.** `checks::fingerprint` leaves out overlay paths.
 10.9 **Skills by name.** `tod-cli skills show <NAME>` looks in tod's skills,
    then the overlay for the node's project. `cli/intro` gains the one line.
