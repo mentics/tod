@@ -33,6 +33,9 @@ pub const PLANNING_READY_REQUIREMENTS_TRACEABLE_SLUG: &str =
 /// never goes to an agent, because whether the work is real is what verification is for.
 pub const ACTIVE_VERIFYING_PLAN_IMPLEMENTED_SLUG: &str = "active-verifying.plan-steps-implemented";
 
+/// `verifying` → `review`: all task prerequisites have shipped.
+pub const VERIFYING_REVIEW_PREREQUISITES_RELEASED_SLUG: &str = "verifying-review.prerequisites-released";
+
 /// `verifying` → `review`: every `active` and `verifying` plan step is
 /// `verified`, none `failed` or unchecked. The app answers this one itself from the steps' statuses
 /// (`tod_core::gate::derived`); it never goes to an agent.
@@ -152,6 +155,7 @@ pub const DERIVED_CRITERION_SLUGS: &[&str] = &[
     READY_ACTIVE_ACTION_CONFIG_SLUG,
     ACTIVE_VERIFYING_PLAN_IMPLEMENTED_SLUG,
     VERIFYING_REVIEW_OBLIGATIONS_VERIFIED_SLUG,
+    VERIFYING_REVIEW_PREREQUISITES_RELEASED_SLUG,
     VERIFYING_REVIEW_PLAN_VERIFIED_SLUG,
     VERIFYING_REVIEW_EVIDENCE_CERTIFIED_SLUG,
     REVIEW_APPROVED_REVIEW_DONE_SLUG,

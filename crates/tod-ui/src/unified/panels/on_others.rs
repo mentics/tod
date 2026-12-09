@@ -349,10 +349,11 @@ mod tests {
                 node_id: waiting,
                 actor: NextActor::Others { wait: wait(WaitKind::Merge, None, 1) },
                 deferred: None,
+                dependency_detail: None,
             },
         );
         let done = Uuid::new_v4();
-        standings.insert(done, NodeStanding { node_id: done, actor: NextActor::Done, deferred: None });
+        standings.insert(done, NodeStanding { node_id: done, actor: NextActor::Done, deferred: None, dependency_detail: None });
         let titles: HashMap<Uuid, String> = [(waiting, "Ship it".to_string())].into();
         let out = entries(&standings, &titles);
         assert_eq!(out.len(), 1);

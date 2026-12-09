@@ -279,6 +279,7 @@ pub struct NodeStanding {
     /// Set only while the deferral holds: the node is `You` and nothing new
     /// has reached the user since.
     pub deferred: Option<Deferral>,
+    pub dependency_detail: Option<String>,
 }
 
 impl NodeStanding {
@@ -415,7 +416,7 @@ pub struct Facts<'a> {
     /// The node's active block on another node (`crate::node_block`, gap
     /// 172): while that node has not shipped, the node waits on it, not on
     /// the user.
-    pub blocked: Option<&'a crate::node_block::Blocker>,
+    pub blocked: &'a [crate::node_block::Blocker],
     pub deferral: Option<Deferral>,
     pub now_ms: i64,
 }
@@ -508,7 +509,7 @@ pub fn for_nodes(
             run: inputs.runs.get(&node_id).unwrap_or(&no_run),
             problems: problems.get(&node_id).map(Vec::as_slice).unwrap_or(&[]),
             parked: parked.get(&node_id),
-            blocked: blocked.get(&node_id),
+            blocked: blocked.get(&node_id).map_or(&[], Vec::as_slice),
             deferral: deferrals.get(&node_id).copied(),
             now_ms: inputs.now_ms,
         });
@@ -652,6 +653,7 @@ pub fn derive(facts: &Facts<'_>) -> NodeStanding {
         node_id: facts.node_id,
         actor,
         deferred,
+        dependency_detail: crate::node_block::pending_detail(facts.blocked),
     }
 }
 
@@ -889,6 +891,24 @@ fn actor_for(facts: &Facts<'_>) -> (NextActor, i64) {
     if let Some(beat) = facts.cloud.filter(|b| b.is_live(facts.now_ms)) {
         return (NextActor::Working { what: Work::Cloud, since: beat.started_at }, 0);
     }
+    // Pending prerequisites own the wait, even if a prior PR review or run asked for attention.
+    let applicable = || facts.blocked.iter().filter(|b| b.applies(facts.lifecycle));
+    if let Some((blocker, error)) = applicable().find_map(|b| b.broken().map(|error| (b, error))) {
+        let since = blocker.block.created_at;
+        return (NextActor::You { why: YouReason::Failed { error }, since }, since);
+    }
+    if let Some(blocker) = applicable().find(|b| b.holds()) {
+        let wait = ExternalWait {
+            kind: WaitKind::Other,
+            who: Some(blocker.label.clone()),
+            detail: crate::node_block::pending_detail(applicable()),
+            since: blocker.block.created_at,
+            next_check_ms: None,
+            overdue: false,
+            retry: None,
+        };
+        return (NextActor::Others { wait }, 0);
+    }
     let requests = facts.attention;
     if let Some(waiting_since) = requests.waiting_since {
         let newest = requests.items.iter().map(|i| i.since).max().unwrap_or(waiting_since);
@@ -934,29 +954,6 @@ fn actor_for(facts: &Facts<'_>) -> (NextActor, i64) {
     // none is "not started".
     if let Some((why, since)) = run_end(facts) {
         return (NextActor::You { why, since }, since);
-    }
-    // Blocked on another node (`tod_store::node_blocks`): it waits on that
-    // node's release, which the user cannot hasten from here, and takes no
-    // step until then. A block that can never be satisfied (the blocker was
-    // deleted, or has no lifecycle) is not a wait: the run stops with that
-    // error and the node reads as the user's below.
-    // A block that can never be satisfied is the user's whatever the node's
-    // runner is, started or not: it says so (gap 173).
-    if let Some(error) = facts.blocked.and_then(|b| b.broken()) {
-        let since = facts.blocked.map_or(0, |b| b.block.created_at);
-        return (NextActor::You { why: YouReason::Failed { error }, since }, since);
-    }
-    if let Some(blocker) = facts.blocked.filter(|b| b.holds()) {
-        let wait = ExternalWait {
-            kind: WaitKind::Other,
-            who: Some(blocker.label.clone()),
-            detail: Some(blocker.what()),
-            since: blocker.block.created_at,
-            next_check_ms: None,
-            overdue: false,
-            retry: None,
-        };
-        return (NextActor::Others { wait }, 0);
     }
     // Parked on an incident (`tod_store::incidents`): a cause shared with
     // other nodes that tod probes and, when only the user can fix it, asks
@@ -1269,7 +1266,7 @@ mod tests {
             run: &c.run,
             problems: &c.problems,
             parked: None,
-            blocked: c.blocked.as_ref(),
+            blocked: c.blocked.as_slice(),
             deferral: c.deferral,
             now_ms: NOW,
         })

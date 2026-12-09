@@ -3725,6 +3725,7 @@ mod tests {
             node_id: uuid::Uuid::parse_str(node).unwrap(),
             actor,
             deferred: None,
+            dependency_detail: None,
         }
     }
 

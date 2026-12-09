@@ -162,7 +162,7 @@ mod tests {
     use tod_core::next_actor::ExternalWait;
 
     fn standing(node: Uuid, actor: NextActor) -> (Uuid, NodeStanding) {
-        (node, NodeStanding { node_id: node, actor, deferred: None })
+        (node, NodeStanding { node_id: node, actor, deferred: None, dependency_detail: None })
     }
 
     fn you(why: YouReason) -> NextActor {

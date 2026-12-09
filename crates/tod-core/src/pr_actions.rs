@@ -32,6 +32,8 @@ pub struct PrFacts {
     /// its own review, the checks configured for `pr_draft`, and the pull
     /// request's review state. Opening a draft is refused while any is left.
     pub outstanding: Vec<String>,
+    /// Release prerequisites that keep this PR from human review.
+    pub dependency_hold: Option<String>,
 }
 
 impl PrFacts {
@@ -66,6 +68,7 @@ fn own_outstanding(
     facts: &PrFacts,
 ) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
+    out.extend(facts.dependency_hold.iter().cloned());
     if settings.own_review.enabled && !settings.own_review.cleared(head) {
         out.push(match head {
             Some(head) => format!("tod's own review has not cleared the head {}", crate::pr_pushes::short(head)),
@@ -114,6 +117,7 @@ pub fn load(
     let settings = crate::pr_readiness::settings_for_node(fleet, node, data_root).map_err(|e| e.to_string())?;
     let answered_at = crate::pr_readiness::agent_answered_at(fleet, node).map_err(|e| e.to_string())?;
     let (mut facts, head) = facts_with_head(feed.as_ref(), &settings, answered_at, pr)?;
+    facts.dependency_hold = dependency_hold(fleet, node)?;
     facts.outstanding = own_outstanding(fleet, node, &settings, head.as_deref(), &facts)?;
     facts.labels = github(data_root)?.pr_labels(&pr.owner, &pr.repo, pr.pr_number).map_err(say)?;
     Ok(facts)
@@ -198,6 +202,7 @@ fn facts_with_head(
             && assessment.waits().iter().all(|w| matches!(w, crate::pr_readiness::Wait::HumanReview)),
         requested_reviewers: assessment.requested_reviewers.clone(),
         outstanding: Vec::new(),
+        dependency_hold: None,
     }, snapshot.status.head_sha.clone()))
 }
 
@@ -238,6 +243,13 @@ fn bring_base_in(
         }
         Err(e) => Err(format!("could not update the branch from its base: {e}")),
     }
+}
+
+fn dependency_hold(fleet: &tod_store::fleet::FleetStore, node: uuid::Uuid) -> Result<Option<String>, String> {
+    let blocks = fleet
+        .read(|conn| crate::node_block::blockers_of(conn, node))
+        .map_err(|e| format!("reading task prerequisites: {e:#}"))?;
+    Ok(crate::node_block::pending_detail(&blocks))
 }
 
 /// Send what the user chose to GitHub: labels, then open or back to draft,
@@ -288,6 +300,9 @@ pub fn update(
             if !facts.outstanding.is_empty() {
                 return Err(format!("tod has not cleared it yet: {}", facts.outstanding.join("; ")));
             }
+            if let Some(detail) = dependency_hold(fleet, node)? {
+                return Err(detail);
+            }
             gh.mark_ready_for_review(&pr.owner, &pr.repo, pr.pr_number).map_err(say)?;
             draft = false;
         }
@@ -302,6 +317,9 @@ pub fn update(
     {
         if draft && !facts.review_clean {
             return Err(not_clean());
+        }
+        if let Some(detail) = dependency_hold(fleet, node)? {
+            return Err(detail);
         }
         gh.request_reviewers(&pr.owner, &pr.repo, pr.pr_number, &[login.clone()]).map_err(say)?;
     }

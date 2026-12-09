@@ -24,7 +24,7 @@ use tod_store::outline::{
     READY_ACTIVE_ACTION_CONFIG_SLUG,
     REVIEW_APPROVED_FINDINGS_ANSWERED_SLUG, REVIEW_APPROVED_REVIEW_DONE_SLUG,
     VERIFYING_REVIEW_EVIDENCE_CERTIFIED_SLUG, VERIFYING_REVIEW_OBLIGATIONS_VERIFIED_SLUG,
-    VERIFYING_REVIEW_PLAN_VERIFIED_SLUG,
+    VERIFYING_REVIEW_PLAN_VERIFIED_SLUG, VERIFYING_REVIEW_PREREQUISITES_RELEASED_SLUG,
 };
 
 pub use tod_store::outline::{
@@ -74,6 +74,13 @@ pub fn evaluate_derived_criterion(
         }
         READY_ACTIVE_ACTION_CONFIG_SLUG => implementation_setup_outcome(conn, node_id).map(Some),
         ACTIVE_VERIFYING_PLAN_IMPLEMENTED_SLUG => plan_implemented_outcome(conn, node_id).map(Some),
+        VERIFYING_REVIEW_PREREQUISITES_RELEASED_SLUG => {
+            let blocks = crate::node_block::blockers_of(conn, node_id)?;
+            Ok(Some(match crate::node_block::pending_detail(&blocks) {
+                Some(detail) => fail(detail),
+                None => pass("All task prerequisites released."),
+            }))
+        }
         VERIFYING_REVIEW_PLAN_VERIFIED_SLUG => {
             plan_verified_outcome(conn, node_id, "verifying").map(Some)
         }

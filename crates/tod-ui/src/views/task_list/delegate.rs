@@ -844,6 +844,15 @@ impl ListDelegate for TaskListDelegate {
                 self.standings.get(&item.id),
                 item.incoming_count > 0,
             ))
+            .when_some(self.standings.get(&item.id).and_then(|s| s.dependency_detail.clone()), |row, detail| {
+                row.child(
+                    div()
+                        .id(SharedString::from(format!("row-dependency-{}", item.id)))
+                        .flex_shrink_0()
+                        .child(gpui_component::Icon::new(gpui_kit_assets::IconName::Lock).xsmall())
+                        .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)),
+                )
+            })
             .child(pr_icon_cell(&item.id, &item))
             .child(chat_icon_cell(&item.id, &item))
             .child(title_line)

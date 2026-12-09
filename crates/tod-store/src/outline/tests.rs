@@ -895,6 +895,7 @@ fn gate_criteria_seed_on_migration() {
     assert_eq!(
         slugs("verifying", "review"),
         [
+            VERIFYING_REVIEW_PREREQUISITES_RELEASED_SLUG,
             VERIFYING_REVIEW_OBLIGATIONS_VERIFIED_SLUG,
             VERIFYING_REVIEW_PLAN_VERIFIED_SLUG,
             VERIFYING_REVIEW_EVIDENCE_CERTIFIED_SLUG

@@ -101,7 +101,7 @@ pub(crate) struct TaskHeader {
     pub guidance: crate::unified::panels::guidance::GuidanceView,
     /// The node it is blocked on (`tod_core::node_block`), when it is; or why
     /// that could not be read.
-    pub block: Option<tod_core::node_block::Blocker>,
+    pub blocks: Vec<tod_core::node_block::Blocker>,
     pub block_error: Option<String>,
 }
 
@@ -187,8 +187,8 @@ fn load(fleet: &FleetStore, node_id: Uuid) -> TaskHeader {
         Err(err) => Some(format!("Cost could not be read: {err:#}")),
     };
     header.guidance = crate::unified::panels::guidance::GuidanceView::load(fleet, node_id);
-    match fleet.read(|conn| tod_core::node_block::blocker_of(conn, node_id)) {
-        Ok(block) => header.block = block,
+    match fleet.read(|conn| tod_core::node_block::blockers_of(conn, node_id)) {
+        Ok(blocks) => header.blocks = blocks,
         Err(err) => header.block_error = Some(format!("The block could not be read: {err:#}")),
     }
     header
@@ -828,36 +828,37 @@ impl TaskPanel {
                     .into_any_element(),
             );
         }
-        let blocker = self.header.block.as_ref()?;
-        let text = match blocker.broken() {
-            Some(broken) => broken,
-            None => format!(
-                "Blocked on {} ({}): {}",
-                blocker.label,
-                blocker.state.as_deref().unwrap_or("no lifecycle"),
-                blocker.block.reason
-            ),
-        };
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().min_w_0().child(selectable_text("unified-task-block", text, window, cx)))
-                .child(
-                    Button::new("unified-task-unblock")
-                        .label("Unblock")
-                        .ghost()
-                        .compact()
-                        .on_click(cx.listener(|this, _, _, cx| this.unblock(cx))),
-                )
-                .into_any_element(),
-        )
+        let mut rows = div().flex().flex_col().gap_2();
+        for blocker in &self.header.blocks {
+            let id = blocker.block.id;
+            let text = blocker.broken().unwrap_or_else(|| {
+                let status = if blocker.satisfied() {
+                    "Released"
+                } else if blocker.block.for_review {
+                    "Required before verification and review"
+                } else {
+                    "Blocked"
+                };
+                format!("{status} · {} · {}", blocker.label, blocker.block.reason)
+            });
+            rows = rows.child(
+                div().flex().items_center().gap_2()
+                    .child(div().flex_1().min_w_0().child(selectable_text(
+                        SharedString::from(format!("unified-task-block-{id}")), text, window, cx,
+                    )))
+                    .child(
+                        Button::new(SharedString::from(format!("unified-task-unblock-{id}")))
+                            .label("Remove dependency")
+                            .ghost()
+                            .compact()
+                            .on_click(cx.listener(move |this, _, _, cx| this.unblock(id, cx))),
+                    )
+            );
+        }
+        (!self.header.blocks.is_empty()).then(|| rows.into_any_element())
     }
 
-    /// The user removes the node's block: a journey `UserAction` naming the
-    /// one button shown, then the change off the UI thread.
-    fn unblock(&mut self, cx: &mut Context<Self>) {
+    fn unblock(&mut self, block_id: Uuid, cx: &mut Context<Self>) {
         use tod_store::interview::{ACTOR_USER, InterviewCommand};
         let node = self.node_id;
         crate::ui::journey::record_action(
@@ -882,7 +883,7 @@ impl TaskPanel {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    fleet.interview(ACTOR_USER, InterviewCommand::UnblockNode { node_id: node }).map_err(anyhow::Error::from)
+                    fleet.interview(ACTOR_USER, InterviewCommand::ClearNodeBlock { node_id: node, block_id }).map_err(anyhow::Error::from)
                 })
                 .await;
             let _ = this.update(cx, |this: &mut TaskPanel, cx| {
@@ -2337,7 +2338,7 @@ mod tests {
     fn set_actor(view: &Entity<TaskPanel>, cx: &mut gpui::VisualTestContext, actor: NextActor) {
         let node = view.read_with(cx, |view, _| view.node_id);
         view.update(cx, |view, cx| {
-            view.set_standing(Some(NodeStanding { node_id: node, actor, deferred: None }), cx)
+            view.set_standing(Some(NodeStanding { node_id: node, actor, deferred: None, dependency_detail: None }), cx)
         });
     }
 

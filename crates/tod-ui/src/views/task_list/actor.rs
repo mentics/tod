@@ -328,6 +328,7 @@ mod tests {
             node_id: uuid::Uuid::new_v4(),
             actor: NextActor::You { why: YouReason::NotStarted, since: 1 },
             deferred: None,
+            dependency_detail: None,
         }
     }
 

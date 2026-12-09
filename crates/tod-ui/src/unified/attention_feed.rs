@@ -161,6 +161,7 @@ mod tests {
             node_id: node,
             actor,
             deferred: deferred.then_some(Deferral { until: None, deferred_at: 0 }),
+            dependency_detail: None,
         }
     }
 

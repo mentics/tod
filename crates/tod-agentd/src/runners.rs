@@ -2358,7 +2358,7 @@ mod tests {
     }
 
     fn standing(actor: NextActor) -> NodeStanding {
-        NodeStanding { node_id: Uuid::new_v4(), actor, deferred: None }
+        NodeStanding { node_id: Uuid::new_v4(), actor, deferred: None, dependency_detail: None }
     }
 
     fn you(why: YouReason) -> NodeStanding {

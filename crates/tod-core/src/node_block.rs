@@ -3,7 +3,7 @@
 //!
 //! The store says what is blocked on what; this module is what the autopilot,
 //! the daemon and `tod_core::next_actor` ask. A blocked node takes **no agent
-//! step** while its blocker is not `released` or `done`: the autopilot's
+//! step** when an applicable blocker has yet to ship: the autopilot's
 //! guard ([`guard`], called at the top of every run and at every step
 //! boundary, so a block recorded mid-run stops it at the next one) ends the
 //! run as a wait that names the blocker. When the blocker ships the guard
@@ -11,6 +11,7 @@
 //! on; the daemon's tick does not wait for the fallback timer, it starts the
 //! run of every blocked node whose blocker has shipped ([`clearable`]).
 //!
+//! A release prerequisite applies from verification through PR review.
 //! A blocker that was deleted, or that has no lifecycle and so can never be
 //! released, is an error for the user (the run stops with it), never a block
 //! that waits forever or one that quietly goes away.
@@ -35,7 +36,7 @@ pub const RECHECK_MS: i64 = 2 * 60_000;
 
 /// Whether a blocker in lifecycle `state` has shipped.
 pub fn shipped(state: &str) -> bool {
-    matches!(state, "released" | "done")
+    matches!(state, "released" | "learn" | "done")
 }
 
 /// What a block's blocker is, as the views and the guard read it.
@@ -58,6 +59,10 @@ pub struct Blocker {
 }
 
 impl Blocker {
+    pub fn applies(&self, state: &str) -> bool {
+        !self.block.for_review || review_phase(state)
+    }
+
     /// The block holds: the blocker exists, has a lifecycle and has not shipped.
     pub fn holds(&self) -> bool {
         self.unknown || self.state.as_deref().is_some_and(|state| !shipped(state))
@@ -70,11 +75,12 @@ impl Blocker {
 
     /// What the wait says, in words.
     pub fn what(&self) -> String {
-        format!(
-            "blocked on {} until it is released ({}); it goes on by itself when that ships",
-            self.label,
-            self.block.reason
-        )
+        let requirement = if self.block.for_review {
+            "required before verification and review"
+        } else {
+            "blocked on"
+        };
+        format!("{requirement}: {} must be released ({})", self.label, self.block.reason)
     }
 
     /// Why the block can never be satisfied, when it cannot.
@@ -102,51 +108,73 @@ fn describe(conn: &rusqlite::Connection, block: NodeBlock) -> Result<Blocker> {
     let node = nodes.get(block.blocked_on_node_id)?;
     let state = nodes.get_lifecycle(block.blocked_on_node_id)?;
     let (label, missing) = match node {
-        Some(node) => (format!("{} ({})", node.slug, node.title), false),
+        Some(node) => {
+            let reference = nodes.get_ticket_id(node.id)?.unwrap_or(node.slug);
+            (format!("{reference} ({})", node.title), false)
+        }
         None => (block.blocked_on_node_id.to_string(), true),
     };
     let unknown = missing && tod_store::sync::slice::slice_info(conn)?.is_some();
     Ok(Blocker { block, label, state, missing: missing && !unknown, unknown })
 }
 
-/// `node`'s active block with its blocker, if it has one.
-pub fn blocker_of(conn: &rusqlite::Connection, node: Uuid) -> Result<Option<Blocker>> {
-    node_blocks::active_for_node(conn, node)?.map(|block| describe(conn, block)).transpose()
+/// Release prerequisites start holding work when implementation enters verification.
+fn review_phase(state: &str) -> bool {
+    matches!(state, "verifying" | "review" | "pr" | "pr_draft" | "pr_review" | "approved")
 }
 
-/// The active blocks of `nodes` with their blockers, batched.
-pub fn blockers_for_nodes(conn: &rusqlite::Connection, nodes: &[Uuid]) -> Result<HashMap<Uuid, Blocker>> {
-    let mut out = HashMap::new();
-    for (node, block) in node_blocks::list_active(conn)? {
-        if nodes.contains(&node) {
-            out.insert(node, describe(conn, block)?);
+pub fn blockers_of(conn: &rusqlite::Connection, node: Uuid) -> Result<Vec<Blocker>> {
+    node_blocks::active_blocks(conn, node)?.into_iter().map(|block| describe(conn, block)).collect()
+}
+
+pub fn blockers_for_nodes(conn: &rusqlite::Connection, nodes: &[Uuid]) -> Result<HashMap<Uuid, Vec<Blocker>>> {
+    let nodes: HashSet<_> = nodes.iter().copied().collect();
+    let mut out: HashMap<Uuid, Vec<Blocker>> = HashMap::new();
+    for block in node_blocks::list_active(conn)? {
+        if nodes.contains(&block.node_id) {
+            out.entry(block.node_id).or_default().push(describe(conn, block)?);
         }
     }
     Ok(out)
 }
 
-/// The nodes whose block is satisfied and still recorded: nothing has run
-/// them since the blocker shipped.
-pub fn clearable(fleet: &FleetStore) -> Result<Vec<Uuid>> {
+pub fn pending_detail<'a>(blocks: impl IntoIterator<Item = &'a Blocker>) -> Option<String> {
+    let waiting: Vec<_> = blocks.into_iter().filter(|b| !b.satisfied())
+        .map(|b| b.broken().unwrap_or_else(|| b.what())).collect();
+    (!waiting.is_empty()).then(|| waiting.join("\n"))
+}
+
+fn applicable_blocks(fleet: &FleetStore, node: Uuid) -> Result<Vec<Blocker>> {
     fleet.read(|conn| {
-        let mut out = Vec::new();
-        for (node, block) in node_blocks::list_active(conn)? {
-            if describe(conn, block)?.satisfied() {
-                out.push(node);
-            }
-        }
-        Ok(out)
+        let state = NodeRepo::new(conn).get_lifecycle(node)?.unwrap_or_default();
+        Ok(blockers_of(conn, node)?.into_iter().filter(|b| b.applies(&state)).collect())
     })
 }
 
-/// The nodes whose block can never be satisfied (the blocker was deleted, or
-/// has no lifecycle), with the error that says so. Empty in a slice, where
-/// the blocker is only unknown.
+/// The nodes with at least one prerequisite ready to clear.
+pub fn clearable(fleet: &FleetStore) -> Result<Vec<Uuid>> {
+    fleet.read(|conn| {
+        let mut out = HashSet::new();
+        for block in node_blocks::list_active(conn)? {
+            let node = block.node_id;
+            let state = NodeRepo::new(conn).get_lifecycle(node)?.unwrap_or_default();
+            let blocker = describe(conn, block)?;
+            if blocker.applies(&state) && blocker.satisfied() {
+                out.insert(node);
+            }
+        }
+        Ok(out.into_iter().collect())
+    })
+}
+
 pub fn broken(fleet: &FleetStore) -> Result<Vec<(Uuid, String)>> {
     fleet.read(|conn| {
         let mut out = Vec::new();
-        for (node, block) in node_blocks::list_active(conn)? {
-            if let Some(reason) = describe(conn, block)?.broken() {
+        for block in node_blocks::list_active(conn)? {
+            let node = block.node_id;
+            let state = NodeRepo::new(conn).get_lifecycle(node)?.unwrap_or_default();
+            let blocker = describe(conn, block)?;
+            if blocker.applies(&state) && let Some(reason) = blocker.broken() {
                 out.push((node, reason));
             }
         }
@@ -261,18 +289,14 @@ impl CloudBlocks {
         }
         let _guard = BusyGuard(self, node);
         if !self.owes_wake(node) {
-            let Some(blocker) = fleet.read(|conn| blocker_of(conn, node))? else {
-                return Ok(CloudStep::Idle);
-            };
-            if let Some(reason) = blocker.broken() {
+            if let Some(reason) = applicable_blocks(fleet, node)?.iter().find_map(Blocker::broken) {
                 let draft = crate::run_state::runner_failed(&reason);
                 crate::run_state::record(fleet, node, draft, "app")?;
                 return Ok(CloudStep::Broken(reason));
             }
-            if !blocker.satisfied() {
+            if !clear_if_shipped(fleet, node)? || applicable_blocks(fleet, node)?.iter().any(Blocker::holds) {
                 return Ok(CloudStep::Idle);
             }
-            clear_satisfied(fleet, node, &blocker)?;
             self.wake_owed.lock().expect("owed").insert(node, Owed::default());
         }
         match wake(node) {
@@ -304,41 +328,32 @@ impl CloudBlocks {
 /// cleared). `Some`: the run ends with this outcome, a wait naming the
 /// blocker, or a stop with the error when the block can never be satisfied.
 pub fn guard(fleet: &FleetStore, node: Uuid) -> Result<Option<Outcome>> {
-    let Some(blocker) = fleet.read(|conn| blocker_of(conn, node))? else {
-        return Ok(None);
-    };
-    if let Some(reason) = blocker.broken() {
+    clear_if_shipped(fleet, node)?;
+    let blockers = applicable_blocks(fleet, node)?;
+    if let Some(reason) = blockers.iter().find_map(Blocker::broken) {
         return Ok(Some(Outcome::Stopped { reason }));
     }
-    if blocker.satisfied() {
-        clear_satisfied(fleet, node, &blocker)?;
-        return Ok(None);
-    }
-    Ok(Some(Outcome::Waiting {
-        what: blocker.what(),
+    Ok(pending_detail(&blockers).map(|what| Outcome::Waiting {
+        what,
         due_at_ms: tod_store::outline::uuid_blob::now_ms() + RECHECK_MS,
     }))
 }
 
-/// Clears `node`'s block if its blocker has shipped, as the guard does, for a
-/// caller that does not run the node itself (the daemon, for a node whose
-/// runner is a cloud supervisor: the cleared row syncs down, and the caller
-/// wakes the supervisor). Whether it cleared one.
+/// Clear each satisfied prerequisite and preserve any that still hold.
 pub fn clear_if_shipped(fleet: &FleetStore, node: Uuid) -> Result<bool> {
-    let Some(blocker) = fleet.read(|conn| blocker_of(conn, node))? else {
-        return Ok(false);
-    };
-    if !blocker.satisfied() {
-        return Ok(false);
+    let blockers = fleet.read(|conn| blockers_of(conn, node))?;
+    let mut cleared = false;
+    for blocker in blockers.iter().filter(|b| b.satisfied()) {
+        clear_satisfied(fleet, node, blocker)?;
+        cleared = true;
     }
-    clear_satisfied(fleet, node, &blocker)?;
-    Ok(true)
+    Ok(cleared)
 }
 
 /// Clears a block whose blocker shipped, and says so in the node's Activity.
 fn clear_satisfied(fleet: &FleetStore, node: Uuid, blocker: &Blocker) -> Result<()> {
     fleet
-        .interview(ACTOR, InterviewCommand::UnblockNode { node_id: node })
+        .interview(ACTOR, InterviewCommand::ClearNodeBlock { node_id: node, block_id: blocker.block.id })
         .map_err(|e| anyhow::anyhow!("clear the block of {node} on {}: {e}", blocker.label))?;
     let phase = fleet.read(|conn| Ok(NodeRepo::new(conn).get_lifecycle(node)?.unwrap_or_default()))?;
     let state = blocker.state.as_deref().unwrap_or("released");

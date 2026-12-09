@@ -137,7 +137,7 @@ mod tests {
     use crate::next_actor::{Work, YouReason};
 
     fn standing(id: Uuid, actor: NextActor) -> (Uuid, NodeStanding) {
-        (id, NodeStanding { node_id: id, actor, deferred: None })
+        (id, NodeStanding { node_id: id, actor, deferred: None, dependency_detail: None })
     }
 
     fn working() -> NextActor {

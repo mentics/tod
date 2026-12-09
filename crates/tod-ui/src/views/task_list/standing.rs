@@ -553,7 +553,7 @@ mod tests {
     use tod_core::next_actor::{Deferral, Retry};
 
     fn standing(actor: NextActor) -> NodeStanding {
-        NodeStanding { node_id: uuid::Uuid::new_v4(), actor, deferred: None }
+        NodeStanding { node_id: uuid::Uuid::new_v4(), actor, deferred: None, dependency_detail: None }
     }
 
     fn you(why: YouReason, since: i64) -> NodeStanding {

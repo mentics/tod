@@ -1,23 +1,22 @@
 //! A node blocked on another node (schema v125; gap 172).
 //!
-//! "This task cannot go on until that one has shipped" is a fact about two
-//! nodes, not a pause of a runner: a block names the node it waits on, and
-//! while that node is not `released` or `done` the blocked node takes no
-//! agent step (`tod_core::node_block`, the autopilot's guard) and reads as
-//! waiting on someone else (`tod_core::next_actor`). When the blocker ships
-//! the block clears itself and the run goes on.
+//! Immediate blocks hold all work. Release prerequisites hold verification
+//! and review and can be recorded during planning or implementation.
+//!
+//! The runner clears each block when its prerequisite ships and the blocked
+//! node can continue when every applicable prerequisite has shipped.
 //!
 //! Synced and journaled like the node's other rows. `blocked_on_node_id` is
 //! deliberately **not** a foreign key: deleting the blocker must not make the
 //! block vanish silently; the autopilot finds the dangling block and stops
 //! with an error for the user. A cleared block stays as history
-//! (`cleared_at`, `cleared_by`); a node has at most one active block.
+//! (`cleared_at`, `cleared_by`); a node can have multiple release prerequisites.
 
 use crate::outline::uuid_blob::{blob_to_uuid_sql, now_ms, uuid_to_blob};
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+
 use uuid::Uuid;
 
 pub const TABLE: &str = "node_blocks";
@@ -34,13 +33,14 @@ pub const CREATE_TABLE: &str = "
         created_by         TEXT NOT NULL,
         created_at         INTEGER NOT NULL,
         cleared_at         INTEGER,
-        cleared_by         TEXT
+        cleared_by         TEXT,
+        for_review         INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_node_blocks_node ON node_blocks(node_id, cleared_at);
     CREATE INDEX IF NOT EXISTS idx_node_blocks_blocker ON node_blocks(blocked_on_node_id, cleared_at);
 ";
 
-const COLUMNS: &str = "id, node_id, blocked_on_node_id, reason, created_by, created_at, cleared_at, cleared_by";
+const COLUMNS: &str = "id, node_id, blocked_on_node_id, reason, created_by, created_at, cleared_at, cleared_by, for_review";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeBlock {
@@ -52,6 +52,8 @@ pub struct NodeBlock {
     pub created_at: i64,
     pub cleared_at: Option<i64>,
     pub cleared_by: Option<String>,
+    #[serde(default)]
+    pub for_review: bool,
 }
 
 impl NodeBlock {
@@ -70,30 +72,29 @@ fn map_row(row: &Row) -> rusqlite::Result<NodeBlock> {
         created_at: row.get(5)?,
         cleared_at: row.get(6)?,
         cleared_by: row.get(7)?,
+        for_review: row.get(8)?,
     })
 }
 
-/// The node's active block, if any.
+/// The oldest active block, if any.
 pub fn active_for_node(conn: &Connection, node: Uuid) -> Result<Option<NodeBlock>> {
-    Ok(conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM node_blocks WHERE node_id = ?1 AND cleared_at IS NULL"),
-            params![uuid_to_blob(node)],
-            map_row,
-        )
-        .optional()?)
+    Ok(active_blocks(conn, node)?.into_iter().next())
 }
 
-/// Every active block, by blocked node.
-pub fn list_active(conn: &Connection) -> Result<HashMap<Uuid, NodeBlock>> {
-    let mut stmt = conn.prepare(&format!("SELECT {COLUMNS} FROM node_blocks WHERE cleared_at IS NULL"))?;
+pub fn active_blocks(conn: &Connection, node: Uuid) -> Result<Vec<NodeBlock>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM node_blocks WHERE node_id = ?1 AND cleared_at IS NULL ORDER BY created_at, rowid"
+    ))?;
+    let rows = stmt.query_map(params![uuid_to_blob(node)], map_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn list_active(conn: &Connection) -> Result<Vec<NodeBlock>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM node_blocks WHERE cleared_at IS NULL ORDER BY created_at, rowid"
+    ))?;
     let rows = stmt.query_map([], map_row)?;
-    let mut out = HashMap::new();
-    for row in rows {
-        let block = row?;
-        out.insert(block.node_id, block);
-    }
-    Ok(out)
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Every block the node has had, oldest first.
@@ -111,11 +112,17 @@ fn node_exists(conn: &Connection, node: Uuid) -> Result<bool> {
         .is_some())
 }
 
-/// Records that `node` is blocked on `on`. The same block again returns the
-/// existing one; a different blocker while one is active, a block on itself,
-/// a node that does not exist and a cycle (the blocker, directly or through
-/// its own blocks, waits on `node`) are errors that say so.
+/// Record a block that applies immediately.
 pub fn block(conn: &Connection, actor: &str, node: Uuid, on: Uuid, reason: &str) -> Result<NodeBlock> {
+    record(conn, actor, node, on, reason, false)
+}
+
+/// Record a prerequisite for verification and review.
+pub fn require_release(conn: &Connection, actor: &str, node: Uuid, on: Uuid, reason: &str) -> Result<NodeBlock> {
+    record(conn, actor, node, on, reason, true)
+}
+
+fn record(conn: &Connection, actor: &str, node: Uuid, on: Uuid, reason: &str, for_review: bool) -> Result<NodeBlock> {
     if reason.trim().is_empty() {
         bail!("a block needs a reason: why the node cannot go on until the other is released");
     }
@@ -128,30 +135,31 @@ pub fn block(conn: &Connection, actor: &str, node: Uuid, on: Uuid, reason: &str)
     if !node_exists(conn, on)? {
         bail!("no node {on} to be blocked on");
     }
-    if let Some(existing) = active_for_node(conn, node)? {
-        if existing.blocked_on_node_id == on {
-            return Ok(existing);
-        }
-        bail!(
-            "the node is already blocked on {}; unblock it first (`tod-cli lifecycle unblock`)",
-            existing.blocked_on_node_id
-        );
+    let active = active_blocks(conn, node)?;
+    if let Some(existing) = active.iter().find(|b| b.blocked_on_node_id == on && b.for_review == for_review) {
+        return Ok(existing.clone());
     }
-    // The chain of blockers from `on`: it must not lead back here.
-    let mut at = on;
-    let mut seen = std::collections::HashSet::new();
-    while seen.insert(at) {
-        let Some(next) = active_for_node(conn, at)? else { break };
-        if next.blocked_on_node_id == node {
-            bail!("that would be a cycle: {on} (directly or through others) is blocked on this node");
-        }
-        at = next.blocked_on_node_id;
+    if !for_review && let Some(existing) = active.iter().find(|b| !b.for_review) {
+        bail!("the node is already blocked on {}; unblock it first", existing.blocked_on_node_id);
+    }
+    let cycle: bool = conn.query_row(
+        "WITH RECURSIVE prerequisites(id) AS (
+             SELECT ?1
+             UNION
+             SELECT b.blocked_on_node_id FROM node_blocks b
+             JOIN prerequisites p ON p.id = b.node_id WHERE b.cleared_at IS NULL
+         ) SELECT EXISTS(SELECT 1 FROM prerequisites WHERE id = ?2)",
+        params![uuid_to_blob(on), uuid_to_blob(node)],
+        |row| row.get(0),
+    )?;
+    if cycle {
+        bail!("that would be a cycle: {on} (directly or through others) is blocked on this node");
     }
     let id = Uuid::new_v4();
     let now = now_ms();
     conn.execute(
-        &format!("INSERT INTO node_blocks ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL)"),
-        params![uuid_to_blob(id), uuid_to_blob(node), uuid_to_blob(on), reason.trim(), actor, now],
+        &format!("INSERT INTO node_blocks ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, ?7)"),
+        params![uuid_to_blob(id), uuid_to_blob(node), uuid_to_blob(on), reason.trim(), actor, now, for_review],
     )?;
     Ok(NodeBlock {
         id,
@@ -162,14 +170,24 @@ pub fn block(conn: &Connection, actor: &str, node: Uuid, on: Uuid, reason: &str)
         created_at: now,
         cleared_at: None,
         cleared_by: None,
+        for_review,
     })
 }
 
-/// Clears the node's active block. Nothing to clear is an error, never a
-/// silent no-op.
+/// Clear an individual block. With no target, keep the single-block command
+/// available for nodes that have exactly one block.
 pub fn clear(conn: &Connection, node: Uuid, by: &str) -> Result<NodeBlock> {
-    let Some(mut block) = active_for_node(conn, node)? else {
-        bail!("the node is not blocked");
+    let blocks = active_blocks(conn, node)?;
+    match blocks.as_slice() {
+        [] => bail!("the node is not blocked"),
+        [block] => clear_block(conn, node, block.id, by),
+        _ => bail!("the node has multiple blocks; choose a block to remove"),
+    }
+}
+
+pub fn clear_block(conn: &Connection, node: Uuid, id: Uuid, by: &str) -> Result<NodeBlock> {
+    let Some(mut block) = active_blocks(conn, node)?.into_iter().find(|b| b.id == id) else {
+        bail!("the block is no longer active on this node");
     };
     let now = now_ms();
     conn.execute(

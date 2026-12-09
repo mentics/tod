@@ -548,6 +548,7 @@ impl PrControls {
     fn render_row(&self, ix: usize, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let facts = row.facts.as_ref();
         let merged = facts.is_some_and(|f| f.merged);
+        let dependency_hold = facts.and_then(|f| f.dependency_hold.as_ref());
         let want_open = row.choice.open.unwrap_or_else(|| facts.is_some_and(|f| f.is_open()));
         let unsent = pending(&row.choice, facts);
         let pr = row.pr.clone();
@@ -556,18 +557,23 @@ impl PrControls {
         let reason = facts
             .filter(|f| !f.merged && !f.review_clean)
             .map(|f| format!("Not ready to open or send to a reviewer. Waiting on:\n{}", f.not_clean_because));
-        let (ready_label, ready_tip) = match facts {
-            None => ("Checking review…".to_string(), "Reading the pull request and its review from GitHub.".to_string()),
-            Some(f) if f.merged => ("Merged".to_string(), "This pull request is merged.".to_string()),
-            Some(f) if f.review_clean => (
+        let (ready_label, ready_tip) = match (facts, dependency_hold) {
+            (None, _) => ("Checking review…".to_string(), "Reading the pull request and its review from GitHub.".to_string()),
+            (Some(f), _) if f.merged => ("Merged".to_string(), "This pull request is merged.".to_string()),
+            (Some(_), Some(detail)) => (
+                "Waiting on releases".to_string(),
+                detail.clone(),
+            ),
+            (Some(f), None) if f.review_clean => (
                 "✓ Ready to open and assign".to_string(),
                 "The code review is clean: all feedback is answered and resolved, and nothing is left but a person's review.".to_string(),
             ),
-            Some(f) => (format!("⏳ {}", f.waiting_on), reason.clone().unwrap_or_default()),
+            (Some(f), None) => (format!("⏳ {}", f.waiting_on), reason.clone().unwrap_or_default()),
         };
-        let open_tip = match (&reason, want_open) {
-            (Some(r), _) if !facts.is_some_and(|f| f.is_open()) => r.clone(),
-            (_, true) => "Open for review. Click to switch back to a draft (sent with Update PR).".to_string(),
+        let open_tip = match (&reason, want_open, dependency_hold) {
+            (_, false, Some(detail)) => detail.clone(),
+            (Some(r), _, _) if !facts.is_some_and(|f| f.is_open()) => r.clone(),
+            (_, true, _) => "Open for review. Click to switch back to a draft (sent with Update PR).".to_string(),
             _ => "A draft. Click to open it for review (sent with Update PR).".to_string(),
         };
         let status = row
@@ -603,7 +609,7 @@ impl PrControls {
                 Button::new(("pr-open", ix))
                     .small()
                     .label(open_label)
-                    .disabled(merged)
+                    .disabled(merged || (dependency_hold.is_some() && !want_open))
                     .tooltip(open_tip)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_open(pr.clone(), cx))),
             )
@@ -612,7 +618,7 @@ impl PrControls {
                     Combobox::new(&row.reviewers)
                         .placeholder("Reviewer…")
                         .search_placeholder("Type to search people")
-                        .disabled(merged),
+                        .disabled(merged || dependency_hold.is_some()),
                 ),
             )
             .child({
@@ -685,6 +691,7 @@ mod tests {
             only_behind: false,
             requested_reviewers: requested.iter().map(|s| s.to_string()).collect(),
             outstanding: Vec::new(),
+            dependency_hold: None,
         }
     }
 

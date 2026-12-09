@@ -279,6 +279,14 @@ pub const GATE_CRITERIA: &[GateCriterionSeed] = &[
     },
     // verifying → review
     GateCriterionSeed {
+        id_str: "a1000003-0003-4003-8003-00000000000d",
+        from_state: "verifying",
+        to_state: "review",
+        slug: crate::outline::repos::gate::VERIFYING_REVIEW_PREREQUISITES_RELEASED_SLUG,
+        label: "All task prerequisites released?",
+        sort_order: -2,
+    },
+    GateCriterionSeed {
         id_str: "a1000003-0003-4003-8003-00000000000b",
         from_state: "verifying",
         to_state: "review",

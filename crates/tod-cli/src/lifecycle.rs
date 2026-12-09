@@ -17,6 +17,7 @@
 //! `resolve-dispute` is the receiving phase agent's answer to a send-back that
 //! disputed an obligation.
 
+mod ticket;
 mod workflow;
 
 use crate::Invocation;
@@ -35,7 +36,10 @@ COMMANDS:
     set <NODE> <STATE> --reason <TEXT>
     workflow help
     block [<NODE>] --on <NODE> --reason <TEXT>
-    unblock <NODE>
+    require-release [<NODE>] --on <NODE> --reason <TEXT>
+    ticket-context [<NODE>] [--issue <LINEAR-ID>]
+    sync-prerequisites [<NODE>]
+    unblock <NODE> [--block <UUID>]
     send-back --to <STATE> --reason <TEXT> [--evidence <KIND>:<ID>]... [--obligation <ID>]...
     resolve-dispute --as <fixed|upheld|passed-up> --note <TEXT> [--send-back <ID>]
 
@@ -53,10 +57,18 @@ and choosing a reviewer are the user's step.
 about) takes no agent step while --on's node has not, shows as waiting on
 that node rather than on the user, and goes on by itself when it ships (the
 block clears itself and says so in the node's activity). --reason says why.
-Use it when the user's answer says the task is blocked on another task. A
-node has one block at a time; a block on itself, on a node that does not
-exist or that would make a cycle is refused. `unblock` removes a block the
-operator or the user no longer wants and is refused in an agent session.
+A node can have one immediate block. Use `require-release` to record each
+prerequisite whose release is needed before verification and PR review.
+Implementation can proceed while these prerequisites are open. Both commands
+refuse missing nodes, self-dependencies and cycles. `node show` lists block
+IDs. `unblock` can remove a specific block and is operator-only.
+
+`ticket-context` reads the linked Linear issue, children, parent, siblings and
+blocker links using the node's Linear credentials. The child lists report
+whether Linear has more rows. `sync-prerequisites` records explicit Linear
+blockers that have an unambiguous TOD lifecycle node and names any it cannot
+resolve. It keeps existing TOD dependencies. Use `require-release` to select a
+particular work node if a ticket has multiple copies.
 
 `send-back` sends the session's own node back to an earlier state, before
 `pr_review`, with the reason and evidence that phase starts from. Only a
@@ -92,6 +104,9 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
     match command.as_str() {
         "set" => set(&inv, &args, |name| std::env::var(name).ok()),
         "block" => block(&inv, &args),
+        "require-release" => record_block(&inv, &args, true),
+        "ticket-context" => ticket::run(&inv, &args, false),
+        "sync-prerequisites" => ticket::run(&inv, &args, true),
         "unblock" => unblock(&inv, &args, |name| std::env::var(name).ok()),
         "send-back" => send_back(&inv, &args, |name| std::env::var(name).ok()),
         "resolve-dispute" => resolve_dispute(&inv, &args, |name| std::env::var(name).ok()),
@@ -101,21 +116,35 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
 
 /// Records that a node is blocked on another (`tod_store::node_blocks`).
 fn block(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
+    record_block(inv, args, false)
+}
+
+fn record_block(inv: &Invocation, args: &Args, for_review: bool) -> anyhow::Result<String> {
     let node = match args.positional.first() {
         Some(raw) => crate::node::resolve(inv, raw)?,
         None => crate::review::env_uuid(tod_core::conversation::implement::IMPLEMENT_NODE_ENV)?
-            .ok_or_else(|| anyhow::anyhow!("usage: tod-cli lifecycle block <NODE> --on <NODE> --reason <TEXT>"))?,
+            .ok_or_else(|| anyhow::anyhow!("supply a node (or run in a task session) and --on <NODE> --reason <TEXT>"))?,
     };
     let on = crate::node::resolve(inv, args.require("--on")?)?;
     let reason = args.require("--reason")?.trim().to_string();
-    let result = inv.client().interview(InterviewCommand::BlockNode { node_id: node, on, reason })?;
+    let command = if for_review {
+        InterviewCommand::RequireRelease { node_id: node, on, reason }
+    } else {
+        InterviewCommand::BlockNode { node_id: node, on, reason }
+    };
+    let result = inv.client().interview(command)?;
     if inv.json {
         return Ok(serde_json::to_string(&result)?);
     }
-    let blocker = inv.client().read(|conn| {
-        Ok(tod_core::node_block::blocker_of(conn, node)?.map(|b| b.label).unwrap_or_else(|| on.to_string()))
+    let label = inv.client().read(|conn| {
+        Ok(NodeRepo::new(conn).get(on)?.map(|n| format!("{} ({})", n.slug, n.title))
+            .unwrap_or_else(|| on.to_string()))
     })?;
-    Ok(format!("ok blocked on {blocker}; it takes no step until that is released, then goes on by itself"))
+    Ok(if for_review {
+        format!("ok waiting for {label} to be released before verification and review")
+    } else {
+        format!("ok blocked on {label}; it takes no step until that is released, then goes on by itself")
+    })
 }
 
 /// Removes a node's block: the operator's, written as the user.
@@ -130,7 +159,11 @@ fn unblock(inv: &Invocation, args: &Args, env: impl Fn(&str) -> Option<String>) 
     };
     let node = crate::node::resolve(inv, raw)?;
     let client = InterviewClient::new(&inv.data_root, ACTOR_USER);
-    let result = client.interview(InterviewCommand::UnblockNode { node_id: node })?;
+    let command = match args.uuid("--block")? {
+        Some(block_id) => InterviewCommand::ClearNodeBlock { node_id: node, block_id },
+        None => InterviewCommand::UnblockNode { node_id: node },
+    };
+    let result = client.interview(command)?;
     if inv.json {
         return Ok(serde_json::to_string(&result)?);
     }

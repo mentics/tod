@@ -42,6 +42,36 @@ fn active(fx: &Fixture, node: Uuid) -> Option<node_blocks::NodeBlock> {
 }
 
 #[test]
+fn release_prerequisites_allow_implementation_but_hold_review_until_all_ship() {
+    let fx = setup();
+    let first = blocker(&fx, "merged");
+    let second = blocker(&fx, "pr_review");
+    for on in [first, second] {
+        fx.fleet.interview("user", InterviewCommand::RequireRelease {
+            node_id: fx.node,
+            on,
+            reason: "Remove the last remaining flag callers first".into(),
+        }).unwrap();
+    }
+
+    set_state(&fx, fx.node, "active");
+    assert!(crate::node_block::guard(&fx.fleet, fx.node).unwrap().is_none());
+
+    set_state(&fx, fx.node, "verifying");
+    assert!(matches!(crate::node_block::guard(&fx.fleet, fx.node).unwrap(), Some(Outcome::Waiting { .. })));
+    assert!(lifecycle::advance(&fx.fleet, fx.node).is_err());
+
+    set_state(&fx, first, "learn");
+    set_state(&fx, fx.node, "pr_draft");
+    assert!(matches!(crate::node_block::guard(&fx.fleet, fx.node).unwrap(), Some(Outcome::Waiting { .. })));
+    assert_eq!(active(&fx, fx.node).unwrap().blocked_on_node_id, second);
+
+    set_state(&fx, second, "released");
+    assert!(crate::node_block::guard(&fx.fleet, fx.node).unwrap().is_none());
+    assert!(active(&fx, fx.node).is_none());
+}
+
+#[test]
 fn a_blocked_node_takes_no_step_while_its_blocker_has_not_shipped() {
     let fx = setup();
     retire_outside_criteria(&fx);

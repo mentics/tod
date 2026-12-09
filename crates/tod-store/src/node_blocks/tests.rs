@@ -18,7 +18,7 @@ fn blocks_and_clears_and_keeps_the_history() {
     let block = block(&conn, "user", a, b, "needs the history table").unwrap();
     assert!(block.is_active());
     assert_eq!(active_for_node(&conn, a).unwrap().unwrap().blocked_on_node_id, b);
-    assert!(list_active(&conn).unwrap().contains_key(&a));
+    assert!(list_active(&conn).unwrap().iter().any(|block| block.node_id == a));
     let cleared = clear(&conn, a, CLEARED_BY_AUTOPILOT).unwrap();
     assert_eq!(cleared.cleared_by.as_deref(), Some("autopilot"));
     assert!(active_for_node(&conn, a).unwrap().is_none());
@@ -68,4 +68,21 @@ fn a_block_is_journaled() {
         .query_row("SELECT COUNT(*) FROM journey_changes WHERE tbl = 'node_blocks'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, 2);
+}
+
+#[test]
+fn release_dependencies_are_idempotent_and_check_every_branch_for_cycles() {
+    let (conn, a, b) = setup();
+    let c = Uuid::new_v4();
+    NodeRepo::new(&conn).create_with_id(c, "c", "C").unwrap();
+
+    require_release(&conn, "agent", a, b, "r").unwrap();
+    let other = require_release(&conn, "agent", a, c, "r").unwrap();
+    assert_eq!(require_release(&conn, "agent", a, c, "r").unwrap().id, other.id);
+    assert!(require_release(&conn, "agent", c, a, "r").unwrap_err().to_string().contains("cycle"));
+
+    clear_block(&conn, a, other.id, "user").unwrap();
+    let remaining = active_blocks(&conn, a).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].blocked_on_node_id, b);
 }

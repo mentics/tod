@@ -467,3 +467,62 @@ struct LinearIssueRaw {
 struct GraphQlError {
     message: String,
 }
+
+/// Issue structure used when reviewing a ticket's scope and release order.
+pub fn ticket_context(api_key: &str, identifier: &str) -> Result<serde_json::Value, LinearError> {
+    let data = post_graphql(
+        api_key,
+        r#"
+        query TicketContext($id: String!) {
+          issue(id: $id) {
+            ...IssueSummary
+            description
+            children(first: 50) { nodes { ...IssueSummary } pageInfo { hasNextPage } }
+            parent {
+              ...IssueSummary
+              children(first: 50) { nodes { ...IssueSummary } pageInfo { hasNextPage } }
+            }
+            inverseRelations(first: 50) {
+              nodes { type issue { ...IssueSummary } }
+              pageInfo { hasNextPage endCursor }
+            }
+          }
+        }
+        fragment IssueSummary on Issue { identifier title url state { name type } }
+        "#,
+        serde_json::json!({ "id": identifier }),
+    )?;
+    let mut issue = data.get("issue").filter(|issue| !issue.is_null())
+        .cloned().ok_or_else(|| LinearError::NotFound(identifier.to_string()))?;
+    let mut relations = issue.as_object_mut().and_then(|issue| issue.remove("inverseRelations"))
+        .ok_or_else(|| LinearError::Api("Missing Linear issue relations".into()))?;
+    let mut blockers = Vec::new();
+    loop {
+        let nodes = relations["nodes"].as_array()
+            .ok_or_else(|| LinearError::Api("Missing Linear issue relation page".into()))?;
+        blockers.extend(nodes.iter().filter(|relation| relation["type"] == "blocks")
+            .map(|relation| relation["issue"].clone()));
+        if relations["pageInfo"]["hasNextPage"] != true {
+            break;
+        }
+        let after = relations["pageInfo"]["endCursor"].as_str()
+            .ok_or_else(|| LinearError::Api("Missing cursor for issue relations".into()))?;
+        let page = post_graphql(
+            api_key,
+            r#"
+            query TicketRelations($id: String!, $after: String!) {
+              issue(id: $id) {
+                inverseRelations(first: 50, after: $after) {
+                  nodes { type issue { identifier title url state { name type } } }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
+            }
+            "#,
+            serde_json::json!({ "id": identifier, "after": after }),
+        )?;
+        relations = page["issue"]["inverseRelations"].clone();
+    }
+    issue["blockedBy"] = serde_json::Value::Array(blockers);
+    Ok(issue)
+}

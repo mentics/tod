@@ -130,9 +130,14 @@ pub fn revert_to(fleet: &FleetStore, node: Uuid, target: &str) -> Result<()> {
 /// (`ApplyGateResults` with no rows). The caller has already decided the
 /// criteria allow it. Returns the state entered.
 pub fn advance(fleet: &FleetStore, node: Uuid) -> Result<Option<&'static str>> {
-    let Some(next) = next_lifecycle(&current_state(fleet, node)?) else {
+    let from = current_state(fleet, node)?;
+    let Some(next) = next_lifecycle(&from) else {
         return Ok(None);
     };
+    let blocks = fleet.read(|conn| crate::node_block::blockers_of(conn, node))?;
+    if let Some(detail) = crate::node_block::pending_detail(blocks.iter().filter(|b| b.applies(&from))) {
+        anyhow::bail!("{detail}");
+    }
     fleet
         .enqueue_outline(OutlineMutation::ApplyGateResults {
             node_id: node,
