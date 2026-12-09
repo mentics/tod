@@ -18,6 +18,7 @@ COMMANDS:
     show     <LESSON>
     stats    [--days <N>]
     add      --node <NODE> --text <TEXT> [--category <CATEGORY>] [--target <TEXT>]
+    attribute <LESSON> --origin <PHASE> --cause <CAUSE> [--missed-by <PHASE>:<CAUSE> (repeatable)]
     decline  <LESSON>
     apply    [<LESSON>] [--lesson <LESSON> (repeatable)] --ref <TEXT>
 
@@ -169,6 +170,25 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
                 return Ok(serde_json::to_string(&lesson)?);
             }
             Ok(render_full(&inv, &lesson)?.trim_end().to_string())
+        }
+        "attribute" => {
+            let lesson = one(&inv, args.target("a lesson id")?)?;
+            let missed_by = args.get_all("--missed-by").into_iter().map(|value| {
+                let (phase, cause) = value.split_once(':')
+                    .ok_or_else(|| anyhow::anyhow!("--missed-by needs PHASE:CAUSE"))?;
+                Ok((phase.to_owned(), cause.to_owned()))
+            }).collect::<anyhow::Result<_>>()?;
+            let op = Op::Attribute {
+                id: lesson.id,
+                origin: args.require("--origin")?.into(),
+                cause: args.require("--cause")?.into(),
+                missed_by,
+            };
+            let result = inv.client().interview(InterviewCommand::Lessons(op))?;
+            if inv.json {
+                return Ok(serde_json::to_string(&result)?);
+            }
+            Ok(format!("ok attributed {}", short(lesson.id)))
         }
         "stats" => {
             let since = args

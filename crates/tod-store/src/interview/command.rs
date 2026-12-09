@@ -486,7 +486,9 @@ pub fn execute(
     actor: &str,
     command: &InterviewCommand,
 ) -> Result<Value> {
-    if let Some(id) = crate::conversation::actor_conversation(actor)
+    if !matches!(command, InterviewCommand::Lessons(crate::lessons::Op::Attribute { .. }))
+        && let Some(id) = crate::conversation::actor_conversation(actor)
+            .or_else(|| crate::conversation::agent_actor_conversation(actor))
         && crate::conversation::ConversationRepo::new(conn).get(id)?
             .is_some_and(|conversation| conversation.protocol == crate::conversation::ProtocolKind::Attribution)
     {

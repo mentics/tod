@@ -76,6 +76,11 @@ pub const TRIAGE_CATEGORIES: [&str; 5] = [
     CATEGORY_NECESSARY,
 ];
 
+pub const CAUSES: &[&str] = &[
+    "missing_context", "missing_rule", "rule_ignored", "wrong_design", "plan_gap",
+    "lens_gap", "shallow_review", "fixer_regression", "noise", "tool_friction",
+];
+
 pub const STATUS_NEW: &str = "new";
 pub const STATUS_GROUPED: &str = "grouped";
 pub const STATUS_APPLIED: &str = "applied";

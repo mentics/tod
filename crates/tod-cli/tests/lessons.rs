@@ -157,3 +157,54 @@ fn list_review_shows_origin_and_missed_lens() {
     assert_eq!(rows[0]["origin_phase"], "active");
     assert_eq!(rows[0]["missed_by"][0]["lens"], "data-writes");
 }
+
+#[test]
+fn attribute_is_limited_to_the_assigned_findings_and_known_values() {
+    use tod_store::attribution::Batch;
+    use tod_store::interview::ACTOR_USER;
+    use tod_store::lessons::{self, Attribution, NewLesson};
+    let (root, node, _) = setup();
+    let (round, assigned, other) = {
+        let conn = schema::open_writer_connection(&root.0.join("tod.db")).unwrap();
+        let round = ConversationRepo::new(&conn).create(Focus::Node(node), ProtocolKind::Review, None, None, None).unwrap().id;
+        let make = |text: &str| lessons::record(&conn, &NewLesson {
+            node_id: node, source: lessons::SOURCE_REVIEW.into(), conversation_id: Some(round),
+            category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(), summary: text.into(),
+            attribution: Attribution { attribution_reason: Some("needs a judgment".into()), ..Default::default() },
+            ..Default::default()
+        }).unwrap().id;
+        (round, make("assigned"), make("out of batch"))
+    };
+    let conversation = Uuid::new_v4();
+    {
+        let fleet = FleetStore::open(&root.0).unwrap();
+        fleet.interview(ACTOR_USER, InterviewCommand::CreateAttributionBatch {
+            batch: Batch { conversation, node, round, lessons: vec![assigned] },
+        }).unwrap();
+    }
+    let actor = actor_for(conversation);
+    let attribute = |actor, id: Uuid, origin, cause, miss| cli(&root.0, actor, &[
+        "lessons", "attribute", &id.to_string(), "--origin", origin, "--cause", cause, "--missed-by", miss,
+    ]);
+    assert!(attribute(None, assigned, "design", "wrong_design", "verifying:missing_rule").is_err());
+    assert!(attribute(Some(&actor), other, "design", "wrong_design", "verifying:missing_rule").is_err());
+    assert!(attribute(Some(&actor), assigned, "invalid", "wrong_design", "verifying:missing_rule").is_err());
+    assert!(attribute(Some(&actor), assigned, "design", "invalid", "verifying:missing_rule").is_err());
+    assert!(attribute(Some(&actor), assigned, "design", "wrong_design", "verifying:invalid").is_err());
+    assert!(cli(&root.0, Some(&actor), &["lessons", "add", "--node", &node.to_string(), "--text", "not a judgment"]).is_err());
+    for _ in 0..2 {
+        assert!(attribute(Some(&actor), assigned, "design", "wrong_design", "verifying:missing_rule").unwrap().contains("ok attributed"));
+    }
+    let app = FleetStore::open(&root.0).unwrap();
+    app.read(|conn| {
+        let record = lessons::get(conn, assigned)?.unwrap();
+        assert_eq!(record.attribution.origin_phase.as_deref(), Some("design"));
+        assert!(record.attribution.attribution_reason.is_none());
+        let misses = lessons::misses::list(conn, assigned)?;
+        assert_eq!(misses.len(), 1);
+        assert_eq!(misses[0].phase, "verifying");
+        assert!(tod_store::attribution::remaining(conn, conversation)?.is_empty());
+        assert_eq!(lessons::needs_attribution(conn, node, round)?.iter().map(|l| l.id).collect::<Vec<_>>(), [other]);
+        Ok(())
+    }).unwrap();
+}

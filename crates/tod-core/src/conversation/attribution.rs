@@ -8,7 +8,7 @@ use tod_store::conversation::ProtocolKind;
 use tod_store::fleet::{Workdir, provision};
 use tod_store::review_capture::Evidence;
 
-use super::protocol::{Protocol, ProtocolEnv, scratch_dir};
+use super::protocol::{Next, Protocol, ProtocolEnv, Stop, TurnContext, cap_or_stall, scratch_dir};
 use crate::context_manifest::OpeningContext;
 use crate::dynamic::DynamicContext;
 
@@ -32,6 +32,48 @@ impl Protocol for AttributionProtocol {
     fn cwd(&self, env: &ProtocolEnv<'_>) -> Result<Workdir> {
         let name = format!("attribution/{}", env.conversation_id);
         scratch_dir(env.data_root, &name).map(Workdir::Host)
+    }
+
+    fn turn_env(&self, env: &ProtocolEnv<'_>) -> Vec<(String, String)> {
+        vec![(
+            tod_store::interview::ACTOR_ENV.into(),
+            tod_store::conversation::actor_for(env.conversation_id),
+        )]
+    }
+
+    fn loops(&self) -> bool {
+        true
+    }
+
+    fn progress(&self, env: &ProtocolEnv<'_>) -> Result<Option<String>> {
+        Ok(Some(
+            env.fleet
+                .read(|conn| attribution::remaining(conn, env.conversation_id))?
+                .len()
+                .to_string(),
+        ))
+    }
+
+    fn next(&self, turn: &TurnContext<'_>) -> Result<Next> {
+        let remaining = turn
+            .env
+            .fleet
+            .read(|conn| attribution::remaining(conn, turn.env.conversation_id))?;
+        if remaining.is_empty() {
+            return Ok(Next::Done(Stop::Complete));
+        }
+        if let Some(done) = cap_or_stall(turn) {
+            return Ok(done);
+        }
+        let ids = remaining
+            .iter()
+            .map(|lesson| lesson.id.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        Ok(Next::Continue {
+            message: format!("Record the remaining lesson judgments: {ids}."),
+            reason: format!("{} lessons still need attribution", remaining.len()),
+        })
     }
 
     fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {

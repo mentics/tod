@@ -95,3 +95,78 @@ pub fn remaining(conn: &Connection, conversation: Uuid) -> Result<Vec<Lesson>> {
     remaining.retain(|lesson| batch.lessons.contains(&lesson.id));
     Ok(remaining)
 }
+
+/// The actor can only decide a finding assigned to this attribution session.
+pub(crate) fn attribute(
+    conn: &Connection,
+    session: &crate::conversation::Conversation,
+    lesson: &Lesson,
+    origin: &str,
+    cause: &str,
+    missed_by: &[(String, String)],
+) -> Result<()> {
+    ensure!(
+        session.protocol == ProtocolKind::Attribution,
+        "only an attribution session may attribute a lesson"
+    );
+    let batch = get(conn, session.id)?.context("the conversation has no attribution batch")?;
+    ensure!(
+        lesson.node_id == batch.node
+            && lesson.source == lessons::SOURCE_REVIEW
+            && batch.lessons.contains(&lesson.id),
+        "the lesson is not in this attribution batch"
+    );
+    let phase_ok = |phase| {
+        crate::settings::VALID_LIFECYCLE_STATES.contains(&phase)
+            || crate::lifecycle_config::is_phase(phase)
+    };
+    ensure!(phase_ok(origin), "unknown origin phase `{origin}`");
+    ensure!(
+        lessons::CAUSES.contains(&cause),
+        "unknown attribution cause `{cause}`"
+    );
+    for (phase, cause) in missed_by {
+        ensure!(phase_ok(phase), "unknown missed phase `{phase}`");
+        ensure!(
+            lessons::CAUSES.contains(&cause.as_str()),
+            "unknown miss cause `{cause}`"
+        );
+    }
+    ensure!(
+        lesson.status != lessons::STATUS_DECLINED
+            && lesson.attribution.cause.as_deref() != Some("noise"),
+        "this lesson is closed to attribution"
+    );
+    if let Some(decided) = &lesson.attribution.origin_phase {
+        ensure!(
+            decided == origin && lesson.attribution.cause.as_deref() == Some(cause),
+            "this lesson already has a different attribution"
+        );
+        return Ok(());
+    }
+
+    conn.execute(
+        "UPDATE improvement_lessons SET origin_phase = ?2, cause = ?3, attribution_reason = NULL,
+                 updated_at = ?4 WHERE id = ?1",
+        params![
+            uuid_to_blob(lesson.id),
+            origin,
+            cause,
+            crate::outline::now_ms()
+        ],
+    )?;
+    for (phase, cause) in missed_by {
+        lessons::misses::record(
+            conn,
+            lesson.id,
+            &lessons::misses::Miss {
+                phase: phase.clone(),
+                round: None,
+                reviewer: None,
+                lens: None,
+                cause: cause.clone(),
+            },
+        )?;
+    }
+    Ok(())
+}

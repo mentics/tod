@@ -545,6 +545,8 @@ pub enum Op {
     },
     /// The user declines a lesson: it is not acted on.
     Decline { id: Uuid },
+    /// Record one lesson's origin and cause and any later misses.
+    Attribute { id: Uuid, origin: String, cause: String, missed_by: Vec<(String, String)> },
     /// The user takes a declined lesson back: `grouped` again if a process
     /// review run had taken it in, else `new`.
     Reopen { id: Uuid },
@@ -574,6 +576,14 @@ fn session_of(conn: &Connection, actor: &str) -> Result<Option<(Uuid, crate::con
 /// Runs `op` as `actor` and returns its result.
 pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Value> {
     match op {
+        Op::Attribute { id, origin, cause, missed_by } => {
+            let Some((_, conversation)) = session_of(conn, actor)? else {
+                bail!("only an attribution session may attribute a lesson");
+            };
+            let lesson = get(conn, *id)?.ok_or_else(|| anyhow::anyhow!("lesson {id} not found"))?;
+            crate::attribution::attribute(conn, &conversation, &lesson, origin, cause, missed_by)?;
+            Ok(serde_json::json!({ "id": id }))
+        }
         Op::Add { node, text, category, target } => {
             let category = category.as_deref().unwrap_or(CATEGORY_ASKER_COULD_DECIDE);
             if text.trim().is_empty() {

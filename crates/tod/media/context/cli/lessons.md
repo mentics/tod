@@ -10,13 +10,14 @@ tod-cli --data-root <DATA_ROOT> lessons list [--status <STATUS>] [--source <SOUR
 tod-cli --data-root <DATA_ROOT> lessons show <LESSON_ID>
 tod-cli --data-root <DATA_ROOT> lessons stats [--days <N>]
 tod-cli --data-root <DATA_ROOT> lessons add --node <NODE> --text <TEXT> [--category <CATEGORY>] [--target <TEXT>]
+tod-cli --data-root <DATA_ROOT> lessons attribute <LESSON_ID> --origin <PHASE> --cause <CAUSE> [--missed-by <PHASE>:<CAUSE>] ...
 tod-cli --data-root <DATA_ROOT> lessons decline <LESSON_ID>
 tod-cli --data-root <DATA_ROOT> lessons apply [<LESSON_ID>] [--lesson <LESSON_ID> (repeatable)] --ref <TEXT>
 ```
 
 - `list` shows the lessons, oldest first. `--status` is `new`, `grouped`,
   `applied` or `declined`; `--source` is `triage`, `send_back`, `incident`,
-  `ladder` or `user`.
+  `ladder`, `user`, `review`, `outside`, `efficiency`, `shepherd` or `audit`.
 - `show` prints one lesson in full, with where it came from. The 8-character
   prefix of its id is enough.
 - `stats` prints the measures of the improvement loop (requests by reason and
@@ -32,6 +33,12 @@ tod-cli --data-root <DATA_ROOT> lessons apply [<LESSON_ID>] [--lesson <LESSON_ID
   `--category` is one of `asker_could_decide`, `app_should_handle`,
   `upstream_unclear`, `brief_unclear`, `necessary` or `upstream_wrong` (default
   `asker_could_decide`); `--target` names what it points at.
+- `attribute` records the phase where a finding originated and the cause.
+  Give any later misses as repeated `--missed-by` values. Only the
+  attribution session assigned that finding can use it. Causes are
+  `missing_context`, `missing_rule`, `rule_ignored`, `wrong_design`,
+  `plan_gap`, `lens_gap`, `shallow_review`, `fixer_regression`, `noise`
+  and `tool_friction`.
 - `decline` is the user's: the lesson is not acted on. It is refused in an
   agent session and for a lesson already applied.
 - `apply` marks lessons acted on, by the commit (or task) in `--ref`. Only the

@@ -287,7 +287,8 @@ could not. (Design: section 1, "attribution session".)
 4.2 **Recording.** `tod-cli lessons attribute <LESSON> --origin <PHASE>
    --cause <CAUSE> [--missed-by <PHASE>:<CAUSE>]...`, refused outside an
    attribution session and for a value not in the lists. The session is done
-   when `needs_attribution` is empty for its batch.
+   when `needs_attribution` is empty for its batch. The writer checks
+   membership and refuses all other writes from the attribution session.
 4.3 **The step.** `Autopilot::attribution_step`, run after the node has left
    `review`, never before its gate, so it cannot delay the node. A round with
    more than the maximum is split by file. A failure is an Activity note and
