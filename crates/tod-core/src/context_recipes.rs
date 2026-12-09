@@ -656,7 +656,7 @@ pub const TRIAGE: ContextRecipe = ContextRecipe {
 pub const PROCESS_REVIEW: ContextRecipe = ContextRecipe {
     name: "process review",
     situational: false,
-    layers: &["stance/autonomous-session", "cli/intro", "cli/lessons", "surface/process-review"],
+    layers: &["stance/autonomous-session", "cli/intro", "cli/lessons", "cli/improve", "surface/process-review"],
     blocks: &[DynamicBlock::DataRoot, DynamicBlock::WorkingDirectory, DynamicBlock::ProcessReviewLessons],
 };
 

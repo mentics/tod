@@ -118,6 +118,7 @@ pub enum InterviewCommand {
     CreateEfficiencyRead { assignment: crate::efficiency_reads::Assignment },
     SaveEfficiencyPass { report: crate::efficiency_reads::Pass },
     MatchPatterns { lessons: Vec<Uuid> },
+    SortPattern(crate::patterns::Sort),
     ClaimAttributionBatch { conversation: Uuid, at: i64 },
     RecordAttributionResult { conversation: Uuid, error: Option<String> },
     RecordReviewTurnHead { head: crate::review_capture::TurnHead },
@@ -693,6 +694,9 @@ pub fn execute(
                 }
             }
             Ok(json!({}))
+        }
+        InterviewCommand::SortPattern(op) => {
+            Ok(json!({ "pattern": crate::patterns::sort(conn, actor, op)? }))
         }
         InterviewCommand::SaveEfficiencyPass { report } => {
             ensure!(actor == ACTOR_USER, "only the app saves the efficiency pass");

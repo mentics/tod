@@ -28,7 +28,10 @@ code should do and leave the lesson unapplied.
 
 ## Where to start
 
-1. **The first target is the brief guidance** in `surface/triage.md`: the
+1. File any unsorted cases listed in the opening with `tod-cli improve pattern`.
+   Keep their existing case text. Use the same pattern for the same target and
+   cause.
+2. **Start with the brief guidance** in `surface/triage.md`: the
    `brief_unclear` lessons come with the user's own words about requests that
    were hard to take in. Read what they said, then improve the guidance
    for wording a brief so that the next one is clear. The skill
@@ -36,12 +39,12 @@ code should do and leave the lesson unapplied.
    format (the decision first, all the context to answer it, one diagram of the
    mechanism): use it as the starting point for the format, and keep to what
    the quotes ask for.
-2. Then the other groups, the biggest first. For each: read the file it
+3. Then the other groups, the biggest first. For each: read the file it
    points at, find the sentence that let the mistake happen (or the missing
    one), and fix that. Prefer deleting or sharpening a rule over adding a new
    one. A lesson said to be `necessary` is counter-evidence: asking was right,
    so keep any guidance that made the agent ask.
-3. Several lessons of one group usually share one cause. Fix the cause once.
+4. Several lessons of one group usually share one cause. Fix the cause once.
 
 ## Rules for the changes
 

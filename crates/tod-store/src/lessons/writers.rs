@@ -582,7 +582,7 @@ pub enum Op {
     Group { ids: Vec<Uuid>, run_node: Uuid },
 }
 
-fn session_of(conn: &Connection, actor: &str) -> Result<Option<(Uuid, crate::conversation::Conversation)>> {
+pub(crate) fn session_of(conn: &Connection, actor: &str) -> Result<Option<(Uuid, crate::conversation::Conversation)>> {
     let Some(id) =
         crate::conversation::actor_conversation(actor).or_else(|| crate::conversation::agent_actor_conversation(actor))
     else {

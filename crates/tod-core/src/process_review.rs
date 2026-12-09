@@ -156,6 +156,14 @@ pub fn render_context(conn: &rusqlite::Connection, run_node: Uuid) -> Result<Str
         bail!("no lessons were grouped into node {run_node}: it is not a process-review run");
     }
     let mut out = String::new();
+    let unsorted: Vec<_> = taken.iter().filter(|case| case.pattern_id.is_none()).collect();
+    if !unsorted.is_empty() {
+        out.push_str("### Sort cases first\n\nUse `tod-cli improve pattern assign` or `new` to file the cases below.\n\n");
+        for case in unsorted {
+            let _ = writeln!(out, "- `{}` · {} · {}", case.id, one_line(&case.target, 160), one_line(&case.summary, 240));
+        }
+        out.push('\n');
+    }
     let unclear: Vec<&Lesson> = taken.iter().filter(|l| l.category == CATEGORY_BRIEF_UNCLEAR).collect();
     if !unclear.is_empty() {
         out.push_str(

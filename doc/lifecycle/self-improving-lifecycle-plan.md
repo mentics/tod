@@ -387,7 +387,9 @@ works from those. (Design: section 2.)
 6.3 **Sorting the unsorted.** The process-review run's first action is to
    file each unsorted lesson under an existing pattern or a new one
    (`tod-cli improve pattern assign|new|merge`). This is the only place a
-   model groups, and its result persists.
+   model groups, and its result persists. Schema v137 retains merged keys
+   as aliases. A review can file its own unsorted cases and merge its own
+   open patterns. The operator can also correct sorting.
 6.4 **Eligibility and rank.** `patterns::eligible(now)`: at least
    `min_nodes` nodes in the window or cost past a threshold; ordered by cost.
    Urgent lessons bypass it (item 14).

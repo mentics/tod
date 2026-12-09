@@ -32,6 +32,15 @@ pub(crate) const CREATE_TABLE: &str = "
 
 pub(crate) fn ensure_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(CREATE_TABLE)?;
+    let has_merge_target: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('improvement_patterns') WHERE name = 'merged_into')",
+        [], |row| row.get(0),
+    )?;
+    if !has_merge_target {
+        conn.execute_batch(
+            "ALTER TABLE improvement_patterns ADD COLUMN merged_into BLOB REFERENCES improvement_patterns(id);",
+        )?;
+    }
     let exists: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('improvement_lessons') WHERE name = 'pattern_id')",
         [], |row| row.get(0),
@@ -283,11 +292,12 @@ pub(crate) fn create(conn: &Connection, target: &str, cause: &str, title: &str) 
             crate::outline::now_ms()
         ],
     )?;
-    Ok(conn.query_row(
+    let id = conn.query_row(
         "SELECT id FROM improvement_patterns WHERE target = ?1 AND cause = ?2",
         params![target, cause],
         |row| blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?),
-    )?)
+    )?;
+    canonical(conn, id)
 }
 
 pub(crate) fn attach(conn: &Connection, lesson: Uuid, pattern: Uuid) -> Result<()> {
@@ -325,6 +335,138 @@ fn refresh(conn: &Connection, pattern: Uuid) -> Result<()> {
     Ok(())
 }
 
+fn canonical(conn: &Connection, mut id: Uuid) -> Result<Uuid> {
+    loop {
+        let next: Option<Vec<u8>> = conn.query_row(
+            "SELECT merged_into FROM improvement_patterns WHERE id = ?1",
+            [uuid_to_blob(id)],
+            |row| row.get(0),
+        )?;
+        match next {
+            Some(next) => id = blob_to_uuid_sql(&next)?,
+            None => return Ok(id),
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum Sort {
+    Assign {
+        lesson: Uuid,
+        pattern: Uuid,
+    },
+    New {
+        lesson: Uuid,
+        target: String,
+        cause: String,
+        title: String,
+    },
+    Merge {
+        from: Uuid,
+        into: Uuid,
+    },
+}
+
+pub(crate) fn sort(conn: &Connection, actor: &str, sort: &Sort) -> Result<Uuid> {
+    use crate::conversation::{Focus, ProtocolKind};
+    use anyhow::{Context, ensure};
+
+    let cases = if actor == crate::interview::ACTOR_USER {
+        None
+    } else {
+        let (_, conversation) = crate::lessons::session_of(conn, actor)?
+            .context("pattern sorting is for a process-review session or the user")?;
+        let Focus::Node(run) = conversation.focus else {
+            anyhow::bail!("the process review needs a run node");
+        };
+        ensure!(
+            conversation.protocol == ProtocolKind::ProcessReview,
+            "pattern sorting is for a process-review session"
+        );
+        Some(crate::lessons::for_run(conn, run)?)
+    };
+
+    let check_lesson = |lesson: Uuid| -> Result<()> {
+        let saved = crate::lessons::get(conn, lesson)?.context("lesson does not exist")?;
+        ensure!(
+            saved.status != crate::lessons::STATUS_DECLINED,
+            "the lesson was declined"
+        );
+        ensure!(
+            saved.pattern_id.is_none(),
+            "the lesson already has a pattern"
+        );
+        ensure!(
+            cases
+                .as_ref()
+                .is_none_or(|cases| cases.iter().any(|case| case.id == lesson)),
+            "the lesson was not offered in this process review"
+        );
+        Ok(())
+    };
+    conn.execute_batch("SAVEPOINT pattern_sort;")?;
+    let result = (|| -> Result<Uuid> {
+        let pattern = match sort {
+            Sort::Assign { lesson, pattern } => {
+                check_lesson(*lesson)?;
+                let pattern = canonical(conn, *pattern)?;
+                attach(conn, *lesson, pattern)?;
+                pattern
+            }
+            Sort::New {
+                lesson,
+                target,
+                cause,
+                title,
+            } => {
+                check_lesson(*lesson)?;
+                let target = normalize_target(target).unwrap_or_else(|| target.trim().to_string());
+                let pattern = create(
+                    conn,
+                    &target,
+                    &cause.trim().to_ascii_lowercase(),
+                    title.trim(),
+                )?;
+                attach(conn, *lesson, pattern)?;
+                pattern
+            }
+            Sort::Merge { from, into } => {
+                let from = canonical(conn, *from)?;
+                let into = canonical(conn, *into)?;
+                if from != into {
+                    for id in [from, into] {
+                        let pattern = get(conn, id)?.context("pattern does not exist")?;
+                        ensure!(pattern.status == OPEN, "only open patterns can be merged");
+                        ensure!(
+                            cases.as_ref().is_none_or(|cases| cases
+                                .iter()
+                                .any(|case| case.pattern_id == Some(id))),
+                            "both patterns must be offered in this process review"
+                        );
+                    }
+                    conn.execute(
+                        "UPDATE improvement_patterns SET merged_into = ?2 WHERE id = ?1",
+                        params![uuid_to_blob(from), uuid_to_blob(into)],
+                    )?;
+                    conn.execute(
+                    "UPDATE improvement_lessons SET pattern_id = ?2, updated_at = ?3 WHERE pattern_id = ?1",
+                    params![uuid_to_blob(from), uuid_to_blob(into), crate::outline::now_ms()],
+                )?;
+                    refresh(conn, from)?;
+                    refresh(conn, into)?;
+                }
+                into
+            }
+        };
+        Ok(pattern)
+    })();
+    if result.is_err() {
+        conn.execute_batch("ROLLBACK TO pattern_sort;")?;
+    }
+    conn.execute_batch("RELEASE pattern_sort;")?;
+    result
+}
+
 pub fn unassigned(conn: &Connection) -> Result<Vec<crate::lessons::Lesson>> {
     crate::lessons::unassigned_patterns(conn)
 }
@@ -344,6 +486,58 @@ mod matching_tests {
     use super::*;
     use crate::lessons::{self, Attribution, NewLesson};
     use crate::outline::repos::NodeRepo;
+
+    #[test]
+    fn sorting_is_authorized_and_merged_keys_keep_matching() {
+        let root = tod_test_util::scratch_dir("tod-pattern-sorting");
+        let conn = crate::fleet::schema::open_writer_connection(&root.join("tod.db")).unwrap();
+        let node = Uuid::new_v4();
+        NodeRepo::new(&conn)
+            .create_with_id(node, "case", "Case")
+            .unwrap();
+        let lesson = |target: &str| {
+            lessons::record(
+                &conn,
+                &NewLesson {
+                    node_id: node,
+                    target: target.into(),
+                    source: lessons::SOURCE_REVIEW.into(),
+                    category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(),
+                    summary: "Handle missing input".into(),
+                    attribution: Attribution {
+                        cause: Some("missing_rule".into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let from = assign(&conn, &lesson("src/old.rs")).unwrap().unwrap();
+        let into = assign(&conn, &lesson("src/new.rs")).unwrap().unwrap();
+        let unsorted = lesson("also check the caller");
+        let op = Sort::Assign {
+            lesson: unsorted.id,
+            pattern: from,
+        };
+        assert!(sort(&conn, crate::interview::ACTOR_AGENT, &op).is_err());
+        sort(&conn, crate::interview::ACTOR_USER, &op).unwrap();
+        sort(
+            &conn,
+            crate::interview::ACTOR_USER,
+            &Sort::Merge { from, into },
+        )
+        .unwrap();
+        assert_eq!(
+            lessons::get(&conn, unsorted.id)
+                .unwrap()
+                .unwrap()
+                .pattern_id,
+            Some(into)
+        );
+        assert_eq!(assign(&conn, &lesson("src/old.rs")).unwrap(), Some(into));
+        assert_eq!(get(&conn, from).unwrap().unwrap().first_case, None);
+    }
 
     #[test]
     fn the_same_target_and_cause_match_a_month_apart() {
