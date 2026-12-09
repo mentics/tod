@@ -27,7 +27,6 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use uuid::Uuid;
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct RequestStats {
@@ -330,19 +329,13 @@ pub fn compute(conn: &Connection, since_ms: Option<i64>) -> Result<Stats> {
     }
 
     // Send-backs and disputes.
-    {
-        let mut stmt = conn.prepare(
-            "SELECT to_state, obligations FROM node_send_backs
-             WHERE outcome = 'moved' AND (?1 IS NULL OR created_at >= ?1)",
-        )?;
-        let rows = stmt.query_map(params![since_ms], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        for row in rows {
-            let (to, obligations) = row?;
-            *stats.send_backs.send_backs_by_target.entry(to.clone()).or_default() += 1;
-            let named = serde_json::from_str::<Vec<Uuid>>(&obligations).map(|v| !v.is_empty()).unwrap_or(false);
-            if named && to != "verifying" {
-                *stats.send_backs.disputes_by_target.entry(to).or_default() += 1;
-            }
+    for send_back in crate::measures::send_backs(conn, crate::measures::Filter {
+        since_ms, ..Default::default()
+    })? {
+        let to = send_back.target;
+        *stats.send_backs.send_backs_by_target.entry(to.clone()).or_default() += 1;
+        if send_back.names_obligations && to != "verifying" {
+            *stats.send_backs.disputes_by_target.entry(to).or_default() += 1;
         }
     }
 

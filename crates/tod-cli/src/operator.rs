@@ -97,7 +97,8 @@ prompts, tools, results, usage and format problems.
 The main report reads the store with a section per question: `cost`
 (per node and phase: sessions, agent turns, tool calls, wall time, and the tokens the agent reported: uncached input, cache reads, cache writes, output, and the share of the prompt read from the cache), `review`
 (rounds, findings, clean rounds, reopened findings, rejected/declined ratio),
-`pr-draft` (PR agent sessions, draft review rounds, threads posted, pushes, CI
+`measures` (first-pass clean rate, later and rejected findings, send-backs,
+tokens and turns by phase, platform and context version), `pr-draft` (PR agent sessions, draft review rounds, threads posted, pushes, CI
 failures), `requests` (how many, how long they waited, answered with an offered
 option or carry-on words, about tod's setup), `stops` (runs stopped now by
 reason, and who resumes them), `sandbox` (locations made and removed,

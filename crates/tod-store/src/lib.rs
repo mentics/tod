@@ -8,6 +8,7 @@ pub mod cloud_activity;
 pub mod cloud_nodes;
 pub mod conversation;
 pub mod context_versions;
+pub mod measures;
 pub mod conversation_live;
 pub mod conversation_usage;
 pub mod cloudflare_access;

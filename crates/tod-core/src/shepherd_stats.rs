@@ -31,6 +31,7 @@
 //! comes from it is a count of what the journal holds (the sections say so).
 
 use anyhow::{Context, Result};
+use tod_store::measures;
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -50,6 +51,7 @@ pub struct Filter {
 pub enum Section {
     Cost,
     Review,
+    Measures,
     PrDraft,
     Requests,
     Stops,
@@ -59,9 +61,10 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 8] = [
+    pub const ALL: [Section; 9] = [
         Section::Cost,
         Section::Review,
+        Section::Measures,
         Section::PrDraft,
         Section::Requests,
         Section::Stops,
@@ -74,6 +77,7 @@ impl Section {
         match self {
             Section::Cost => "cost",
             Section::Review => "review",
+            Section::Measures => "measures",
             Section::PrDraft => "pr-draft",
             Section::Requests => "requests",
             Section::Stops => "stops",
@@ -99,6 +103,7 @@ impl Section {
 pub struct Stats {
     pub cost: Option<Cost>,
     pub review: Option<Review>,
+    pub measures: Option<measures::Report>,
     pub pr_draft: Option<PrDraft>,
     pub requests: Option<RequestStats>,
     pub stops: Option<StopStats>,
@@ -343,6 +348,9 @@ pub fn compute_with_root(
         match section {
             Section::Cost => stats.cost = Some(cost(conn, filter)?),
             Section::Review => stats.review = Some(review(conn, filter)?),
+            Section::Measures => stats.measures = Some(measures::compute(conn, measures::Filter {
+                node_slug: filter.node.as_deref(), since_ms: filter.since_ms, before_ms: None,
+            })?),
             Section::PrDraft => stats.pr_draft = Some(pr_draft(conn, filter)?),
             Section::Requests => stats.requests = Some(requests(conn, filter)?),
             Section::Stops => stats.stops = Some(stops(conn, filter)?),
@@ -408,7 +416,7 @@ fn cost(conn: &Connection, f: &Filter) -> Result<Cost> {
             ..Default::default()
         });
         row.sessions += 1;
-        let usage = tod_store::conversation_usage::conversation_totals(
+        let usage = measures::conversation_usage(
             conn,
             Uuid::from_slice(&id).context("a conversation id that is not a UUID")?,
         )?;
@@ -472,47 +480,36 @@ fn normalize(text: &str) -> String {
 }
 
 fn review(conn: &Connection, f: &Filter) -> Result<Review> {
-    let sql = format!(
-        "SELECT n.slug, COALESCE(c.from_state, ''), c.id, c.created_at
-         FROM conversations c JOIN nodes n ON n.id = COALESCE(c.focus_node_id, c.focus_id)
-         WHERE c.protocol = 'review' AND c.skill_group = 0 {}
-         ORDER BY n.slug, c.created_at",
-        scope("n.slug", "c.created_at")
-    );
-    let rounds: Vec<(String, String, Vec<u8>, i64)> = conn
-        .prepare(&sql)?
-        .query_map(params![f.node, f.since_ms], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut finding_stmt = conn.prepare(
-        "SELECT COALESCE(file, ''), summary, status FROM review_findings WHERE conversation_id = ?1 ORDER BY seq",
-    )?;
+    let rounds = measures::review_rounds(conn, measures::Filter {
+        node_slug: f.node.as_deref(), since_ms: f.since_ms, before_ms: None,
+    })?;
     let mut rows: BTreeMap<(String, String), ReviewRow> = BTreeMap::new();
     // Per node and stay, the findings of earlier rounds that were marked fixed.
-    let mut fixed: BTreeMap<(String, String), Vec<(String, String)>> = BTreeMap::new();
+    let mut fixed = BTreeMap::<_, Vec<(String, String)>>::new();
     let mut out = Review::default();
-    for (node, stay, id, _) in rounds {
+    for round in rounds {
+        let node = round.node_slug;
+        let stay = round.dimensions.phase;
         let key = (node.clone(), stay.clone());
-        let findings: Vec<(String, String, String)> =
-            finding_stmt.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
-        let row = rows.entry(key.clone()).or_insert_with(|| ReviewRow {
-            node,
-            stay: if stay.is_empty() { "review".into() } else { stay },
-            ..Default::default()
+        let stay_key = (key.clone(), round.stay_at);
+        let findings = round.findings;
+        let row = rows.entry(key).or_insert_with(|| ReviewRow {
+            node, stay, ..Default::default()
         });
         row.rounds += 1;
         if findings.is_empty() {
             row.clean_rounds += 1;
         }
-        let earlier = fixed.entry(key).or_default();
+        let earlier = fixed.entry(stay_key).or_default();
         let mut now_fixed = Vec::new();
-        for (file, summary, status) in &findings {
+        for finding in findings {
             row.findings += 1;
-            let sig = (file.clone(), normalize(summary));
+            let sig = (finding.file.unwrap_or_default(), normalize(&finding.summary));
             if earlier.contains(&sig) {
                 row.reopened += 1;
             }
-            *out.by_status.entry(status.clone()).or_default() += 1;
-            if status == "fixed" {
+            *out.by_status.entry(finding.status.clone()).or_default() += 1;
+            if finding.status == "fixed" {
                 now_fixed.push(sig);
             }
         }
@@ -532,7 +529,7 @@ fn review(conn: &Connection, f: &Filter) -> Result<Review> {
     out.unavailable = vec![
         "reopened is a reading: a finding counts when an earlier round's fixed finding has the same file and text; a finding reworded when it came back is missed (the finding's status history is not kept)"
             .into(),
-        "findings without a conversation (its session was deleted) are in by_status but in no round".into(),
+        "findings without a surviving review conversation do not belong to any recorded round".into(),
     ];
     Ok(out)
 }
@@ -921,6 +918,27 @@ impl Stats {
                 ));
             }
             notes(&mut o, &r.unavailable);
+            o.push('\n');
+        }
+        if let Some(report) = &self.measures {
+            o.push_str("LIFECYCLE MEASURES by phase, platform and context version\n");
+            for row in &report.rows {
+                let by = &row.dimensions;
+                let m = &row.totals;
+                let clean = row.first_pass_clean_rate.map_or_else(|| "unavailable".to_owned(), |rate| {
+                    format!("{} of {} ({:.1}%)", m.first_pass_clean, m.first_passes, 100.0 * rate)
+                });
+                o.push_str(&format!(
+                    "  {} | {} | {}\n    first-pass clean {} | later findings {} | rejected {}\n    send-backs {:?} | turns {} | usage records {} | tokens {}\n",
+                    by.phase, by.platform.as_deref().unwrap_or("unknown platform"),
+                    by.context_version.as_deref().unwrap_or("unversioned"), clean,
+                    m.later_round_findings, m.rejected_findings, m.send_backs, m.turns,
+                    m.usage_turns, m.tokens.prompt() + m.tokens.output,
+                ));
+            }
+            for note in &report.unavailable {
+                o.push_str(&format!("  not available: {note}\n"));
+            }
             o.push('\n');
         }
         if let Some(p) = &self.pr_draft {

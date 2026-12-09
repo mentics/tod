@@ -175,7 +175,11 @@ computes every number. (Design: section 6, "Version stamp", "Measures".)
    context version over a date range: first-pass clean review rate, new
    findings in round 2 or later (split in item 3), rejected findings, outside
    findings per PR, send-backs by target, tokens and turns. `lesson_stats`
-   and `shepherd_stats` call it for the figures they share.
+   and `shepherd_stats` call it for the figures they share. Reuse the store's
+   completed lead review and its partners as one round. Credit its outcome
+   to the lead opening's version. Older reviews without phase-entry events
+   form one stay per node and phase. Outside findings stay explicitly
+   unavailable until item 3 stores them.
 2.5 **Baseline.** `tod-cli stats context [--phase]` prints each phase's
    opening by part, with grown guidance totalled. The figures of the first
    run on the live root go into the design's budget section, and
