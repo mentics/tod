@@ -208,3 +208,54 @@ fn attribute_is_limited_to_the_assigned_findings_and_known_values() {
         Ok(())
     }).unwrap();
 }
+
+#[test]
+fn learn_attributes_only_its_own_outside_findings_and_keeps_the_review_miss() {
+    use tod_store::interview::ACTOR_USER;
+    use tod_store::lessons;
+    use tod_store::outline::repos::NodeRepo;
+    use tod_store::outside_findings::{Finding, Scan};
+    let (root, node, other) = setup();
+    let session = {
+        let conn = schema::open_writer_connection(&root.0.join("tod.db")).unwrap();
+        NodeRepo::new(&conn).set_lifecycle(node, "learn").unwrap();
+        let repo = ConversationRepo::new(&conn);
+        let session = repo.create(Focus::Node(node), ProtocolKind::Phase, None, None, None).unwrap();
+        repo.set_transition(session.id, "learn", "learn").unwrap();
+        session.id
+    };
+    let (own, elsewhere) = {
+        let fleet = FleetStore::open(&root.0).unwrap();
+        let scan = |node| Scan {
+            node, pr: "https://github.com/owner/repo/pull/1".into(), checked_at: 10, error: None,
+            findings: vec![Finding {
+                github_id: "thread:1".into(), kind: "review thread".into(), author: Some("reviewer".into()),
+                author_kind: None, path: Some("sample.rs".into()), line: Some(1), body: "A check is missing".into(),
+                created_at: Some(5), resolved: None, source_problem: None,
+            }],
+        };
+        for node in [node, other] {
+            fleet.interview(ACTOR_USER, InterviewCommand::RecordOutsideFindings { scan: scan(node) }).unwrap();
+        }
+        fleet.read(|conn| Ok((
+            lessons::outside_needing_attribution(conn, node)?[0].id,
+            lessons::outside_needing_attribution(conn, other)?[0].id,
+        ))).unwrap()
+    };
+    let actor = actor_for(session);
+    let attribute = |id: Uuid| cli(&root.0, Some(&actor), &[
+        "lessons", "attribute", &id.to_string(), "--origin", "planning", "--cause", "plan_gap",
+    ]);
+    assert!(attribute(elsewhere).is_err());
+    assert!(attribute(own).unwrap().contains("ok attributed"));
+    let fleet = FleetStore::open(&root.0).unwrap();
+    fleet.read(|conn| {
+        assert!(lessons::outside_needing_attribution(conn, node)?.is_empty());
+        assert_eq!(lessons::get(conn, own)?.unwrap().attribution.origin_phase.as_deref(), Some("planning"));
+        let missed = lessons::misses::list(conn, own)?;
+        assert_eq!(missed.len(), 1);
+        assert_eq!(missed[0].phase, "review");
+        assert_eq!(lessons::outside_needing_attribution(conn, other)?[0].id, elsewhere);
+        Ok(())
+    }).unwrap();
+}

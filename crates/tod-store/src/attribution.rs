@@ -102,7 +102,8 @@ pub fn remaining(conn: &Connection, conversation: Uuid) -> Result<Vec<Lesson>> {
     Ok(remaining)
 }
 
-/// The actor can only decide a finding assigned to this attribution session.
+/// An attribution session decides its assigned review findings. Learn
+/// decides the outside findings of the task it is finishing.
 pub(crate) fn attribute(
     conn: &Connection,
     session: &crate::conversation::Conversation,
@@ -111,17 +112,38 @@ pub(crate) fn attribute(
     cause: &str,
     missed_by: &[(String, String)],
 ) -> Result<()> {
-    ensure!(
-        session.protocol == ProtocolKind::Attribution,
-        "only an attribution session may attribute a lesson"
-    );
-    let batch = get(conn, session.id)?.context("the conversation has no attribution batch")?;
-    ensure!(
-        lesson.node_id == batch.node
-            && lesson.source == lessons::SOURCE_REVIEW
-            && batch.lessons.contains(&lesson.id),
-        "the lesson is not in this attribution batch"
-    );
+    if session.protocol == ProtocolKind::Attribution {
+        let batch = get(conn, session.id)?.context("the conversation has no attribution batch")?;
+        ensure!(
+            lesson.node_id == batch.node
+                && lesson.source == lessons::SOURCE_REVIEW
+                && batch.lessons.contains(&lesson.id),
+            "the lesson is not in this attribution batch"
+        );
+    } else {
+        ensure!(
+            session.protocol == ProtocolKind::Phase
+                && session.from_state.as_deref() == Some("learn"),
+            "only an attribution session or the Learn phase may attribute a lesson"
+        );
+        let node = session
+            .focus
+            .node_id()
+            .context("this Learn session is not on a task")?;
+        ensure!(
+            node == lesson.node_id
+                && lesson.source == lessons::SOURCE_OUTSIDE
+                && lesson.attribution.outside_finding_id.is_some(),
+            "Learn can only attribute its own task's outside findings"
+        );
+        ensure!(
+            crate::outline::repos::NodeRepo::new(conn)
+                .get_lifecycle(node)?
+                .as_deref()
+                == Some("learn"),
+            "the task has already left Learn"
+        );
+    }
     let phase_ok = |phase| {
         crate::settings::VALID_LIFECYCLE_STATES.contains(&phase)
             || crate::lifecycle_config::is_phase(phase)

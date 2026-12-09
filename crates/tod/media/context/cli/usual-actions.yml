@@ -95,6 +95,8 @@
   actions:
     - run: learn list
       say: Check first whether this pass's retrospective is already recorded.
+    - run: "lessons attribute <LESSON> --origin <PHASE> --cause <CAUSE>"
+      say: Record where each outside finding originated. Review's miss is already recorded.
     - run: learn record --content <TEXT>
       say: Recording it is what passes the gate; there is no `phase` step in this state.
 

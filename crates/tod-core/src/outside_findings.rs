@@ -123,15 +123,24 @@ fn record_failures(fleet: &FleetStore, node: Uuid, prs: &[NodePr], error: &str) 
 /// Read using the app's GitHub credentials.
 pub fn for_node_in(fleet: &FleetStore, data_root: &std::path::Path, node: Uuid) -> Result<String> {
     let prs = fleet.read(|conn| Ok(tod_store::github::NodePrRepo::new(conn).read(node)?.prs))?;
-    if prs.is_empty() {
-        return Ok(String::new());
-    }
-    let Some(feed) = crate::pr_readiness::feed_for(data_root) else {
-        let error = "no GitHub token configured (see `tod-cli secrets`), so the outside findings cannot be read";
-        record_failures(fleet, node, &prs, error)?;
-        anyhow::bail!(error);
+    let mut text = if prs.is_empty() {
+        String::new()
+    } else {
+        let Some(feed) = crate::pr_readiness::feed_for(data_root) else {
+            let error = "no GitHub token configured (see `tod-cli secrets`), so the outside findings cannot be read";
+            record_failures(fleet, node, &prs, error)?;
+            anyhow::bail!(error);
+        };
+        for_node(fleet, feed.as_ref(), node)?
     };
-    for_node(fleet, feed.as_ref(), node)
+    let lessons = fleet.read(|conn| tod_store::lessons::outside_needing_attribution(conn, node))?;
+    if !lessons.is_empty() {
+        text.push_str("\n### Outside findings awaiting attribution\n\n");
+        for lesson in lessons {
+            let _ = writeln!(text, "- {} · {}", lesson.id, shorten(&lesson.summary));
+        }
+    }
+    Ok(text)
 }
 
 /// One of the node's own code-review rounds.
@@ -575,6 +584,14 @@ mod tests {
         })));
         let text = for_node_in(&fx.fleet, &fx.root, fx.node);
         crate::pr_readiness::set_feed_override(None);
-        assert!(text.unwrap().contains("### Findings made outside tod"));
+        let text = text.unwrap();
+        assert!(text.contains("### Findings made outside tod"));
+        assert!(text.contains("### Outside findings awaiting attribution"));
+        fx.fleet.read(|conn| {
+            let lessons = tod_store::lessons::outside_needing_attribution(conn, fx.node)?;
+            assert_eq!(lessons.len(), 4);
+            assert!(lessons.iter().all(|lesson| text.contains(&lesson.id.to_string())));
+            Ok(())
+        }).unwrap();
     }
 }

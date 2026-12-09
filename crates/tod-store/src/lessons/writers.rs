@@ -460,6 +460,17 @@ pub fn needs_attribution(conn: &Connection, node: Uuid, round: Uuid) -> Result<V
     Ok(rows)
 }
 
+pub fn outside_needing_attribution(conn: &Connection, node: Uuid) -> Result<Vec<Lesson>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM improvement_lessons
+         WHERE node_id = ?1 AND source = 'outside' AND outside_finding_id IS NOT NULL
+           AND origin_phase IS NULL AND status != 'declined'
+         ORDER BY created_at, id"
+    ))?;
+    let rows = stmt.query_map([uuid_to_blob(node)], lesson_of)?.collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
 /// The lesson `raw` names: the start of its id (at least 4 characters).
 pub fn resolve(conn: &Connection, raw: &str) -> Result<Uuid> {
     let raw = raw.trim().to_ascii_lowercase().replace('-', "");
@@ -578,7 +589,7 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
     match op {
         Op::Attribute { id, origin, cause, missed_by } => {
             let Some((_, conversation)) = session_of(conn, actor)? else {
-                bail!("only an attribution session may attribute a lesson");
+                bail!("only an attribution session or the Learn phase may attribute a lesson");
             };
             let lesson = get(conn, *id)?.ok_or_else(|| anyhow::anyhow!("lesson {id} not found"))?;
             crate::attribution::attribute(conn, &conversation, &lesson, origin, cause, missed_by)?;

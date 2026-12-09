@@ -299,7 +299,9 @@ could not. (Design: section 1, "attribution session".)
 4.4 **Outside findings in `learn`.** The `learn` phase agent's opening lists
    the node's unattributed outside lessons and its usual actions include
    `lessons attribute`. Every outside finding gets a miss by our review
-   mechanically (3.3); `learn` supplies the origin and causes.
+   mechanically (3.3); `learn` supplies the origin and causes. The
+   command is scoped to that task's outside lessons while it is in
+   `learn`. The existing retrospective gate is unchanged.
 4.5 **Mock.** Directive `attribute <lesson>: <origin> <cause>`.
 
 **Done when.** On a mock root, a node's undecided lessons are all decided

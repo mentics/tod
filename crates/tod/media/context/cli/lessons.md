@@ -35,7 +35,8 @@ tod-cli --data-root <DATA_ROOT> lessons apply [<LESSON_ID>] [--lesson <LESSON_ID
   `asker_could_decide`); `--target` names what it points at.
 - `attribute` records the phase where a finding originated and the cause.
   Give any later misses as repeated `--missed-by` values. Only the
-  attribution session assigned that finding can use it. Causes are
+  attribution session assigned that finding can use it. In Learn, the phase
+  session can also attribute its own task's outside findings. Causes are
   `missing_context`, `missing_rule`, `rule_ignored`, `wrong_design`,
   `plan_gap`, `lens_gap`, `shallow_review`, `fixer_regression`, `noise`
   and `tool_friction`.

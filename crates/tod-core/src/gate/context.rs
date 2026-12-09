@@ -80,9 +80,15 @@ pub fn build_phase_message(
     tail: &str,
 ) -> Result<OpeningContext> {
     let node = node_selection(request);
-    context_recipes::build_message(
+    let extra_cli: &[&str] = if request.node_lifecycle == "learn" && phase_purpose == "phase" {
+        &["cli/lessons"]
+    } else {
+        &[]
+    };
+    context_recipes::build_message_with(
         paths,
         recipe,
+        extra_cli,
         Some(role_doc),
         &dynamic_context(request, phase_purpose, &node),
         tail,
