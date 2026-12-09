@@ -68,6 +68,7 @@ pub mod efficiency;
 pub mod efficiency_reads;
 pub mod patterns;
 pub mod improvement_changes;
+pub mod improvement_runs;
 pub mod settings;
 pub mod sync;
 pub mod triage;

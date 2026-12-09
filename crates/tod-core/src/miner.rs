@@ -1,0 +1,189 @@
+//! Central mining job orchestration. Substantive work is done one checkpoint
+//! at a time and dispatched by the daemon after an explicit operator request.
+
+use anyhow::{Context, Result};
+use tod_store::fleet::FleetStore;
+use tod_store::improvement_runs::{self as store, Op, Pass, Report, Request, Run, Unit};
+use tod_store::interview::{ACTOR_USER, InterviewCommand};
+use uuid::Uuid;
+
+pub const MINER_VERSION: u32 = 1;
+
+pub fn plan(request: &Request) -> Vec<Unit> {
+    let mut units = Vec::new();
+    for pass in Pass::ALL
+        .into_iter()
+        .filter(|pass| request.passes.contains(pass))
+    {
+        match pass {
+            Pass::Import | Pass::Patterns => units.push(Unit { pass, node: None }),
+            _ => units.extend(request.scope.nodes.iter().map(|node| Unit {
+                pass,
+                node: Some(*node),
+            })),
+        }
+    }
+    units
+}
+
+pub fn start(fleet: &FleetStore, mut request: Request) -> Result<Uuid> {
+    request.miner_version = MINER_VERSION;
+    let mut seen = std::collections::HashSet::new();
+    request.scope.nodes.retain(|node| seen.insert(*node));
+    let units = plan(&request);
+    let output = fleet.interview(
+        ACTOR_USER,
+        InterviewCommand::ImprovementRun(Op::Start { request, units }),
+    )?;
+    serde_json::from_value(output["id"].clone())
+        .context("the writer did not return a mining run ID")
+}
+
+pub struct CompletedUnit {
+    pub report: Report,
+    pub spent_micros: i64,
+}
+
+/// Run at most one checkpoint. The caller serializes ticks on a machine.
+/// A stopped or failed run is skipped until the operator resumes it.
+pub fn run_next(
+    fleet: &FleetStore,
+    execute: impl FnOnce(&Run, &Unit) -> Result<CompletedUnit>,
+) -> Result<bool> {
+    let Some(run) = fleet.read(store::next_run)? else {
+        return Ok(false);
+    };
+    let begun = fleet.interview(
+        ACTOR_USER,
+        InterviewCommand::ImprovementRun(Op::Begin { run: run.id }),
+    )?;
+    if begun["begun"] != true {
+        return Ok(false);
+    }
+    let finish = || -> Result<()> {
+        anyhow::ensure!(
+            run.request.miner_version == MINER_VERSION,
+            "this job uses miner version {}, but the current miner is version {MINER_VERSION}; start a new run",
+            run.request.miner_version
+        );
+        let next = fleet
+            .read(|conn| store::pending(conn, run.id))?
+            .context("a runnable mining job has no unfinished unit")?;
+        let completed = execute(&run, &next.unit)
+            .with_context(|| format!("{} checkpoint {}", next.unit.pass.label(), next.id))?;
+        fleet.interview(
+            ACTOR_USER,
+            InterviewCommand::ImprovementRun(Op::Finish {
+                run: run.id,
+                unit: next.id,
+                report: completed.report,
+                spent_micros: completed.spent_micros,
+            }),
+        )?;
+        Ok(())
+    };
+    if let Err(error) = finish() {
+        fleet
+            .interview(
+                ACTOR_USER,
+                InterviewCommand::ImprovementRun(Op::Fail {
+                    run: run.id,
+                    reason: format!("{error:#}"),
+                }),
+            )
+            .with_context(|| {
+                format!(
+                    "could not record failure of mining run {}: {error:#}",
+                    run.id
+                )
+            })?;
+        return Err(error);
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tod_store::improvement_runs::{ImportPaths, Kind, Scope};
+    use tod_store::outline::repos::NodeRepo;
+
+    #[test]
+    fn a_stopped_mining_run_reopens_at_the_next_task() {
+        let root = tod_test_util::scratch_dir("tod-miner-resume");
+        let one = Uuid::new_v4();
+        let two = Uuid::new_v4();
+        {
+            let conn =
+                tod_store::fleet::schema::open_writer_connection(&root.join("tod.db")).unwrap();
+            let nodes = NodeRepo::new(&conn);
+            nodes.create_with_id(one, "first", "First").unwrap();
+            nodes.create_with_id(two, "second", "Second").unwrap();
+        }
+        let fleet = FleetStore::open(&root).unwrap();
+        let run = start(
+            &fleet,
+            Request {
+                kind: Kind::Mine,
+                scope: Scope {
+                    from: 1,
+                    to: 2,
+                    nodes: vec![one, two],
+                    under: None,
+                    platform: None,
+                },
+                passes: vec![Pass::Mechanical],
+                budget_micros: 100,
+                miner_version: 0,
+                then_review: false,
+                imports: ImportPaths::default(),
+            },
+        )
+        .unwrap();
+        let complete = |node| {
+            move |_: &Run, unit: &Unit| {
+                assert_eq!(unit.node, Some(node));
+                Ok(CompletedUnit {
+                    report: Report {
+                        derived: 1,
+                        new: 1,
+                        ..Default::default()
+                    },
+                    spent_micros: 50,
+                })
+            }
+        };
+        assert!(run_next(&fleet, complete(one)).unwrap());
+        fleet
+            .interview(
+                ACTOR_USER,
+                InterviewCommand::ImprovementRun(Op::Stop { run }),
+            )
+            .unwrap();
+        assert!(!run_next(&fleet, |_, _| panic!("stopped run cannot take work")).unwrap());
+        drop(fleet);
+        let fleet = FleetStore::open(&root).unwrap();
+        fleet
+            .interview(
+                ACTOR_USER,
+                InterviewCommand::ImprovementRun(Op::Resume { run }),
+            )
+            .unwrap();
+        assert!(run_next(&fleet, complete(two)).unwrap());
+        assert!(!run_next(&fleet, |_, _| panic!("complete run cannot take work")).unwrap());
+        let (saved, steps) = fleet
+            .read(|conn| {
+                Ok((
+                    store::get(conn, run)?.unwrap(),
+                    store::checkpoints(conn, run)?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(
+            (saved.state.as_str(), saved.spent_micros),
+            ("complete", 100)
+        );
+        assert_eq!(steps.iter().filter(|step| step.report.is_some()).count(), 2);
+        assert_eq!(saved.request.miner_version, MINER_VERSION);
+    }
+}

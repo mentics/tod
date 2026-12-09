@@ -532,6 +532,10 @@ pub fn patterns_triggers_sql() -> String {
     )
 }
 
+pub fn improvement_run_triggers_sql() -> String {
+    optional_node_triggers("improvement_run_units")
+}
+
 pub fn improvement_change_triggers_sql() -> String {
     simple_id_triggers("improvement_changes")
 }

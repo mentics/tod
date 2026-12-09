@@ -489,6 +489,9 @@ any number of times, only when started. (Design: "Mining".)
    a job under `tod-agentd`, resumable from its last finished unit (a node
    within a pass), stoppable, with progress readable by the app.
    `MINER_VERSION` is a constant raised whenever a pass's logic changes.
+   Schema v140 keeps the operator's queue and its input paths on the primary
+   store. A task checkpoint journals to its task. The daemon dispatch is
+   enabled by the CLI step once the passes are present.
 8.2 **Eras.** `tod_core::era::for_time(t)`: the tod commit on `main` at that
    time, from the build's own checkout when present, else from a table
    shipped with the build. Backfilled lessons carry `backfill = 1` and the
