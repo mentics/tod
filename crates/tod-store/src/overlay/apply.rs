@@ -9,7 +9,7 @@ use super::{Overlay, PROJECT_ROOT, Rendered, render, valid_commit, validate_path
 use crate::fleet::{Workdir, sandbox::SandboxExec};
 
 pub const STATE: &str = "tod-overlay-state";
-const APPLY: &str = include_str!("apply.sh");
+const APPLY: &str = include_str!("../../../../assets/overlay/tod-overlay");
 const INSTALL: &str = r#"set -eu
 stage=$1
 archive=${2:--}
@@ -17,7 +17,7 @@ umask 077
 mkdir "$stage"
 trap 'if [ "$archive" != "-" ]; then rm -f "$archive"; fi; test ! -d "$stage" || rm -rf "$stage"' EXIT
 tar -xf "$archive" -C "$stage"
-sh "$stage/apply.sh" "$stage" "$3"
+sh "$stage/tod-overlay" install "$stage" "$3"
 "#;
 
 pub fn applied_commit(workdir: &Workdir) -> Result<Option<String>> {
@@ -106,7 +106,7 @@ pub(crate) fn install(workdir: &Workdir, payload: &Rendered) -> Result<()> {
 pub(crate) fn payload_archive(payload: &Rendered) -> Result<Vec<u8>> {
     let root = tempfile::tempdir()?;
     fs::write(root.path().join("commit"), format!("{}\n", payload.commit))?;
-    fs::write(root.path().join("apply.sh"), APPLY)?;
+    fs::write(root.path().join("tod-overlay"), APPLY)?;
     let mut index = String::new();
     for (path, contents) in &payload.files {
         let relative = payload_path(payload, path)?;
@@ -259,6 +259,81 @@ mod tests {
         );
         Ok(())
     }
+    #[cfg(unix)]
+    #[test]
+    fn lifts_for_a_merge_and_a_checkout_hook_repairs_an_abandoned_lift() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tod_test_util::scratch_dir("tod-overlay-merge");
+        let project_path = root.join("project");
+        fs::create_dir_all(&project_path)?;
+        let project = Workdir::host(&project_path);
+        project.git(&["init", "--initial-branch=main"])?;
+        fs::write(project_path.join("CLAUDE.md"), "Original guidance")?;
+        commit(&project, "Original")?;
+        let fixture_path = root.join("worktree");
+        project.git(&[
+            "worktree",
+            "add",
+            "-b",
+            "feature",
+            fixture_path.to_str().unwrap(),
+        ])?;
+        let fixture = Workdir::host(&fixture_path);
+        let old_hook = project_path.join(".git/hooks/post-checkout");
+        fs::write(
+            &old_hook,
+            "#!/bin/sh\nprintf 'checked out\\n' > \"$(git rev-parse --absolute-git-dir)/old-hook-ran\"\n",
+        )?;
+        fs::set_permissions(&old_hook, fs::Permissions::from_mode(0o755))?;
+        fs::write(project_path.join("CLAUDE.md"), "Upstream after merge")?;
+        commit(&project, "Upstream guidance update")?;
+        let overlay = Overlay::create(
+            &root,
+            &GithubRepo {
+                owner: "acme".into(),
+                repo: "fixture".into(),
+            },
+        )?;
+        fs::write(overlay.path().join("CLAUDE.md"), "Overlay guidance")?;
+        let revision = overlay.commit("Fixture overlay")?;
+        apply(&overlay, &fixture)?;
+        let git_dir = fixture.git(&["rev-parse", "--absolute-git-dir"])?;
+        let script = format!("{git_dir}/tod-overlay");
+        let merged = fixture.output(&script, &["merge", "--ff-only", "main"])?;
+        checked(&merged, "merge with overlay lifted")?;
+        assert_eq!(
+            fs::read_to_string(fixture_path.join("CLAUDE.md"))?,
+            "Overlay guidance"
+        );
+        assert_eq!(
+            fixture.git(&["show", "HEAD:CLAUDE.md"])?,
+            "Upstream after merge"
+        );
+        assert_eq!(applied_commit(&fixture)?, Some(revision.clone()));
+        let abandoned = fixture.output(
+            "sh",
+            &["-c", "\"$1\" lift && kill -KILL $$", "fixture", &script],
+        )?;
+        assert!(!abandoned.status.success());
+        assert_eq!(applied_commit(&fixture)?, None);
+        assert_eq!(
+            fs::read_to_string(fixture_path.join("CLAUDE.md"))?,
+            "Upstream after merge"
+        );
+        fixture.git(&["checkout", "--detach", "HEAD"])?;
+        assert_eq!(applied_commit(&fixture)?, Some(revision));
+        assert_eq!(
+            fs::read_to_string(fixture_path.join("CLAUDE.md"))?,
+            "Overlay guidance"
+        );
+        assert!(
+            std::path::Path::new(&git_dir)
+                .join("old-hook-ran")
+                .is_file()
+        );
+        Ok(())
+    }
+
     fn remote_fixture(place: Workdir) -> Result<()> {
         let data = tod_test_util::scratch_dir("tod-remote-overlay");
         let out = place.output("mktemp", &["-d", "/tmp/tod-overlay-fixture.XXXXXX"])?;

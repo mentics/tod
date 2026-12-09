@@ -650,7 +650,9 @@ every kind of place, for both platforms. (Design: "The project overlay".)
    `lift`, `apply`, `merge <ref>`) installed in each worktree's git
    directory with `post-merge` and `post-checkout` hooks that re-apply a
    lifted worktree. `apply` in the script reads a copy of the rendered
-   overlay kept beside it, so it works with no connection to tod.
+   overlay kept beside it, so it works with no connection to tod. Hooks
+   chain existing hooks and defer reapplication while Git has an
+   unresolved merge.
 10.6 **`overlay::ensure`.** Compares the applied commit with the head and
    applies the difference. Called from `ensure_worktree`,
    `cloud_sync::sync_now`, `environment_reset::reset`, and the driver before
