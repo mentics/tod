@@ -463,7 +463,9 @@ see earlier ones, and growth is capped by a check. (Design: sections 3, 4.)
    saves signed sizes from the cited commits.
 7.6 **The evaluator.** The process-review node's evaluator role doc gains
    one checklist line: each change's evidence is cited and no earlier change
-   is reversed without reconciliation.
+   is reversed without reconciliation. The shared evaluator role is extended
+   only for a ranked process-review node, and receives that run’s current and
+   earlier entries for the changed files.
 7.7 **Settings.** `ProcessReviewSettings` gains the design's `budget`,
    `min_nodes`, `pattern_window_days`, `watch_nodes`, `attribution`,
    `efficiency` and `overlay` keys with their defaults.

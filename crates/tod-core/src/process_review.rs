@@ -285,42 +285,85 @@ fn render_ledger(conn: &rusqlite::Connection, out: &mut String, target: &str) ->
     }
     let _ = writeln!(out, "Earlier changes to `{target}`\n");
     for change in changes {
-        let draft = &change.draft;
-        let verdict = change.verdict.as_deref().unwrap_or("awaiting verification");
-        let _ = writeln!(
-            out,
-            "- Change `{}` · {} · commit `{}` · {verdict}",
-            change.id,
-            draft.mechanism.name(),
-            draft.commit
-        );
-        let _ = writeln!(
-            out,
-            "  - Why this mechanism: {}",
-            one_line(&draft.stronger_ruled_out, 400)
-        );
-        let _ = writeln!(
-            out,
-            "  - Expected effect: {}",
-            one_line(&draft.expects, 400)
-        );
-        for id in &draft.evidence {
-            if let Some(case) = lessons::get(conn, *id)? {
-                let _ = writeln!(out, "  - Evidence `{id}`: {}", one_line(&case.summary, 400));
-            } else {
-                let _ = writeln!(out, "  - Evidence `{id}` is unavailable");
-            }
-        }
-        if let (Some(previous), Some(reason)) = (draft.contradicts, &draft.reconciled) {
-            let _ = writeln!(
-                out,
-                "  - Reconciled change `{previous}`: {}",
-                one_line(reason, 400)
-            );
-        }
+        render_change(conn, out, &change)?;
     }
     out.push('\n');
     Ok(())
+}
+
+fn render_change(
+    conn: &rusqlite::Connection,
+    out: &mut String,
+    change: &tod_store::improvement_changes::Change,
+) -> Result<()> {
+    let draft = &change.draft;
+    let verdict = change.verdict.as_deref().unwrap_or("awaiting verification");
+    let _ = writeln!(
+        out,
+        "- Change `{}` · {} · commit `{}` · {verdict}",
+        change.id,
+        draft.mechanism.name(),
+        draft.commit
+    );
+    let _ = writeln!(
+        out,
+        "  - Why this mechanism: {}",
+        one_line(&draft.stronger_ruled_out, 400)
+    );
+    let _ = writeln!(
+        out,
+        "  - Expected effect: {}",
+        one_line(&draft.expects, 400)
+    );
+    for id in &draft.evidence {
+        if let Some(case) = lessons::get(conn, *id)? {
+            let _ = writeln!(out, "  - Evidence `{id}`: {}", one_line(&case.summary, 400));
+        } else {
+            let _ = writeln!(out, "  - Evidence `{id}` is unavailable");
+        }
+    }
+    if let (Some(previous), Some(reason)) = (draft.contradicts, &draft.reconciled) {
+        let _ = writeln!(
+            out,
+            "  - Reconciled change `{previous}`: {}",
+            one_line(reason, 400)
+        );
+    }
+    Ok(())
+}
+
+/// The process-specific checklist and evidence for an otherwise ordinary
+/// lifecycle evaluator.
+pub fn evaluator_context(conn: &rusqlite::Connection, run: Uuid) -> Result<String> {
+    use tod_store::improvement_changes;
+    if patterns::selection(conn, run)?.is_none() {
+        return Ok(String::new());
+    }
+    let mut out = String::from(
+        "\n\n## Process review checklist\n\n- Confirm each change cites its evidence and any reversal of an earlier change has a reconciliation.\n",
+    );
+    let changes = improvement_changes::for_run(conn, run)?;
+    let targets: std::collections::BTreeSet<_> = changes
+        .iter()
+        .map(|change| change.draft.target.as_str())
+        .collect();
+    for target in targets {
+        let _ = writeln!(out, "\n### Current changes to `{target}`\n");
+        for change in changes
+            .iter()
+            .filter(|change| change.draft.target == target)
+        {
+            render_change(conn, &mut out, change)?;
+        }
+        let earlier = improvement_changes::for_target(conn, target)?;
+        if earlier.iter().any(|change| change.draft.run != run) {
+            let _ = writeln!(out, "\n### Earlier changes to `{target}`\n");
+            for change in earlier.into_iter().filter(|change| change.draft.run != run) {
+                render_change(conn, &mut out, &change)?;
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub fn render_patterns(conn: &rusqlite::Connection, selection: &Selection) -> Result<String> {
@@ -753,6 +796,24 @@ mod tests {
             context.contains("awaiting verification")
                 && context.contains(&format!("Evidence `{case}`")),
             "{context}"
+        );
+        let ordinary = fleet.read(|conn| evaluator_context(conn, task)).unwrap();
+        assert!(ordinary.is_empty());
+        let current = NewChange {
+            run,
+            commit: "4455667788".repeat(4),
+            ..draft
+        };
+        let conn = tod_store::fleet::schema::open_writer_connection(fleet.paths().db()).unwrap();
+        improvement_changes::record(&conn, &current).unwrap();
+        let evaluation = evaluator_context(&conn, run).unwrap();
+        assert!(
+            evaluation.contains("reversal of an earlier change has a reconciliation"),
+            "{evaluation}"
+        );
+        assert!(
+            evaluation.contains("Current changes") && evaluation.contains("Earlier changes"),
+            "{evaluation}"
         );
         let _ = std::fs::remove_dir_all(root);
     }

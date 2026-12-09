@@ -213,7 +213,11 @@ fn opening_for(
     .map(|section| format!("\n{section}"))
     .unwrap_or_default();
     let tail = format!("{usual}\n{}", status(env, node, &state)?);
-    build_phase_message(env.media, recipe, &request, &role_doc(&state)?, purpose, &tail)
+    let mut role_doc = role_doc(&state)?;
+    if role == Role::Evaluate {
+        role_doc.push_str(&env.fleet.read(|conn| crate::process_review::evaluator_context(conn, node))?);
+    }
+    build_phase_message(env.media, recipe, &request, &role_doc, purpose, &tail)
 }
 
 /// What the runner sends a phase agent it (re)starts, and what the loop sends
