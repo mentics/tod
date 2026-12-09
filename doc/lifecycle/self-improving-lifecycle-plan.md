@@ -392,7 +392,10 @@ works from those. (Design: section 2.)
    open patterns. The operator can also correct sorting.
 6.4 **Eligibility and rank.** `patterns::eligible(now)`: at least
    `min_nodes` nodes in the window or cost past a threshold; ordered by cost.
-   Urgent lessons bypass it (item 14).
+   Urgent lessons bypass it (item 14). The cost threshold defaults to
+   10,000 tokens and is configurable. Rank uses tokens, then known turns,
+   then cases. A shared lookup contributes its separate task cases and their
+   observation times, without counting its summary cost a second time.
 6.5 **The process review takes patterns.** `process_review::due` and
    `start_run` take the costliest eligible patterns, up to a number the run
    can do; `render_groups` becomes `render_patterns` with each pattern's full

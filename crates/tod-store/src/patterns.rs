@@ -467,6 +467,79 @@ pub(crate) fn sort(conn: &Connection, actor: &str, sort: &Sort) -> Result<Uuid> 
     result
 }
 
+/// Recent evidence used to select a pattern. Full history remains on its
+/// lessons, including cases outside the window and declined evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Ranked {
+    pub id: Uuid,
+    pub nodes: u64,
+    pub cases: u64,
+    pub tokens: u64,
+    pub turns: u64,
+    pub urgent: bool,
+    pub earliest: i64,
+}
+
+/// Keep one row per case. A shared efficiency lesson may represent many
+/// tasks, so its subtotal is replaced by its individual cases.
+pub fn eligible(
+    conn: &Connection,
+    now: i64,
+    settings: &crate::settings::ProcessReviewSettings,
+) -> Result<Vec<Ranked>> {
+    let since = now.saturating_sub(i64::from(settings.pattern_window_days) * 86_400_000);
+    let mut stmt = conn.prepare(
+        "WITH evidence AS (
+            SELECT l.pattern_id, l.node_id, l.created_at AS observed_at,
+                   l.cost_tokens AS tokens, l.cost_turns AS turns, l.urgent
+            FROM improvement_lessons l
+            WHERE l.pattern_id IS NOT NULL AND l.status != 'declined'
+              AND NOT EXISTS (SELECT 1 FROM efficiency_cases e WHERE e.lesson_id = l.id)
+            UNION ALL
+            SELECT l.pattern_id, e.case_node_id,
+                   COALESCE(p.ended_at, c.created_at, l.created_at),
+                   e.cost_tokens,
+                   CASE WHEN e.calls IS NULL THEN e.last_turn - e.first_turn + 1 END,
+                   l.urgent
+            FROM efficiency_cases e
+            JOIN improvement_lessons l ON l.id = e.lesson_id
+            LEFT JOIN session_profiles p ON p.id = e.conversation_id
+            LEFT JOIN conversations c ON c.id = e.conversation_id
+            WHERE l.pattern_id IS NOT NULL AND l.status != 'declined'
+        ), ranked AS (
+            SELECT p.id, COUNT(DISTINCT e.node_id) AS nodes, COUNT(*) AS cases,
+                   COALESCE(SUM(e.tokens), 0) AS tokens, COALESCE(SUM(e.turns), 0) AS turns,
+                   MAX(e.urgent) AS urgent, MIN(e.observed_at) AS earliest
+            FROM evidence e JOIN improvement_patterns p ON p.id = e.pattern_id
+            WHERE p.status = 'open' AND p.merged_into IS NULL AND e.observed_at BETWEEN ?1 AND ?2
+            GROUP BY p.id
+        )
+        SELECT id, nodes, cases, tokens, turns, urgent, earliest FROM ranked
+        WHERE nodes >= ?3 OR tokens >= ?4 OR urgent != 0
+        ORDER BY urgent DESC, tokens DESC, turns DESC, cases DESC, id",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            since,
+            now,
+            settings.min_nodes,
+            settings.pattern_min_cost_tokens
+        ],
+        |row| {
+            Ok(Ranked {
+                id: blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?)?,
+                nodes: row.get(1)?,
+                cases: row.get(2)?,
+                tokens: row.get(3)?,
+                turns: row.get(4)?,
+                urgent: row.get(5)?,
+                earliest: row.get(6)?,
+            })
+        },
+    )?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn unassigned(conn: &Connection) -> Result<Vec<crate::lessons::Lesson>> {
     crate::lessons::unassigned_patterns(conn)
 }
@@ -486,6 +559,76 @@ mod matching_tests {
     use super::*;
     use crate::lessons::{self, Attribution, NewLesson};
     use crate::outline::repos::NodeRepo;
+
+    #[test]
+    fn eligibility_counts_current_tasks_and_cost_once() {
+        let root = tod_test_util::scratch_dir("tod-pattern-rank");
+        let conn = crate::fleet::schema::open_writer_connection(&root.join("tod.db")).unwrap();
+        let node = || {
+            let id = Uuid::new_v4();
+            NodeRepo::new(&conn)
+                .create_with_id(id, &id.to_string(), "Case")
+                .unwrap();
+            id
+        };
+        let save = |node: Uuid, target: &str, cost: u64, urgent: bool, at: i64| {
+            let case = lessons::record(
+                &conn,
+                &NewLesson {
+                    node_id: node,
+                    target: target.into(),
+                    source: lessons::SOURCE_REVIEW.into(),
+                    category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(),
+                    summary: "Handle missing input".into(),
+                    attribution: Attribution {
+                        cause: Some("missing_rule".into()),
+                        cost_tokens: Some(cost),
+                        urgent,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE improvement_lessons SET created_at = ?2 WHERE id = ?1",
+                params![uuid_to_blob(case.id), at],
+            )
+            .unwrap();
+            let case = lessons::get(&conn, case.id).unwrap().unwrap();
+            (case.id, assign(&conn, &case).unwrap().unwrap())
+        };
+        let one = node();
+        let two = node();
+        let three = node();
+        let now = 100 * 86_400_000;
+        let (case, shared) = save(one, "src/shared.rs", 90_000, false, now);
+        for task in [one, two, three] {
+            conn.execute(
+                "INSERT INTO efficiency_cases (id, node_id, lesson_id, case_node_id, conversation_id,
+                    first_turn, last_turn, calls, cost_tokens, estimated)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 1, 100, 1)",
+                params![uuid_to_blob(Uuid::new_v4()), uuid_to_blob(one), uuid_to_blob(case),
+                        uuid_to_blob(task), uuid_to_blob(Uuid::new_v4())],
+            ).unwrap();
+        }
+        let (_, expensive) = save(one, "src/high.rs", 20_000, false, now);
+        save(two, "src/shared.rs", 50_000, false, 0);
+        save(one, "src/single.rs", 20, false, now);
+        save(one, "src/single.rs", 20, false, now);
+        save(one, "src/single.rs", 20, false, now);
+        let (_, urgent) = save(one, "src/urgent.rs", 0, true, now);
+        let ranked = eligible(&conn, now, &Default::default()).unwrap();
+        assert_eq!(
+            ranked.iter().map(|p| p.id).collect::<Vec<_>>(),
+            [urgent, expensive, shared]
+        );
+        assert_eq!(
+            (ranked[2].nodes, ranked[2].cases, ranked[2].tokens),
+            (3, 3, 300)
+        );
+        assert_eq!(get(&conn, shared).unwrap().unwrap().first_case, Some(0));
+    }
 
     #[test]
     fn sorting_is_authorized_and_merged_keys_keep_matching() {

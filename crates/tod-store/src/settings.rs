@@ -173,6 +173,11 @@ impl Default for EfficiencySettings {
     }
 }
 
+const fn default_pattern_min_nodes() -> u32 { 3 }
+const fn default_pattern_window_days() -> u32 { 90 }
+const fn default_pattern_cost_tokens() -> u64 { 10_000 }
+const fn default_pattern_limit() -> usize { 4 }
+
 /// `process_review` in `tod.yml`. The review runs only when `parent` names a
 /// node: its output is a node per run under it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -194,6 +199,14 @@ pub struct ProcessReviewSettings {
     /// not worth running for fewer.
     #[serde(default = "default_process_review_min_lessons")]
     pub min_lessons: u32,
+    #[serde(default = "default_pattern_min_nodes")]
+    pub min_nodes: u32,
+    #[serde(default = "default_pattern_window_days")]
+    pub pattern_window_days: u32,
+    #[serde(default = "default_pattern_cost_tokens")]
+    pub pattern_min_cost_tokens: u64,
+    #[serde(default = "default_pattern_limit")]
+    pub max_patterns: usize,
     #[serde(default)]
     pub efficiency: EfficiencySettings,
 }
@@ -205,6 +218,10 @@ impl Default for ProcessReviewSettings {
             project_parent: None,
             every_hours: default_process_review_every_hours(),
             min_lessons: default_process_review_min_lessons(),
+            min_nodes: default_pattern_min_nodes(),
+            pattern_window_days: default_pattern_window_days(),
+            pattern_min_cost_tokens: default_pattern_cost_tokens(),
+            max_patterns: default_pattern_limit(),
             efficiency: EfficiencySettings::default(),
         }
     }
@@ -221,6 +238,10 @@ impl ProcessReviewSettings {
         if self.every_hours == 0 {
             bail!("process_review.every_hours must be at least 1");
         }
+        anyhow::ensure!(self.min_nodes > 0 && self.pattern_window_days > 0 && self.max_patterns > 0,
+            "process review needs a positive min_nodes, pattern_window_days and max_patterns");
+        anyhow::ensure!(self.pattern_min_cost_tokens > 0 && i64::try_from(self.pattern_min_cost_tokens).is_ok(),
+            "process_review.pattern_min_cost_tokens must be a positive SQLite integer");
         if self.min_lessons == 0 {
             bail!("process_review.min_lessons must be at least 1");
         }
@@ -1821,7 +1842,7 @@ mod tests {
                 project_parent: Some("project-process".into()),
                 every_hours: 12,
                 min_lessons: 4,
-                efficiency: EfficiencySettings::default(),
+                ..ProcessReviewSettings::default()
             },
             sandbox_idle: SandboxIdleSettings::default(),
             credentials_file_only: true,

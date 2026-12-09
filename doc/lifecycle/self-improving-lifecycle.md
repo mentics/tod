@@ -122,7 +122,7 @@ keeps collecting cases, which is how the watch (section 6) sees whether the
 change held.
 
 A pattern is eligible for a change only when it spans at least
-`min_nodes` nodes (default 3) or its cost passes a threshold. The process
+`min_nodes` nodes (default 3) or its cost reaches `pattern_min_cost_tokens` (default 10,000). The process
 review takes the costliest eligible patterns, not the newest lessons.
 
 ### 3. The change ledger
@@ -838,6 +838,8 @@ process_review:
   parent: <node>
   min_nodes: 3              # a pattern must span this many nodes
   pattern_window_days: 90   # cases inside it set a pattern's rank
+  pattern_min_cost_tokens: 10000
+  max_patterns: 4
   watch_nodes: 10           # nodes on a new version before a verdict
   attribution:
     max_findings: 10        # per attribution session
