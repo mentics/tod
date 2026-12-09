@@ -622,7 +622,10 @@ every kind of place, for both platforms. (Design: "The project overlay".)
    submodule's) into the overlay, record the commits. `--from` takes
    `improve-review`'s `candidate/` mirror for the paths it holds. The split
    by lens is not code: it is the first process-review change, with a ledger
-   row of mechanism `consolidation` and no change in content.
+   row of mechanism `consolidation` and no change in content. Seeding reads
+   locally available default branch objects from an initialized checkout.
+   The candidate archive puts its project tree under a repository-named
+   directory, so either that directory or its parent can be passed.
 10.3 **One source, two files.** `overlay::render(platform)`: the shared
    source plus the text marked for one platform gives `CLAUDE.md` or
    `AGENTS.md`, and the skills directory each agent reads. Every skill is

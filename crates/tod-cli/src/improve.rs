@@ -17,6 +17,7 @@ COMMANDS:
     mine status [<RUN>]
     mine stop <RUN>
     mine resume <RUN>
+    overlay seed --project <CHECKOUT> [--from <DIR>]
     patterns [--status <STATUS>] [--target <TARGET>]
     pattern show <PATTERN>
     pattern assign <LESSON> <PATTERN>
@@ -42,6 +43,19 @@ pub(crate) fn run(inv: Invocation, env: crate::operator::Env) -> Result<String> 
     let args = Args::parse(&inv.rest)?;
     let positional: Vec<_> = args.positional.iter().map(String::as_str).collect();
     let op = match positional.as_slice() {
+        ["overlay", "seed"] => {
+            crate::operator::refuse_agent_session("seeding an overlay", env)?;
+            let project = std::fs::canonicalize(args.require("--project")?)?;
+            let checkout = tod_store::fleet::Workdir::host(project);
+            let candidate = args.get("--from").map(std::path::Path::new);
+            let overlay = tod_store::overlay::seed(&inv.data_root, &checkout, candidate)?;
+            let head = overlay.head()?;
+            return if inv.json {
+                Ok(serde_json::to_string(&serde_json::json!({"path": overlay.path(), "commit": head}))?)
+            } else {
+                Ok(format!("Seeded overlay {} at {head}", overlay.path().display()))
+            };
+        }
         ["change", "record"] => return record_change(&inv, &args),
         ["patterns"] => return list(&inv, &args),
         ["pattern", "show", id] => return show(&inv, id.parse()?),

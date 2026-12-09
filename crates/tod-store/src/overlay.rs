@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::fleet::Workdir;
 use crate::github::GithubRepo;
 
+mod seed;
+pub use seed::seed;
+
 pub const MANIFEST: &str = "overlay.toml";
 pub const PROJECT_ROOT: &str = ".";
 pub const DEFAULT_GLOBS: &[&str] = &[
@@ -213,6 +216,20 @@ impl Overlay {
     }
 
     pub fn create(data_root: &Path, project: &GithubRepo) -> Result<Self> {
+        Self::initialize(
+            data_root,
+            project,
+            "Create project guidance overlay",
+            |_| Ok(()),
+        )
+    }
+
+    fn initialize(
+        data_root: &Path,
+        project: &GithubRepo,
+        message: &str,
+        populate: impl FnOnce(&Overlay) -> Result<()>,
+    ) -> Result<Self> {
         if let Some(existing) = Self::open(data_root, project)? {
             return Ok(existing);
         }
@@ -230,7 +247,8 @@ impl Overlay {
         staged.git(&["init", "--template=", "--initial-branch=main"])?;
         fs::create_dir_all(staged.path.join(".git/tod-no-hooks"))?;
         staged.write_manifest(&Manifest::new(staged.project.clone()))?;
-        staged.commit("Create project guidance overlay")?;
+        populate(&staged)?;
+        staged.commit(message)?;
         match fs::rename(tmp.path(), &overlay.path) {
             Ok(()) => Ok(overlay),
             Err(error) => Self::open(data_root, project)?

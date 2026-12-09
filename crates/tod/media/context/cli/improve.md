@@ -44,3 +44,12 @@ Import input comes only from supplied paths. Use `--greptile-db`,
 `--greptile-state`, `--gaps-db`, and `--reviews-file`. For dated review
 notes, also pass `--reviews-node <TASK-UUID>`. `--prose-log <PATH>` marks
 a legacy log as unread in the report.
+
+
+## Project agent docs
+
+An operator runs `tod-cli improve overlay seed --project <CHECKOUT>` once
+for a GitHub project. Use an initialized local checkout with its default
+branch and any submodule default branches available locally. Seeding
+reads committed files and leaves the project checkout untouched.
+`--from <DIR>` takes matching agent docs from an existing candidate mirror.
