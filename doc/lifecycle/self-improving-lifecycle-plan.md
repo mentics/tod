@@ -544,13 +544,23 @@ any number of times, only when started. (Design: "Mining".)
    report, discuss. No logic of its own.
 8.9 **Trial.** On a copy of the live root (never the live root), one node
    over three days, all passes, a one-dollar budget. This is the only mining
-   this plan does.
+   this plan does. The December 6–9 UTC trial used a read-only SQLite
+   backup and copied transcript inputs for
+   `flag-cleanup-kb-tasks-and-workflows-re-2`. All five passes completed.
+   The mechanical pass derived six observations, five new and one known.
+   The mock transcript reader added one lesson and recorded $0.000365
+   in simulated usage. The other scoped transcripts were missing from
+   the copy, and the new lesson remained unsorted. A second, read-only
+   preview reported the six recorded mechanical observations and the
+   transcript result as known. The copy had one mining job and one
+   checkpoint task.
 
 **Tests.** A fixture root mined twice writes nothing the second time; a
 stopped run resumes without repeating a unit; `--dry-run` writes nothing.
 
-**Done when.** 8.9's run produces a report, and running it again reports
-everything as known.
+**Done when.** 8.9's run produces a report. Repeating the preview reports
+the recorded evidence as known without a second mining job. The fixture
+tests exercise actual repeat mining.
 
 ## 9. The audit comparison
 
