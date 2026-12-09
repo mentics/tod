@@ -613,7 +613,10 @@ every kind of place, for both platforms. (Design: "The project overlay".)
 10.1 **The repository.** `tod_store::overlay`: create and open
    `<data root>/agent-docs/<owner>-<repo>/`, read and write `overlay.toml`
    (per repository: reconciled commit, removed paths, agent-doc globs),
-   commit with tod's identity. Its head is the overlay commit.
+   commit with tod's identity. Its head is the overlay commit. The manifest
+   identifies the GitHub project so colliding owner–repository directory
+   names cannot silently share an overlay. Default paths also recognize the
+   Codex skill and agent directories.
 10.2 **Seeding.** `tod-cli improve overlay seed --project <LOCATION>
    [--from <DIR>]`: copy the agent-doc paths of the default branch (and each
    submodule's) into the overlay, record the commits. `--from` takes

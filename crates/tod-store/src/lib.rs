@@ -50,6 +50,7 @@ pub mod linear;
 pub mod log_level;
 pub mod outline;
 pub mod path_util;
+pub mod overlay;
 pub mod paths;
 pub mod phase;
 pub mod pr_pushes;
