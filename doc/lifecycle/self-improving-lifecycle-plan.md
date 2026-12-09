@@ -16,7 +16,7 @@ Found on 2026-12-09, so each step starts from the right place:
 | Design piece | Today |
 |---|---|
 | Session readers | `tod-agent` reads display transcripts for Claude, Cursor, and Codex. The Codex display reader and rollout lookup landed on local `main` before this work. The existing readers do not expose tool classes, result sizes, or a normalized event stream. |
-| Transcript collection | `tod_store::fleet::session_log` (interactive sandboxes) and `tod-supervisor/src/transcripts.rs` (autonomous). Both know only Claude's directory |
+| Transcript collection | `tod_store::fleet::session_log` and `tod-supervisor/src/transcripts.rs` already recognize Codex rollouts. The interactive sandbox's bulk pull still selects Claude only. |
 | Lessons | `improvement_lessons` (`tod_store::lessons`, writers in `lessons/writers.rs`), synced, with journey triggers. `source` and `category` are `CHECK` lists in the table, so a new source needs the table rebuilt |
 | Process review | `tod_core::process_review` (`groups`, `due`, `start_run`), `autopilot/process_review.rs`, `tod-agentd` `runners.rs` `process_review_pass`, `ProcessReviewSettings` in `tod_store::settings` |
 | Outside findings | `tod_core::outside_findings` reads GitHub when `learn`'s opening is built. Nothing is stored |
@@ -123,9 +123,12 @@ wherever the file is. (Design: "Agent platforms".)
 1.5 **The locator.** `tod_store::fleet::session_files::locate(conversation)`
    returns the file for a conversation or the reason there is none: the
    agent's own directory on this machine, `<data root>/sandbox-sessions/<node>/`,
-   the supervisor's mirror. For Codex, an index from session id to rollout
-   path, built by reading each file's first record and cached by path and
-   mtime.
+   or a supervisor mirror available to this process (the mounted Agent
+   Drive, a configured mirror, or an orchestrator's local transcript
+   directory). Remote copies are available to the host once collected.
+   Prefer the largest copy because a session can have continued elsewhere.
+   For Codex, index the session IDs from each file's first record and cache
+   them by path, mtime and size.
 1.6 **Collection covers Codex.** `session_log` and
    `tod-supervisor/src/transcripts.rs` take a platform and collect
    `${CODEX_HOME:-~/.codex}/sessions` as they do Claude's projects directory.

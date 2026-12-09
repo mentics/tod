@@ -30,6 +30,7 @@ pub mod sandbox;
 pub mod codex_cloud_auth;
 pub mod sandbox_host;
 pub mod schema;
+pub mod session_files;
 pub mod session_log;
 pub mod store;
 pub mod terminal;

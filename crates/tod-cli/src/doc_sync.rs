@@ -129,6 +129,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn operator_stats_subcommands_are_documented() {
+        let doc = fragment("stats").unwrap();
+        for command in crate::operator::STATS_USAGE.lines().filter_map(|line| line.strip_prefix("    stats ")) {
+            if let Some(verb) = command.split_whitespace().next().filter(|word| word.chars().all(char::is_alphabetic)) {
+                assert!(doc.contains(&format!("tod-cli stats {verb} ")), "stats.md lacks {verb}");
+            }
+        }
+    }
+
     /// The usual-actions table (`cli/usual-actions.yml`) may only name commands
     /// the binary accepts, so a renamed or removed verb cannot leave agents
     /// being pointed at it.

@@ -101,7 +101,7 @@ pub trait RunLocationOps {
 }
 
 /// Claude Code's config directory, resolved the way the CLI resolves it.
-pub(crate) fn claude_config_dir() -> Option<PathBuf> {
+pub fn claude_config_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
         return Some(PathBuf::from(dir));
     }

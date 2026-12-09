@@ -89,8 +89,12 @@ tod-cli stats — how the lifecycle is going, from what tod already keeps (opera
 
 COMMANDS:
     stats [<NODE>] [--section <NAME>] [--since <DURATION>]
+    stats session <CONVERSATION>
 
-Read-only. One report over the store with a section per question: `cost`
+Read-only. The session report takes a conversation UUID and shows normalized
+prompts, tools, results, usage and format problems.
+
+The main report reads the store with a section per question: `cost`
 (per node and phase: sessions, agent turns, tool calls, wall time, and the tokens the agent reported: uncached input, cache reads, cache writes, output, and the share of the prompt read from the cache), `review`
 (rounds, findings, clean rounds, reopened findings, rejected/declined ratio),
 `pr-draft` (PR agent sessions, draft review rounds, threads posted, pushes, CI
