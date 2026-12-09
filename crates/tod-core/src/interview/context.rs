@@ -1,6 +1,3 @@
-//! Token estimation shared by conversation context assembly.
+//! Re-export the shared provider-independent context estimate.
 
-/// Rough token count for `text`.
-pub fn estimate_tokens(text: &str) -> i64 {
-    (text.len() / 4) as i64
-}
+pub use tod_agent::estimate_tokens;

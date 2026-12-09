@@ -1000,7 +1000,7 @@ impl ConversationDriver {
                     .with(|a| a.session_reply_parts(&run.key))
                     .unwrap_or_default();
                 let reply = reply.trim();
-                let added = (chars.saturating_sub(run.chars_at_start) / 4) as i64;
+                let added = tod_agent::tokens_from_char_count(chars.saturating_sub(run.chars_at_start)) as i64;
                 self.session_tokens =
                     Some(self.session_tokens.unwrap_or(0) + added.max(estimate_tokens(reply)));
                 let first = fleet

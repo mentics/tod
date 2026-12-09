@@ -1530,7 +1530,7 @@ impl AcpClient {
                         let tool_chars: usize = ["content", "rawInput", "rawOutput"]
                             .iter()
                             .filter_map(|field| update.get(*field))
-                            .map(|value| value.to_string().len())
+                            .map(|value| value.to_string().chars().count())
                             .sum();
                         self.count_context(tool_chars);
                         self.set_activity(Some(if title.is_empty() {
@@ -2559,7 +2559,7 @@ impl PersistentAcpSession {
         self.client.run_id = run_id;
         let content = prompt_content(blocks, images);
         self.client.count_context(
-            blocks.iter().map(String::len).sum::<usize>() + images.len() * IMAGE_CONTEXT_CHARS,
+            blocks.iter().map(|text| text.chars().count()).sum::<usize>() + images.len() * IMAGE_CONTEXT_CHARS,
         );
         self.client.send_request(
             "session/prompt",
@@ -2572,7 +2572,7 @@ impl PersistentAcpSession {
         if let Some(usage) = response.get("usage") {
             self.client.update_usage(|kept| kept.apply_turn(usage));
         }
-        self.client.count_context(self.client.assistant_text.len());
+        self.client.count_context(self.client.assistant_text.chars().count());
         Ok(self.client.assistant_text.clone())
     }
 

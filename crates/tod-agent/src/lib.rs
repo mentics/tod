@@ -57,7 +57,7 @@ pub use transcript::{
     codex_rollout_path, read_claude_session, read_codex_rollout, read_codex_session,
     read_transcript, transcript_fingerprint,
 };
-pub use usage::{Cost, TokenCounts, TokenUsage};
+pub use usage::{Cost, TokenCounts, TokenUsage, estimate_tokens, tokens_from_char_count};
 
 use std::sync::{Arc, Mutex};
 

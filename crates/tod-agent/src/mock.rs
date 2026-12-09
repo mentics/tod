@@ -86,9 +86,10 @@ struct MockSession {
 
 impl MockSession {
     fn count_reply(&mut self, reply: &str) {
-        self.context_chars += reply.len() as u64;
-        self.usage.total.output += reply.len() as u64 / 4;
-        self.usage.context_tokens = Some(self.context_chars / 4);
+        let reply_chars = reply.chars().count() as u64;
+        self.context_chars += reply_chars;
+        self.usage.total.output += crate::tokens_from_char_count(reply_chars);
+        self.usage.context_tokens = Some(crate::tokens_from_char_count(self.context_chars));
     }
 }
 
@@ -242,10 +243,11 @@ impl AgentProvider for MockAgentProvider {
             });
         session.messages += 1;
         session.reply_parts = None;
-        session.context_chars += request.len() as u64;
+        let request_chars = request.chars().count() as u64;
+        session.context_chars += request_chars;
         session.usage.total.requests += 1;
-        session.usage.total.input += request.len() as u64 / 4;
-        session.usage.total.cache_read += (session.context_chars - request.len() as u64) / 4;
+        session.usage.total.input += crate::tokens_from_char_count(request_chars);
+        session.usage.total.cache_read += crate::tokens_from_char_count(session.context_chars - request_chars);
         let kind = turn.purpose.run_kind();
         let tag = TrafficTag::new(turn.key.clone(), &turn.title, kind.traffic_label());
 

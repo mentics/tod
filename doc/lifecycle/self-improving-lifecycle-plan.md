@@ -167,7 +167,10 @@ computes every number. (Design: section 6, "Version stamp", "Measures".)
 2.3 **Token counting.** One function in `tod-agent`, the same for both
    platforms, good to a few percent (a tokenizer crate if one is already a
    dependency, else characters over four, stated as such). The budget needs
-   consistency, not exactness.
+   consistency, not exactness. No tokenizer was already present. The
+   shared estimate counts Unicode characters divided by four, rounded down.
+   The transport's context meter now counts characters as its API specifies;
+   provider-reported usage is unchanged.
 2.4 **The measures module.** `tod_store::measures`: by phase, platform and
    context version over a date range: first-pass clean review rate, new
    findings in round 2 or later (split in item 3), rejected findings, outside

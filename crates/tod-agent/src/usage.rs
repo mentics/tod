@@ -12,6 +12,17 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Rough opening size for either platform. Use one token per four Unicode
+/// characters, rounded down. Provider-reported usage is kept separately.
+pub fn estimate_tokens(text: &str) -> i64 {
+    tokens_from_char_count(text.chars().count() as u64) as i64
+}
+
+/// The same estimate when the transport has already counted characters.
+pub fn tokens_from_char_count(characters: u64) -> u64 {
+    characters / 4
+}
+
 /// Token counts summed over some requests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -315,6 +326,16 @@ impl AcpUsage {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prompt_estimates_count_characters_instead_of_utf8_bytes() {
+        use super::estimate_tokens;
+        assert_eq!(estimate_tokens(""), 0);
+        assert_eq!(estimate_tokens("abcd"), 1);
+        assert_eq!(estimate_tokens("é中😀x"), 1);
+        assert_eq!(estimate_tokens("12345678"), 2);
+    }
+
+
     use super::*;
     use serde_json::json;
 
