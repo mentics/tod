@@ -702,6 +702,12 @@ pub fn wake(config: Config) -> Result<Woke> {
     let replica = Arc::new(Mutex::new(replica));
     let store = replica.lock().unwrap_or_else(|e| e.into_inner()).store().clone();
     phase("pull the orchestrator's changes", began, &progress, || replica.lock().unwrap_or_else(|e| e.into_inner()).pull())?;
+    // A manual phase move may have closed a review while the sandbox slept.
+    let checkout = tod_store::fleet::Workdir::Host(config.workspace.clone());
+    if let Err(err) = tod_core::kickbacks::capture_pending(&store, config.node, Some(&checkout)) {
+        tracing::error!(node = %config.node, "capturing a pending review in the supervisor failed: {err:#}");
+    }
+
 
     // The user's explicit requests (rows, and the marker an older app left):
     // any that asks to run supersedes an older stop answer. Nothing is consumed

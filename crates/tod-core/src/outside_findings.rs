@@ -522,6 +522,14 @@ mod tests {
                 let report = tod_store::measures::compute(conn, Default::default())?;
                 let outside = report.outside.expect("one scanned PR");
                 assert_eq!(outside.findings_per_pr, 4.0);
+                let lessons = tod_store::lessons::list(conn, None, Some("outside"))?;
+                assert_eq!(lessons.len(), 4);
+                for lesson in lessons {
+                    assert!(lesson.attribution.outside_finding_id.is_some());
+                    let misses = tod_store::lessons::misses::list(conn, lesson.id)?;
+                    assert_eq!(misses.len(), 1);
+                    assert_eq!(misses[0].phase, "review");
+                }
                 Ok(())
             })
             .unwrap();

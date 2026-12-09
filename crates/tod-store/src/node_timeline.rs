@@ -239,6 +239,17 @@ impl<'a> TimelineRepo<'a> {
             serde_json::to_string(&PhaseChange { from: from.to_string(), reason: reason.map(str::to_string) })?,
         );
         entry.by_user = by_user;
+        if matches!(from, "review" | "pr_draft" | "pr_review") {
+            let start: Option<i64> = self.conn.query_row(
+                "SELECT MAX(at) FROM node_timeline WHERE node_id = ?1 AND kind = ?2 AND phase = ?3",
+                params![uuid_to_blob(node), KIND_PHASE, from],
+                |row| row.get(0),
+            )?;
+            if let Some(start) = start {
+                let start = crate::review_capture::uncaptured_since(self.conn, node, from, start)?;
+                crate::review_capture::enqueue(self.conn, node, from, start, entry.at)?;
+            }
+        }
         self.record(&entry)
     }
 }

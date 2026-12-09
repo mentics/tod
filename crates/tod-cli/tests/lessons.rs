@@ -129,3 +129,31 @@ fn only_the_review_session_of_a_run_marks_its_own_lessons_applied() {
     // A session never declines.
     assert!(cli(r, Some(&reviewer), &["lessons", "decline", &left]).unwrap_err().contains("only the user"));
 }
+
+#[test]
+fn list_review_shows_origin_and_missed_lens() {
+    use tod_store::lessons::{self, Attribution, NewLesson, misses::Miss};
+    let (root, node, _) = setup();
+    {
+        let conn = schema::open_writer_connection(&root.0.join("tod.db")).unwrap();
+        let lesson = lessons::record(&conn, &NewLesson {
+            node_id: node,
+            source: lessons::SOURCE_REVIEW.into(),
+            category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(),
+            summary: "The original line was missed".into(),
+            attribution: Attribution { origin_phase: Some("active".into()), ..Default::default() },
+            ..Default::default()
+        }).unwrap();
+        lessons::misses::record(&conn, lesson.id, &Miss {
+            phase: "review".into(), round: Some(1), reviewer: Some("main".into()),
+            lens: Some("data-writes".into()), cause: "shallow_review".into(),
+        }).unwrap();
+    }
+    let args = ["lessons", "list", "--source", "review"];
+    let output = cli(&root.0, None, &args).unwrap();
+    assert!(output.contains("[origin active]") && output.contains("[review shallow_review, round 1, main, data-writes]"), "{output}");
+    let output = cli(&root.0, None, &["--json", args[0], args[1], args[2], args[3]]).unwrap();
+    let rows: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(rows[0]["origin_phase"], "active");
+    assert_eq!(rows[0]["missed_by"][0]["lens"], "data-writes");
+}

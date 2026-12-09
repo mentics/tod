@@ -51,8 +51,8 @@ fn slug_of(inv: &Invocation, node: Uuid) -> anyhow::Result<String> {
     Ok(inv.client().read(move |conn| NodeRepo::new(conn).get(node))?.map(|n| n.slug).unwrap_or_else(|| node.simple().to_string()))
 }
 
-fn render_row(inv: &Invocation, lesson: &Lesson) -> anyhow::Result<String> {
-    Ok(format!(
+fn render_row(inv: &Invocation, lesson: &Lesson, misses: &[lessons::misses::Miss]) -> anyhow::Result<String> {
+    let mut row = format!(
         "{}  {:<8} {:<9} {:<18} {}  {}",
         short(lesson.id),
         lesson.status,
@@ -60,7 +60,36 @@ fn render_row(inv: &Invocation, lesson: &Lesson) -> anyhow::Result<String> {
         lesson.category,
         slug_of(inv, lesson.node_id)?,
         one_line(&lesson.summary, 140)
-    ))
+    );
+    if lesson.source == lessons::SOURCE_REVIEW {
+        if let Some(origin) = &lesson.attribution.origin_phase {
+            row.push_str(&format!("  [origin {origin}]"));
+        } else if let Some(reason) = &lesson.attribution.attribution_reason {
+            row.push_str(&format!("  [origin undecided: {}]", one_line(reason, 100)));
+        }
+        if let Some(cause) = &lesson.attribution.cause {
+            row.push_str(&format!("  [{cause}]"));
+        }
+        for miss in misses {
+            row.push_str(&format!("  [{} {}", miss.phase, miss.cause));
+            if let Some(round) = miss.round {
+                row.push_str(&format!(", round {round}"));
+            }
+            for detail in [&miss.reviewer, &miss.lens].into_iter().flatten() {
+                row.push_str(&format!(", {detail}"));
+            }
+            row.push(']');
+        }
+    }
+    Ok(row)
+}
+
+#[derive(serde::Serialize)]
+struct ListedLesson {
+    #[serde(flatten)]
+    lesson: Lesson,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    missed_by: Vec<lessons::misses::Miss>,
 }
 
 fn render_full(inv: &Invocation, lesson: &Lesson) -> anyhow::Result<String> {
@@ -119,14 +148,19 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
             if let Some(s) = &source {
                 anyhow::ensure!(lessons::SOURCES.contains(&s.as_str()), "--source is one of {}", lessons::SOURCES.join(", "));
             }
-            let found = inv.client().read(move |conn| lessons::list(conn, status.as_deref(), source.as_deref()))?;
+            let found = inv.client().read(move |conn| {
+                lessons::list(conn, status.as_deref(), source.as_deref())?.into_iter().map(|lesson| {
+                    let missed_by = lessons::misses::list(conn, lesson.id)?;
+                    Ok(ListedLesson { lesson, missed_by })
+                }).collect::<anyhow::Result<Vec<_>>>()
+            })?;
             if inv.json {
                 return Ok(serde_json::to_string(&found)?);
             }
             if found.is_empty() {
                 return Ok("no lessons".to_string());
             }
-            let rows: anyhow::Result<Vec<String>> = found.iter().map(|l| render_row(&inv, l)).collect();
+            let rows: anyhow::Result<Vec<String>> = found.iter().map(|l| render_row(&inv, &l.lesson, &l.missed_by)).collect();
             Ok(rows?.join("\n"))
         }
         "show" => {

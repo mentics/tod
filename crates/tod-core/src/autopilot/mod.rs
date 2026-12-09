@@ -2069,6 +2069,11 @@ impl Autopilot {
         if lifecycle::advance(fleet, self.node)?.is_none() {
             return Ok(Some(Outcome::Done));
         }
+        if matches!(from, "review" | "pr_draft" | "pr_review")
+            && let Err(err) = crate::kickbacks::capture_in_checkout(fleet, self.node)
+        {
+            tracing::error!(node = %self.node, "capturing the completed review stay failed: {err:#}");
+        }
         // The wait this run was resumed from, if any, is over.
         hook.wait_over();
         self.record(fleet, "advance", from, None)?;
@@ -3797,6 +3802,14 @@ impl Autopilot {
             if let Some(outcome) = self.review_change(fleet, agent, hook, made_at, phase_key)? {
                 return Ok(Some(outcome));
             }
+            let capture = fleet.interview(tod_store::interview::ACTOR_USER, InterviewCommand::QueueReviewStay {
+                node, phase: phase_key.into(), start_at: made_at, end_at: state::now_ms(),
+            });
+            if let Err(err) = capture.map_err(anyhow::Error::from)
+                .and_then(|_| crate::kickbacks::capture_pending(fleet, node, Some(&cwd)))
+            {
+                tracing::error!(%node, "capturing the completed pull request review loop failed: {err:#}");
+            }
             fleet.read(|conn| Ok(pr_draft_review::reviews_since(conn, node, made_at)?.pop()))?
         } else {
             fleet.read(|conn| pr_draft_review::cleared(conn, node, &pr_draft_review::current_heads(live)))?
@@ -3974,6 +3987,21 @@ impl Autopilot {
             }
             Owed::Clear => {
                 pr_draft_review::carry_heads(fleet, node, live)?;
+                let window = fleet.read(|conn| {
+                    let Some(start) = PhaseRepo::new(conn).stay_started_at(node)? else { return Ok(None) };
+                    let start = tod_store::review_capture::uncaptured_since(conn, node, pr_draft_review::STATE, start)?;
+                    let review = pr_draft_review::latest_review(conn, node)?;
+                    Ok(review.filter(|review| review.created_at >= start).map(|_| start))
+                })?;
+                if let Some(start_at) = window {
+                    let result = fleet.interview(tod_store::interview::ACTOR_USER, InterviewCommand::QueueReviewStay {
+                        node, phase: pr_draft_review::STATE.into(), start_at, end_at: state::now_ms(),
+                    }).map_err(anyhow::Error::from)
+                        .and_then(|_| crate::kickbacks::capture_in_checkout(fleet, node));
+                    if let Err(err) = result {
+                        tracing::error!(%node, "capturing the draft pull request review failed: {err:#}");
+                    }
+                }
                 Ok(OwnReview::Clear)
             }
             Owed::Post(findings) => {

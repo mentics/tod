@@ -233,15 +233,23 @@ decided without a model. (Design: section 1 and its table.)
    - rejected by the fixer, then upheld by the user or the next round: a
      miss by `fix`;
    - found in round 2 or later: `git blame` of the finding's lines at the
-     round's head, through `Workdir`, against the stay's fix commits (those
-     made by Fix and quick-fix sessions, known from `pr_pushes` and the
-     conversations' times). Lines a fix wrote: origin `fix`, cause
-     `fixer_regression`. Lines that predate them: a miss by every earlier
+     round's head, through `Workdir`, against the stay's fix commits.
+     Review findings store one line. Local fixes may never appear in
+     `pr_pushes`, so schema v129 records each Git head by checkout path
+     before review and before and after Fix and Quick Fix turns. Only
+     observed, first-parent non-merge commits count as fix commits.
+     The writer records rejections and user reopenings. A later reviewer
+     upholds a rejection mechanically when the summary, path and line
+     match. The phase timeline queues closed stays, and the PR babysitter
+     queues completed loops. Only rounds observed at launch are captured.
+     Lines a fix wrote: origin `fix`, cause `fixer_regression`. Lines
+     that predate the fixes: a miss by every earlier
      round and by the lens that covered the file (`review_coverage`), origin
      left for 3.4's caller;
    - everything else: origin undecided.
    A finding with no path, or a branch that cannot be blamed, is recorded as
-   undecided with the reason.
+   undecided with the reason. A GitHub read records one outside lesson per
+   finding and a miss by review in the same transaction, ready for `learn`.
 3.4 **What is left for the model.** `lessons::needs_attribution(node, round)`
    lists lessons with no origin. Item 4 consumes it.
 3.5 **Existing writers.** `record_dispute_lesson`, send-backs, quick-fix

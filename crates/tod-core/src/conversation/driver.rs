@@ -1238,6 +1238,7 @@ impl ConversationDriver {
                 for notice in self.protocol.finish(&self.env(fleet, id)) {
                     events.push(ConversationEvent::Notice(notice));
                 }
+                self.record_fix_head_after(fleet, id, turn_seq, events);
                 events.push(ConversationEvent::TurnFinished { error: None });
             }
             Next::Continue { message, .. } => {
@@ -1251,12 +1252,23 @@ impl ConversationDriver {
                 } else {
                     message
                 };
+                self.record_fix_head_after(fleet, id, turn_seq, events);
                 self.append(fleet, id, TurnRole::Continuation, &message)?;
                 self.resend(fleet, agent, id, message)?;
                 events.push(ConversationEvent::Continued);
             }
         }
         Ok(reply_seq)
+    }
+
+    fn record_fix_head_after(&self, fleet: &FleetStore, id: Uuid, seq: i64, events: &mut Vec<ConversationEvent>) {
+        if let Some(workdir) = &self.session_place
+            && let Err(err) = crate::kickbacks::record_turn(fleet, self.focus.node_id(), self.protocol.kind(), id, seq, true, workdir)
+        {
+            events.push(ConversationEvent::Notice(RunNotice::Error(format!(
+                "could not record the revision after the fix: {err:#}"
+            ))));
+        }
     }
 
     /// Why the turn that started at `turn_seq` ends the exchange because the
@@ -1751,6 +1763,9 @@ impl ConversationDriver {
         let cold_resume = resume.is_some();
         self.launched = Some(options.clone());
         let turn_had_images = !images.is_empty();
+        if let Err(err) = crate::kickbacks::record_turn(fleet, self.focus.node_id(), self.protocol.kind(), id, user_seq, false, &workdir) {
+            tracing::warn!(conversation = %id, "could not record the revision before the turn: {err:#}");
+        }
         let turn = SessionTurn {
             key: key.clone(),
             owner_id: id.to_string(),

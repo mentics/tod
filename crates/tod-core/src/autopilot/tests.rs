@@ -6919,6 +6919,14 @@ fn every_review_round_runs_a_main_and_a_risk_reviewer_with_one_shared_opening() 
     let findings = fx.fleet.read(|conn| Ok(tod_store::review::ReviewRepo::new(conn).list_for_node(fx.node)?)).unwrap();
     assert!(!findings.is_empty());
     assert!(findings.iter().all(|f| f.reviewer.is_some()), "{findings:#?}");
+    fx.fleet.read(|conn| {
+        for finding in findings {
+            let lesson = tod_store::lessons::by_event(conn, &format!("finding:{}", finding.id))?
+                .expect("leaving review captured its finding");
+            assert_eq!(lesson.attribution.review_finding_id, Some(finding.id));
+        }
+        Ok(())
+    }).unwrap();
 }
 
 /// Item 9: findings that share a root cause across three review rounds send

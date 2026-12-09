@@ -171,6 +171,15 @@ pub(crate) fn record(
     Ok(version)
 }
 
+/// The version of the opening sent on the first stamped turn.
+pub fn opening_version(conn: &Connection, conversation: Uuid) -> Result<Option<String>> {
+    Ok(conn.query_row(
+        "SELECT context_version FROM conversation_turns
+         WHERE conversation_id = ?1 AND context_version IS NOT NULL ORDER BY seq LIMIT 1",
+        [uuid_to_blob(conversation)], |row| row.get(0),
+    ).optional()?)
+}
+
 pub fn current(conn: &Connection, conversation: Uuid) -> Result<Option<String>> {
     Ok(conn
         .query_row(

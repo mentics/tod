@@ -150,6 +150,9 @@ pub const SYNCED_TABLES: &[&str] = &[
     "lesson_misses",
     "outside_findings",
     "outside_finding_checks",
+    "review_turn_heads",
+    "review_rejections",
+    "review_stays",
 ];
 
 /// The HTTP header a client names itself by to the orchestrator

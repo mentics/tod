@@ -112,6 +112,9 @@ pub enum InterviewCommand {
     },
     /// Record a scan of outside review findings or the reason it failed.
     RecordOutsideFindings { scan: crate::outside_findings::Scan },
+    RecordReviewTurnHead { head: crate::review_capture::TurnHead },
+    QueueReviewStay { node: Uuid, phase: String, start_at: i64, end_at: i64 },
+    FinishReviewStay { stay: crate::review_capture::Stay, writes: Vec<crate::review_capture::FindingLesson> },
     /// Record the version and measured parts of a dispatched user turn.
     StampConversationContext {
         conversation_id: Uuid,
@@ -634,6 +637,21 @@ pub fn execute(
             )?;
             Ok(json!({}))
         }
+        InterviewCommand::RecordReviewTurnHead { head } => {
+            ensure!(actor == ACTOR_USER, "review heads come from the conversation driver");
+            crate::review_capture::record_head(conn, head)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::QueueReviewStay { node, phase, start_at, end_at } => {
+            ensure!(actor == ACTOR_USER, "review stays come from the lifecycle");
+            crate::review_capture::enqueue(conn, *node, phase, *start_at, *end_at)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::FinishReviewStay { stay, writes } => {
+            ensure!(actor == ACTOR_USER, "review capture runs as the operator");
+            crate::review_capture::finish(conn, stay, writes)?;
+            Ok(json!({}))
+        }
         InterviewCommand::RecordOutsideFindings { scan } => {
             ensure!(actor == super::ACTOR_USER, "outside findings come from the GitHub snapshot");
             crate::outside_findings::record(conn, scan)?;
@@ -947,7 +965,10 @@ pub fn execute(
             status,
             response,
         } => {
-            crate::review::ReviewRepo::new(conn).respond(*finding_id, status, response.as_deref())?;
+            let repo = crate::review::ReviewRepo::new(conn);
+            let finding = repo.get(*finding_id)?.with_context(|| format!("finding {finding_id} not found"))?;
+            repo.respond(*finding_id, status, response.as_deref())?;
+            crate::review_capture::record_response(conn, actor, &finding, status)?;
             Ok(json!({}))
         }
         InterviewCommand::SettleReviewFinding {

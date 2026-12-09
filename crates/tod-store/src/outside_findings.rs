@@ -128,6 +128,41 @@ pub(crate) fn record(conn: &Connection, scan: &Scan) -> Result<()> {
             finding.source_problem,
             scan.checked_at,
         ])?;
+        record_lesson(conn, scan.node, &id, finding)?;
+    }
+    Ok(())
+}
+
+fn record_lesson(conn: &Connection, node: Uuid, id: &str, finding: &Finding) -> Result<()> {
+    use crate::lessons::{self, Attribution, NewLesson, misses::Miss};
+
+    let summary = if finding.body.trim().is_empty() {
+        format!("Outside {} has no recorded text", finding.kind)
+    } else {
+        finding.body.clone()
+    };
+    let lesson = NewLesson {
+        node_id: node,
+        source: lessons::SOURCE_OUTSIDE.into(),
+        category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(),
+        target: finding.path.clone().unwrap_or_default(),
+        summary,
+        attribution: Attribution {
+            outside_finding_id: Some(id.into()),
+            attribution_reason: Some(finding.source_problem.clone()
+                .unwrap_or_else(|| "an outside reviewer found it; the origin needs attribution".into())),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    if let Some(lesson) = lessons::record_once(conn, &lesson, &format!("outside:{id}"))? {
+        lessons::misses::record(conn, lesson.id, &Miss {
+            phase: "review".into(),
+            round: None,
+            reviewer: None,
+            lens: None,
+            cause: "shallow_review".into(),
+        })?;
     }
     Ok(())
 }

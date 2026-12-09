@@ -89,6 +89,7 @@ pub struct Report {
 /// One lead review and its partners, within the stay that started it.
 pub struct ReviewRound {
     pub node_slug: String,
+    pub lead: Uuid,
     pub stay_at: Option<i64>,
     pub number: i64,
     pub dimensions: Dimensions,
@@ -146,6 +147,7 @@ pub fn review_rounds(conn: &Connection, filter: Filter<'_>) -> Result<Vec<Review
             .collect();
         found.push(ReviewRound {
             node_slug: row.get(2)?,
+            lead,
             dimensions: Dimensions::new(row.get(3)?, row.get(6)?, row.get(7)?),
             stay_at: row.get(4)?,
             number: row.get(5)?,

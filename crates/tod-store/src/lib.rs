@@ -61,6 +61,7 @@ pub mod node_blocks;
 pub mod suggestions;
 pub mod guidance;
 pub mod review;
+pub mod review_capture;
 pub mod settings;
 pub mod sync;
 pub mod triage;

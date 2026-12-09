@@ -902,6 +902,7 @@ impl Runners {
     fn tick(&self) {
         self.incident_pass();
         self.process_review_pass();
+        self.capture_review_stays();
         self.blocked_pass();
         self.start_due();
         self.resume_stale_request_waits();
@@ -915,6 +916,27 @@ impl Runners {
         self.recheck_requests();
         self.recheck_github_requests();
         self.recheck_failing_gates();
+    }
+
+    fn capture_review_stays(&self) {
+        let fleet = &self.inner.store;
+        match fleet.read(|conn| tod_store::review_capture::pending(conn, None)) {
+            Ok(stays) => {
+                let nodes: std::collections::BTreeSet<_> = stays.into_iter().map(|stay| stay.node).collect();
+                for node in nodes {
+                    let result = RunnerPlace::of(fleet, node).and_then(|place| {
+                        if place != RunnerPlace::Supervisor {
+                            tod_core::kickbacks::capture_in_checkout(fleet, node)?;
+                        }
+                        Ok(())
+                    });
+                    if let Err(err) = result {
+                        tracing::error!(%node, "capturing a pending review stay failed: {err:#}");
+                    }
+                }
+            }
+            Err(err) => tracing::error!("could not read pending review stays: {err:#}"),
+        }
     }
 
     /// A run stopped on a failing gate (`gate_failing`) is re-checked by tod
