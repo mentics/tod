@@ -907,6 +907,7 @@ impl Runners {
         self.process_review_pass();
         self.capture_review_stays();
         self.attribution_pass();
+        tod_core::efficiency::refresh_collected(&self.inner.store);
         self.blocked_pass();
         self.start_due();
         self.resume_stale_request_waits();

@@ -63,6 +63,7 @@ pub mod guidance;
 pub mod review;
 pub mod review_capture;
 pub mod attribution;
+pub mod session_profiles;
 pub mod settings;
 pub mod sync;
 pub mod triage;

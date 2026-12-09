@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 131;
+pub const CURRENT_USER_VERSION: i32 = 132;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -940,6 +940,13 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", 131)?;
         tx.commit()?;
     }
+    if version < 132 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(crate::session_profiles::CREATE_TABLE)?;
+        tx.execute_batch(&crate::journey_changes::session_profile_triggers_sql())?;
+        tx.pragma_update(None, "user_version", 132)?;
+        tx.commit()?;
+    }
     // Other branches (the task panel) numbered their own steps 66–67 at the
     // same time as 66–70 above, so a store may be past a version without
     // having these. Every one is idempotent: make sure of them all.
@@ -1062,6 +1069,8 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         crate::lessons::ensure_attribution_schema(&tx)?;
         tx.commit()?;
     }
+    conn.execute_batch(crate::session_profiles::CREATE_TABLE)?;
+    conn.execute_batch(&crate::journey_changes::session_profile_triggers_sql())?;
     conn.execute_batch(crate::attribution::CREATE_TABLE)?;
     crate::attribution::ensure_retry_columns(conn)?;
     conn.execute_batch(&crate::journey_changes::attribution_batch_triggers_sql())?;

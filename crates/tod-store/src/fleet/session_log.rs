@@ -821,6 +821,24 @@ pub fn place_node_state(fleet: &super::FleetStore, node_id: &str, sandbox: &str)
 }
 
 static PROBLEMS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static COLLECTED: Mutex<Vec<(PathBuf, String, String)>> = Mutex::new(Vec::new());
+
+fn collected(root: &Path, node: String, session: String) {
+    let mut saved = COLLECTED.lock().unwrap_or_else(|e| e.into_inner());
+    let event = (root.to_path_buf(), node, session);
+    if !saved.contains(&event) {
+        saved.push(event);
+    }
+}
+
+/// Copies accepted since the last profiling pass for this root.
+pub fn take_collected_sessions(root: &Path) -> Vec<(String, String)> {
+    let mut saved = COLLECTED.lock().unwrap_or_else(|e| e.into_inner());
+    let (here, elsewhere) = std::mem::take(&mut *saved)
+        .into_iter().partition::<Vec<_>, _>(|(directory, _, _)| directory == root);
+    *saved = elsewhere;
+    here.into_iter().map(|(_, node, session)| (node, session)).collect()
+}
 
 /// A background copy failed: logged, and held for the app to show the user
 /// ([`take_problems`]), since a move later would otherwise lose turns without
@@ -839,11 +857,17 @@ pub fn take_problems() -> Vec<(String, String)> {
 
 /// [`pull_node`] on a thread of its own (after a turn); a failure is
 /// reported ([`take_problems`]).
-pub fn pull_node_in_background(data_root: PathBuf, node_id: String, sandbox: String) {
+pub fn pull_node_in_background(data_root: PathBuf, node_id: String, sandbox: String, session: Option<String>) {
     let node = node_id.clone();
     let spawned = std::thread::Builder::new().name("tod-session-log".into()).spawn(move || {
-        if let Err(err) = pull_node(&data_root, &node_id, &sandbox) {
-            report_problem(&node_id, format!("Could not keep {sandbox}'s agent session log, so a move could lose turns: {err:#}"));
+        match pull_node(&data_root, &node_id, &sandbox) {
+            Ok(copied) if copied > 0 => {
+                if let Some(session) = session {
+                    collected(&data_root, node_id, session);
+                }
+            }
+            Ok(_) => {}
+            Err(err) => report_problem(&node_id, format!("Could not keep {sandbox}'s agent session log, so a move could lose turns: {err:#}")),
         }
     });
     if let Err(err) = spawned {
@@ -884,9 +908,10 @@ pub fn keep_session_in_background(
 ) {
     let node = node_id.clone();
     let spawned = std::thread::Builder::new().name("tod-session-log".into()).spawn(move || {
-        let result = keep_session_from(&data_root, &node_id, &session, &workdir);
-        if let Err(err) = result {
-            report_problem(&node_id, format!("Could not keep the agent session's log, so a move could lose turns: {err:#}"));
+        match keep_session_from(&data_root, &node_id, &session, &workdir) {
+            Ok(copied) if copied > 0 => collected(&data_root, node_id, session),
+            Ok(_) => {}
+            Err(err) => report_problem(&node_id, format!("Could not keep the agent session's log, so a move could lose turns: {err:#}")),
         }
     });
     if let Err(err) = spawned {

@@ -514,6 +514,9 @@ impl ConversationDriver {
             .conversation_id
             .context("a run without a conversation")?;
         self.append(fleet, id, TurnRole::Error, "Stopped")?;
+        if let Err(err) = crate::efficiency::record_session(fleet, id, now_ms()) {
+            self.notices.push(RunNotice::Error(format!("could not record stopped session profile: {err:#}")));
+        }
         crate::journey::record(
             self.journey_key(),
             Actor::Agent { conversation: id },
@@ -1031,6 +1034,7 @@ impl ConversationDriver {
                         fleet.paths().root().to_path_buf(),
                         node.to_string(),
                         sandbox,
+                        agent.with(|a| a.session_id(&run.key)),
                     );
                 } else if let (Some(AgentPlatform::Claude | AgentPlatform::OpenAi), Some(node), Some(session)) =
                     (platform, self.focus.node_id(), agent.with(|a| a.session_id(&run.key)))
@@ -1129,6 +1133,9 @@ impl ConversationDriver {
                     },
                 );
                 self.last_error = Some(message.clone());
+                if let Err(err) = crate::efficiency::record_session(fleet, id, now_ms()) {
+                    events.push(ConversationEvent::Notice(RunNotice::Error(format!("could not record failed session profile: {err:#}"))));
+                }
                 events.push(ConversationEvent::TurnFinished {
                     error: Some(message),
                 });
@@ -1244,6 +1251,9 @@ impl ConversationDriver {
                     events.push(ConversationEvent::Notice(notice));
                 }
                 self.record_fix_head_after(fleet, id, turn_seq, events);
+                if let Err(err) = crate::efficiency::record_session(fleet, id, now_ms()) {
+                    events.push(ConversationEvent::Notice(RunNotice::Error(format!("could not record session profile: {err:#}"))));
+                }
                 events.push(ConversationEvent::TurnFinished { error: None });
             }
             Next::Continue { message, .. } => {
@@ -1498,6 +1508,11 @@ impl ConversationDriver {
         before_launch: Option<&mut dyn FnMut() -> Result<()>>,
     ) -> Result<()> {
         let id = conversation.id;
+        if conversation.agent_session_id.is_some()
+            && let Err(err) = crate::efficiency::record_session(fleet, id, now_ms())
+        {
+            self.notices.push(RunNotice::Error(format!("could not record rotated session profile: {err:#}")));
+        }
         agent.with(|a| a.close_session(&Self::session_key(id)));
         if let Some(marker) = marker {
             self.append(fleet, id, TurnRole::Rotation, marker)?;

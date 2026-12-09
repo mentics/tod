@@ -320,7 +320,11 @@ counted; a sample is read. (Design: section 5.)
    searches and reads before the first edit, help lookups, time to first
    write, turns after the last change. Stored in `session_profiles` (one row
    per conversation, synced) when a conversation's turn ends its session and
-   again when the transcript is collected.
+   again when the transcript is collected. Schema v132 stores one summary
+   per conversation and keeps its observed provider segments through a
+   rotation. Unsupported or missing transcripts and parse problems are
+   recorded. The profiler counts explicit successful undo commands and
+   leaves the effect of arbitrary shell commands unknown.
 5.2 **Lookups.** `session_lookups` (conversation, kind, a normalized key):
    files read, search patterns, failed commands, help topics.
    `efficiency::common_lookups(window)` returns keys seen in sessions of at

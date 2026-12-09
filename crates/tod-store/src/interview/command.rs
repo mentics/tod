@@ -113,6 +113,7 @@ pub enum InterviewCommand {
     /// Record a scan of outside review findings or the reason it failed.
     RecordOutsideFindings { scan: crate::outside_findings::Scan },
     CreateAttributionBatch { batch: crate::attribution::Batch },
+    RecordSessionProfile { observation: crate::session_profiles::Observation },
     ClaimAttributionBatch { conversation: Uuid, at: i64 },
     RecordAttributionResult { conversation: Uuid, error: Option<String> },
     RecordReviewTurnHead { head: crate::review_capture::TurnHead },
@@ -670,6 +671,11 @@ pub fn execute(
         InterviewCommand::RecordAttributionResult { conversation, error } => {
             ensure!(actor == ACTOR_USER, "only the app records attribution attempts");
             crate::attribution::record_result(conn, *conversation, error.as_deref())?;
+            Ok(json!({}))
+        }
+        InterviewCommand::RecordSessionProfile { observation } => {
+            ensure!(actor == ACTOR_USER, "session profiles are recorded by the app");
+            crate::session_profiles::record(conn, observation)?;
             Ok(json!({}))
         }
         InterviewCommand::CreateAttributionBatch { batch } => {
