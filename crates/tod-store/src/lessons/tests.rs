@@ -28,13 +28,31 @@ fn a_source_event_writes_one_lesson_however_often_it_is_seen() {
 fn a_tool_incident_writes_a_lesson_on_opening_and_one_on_resolving() {
     let (conn, node) = setup();
     let incident = Uuid::new_v4();
+    let (conversation, version) = stamped_conversation(&conn, node, crate::conversation::ProtocolKind::Review);
+    let decision = crate::decisions::DecisionRepo::new(&conn).create(
+        node, Some(conversation), Some("review"), &crate::decisions::NewDecision {
+            question: "The tool failed".into(), reason: "broken".into(), ..Default::default()
+        },
+    ).unwrap();
+    crate::node_timeline::TimelineRepo::new(&conn).record_phase_change(node, "active", "review", false, None).unwrap();
+    let at = now_ms();
+    crate::node_timeline::TimelineRepo::new(&conn).record_phase_change(node, "review", "design", false, None).unwrap();
+    // Ensure the next phase is outside this observation even in the same millisecond.
+    conn.execute("UPDATE node_timeline SET at = ?1 WHERE phase = 'design'", [at + 1]).unwrap();
+
     for _ in 0..2 {
         record_tool_incident(&conn, incident, node, "tod-cli died", "sig", "opened", 3).unwrap();
+        stamp_tool_incident_opening(&conn, incident, node, at, Some(decision.id)).unwrap();
         record_tool_incident(&conn, incident, node, "tod-cli died", "sig", "resolved", 3).unwrap();
     }
     let all = list(&conn, None, Some(SOURCE_INCIDENT)).unwrap();
     assert_eq!(all.len(), 2);
-    assert!(all.iter().all(|l| l.incident_id == Some(incident)));
+    assert!(all.iter().all(|l| l.incident_id == Some(incident)
+        && l.conversation_id == Some(conversation)
+        && l.attribution.origin_phase.as_deref() == Some("review")
+        && l.attribution.platform.as_deref() == Some(crate::platform_storage(tod_agent::AgentPlatform::Claude))
+        && l.attribution.context_version.as_deref() == Some(&version)));
+
 }
 
 #[test]
@@ -112,11 +130,17 @@ fn an_escalated_quick_fix_writes_one_ladder_lesson() {
     let mut fix = QuickFix::open(node, SOURCE_CHECK, "review", "lint", "k", "lint", "boom", "fp");
     upsert(&conn, &fix).unwrap();
     assert!(list(&conn, None, Some(SOURCE_LADDER)).unwrap().is_empty(), "an open attempt is not a lesson");
+    let (conversation, version) = stamped_conversation(&conn, node, crate::conversation::ProtocolKind::QuickFix);
+    fix.conversation_id = Some(conversation);
     fix.outcome = OUTCOME_ESCALATED.into();
-    fix.finished_at = Some(5);
+    fix.finished_at = Some(now_ms());
     upsert(&conn, &fix).unwrap();
     upsert(&conn, &fix).unwrap();
-    assert_eq!(list(&conn, None, Some(SOURCE_LADDER)).unwrap().len(), 1);
+    let all = list(&conn, None, Some(SOURCE_LADDER)).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].attribution.origin_phase.as_deref(), Some("quick_fix"));
+    assert_eq!(all[0].attribution.context_version.as_deref(), Some(version.as_str()));
+
 }
 
 #[test]
@@ -275,4 +299,19 @@ fn needs_attribution_includes_both_reviewers_and_excludes_noise_and_decided_less
     assert_eq!(ids(lead), [risk_finding, main_finding]);
     assert_eq!(ids(later), [later_finding]);
     assert!(needs_attribution(&conn, Uuid::new_v4(), lead).unwrap().is_empty());
+}
+
+fn stamped_conversation(conn: &Connection, node: Uuid, kind: crate::conversation::ProtocolKind) -> (Uuid, String) {
+    use crate::conversation::{ConversationRepo, Focus, TurnRole};
+    let repo = ConversationRepo::new(conn);
+    let id = repo.create(Focus::Node(node), kind, None, None, None).unwrap().id;
+    let seq = repo.append_turn(id, TurnRole::User, "Begin.").unwrap().seq;
+    let version = crate::context_versions::record(conn, id, seq, &crate::context_versions::Stamp {
+        phase: kind.as_str().into(),
+        launch: tod_agent::AgentLaunchOptions::for_platform(tod_agent::AgentPlatform::Claude),
+        overlay_commit: None,
+        tokens: 0,
+        parts: Vec::new(),
+    }).unwrap();
+    (id, version)
 }

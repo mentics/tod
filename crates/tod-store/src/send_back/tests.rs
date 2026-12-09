@@ -301,9 +301,21 @@ fn the_target_phase_opening_and_the_activity_carry_the_send_back() {
 fn a_send_back_that_names_no_obligation_is_not_a_dispute() {
     let fx = setup("review");
     let review = conversation(&fx, ProtocolKind::Review);
+    let turns = ConversationRepo::new(&fx.conn);
+    let seq = turns.append_turn(review, crate::conversation::TurnRole::User, "Review").unwrap().seq;
+    let stamp = crate::context_versions::Stamp {
+        phase: "review".into(),
+        launch: tod_agent::AgentLaunchOptions::for_platform(tod_agent::AgentPlatform::OpenAi),
+        overlay_commit: None, tokens: 0, parts: Vec::new(),
+    };
+    let version = crate::context_versions::record(&fx.conn, review, seq, &stamp).unwrap();
     send(&fx, ACTOR_AGENT, request(review, "design", "the approach is wrong")).unwrap();
     let opening = render_for_opening(&fx.conn, fx.node).unwrap();
     assert!(opening.contains("## Sent back") && !opening.contains("## Dispute"), "{opening}");
+    let lessons = crate::lessons::list(&fx.conn, None, Some("send_back")).unwrap();
+    assert_eq!(lessons[0].attribution.origin_phase.as_deref(), Some("design"));
+    assert_eq!(lessons[0].attribution.platform.as_deref(), Some(crate::platform_storage(tod_agent::AgentPlatform::OpenAi)));
+    assert_eq!(lessons[0].attribution.context_version.as_deref(), Some(version.as_str()));
     assert!(open_dispute_into(&fx.conn, fx.node, "design").unwrap().is_none());
 }
 

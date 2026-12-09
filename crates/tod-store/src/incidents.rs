@@ -909,9 +909,9 @@ fn observe_classified_inner(
     }
     // Forget sightings that have aged out, then look for another node's.
     conn.execute("DELETE FROM incident_sightings WHERE seen_at < ?1", params![now - WINDOW_MS])?;
-    let prior: Option<(Uuid, Option<Uuid>, String, String)> = conn
+    let prior: Option<(Uuid, Option<Uuid>, String, String, i64)> = conn
         .query_row(
-            "SELECT node_id, decision_id, operation, error FROM incident_sightings
+            "SELECT node_id, decision_id, operation, error, seen_at FROM incident_sightings
              WHERE signature = ?1 AND node_id != ?2 ORDER BY seen_at LIMIT 1",
             params![c.signature, uuid_to_blob(node)],
             |r| {
@@ -920,6 +920,7 @@ fn observe_classified_inner(
                     blob_opt(r, 1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
                 ))
             },
         )
@@ -945,7 +946,7 @@ fn observe_classified_inner(
             |r| r.get::<_, i64>(0),
         )
         .map(|n| n as u32)?;
-    let Some((other, other_decision, other_operation, other_error)) = prior else {
+    let Some((other, other_decision, other_operation, other_error, other_at)) = prior else {
         // The agent's login is one this machine's agent either has or lacks:
         // a single node's "not signed in" is already the cause every node
         // shares, and retrying it three times only ended as a failed stop per
@@ -965,7 +966,7 @@ fn observe_classified_inner(
     park_row(conn, incident.id, other, &other_operation, now)?;
     park_row(conn, incident.id, node, operation, now)?;
     let samples = vec![
-        Sample { node: other, at: now, operation: other_operation, error: clip(&other_error) },
+        Sample { node: other, at: other_at, operation: other_operation, error: clip(&other_error) },
         sample,
     ];
     write_samples(conn, incident.id, &samples)?;
@@ -988,6 +989,7 @@ fn observe_classified_inner(
     // lesson (`doc/requests/design.md` 11.1), mechanical.
     if c.kind == Kind::ToolBroken {
         crate::lessons::record_tool_incident(conn, incident.id, other, &c.summary, &c.signature, "opened", 2)?;
+        crate::lessons::stamp_tool_incident_opening(conn, incident.id, other, other_at, other_decision)?;
     }
     let incident = get(conn, incident.id)?;
     Ok(Observed { verdict: Verdict::Parked, attempt: attempts, incident, opened: true })

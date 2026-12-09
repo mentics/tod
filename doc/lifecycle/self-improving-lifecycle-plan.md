@@ -256,7 +256,11 @@ decided without a model. (Design: section 1 and its table.)
    Item 4 consumes the query.
 3.5 **Existing writers.** `record_dispute_lesson`, send-backs, quick-fix
    escalations and incidents fill `origin_phase`, `platform` and
-   `context_version` where they know them.
+   `context_version` where they know them. Send-backs use the target
+   phase and the sending turn's stamped launch. Quick-fix escalations
+   use the quick-fix role and its own launch. Tool incidents use the first
+   sighting's phase when recorded and the linked request's launch when
+   present. Resolution keeps that evidence.
 
 **Tests.** A scripted stay with a fixer regression, a reviewer miss, a
 rejected finding and an upheld one produces exactly the table's rows;

@@ -126,6 +126,32 @@ pub fn note_rubber_stamps(conn: &Connection, answered: Uuid) -> Result<()> {
     Ok(())
 }
 
+fn session_attribution(
+    conn: &Connection,
+    conversation: Option<Uuid>,
+    max_seq: Option<i64>,
+    at: i64,
+) -> Result<Attribution> {
+    let Some(id) = conversation else { return Ok(Attribution::default()) };
+    let context = conn.query_row(
+        "SELECT v.platform, NULLIF(v.model, ''), t.context_version
+         FROM conversation_turns t LEFT JOIN context_versions v ON v.hash = t.context_version
+         WHERE t.conversation_id = ?1 AND t.context_version IS NOT NULL
+           AND (?2 IS NULL OR t.seq <= ?2) AND t.created_at <= ?3
+         ORDER BY t.seq DESC LIMIT 1",
+        params![uuid_to_blob(id), max_seq, at],
+        |row| Ok(Attribution { platform: row.get(0)?, model: row.get(1)?,
+            context_version: row.get(2)?, ..Default::default() }),
+    ).optional()?;
+    if let Some(context) = context {
+        return Ok(context);
+    }
+    let conversation = crate::conversation::ConversationRepo::new(conn).get(id)?;
+    Ok(conversation.filter(|c| c.updated_at <= at).map(|c| Attribution {
+        platform: c.platform, model: c.model, ..Default::default()
+    }).unwrap_or_default())
+}
+
 fn send_back_key(id: Uuid) -> String {
     format!("send_back:{}", id.simple())
 }
@@ -170,6 +196,8 @@ pub fn record_dispute_lesson(conn: &Connection, row: &crate::send_back::SendBack
     let target = role_doc_target(&row.to_state);
     match by_event(conn, &key)? {
         None => {
+            let mut attribution = session_attribution(conn, row.conversation_id, Some(row.turn_seq), row.created_at)?;
+            attribution.origin_phase = Some(row.to_state.clone());
             record_once(
                 conn,
                 &NewLesson {
@@ -180,6 +208,7 @@ pub fn record_dispute_lesson(conn: &Connection, row: &crate::send_back::SendBack
                     category: category.to_string(),
                     target,
                     summary,
+                    attribution,
                     ..Default::default()
                 },
                 &key,
@@ -190,8 +219,9 @@ pub fn record_dispute_lesson(conn: &Connection, row: &crate::send_back::SendBack
         Some(found) => {
             if found.summary != summary || found.category != category {
                 conn.execute(
-                    "UPDATE improvement_lessons SET category = ?2, summary = ?3, target = ?4, updated_at = ?5 WHERE id = ?1",
-                    params![uuid_to_blob(found.id), category, summary, target, now_ms()],
+                    "UPDATE improvement_lessons SET category = ?2, summary = ?3, target = ?4, updated_at = ?5,
+                         origin_phase = COALESCE(origin_phase, ?6) WHERE id = ?1",
+                    params![uuid_to_blob(found.id), category, summary, target, now_ms(), row.to_state],
                 )?;
             }
         }
@@ -204,6 +234,8 @@ pub fn record_dispute_lesson(conn: &Connection, row: &crate::send_back::SendBack
 /// quick-fix guidance, the check's configuration or tod's mechanics could be
 /// better. Once per attempt.
 pub fn record_quick_fix_escalation(conn: &Connection, fix: &crate::quick_fixes::QuickFix) -> Result<()> {
+    let mut attribution = session_attribution(conn, fix.conversation_id, None, fix.finished_at.unwrap_or_else(now_ms))?;
+    attribution.origin_phase = Some("quick_fix".into());
     let notes = fix.notes.trim();
     let summary = format!(
         "The quick fix of `{}` ({} turn(s), in `{}`) did not make it pass and escalated to the Fix protocol.{}",
@@ -221,6 +253,7 @@ pub fn record_quick_fix_escalation(conn: &Connection, fix: &crate::quick_fixes::
             category: CATEGORY_APP_SHOULD_HANDLE.to_string(),
             target: format!("quick fix guidance (surface/quick-fix.md), or skip rung 1 for the check `{}`", fix.check_name),
             summary,
+            attribution,
             ..Default::default()
         },
         &format!("ladder:quick_fix:{}", fix.id.simple()),
@@ -266,6 +299,10 @@ fn clip(text: &str, chars: usize) -> String {
     out
 }
 
+fn incident_key(incident: Uuid, phase: &str) -> String {
+    format!("incident:{}:{phase}", incident.simple())
+}
+
 /// An incident of kind `tool_broken` (`tod-cli` or a shim fails with one
 /// message) opened or resolved: a tod bug candidate. `node` is the node that
 /// met it first (the lesson belongs to it); `phase` is `"opened"` or
@@ -279,6 +316,9 @@ pub fn record_tool_incident(
     phase: &str,
     nodes: usize,
 ) -> Result<()> {
+    let opened = if phase == "opened" { None } else { by_event(conn, &incident_key(incident, "opened"))? };
+    let mut attribution = opened.as_ref().map(|lesson| lesson.attribution.clone()).unwrap_or_default();
+    attribution.cause = Some("tool_friction".into());
     let text = match phase {
         "opened" => format!(
             "A tool tod runs broke on {nodes} node(s) at once: {summary} (signature `{signature}`). A tod bug candidate."
@@ -293,12 +333,43 @@ pub fn record_tool_incident(
             node_id: node,
             source: SOURCE_INCIDENT.to_string(),
             incident_id: Some(incident),
+            conversation_id: opened.and_then(|lesson| lesson.conversation_id),
+            attribution,
             category: CATEGORY_APP_SHOULD_HANDLE.to_string(),
             target: "tod code: tod-cli or the shims (a tool_broken incident)".to_string(),
             summary: text,
             ..Default::default()
         },
-        &format!("incident:{}:{phase}", incident.simple()),
+        &incident_key(incident, phase),
+    )?;
+    Ok(())
+}
+
+/// Add evidence the opening sighting had. The incident can outlive its
+/// original phase and conversation, so resolution reuses this evidence.
+pub(crate) fn stamp_tool_incident_opening(
+    conn: &Connection,
+    incident: Uuid,
+    node: Uuid,
+    at: i64,
+    decision: Option<Uuid>,
+) -> Result<()> {
+    let conversation = match decision {
+        Some(id) => crate::decisions::DecisionRepo::new(conn).get(id)?.and_then(|d| d.conversation_id),
+        None => None,
+    };
+    let context = session_attribution(conn, conversation, None, at)?;
+    let phase: Option<String> = conn.query_row(
+        "SELECT phase FROM node_timeline
+         WHERE node_id = ?1 AND kind = 'phase' AND at <= ?2 ORDER BY at DESC, rowid DESC LIMIT 1",
+        params![uuid_to_blob(node), at],
+        |row| row.get(0),
+    ).optional()?;
+    conn.execute(
+        "UPDATE improvement_lessons SET origin_phase = ?2, platform = ?3, model = ?4, context_version = ?5,
+                 conversation_id = ?6, updated_at = ?7 WHERE event_key = ?1",
+        params![incident_key(incident, "opened"), phase, context.platform, context.model,
+                context.context_version, conversation.map(uuid_to_blob), now_ms()],
     )?;
     Ok(())
 }
