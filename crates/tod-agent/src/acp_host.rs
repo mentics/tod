@@ -248,7 +248,11 @@ pub fn spawn_acp_process(
 
     let use_subcommand = host.uses_acp_subcommand(agent_bin);
     let subcommand = "acp";
-    let mut command = if agent_bin
+    let mut command = if host == AcpHost::OpenAi && std::env::var_os("TOD_SANDBOX").is_some() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", crate::codex_adapter::CLOUD_AUTH_SCRIPT, "tod-codex", "acp"]).arg(agent_bin);
+        cmd
+    } else if agent_bin
         .extension()
         .is_some_and(|ext| ext == "cmd" || ext == "bat")
     {
@@ -415,7 +419,14 @@ pub fn spawn_acp_in_sandbox(
     } else {
         Vec::new()
     };
-    let mut command = launch.agent_command(agent_bin, &args, env);
+    let mut command = if host == AcpHost::OpenAi {
+        let mut wrapped = ["-c", crate::codex_adapter::CLOUD_AUTH_SCRIPT, "tod-codex", "acp", agent_bin]
+            .map(str::to_string).to_vec();
+        wrapped.extend(args);
+        launch.agent_command("sh", &wrapped, env)
+    } else {
+        launch.agent_command(agent_bin, &args, env)
+    };
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

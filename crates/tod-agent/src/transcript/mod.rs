@@ -9,6 +9,7 @@
 //! happened — and an empty thought is dropped.
 
 mod claude;
+mod codex;
 mod cursor;
 
 use serde::{Deserialize, Serialize};
@@ -77,7 +78,8 @@ pub fn read_transcript(
     agent_session_id: &str,
 ) -> anyhow::Result<Option<TranscriptRead>> {
     match platform {
-        AgentPlatform::OpenAi | AgentPlatform::Google => Ok(None),
+        AgentPlatform::Google => Ok(None),
+        AgentPlatform::OpenAi => codex_rollout_path(agent_session_id).as_deref().map(read_codex_rollout).transpose(),
         AgentPlatform::Claude => match crate::run_state::claude_config_dir() {
             Some(dir) => claude::read(&dir, agent_session_id),
             None => Ok(None),
@@ -95,10 +97,25 @@ pub fn read_transcript(
 /// then reads as new. `None` when there is no record to check.
 pub fn transcript_fingerprint(platform: AgentPlatform, agent_session_id: &str) -> Option<String> {
     match platform {
-        AgentPlatform::OpenAi | AgentPlatform::Google => None,
+        AgentPlatform::Google => None,
+        AgentPlatform::OpenAi => codex_rollout_fingerprint(&codex_rollout_path(agent_session_id)?),
         AgentPlatform::Claude => crate::run_state::claude_transcript_fingerprint(agent_session_id),
         AgentPlatform::Cursor => cursor::fingerprint(&cursor::config_dir()?, agent_session_id),
     }
+}
+
+pub fn codex_rollout_path(session: &str) -> Option<std::path::PathBuf> {
+    crate::codex_rollout::find(&crate::codex_rollout::home()?, session)
+}
+
+pub fn read_codex_rollout(path: &std::path::Path) -> anyhow::Result<TranscriptRead> {
+    codex::read(path)
+}
+
+pub fn codex_rollout_fingerprint(path: &std::path::Path) -> Option<String> {
+    let meta = path.metadata().ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{}:{}", meta.len(), modified.as_nanos()))
 }
 
 /// A tool call's title from its name and arguments: what it acted on, where

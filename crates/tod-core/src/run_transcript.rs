@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use tod_agent::{
     AgentPlatform, FormatProblem, TokenUsage, Transcript, TranscriptRead, read_transcript,
-    transcript_fingerprint,
+    codex_rollout_fingerprint, codex_rollout_path, read_codex_rollout, transcript_fingerprint,
 };
 use tod_store::fleet::{AgentRun, AgentSession, FleetMutation, FleetStore};
 use tokio::sync::broadcast::error::RecvError;
@@ -35,6 +35,42 @@ use tokio::sync::broadcast::error::RecvError;
 /// How often every run is checked again while the app stays open, for
 /// sessions continued outside it.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Choose the newest rollout across the host and the node's retained copy.
+fn codex_path(fleet: &FleetStore, node: Option<&str>, session: &str) -> Option<std::path::PathBuf> {
+    let local = codex_rollout_path(session);
+    let mirror = node.and_then(|node| tod_store::fleet::session_log::codex_mirror_path(fleet.paths().root(), node, session));
+    local.into_iter().chain(mirror).max_by_key(|path| path.metadata().map(|meta| meta.len()).unwrap_or(0))
+}
+
+fn session_node(fleet: &FleetStore, session: &AgentSession) -> Option<String> {
+    let key = session.session_key.as_deref()?;
+    let Some(id) = key.strip_prefix("conversation-") else {
+        return fleet.get_run(key).ok()?.map(|run| run.node_id);
+    };
+    let id = id.parse().ok()?;
+    let conversation = fleet
+        .read(|conn| tod_store::conversation::ConversationRepo::new(conn).get(id))
+        .ok()??;
+    conversation.focus.node_id().map(|id| id.to_string())
+}
+
+fn fingerprint(fleet: &FleetStore, node: Option<&str>, platform: AgentPlatform, id: &str) -> Option<String> {
+    match platform {
+        AgentPlatform::OpenAi => codex_rollout_fingerprint(&codex_path(fleet, node, id)?),
+        _ => transcript_fingerprint(platform, id),
+    }
+}
+
+pub(crate) fn read_session(fleet: &FleetStore, node: Option<&str>, platform: AgentPlatform, id: &str) -> Result<(Option<String>, Option<TranscriptRead>)> {
+    match platform {
+        AgentPlatform::OpenAi => {
+            let Some(path) = codex_path(fleet, node, id) else { return Ok((None, None)) };
+            Ok((codex_rollout_fingerprint(&path), Some(read_codex_rollout(&path)?)))
+        }
+        _ => Ok((transcript_fingerprint(platform, id), read_transcript(platform, id)?)),
+    }
+}
 
 /// The transcript stored on `run`, if it has one in the current form.
 pub fn stored(run: &AgentRun) -> Option<Transcript> {
@@ -49,7 +85,7 @@ pub fn stored(run: &AgentRun) -> Option<Transcript> {
 ///
 /// Reads the platform's record for the fingerprint, so call it off the UI
 /// thread.
-pub fn needs_capture(run: &AgentRun) -> bool {
+pub fn needs_capture(fleet: &FleetStore, run: &AgentRun) -> bool {
     let Some(session_id) = run.agent_session_id.as_deref() else {
         return false;
     };
@@ -62,7 +98,7 @@ pub fn needs_capture(run: &AgentRun) -> bool {
     let Some(stored) = stored(run) else {
         return true;
     };
-    transcript_fingerprint(platform, session_id).is_some_and(|now| {
+    fingerprint(fleet, Some(&run.node_id), platform, session_id).is_some_and(|now| {
         !stored.usage_read || run.transcript_fingerprint.as_deref() != Some(now.as_str())
     })
 }
@@ -81,8 +117,8 @@ pub fn capture(fleet: &FleetStore, run: &AgentRun) -> Result<Option<TranscriptRe
     else {
         return Ok(None);
     };
-    let fingerprint = transcript_fingerprint(platform, session_id);
-    let Some(read) = read_transcript(platform, session_id)? else {
+    let (fingerprint, read) = read_session(fleet, Some(&run.node_id), platform, session_id)?;
+    let Some(read) = read else {
         return Ok(None);
     };
     for problem in &read.problems {
@@ -106,14 +142,14 @@ pub fn capture(fleet: &FleetStore, run: &AgentRun) -> Result<Option<TranscriptRe
 pub fn session_platforms(session: &AgentSession) -> Vec<AgentPlatform> {
     match session.platform.as_deref().and_then(tod_store::parse_platform) {
         Some(platform) => vec![platform],
-        None => vec![AgentPlatform::Claude, AgentPlatform::Cursor],
+        None => vec![AgentPlatform::Claude, AgentPlatform::Cursor, AgentPlatform::OpenAi],
     }
 }
 
 /// Whether `session`'s transcript should be read: nothing usable is stored,
 /// or the session has moved on since it was. Reads the platform's record for
 /// the fingerprint, so call it off the UI thread.
-pub fn session_needs_capture(session: &AgentSession) -> bool {
+pub fn session_needs_capture(fleet: &FleetStore, session: &AgentSession) -> bool {
     let stored = session
         .cached_transcript
         .as_deref()
@@ -124,7 +160,8 @@ pub fn session_needs_capture(session: &AgentSession) -> bool {
     // One stored before usage was is read again while the platform still
     // has the record to read it from.
     session_platforms(session).into_iter().any(|platform| {
-        transcript_fingerprint(platform, &session.agent_session_id).is_some_and(|now| {
+        let node = if platform == AgentPlatform::OpenAi { session_node(fleet, session) } else { None };
+        fingerprint(fleet, node.as_deref(), platform, &session.agent_session_id).is_some_and(|now| {
             !stored.usage_read || session.transcript_fingerprint.as_deref() != Some(now.as_str())
         })
     })
@@ -145,9 +182,10 @@ pub fn usage_for_key(fleet: &FleetStore, session_key: &str) -> Option<TokenUsage
     let mut total: Option<TokenUsage> = None;
     for session in &sessions {
         let usage = session_platforms(session).into_iter().find_map(|platform| {
-            read_transcript(platform, &session.agent_session_id)
+            let node = if platform == AgentPlatform::OpenAi { session_node(fleet, session) } else { None };
+            read_session(fleet, node.as_deref(), platform, &session.agent_session_id)
                 .ok()
-                .flatten()
+                .and_then(|(_, read)| read)
                 .and_then(|read| read.transcript.usage)
         });
         if let Some(usage) = usage {
@@ -165,8 +203,9 @@ pub fn session_capture(
 ) -> Result<Option<(AgentPlatform, TranscriptRead)>> {
     for platform in session_platforms(session) {
         let id = &session.agent_session_id;
-        let fingerprint = transcript_fingerprint(platform, id);
-        let Some(read) = read_transcript(platform, id)? else {
+        let node = if platform == AgentPlatform::OpenAi { session_node(fleet, session) } else { None };
+        let (fingerprint, read) = read_session(fleet, node.as_deref(), platform, id)?;
+        let Some(read) = read else {
             continue;
         };
         for problem in &read.problems {
@@ -186,6 +225,25 @@ pub fn session_capture(
         return Ok(Some((platform, read)));
     }
     Ok(None)
+}
+
+/// Refresh the selected session in the transcript window. A cloud mirror
+/// failure still allows a retained local copy to be read.
+pub fn refresh_session(fleet: &FleetStore, session: &AgentSession) -> Result<Option<(AgentPlatform, TranscriptRead)>> {
+    if session_platforms(session).contains(&AgentPlatform::OpenAi)
+        && let Some(node) = session_node(fleet, session)
+        && let Err(err) = crate::cloud_sync::keep_cloud_codex_rollout(fleet, &node, &session.agent_session_id)
+    {
+        if codex_path(fleet, Some(&node), &session.agent_session_id).is_none() && session.cached_transcript.is_none() {
+            return Err(err);
+        }
+        tracing::warn!("refreshing cloud transcript: {err:#}");
+    }
+    if session_needs_capture(fleet, session) {
+        session_capture(fleet, session)
+    } else {
+        Ok(None)
+    }
 }
 
 /// What a capture met in a platform's record that the reader does not know.
@@ -294,7 +352,7 @@ fn sweep_sessions(fleet: &FleetStore, report: &mut impl FnMut(AgentPlatform, Vec
         }
     };
     for session in &sessions {
-        if !session_needs_capture(session) {
+        if !session_needs_capture(fleet, session) {
             continue;
         }
         match session_capture(fleet, session) {
@@ -327,7 +385,7 @@ fn capture_if_needed(
     run: &AgentRun,
     report: &mut impl FnMut(&AgentRun, Vec<FormatProblem>),
 ) {
-    if !needs_capture(run) {
+    if !needs_capture(fleet, run) {
         return;
     }
     match capture(fleet, run) {
@@ -453,7 +511,7 @@ mod tests {
         );
         assert_eq!(transcript.turns[1].text(), "Hello.");
         assert_eq!(run.transcript_fingerprint.as_deref(), Some("u2"));
-        assert!(!needs_capture(&run), "current once captured");
+        assert!(!needs_capture(&fleet, &run), "current once captured");
         assert!(notices.try_recv().is_err(), "nothing unexpected in the log");
 
         // The session goes on, in a form the reader does not know.
@@ -463,7 +521,7 @@ mod tests {
 {\"type\":\"telepathy\",\"uuid\":\"u3\"}
 ");
         std::fs::write(&log, text).unwrap();
-        assert!(needs_capture(&run));
+        assert!(needs_capture(&fleet, &run));
         let read = capture(&fleet, &run).unwrap().unwrap();
         fleet.writer().flush().unwrap();
         let run = fleet.get_run(&run_id).unwrap().unwrap();
@@ -477,7 +535,7 @@ mod tests {
         );
         assert_eq!(stored(&run).unwrap().turns.len(), 2, "what it could read is kept");
         assert_eq!(run.transcript_fingerprint, None);
-        assert!(needs_capture(&run), "read again until the reader knows the format");
+        assert!(needs_capture(&fleet, &run), "read again until the reader knows the format");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

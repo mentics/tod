@@ -252,6 +252,7 @@ pub fn continue_in_terminal<T: 'static>(
             if let Some(id) = conversation_id {
                 release_session(&mut SharedAgentAccess(&agent), id);
             }
+            handoff.prepare_session(&fleet)?;
             progress("Starting the terminal…");
             open_terminal_command(
                 &fleet,

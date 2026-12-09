@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 use std::sync::RwLock;
 use std::time::Duration;
 
+pub const CLOUD_AUTH_SCRIPT: &str = include_str!("../../../assets/agent/codex-cloud-auth.sh");
+
 pub(crate) const INSTALL_SCRIPT: &str = include_str!("../../../assets/agent/codex-adapter.sh");
 /// [`INSTALL_SCRIPT`] for the Claude adapter (`claude-agent-acp`), installed
 /// into `tod/adapters/claude-agent-acp` in the environment's data directory.
@@ -162,6 +164,53 @@ pub(crate) fn login_command(remote: bool) -> String {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn managed_cloud_auth_uses_a_placeholder_and_preserves_manual_login() {
+        let dir = tod_test_util::scratch_dir(format!("codex-managed-auth-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("codex-cloud-api");
+        let subscription = dir.join("codex-cloud-subscription");
+        let script = CLOUD_AUTH_SCRIPT
+            .replace("/opt/tod/codex-cloud-api", marker.to_str().unwrap())
+            .replace("/opt/tod/codex-cloud-subscription", subscription.to_str().unwrap());
+        let run = |mode: &str, args: &[&str], config: &str| {
+            let output = std::process::Command::new("sh")
+                .args(["-c", &script, "tod-codex", mode]).args(args)
+                .env_remove("TOD_CODEX_PROXY_KEY")
+                .env("OPENAI_API_KEY", "sk-fixture-api-key")
+                .env("CODEX_CONFIG", config)
+                .output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let print = ["sh", "-c", r#"printf '%s:%s' "${TOD_CODEX_PROXY_KEY:-missing}" "$CODEX_CONFIG""#];
+        let existing = r#"{"web_search":"disabled"}"#;
+        assert_eq!(run("acp", &print, existing), r#"missing:{"web_search":"disabled"}"#);
+        std::fs::write(&marker, "").unwrap();
+        let acp = run("acp", &print, "");
+        assert!(acp.starts_with("sk-tod-placeholder-injected-by-proxy:"));
+        assert!(acp.contains(r#""base_url":"https://api.openai.com/v1""#));
+        if std::process::Command::new("node").arg("--version").output().is_ok_and(|out| out.status.success()) {
+            assert!(run("acp", &print, existing).contains(r#""web_search":"disabled""#));
+        }
+        let cli = run("cli", &["/bin/echo", "resume", "thread-id"], "");
+        assert!(cli.contains(r#"model_provider="tod-openai""#));
+        assert!(cli.ends_with("resume thread-id\n"));
+        std::fs::write(&subscription, "").unwrap();
+        let result = run("acp", &["sh", "-c", r#"printf '%s:%s:%s' "$CODEX_ACCESS_TOKEN" "${OPENAI_API_KEY:-unset}" "$CODEX_CONFIG""#], "");
+        assert!(result.starts_with("at-tod-subscription-placeholder-injected-by-proxy:unset:"));
+        assert!(result.contains(r#""forced_login_method":"chatgpt""#));
+        assert!(!result.contains("tod-openai"));
+        let cli = run("cli", &["/bin/echo", "resume", "thread-id"], "");
+        assert!(cli.contains(r#"forced_login_method="chatgpt""#));
+        assert!(cli.ends_with("resume thread-id\n"));
+        std::fs::remove_file(&subscription).unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        assert_eq!(run("acp", &print, existing), r#"missing:{"web_search":"disabled"}"#);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     use super::*;
     use std::fs::{self, File, FileTimes};
     use std::os::unix::fs::PermissionsExt;

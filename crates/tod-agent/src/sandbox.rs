@@ -146,7 +146,7 @@ impl SandboxLaunch {
         Ok(stdout)
     }
 
-    pub(crate) fn codex_adapter(&self) -> Result<String> {
+    pub fn codex_adapter(&self) -> Result<String> {
         let mut command = self.launcher_command();
         command.args(["exec", &self.sandbox, "--", "sh", "-lc", crate::codex_adapter::INSTALL_SCRIPT]);
         crate::codex_adapter::installed_path(command, &format!("cloud sandbox `{}`", self.sandbox))

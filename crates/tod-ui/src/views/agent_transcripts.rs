@@ -654,13 +654,9 @@ impl AgentTranscriptsView {
         let fleet = self.fleet.clone();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let result = if run_transcript::session_needs_capture(&session) {
-                run_transcript::session_capture(&fleet, &session)
-                    .map(|read| read.map(|(_, read)| read))
-                    .map_err(|err| format!("{err:#}"))
-            } else {
-                Ok(None)
-            };
+            let result = run_transcript::refresh_session(&fleet, &session)
+                .map(|read| read.map(|(_, read)| read))
+                .map_err(|err| format!("{err:#}"));
             let _ = tx.send_blocking(result);
         });
         cx.spawn(async move |this, cx| {

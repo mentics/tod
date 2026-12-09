@@ -1310,12 +1310,57 @@ pub fn refresh_sandbox_proxy(
     force: bool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<SandboxRefresh> {
+    refresh_sandbox_proxy_with(fleet, node_id, force, true, progress)
+}
+
+/// Rotate managed credentials on the node VMs currently recorded by this
+/// fleet. A legacy VM that needs recreation is handled at its next launch.
+pub fn rotate_cloud_codex_credentials(fleet: &FleetStore) -> Result<usize> {
+    let locations = fleet.read(|conn| FilesLocationRepo::new(conn).list_all())?;
+    let mut updated = 0;
+    let mut errors = Vec::new();
+    for location in locations.iter().filter(|location| location.sandbox().is_some()) {
+        match refresh_sandbox_proxy_with(fleet, &location.node_id, false, false, &mut |_| {}) {
+            Ok(SandboxRefresh::Updated(_)) => updated += 1,
+            Ok(SandboxRefresh::NeedsConfirmation(reason)) => errors.push(reason),
+            Ok(_) => {}
+            Err(err) => errors.push(format!("{}: {err:#}", location.describe())),
+        }
+    }
+    anyhow::ensure!(errors.is_empty(), "updated {updated} sandbox(es); {}", errors.join("; "));
+    Ok(updated)
+}
+
+/// Remove only TOD's managed cached sign-in from currently recorded nodes.
+pub fn clear_cloud_codex_cached_sign_in(fleet: &FleetStore) -> Result<()> {
+    let locations = fleet.read(|conn| FilesLocationRepo::new(conn).list_all())?;
+    let mut errors = Vec::new();
+    for location in &locations {
+        if let Some(sandbox) = location.sandbox()
+            && let Err(err) = super::codex_cloud_auth::clear(fleet.paths().root(), &location.node_id, sandbox)
+        {
+            errors.push(format!("{sandbox}: {err:#}"));
+        }
+    }
+    anyhow::ensure!(errors.is_empty(), "Could not clear the cached Codex sign-in on {}", errors.join(", "));
+    Ok(())
+}
+
+fn refresh_sandbox_proxy_with(
+    fleet: &FleetStore,
+    node_id: &str,
+    force: bool,
+    recreate: bool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<SandboxRefresh> {
     let Some(location) = node_location(fleet, node_id)? else {
         return Ok(SandboxRefresh::NotNeeded);
     };
     let Some(name) = location.sandbox().map(str::to_string) else {
         return Ok(SandboxRefresh::NotNeeded);
     };
+    let lock = node_lock(node_id);
+    let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut sandboxes = Sandboxes::load(fleet.paths().root())?;
     let bx = sandboxes.blaxel()?;
     let Some(info) = bx.get_waiting_not_ready(&name, tod_sandbox::blaxel::NOT_READY_WAIT)? else {
@@ -1332,11 +1377,13 @@ pub fn refresh_sandbox_proxy(
     let orchestrator = orchestrator_of(&mut sandboxes, &bx)?;
     let rules = tod_sandbox::node::proxy_rules(&creds, &orchestrator.host, sandboxes.claude_token_via());
     let fingerprint = tod_sandbox::node::rules_fingerprint(&rules);
+    let url = info.url.as_deref().with_context(|| format!("sandbox {name} has no URL"))?;
     if info.label(tod_sandbox::node::CREDS_LABEL) == Some(fingerprint.as_str()) {
+        // Retry the VM-side mode change if a previous proxy update succeeded
+        // but the relay or process API was temporarily unavailable.
+        tod_sandbox::node::sync_codex_auth(&bx, url, &creds)?;
         return Ok(SandboxRefresh::NotNeeded);
     }
-    let lock = node_lock(node_id);
-    let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // A sandbox made with a proxy takes new rules in place; one made without
     // cannot get a proxy at all, so only that one is made again.
     let has_proxy = bx
@@ -1354,7 +1401,13 @@ pub fn refresh_sandbox_proxy(
             ],
         )
         .with_context(|| format!("update sandbox {name}'s proxy"))?;
+        tod_sandbox::node::sync_codex_auth(&bx, url, &creds)?;
         return Ok(SandboxRefresh::Updated(name));
+    }
+    if !recreate {
+        return Ok(SandboxRefresh::NeedsConfirmation(format!(
+            "{name} needs VM replacement to receive the new credentials"
+        )));
     }
     // The erroring lookup, not `FilesLocation::directory` (None for an empty
     // `repo`): a location with no directory cannot be checked, so it is
@@ -1391,9 +1444,8 @@ pub fn refresh_sandbox_proxy(
     // Its agent's session logs outlive it: the new sandbox gets them back
     // ([`make_sandbox`]), so the conversation resumes the same session.
     progress(&format!("saving {name}'s agent session logs…"));
-    if let Err(err) = super::session_log::pull_node(fleet.paths().root(), node_id, &name) {
-        progress(&format!("warning: the session logs were not saved ({err:#}); the conversation starts a new session"));
-    }
+    super::session_log::pull_node_for_fleet(fleet, node_id, &name)
+        .with_context(|| format!("save {name}'s agent sessions before replacing it"))?;
     progress(&format!("deleting {name} to give it the node's credentials…"));
     sandboxes.delete(&bx, &cleared).with_context(|| format!("delete sandbox {name}"))?;
     // Not-ready answers during the deletion are waited out; the location is
@@ -1938,6 +1990,9 @@ fn make_sandbox_once(
             // below reach the sandbox through it.
             node::start_relay(&bx, &url, &supervisor_env)?;
         }
+        node::sync_codex_auth(&bx, &url, &creds)?;
+        super::codex_cloud_auth::sync(&root, node_id, &name)
+            .context("copy this computer's Codex sign-in to the node VM")?;
         // A fork is "deployed" before its proxy rules and environment are in
         // effect; the checkout needs both.
         let health = |expected_manifest| health_spec(&name, node_id, &repo.url, expected_manifest, delays);
@@ -2062,7 +2117,7 @@ fn make_sandbox_once(
         }
     };
     // A sandbox replacing one (a changed credential, a lost sandbox) gets the
-    // agent's session logs back where Claude resumes from, so the
+    // agent's session logs back where the provider resumes from, so the
     // conversation's recorded session id resumes the same session. Without
     // them it falls back to a fresh session (rotation).
     match super::session_log::restore_node_with(&root, node_id, &name, progress) {
@@ -2253,7 +2308,7 @@ pub fn retire_unusable_sandbox(fleet: &FleetStore, node_id: &str, progress: &mut
         return Ok(Retired::Current(name));
     }
     progress("Upgrading the node's sandbox so it can run its autopilot…");
-    super::session_log::pull_node(&root, node_id, &name)
+    super::session_log::pull_node_for_fleet(fleet, node_id, &name)
         .with_context(|| format!("save {name}'s agent session logs; nothing was deleted"))?;
     let cleared = secure_sandbox_commits(Some(&info), &name, location.as_ref(), Uncommitted::Checkpoint(node_id))?;
     super::node_checkpoint::checkpoint_node(fleet, node_id)
@@ -3457,6 +3512,11 @@ pub fn remove_location(
                 );
             } else {
                 push_branches(&dir).with_context(|| format!("{} was kept", location.describe()))?;
+            }
+            if let Some(name) = location.sandbox() {
+                progress(&format!("saving {name}'s agent sessions…"));
+                super::session_log::keep_node_sessions(fleet, node_id, name)
+                    .with_context(|| format!("{} was kept", location.describe()))?;
             }
             if location.sandbox().is_some() {
                 // Clean and pushed: nothing a checkpoint holds is wanted.

@@ -10,6 +10,7 @@ pub mod agent_launch;
 pub mod agent_traffic;
 pub mod claude_adapter;
 pub mod codex_adapter;
+pub mod codex_rollout;
 mod cursor_acp;
 pub mod devcontainer;
 pub mod exit_diagnosis;
@@ -51,8 +52,8 @@ pub use provider::{
 pub use reply::ReplyPart;
 pub use routing::RoutingAgentProvider;
 pub use transcript::{
-    FormatProblem, Transcript, TranscriptRead, TranscriptTurn, read_transcript,
-    transcript_fingerprint,
+    FormatProblem, Transcript, TranscriptRead, TranscriptTurn, codex_rollout_fingerprint,
+    codex_rollout_path, read_codex_rollout, read_transcript, transcript_fingerprint,
 };
 pub use usage::{Cost, TokenCounts, TokenUsage};
 

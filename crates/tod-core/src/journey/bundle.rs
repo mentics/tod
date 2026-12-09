@@ -384,11 +384,12 @@ fn resolve_conversation(
                 withheld_placeholder()
             } else {
                 let platform = conversation.as_ref().and_then(|c| parse_platform(c.platform.as_deref()));
+                let node = conversation.as_ref().and_then(|c| c.focus.node_id()).map(|id| id.to_string());
                 match platform {
                     None => Resolution::Missing,
-                    Some(platform) => match tod_agent::read_transcript(platform, session_id) {
-                        Ok(Some(read)) => found_json(&read.transcript)?,
-                        Ok(None) | Err(_) => Resolution::Missing,
+                    Some(platform) => match crate::run_transcript::read_session(store, node.as_deref(), platform, session_id) {
+                        Ok((_, Some(read))) => found_json(&read.transcript)?,
+                        Ok((_, None)) | Err(_) => Resolution::Missing,
                     },
                 }
             }

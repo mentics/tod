@@ -1300,6 +1300,8 @@ impl SandboxBackend for BlaxelBackend {
             info.as_ref(),
             if force { tod_store::fleet::provision::Uncommitted::Discard } else { tod_store::fleet::provision::Uncommitted::Checkpoint(node_id) },
         )?);
+        tod_store::fleet::session_log::keep_node_sessions(fleet, node_id, name)
+            .with_context(|| format!("save {name}'s agent sessions; nothing was deleted"))?;
         Ok(())
     }
 

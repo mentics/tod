@@ -239,6 +239,63 @@ pub fn cloud_node(fleet: &FleetStore, node_id: &str) -> Option<CloudNode> {
     fleet.read(|conn| tod_store::cloud_nodes::get(conn, node)).ok()?.map(CloudNode::from)
 }
 
+/// Refresh a supervised node's retained Codex transcript without waking
+/// the node's VM. Agent Drive is preferred, with the orchestrator as fallback.
+pub(crate) fn keep_cloud_codex_rollout(fleet: &FleetStore, node: &str, session: &str) -> Result<()> {
+    let Some(record) = cloud_node(fleet, node) else { return Ok(()) };
+    if uuid::Uuid::parse_str(session).is_err() {
+        return Ok(());
+    }
+    let root = fleet.paths().root();
+    let held = tod_store::fleet::session_log::codex_mirror_path(root, node, session)
+        .and_then(|path| path.metadata().ok()).map_or(0, |meta| meta.len());
+    let matches = |name: &str| name.split_once("__").is_some_and(|(project, id)| {
+        id == session && tod_agent::codex_rollout::relative_path(project, id).is_some()
+    });
+    let keep = |name: &str, bytes: &[u8]| {
+        tod_store::fleet::session_log::keep_codex_copy(root, node, name, bytes)
+    };
+    let from_drive = || -> Result<bool> {
+        let bx = tod_store::fleet::sandbox::Sandboxes::load(root)?.blaxel()?;
+        let Some(drive) = tod_sandbox::drive::DriveReader::open(&bx)? else { return Ok(false) };
+        let logs = drive.list(&record.user, node)?;
+        let Some(log) = logs.iter().filter(|log| matches(&log.name)).max_by_key(|log| log.size) else {
+            return Ok(false);
+        };
+        if log.size <= held {
+            return Ok(true);
+        }
+        let Some(bytes) = drive.read(&record.user, node, &log.name, 0)? else { return Ok(false) };
+        keep(&log.name, &bytes)?;
+        Ok(true)
+    };
+    match from_drive() {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(err) => tracing::debug!("could not read the Codex transcript from Agent Drive: {err:#}"),
+    }
+    let (orchestrator, _) = resolve(root)?;
+    let base = format!("nodes/{node}/transcripts");
+    let listing = orchestrator.get_json(&record.user, &base)?;
+    let logs = listing["transcripts"].as_array().into_iter().flatten().filter_map(|log| {
+        let name = log["name"].as_str()?;
+        let size = log["size"].as_u64()?;
+        matches(name).then_some((name, size))
+    });
+    let Some((name, _)) = logs.filter(|(_, size)| *size > held).max_by_key(|(_, size)| *size) else {
+        return Ok(());
+    };
+    let url = orchestrator.url(&record.user, &format!("{base}/{name}"));
+    let mut response = orchestrator.auth(orchestrator.agent.get(&url)).call()?;
+    if response.status().as_u16() != 404 {
+        anyhow::ensure!(response.status().is_success(), "orchestrator transcript fetch: {}", response.status());
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut response.body_mut().as_reader(), &mut bytes)?;
+        keep(name, &bytes)?;
+    }
+    Ok(())
+}
+
 /// What the app knows of a cloud node's supervisor, for the places that show
 /// a cloud node's transcript or status.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1819,6 +1876,11 @@ pub fn ensure_supervisor(
         }
     }
 
+    if !made_now && (uses_codex || settings.agent_provider_order.as_deref()
+        .is_none_or(|order| order.contains(&tod_agent::AgentPlatform::OpenAi)))
+    {
+        tod_store::fleet::codex_cloud_auth::sync(root, node_id, &name)?;
+    }
     if uses_codex {
         node::ensure_codex_adapter(&bx, &url, progress)?;
     } else if settings.agent_provider_order.as_deref()
@@ -2462,8 +2524,18 @@ fn wake_node_requesting_inner(fleet: &FleetStore, root: &Path, node_id: &str, ki
         &mut wake_progress,
     )
     .with_context(|| format!("not waking {node_id}'s supervisor"))?;
-    if supervisor_uses_codex(fleet, root, node_id)? {
-        tod_sandbox::node::ensure_codex_adapter(&bx, &url, &mut wake_progress)?;
+    if !stops {
+        let settings = tod_store::TodSettings::load_for_fleet(
+            &tod_store::TodPaths::at(root).settings_path(), fleet.paths().root(),
+        )?;
+        if supervisor_uses_codex(fleet, root, node_id)? {
+            tod_sandbox::node::ensure_codex_adapter(&bx, &url, &mut wake_progress)?;
+            tod_store::fleet::codex_cloud_auth::sync(root, node_id, &sandbox)?;
+        } else if settings.agent_provider_order.as_deref()
+            .is_none_or(|order| order.contains(&tod_agent::AgentPlatform::OpenAi))
+        {
+            tod_store::fleet::codex_cloud_auth::sync(root, node_id, &sandbox)?;
+        }
     }
     push_supervisor_settings(&bx, &url, root, node_id)?;
     if fresh_session {

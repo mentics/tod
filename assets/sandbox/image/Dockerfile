@@ -6,8 +6,8 @@
 #
 # `base` is exactly what `tod-sandbox bake ubuntu:24.04 --agents` makes
 # (assets/sandbox/bootstrap.sh is the one place that says what that is): sh,
-# git, curl, scp/sftp-server, Node.js 22, the Claude Code ACP adapter, and
-# Claude Code. `gui` adds what GPUI needs to run with no monitor, and nothing
+# git, curl, scp/sftp-server, Node.js 22, the Claude and Codex ACP adapters, and
+# their sign-in CLIs. `gui` adds what GPUI needs to run with no monitor, and nothing
 # else: the WebKitGTK and GTK libraries tod links for its embedded web views, Xvfb (a virtual X11 framebuffer), Mesa's software Vulkan driver
 # (lavapipe: the CPU stands in for the GPU; every other driver is removed), and the X11/xkb client libraries
 # and one font it loads at start. See doc/cloud-sandboxes/test-image.md.

@@ -1087,7 +1087,19 @@ pub fn open_terminal_command(
     let startup = match environment {
         tod_agent::AgentEnvironment::Host => host_startup(env, tod_cli_dir, command, &terminal),
         remote => {
-            let inner = posix_startup(env, None, command);
+            let command = if let tod_agent::AgentEnvironment::Sandbox(launch) = &remote
+                && (command == "codex" || command.starts_with("codex "))
+            {
+                let adapter = launch.codex_adapter()?;
+                let cli = Path::new(&adapter).with_file_name("codex");
+                let cli = tod_sandbox::relay::shell_quote(&cli.to_string_lossy());
+                let args = &command["codex".len()..];
+                let wrapper = tod_sandbox::relay::shell_quote(tod_agent::codex_adapter::CLOUD_AUTH_SCRIPT);
+                format!("if [ -x {cli} ]; then sh -c {wrapper} tod-codex cli {cli}{args}; else sh -c {wrapper} tod-codex cli {command}; fi")
+            } else {
+                command.to_string()
+            };
+            let inner = posix_startup(env, None, &command);
             environment_startup(fleet, remote, &session_id, Some(&inner), &terminal)?
                 .context("a dev container or sandbox gave no startup command")?
         }

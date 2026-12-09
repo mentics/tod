@@ -370,6 +370,10 @@ impl Sandboxes {
             linear_api_key: store.get(CredentialKind::LinearApiKey),
             blaxel_token: String::new(),
             claude_oauth_token: store.get(CredentialKind::ClaudeOauthToken),
+            codex_api_key: (!self.config.codex_cached_sign_in)
+                .then(|| store.get(CredentialKind::CodexCloudApiKey)).flatten(),
+            codex_subscription_token: (!self.config.codex_cached_sign_in)
+                .then(|| store.codex_cloud_subscription_token()).flatten(),
             custom,
         }
     }
