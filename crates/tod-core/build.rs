@@ -35,6 +35,16 @@ fn main() {
     println!("cargo:rustc-env=TOD_CLI_BUILD_STAMP={:016x}", hasher.finish());
 
     emit_git_identity(&here);
+    emit_main_eras(&here);
+}
+
+fn emit_main_eras(manifest_dir: &Path) {
+    let table = ["refs/remotes/origin/main", "refs/heads/main"]
+        .into_iter()
+        .find_map(|main| run_git(manifest_dir, &["log", "--first-parent", "--format=%ct %H", main]))
+        .unwrap_or_default();
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo defines OUT_DIR"));
+    std::fs::write(out.join("main-eras.txt"), table).expect("write the packaged tod era table");
 }
 
 /// Emits `TOD_GIT_COMMIT` and `TOD_GIT_DIRTY` for the journey build-identity

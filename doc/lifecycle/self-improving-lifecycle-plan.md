@@ -495,7 +495,9 @@ any number of times, only when started. (Design: "Mining".)
 8.2 **Eras.** `tod_core::era::for_time(t)`: the tod commit on `main` at that
    time, from the build's own checkout when present, else from a table
    shipped with the build. Backfilled lessons carry `backfill = 1` and the
-   era in place of a context version.
+   era in place of a context version. Use first-parent main commits and
+   commit timestamps. Builds embed their main history with a checked-in
+   fallback for builds made without a Git checkout.
 8.3 **Mechanical pass.** For each node in scope: stays from `node_timeline`
    (else gaps between sessions, marked as inferred), `kickbacks::capture_stay`
    per stay, the existing writers for send-backs, quick fixes and incidents,

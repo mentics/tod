@@ -43,6 +43,7 @@ pub mod db_broker;
 pub mod defer;
 pub mod budget;
 pub mod miner;
+pub mod era;
 
 pub mod codebase_rules;
 pub mod context_manifest;
