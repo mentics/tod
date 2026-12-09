@@ -147,6 +147,8 @@ fn pr_review_work_the_babysitter_does_not_clear_ends_pr_stuck_not_in_a_gate_fail
                 threads: vec![],
                 comments: vec![],
                 reviews: vec![PrReview {
+                    id: None,
+                    author_kind: None,
                     author: Some("maria".into()),
                     submitted_at: "2021-01-01T00:00:00Z".into(),
                     state: "APPROVED".into(),

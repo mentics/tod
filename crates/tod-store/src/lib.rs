@@ -10,6 +10,7 @@ pub mod conversation;
 pub mod context_versions;
 pub mod context_opening_stats;
 pub mod measures;
+pub mod outside_findings;
 pub mod conversation_live;
 pub mod conversation_usage;
 pub mod cloudflare_access;

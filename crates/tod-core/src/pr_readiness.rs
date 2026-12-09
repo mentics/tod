@@ -1553,6 +1553,7 @@ Not safe.
                 .iter()
                 .enumerate()
                 .map(|(i, body)| ThreadComment {
+                    author_kind: None,
                     id: i as i64,
                     author: Some("rev".into()),
                     body: (*body).into(),
@@ -1572,6 +1573,8 @@ Not safe.
     fn reviewed_low() -> PrSnapshot {
         let mut snap = snapshot_with_description(DESCRIPTION);
         snap.reviews = vec![tod_store::github::PrReview {
+            id: None,
+            author_kind: None,
             author: Some("greptile-apps[bot]".into()),
             submitted_at: "2026-01-01T11:00:00Z".into(),
             state: "COMMENTED".into(),
@@ -2657,7 +2660,14 @@ Not safe.
     }
 
     fn review(author: &str, at: &str, state: &str) -> tod_store::github::PrReview {
-        tod_store::github::PrReview { author: Some(author.into()), submitted_at: at.into(), state: state.into(), body: String::new() }
+        tod_store::github::PrReview {
+            id: None,
+            author_kind: None,
+            author: Some(author.into()),
+            submitted_at: at.into(),
+            state: state.into(),
+            body: String::new(),
+        }
     }
 
     /// A blocked pull request whose head was committed at 10:00.

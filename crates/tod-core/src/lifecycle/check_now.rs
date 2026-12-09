@@ -618,6 +618,7 @@ mod tests {
             path: Some("src/lib.rs".into()),
             line: Some(3),
             comments: vec![tod_store::github::ThreadComment {
+                author_kind: None,
                 id: 1,
                 author: Some("reviewer".into()),
                 body: "please change".into(),

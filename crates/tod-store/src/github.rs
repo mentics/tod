@@ -1730,7 +1730,7 @@ impl Github {
     /// comments (the first 50 each). REST does not say whether a thread is
     /// resolved; GraphQL does.
     pub fn list_review_threads(&self, owner: &str, repo: &str, number: i64) -> Result<Vec<ReviewThread>, GithubError> {
-        const QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes { id isResolved isOutdated path line comments(first: 50) { nodes { databaseId body createdAt author { login } diffHunk } } } } } } }";
+        const QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes { id isResolved isOutdated path line comments(first: 50) { nodes { databaseId body createdAt author { login __typename } diffHunk } } } } } } }";
         let data: ThreadsData =
             self.graphql(QUERY, serde_json::json!({ "owner": owner, "repo": repo, "number": number }), Some((owner, repo)))?;
         let pull = data.repository.and_then(|r| r.pull_request).ok_or(GithubError::NotFound)?;
@@ -1749,6 +1749,7 @@ impl Github {
                     .nodes
                     .into_iter()
                     .map(|c| ThreadComment {
+                        author_kind: c.author.as_ref().and_then(|author| author.kind.clone()),
                         id: c.database_id.unwrap_or_default(),
                         author: c.author.map(|a| a.login),
                         body: c.body,
@@ -2030,6 +2031,8 @@ impl Github {
             .into_iter()
             .filter_map(|r| {
                 Some(PrReview {
+                    id: r.id,
+                    author_kind: r.user.as_ref().and_then(|author| author.kind.clone()),
                     author: r.user.map(|u| u.login),
                     submitted_at: r.submitted_at?,
                     state: r.state,
@@ -2479,6 +2482,7 @@ pub struct ReviewThread {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadComment {
     pub id: i64,
+    pub author_kind: Option<String>,
     pub author: Option<String>,
     pub body: String,
     pub created_at: String,
@@ -2531,6 +2535,8 @@ pub struct PrSnapshot {
 /// A review submitted on a pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrReview {
+    pub id: Option<i64>,
+    pub author_kind: Option<String>,
     pub author: Option<String>,
     /// RFC 3339.
     pub submitted_at: String,
@@ -2754,6 +2760,7 @@ struct ThreadCommentRaw {
 
 #[derive(Debug, Deserialize)]
 struct ReviewRaw {
+    id: Option<i64>,
     user: Option<UserRaw>,
     submitted_at: Option<String>,
     #[serde(default)]
@@ -4015,6 +4022,8 @@ struct CommentRaw {
 #[derive(Debug, Deserialize)]
 struct UserRaw {
     login: String,
+    #[serde(rename = "type", alias = "__typename")]
+    kind: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

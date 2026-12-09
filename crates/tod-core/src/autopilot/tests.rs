@@ -1561,6 +1561,8 @@ impl crate::pr_readiness::PrFeed for Sim {
             // A person approves once the bot has been through.
             reviews: if self.polls_after_nudge.load(SeqCst) >= 3 {
                 vec![tod_store::github::PrReview {
+                    id: None,
+                    author_kind: None,
                     author: Some("alice".into()),
                     submitted_at: "2021-06-01T00:00:00Z".into(),
                     state: "APPROVED".into(),
@@ -2898,6 +2900,8 @@ fn check_now_in_pr_draft_waits_for_the_draft_to_be_ready_and_reviewed() {
     assert_eq!(pending_specs(&fx), ["github:pr:42:review_requested"]);
 
     feed.0.lock().unwrap().reviews.push(PrReview {
+        id: None,
+        author_kind: None,
         author: Some("alice".into()),
         submitted_at: "2026-01-01T10:00:00Z".into(),
         state: "COMMENTED".into(),
@@ -3017,6 +3021,8 @@ fn check_now_in_pr_draft_sends_new_changes_requested_to_the_agent_even_on_a_draf
         threads: vec![],
         comments: vec![],
         reviews: vec![PrReview {
+            id: None,
+            author_kind: None,
             author: Some("alice".into()),
             submitted_at: "2026-01-01T10:00:00Z".into(),
             state: "CHANGES_REQUESTED".into(),
@@ -3413,6 +3419,7 @@ impl crate::pr_readiness::PrFeed for OwnReviewFeed {
                 path: Some(line.path.clone()),
                 line: Some(line.line),
                 comments: vec![tod_store::github::ThreadComment {
+                    author_kind: None,
                     id: 1,
                     author: Some("someone".into()),
                     body: line.body.clone(),
@@ -4326,6 +4333,7 @@ fn review_thread(id: &str, path: &str, line: i64, body: &str) -> tod_store::gith
         path: Some(path.into()),
         line: Some(line),
         comments: vec![tod_store::github::ThreadComment {
+            author_kind: None,
             id: 1,
             author: Some("someone".into()),
             body: body.into(),
@@ -5219,6 +5227,8 @@ fn an_approved_behind_pull_request_beside_an_unapproved_one_keeps_waiting_for_th
             if pr.pr_number == 43 {
                 snap.status.mergeable_state = Some("clean".into());
                 snap.reviews = vec![tod_store::github::PrReview {
+                    id: None,
+                    author_kind: None,
                     author: Some("sunnyp06".into()),
                     submitted_at: "2026-11-24T17:26:52Z".into(),
                     state: "APPROVED".into(),
@@ -5265,6 +5275,8 @@ fn a_merged_pull_request_beside_an_unapproved_behind_one_keeps_waiting_for_the_r
                 snap.status.open = false;
                 snap.status.behind_by = None;
                 snap.reviews = vec![tod_store::github::PrReview {
+                    id: None,
+                    author_kind: None,
                     author: Some("sunnyp06".into()),
                     submitted_at: "2026-11-24T17:26:52Z".into(),
                     state: "APPROVED".into(),
@@ -5325,6 +5337,8 @@ fn an_approved_but_blocked_pull_request_stops_with_the_gate_not_a_review_wait() 
             snap.status.mergeable_state = Some("blocked".into());
             snap.status.behind_by = Some(0);
             snap.reviews = vec![tod_store::github::PrReview {
+                id: None,
+                author_kind: None,
                 author: Some("sunnyp06".into()),
                 submitted_at: "2026-11-24T17:26:52Z".into(),
                 state: "APPROVED".into(),
@@ -7205,6 +7219,8 @@ fn an_approved_pull_request_behind_its_base_is_updated_by_tod_not_waited_on() {
             snap.status.head_sha = Some(format!("head{}", self.updates.load(Ordering::SeqCst)));
             snap.status.base_ref = Some("main".into());
             snap.reviews = vec![tod_store::github::PrReview {
+                id: None,
+                author_kind: None,
                 author: Some("sunnyp06".into()),
                 submitted_at: "2026-11-24T17:26:52Z".into(),
                 state: "APPROVED".into(),
@@ -7277,6 +7293,8 @@ mod up_to_date_net {
             }
             if self.approved {
                 snap.reviews = vec![tod_store::github::PrReview {
+                    id: None,
+                    author_kind: None,
                     author: Some("sunnyp06".into()),
                     submitted_at: "2026-11-24T17:26:52Z".into(),
                     state: "APPROVED".into(),

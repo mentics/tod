@@ -110,6 +110,8 @@ pub enum InterviewCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch: Option<tod_agent::AgentLaunchOptions>,
     },
+    /// Record a scan of outside review findings or the reason it failed.
+    RecordOutsideFindings { scan: crate::outside_findings::Scan },
     /// Record the version and measured parts of a dispatched user turn.
     StampConversationContext {
         conversation_id: Uuid,
@@ -630,6 +632,11 @@ pub fn execute(
                 session_name.as_deref(),
                 launch.as_ref(),
             )?;
+            Ok(json!({}))
+        }
+        InterviewCommand::RecordOutsideFindings { scan } => {
+            ensure!(actor == super::ACTOR_USER, "outside findings come from the GitHub snapshot");
+            crate::outside_findings::record(conn, scan)?;
             Ok(json!({}))
         }
         InterviewCommand::StampConversationContext { conversation_id, seq, stamp } => {

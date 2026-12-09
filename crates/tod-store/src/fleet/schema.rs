@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 127;
+pub const CURRENT_USER_VERSION: i32 = 128;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -913,6 +913,13 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", 127)?;
         tx.commit()?;
     }
+    if version < 128 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(crate::outside_findings::CREATE_TABLES)?;
+        tx.execute_batch(&crate::journey_changes::outside_findings_triggers_sql())?;
+        tx.pragma_update(None, "user_version", 128)?;
+        tx.commit()?;
+    }
     // Other branches (the task panel) numbered their own steps 66–67 at the
     // same time as 66–70 above, so a store may be past a version without
     // having these. Every one is idempotent: make sure of them all.
@@ -1035,6 +1042,8 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         crate::lessons::ensure_attribution_schema(&tx)?;
         tx.commit()?;
     }
+    conn.execute_batch(crate::outside_findings::CREATE_TABLES)?;
+    conn.execute_batch(&crate::journey_changes::outside_findings_triggers_sql())?;
     crate::sync::install(conn)?;
     // Idempotent and cheap — keeps the gate criteria catalog's wording in
     // sync with the source on every startup, not just the migration that

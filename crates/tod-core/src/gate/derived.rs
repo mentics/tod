@@ -2004,6 +2004,8 @@ mod readiness_tests {
 
     fn review(author: &str) -> tod_store::github::PrReview {
         tod_store::github::PrReview {
+            id: None,
+            author_kind: None,
             author: Some(author.into()),
             submitted_at: "2026-01-01T10:00:00Z".into(),
             state: "COMMENTED".into(),

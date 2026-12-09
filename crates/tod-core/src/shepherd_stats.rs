@@ -936,6 +936,12 @@ impl Stats {
                     m.usage_turns, m.tokens.prompt() + m.tokens.output,
                 ));
             }
+            if let Some(outside) = &report.outside {
+                o.push_str(&format!(
+                    "  Outside findings: {} on {} scanned PRs ({:.2} per PR), {} missing a source timestamp\n",
+                    outside.findings, outside.pull_requests, outside.findings_per_pr, outside.missing_time,
+                ));
+            }
             for note in &report.unavailable {
                 o.push_str(&format!("  not available: {note}\n"));
             }

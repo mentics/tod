@@ -514,6 +514,11 @@ pub fn lesson_misses_triggers_sql() -> String {
     simple_id_triggers("lesson_misses")
 }
 
+/// Outside findings and their source read outcomes, journaled by node.
+pub fn outside_findings_triggers_sql() -> String {
+    format!("{}{}", simple_id_triggers("outside_findings"), simple_id_triggers("outside_finding_checks"))
+}
+
 /// Triggers for a table shaped `(id BLOB PRIMARY KEY, node_id BLOB, ...)`.
 fn simple_id_triggers(table: &str) -> String {
     format!(

@@ -220,7 +220,10 @@ decided without a model. (Design: section 1 and its table.)
 3.2 **Outside findings stored.** Table `outside_findings` (node, PR, thread
    or review id, author, bot or person, path, line, text, time, resolved),
    written by `tod_core::outside_findings` whenever it reads GitHub, keyed by
-   GitHub's id. `learn`'s section then reads the table.
+   GitHub's id. Submitted reviews use the REST review ID within their PR.
+   Capture stores each PR read outcome as well, including the error if
+   GitHub could not be read, and uses the successful reads for the per-PR
+   measure. `learn`'s section reads the stored findings.
 3.3 **Capture at the end of a review stay.** One function,
    `tod_core::kickbacks::capture_stay(node, stay)`, called when a node leaves
    `review` (and when a `pr_draft`/`pr_review` review loop ends). For each

@@ -72,8 +72,17 @@ pub struct Row {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct OutsideMeasures {
+    pub pull_requests: u64,
+    pub findings: u64,
+    pub missing_time: u64,
+    pub findings_per_pr: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Report {
     pub rows: Vec<Row>,
+    pub outside: Option<OutsideMeasures>,
     pub unavailable: Vec<&'static str>,
 }
 
@@ -218,6 +227,14 @@ pub fn compute(conn: &Connection, filter: Filter<'_>) -> Result<Report> {
     }
     add_turns(conn, filter, &mut totals)?;
     add_usage(conn, filter, &mut totals)?;
+    let outside = outside_measures(conn, filter)?;
+    let mut unavailable = vec![
+        "Later-round findings are unsplit until attribution records their origins.",
+        "Older review records without a phase-entry event form one stay per phase and node.",
+    ];
+    if outside.is_none() {
+        unavailable.push("No outside-finding scans succeeded during this range.");
+    }
     Ok(Report {
         rows: totals
             .into_iter()
@@ -227,12 +244,37 @@ pub fn compute(conn: &Connection, filter: Filter<'_>) -> Result<Report> {
                 totals,
             })
             .collect(),
-        unavailable: vec![
-            "Later-round findings are unsplit until attribution records their origins.",
-            "Outside findings per PR require the outside-findings store.",
-            "Older review records without a phase-entry event form one stay per phase and node.",
-        ],
+        outside,
+        unavailable,
     })
+}
+
+fn outside_measures(conn: &Connection, filter: Filter<'_>) -> Result<Option<OutsideMeasures>> {
+    let (pull_requests, findings, missing_time): (u64, u64, u64) = conn.query_row(
+        "WITH checked AS (
+            SELECT DISTINCT c.pr
+            FROM outside_finding_checks c JOIN nodes n ON n.id = c.node_id
+            WHERE c.error IS NULL AND (?1 IS NULL OR n.slug = ?1)
+              AND (?2 IS NULL OR c.checked_at >= ?2) AND (?3 IS NULL OR c.checked_at < ?3)
+         ), observed AS (
+            SELECT DISTINCT f.pr, f.github_id, f.created_at
+            FROM outside_findings f JOIN nodes n ON n.id = f.node_id JOIN checked c ON c.pr = f.pr
+            WHERE (?1 IS NULL OR n.slug = ?1)
+         )
+         SELECT (SELECT COUNT(*) FROM checked),
+                (SELECT COUNT(*) FROM observed
+                 WHERE created_at IS NOT NULL AND (?2 IS NULL OR created_at >= ?2)
+                   AND (?3 IS NULL OR created_at < ?3)),
+                (SELECT COUNT(*) FROM observed WHERE created_at IS NULL)",
+        params![filter.node_slug, filter.since_ms, filter.before_ms],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    Ok((pull_requests > 0).then(|| OutsideMeasures {
+        pull_requests,
+        findings,
+        missing_time,
+        findings_per_pr: findings as f64 / pull_requests as f64,
+    }))
 }
 
 fn add_turns(

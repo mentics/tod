@@ -2363,6 +2363,7 @@ mod tests {
             path: Some("a.rs".into()),
             line: Some(1),
             comments: vec![tod_store::github::ThreadComment {
+                author_kind: None,
                 id: 1,
                 author: Some("reviewer".into()),
                 body: "please change this".into(),
