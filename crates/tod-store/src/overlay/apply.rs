@@ -56,6 +56,55 @@ pub fn applied_commit(workdir: &Workdir) -> Result<Option<String>> {
     Ok(Some(commit.into()))
 }
 
+/// Checkout-relative overlay paths grouped by their actual Git repository.
+pub fn managed_paths(workdir: &Workdir) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let directory = workdir.git(&["rev-parse", "--absolute-git-dir"])?;
+    let state = format!("{directory}/{STATE}");
+    let contents = if let Workdir::Host(_) = workdir {
+        let dir = Path::new(&state);
+        if dir.join("applied").try_exists()? {
+            fs::read_to_string(dir.join("managed"))?
+        } else {
+            String::new()
+        }
+    } else {
+        let out = workdir.output(
+            "sh",
+            &[
+                "-c",
+                "if test -f \"$1/applied\"; then cat \"$1/managed\"; fi",
+                "tod-overlay",
+                &state,
+            ],
+        )?;
+        checked(&out, "read applied overlay paths")?;
+        String::from_utf8(out.stdout)?
+    };
+    let mut result = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for line in contents.lines() {
+        let mut columns = line.split('\t');
+        let (Some(repo), Some(action), Some(path), Some(kind), None) = (
+            columns.next(),
+            columns.next(),
+            columns.next(),
+            columns.next(),
+            columns.next(),
+        ) else {
+            anyhow::bail!("invalid applied overlay entry in {workdir}");
+        };
+        if repo != PROJECT_ROOT {
+            validate_path(repo)?;
+        }
+        validate_path(path)?;
+        ensure!(
+            matches!(action, "copy" | "remove") && matches!(kind, "tracked" | "new"),
+            "invalid applied overlay entry in {workdir}"
+        );
+        result.entry(repo.into()).or_default().push(path.into());
+    }
+    Ok(result)
+}
+
 pub fn has_sources(data_root: &Path) -> Result<bool> {
     Ok(data_root.join("agent-docs").try_exists()?)
 }
