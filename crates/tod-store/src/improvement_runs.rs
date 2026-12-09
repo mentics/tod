@@ -367,6 +367,7 @@ fn finish(
         params![uuid_to_blob(unit), text, at],
     )?;
     let state = if pending(conn, id)?.is_none() {
+        crate::improvement_audit::record_lessons(conn, id)?;
         "complete"
     } else {
         run.state.as_str()

@@ -586,7 +586,9 @@ tests exercise actual repeat mining.
 9.3 **Lessons against the process.** Each audit finding is a lesson of
    source `audit` whose target is the improvement process (the attribution
    or efficiency surface doc, `patterns::assign`, a threshold). Instability
-   is one lesson per run carrying the rate, not one per item.
+   is one lesson per run carrying the rate, not one per item. The last
+   checkpoint writes these lessons atomically with completion. Comparable
+   observations have an existing lesson and at least one rederived field.
 9.4 **Miner version.** The report splits what is new under the same miner
    from what is new under a newer one. The mechanical pass differing under
    the same miner is reported as a bug in the miner.

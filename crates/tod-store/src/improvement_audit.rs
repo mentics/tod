@@ -3,7 +3,9 @@
 
 use anyhow::{Context, Result};
 
+mod lessons;
 mod pattern_checks;
+pub(crate) use lessons::record_lessons;
 pub(crate) use pattern_checks::check_patterns;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
