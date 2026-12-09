@@ -285,6 +285,25 @@ impl<'a> ConversationRepo<'a> {
         rows.into_iter().map(parse_turn_row).collect()
     }
 
+    /// User turns with recorded context, plus the first user turn for
+    /// conversations whose only saved context is their opening.
+    pub fn context_turns(&self, conversation_id: Uuid) -> Result<Vec<Turn>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, role, body, parts, sent_context, attachments, created_at
+             FROM conversation_turns
+             WHERE conversation_id = ?1 AND role = 'user'
+               AND (sent_context IS NOT NULL OR seq = (
+                   SELECT MIN(seq) FROM conversation_turns
+                   WHERE conversation_id = ?1 AND role = 'user'
+               ))
+             ORDER BY seq",
+        )?;
+        let rows = stmt
+            .query_map(params![uuid_to_blob(conversation_id)], read_turn_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter().map(parse_turn_row).collect()
+    }
+
     /// `(seq, created_at)` of every turn of `conversation_id`, in order: all
     /// that is needed to place a conversation's turns in time, without
     /// reading their bodies.
