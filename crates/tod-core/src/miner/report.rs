@@ -162,6 +162,7 @@ pub struct Summary {
     pub actual_over_budget_micros: i64,
     pub patterns: Vec<PatternReport>,
     pub versions: tod_store::improvement_audit::VersionComparison,
+    pub audit: Vec<tod_store::improvement_audit::Entry>,
 }
 
 pub fn summary(conn: &Connection, run: Uuid) -> Result<Summary> {
@@ -195,6 +196,7 @@ pub fn summary(conn: &Connection, run: Uuid) -> Result<Summary> {
         reports: summarize(conn, run.id)?,
         actual_over_budget_micros: tod_store::improvement_spend::actual_over_budget(conn, run.id)?,
         versions: tod_store::improvement_audit::compare_versions(conn, &run)?,
+        audit: tod_store::improvement_audit::entries(conn, run.id)?,
         run,
         patterns,
     })

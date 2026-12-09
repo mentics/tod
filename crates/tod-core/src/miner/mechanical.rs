@@ -506,6 +506,7 @@ mod tests {
             .unwrap();
         assert_eq!(summary.versions.prior.map(|prior| prior.id), Some(run));
         assert!(summary.versions.mechanical_defects.is_empty());
+        assert_eq!(summary.run.audit_count, 0);
         let saved = fleet
             .read(|conn| {
                 Ok(tod_store::lessons::by_event(conn, &format!("finding:{finding}"))?.unwrap())
@@ -523,6 +524,27 @@ mod tests {
                     .is_none()))
                 .unwrap()
         );
+        {
+            let conn =
+                tod_store::fleet::schema::open_writer_connection(&root.join("tod.db")).unwrap();
+            conn.execute(
+                "INSERT INTO improvement_capture_epochs (source, enabled_at) VALUES ('review', ?1)",
+                [now - 2_000],
+            )
+            .unwrap();
+            conn.execute(
+                "DELETE FROM improvement_lessons WHERE id = ?1",
+                [saved.id.as_bytes().to_vec()],
+            )
+            .unwrap();
+        }
+        let (deleted, _) = go();
+        assert_eq!(classes(deleted), vec![Class::CaptureGap]);
+        let summary = fleet
+            .read(|conn| super::super::summary(conn, deleted))
+            .unwrap();
+        assert_eq!(summary.run.audit_count, 1);
+        assert!(summary.versions.mechanical_defects.is_empty());
     }
 
     #[test]

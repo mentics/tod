@@ -595,7 +595,11 @@ tests exercise actual repeat mining.
    jobs with the same tasks, dates, platform, passes, and import options.
    The mechanical checkpoint hashes stable events, transcript profiles,
    and provider counts before deduplication. Older jobs have no signature.
-9.5 **The count.** `improvement_runs.audit_count`, printed first.
+9.5 **The count.** `improvement_runs.audit_count`, printed first. Known
+   observations and new evidence from before live capture are outside the
+   count. The report shows structured findings and the instability rate.
+   The mining model passes reuse recorded assignments and fill missing
+   results. They do not rerun settled model assignments to measure variance.
 
 **Tests.** A fixture where one live lesson was deleted reports one
 `capture_gap`; one with a flipped cause reports `unstable`; an unchanged one

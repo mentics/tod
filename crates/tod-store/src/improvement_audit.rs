@@ -52,7 +52,7 @@ pub struct Attribution {
     pub pattern: Option<PatternKey>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Class {
     Known,
@@ -65,6 +65,10 @@ pub enum Class {
 }
 
 impl Class {
+    pub fn is_finding(self) -> bool {
+        !matches!(self, Self::Known | Self::New)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Known => "known",
@@ -117,6 +121,14 @@ pub struct Entry {
     pub at: i64,
     pub class: Class,
     pub evidence: Evidence,
+}
+
+impl Entry {
+    pub fn comparable(&self) -> bool {
+        let observed = &self.evidence.observed;
+        self.evidence.before.is_some()
+            && (observed.origin.is_some() || observed.cause.is_some() || observed.pattern.is_some())
+    }
 }
 
 pub(crate) fn mark_live(conn: &Connection, source: &str, at: i64) -> Result<()> {

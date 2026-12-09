@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 144;
+pub const CURRENT_USER_VERSION: i32 = 145;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1032,6 +1032,22 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         tx.execute_batch(crate::improvement_audit::CREATE_TABLES)?;
         tx.execute_batch(&crate::journey_changes::improvement_audit_triggers_sql())?;
         tx.pragma_update(None, "user_version", 144)?;
+        tx.commit()?;
+    }
+    if version < 145 {
+        let tx = conn.unchecked_transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('improvement_runs') WHERE name = 'audit_count')",
+            [], |row| row.get(0),
+        )?;
+        if !exists {
+            tx.execute_batch("ALTER TABLE improvement_runs ADD COLUMN audit_count INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        tx.execute_batch("UPDATE improvement_runs SET audit_count = (
+            SELECT COUNT(*) FROM improvement_audit_events e
+            WHERE e.run_id = improvement_runs.id AND e.class NOT IN ('known', 'new')
+        ) WHERE EXISTS (SELECT 1 FROM improvement_audit_events e WHERE e.run_id = improvement_runs.id);")?;
+        tx.pragma_update(None, "user_version", 145)?;
         tx.commit()?;
     }
     // Other branches (the task panel) numbered their own steps 66–67 at the

@@ -15,10 +15,7 @@ pub(crate) fn record_lessons(conn: &Connection, run: Uuid) -> Result<()> {
     let mut comparable = 0usize;
     let mut unstable = Vec::new();
     for event in &events {
-        let observed = &event.evidence.observed;
-        if event.evidence.before.is_some()
-            && (observed.origin.is_some() || observed.cause.is_some() || observed.pattern.is_some())
-        {
+        if event.comparable() {
             comparable += 1;
         }
         let (target, summary) = match event.class {

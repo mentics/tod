@@ -23,6 +23,7 @@ pub(crate) const CREATE_TABLES: &str = "
         state TEXT NOT NULL CHECK (state IN ('queued','running','stopped','complete','failed')),
         error TEXT,
         review_nodes TEXT,
+        audit_count INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
     );
@@ -144,6 +145,7 @@ pub struct Run {
     pub error: Option<String>,
     pub review_nodes: Option<Vec<Uuid>>,
     pub spent_micros: i64,
+    pub audit_count: u64,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -376,7 +378,10 @@ fn finish(
     };
     conn.execute(
         "UPDATE improvement_runs SET state = ?2, spent_micros = spent_micros + ?3,
-        updated_at = ?4 WHERE id = ?1",
+        updated_at = ?4, audit_count = (
+            SELECT COUNT(*) FROM improvement_audit_events e
+            WHERE e.run_id = ?1 AND e.class NOT IN ('known', 'new')
+        ) WHERE id = ?1",
         params![uuid_to_blob(id), state, spent, at],
     )?;
     Ok(())
@@ -384,12 +389,21 @@ fn finish(
 
 pub fn get(conn: &Connection, id: Uuid) -> Result<Option<Run>> {
     let row = conn.query_row(
-        "SELECT request, state, error, spent_micros, created_at, updated_at, review_nodes FROM improvement_runs WHERE id = ?1",
+        "SELECT request, state, error, spent_micros, created_at, updated_at, review_nodes, audit_count FROM improvement_runs WHERE id = ?1",
         [uuid_to_blob(id)], |row| Ok((
-            row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get::<_, Option<String>>(6)?,
+            row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get::<_, Option<String>>(6)?, row.get(7)?,
         )),
     ).optional()?;
-    let Some((request, state, error, spent_micros, created_at, updated_at, review_nodes)) = row
+    let Some((
+        request,
+        state,
+        error,
+        spent_micros,
+        created_at,
+        updated_at,
+        review_nodes,
+        audit_count,
+    )) = row
     else {
         return Ok(None);
     };
@@ -403,6 +417,7 @@ pub fn get(conn: &Connection, id: Uuid) -> Result<Option<Run>> {
             .map(serde_json::from_str)
             .transpose()?,
         spent_micros,
+        audit_count,
         created_at,
         updated_at,
     }))

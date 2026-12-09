@@ -173,7 +173,8 @@ fn status(inv: &Invocation, id: Uuid) -> Result<String> {
         return Ok(serde_json::to_string(&report)?);
     }
     let mut out = format!(
-        "Mining job {} ({}) · {} of {} accounted\n",
+        "Audit count: {}\nMining job {} ({}) · {} of {} accounted\n",
+        report.run.audit_count,
         report.run.id,
         report.run.state,
         display_dollars(report.run.spent_micros),
@@ -216,6 +217,32 @@ fn status(inv: &Invocation, id: Uuid) -> Result<String> {
         let _ = writeln!(
             out,
             "Miner defect: mechanical evidence differs at the same version on task {task}"
+        );
+    }
+    let mut comparable = 0usize;
+    let mut unstable = 0usize;
+    for entry in report.audit {
+        if entry.comparable() {
+            comparable += 1;
+        }
+        if entry.class == tod_store::improvement_audit::Class::Unstable {
+            unstable += 1;
+        }
+        if entry.class.is_finding() {
+            let _ = writeln!(
+                out,
+                "  {} · {} · {}",
+                entry.class.label(),
+                entry.pass,
+                entry.key
+            );
+        }
+    }
+    if comparable > 0 {
+        let rate = 100.0 * unstable as f64 / comparable as f64;
+        let _ = writeln!(
+            out,
+            "Instability: {unstable}/{comparable} comparable observations ({rate:.1}%)"
         );
     }
     for (pass, result) in report.reports {
