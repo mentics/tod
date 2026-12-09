@@ -133,6 +133,9 @@ impl Log {
     }
 
     fn note(&mut self, record: &Value, subagent_log: bool, problems: &mut Problems) {
+        if self.session.cwd.is_none() {
+            self.session.cwd = record["cwd"].as_str().map(str::to_owned);
+        }
         let response = self.tally.note(record, subagent_log);
         let time = timestamp(record, problems);
         push_record(

@@ -56,6 +56,7 @@ impl Log {
         let payload = &record["payload"];
         match record["type"].as_str() {
             Some("session_meta") => {
+                self.session.cwd = payload["cwd"].as_str().map(str::to_owned);
                 self.session.id = payload["id"]
                     .as_str()
                     .or_else(|| payload["session_id"].as_str())

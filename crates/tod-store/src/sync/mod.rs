@@ -155,6 +155,8 @@ pub const SYNCED_TABLES: &[&str] = &[
     "review_stays",
     "attribution_batches",
     "session_profiles",
+    "session_lookups",
+    "efficiency_cases",
 ];
 
 /// The HTTP header a client names itself by to the orchestrator

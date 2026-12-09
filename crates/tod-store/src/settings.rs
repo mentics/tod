@@ -154,6 +154,20 @@ fn default_process_review_min_lessons() -> u32 {
     DEFAULT_PROCESS_REVIEW_MIN_LESSONS
 }
 
+/// Observation window and threshold for attributing common lookup costs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EfficiencySettings {
+    pub lookup_window_days: u32,
+    pub lookup_min_nodes: usize,
+}
+
+impl Default for EfficiencySettings {
+    fn default() -> Self {
+        Self { lookup_window_days: 30, lookup_min_nodes: 3 }
+    }
+}
+
 /// `process_review` in `tod.yml`. The review runs only when `parent` names a
 /// node: its output is a node per run under it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +189,8 @@ pub struct ProcessReviewSettings {
     /// not worth running for fewer.
     #[serde(default = "default_process_review_min_lessons")]
     pub min_lessons: u32,
+    #[serde(default)]
+    pub efficiency: EfficiencySettings,
 }
 
 impl Default for ProcessReviewSettings {
@@ -184,6 +200,7 @@ impl Default for ProcessReviewSettings {
             project_parent: None,
             every_hours: default_process_review_every_hours(),
             min_lessons: default_process_review_min_lessons(),
+            efficiency: EfficiencySettings::default(),
         }
     }
 }
@@ -202,6 +219,8 @@ impl ProcessReviewSettings {
         if self.min_lessons == 0 {
             bail!("process_review.min_lessons must be at least 1");
         }
+        anyhow::ensure!(self.efficiency.lookup_min_nodes >= 2
+            && self.efficiency.lookup_window_days > 0, "efficiency lookups need at least two tasks and one day");
         Ok(())
     }
 }
@@ -1793,6 +1812,7 @@ mod tests {
                 project_parent: Some("project-process".into()),
                 every_hours: 12,
                 min_lessons: 4,
+                efficiency: EfficiencySettings::default(),
             },
             sandbox_idle: SandboxIdleSettings::default(),
             credentials_file_only: true,

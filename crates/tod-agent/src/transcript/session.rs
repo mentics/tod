@@ -8,6 +8,8 @@ use crate::usage::{TokenCounts, TokenUsage};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Session {
     pub id: Option<String>,
+    /// The opening work directory named by the session's own log.
+    pub cwd: Option<String>,
     /// Events in source order, even when records share a timestamp.
     pub events: Vec<SessionEvent>,
     /// Subagent logs present in the source that could not be matched to a call.
@@ -142,6 +144,7 @@ mod tests {
             ..TokenCounts::default()
         };
         let session = Session {
+            cwd: None,
             id: Some("session-1".into()),
             events: [
                 SessionEventKind::Prompt("Find it.".into()),

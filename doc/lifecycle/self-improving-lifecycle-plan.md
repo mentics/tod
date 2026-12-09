@@ -330,7 +330,11 @@ counted; a sample is read. (Design: section 5.)
    `efficiency::common_lookups(window)` returns keys seen in sessions of at
    least `min_nodes` nodes, with their count and cost. Each becomes one
    lesson of source `efficiency`, kind `avoidable_research` (or `stumble` for
-   a failing command), keyed by the lookup, its cases the sessions.
+   a failing command), keyed by the lookup, its cases the sessions. Schema
+   v133 keeps provider segments separate until grouping. It uses the log's
+   opening directory for absolute paths and counts identifiable tool text
+   as an estimate, without apportioning provider usage to individual calls.
+   Cases sync with their lesson, including references to other tasks.
 5.3 **Outliers and sample.** `efficiency::to_read(day)`: sessions beyond a
    fixed distance from their protocol's median on any profile measure, plus
    `efficiency.sample_percent` of the rest chosen by a hash of the

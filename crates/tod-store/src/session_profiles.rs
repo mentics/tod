@@ -51,6 +51,8 @@ pub struct Observation {
     pub profiled_at: i64,
     pub profile: Option<Profile>,
     pub problems: Vec<String>,
+    #[serde(default)]
+    pub lookups: Vec<crate::efficiency::Lookup>,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +101,12 @@ pub(crate) fn record(conn: &Connection, observation: &Observation) -> Result<()>
                 >= (segment.ended_at, segment.profiled_at)
         });
         if replace {
+            crate::efficiency::record_lookups(
+                conn,
+                conversation.focus.node_id(),
+                observation,
+                session,
+            )?;
             segments.insert(
                 session.clone(),
                 Segment {
@@ -254,6 +262,7 @@ mod tests {
                         ..Default::default()
                     }),
                     problems: Vec::new(),
+                    lookups: Vec::new(),
                 },
             )
             .unwrap()

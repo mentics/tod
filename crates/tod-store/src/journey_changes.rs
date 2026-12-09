@@ -516,21 +516,29 @@ pub fn lesson_misses_triggers_sql() -> String {
 
 /// Outside findings and their source read outcomes, journaled by node.
 pub fn session_profile_triggers_sql() -> String {
+    optional_node_triggers("session_profiles")
+}
+
+pub fn efficiency_triggers_sql() -> String {
+    format!("{}{}", optional_node_triggers("session_lookups"), simple_id_triggers("efficiency_cases"))
+}
+
+fn optional_node_triggers(table: &str) -> String {
     format!(
-        "CREATE TRIGGER IF NOT EXISTS trg_journey_session_profiles_insert AFTER INSERT ON session_profiles
+        "CREATE TRIGGER IF NOT EXISTS trg_journey_{table}_insert AFTER INSERT ON {table}
          WHEN NEW.node_id IS NOT NULL BEGIN
             INSERT INTO journey_changes (node_id, tbl, row_id, op, at)
-            VALUES (NEW.node_id, 'session_profiles', hex(NEW.id), 'insert', {NOW});
+            VALUES (NEW.node_id, '{table}', hex(NEW.id), 'insert', {NOW});
          END;
-         CREATE TRIGGER IF NOT EXISTS trg_journey_session_profiles_update AFTER UPDATE ON session_profiles
+         CREATE TRIGGER IF NOT EXISTS trg_journey_{table}_update AFTER UPDATE ON {table}
          WHEN NEW.node_id IS NOT NULL BEGIN
             INSERT INTO journey_changes (node_id, tbl, row_id, op, at)
-            VALUES (NEW.node_id, 'session_profiles', hex(NEW.id), 'update', {NOW});
+            VALUES (NEW.node_id, '{table}', hex(NEW.id), 'update', {NOW});
          END;
-         CREATE TRIGGER IF NOT EXISTS trg_journey_session_profiles_delete AFTER DELETE ON session_profiles
+         CREATE TRIGGER IF NOT EXISTS trg_journey_{table}_delete AFTER DELETE ON {table}
          WHEN OLD.node_id IS NOT NULL BEGIN
             INSERT INTO journey_changes (node_id, tbl, row_id, op, at)
-            VALUES (OLD.node_id, 'session_profiles', hex(OLD.id), 'delete', {NOW});
+            VALUES (OLD.node_id, '{table}', hex(OLD.id), 'delete', {NOW});
          END;"
     )
 }

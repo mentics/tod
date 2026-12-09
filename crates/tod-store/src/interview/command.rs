@@ -114,6 +114,7 @@ pub enum InterviewCommand {
     RecordOutsideFindings { scan: crate::outside_findings::Scan },
     CreateAttributionBatch { batch: crate::attribution::Batch },
     RecordSessionProfile { observation: crate::session_profiles::Observation },
+    RecordCommonLookups { since: i64, before: i64, min_nodes: usize },
     ClaimAttributionBatch { conversation: Uuid, at: i64 },
     RecordAttributionResult { conversation: Uuid, error: Option<String> },
     RecordReviewTurnHead { head: crate::review_capture::TurnHead },
@@ -671,6 +672,11 @@ pub fn execute(
         InterviewCommand::RecordAttributionResult { conversation, error } => {
             ensure!(actor == ACTOR_USER, "only the app records attribution attempts");
             crate::attribution::record_result(conn, *conversation, error.as_deref())?;
+            Ok(json!({}))
+        }
+        InterviewCommand::RecordCommonLookups { since, before, min_nodes } => {
+            ensure!(actor == ACTOR_USER, "common lookups are recorded by the app");
+            crate::efficiency::record_common(conn, *since, *before, *min_nodes)?;
             Ok(json!({}))
         }
         InterviewCommand::RecordSessionProfile { observation } => {

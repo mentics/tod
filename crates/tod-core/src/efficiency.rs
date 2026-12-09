@@ -1,9 +1,11 @@
 //! Mechanical measures for a normalized provider transcript.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Component, Path};
 
 use anyhow::{Context, Result};
 use tod_agent::{Session, SessionEventKind as Event, ToolCall, ToolClass};
 use tod_store::conversation::ConversationRepo;
+use tod_store::efficiency::Lookup;
 use tod_store::fleet::{FleetStore, session_files, session_log};
 use tod_store::interview::{ACTOR_USER, InterviewCommand};
 use tod_store::outline::now_ms;
@@ -161,6 +163,198 @@ fn is_revert(command: &str) -> bool {
         }
 }
 
+/// All addressable lookups in the normalized provider segment.
+pub fn lookups(session: &Session) -> Vec<Lookup> {
+    let mut found = BTreeMap::new();
+    collect_lookups(session, session.cwd.as_deref(), &mut found);
+    found
+        .into_iter()
+        .map(|((kind, key), (calls, estimated_tokens))| Lookup {
+            kind: kind.into(),
+            key,
+            calls,
+            estimated_tokens,
+        })
+        .collect()
+}
+
+fn collect_lookups(
+    session: &Session,
+    parent_cwd: Option<&str>,
+    found: &mut BTreeMap<(&'static str, String), (u64, u64)>,
+) {
+    let cwd = session.cwd.as_deref().or(parent_cwd);
+    let results: HashMap<_, _> = session
+        .events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            Event::ToolResult(value) => Some((value.call_id.as_str(), value)),
+            _ => None,
+        })
+        .collect();
+    for event in &session.events {
+        let Event::ToolCall(call) = &event.kind else {
+            continue;
+        };
+        let result = results.get(call.id.as_str());
+        if let Some(target) = call.target.as_deref() {
+            let estimate = tod_agent::estimate_tokens(target) as u64
+                + result.map_or(0, |result| result.bytes as u64 / 4);
+            let primary = match call.class {
+                ToolClass::Read => read_path(call, target)
+                    .and_then(|file| lookup_path(cwd, file))
+                    .map(|key| ("file_read", key)),
+                ToolClass::Search => search_key(call, target).map(|key| ("search", key)),
+                ToolClass::Shell | ToolClass::TodCli if is_help(call, target) => {
+                    command_key(target).map(|key| ("help_topic", key))
+                }
+                _ => None,
+            };
+            let failure = if result.and_then(|result| result.ok) == Some(false)
+                && matches!(call.class, ToolClass::Shell | ToolClass::TodCli)
+            {
+                command_key(target).map(|key| ("failed_command", key))
+            } else {
+                None
+            };
+            for key in primary.into_iter().chain(failure) {
+                let (calls, cost) = found.entry(key).or_default();
+                *calls += 1;
+                *cost = cost.saturating_add(estimate);
+            }
+        }
+        for child in &call.subagents {
+            collect_lookups(child, cwd, found);
+        }
+    }
+    for child in &session.unattached_subagents {
+        collect_lookups(child, cwd, found);
+    }
+}
+
+fn lookup_path(cwd: Option<&str>, file: &str) -> Option<String> {
+    let file = Path::new(file);
+    let path = if file.is_absolute() {
+        file.strip_prefix(cwd?).ok()?
+    } else {
+        file
+    };
+    if path.as_os_str().is_empty()
+        || path
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(path.to_string_lossy().into_owned())
+}
+
+fn search_key(call: &ToolCall, target: &str) -> Option<String> {
+    let pattern = if matches!(
+        call.name.as_str(),
+        "Grep" | "Glob" | "search" | "web_search" | "WebSearch"
+    ) {
+        target
+    } else {
+        let mut words = target.split_ascii_whitespace();
+        let executable = words.next()?;
+        if !matches!(executable, "rg" | "grep") {
+            return None;
+        }
+        words.find(|word| !word.starts_with('-'))?
+    };
+    let key = pattern
+        .trim()
+        .trim_matches(['\'', '"'])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if key.is_empty() || key.len() > 128 || key.contains("://") || key.contains('=') {
+        return None;
+    }
+    Some(key)
+}
+
+fn command_key(target: &str) -> Option<String> {
+    let mut words = target.split_ascii_whitespace();
+    let executable = Path::new(words.next()?).file_name()?.to_str()?;
+    if executable.is_empty()
+        || !executable
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    let mut args = words.peekable();
+    if executable == "tod-cli" {
+        while args.peek().is_some_and(|first| first.starts_with('-')) {
+            if args.next() == Some("--data-root") {
+                args.next();
+            }
+        }
+    }
+    let Some(subcommand) = args.find(|arg| !arg.starts_with('-')) else {
+        return Some(executable.into());
+    };
+    let stable = matches!(
+        executable,
+        "cargo"
+            | "git"
+            | "tod-cli"
+            | "npm"
+            | "pnpm"
+            | "yarn"
+            | "docker"
+            | "uv"
+            | "rustup"
+            | "kubectl"
+            | "just"
+            | "make"
+    ) && subcommand.len() <= 32
+        && subcommand
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b == b'-' || b == b'_');
+    if stable {
+        if executable == "tod-cli" && subcommand == "help" {
+            let topic = args.next().filter(|topic| {
+                topic.len() <= 32 && topic.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+            });
+            return Some(format!(
+                "{executable} {subcommand}{}",
+                topic.map(|t| format!(" {t}")).unwrap_or_default()
+            ));
+        }
+        return Some(format!("{executable} {subcommand}"));
+    }
+    Some(executable.into())
+}
+
+pub fn common_lookups(
+    fleet: &FleetStore,
+    since: i64,
+    before: i64,
+    min_nodes: usize,
+) -> Result<Vec<tod_store::efficiency::CommonLookup>> {
+    fleet.read(|conn| tod_store::efficiency::common_lookups(conn, since, before, min_nodes))
+}
+
+pub fn record_common(
+    fleet: &FleetStore,
+    settings: &tod_store::settings::EfficiencySettings,
+    at: i64,
+) -> Result<()> {
+    const DAY_MS: i64 = 86_400_000;
+    fleet.interview(
+        ACTOR_USER,
+        InterviewCommand::RecordCommonLookups {
+            since: at.saturating_sub(i64::from(settings.lookup_window_days) * DAY_MS),
+            before: at.saturating_add(1),
+            min_nodes: settings.lookup_min_nodes,
+        },
+    )?;
+    Ok(())
+}
+
 /// Observe a session the driver actually ran. Missing and unsupported logs
 /// remain visible on the profile row together with reader format problems.
 pub fn record_session(fleet: &FleetStore, id: Uuid, ended_at: i64) -> Result<()> {
@@ -174,6 +368,7 @@ pub fn record_session(fleet: &FleetStore, id: Uuid, ended_at: i64) -> Result<()>
         profiled_at: now_ms(),
         profile: None,
         problems: Vec::new(),
+        lookups: Vec::new(),
     };
     match session_files::locate(fleet.paths().root(), &conversation) {
         Ok(located) => {
@@ -183,6 +378,7 @@ pub fn record_session(fleet: &FleetStore, id: Uuid, ended_at: i64) -> Result<()>
             match located.read() {
                 Ok(read) => {
                     observation.profile = Some(profile(&read.session));
+                    observation.lookups = lookups(&read.session);
                     observation
                         .problems
                         .extend(read.problems.iter().map(ToString::to_string));
@@ -196,10 +392,16 @@ pub fn record_session(fleet: &FleetStore, id: Uuid, ended_at: i64) -> Result<()>
             .problems
             .push(format!("locating the transcript failed: {err:#}")),
     }
+    let has_lookups = !observation.lookups.is_empty() && conversation.focus.node_id().is_some();
     fleet.interview(
         ACTOR_USER,
         InterviewCommand::RecordSessionProfile { observation },
     )?;
+    if has_lookups {
+        let settings =
+            tod_store::TodSettings::load(&tod_store::TodPaths::at(fleet.paths().root()))?;
+        record_common(fleet, &settings.process_review.efficiency, now_ms())?;
+    }
     Ok(())
 }
 
@@ -374,6 +576,54 @@ mod tests {
                 revert_commands: 1,
             }
         );
+    }
+
+    #[test]
+    fn normalizes_a_worktree_read_and_keeps_a_failed_command_signature() {
+        let event = |name: &str, target: &str, class| {
+            at(
+                10,
+                Event::ToolCall(ToolCall {
+                    id: name.into(),
+                    name: name.into(),
+                    class,
+                    target: Some(target.into()),
+                    title: name.into(),
+                    subagents: Vec::new(),
+                }),
+            )
+        };
+        let session = Session {
+            cwd: Some("/tmp/worktree".into()),
+            events: vec![
+                event("Read", "/tmp/worktree/src/lib.rs", ToolClass::Read),
+                event("Grep", "fixture_name", ToolClass::Search),
+                event("Bash", "cargo test --package crate", ToolClass::Shell),
+                at(
+                    20,
+                    Event::ToolResult(ToolResult {
+                        call_id: "Bash".into(),
+                        ok: Some(false),
+                        bytes: 40,
+                    }),
+                ),
+            ],
+            ..Default::default()
+        };
+        let lookups = lookups(&session);
+        assert!(
+            lookups
+                .iter()
+                .any(|lookup| lookup.kind == "file_read" && lookup.key == "src/lib.rs")
+        );
+        assert!(
+            lookups
+                .iter()
+                .any(|lookup| lookup.kind == "search" && lookup.key == "fixture_name")
+        );
+        assert!(lookups.iter().any(|lookup| lookup.kind == "failed_command"
+            && lookup.key == "cargo test"
+            && lookup.estimated_tokens > 0));
     }
 
     #[test]
