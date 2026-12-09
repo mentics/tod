@@ -45,6 +45,26 @@ code should do and leave the lesson unapplied.
    so keep any guidance that made the agent ask.
 4. Fix a shared cause once.
 
+## Choosing a change
+
+Use the strongest mechanism that fits the evidence, in this order.
+
+1. A check tod can run.
+2. Context tod can supply in the opening.
+3. A sharper trigger that shows existing guidance when it applies.
+4. A rule in a prompt or skill.
+
+Record the mechanism and why a stronger one does not fit. Consolidate
+existing guidance when it can carry the same lesson. If you need app
+code outside this task’s scope, describe the change and leave those cases
+unapplied.
+
+Read the earlier ledger entries for a target before changing it. If a change
+would reverse an earlier one, cite the earlier change and both sets of
+evidence. Reconcile them with a condition or another rule that explains
+when each applies. Record the reconciliation with `--contradicts` and
+`--reconciled`.
+
 ## Rules for the changes
 
 - Keep each change small and specific, in the files' own voice. Do not rewrite
@@ -58,8 +78,9 @@ code should do and leave the lesson unapplied.
 
 ## Recording what you did
 
-When a commit addresses lessons, mark them applied with the commit as the
-reference, using the `lessons` noun. Mark only lessons of this run, and only
+When a commit addresses lessons, record the change and its evidence with
+`tod-cli improve change record`. Then apply the cited cases with the commit
+as the reference, using the `lessons` noun. Mark only lessons of this run, and only
 those a commit really changes. A lesson you decided needs no change, or needs
 code, stays as it is: say so in your reply.
 

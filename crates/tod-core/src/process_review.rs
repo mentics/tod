@@ -278,6 +278,51 @@ fn render_case(conn: &rusqlite::Connection, out: &mut String, case: &Lesson) -> 
     Ok(())
 }
 
+fn render_ledger(conn: &rusqlite::Connection, out: &mut String, target: &str) -> Result<()> {
+    let changes = tod_store::improvement_changes::for_target(conn, target)?;
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let _ = writeln!(out, "Earlier changes to `{target}`\n");
+    for change in changes {
+        let draft = &change.draft;
+        let verdict = change.verdict.as_deref().unwrap_or("awaiting verification");
+        let _ = writeln!(
+            out,
+            "- Change `{}` · {} · commit `{}` · {verdict}",
+            change.id,
+            draft.mechanism.name(),
+            draft.commit
+        );
+        let _ = writeln!(
+            out,
+            "  - Why this mechanism: {}",
+            one_line(&draft.stronger_ruled_out, 400)
+        );
+        let _ = writeln!(
+            out,
+            "  - Expected effect: {}",
+            one_line(&draft.expects, 400)
+        );
+        for id in &draft.evidence {
+            if let Some(case) = lessons::get(conn, *id)? {
+                let _ = writeln!(out, "  - Evidence `{id}`: {}", one_line(&case.summary, 400));
+            } else {
+                let _ = writeln!(out, "  - Evidence `{id}` is unavailable");
+            }
+        }
+        if let (Some(previous), Some(reason)) = (draft.contradicts, &draft.reconciled) {
+            let _ = writeln!(
+                out,
+                "  - Reconciled change `{previous}`: {}",
+                one_line(reason, 400)
+            );
+        }
+    }
+    out.push('\n');
+    Ok(())
+}
+
 pub fn render_patterns(conn: &rusqlite::Connection, selection: &Selection) -> Result<String> {
     let mut out = String::new();
     let mut cases = Vec::new();
@@ -300,6 +345,7 @@ pub fn render_patterns(conn: &rusqlite::Connection, selection: &Selection) -> Re
         out.push('\n');
     }
     out.push_str("### Ranked patterns and their case history\n\n");
+    let mut ledger_targets = std::collections::HashSet::new();
     for ranked in &selection.ranked {
         let pattern = patterns::get(conn, ranked.id)?
             .with_context(|| format!("pattern {} is unavailable", ranked.id))?;
@@ -315,6 +361,9 @@ pub fn render_patterns(conn: &rusqlite::Connection, selection: &Selection) -> Re
             ranked.tokens,
             ranked.turns
         );
+        if ledger_targets.insert(pattern.target.clone()) {
+            render_ledger(conn, &mut out, &pattern.target)?;
+        }
         for case in cases
             .iter()
             .filter(|case| case.pattern_id == Some(pattern.id))
@@ -665,6 +714,46 @@ mod tests {
             assert_eq!(case.status, lessons::STATUS_NEW);
             assert!(case.run_node_id.is_none());
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_new_review_opens_with_earlier_changes_to_the_same_target() {
+        use tod_store::improvement_changes::{self, Mechanism, NewChange};
+        let (root, fleet, old_run, task) = fleet();
+        let (case, pattern) = pattern(&fleet, task, "src/rule.rs");
+        let draft = NewChange {
+            run: old_run,
+            pattern,
+            target: "src/rule.rs".into(),
+            evidence: vec![case],
+            mechanism: Mechanism::Context,
+            stronger_ruled_out: "A check cannot provide this fact".into(),
+            expects: "Fewer unnecessary questions".into(),
+            contradicts: None,
+            reconciled: None,
+            commit: "0011223344".repeat(4),
+        };
+        let conn = tod_store::fleet::schema::open_writer_connection(fleet.paths().db()).unwrap();
+        let change = improvement_changes::record(&conn, &draft).unwrap();
+        drop(conn);
+        let far = chrono::Utc::now().timestamp_millis() + 10 * HOUR_MS;
+        let run = start_due(&fleet, &settings("process-improvements", 1), far).unwrap()[0];
+        let context = fleet.read(|conn| render_context(conn, run)).unwrap();
+        assert!(
+            context.contains("Earlier changes to `src/rule.rs`"),
+            "{context}"
+        );
+        assert!(
+            context.contains(&change.to_string())
+                && context.contains("Fewer unnecessary questions"),
+            "{context}"
+        );
+        assert!(
+            context.contains("awaiting verification")
+                && context.contains(&format!("Evidence `{case}`")),
+            "{context}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
