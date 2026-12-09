@@ -1,6 +1,6 @@
 ---
 name: resolve-blockers
-description: Walk through a scoped set of tasks, tickets, or Codex chats that are explicitly waiting for the user. Use when the user wants to clear their decision or approval queue one task at a time, delegate blockers an agent can resolve, or say "next" during that walkthrough.
+description: Walk through scoped tasks, tickets, or Codex chats explicitly waiting for the user, including tod PR drafts waiting to be marked Ready for review. Use when the user wants to work through their decision or approval queue one item at a time, delegate blockers an agent can resolve, or say "next" during the walkthrough.
 ---
 
 # Resolve Blockers
@@ -11,9 +11,12 @@ description: Walk through a scoped set of tasks, tickets, or Codex chats that ar
 - Use the task source's current status or authoritative pending input, decision, or approval signal. Include only tasks explicitly waiting for this user. Skip generic blockers, dependencies, other people's decisions, active work, and completed work unless the source confirms a current wait for this user. An old question, a stale summary, or a broad attention flag is insufficient on its own.
 - For Codex chats, discover the thread tools. Use `list_threads` to enumerate the scope and `wait_threads` with `timeoutMs: 0` for current snapshots. Read targeted thread history or pending requests to confirm who is needed and why. Preserve the source's chat title.
 - For a tod scope, use the node's current next actor and reason. Check open requests with `tod-cli decisions list --node <UUID>` and read the relevant request with `tod-cli decisions show <ID>`. A next actor of `You` is a cue to inspect the reason. Use the decision ID and source option numbers when referring to an open request.
+- Include tod drafts whose database records a current wait for the user to mark the PR Ready for review. Read [the PR Draft walkthrough](references/pr-draft.md) for the database eligibility check, temporary side-panel walkthrough, and handoff. Treat a qualifying draft as one item and pause for the user's direction.
 - Keep the scope, current item, remaining IDs, and delegation outcomes in conversation context. Recheck the current source state before presenting, delegating, or applying a decision. If part of the scope is inaccessible, report that coverage gap without guessing its status.
 
 ## Handle each eligible task
+
+For an eligible PR draft, use the PR Draft walkthrough in place of the steps below.
 
 1. Identify what is stopping the task and what would let it resume. Read the latest request and only the evidence needed to verify it. Identify which part, if any, requires the user's authority, access, or judgment.
 2. If a subagent can likely clear the blocker within existing authorization, launch one with the task ID, relevant evidence, where to work, and the expected verification. Tell it to report the result or the specific user action it still needs. Then proceed immediately to the next item. Avoid duplicate agents and conflicting writes. If capacity or tooling prevents delegation, track the item as pending and continue scanning. Retry when possible. A tool limitation alone does not make the blocker a user decision.

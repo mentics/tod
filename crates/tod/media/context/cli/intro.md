@@ -29,7 +29,7 @@ see `tod-cli batch --help`.
 
 Only some nouns are documented below. All of them:
 
-`node` `obligations` `plan` `content` `capabilities` `changeset` `tests`
+`node` `obligations` `plan` `content` `context` `capabilities` `changeset` `tests`
 `review` `guidance` `suggest` `pr` `verdicts` `incoming` `learn` `lifecycle` `secrets` `environment` `decisions` `triage` `phase`
 `wait` `batch` `visual-design` `journey` `skills` `lessons` `improve`
 

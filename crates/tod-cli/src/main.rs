@@ -25,6 +25,7 @@ mod lessons;
 mod triage;
 mod incoming;
 mod content;
+mod context;
 mod learn;
 mod lifecycle;
 mod node;
@@ -67,6 +68,7 @@ NOUNS:
     node                   Outline nodes: create, inspect, search, move, delete
     obligations            Requirements and constraints attached to a node
     content                A node's details, design, plan, and summary
+    context                Saved context sent to a node's agents
     plan                   Structured, dependency-graph plan steps for a node
     visual-design          the UI mockup associated with one obligation
     capabilities           Enable, disable, configure a node's capabilities (spec, lifecycle, agent, ...)
@@ -105,6 +107,7 @@ const NOUNS: &[(&str, &str)] = &[
     ("plan", crate::plan::USAGE),
     ("visual-design", crate::visual_design::USAGE),
     ("content", crate::content::CONTENT_USAGE),
+    ("context", crate::context::USAGE),
     ("capabilities", crate::capabilities::USAGE),
     ("changeset", crate::changeset::USAGE),
     ("tests", crate::test_runs::USAGE),
@@ -391,6 +394,7 @@ fn run_with(args: &[String], env: operator::Env) -> anyhow::Result<String> {
         "node" => node::run(invocation),
         "obligations" => obligations::run(invocation),
         "content" => content::content(invocation),
+        "context" => context::run(invocation),
         "plan" => plan::run(invocation),
         "visual-design" => visual_design::run(invocation),
         "capabilities" => capabilities::run(invocation),
@@ -418,7 +422,7 @@ fn run_with(args: &[String], env: operator::Env) -> anyhow::Result<String> {
         "journey" => journey::run(invocation),
         "skills" => skills::run(invocation),
         other => anyhow::bail!(
-            "unknown noun `{other}` (expected: node, obligations, content, plan, visual-design, capabilities, changeset, tests, review, pr, verdicts, incoming, guidance, suggest, learn, lifecycle, secrets, db, environment, decisions, triage, lessons, improve, phase, wait, batch, journey, skills)"
+            "unknown noun `{other}` (expected: node, obligations, content, context, plan, visual-design, capabilities, changeset, tests, review, pr, verdicts, incoming, guidance, suggest, learn, lifecycle, secrets, db, environment, decisions, triage, lessons, improve, phase, wait, batch, journey, skills)"
         ),
     }
 }
