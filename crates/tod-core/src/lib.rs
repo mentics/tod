@@ -107,6 +107,7 @@ pub mod pr_choices;
 pub mod pull_requests;
 pub mod run_transcript;
 pub mod session_profile;
+pub mod session_usage_stats;
 pub mod answered_wake;
 pub mod run_state;
 pub mod runner_menu;

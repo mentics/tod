@@ -52,10 +52,11 @@ pub use provider::{
 pub use reply::ReplyPart;
 pub use routing::RoutingAgentProvider;
 pub use transcript::{
-    FormatProblem, Session, SessionEvent, SessionEventKind, SessionRead, ToolCall, ToolClass,
-    ToolResult, Transcript, TranscriptRead, TranscriptTurn, codex_rollout_fingerprint,
-    codex_rollout_path, read_claude_session, read_codex_rollout, read_codex_session,
-    read_transcript, transcript_fingerprint,
+    ClaudeSubagentMetadata, FormatProblem, Session, SessionEvent, SessionEventKind, SessionRead,
+    ToolCall, ToolClass, ToolResult, Transcript, TranscriptRead, TranscriptTurn,
+    codex_rollout_fingerprint, codex_rollout_path, has_shepherd_manager_marker,
+    read_claude_session, read_codex_rollout, read_codex_session, read_transcript,
+    subagent_metadata, transcript_fingerprint,
 };
 pub use usage::{Cost, TokenCounts, TokenUsage, estimate_tokens, tokens_from_char_count};
 

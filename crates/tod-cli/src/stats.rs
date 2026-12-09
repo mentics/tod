@@ -13,10 +13,13 @@ pub fn run(inv: Invocation, env: Env) -> anyhow::Result<String> {
         return Ok(STATS_USAGE.trim_end().to_string());
     }
     crate::operator::refuse_agent_session("the lifecycle statistics", env)?;
-    if let Some((verb, args)) = rest.split_first()
-        && verb == "context"
-    {
-        return context(&inv, args);
+    if let Some((verb, args)) = rest.split_first() {
+        match verb.as_str() {
+            "context" => return context(&inv, args),
+            "usage" => return crate::stats_usage::usage(&inv, args),
+            "burn" => return crate::stats_usage::burn(&inv, args),
+            _ => {}
+        }
     }
     if let [verb, conversation] = rest.as_slice()
         && verb == "session"

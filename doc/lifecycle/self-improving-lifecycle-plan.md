@@ -190,7 +190,10 @@ computes every number. (Design: section 6, "Version stamp", "Measures".)
    available from a dispatched manifest.
 2.6 **The scripts.** `usage.py`, `usage_all.py` and `burn.py` are left in
    place until item 14 removes them; `tod-cli stats` gains what they print
-   that it lacks, checked by running both on the same range.
+   that it lacks, checked by running both on the same fixture range. The
+   transcript report requires explicit files or an explicit projects
+   directory to avoid an implicit scan. Test alongside a real shepherd run
+   only at item 14, before removing the scripts.
 
 **Tests.** Two conversations with the same prompts and different nodes share
 a version; a one-word change to a fragment makes a new one; the measures

@@ -190,6 +190,60 @@ impl Log {
     }
 }
 
+/// Identify older shepherd runs the same way the standalone report did,
+/// from the opening records. Registered sessions can supply an exact label.
+pub fn has_shepherd_manager_marker(path: &Path) -> anyhow::Result<bool> {
+    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    for (index, line) in BufReader::new(file).lines().take(14).enumerate() {
+        let line = line.with_context(|| format!("reading {}", path.display()))?;
+        if line.contains("shepherd-manager")
+            && (index < 4
+                || line.contains("command-name")
+                || line.contains("\"name\":\"Skill\"")
+                || line.contains("shepherd-manager skill"))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[derive(Default)]
+pub struct ClaudeSubagentMetadata {
+    pub kind: Option<String>,
+    pub description: Option<String>,
+}
+
+pub fn subagent_metadata(parent: &Path, child_id: &str) -> anyhow::Result<ClaudeSubagentMetadata> {
+    anyhow::ensure!(
+        !child_id.is_empty()
+            && child_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+        "invalid Claude subagent ID {child_id:?}"
+    );
+    let path = parent
+        .with_extension("")
+        .join("subagents")
+        .join(format!("agent-{child_id}.meta.json"));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ClaudeSubagentMetadata::default());
+        }
+        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+    };
+    let data: Value =
+        serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+    Ok(ClaudeSubagentMetadata {
+        kind: data["agentType"]
+            .as_str()
+            .or_else(|| data["subagent_type"].as_str())
+            .map(str::to_owned),
+        description: data["description"].as_str().map(str::to_owned),
+    })
+}
+
 /// Call `each` with every record in the log at `path`.
 fn for_each_record(
     path: &Path,

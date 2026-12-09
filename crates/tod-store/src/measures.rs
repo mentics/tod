@@ -1,5 +1,7 @@
 //! Lifecycle measures from stored outcomes and the context stamped at dispatch.
 
+pub mod burn;
+
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};

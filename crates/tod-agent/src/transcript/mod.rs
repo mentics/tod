@@ -14,6 +14,7 @@ mod cursor;
 mod session;
 mod tool_classes;
 
+pub use claude::{ClaudeSubagentMetadata, has_shepherd_manager_marker, subagent_metadata};
 pub use session::{Session, SessionEvent, SessionEventKind, ToolCall, ToolClass, ToolResult};
 
 use chrono::{DateTime, Utc};

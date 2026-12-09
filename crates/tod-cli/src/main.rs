@@ -31,6 +31,7 @@ mod operator;
 mod operator_tests;
 mod runner;
 mod stats;
+mod stats_usage;
 mod obligations;
 mod phase;
 mod plan;

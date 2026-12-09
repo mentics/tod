@@ -91,11 +91,17 @@ COMMANDS:
     stats [<NODE>] [--section <NAME>] [--since <DURATION>]
     stats session <CONVERSATION>
     stats context [--phase <PHASE>]
+    stats usage <TRANSCRIPT>... [--since <RFC3339>] [--until <RFC3339>] [--by-hour] [--top <N>]
+    stats usage --projects <DIR> --since <RFC3339> [--until <RFC3339>] [--by-hour] [--top <N>]
+    stats burn [--hours <HOURS>] [--nodes <SLUGS>] [--top <N>] [--stop-m <MILLIONS>] [--stop-reviews <N>]
 
 Read-only. The session report takes a conversation UUID and shows normalized
 prompts, tools, results, usage and format problems. The context report shows
 the latest opening per phase, platform and protocol, with measured parts and
-grown guidance totals when a manifest was recorded.
+grown guidance totals when a manifest was recorded. The usage and burn
+reports use input-token equivalents. Usage reads explicit transcript files
+or an explicit Claude projects directory. Burn reports lifecycle spending
+and review-session thresholds from the database.
 
 The main report reads the store with a section per question: `cost`
 (per node and phase: sessions, agent turns, tool calls, wall time, and the tokens the agent reported: uncached input, cache reads, cache writes, output, and the share of the prompt read from the cache), `review`
