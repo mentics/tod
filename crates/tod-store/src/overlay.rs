@@ -17,6 +17,8 @@ pub use apply::{applied_commit, applied_node, apply, ensure, ensure_node, has_so
 pub(crate) use apply::git_with_overlay;
 mod render;
 pub use render::{Rendered, render};
+mod skills;
+pub use skills::{SkillDocument, cached_skills, project_skills};
 mod seed;
 pub use seed::seed;
 

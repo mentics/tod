@@ -263,23 +263,9 @@ pub(crate) fn git_with_overlay(
     args: &[&str],
     limit: Option<std::time::Duration>,
 ) -> Result<Option<Output>> {
-    let top = workdir.git_output(&["rev-parse", "--show-toplevel"])?;
-    if !top.status.success() {
+    let Some(root) = overlay_root(workdir)? else {
         return Ok(None);
-    }
-    let mut root = workdir.at(std::str::from_utf8(&top.stdout)?.trim());
-    loop {
-        let outer = root.git(&["rev-parse", "--show-superproject-working-tree"])?;
-        if outer.is_empty() {
-            break;
-        }
-        let parent = root.at(&outer);
-        ensure!(
-            !parent.same_location(&root),
-            "Git returned {root} as its own superproject"
-        );
-        root = parent;
-    }
+    };
     let git_dir = root.git(&["rev-parse", "--absolute-git-dir"])?;
     let script = format!("{git_dir}/tod-overlay");
     let target = workdir.path_text();
@@ -303,6 +289,27 @@ pub(crate) fn git_with_overlay(
         None => root.output("sh", &remote),
     }
     .map(Some)
+}
+
+pub(super) fn overlay_root(workdir: &Workdir) -> Result<Option<Workdir>> {
+    let top = workdir.git_output(&["rev-parse", "--show-toplevel"])?;
+    if !top.status.success() {
+        return Ok(None);
+    }
+    let mut root = workdir.at(std::str::from_utf8(&top.stdout)?.trim());
+    loop {
+        let outer = root.git(&["rev-parse", "--show-superproject-working-tree"])?;
+        if outer.is_empty() {
+            break;
+        }
+        let parent = root.at(&outer);
+        ensure!(
+            !parent.same_location(&root),
+            "Git returned {root} as its own superproject"
+        );
+        root = parent;
+    }
+    Ok(Some(root))
 }
 
 fn checked(out: &Output, operation: &str) -> Result<()> {

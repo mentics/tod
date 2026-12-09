@@ -1,9 +1,9 @@
 ## `tod-cli skills`
 
-Skills for working with the app itself. They are not in your context; read one
-only when you need it.
+Read a tod skill or a skill from this node’s project overlay when you need it.
+Use `--node` to look up a project skill from outside a session.
 
 ```
 tod-cli --data-root <DATA_ROOT> skills list
-tod-cli --data-root <DATA_ROOT> skills show <NAME>
+tod-cli --data-root <DATA_ROOT> skills show <NAME> [--node <NODE>]
 ```
