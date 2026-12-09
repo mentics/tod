@@ -87,14 +87,14 @@ pub(crate) fn record_turn(
     Ok(())
 }
 
-fn safe_path(path: &str) -> bool {
+pub(crate) fn safe_path(path: &str) -> bool {
     !path.is_empty()
         && Path::new(path)
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-fn is_commit(head: &str) -> bool {
+pub(crate) fn is_commit(head: &str) -> bool {
     matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

@@ -515,6 +515,10 @@ pub fn lesson_misses_triggers_sql() -> String {
 }
 
 /// Outside findings and their source read outcomes, journaled by node.
+pub fn attribution_batch_triggers_sql() -> String {
+    simple_id_triggers("attribution_batches")
+}
+
 pub fn review_capture_triggers_sql() -> String {
     ["review_turn_heads", "review_rejections", "review_stays"]
         .into_iter().map(simple_id_triggers).collect()

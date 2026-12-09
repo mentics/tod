@@ -112,6 +112,7 @@ pub enum InterviewCommand {
     },
     /// Record a scan of outside review findings or the reason it failed.
     RecordOutsideFindings { scan: crate::outside_findings::Scan },
+    CreateAttributionBatch { batch: crate::attribution::Batch },
     RecordReviewTurnHead { head: crate::review_capture::TurnHead },
     QueueReviewStay { node: Uuid, phase: String, start_at: i64, end_at: i64 },
     FinishReviewStay { stay: crate::review_capture::Stay, writes: Vec<crate::review_capture::FindingLesson> },
@@ -485,6 +486,12 @@ pub fn execute(
     actor: &str,
     command: &InterviewCommand,
 ) -> Result<Value> {
+    if let Some(id) = crate::conversation::actor_conversation(actor)
+        && crate::conversation::ConversationRepo::new(conn).get(id)?
+            .is_some_and(|conversation| conversation.protocol == crate::conversation::ProtocolKind::Attribution)
+    {
+        bail!("refused: attribution may only record lesson attribution");
+    }
     let author = if actor.starts_with(SHEPHERD_ACTOR_PREFIX) { actor } else { AUTHOR_USER };
 
     // An evaluator judges a phase; it never changes what it judges
@@ -650,6 +657,11 @@ pub fn execute(
         InterviewCommand::FinishReviewStay { stay, writes } => {
             ensure!(actor == ACTOR_USER, "review capture runs as the operator");
             crate::review_capture::finish(conn, stay, writes)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::CreateAttributionBatch { batch } => {
+            ensure!(actor == ACTOR_USER, "an attribution batch is assigned by the app");
+            crate::attribution::create(conn, batch)?;
             Ok(json!({}))
         }
         InterviewCommand::RecordOutsideFindings { scan } => {

@@ -660,6 +660,13 @@ pub const PROCESS_REVIEW: ContextRecipe = ContextRecipe {
     blocks: &[DynamicBlock::DataRoot, DynamicBlock::WorkingDirectory, DynamicBlock::ProcessReviewLessons],
 };
 
+pub const ATTRIBUTION: ContextRecipe = ContextRecipe {
+    name: "attribution",
+    situational: false,
+    layers: &["stance/bounded-session", "cli/intro", "cli/lessons", "surface/attribution"],
+    blocks: &[DynamicBlock::DataRoot, DynamicBlock::AttributionEvidence],
+};
+
 /// Every registered surface.
 pub const ALL_RECIPES: &[ContextRecipe] = &[
     INCOMING_CHANGES,
@@ -669,6 +676,7 @@ pub const ALL_RECIPES: &[ContextRecipe] = &[
     INCIDENT,
     TRIAGE,
     PROCESS_REVIEW,
+    ATTRIBUTION,
     CONVERSATION,
     CHAT,
     VISUAL_DESIGN,
@@ -1076,6 +1084,7 @@ missing"),
             | DynamicBlock::IncidentSamples
             | DynamicBlock::TriageRequest
             | DynamicBlock::ProcessReviewLessons
+            | DynamicBlock::AttributionEvidence
             | DynamicBlock::VisualDesign => 5,
         }
     }

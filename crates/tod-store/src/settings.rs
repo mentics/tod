@@ -1216,8 +1216,23 @@ impl WindowGeometry {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AttributionSettings {
+    /// Maximum number of review findings one attribution session sees.
+    pub max_findings: usize,
+}
+
+impl Default for AttributionSettings {
+    fn default() -> Self {
+        Self { max_findings: 10 }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TodSettings {
+    #[serde(default)]
+    pub attribution: AttributionSettings,
     #[serde(default)]
     pub interview_context: InterviewContextSettings,
     #[serde(default = "default_log_level")]
@@ -1318,6 +1333,7 @@ impl Default for TodSettings {
             visual_design: VisualDesignSettings::default(),
             pr_readiness: PrReadinessSettings::default(),
             process_review: ProcessReviewSettings::default(),
+            attribution: AttributionSettings::default(),
             sandbox_idle: SandboxIdleSettings::default(),
             credentials_file_only: false,
             branch_template: default_branch_template(),
@@ -1459,6 +1475,7 @@ impl TodSettings {
         self.journeys.validate()?;
         self.pr_readiness.validate()?;
         self.process_review.validate()?;
+        anyhow::ensure!(self.attribution.max_findings > 0, "attribution.max_findings must be at least one");
         crate::branch_name::validate_template(&self.branch_template)?;
         Ok(())
     }
@@ -1770,6 +1787,7 @@ mod tests {
                 known_repos: Vec::new(),
                 unrelated_checks: Vec::new(),
             },
+            attribution: AttributionSettings { max_findings: 8 },
             process_review: ProcessReviewSettings {
                 parent: Some("process-improvements".into()),
                 project_parent: Some("project-process".into()),

@@ -37,6 +37,7 @@ pub fn role_for(kind: ProtocolKind) -> AgentRole {
         | ProtocolKind::Incident
         | ProtocolKind::Triage
         | ProtocolKind::ProcessReview
+        | ProtocolKind::Attribution
         | ProtocolKind::Pr => AgentRole::Default,
     }
 }
@@ -73,6 +74,7 @@ pub fn phase_for(
         ProtocolKind::Incident => lifecycle_config::INCIDENT.to_string(),
         ProtocolKind::Triage => lifecycle_config::TRIAGE.to_string(),
         ProtocolKind::ProcessReview => lifecycle_config::PROCESS_REVIEW.to_string(),
+        ProtocolKind::Attribution => lifecycle_config::ATTRIBUTION.to_string(),
         ProtocolKind::Pr => match state()?.as_str() {
             "pr_draft" => "pr_draft".to_string(),
             "pr_review" => "pr_review".to_string(),

@@ -27,6 +27,7 @@ pub mod protocol;
 pub mod quota;
 pub mod quick_fix;
 pub mod process_review;
+pub mod attribution;
 pub mod triage;
 pub mod review;
 pub mod small_review;

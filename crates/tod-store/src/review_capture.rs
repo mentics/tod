@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -192,6 +192,16 @@ pub fn pending(conn: &Connection, node: Option<Uuid>) -> Result<Vec<Stay>> {
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn revision_before(conn: &Connection, conversation: Uuid, at: i64) -> Result<Option<Evidence>> {
+    let saved: Option<String> = conn.query_row(
+        "SELECT evidence FROM review_turn_heads
+         WHERE conversation_id = ?1 AND edge = 'before' AND at <= ?2
+         ORDER BY at DESC, seq DESC LIMIT 1",
+        params![uuid_to_blob(conversation), at], |row| row.get(0),
+    ).optional()?;
+    Ok(saved.map(|text| serde_json::from_str(&text)).transpose()?)
 }
 
 pub fn heads(conn: &Connection, stay: &Stay) -> Result<Vec<(TurnHead, String)>> {

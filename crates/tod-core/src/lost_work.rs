@@ -173,7 +173,7 @@ fn default_ref(repo: &Workdir) -> Result<Option<String>> {
 /// [`default_ref`] for a repository the caller does not require one of: `None`
 /// when there is no `origin` or no default branch ref (a submodule is then
 /// compared with its pinned commit alone).
-fn default_ref_opt(repo: &Workdir) -> Result<Option<String>> {
+pub(crate) fn default_ref_opt(repo: &Workdir) -> Result<Option<String>> {
     if git_ref(repo, &["config", "--get", "remote.origin.url"])?.is_none() {
         return Ok(None);
     }

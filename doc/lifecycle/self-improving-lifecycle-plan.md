@@ -279,7 +279,11 @@ could not. (Design: section 1, "attribution session".)
    `surface/attribution.md`. The opening holds at most
    `attribution.max_findings` findings of one round, the design, the plan,
    the obligations and the round's diff. It may not edit the node
-   (`conversation::settled` refuses it, as for an evaluator).
+   (`conversation::settled` refuses it, as for an evaluator). Schema v130
+   assigns a batch in the same transaction as its conversation. The
+   session runs in its own scratch directory. The opening uses the saved
+   review commit and its merge base with the locally recorded default
+   branch, showing missing evidence and marking truncated excerpts.
 4.2 **Recording.** `tod-cli lessons attribute <LESSON> --origin <PHASE>
    --cause <CAUSE> [--missed-by <PHASE>:<CAUSE>]...`, refused outside an
    attribution session and for a value not in the lists. The session is done

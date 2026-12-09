@@ -1282,5 +1282,6 @@ fn kind_label(kind: ProtocolKind) -> &'static str {
         ProtocolKind::Incident => "incident investigation",
         ProtocolKind::Triage => "triage",
         ProtocolKind::ProcessReview => "process review",
+        ProtocolKind::Attribution => "attribution",
     }
 }
