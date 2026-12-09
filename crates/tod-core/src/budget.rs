@@ -16,6 +16,9 @@ use crate::interview::context::estimate_tokens;
 use crate::media::MediaPaths;
 use crate::skills_context::{self, Skill};
 
+mod gate;
+pub use gate::{CRITERION, gate_criterion, opening_allowance};
+
 pub const PHASES: [(&str, &ContextRecipe); 5] = [
     ("design", &PHASE),
     ("active", &IMPLEMENT_SESSION),

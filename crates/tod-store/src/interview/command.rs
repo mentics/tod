@@ -120,6 +120,7 @@ pub enum InterviewCommand {
     MatchPatterns { lessons: Vec<Uuid> },
     SortPattern(crate::patterns::Sort),
     RecordImprovementChange(crate::improvement_changes::RecordChange),
+    MeasureImprovementChanges { node: Uuid, sizes: Vec<crate::improvement_changes::MeasuredChange> },
     RecordPatternReview { node: Uuid, selection: crate::patterns::Selection, at: i64 },
     ClaimAttributionBatch { conversation: Uuid, at: i64 },
     RecordAttributionResult { conversation: Uuid, error: Option<String> },
@@ -699,6 +700,11 @@ pub fn execute(
         }
         InterviewCommand::SortPattern(op) => {
             Ok(json!({ "pattern": crate::patterns::sort(conn, actor, op)? }))
+        }
+        InterviewCommand::MeasureImprovementChanges { node, sizes } => {
+            ensure!(actor == ACTOR_USER, "only the app measures improvement changes");
+            crate::improvement_changes::set_sizes(conn, *node, sizes)?;
+            Ok(json!({}))
         }
         InterviewCommand::RecordImprovementChange(request) => {
             let id = crate::improvement_changes::record_for_session(conn, actor, request)?;

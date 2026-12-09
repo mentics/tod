@@ -173,6 +173,58 @@ const fn default_pattern_window_days() -> u32 { 90 }
 const fn default_pattern_cost_tokens() -> u64 { 10_000 }
 const fn default_pattern_limit() -> usize { 4 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuidanceLimits {
+    pub design: i64,
+    pub active: i64,
+    pub review: i64,
+    pub fix: i64,
+}
+
+impl Default for GuidanceLimits {
+    fn default() -> Self {
+        Self { design: 12_000, active: 8_000, review: 16_000, fix: 12_000 }
+    }
+}
+
+impl GuidanceLimits {
+    pub fn for_phase(&self, phase: &str) -> Option<i64> {
+        match phase {
+            "design" => Some(self.design),
+            "active" => Some(self.active),
+            "review" | "review_risk" => Some(self.review),
+            "fix" => Some(self.fix),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProcessBudget {
+    pub step_percent: u8,
+    pub max_tokens: GuidanceLimits,
+    pub max_rules: usize,
+}
+
+impl Default for ProcessBudget {
+    fn default() -> Self {
+        Self { step_percent: 5, max_tokens: GuidanceLimits::default(), max_rules: 150 }
+    }
+}
+
+impl ProcessBudget {
+    fn validate(&self) -> Result<()> {
+        anyhow::ensure!(self.step_percent <= 100, "process_review.budget.step_percent must be at most 100");
+        anyhow::ensure!(self.max_rules > 0, "process_review.budget.max_rules must be positive");
+        let max = &self.max_tokens;
+        anyhow::ensure!([max.design, max.active, max.review, max.fix].into_iter().all(|limit| limit > 0),
+            "process_review.budget.max_tokens values must be positive");
+        Ok(())
+    }
+}
+
 /// `process_review` in `tod.yml`. The review runs only when `parent` names a
 /// node: its output is a node per run under it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -199,6 +251,8 @@ pub struct ProcessReviewSettings {
     #[serde(default = "default_pattern_limit")]
     pub max_patterns: usize,
     #[serde(default)]
+    pub budget: ProcessBudget,
+    #[serde(default)]
     pub efficiency: EfficiencySettings,
 }
 
@@ -212,6 +266,7 @@ impl Default for ProcessReviewSettings {
             pattern_window_days: default_pattern_window_days(),
             pattern_min_cost_tokens: default_pattern_cost_tokens(),
             max_patterns: default_pattern_limit(),
+            budget: ProcessBudget::default(),
             efficiency: EfficiencySettings::default(),
         }
     }
@@ -219,6 +274,7 @@ impl Default for ProcessReviewSettings {
 
 impl ProcessReviewSettings {
     pub fn validate(&self) -> Result<()> {
+        self.budget.validate()?;
         if self.project_parent.is_some() && self.parent.is_none() {
             bail!("process_review.project_parent needs process_review.parent");
         }

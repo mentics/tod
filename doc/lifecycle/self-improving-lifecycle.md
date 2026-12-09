@@ -208,8 +208,8 @@ measures, not as established limits:
   rules inlined into the opening. The fixed core (stance, role doc, CLI
   fragments, the node's own data) is measured but is not what the process
   grows.
-- **Tokens, by phase:** design 12,000; review 10,000; implementation and fix
-  8,000. One value for both platforms until measures say otherwise.
+- **Tokens, by phase:** design 12,000, implementation 8,000, both review
+  lanes 16,000, and fix 12,000. Both platforms use the same values.
 - **Rules, as well as tokens:** distinct imperative rules in the grown
   guidance are counted; the process review is warned at 100 and refused past
   150.
@@ -218,6 +218,32 @@ measures, not as established limits:
   budget itself testable through lifecycle replay: the same nodes replayed
   with the guidance at half and at full size, and with one item removed, to
   find guidance that does nothing.
+
+#### Guidance sample for the enforced limits
+
+On December 9, 2026, 41 recent archived openings from December 4–8 were
+sampled, with up to five distinct tasks per phase and platform in the
+preceding seven days. The sample matched 25 Claude openings to their local
+provider transcript. The other 16 were Codex openings measured from their
+archived first user turns because no matching local rollout was available.
+The estimates count inlined project guidance, skills, and codebase rules at
+one token per four Unicode characters, rounded down per measured part.
+Fixed prompt layers, task data, and provider-native context are outside
+these totals.
+
+| Phase | Openings | Minimum | Median | Maximum | Above draft limit | Above enforced limit |
+|---|---:|---:|---:|---:|---:|---:|
+| Design | 10 | 1,173 | 1,173 | 1,173 | 0 | 0 |
+| Implementation | 10 | 1,173 | 5,032 | 19,997 | 2 | 2 |
+| Main review | 7 | 6,494 | 13,683 | 26,193 | 6 | 3 |
+| Risk review | 8 | 6,494 | 16,608 | 26,193 | 7 | 4 |
+| Fix | 6 | 8,137 | 10,039 | 18,391 | 6 | 2 |
+
+The draft review cap exceeded the measured size of only two of 15 review
+openings, and all six fix openings exceeded the draft fix cap. The defaults
+raise review from 10,000 to 16,000 and fix from 8,000 to 12,000. Where
+existing guidance exceeds a cap, a change may hold it steady or reduce it
+toward the cap. The 5% limit on growth at each target still applies.
 
 #### Opening baseline on 2026-12-09
 
@@ -850,9 +876,9 @@ process_review:
     step_percent: 5         # growth allowed per run, per target
     max_tokens:             # grown guidance per phase opening
       design: 12000
-      review: 10000
+      review: 16000
       active: 8000
-      fix: 8000
+      fix: 12000
     max_rules: 150          # distinct rules in the grown guidance; warn at 100
   overlay:
     follow_every_hours: 24

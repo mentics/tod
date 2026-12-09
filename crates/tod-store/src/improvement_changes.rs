@@ -296,6 +296,36 @@ pub fn record(conn: &Connection, draft: &NewChange) -> Result<Uuid> {
     Ok(existing.id)
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct MeasuredChange {
+    pub id: Uuid,
+    pub tokens: i64,
+    pub rules: i64,
+}
+
+pub(crate) fn set_sizes(conn: &Connection, run: Uuid, measured: &[MeasuredChange]) -> Result<()> {
+    for size in measured {
+        let count = conn.execute(
+            "UPDATE improvement_changes SET tokens_delta = ?3, rules_delta = ?4
+             WHERE id = ?1 AND node_id = ?2 AND (tokens_delta IS NOT ?3 OR rules_delta IS NOT ?4)",
+            params![
+                uuid_to_blob(size.id),
+                uuid_to_blob(run),
+                size.tokens,
+                size.rules
+            ],
+        )?;
+        if count == 0 {
+            ensure!(
+                get(conn, size.id)?.is_some_and(|change| change.draft.run == run),
+                "the measured change {} does not belong to this run",
+                size.id
+            );
+        }
+    }
+    Ok(())
+}
+
 const COLUMNS: &str =
     "id, node_id, pattern_id, target, evidence, mechanism, stronger_ruled_out, expects,
      contradicts, reconciled, commit_sha, tokens_delta, rules_delta, context_version_after,

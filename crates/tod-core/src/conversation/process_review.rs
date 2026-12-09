@@ -53,10 +53,11 @@ impl Protocol for ProcessReviewProtocol {
 
     fn opening(&self, env: &ProtocolEnv<'_>) -> Result<OpeningContext> {
         let node = node_id(env)?;
-        let text = env
+        let mut text = env
             .fleet
             .read(|conn| crate::process_review::render_context(conn, node))
             .context("could not read the lessons of this process review")?;
+        text.push_str(&crate::budget::opening_allowance(env.fleet, node)?);
         let ctx = DynamicContext { data_root: Some(env.data_root), process_review: &text, ..Default::default() };
         crate::context_recipes::build_message(env.media, &crate::context_recipes::PROCESS_REVIEW, None, &ctx, "")
     }

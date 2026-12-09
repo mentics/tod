@@ -456,7 +456,11 @@ see earlier ones, and growth is capped by a check. (Design: sections 3, 4.)
    `budget.max_tokens`, when rules pass `budget.max_rules`, when a changed
    target has no ledger row, or when a row marked `--contradicts` lacks its
    reconciliation. The session's opening states its allowance per target;
-   warned at 100 rules.
+   warned at 100 rules. The sampled defaults are 12,000 design, 8,000
+   implementation, 16,000 for both review lanes, and 12,000 fix. Guidance
+   already above a cap may hold steady or shrink. The native gate runs
+   before PR work, checks each target’s ledger against branch commits, and
+   saves signed sizes from the cited commits.
 7.6 **The evaluator.** The process-review node's evaluator role doc gains
    one checklist line: each change's evidence is cited and no earlier change
    is reversed without reconciliation.
