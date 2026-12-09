@@ -80,23 +80,32 @@ pub(crate) fn apply(conn: &Connection, batch: &Batch) -> Result<Report> {
             saved.node_id == batch.node,
             "a backfill event was recorded on a different task"
         );
-        conn.execute(
-            "UPDATE improvement_lessons SET backfill = 1, era = ?2, context_version = NULL,
-            run_id = ?3, created_at = ?4, updated_at = ?5 WHERE id = ?1",
-            params![
-                uuid_to_blob(saved.id),
-                event.era,
-                uuid_to_blob(batch.run),
-                event.at,
-                now_ms()
-            ],
-        )?;
+        stamp_new(conn, saved.id, event.at, &event.era, batch.run)?;
         report.new += 1;
     }
     for profile in &batch.profiles {
         write_profile(conn, batch.node, scope, profile, &mut report)?;
     }
     Ok(report)
+}
+
+pub(crate) fn stamp_new(
+    conn: &Connection,
+    lesson: Uuid,
+    at: i64,
+    era: &str,
+    run: Uuid,
+) -> Result<()> {
+    let changed = conn.execute(
+        "UPDATE improvement_lessons SET backfill = 1, era = ?2, context_version = NULL,
+            run_id = ?3, created_at = ?4, updated_at = ?5 WHERE id = ?1 AND backfill = 0",
+        params![uuid_to_blob(lesson), era, uuid_to_blob(run), at, now_ms()],
+    )?;
+    ensure!(
+        changed == 1,
+        "could not stamp the new backfill lesson {lesson}"
+    );
+    Ok(())
 }
 
 fn incident_stage(resolved: bool) -> &'static str {

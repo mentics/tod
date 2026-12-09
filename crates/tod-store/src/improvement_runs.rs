@@ -107,6 +107,10 @@ pub struct Request {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportPaths {
+    #[serde(default)]
+    pub greptile_state: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub reviews_node: Option<Uuid>,
     pub greptile: Option<std::path::PathBuf>,
     pub gaps: Option<std::path::PathBuf>,
     pub reviews: Option<std::path::PathBuf>,

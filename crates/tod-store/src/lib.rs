@@ -69,6 +69,7 @@ pub mod efficiency_reads;
 pub mod patterns;
 pub mod improvement_changes;
 pub mod improvement_runs;
+pub mod improvement_import;
 pub mod backfill;
 pub mod settings;
 pub mod sync;

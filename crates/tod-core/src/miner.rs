@@ -7,10 +7,12 @@ use tod_store::improvement_runs::{self as store, Op, Pass, Report, Request, Run,
 use tod_store::interview::{ACTOR_USER, InterviewCommand};
 use uuid::Uuid;
 
+mod import;
 mod mechanical;
+pub use import::import;
 pub use mechanical::mechanical;
 
-pub const MINER_VERSION: u32 = 3;
+pub const MINER_VERSION: u32 = 4;
 
 pub fn plan(request: &Request) -> Vec<Unit> {
     let mut units = Vec::new();

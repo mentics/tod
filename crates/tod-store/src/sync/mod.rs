@@ -152,6 +152,7 @@ pub const SYNCED_TABLES: &[&str] = &[
     "improvement_lessons",
     "lesson_misses",
     "outside_findings",
+    "improvement_import_artifacts",
     "outside_finding_checks",
     "review_turn_heads",
     "review_rejections",

@@ -2,7 +2,7 @@
 //! Both tables are synced and journaled with their node.
 
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -128,12 +128,37 @@ pub(crate) fn record(conn: &Connection, scan: &Scan) -> Result<()> {
             finding.source_problem,
             scan.checked_at,
         ])?;
-        record_lesson(conn, scan.node, &id, finding)?;
+        let _ = record_lesson(conn, scan.node, &id, finding)?;
     }
     Ok(())
 }
 
-fn record_lesson(conn: &Connection, node: Uuid, id: &str, finding: &Finding) -> Result<()> {
+/// An archived comment has its own stable source ID. It does not advance
+/// the live provider's last successful scan.
+pub(crate) fn record_archived(
+    conn: &Connection, node: Uuid, pr: &str, finding: &Finding, seen_at: i64,
+) -> Result<(String, Option<Uuid>)> {
+    let existing: Option<String> = conn.query_row(
+        "SELECT id FROM outside_findings WHERE node_id = ?1 AND pr = ?2
+           AND (github_id = ?3 OR (kind = ?4 AND created_at = ?5 AND path IS ?6 AND body = ?7))
+         ORDER BY CASE WHEN github_id = ?3 THEN 0 ELSE 1 END, id LIMIT 1",
+        params![uuid_to_blob(node), pr, finding.github_id, finding.kind,
+                finding.created_at, finding.path, finding.body],
+        |row| row.get(0),
+    ).optional()?;
+    let id = existing.unwrap_or_else(|| format!("{node}:{pr}:{}", finding.github_id));
+    conn.execute("INSERT INTO outside_findings (id, node_id, pr, github_id, kind, author,
+        author_kind, path, line, body, created_at, resolved, source_problem, seen_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+        ON CONFLICT(id) DO NOTHING",
+        params![id, uuid_to_blob(node), pr, finding.github_id, finding.kind, finding.author,
+            finding.author_kind, finding.path, finding.line, finding.body, finding.created_at,
+            finding.resolved, finding.source_problem, seen_at])?;
+    let lesson = record_lesson(conn, node, &id, finding)?;
+    Ok((id, lesson))
+}
+
+fn record_lesson(conn: &Connection, node: Uuid, id: &str, finding: &Finding) -> Result<Option<Uuid>> {
     use crate::lessons::{self, Attribution, NewLesson, misses::Miss};
 
     let summary = if finding.body.trim().is_empty() {
@@ -163,8 +188,9 @@ fn record_lesson(conn: &Connection, node: Uuid, id: &str, finding: &Finding) -> 
             lens: None,
             cause: "shallow_review".into(),
         })?;
+        return Ok(Some(lesson.id));
     }
-    Ok(())
+    Ok(None)
 }
 
 pub fn for_pr(conn: &Connection, node: Uuid, pr: &str, since: Option<i64>) -> Result<Vec<Finding>> {

@@ -512,7 +512,10 @@ any number of times, only when started. (Design: "Mining".)
    (findings as `outside_findings` and lessons, verdicts kept), the shepherd
    ledger's open gaps, `reviews.md`. Each takes a path argument; none is
    found by guessing. The two prose logs are not parsed: the report lists
-   them as unread.
+   them as unread. Greptile stores replay results and analyses separately
+   in `state.json`, so that file has its own option. Schema v141 stores
+   those artifacts alongside linked archive findings. Dated review notes
+   use an explicitly named owner task when the old log names no task.
 8.5 **Model passes.** Attribution (item 4's session, costliest nodes first)
    and efficiency reading (item 5's), each until the run's `--budget` is
    spent; what was left is in the report.
