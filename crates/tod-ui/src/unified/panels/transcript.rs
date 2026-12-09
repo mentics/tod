@@ -174,6 +174,7 @@ fn run_label_base(c: &Conversation) -> String {
         ProtocolKind::Triage => "Triage a request",
         ProtocolKind::ProcessReview => "Review the process lessons",
         ProtocolKind::Attribution => "Attribute the review findings",
+        ProtocolKind::Efficiency => "Review session efficiency",
         ProtocolKind::VisualDesign => "Visual design",
         ProtocolKind::Chat => "Chat",
         ProtocolKind::Outline => "Outline",

@@ -157,6 +157,7 @@ pub const SYNCED_TABLES: &[&str] = &[
     "session_profiles",
     "session_lookups",
     "efficiency_cases",
+    "efficiency_reads",
 ];
 
 /// The HTTP header a client names itself by to the orchestrator

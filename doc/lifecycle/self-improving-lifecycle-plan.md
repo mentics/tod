@@ -347,7 +347,9 @@ counted; a sample is read. (Design: section 5.)
    shortened to their size and first lines), it records each stretch of waste
    with `tod-cli lessons waste --conversation <ID> --kind <KIND> --turns
    <FROM>-<TO> --prevented-by <TEXT> --target <TEXT>`. The app computes the
-   stretch's cost from the turns named.
+   stretch's cost from the turns named. Schema v134 assigns a specific
+   provider segment with numbered turns and their recorded usage. A turn
+   without usage leaves the stretch's token cost unknown.
 5.5 **The daily pass.** `tod-agentd` `efficiency_pass`: 5.1 and 5.2 for
    sessions ended since the last pass, then 5.4 until
    `efficiency.daily_budget` is spent, recording what it left unread.

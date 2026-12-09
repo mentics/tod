@@ -64,8 +64,8 @@ pub fn check_conversation_agent(
     // A quick fix and a small review work on one failing thing: edit files, run
     // the check, or review a diff. Obligations and the plan are not theirs, however
     // far along the node is.
-    if conversation.protocol == ProtocolKind::Attribution {
-        bail!("refused: attribution may only record lesson attribution");
+    if matches!(conversation.protocol, ProtocolKind::Attribution | ProtocolKind::Efficiency) {
+        bail!("refused: this reader may only record its assigned lessons");
     }
     if conversation.protocol == ProtocolKind::Triage {
         bail!("refused: a triage session edits nothing; it answers, escalates or converts the request it reads (`tod-cli triage`)");

@@ -71,6 +71,8 @@ pub struct ToolResult {
     pub ok: Option<bool>,
     /// Size of the recorded output in bytes.
     pub bytes: usize,
+    /// A short plain-text excerpt for a session efficiency read.
+    pub preview: Option<String>,
 }
 
 impl Session {
@@ -138,6 +140,7 @@ mod tests {
             call_id: call.id.clone(),
             ok: Some(false),
             bytes: 23,
+            preview: None,
         };
         let counts = TokenCounts {
             input: 10,

@@ -168,6 +168,7 @@ pub enum DynamicBlock {
     /// first, then every group by target and cause.
     ProcessReviewLessons,
     AttributionEvidence,
+    EfficiencyTranscript,
     /// What a conversation is about: its kind, path, title, and (by kind) its
     /// full text, its obligations and plan steps, or the top-level nodes.
     Focus,
@@ -211,6 +212,7 @@ impl DynamicBlock {
             Self::TriageRequest => "triage_request",
             Self::ProcessReviewLessons => "process_review_lessons",
             Self::AttributionEvidence => "attribution_evidence",
+            Self::EfficiencyTranscript => "efficiency_transcript",
             Self::Focus => "focus",
             Self::Environment => "environment",
             Self::PullRequests => "pull_requests",
@@ -254,6 +256,7 @@ pub struct DynamicContext<'a> {
     /// What a process-review session reads (pre-rendered).
     pub process_review: &'a str,
     pub attribution: &'a str,
+    pub efficiency_transcript: &'a str,
     pub environment: &'a str,
     pub skills: &'a str,
     pub skill_parts: Option<&'a crate::context_manifest::OpeningContext>,
@@ -620,6 +623,10 @@ pub(crate) fn render_block(block: DynamicBlock, ctx: &DynamicContext<'_>, out: &
         DynamicBlock::TriageRequest => {
             out.push_str("\n## The request\n\n");
             out.push_str(ctx.triage.trim());
+            out.push('\n');
+        }
+        DynamicBlock::EfficiencyTranscript => {
+            out.push_str(ctx.efficiency_transcript.trim());
             out.push('\n');
         }
         DynamicBlock::AttributionEvidence => {

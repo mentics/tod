@@ -65,6 +65,7 @@ pub mod review_capture;
 pub mod attribution;
 pub mod session_profiles;
 pub mod efficiency;
+pub mod efficiency_reads;
 pub mod settings;
 pub mod sync;
 pub mod triage;

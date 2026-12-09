@@ -556,6 +556,7 @@ pub enum Op {
     },
     /// The user declines a lesson: it is not acted on.
     Decline { id: Uuid },
+    Waste(crate::efficiency_reads::Waste),
     /// Record one lesson's origin and cause and any later misses.
     Attribute { id: Uuid, origin: String, cause: String, missed_by: Vec<(String, String)> },
     /// The user takes a declined lesson back: `grouped` again if a process
@@ -587,6 +588,13 @@ fn session_of(conn: &Connection, actor: &str) -> Result<Option<(Uuid, crate::con
 /// Runs `op` as `actor` and returns its result.
 pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Value> {
     match op {
+        Op::Waste(waste) => {
+            let Some((_, session)) = session_of(conn, actor)? else {
+                bail!("only the assigned efficiency session records waste");
+            };
+            let id = crate::efficiency_reads::record(conn, &session, waste)?;
+            Ok(serde_json::json!({ "id": id }))
+        }
         Op::Attribute { id, origin, cause, missed_by } => {
             let Some((_, conversation)) = session_of(conn, actor)? else {
                 bail!("only an attribution session or the Learn phase may attribute a lesson");

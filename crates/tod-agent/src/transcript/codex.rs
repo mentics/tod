@@ -179,6 +179,7 @@ impl Log {
                         call_id: id.into(),
                         ok: output["success"].as_bool(),
                         bytes: output_bytes(output),
+                        preview: super::output_preview(output),
                     }),
                 );
             }

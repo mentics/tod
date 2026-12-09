@@ -290,7 +290,7 @@ impl ConversationDriver {
     fn start_lease(&mut self, fleet: &FleetStore) {
         // Attribution has its own batch claim. A lifecycle lease would
         // block the node's runner or let its Stop cancel unrelated work.
-        if self.protocol.kind() == ProtocolKind::Attribution {
+        if matches!(self.protocol.kind(), ProtocolKind::Attribution | ProtocolKind::Efficiency) {
             return;
         }
         let Some(node) = self.focus.node_id() else {

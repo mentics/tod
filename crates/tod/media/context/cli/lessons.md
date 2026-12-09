@@ -10,6 +10,7 @@ tod-cli --data-root <DATA_ROOT> lessons list [--status <STATUS>] [--source <SOUR
 tod-cli --data-root <DATA_ROOT> lessons show <LESSON_ID>
 tod-cli --data-root <DATA_ROOT> lessons stats [--days <N>]
 tod-cli --data-root <DATA_ROOT> lessons add --node <NODE> --text <TEXT> [--category <CATEGORY>] [--target <TEXT>]
+tod-cli --data-root <DATA_ROOT> lessons waste --conversation <ID> --kind <KIND> --turns <FROM>-<TO> --prevented-by <TEXT> --target <TEXT>
 tod-cli --data-root <DATA_ROOT> lessons attribute <LESSON_ID> --origin <PHASE> --cause <CAUSE> [--missed-by <PHASE>:<CAUSE>] ...
 tod-cli --data-root <DATA_ROOT> lessons decline <LESSON_ID>
 tod-cli --data-root <DATA_ROOT> lessons apply [<LESSON_ID>] [--lesson <LESSON_ID> (repeatable)] --ref <TEXT>
@@ -33,6 +34,10 @@ tod-cli --data-root <DATA_ROOT> lessons apply [<LESSON_ID>] [--lesson <LESSON_ID
   `--category` is one of `asker_could_decide`, `app_should_handle`,
   `upstream_unclear`, `brief_unclear`, `necessary` or `upstream_wrong` (default
   `asker_could_decide`); `--target` names what it points at.
+- `waste` records an efficiency finding from the reader's assigned source
+  conversation. Give the inclusive numbered turn range. The app computes
+  its cost from known token usage. Kinds are `goose_chase`, `stumble`,
+  `avoidable_research`, and `redundant_work`.
 - `attribute` records the phase where a finding originated and the cause.
   Give any later misses as repeated `--missed-by` values. Only the
   attribution session assigned that finding can use it. In Learn, the phase

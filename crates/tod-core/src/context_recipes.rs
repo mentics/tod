@@ -667,6 +667,13 @@ pub const ATTRIBUTION: ContextRecipe = ContextRecipe {
     blocks: &[DynamicBlock::DataRoot, DynamicBlock::AttributionEvidence],
 };
 
+pub const EFFICIENCY: ContextRecipe = ContextRecipe {
+    name: "efficiency",
+    situational: false,
+    layers: &["stance/bounded-session", "cli/intro", "cli/lessons", "surface/efficiency"],
+    blocks: &[DynamicBlock::DataRoot, DynamicBlock::EfficiencyTranscript],
+};
+
 /// Every registered surface.
 pub const ALL_RECIPES: &[ContextRecipe] = &[
     INCOMING_CHANGES,
@@ -677,6 +684,7 @@ pub const ALL_RECIPES: &[ContextRecipe] = &[
     TRIAGE,
     PROCESS_REVIEW,
     ATTRIBUTION,
+    EFFICIENCY,
     CONVERSATION,
     CHAT,
     VISUAL_DESIGN,
@@ -1085,6 +1093,7 @@ missing"),
             | DynamicBlock::TriageRequest
             | DynamicBlock::ProcessReviewLessons
             | DynamicBlock::AttributionEvidence
+            | DynamicBlock::EfficiencyTranscript
             | DynamicBlock::VisualDesign => 5,
         }
     }

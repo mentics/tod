@@ -115,6 +115,7 @@ pub enum InterviewCommand {
     CreateAttributionBatch { batch: crate::attribution::Batch },
     RecordSessionProfile { observation: crate::session_profiles::Observation },
     RecordCommonLookups { since: i64, before: i64, min_nodes: usize },
+    CreateEfficiencyRead { assignment: crate::efficiency_reads::Assignment },
     ClaimAttributionBatch { conversation: Uuid, at: i64 },
     RecordAttributionResult { conversation: Uuid, error: Option<String> },
     RecordReviewTurnHead { head: crate::review_capture::TurnHead },
@@ -498,6 +499,14 @@ pub fn execute(
     {
         bail!("refused: attribution may only record lesson attribution");
     }
+    if !matches!(command, InterviewCommand::Lessons(crate::lessons::Op::Waste(_)))
+        && let Some(id) = crate::conversation::actor_conversation(actor)
+            .or_else(|| crate::conversation::agent_actor_conversation(actor))
+        && crate::conversation::ConversationRepo::new(conn).get(id)?
+            .is_some_and(|conversation| conversation.protocol == crate::conversation::ProtocolKind::Efficiency)
+    {
+        bail!("refused: the efficiency reader may only record waste on its assigned transcript");
+    }
     let author = if actor.starts_with(SHEPHERD_ACTOR_PREFIX) { actor } else { AUTHOR_USER };
 
     // An evaluator judges a phase; it never changes what it judges
@@ -672,6 +681,11 @@ pub fn execute(
         InterviewCommand::RecordAttributionResult { conversation, error } => {
             ensure!(actor == ACTOR_USER, "only the app records attribution attempts");
             crate::attribution::record_result(conn, *conversation, error.as_deref())?;
+            Ok(json!({}))
+        }
+        InterviewCommand::CreateEfficiencyRead { assignment } => {
+            ensure!(actor == ACTOR_USER, "only the app assigns transcripts for efficiency reading");
+            crate::efficiency_reads::create(conn, assignment)?;
             Ok(json!({}))
         }
         InterviewCommand::RecordCommonLookups { since, before, min_nodes } => {

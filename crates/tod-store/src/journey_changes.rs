@@ -520,7 +520,7 @@ pub fn session_profile_triggers_sql() -> String {
 }
 
 pub fn efficiency_triggers_sql() -> String {
-    format!("{}{}", optional_node_triggers("session_lookups"), simple_id_triggers("efficiency_cases"))
+    format!("{}{}", optional_node_triggers("session_lookups"), format!("{}{}", simple_id_triggers("efficiency_cases"), simple_id_triggers("efficiency_reads")))
 }
 
 fn optional_node_triggers(table: &str) -> String {

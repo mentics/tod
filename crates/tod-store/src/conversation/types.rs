@@ -147,6 +147,7 @@ str_enum!(
         Triage => "triage",
         ProcessReview => "process_review",
         Attribution => "attribution",
+        Efficiency => "efficiency",
     }
 );
 

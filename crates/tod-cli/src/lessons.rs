@@ -18,6 +18,7 @@ COMMANDS:
     show     <LESSON>
     stats    [--days <N>]
     add      --node <NODE> --text <TEXT> [--category <CATEGORY>] [--target <TEXT>]
+    waste    --conversation <ID> --kind <KIND> --turns <FROM>-<TO> --prevented-by <TEXT> --target <TEXT>
     attribute <LESSON> --origin <PHASE> --cause <CAUSE> [--missed-by <PHASE>:<CAUSE> (repeatable)]
     decline  <LESSON>
     apply    [<LESSON>] [--lesson <LESSON> (repeatable)] --ref <TEXT>
@@ -52,7 +53,9 @@ fn slug_of(inv: &Invocation, node: Uuid) -> anyhow::Result<String> {
     Ok(inv.client().read(move |conn| NodeRepo::new(conn).get(node))?.map(|n| n.slug).unwrap_or_else(|| node.simple().to_string()))
 }
 
-fn render_row(inv: &Invocation, lesson: &Lesson, misses: &[lessons::misses::Miss]) -> anyhow::Result<String> {
+fn render_row(inv: &Invocation, listed: &ListedLesson) -> anyhow::Result<String> {
+    let lesson = &listed.lesson;
+    let misses = &listed.missed_by;
     let mut row = format!(
         "{}  {:<8} {:<9} {:<18} {}  {}",
         short(lesson.id),
@@ -82,6 +85,22 @@ fn render_row(inv: &Invocation, lesson: &Lesson, misses: &[lessons::misses::Miss
             row.push(']');
         }
     }
+    if lesson.source == lessons::SOURCE_EFFICIENCY {
+        let a = &lesson.attribution;
+        if let Some(kind) = &a.cause {
+            row.push_str(&format!("  [{kind}]"));
+        }
+        if let Some(turns) = a.cost_turns {
+            row.push_str(&format!("  [{turns} turn(s)]"));
+        }
+        if let Some(tokens) = a.cost_tokens {
+            let estimated = listed.cases.iter().any(|case| case.estimated);
+            let label = if estimated { "estimated tool-text tokens" } else { "recorded tokens" };
+            row.push_str(&format!("  [{tokens} {label}]"));
+        } else {
+            row.push_str("  [token cost unavailable]");
+        }
+    }
     Ok(row)
 }
 
@@ -91,6 +110,8 @@ struct ListedLesson {
     lesson: Lesson,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     missed_by: Vec<lessons::misses::Miss>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cases: Vec<tod_store::efficiency::Case>,
 }
 
 fn render_full(inv: &Invocation, lesson: &Lesson) -> anyhow::Result<String> {
@@ -152,7 +173,12 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
             let found = inv.client().read(move |conn| {
                 lessons::list(conn, status.as_deref(), source.as_deref())?.into_iter().map(|lesson| {
                     let missed_by = lessons::misses::list(conn, lesson.id)?;
-                    Ok(ListedLesson { lesson, missed_by })
+                    let cases = if lesson.source == lessons::SOURCE_EFFICIENCY {
+                        tod_store::efficiency::cases(conn, lesson.id)?
+                    } else {
+                        Vec::new()
+                    };
+                    Ok(ListedLesson { lesson, missed_by, cases })
                 }).collect::<anyhow::Result<Vec<_>>>()
             })?;
             if inv.json {
@@ -161,7 +187,7 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
             if found.is_empty() {
                 return Ok("no lessons".to_string());
             }
-            let rows: anyhow::Result<Vec<String>> = found.iter().map(|l| render_row(&inv, &l.lesson, &l.missed_by)).collect();
+            let rows: anyhow::Result<Vec<String>> = found.iter().map(|l| render_row(&inv, l)).collect();
             Ok(rows?.join("\n"))
         }
         "show" => {
@@ -170,6 +196,24 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
                 return Ok(serde_json::to_string(&lesson)?);
             }
             Ok(render_full(&inv, &lesson)?.trim_end().to_string())
+        }
+        "waste" => {
+            let raw = args.require("--turns")?;
+            let (first, last) = raw.split_once('-').ok_or_else(|| anyhow::anyhow!("--turns needs FROM-TO"))?;
+            let op = Op::Waste(tod_store::efficiency_reads::Waste {
+                source: args.require("--conversation")?.parse()?,
+                kind: args.require("--kind")?.into(),
+                first_turn: first.parse()?,
+                last_turn: last.parse()?,
+                prevented_by: args.require("--prevented-by")?.into(),
+                target: args.require("--target")?.into(),
+            });
+            let result = inv.client().interview(InterviewCommand::Lessons(op))?;
+            if inv.json {
+                return Ok(serde_json::to_string(&result)?);
+            }
+            let id: Uuid = serde_json::from_value(result["id"].clone())?;
+            Ok(format!("ok lesson {}", short(id)))
         }
         "attribute" => {
             let lesson = one(&inv, args.target("a lesson id")?)?;

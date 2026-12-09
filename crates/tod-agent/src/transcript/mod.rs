@@ -91,6 +91,19 @@ fn tool_target(args: &Value) -> Option<&str> {
     })
 }
 
+fn output_preview(output: &Value) -> Option<String> {
+    let plain = output.as_str().or_else(|| output["output"].as_str()).or_else(|| output["text"].as_str());
+    let mut excerpts = Vec::new();
+    if let Some(text) = plain {
+        excerpts.push(text);
+    } else if let Some(blocks) = output.as_array() {
+        excerpts.extend(blocks.iter().filter_map(|block| block["text"].as_str()));
+    }
+    let excerpt: String = excerpts.into_iter().flat_map(str::lines).take(3)
+        .flat_map(|line| line.chars().chain(std::iter::once('\n'))).take(320).collect();
+    (!excerpt.trim().is_empty()).then(|| excerpt.trim_end().to_owned())
+}
+
 fn output_bytes(output: &Value) -> usize {
     match output {
         Value::String(text) => text.len(),

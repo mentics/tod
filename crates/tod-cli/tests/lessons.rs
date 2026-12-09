@@ -259,3 +259,45 @@ fn learn_attributes_only_its_own_outside_findings_and_keeps_the_review_miss() {
         Ok(())
     }).unwrap();
 }
+
+#[test]
+fn waste_is_scoped_to_the_assigned_transcript_and_uses_its_turn_costs() {
+    use tod_store::efficiency_reads::Assignment;
+    use tod_store::interview::ACTOR_USER;
+    let (root, node, _) = setup();
+    let source_session = Uuid::new_v4().to_string();
+    let source = {
+        let conn = schema::open_writer_connection(&root.0.join("tod.db")).unwrap();
+        let repo = ConversationRepo::new(&conn);
+        let c = repo.create(Focus::Node(node), ProtocolKind::Review, Some("claude"), None, None).unwrap();
+        repo.set_agent_session(c.id, Some(&source_session), None).unwrap();
+        c.id
+    };
+    let reader = Uuid::new_v4();
+    {
+        let fleet = FleetStore::open(&root.0).unwrap();
+        fleet.interview(ACTOR_USER, InterviewCommand::CreateEfficiencyRead {
+            assignment: Assignment { reader, node, source, source_session, source_platform: "claude".into(),
+                observed_at: 1_000, turn_tokens: vec![Some(80), Some(70), None] },
+        }).unwrap();
+    }
+    let actor = actor_for(reader);
+    let write = |actor, conversation: Uuid, turns, kind| cli(&root.0, actor, &[
+        "lessons", "waste", "--conversation", &conversation.to_string(), "--kind", kind,
+        "--turns", turns, "--prevented-by", "Provide the command", "--target", "usual actions",
+    ]);
+    assert!(write(None, source, "1-2", "stumble").is_err());
+    assert!(write(Some(&actor), Uuid::new_v4(), "1-2", "stumble").is_err());
+    assert!(write(Some(&actor), source, "1-4", "stumble").is_err());
+    assert!(write(Some(&actor), source, "1-2", "wrong_kind").is_err());
+    let output = write(Some(&actor), source, "1-2", "stumble").unwrap();
+    assert_eq!(write(Some(&actor), source, "1-2", "stumble").unwrap(), output);
+    write(Some(&actor), source, "3-3", "goose_chase").unwrap();
+    let listed = cli(&root.0, None, &["lessons", "list", "--source", "efficiency"]).unwrap();
+    assert!(listed.contains("[2 turn(s)]") && listed.contains("[150 recorded tokens]")
+        && listed.contains("[token cost unavailable]"), "{listed}");
+    let json = cli(&root.0, None, &["--json", "lessons", "list", "--source", "efficiency"]).unwrap();
+    let rows: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["cases"][0]["first_turn"], 1);
+}

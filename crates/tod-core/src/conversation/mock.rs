@@ -112,6 +112,7 @@ pub fn plan_turn(
         Some(tod_store::conversation::ProtocolKind::Triage) => {
             super::triage::mock_turn(access, node_id, conversation_id)
         }
+        Some(tod_store::conversation::ProtocolKind::Efficiency) => super::efficiency::mock_turn(access, conversation_id),
         Some(tod_store::conversation::ProtocolKind::Attribution) => {
             super::attribution::mock_turn(access, conversation_id)
         }

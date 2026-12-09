@@ -597,6 +597,7 @@ mod tests {
                         call_id: id.into(),
                         ok,
                         bytes: 32,
+                        preview: None,
                     }),
                 ));
             };
@@ -744,6 +745,7 @@ mod tests {
                         call_id: "Bash".into(),
                         ok: Some(false),
                         bytes: 40,
+                        preview: None,
                     }),
                 ),
             ],

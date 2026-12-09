@@ -440,6 +440,7 @@ fn push_record(
                     call_id: id.into(),
                     ok: Some(!failed),
                     bytes: super::output_bytes(&block["content"]),
+                    preview: super::output_preview(&block["content"]),
                 }));
             }
             ("assistant", "text") => push(SessionEventKind::Text(str_at(block, "text").into())),
