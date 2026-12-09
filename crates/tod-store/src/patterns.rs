@@ -335,13 +335,60 @@ fn refresh(conn: &Connection, pattern: Uuid) -> Result<()> {
     Ok(())
 }
 
+pub fn list(conn: &Connection, status: Option<&str>, target: Option<&str>) -> Result<Vec<Pattern>> {
+    if let Some(status) = status {
+        anyhow::ensure!(
+            STATUSES.contains(&status),
+            "--status is one of {}",
+            STATUSES.join(", ")
+        );
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id FROM improvement_patterns WHERE merged_into IS NULL
+         AND (?1 IS NULL OR status = ?1) AND (?2 IS NULL OR target = ?2)
+         ORDER BY last_case DESC, target, cause",
+    )?;
+    let ids = stmt.query_map(params![status, target], |row| {
+        blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?)
+    })?;
+    ids.map(|id| {
+        let id = id?;
+        get(conn, id)?.ok_or_else(|| anyhow::anyhow!("pattern {id} disappeared while listing"))
+    })
+    .collect()
+}
+
+#[derive(Serialize)]
+pub struct Evidence {
+    pub lesson: crate::lessons::Lesson,
+    pub sessions: Vec<crate::efficiency::Case>,
+}
+
+pub fn history(conn: &Connection, id: Uuid) -> Result<(Pattern, Vec<Evidence>)> {
+    let id = canonical(conn, id)?;
+    let pattern = get(conn, id)?.ok_or_else(|| anyhow::anyhow!("pattern {id} is unavailable"))?;
+    let evidence = crate::lessons::for_pattern(conn, id)?
+        .into_iter()
+        .map(|lesson| {
+            Ok(Evidence {
+                sessions: crate::efficiency::cases(conn, lesson.id)?,
+                lesson,
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok((pattern, evidence))
+}
+
 fn canonical(conn: &Connection, mut id: Uuid) -> Result<Uuid> {
     loop {
-        let next: Option<Vec<u8>> = conn.query_row(
-            "SELECT merged_into FROM improvement_patterns WHERE id = ?1",
-            [uuid_to_blob(id)],
-            |row| row.get(0),
-        )?;
+        let found: Option<Option<Vec<u8>>> = conn
+            .query_row(
+                "SELECT merged_into FROM improvement_patterns WHERE id = ?1",
+                [uuid_to_blob(id)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let next = found.ok_or_else(|| anyhow::anyhow!("pattern {id} is unavailable"))?;
         match next {
             Some(next) => id = blob_to_uuid_sql(&next)?,
             None => return Ok(id),

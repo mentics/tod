@@ -388,3 +388,108 @@ fn the_mock_daily_efficiency_pass_reads_logged_turns_and_groups_repeated_lookups
         assert!(listed.contains("estimated tool-text tokens") && listed.contains("75 recorded tokens"), "{listed}");
     }
 }
+
+#[test]
+fn mock_process_review_opens_with_ranked_patterns_and_keeps_the_cases() {
+    use tod_store::conversation::{ConversationRepo, Focus, ProtocolKind};
+    use tod_store::fleet::{FilesPlace, FleetStore, schema};
+    use tod_store::lessons::{self, Attribution, NewLesson};
+    use tod_store::outline::{Capability, CreatePosition, OutlineMutation};
+    use tod_store::settings::TodSettings;
+    use uuid::Uuid;
+
+    let root = root("ranked-review");
+    let db = root.join("tod.db");
+    let checkout = root.join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let initialized = std::process::Command::new("git").args(["init", "-q"])
+        .current_dir(&checkout).status().unwrap();
+    assert!(initialized.success());
+    let committed = std::process::Command::new("git")
+        .args(["-c", "user.name=Tod Test", "-c", "user.email=tod@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Base"])
+        .current_dir(&checkout).status().unwrap();
+    assert!(committed.success());
+    let mut settings = TodSettings::default();
+    settings.process_review.parent = Some("review-parent".into());
+    settings.process_review.every_hours = 1;
+    settings.process_review.min_nodes = 1;
+    settings.save_to_path(&root.join("tod.yml")).unwrap();
+    let (first, second) = {
+        let store = FleetStore::open(&root).unwrap();
+        store.enqueue_outline(OutlineMutation::CreateList { slug: "work".into(), title: "Work".into() }).unwrap();
+        store.writer().flush().unwrap();
+        let list = store.list_outline_lists().unwrap()[0].id;
+        let parent = Uuid::new_v4();
+        let task = Uuid::new_v4();
+        for (id, title) in [(parent, "Review parent"), (task, "Pattern cases")] {
+            store.enqueue_outline(OutlineMutation::CreateNode {
+                node_id: Some(id), list_id: list, parent_id: None, anchor_id: None,
+                position: CreatePosition::Below, title: title.into(),
+            }).unwrap();
+        }
+        store.enqueue_outline(OutlineMutation::EnableCapabilities {
+            node_id: parent, capabilities: vec![Capability::Files],
+        }).unwrap();
+        let place = FilesPlace { id: Uuid::new_v4().to_string(), name: "Review checkout".into(),
+            repo: Some(checkout.display().to_string()), ..Default::default() };
+        let id = place.id.clone();
+        store.enqueue(FleetMutation::SaveFilesPlace { place }).unwrap();
+        store.enqueue(FleetMutation::SetNodeFilesPlace { node_id: parent.to_string(), place_id: Some(id) }).unwrap();
+        store.writer().flush().unwrap();
+        drop(store);
+
+        let conn = schema::open_writer_connection(&db).unwrap();
+        let save = |target: &str, summary: &str, tokens: u64| {
+            let case = lessons::record(&conn, &NewLesson {
+                node_id: task, target: target.into(), summary: summary.into(), source: lessons::SOURCE_REVIEW.into(),
+                category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(),
+                attribution: Attribution { cause: Some("missing_rule".into()), cost_tokens: Some(tokens), ..Default::default() },
+                ..Default::default()
+            }).unwrap();
+            let at = tod_store::outline::now_ms() - 2 * 3_600_000;
+            conn.execute("UPDATE improvement_lessons SET created_at = ?2 WHERE id = ?1",
+                (case.id.as_bytes().to_vec(), at)).unwrap();
+            case.id
+        };
+        (save("src/costly.rs", "Costly case evidence", 20_000), save("src/smaller.rs", "Smaller case evidence", 8_000))
+    };
+
+    let _daemon = mock_daemon(&root);
+    let conn = schema::open_read_connection(&db).unwrap();
+    let run = || -> Option<Uuid> {
+        let bytes: Vec<u8> = conn.query_row("SELECT node_id FROM improvement_review_runs LIMIT 1", [], |row| row.get(0)).ok()?;
+        Some(Uuid::from_slice(&bytes).unwrap())
+    };
+    wait_for("the ranked process-review node", || run().is_some());
+    let run = run().unwrap();
+    remote::DaemonWriter::new(&root, Some(exe())).runner_start(run, false).unwrap();
+    let conversations = ConversationRepo::new(&conn);
+    let review = || conversations.latest_for_focus_with_protocol(Focus::Node(run), ProtocolKind::ProcessReview).unwrap();
+    let opening = || review().and_then(|conversation| conversations.opening_context(conversation.id).unwrap());
+    wait_for("the ranked process-review opening", || opening().is_some());
+    let opening = opening().unwrap();
+    assert!(opening.find("src/costly.rs").unwrap() < opening.find("src/smaller.rs").unwrap(), "{opening}");
+    assert!(opening.contains("Costly case evidence") && opening.contains("Smaller case evidence"), "{opening}");
+    let review_id = review().unwrap().id;
+    wait_for("the mock process-review reply", || conversations.turns(review_id).unwrap().iter().any(|turn| {
+        turn.role == tod_store::conversation::TurnRole::Agent
+    }));
+    let selected = tod_store::patterns::selection(&conn, run).unwrap().unwrap();
+    for (case, expected) in [(first, &selected.ranked[0]), (second, &selected.ranked[1])] {
+        assert_eq!(lessons::get(&conn, case).unwrap().unwrap().pattern_id, Some(expected.id));
+    }
+    let cli = exe().with_file_name("tod-cli");
+    if cli.is_file() {
+        let cli_json = |args: &[&str]| -> serde_json::Value {
+            let output = std::process::Command::new(&cli).arg("--data-root").arg(&root).arg("--json")
+                .arg("improve").args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            serde_json::from_slice(&output.stdout).unwrap()
+        };
+        let listed = cli_json(&["patterns", "--status", "open", "--target", "src/costly.rs"]);
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        let shown = cli_json(&["pattern", "show", &selected.ranked[0].id.to_string()]);
+        assert_eq!(shown["history"][0]["lesson"]["id"], first.to_string());
+    }
+}

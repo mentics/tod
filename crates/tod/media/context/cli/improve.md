@@ -1,7 +1,11 @@
 # Process improvement patterns
 
-During a process review, file the unsorted cases listed in the opening. Use a
-full lesson ID.
+- `tod-cli improve patterns [--status <STATUS>] [--target <TARGET>]` lists
+  persistent patterns. The target filter matches the saved target.
+- `tod-cli improve pattern show <PATTERN>` shows the pattern and its case history.
+
+During a process review, file the unsorted cases listed in the opening. Use
+full lesson and pattern IDs.
 
 - `tod-cli improve pattern assign <LESSON> <PATTERN>` adds a case to a known pattern.
 - `tod-cli improve pattern new <LESSON> --target <TARGET> --cause <CAUSE> --title <TITLE>`
