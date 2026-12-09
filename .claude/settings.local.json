@@ -1,6 +1,7 @@
 {
   "permissions": {
     "allow": [
+      "Edit(/.claude/skills/review-shepherd-runs/reviews.md)",
       "Bash(tod-cli:*)",
       "Bash(./target/debug/tod-cli.exe:*)",
       "Bash(cargo build:*)",
