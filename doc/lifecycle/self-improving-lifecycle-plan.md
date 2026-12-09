@@ -293,6 +293,9 @@ could not. (Design: section 1, "attribution session".)
    `review`, never before its gate, so it cannot delay the node. A round with
    more than the maximum is split by file. A failure is an Activity note and
    leaves the lessons undecided for the next pass; it never stops the node.
+   The daemon calls the step on a separate worker, without a lifecycle
+   lease. Schema v131 time-bounds the claim and retains the last failure,
+   including across a restart.
 4.4 **Outside findings in `learn`.** The `learn` phase agent's opening lists
    the node's unattributed outside lessons and its usual actions include
    `lessons attribute`. Every outside finding gets a miss by our review

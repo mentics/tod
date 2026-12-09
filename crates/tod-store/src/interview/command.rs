@@ -113,6 +113,8 @@ pub enum InterviewCommand {
     /// Record a scan of outside review findings or the reason it failed.
     RecordOutsideFindings { scan: crate::outside_findings::Scan },
     CreateAttributionBatch { batch: crate::attribution::Batch },
+    ClaimAttributionBatch { conversation: Uuid, at: i64 },
+    RecordAttributionResult { conversation: Uuid, error: Option<String> },
     RecordReviewTurnHead { head: crate::review_capture::TurnHead },
     QueueReviewStay { node: Uuid, phase: String, start_at: i64, end_at: i64 },
     FinishReviewStay { stay: crate::review_capture::Stay, writes: Vec<crate::review_capture::FindingLesson> },
@@ -659,6 +661,15 @@ pub fn execute(
         InterviewCommand::FinishReviewStay { stay, writes } => {
             ensure!(actor == ACTOR_USER, "review capture runs as the operator");
             crate::review_capture::finish(conn, stay, writes)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::ClaimAttributionBatch { conversation, at } => {
+            ensure!(actor == ACTOR_USER, "only the app claims attribution");
+            Ok(json!({ "claimed": crate::attribution::claim(conn, *conversation, *at)? }))
+        }
+        InterviewCommand::RecordAttributionResult { conversation, error } => {
+            ensure!(actor == ACTOR_USER, "only the app records attribution attempts");
+            crate::attribution::record_result(conn, *conversation, error.as_deref())?;
             Ok(json!({}))
         }
         InterviewCommand::CreateAttributionBatch { batch } => {

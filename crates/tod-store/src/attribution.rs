@@ -48,6 +48,12 @@ pub(crate) fn create(conn: &Connection, batch: &Batch) -> Result<()> {
             .all(|id| waiting.iter().any(|lesson| lesson.id == *id)),
         "the batch includes a lesson outside the undecided review round"
     );
+    ensure!(
+        round_batches(conn, batch.node, batch.round)?
+            .iter()
+            .all(|(prior, _)| { !prior.lessons.iter().any(|id| unique.contains(id)) }),
+        "a batch is already assigned to one of these lessons"
+    );
     ConversationRepo::new(conn).create_with_id(
         batch.conversation,
         Focus::Node(batch.node),
@@ -169,4 +175,110 @@ pub(crate) fn attribute(
         )?;
     }
     Ok(())
+}
+
+pub(crate) fn ensure_retry_columns(conn: &Connection) -> Result<()> {
+    conn.execute_batch(CREATE_TABLE)?;
+    for (column, definition) in [
+        ("retry_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_error", "TEXT"),
+    ] {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('attribution_batches') WHERE name = ?1)",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            conn.execute_batch(&format!(
+                "ALTER TABLE attribution_batches ADD COLUMN {column} {definition}"
+            ))?;
+        }
+    }
+    Ok(())
+}
+
+/// Pending review rounds from closed stays. The main review conversation is
+/// the round ID and both reviewers contribute lessons to it.
+pub fn pending_rounds(conn: &Connection) -> Result<Vec<(Uuid, Uuid)>> {
+    let mut stmt = conn.prepare(
+        "SELECT l.node_id, COALESCE(c.review_round, c.id)
+         FROM improvement_lessons l
+         JOIN conversations c ON c.id = l.conversation_id
+         JOIN node_lifecycle n ON n.node_id = l.node_id
+         WHERE l.source = 'review' AND l.origin_phase IS NULL AND l.cause IS NOT 'noise'
+           AND l.status != 'declined' AND n.state != 'review'
+         GROUP BY l.node_id, COALESCE(c.review_round, c.id)
+         ORDER BY MIN(l.created_at), l.node_id, COALESCE(c.review_round, c.id)",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?)?,
+                blob_to_uuid_sql(&row.get::<_, Vec<u8>>(1)?)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+pub fn round_batches(conn: &Connection, node: Uuid, round: Uuid) -> Result<Vec<(Batch, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, lessons, retry_at FROM attribution_batches
+         WHERE node_id = ?1 AND review_round = ?2 ORDER BY retry_at, rowid",
+    )?;
+    let mut rows = stmt.query(params![uuid_to_blob(node), uuid_to_blob(round)])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let conversation = blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?)?;
+        let lessons = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        let batch = Batch {
+            conversation,
+            node,
+            round,
+            lessons,
+        };
+        out.push((batch, row.get(2)?));
+    }
+    Ok(out)
+}
+
+/// A crashed or failed worker releases its claim on the next pass after
+/// this cooldown. The worker's wall-clock deadline is shorter.
+const CLAIM_MS: i64 = 15 * 60 * 1_000;
+
+pub(crate) fn claim(conn: &Connection, conversation: Uuid, at: i64) -> Result<bool> {
+    if remaining(conn, conversation)?.is_empty() {
+        return Ok(false);
+    }
+    let count = conn.execute(
+        "UPDATE attribution_batches SET retry_at = ?2 WHERE id = ?1 AND retry_at <= ?3
+         AND EXISTS (SELECT 1 FROM node_lifecycle n WHERE n.node_id = attribution_batches.node_id AND n.state != 'review')",
+        params![uuid_to_blob(conversation), at.saturating_add(CLAIM_MS), at],
+    )?;
+    Ok(count > 0)
+}
+
+pub(crate) fn record_result(
+    conn: &Connection,
+    conversation: Uuid,
+    error: Option<&str>,
+) -> Result<()> {
+    let batch = get(conn, conversation)?.context("the failed attribution batch is missing")?;
+    conn.execute(
+        "UPDATE attribution_batches SET last_error = ?2 WHERE id = ?1",
+        params![uuid_to_blob(conversation), error],
+    )?;
+    let Some(error) = error else { return Ok(()) };
+    let phase = crate::outline::repos::NodeRepo::new(conn)
+        .get_lifecycle(batch.node)?
+        .unwrap_or_else(|| "review".into());
+    let entry = crate::node_timeline::TimelineEntry::new(
+        batch.node,
+        crate::node_timeline::KIND_NOTE,
+        &phase,
+        "Attribution will retry",
+        true,
+        format!("Round {}: {error}", batch.round),
+    );
+    crate::node_timeline::TimelineRepo::new(conn).record(&entry)
 }

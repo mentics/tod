@@ -141,6 +141,8 @@ struct Inner {
     last_github_probe_failures: Mutex<Vec<String>>,
     /// When each gate-failing stop's gate is next re-checked (gap 164).
     gate_rechecks: Mutex<tod_core::run_state::GateRecheckSchedule>,
+    /// One attribution background pass at a time, independent of run slots.
+    attributing: std::sync::atomic::AtomicBool,
     /// Blocks on supervised nodes in flight or owed a wake (gap 173).
     cloud_blocks: tod_core::node_block::CloudBlocks,
 }
@@ -344,6 +346,7 @@ impl Runners {
                 wake_cooldown: Mutex::new(Default::default()),
                 last_github_probe_failures: Mutex::new(Vec::new()),
                 gate_rechecks: Mutex::new(Default::default()),
+                attributing: std::sync::atomic::AtomicBool::new(false),
                 cloud_blocks: Default::default(),
             }),
         }
@@ -903,6 +906,7 @@ impl Runners {
         self.incident_pass();
         self.process_review_pass();
         self.capture_review_stays();
+        self.attribution_pass();
         self.blocked_pass();
         self.start_due();
         self.resume_stale_request_waits();
@@ -916,6 +920,39 @@ impl Runners {
         self.recheck_requests();
         self.recheck_github_requests();
         self.recheck_failing_gates();
+    }
+
+    fn attribution_pass(&self) {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        if self.inner.attributing.swap(true, Acquire) {
+            return;
+        }
+        let inner = self.inner.clone();
+        let spawned = std::thread::Builder::new().name("tod-agentd-attribution".into()).spawn(move || {
+            struct ReleasePass<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for ReleasePass<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            let _pass = ReleasePass(&inner.attributing);
+            let result = (|| -> anyhow::Result<()> {
+                let fleet = &inner.store;
+                if fleet.read(tod_store::attribution::pending_rounds)?.is_empty() {
+                    return Ok(());
+                }
+                let config = config(fleet.paths().root()).map_err(anyhow::Error::msg)?;
+                let mut agent = tod_core::conversation::SharedAgentAccess(&inner.agent);
+                tod_core::autopilot::Autopilot::attribution_step(fleet, config, &mut agent)
+            })();
+            if let Err(err) = result {
+                tracing::error!("the attribution pass failed: {err:#}");
+            }
+        });
+        if let Err(err) = spawned {
+            self.inner.attributing.store(false, Release);
+            tracing::error!("could not start the attribution pass: {err:#}");
+        }
     }
 
     fn capture_review_stays(&self) {

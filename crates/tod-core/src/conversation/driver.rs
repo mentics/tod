@@ -288,6 +288,11 @@ impl ConversationDriver {
     /// Take the lease for the turn that just started. A failure to record it
     /// is told to the user (a notice), not dropped.
     fn start_lease(&mut self, fleet: &FleetStore) {
+        // Attribution has its own batch claim. A lifecycle lease would
+        // block the node's runner or let its Stop cancel unrelated work.
+        if self.protocol.kind() == ProtocolKind::Attribution {
+            return;
+        }
         let Some(node) = self.focus.node_id() else {
             return;
         };

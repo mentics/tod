@@ -27,6 +27,7 @@
 pub(crate) mod github_wait;
 pub use github_wait::record_ci_request_wait;
 pub mod api_work;
+mod attribution;
 mod process_review;
 mod quick_fix;
 mod triage;
