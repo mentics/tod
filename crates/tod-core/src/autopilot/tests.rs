@@ -2715,6 +2715,15 @@ fn a_wait_on_several_pull_requests_says_where_each_stands() {
     assert_eq!(shown, what);
 }
 
+/// Raises (or sets) `lifecycle.review_round_limit` for a test that needs more
+/// rounds than the default of 2 (a cause that must recur in three).
+fn set_review_round_limit(fx: &Fixture, limit: u32) {
+    let paths = tod_store::TodPaths::at(&fx.root);
+    let mut settings = tod_store::TodSettings::load(&paths).unwrap();
+    settings.lifecycle.review_round_limit = limit;
+    settings.save(&paths).unwrap();
+}
+
 #[test]
 fn a_repository_that_does_not_release_is_not_waited_on_for_one() {
     let fx = bare();
@@ -6580,10 +6589,8 @@ fn questions_withdrawn_for_new_heads_never_spend_the_round_budget() {
     assert!(withdrawn >= 3, "questions were withdrawn: {withdrawn}");
 }
 
-/// Seen live (ENG-2504, 2026-11): five rounds, each finding one or two new
-/// problems the fixer fixed, none repeating, stopped as "not converging".
 #[test]
-fn reviews_that_keep_finding_new_fixed_problems_go_past_the_round_limit_to_the_hard_stop() {
+fn the_round_limit_stops_a_review_however_new_the_findings_are() {
     let fx = setup();
     retire_outside_criteria(&fx);
     let feed = OwnReviewFeed::new(false);
@@ -6593,31 +6600,10 @@ fn reviews_that_keep_finding_new_fixed_problems_go_past_the_round_limit_to_the_h
     for n in 0..REVIEW_ROUND_LIMIT as usize {
         seed_unclean_review(&fx, n);
     }
-    let rounds = |fx: &Fixture| fx.fleet.read(|conn| crate::pr_draft_review::unconverged_rounds(conn, fx.node)).unwrap();
-    assert_eq!(rounds(&fx), REVIEW_ROUND_LIMIT);
-    let mut agent = FakeAgent::new(&fx.fleet);
-    let _ = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO).run(&fx.fleet, &mut agent).unwrap();
-    assert!(
-        openings(&fx, ProtocolKind::Review).len() > REVIEW_ROUND_LIMIT as usize,
-        "all-new findings are not stopped at the limit"
-    );
-}
-
-#[test]
-fn the_hard_stop_holds_however_new_the_findings_are() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let feed = OwnReviewFeed::new(false);
-    crate::pr_readiness::set_feed_override(Some(feed.clone()));
-    with_pr_draft_review(&fx);
-    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
-    for n in 0..2 * REVIEW_ROUND_LIMIT as usize {
-        seed_unclean_review(&fx, n);
-    }
     let mut agent = FakeAgent::new(&fx.fleet);
     let outcome = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO).run(&fx.fleet, &mut agent).unwrap();
     assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { .. } }), "{outcome:?}");
-    assert_eq!(openings(&fx, ProtocolKind::Review).len(), 2 * REVIEW_ROUND_LIMIT as usize, "no review past the hard stop");
+    assert_eq!(openings(&fx, ProtocolKind::Review).len(), REVIEW_ROUND_LIMIT as usize, "no review past the limit");
 }
 
 /// Seen live: a draft pull request on a busy repository got a full review of
@@ -6927,6 +6913,7 @@ fn every_review_round_runs_a_main_and_a_risk_reviewer_with_one_shared_opening() 
 #[test]
 fn a_root_cause_that_comes_back_in_three_rounds_sends_the_task_to_design() {
     let fx = setup();
+    set_review_round_limit(&fx, 5);
     retire_outside_criteria(&fx);
     let mut agent = FakeAgent::new(&fx.fleet);
     agent.review_never_clean = true;
@@ -6960,6 +6947,7 @@ fn a_root_cause_that_comes_back_in_three_rounds_sends_the_task_to_design() {
 #[test]
 fn fixes_that_keep_adding_findings_send_the_task_to_design() {
     let fx = setup();
+    set_review_round_limit(&fx, 5);
     retire_outside_criteria(&fx);
     let mut agent = FakeAgent::new(&fx.fleet);
     agent.review_never_clean = true;

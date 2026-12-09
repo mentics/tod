@@ -21,8 +21,9 @@ use tod_store::review::{ReviewFinding, ReviewRepo};
 use uuid::Uuid;
 
 /// The most rounds a review gets while it keeps finding only new problems, as
-/// a multiple of the configured round limit. A hard stop.
-pub const HARD_LIMIT_FACTOR: u32 = 2;
+/// a multiple of the configured round limit. A hard stop. 1: no stretch past
+/// the limit (each extra round of Opus reviewers costs 1-2M units).
+pub const HARD_LIMIT_FACTOR: u32 = 1;
 
 /// What makes two findings the same problem: the file and the sentence,
 /// compared without case, punctuation or spacing. The line is left out, as it
@@ -143,12 +144,10 @@ mod tests {
     }
 
     #[test]
-    fn the_limit_holds_for_a_review_that_repeats_and_stretches_for_one_that_does_not() {
+    fn the_limit_is_a_hard_stop_whether_or_not_findings_repeat() {
         let distinct: Vec<_> = (0..10).map(|n| round(&[&format!("d{n}")])).collect();
         assert!(!limit_reached(4, 5, &distinct[..4]), "below the limit");
-        assert!(!limit_reached(5, 5, &distinct[..5]), "all new: goes on");
-        assert!(!limit_reached(9, 5, &distinct[..9]), "all new: goes on");
-        assert!(limit_reached(10, 5, &distinct), "the hard stop");
+        assert!(limit_reached(5, 5, &distinct[..5]), "all new: still stops at the limit");
         let repeating = vec![round(&["x"]), round(&["y"]), round(&["x"])];
         assert!(limit_reached(5, 5, &repeating), "a repeat stops at the limit");
         assert!(!limit_reached(4, 5, &repeating), "but never before it");

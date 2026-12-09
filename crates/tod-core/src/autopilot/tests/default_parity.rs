@@ -635,6 +635,9 @@ fn automated_default_escalates_a_repeated_review_root_cause_like_legacy() {
 
     let mut pair = Pair::with_tasks(automated_default(), "proposed", &[], configured_task);
     let root_cause = "The cache is trusted after a write";
+    // The cause must recur in three rounds, so the limit must allow three.
+    set_review_round_limit(&pair.legacy, 5);
+    set_review_round_limit(&pair.workflow, 5);
     for agent in [&mut pair.legacy_agent, &mut pair.workflow_agent] {
         agent.review_never_clean = true;
         agent.review_root_cause = Some(root_cause.into());

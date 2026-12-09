@@ -101,7 +101,7 @@ fn default_triage() -> bool {
 
 /// How many review-and-fix rounds a node gets in one stay in `review`
 /// before the run stops and asks the user.
-pub const DEFAULT_REVIEW_ROUND_LIMIT: u32 = 5;
+pub const DEFAULT_REVIEW_ROUND_LIMIT: u32 = 2;
 
 fn default_review_round_limit() -> u32 {
     DEFAULT_REVIEW_ROUND_LIMIT
