@@ -326,6 +326,103 @@ pub(crate) fn set_sizes(conn: &Connection, run: Uuid, measured: &[MeasuredChange
     Ok(())
 }
 
+const ARCHIVED_REASON: &str =
+    "Historical change. The original mechanism rationale was not recorded.";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchivedChange {
+    pub run: Uuid,
+    pub node: Uuid,
+    pub pattern: Uuid,
+    pub path: String,
+    pub commit: String,
+    pub at: i64,
+}
+
+pub(crate) fn record_archived(conn: &Connection, change: &ArchivedChange) -> Result<bool> {
+    use anyhow::Context;
+
+    let job =
+        crate::improvement_runs::get(conn, change.run)?.context("the mining job disappeared")?;
+    let scope = job.request.scope;
+    ensure!(
+        job.state == "running"
+            && scope.nodes.contains(&change.node)
+            && (scope.from..scope.to).contains(&change.at),
+        "the change is outside the mining scope"
+    );
+    let cases: Vec<_> = crate::lessons::for_pattern(conn, change.pattern)?
+        .into_iter()
+        .filter(|case| {
+            case.status != crate::lessons::STATUS_DECLINED
+                && scope.nodes.contains(&case.node_id)
+                && (scope.from..scope.to).contains(&case.created_at)
+        })
+        .collect();
+    ensure!(
+        cases.iter().any(|case| case.node_id == change.node),
+        "the pattern has no case on this task"
+    );
+    let newest = cases
+        .iter()
+        .map(|case| case.created_at)
+        .max()
+        .context("the pattern has no dated case")?;
+    let evidence: Vec<_> = cases
+        .iter()
+        .filter(|case| case.created_at < change.at)
+        .map(|case| case.id)
+        .collect();
+    ensure!(!evidence.is_empty(), "the commit does not follow a case");
+    let verdict = (newest > change.at).then_some("no_effect");
+    let status = if verdict.is_some() {
+        crate::patterns::OPEN
+    } else {
+        crate::patterns::RESOLVED
+    };
+
+    if let Some(existing) = for_target(conn, &change.path)?
+        .into_iter()
+        .find(|row| row.draft.pattern == change.pattern && row.draft.commit == change.commit)
+    {
+        if existing.draft.stronger_ruled_out != ARCHIVED_REASON
+            || existing.verdict.as_deref() == verdict
+        {
+            return Ok(false);
+        }
+        conn.execute(
+            "UPDATE improvement_changes SET verdict = ?2 WHERE id = ?1",
+            params![uuid_to_blob(existing.id), verdict],
+        )?;
+    } else {
+        let id = record(
+            conn,
+            &NewChange {
+                run: change.node,
+                pattern: change.pattern,
+                target: change.path.clone(),
+                evidence,
+                mechanism: Mechanism::Code,
+                stronger_ruled_out: ARCHIVED_REASON.into(),
+                expects: "Check whether additional cases followed the commit".into(),
+                contradicts: None,
+                reconciled: None,
+                commit: change.commit.clone(),
+            },
+        )?;
+        conn.execute(
+            "UPDATE improvement_changes SET created_at = ?2, verdict = ?3 WHERE id = ?1",
+            params![uuid_to_blob(id), change.at, verdict],
+        )?;
+    }
+    conn.execute(
+        "UPDATE improvement_patterns SET status = ?2, updated_at = ?3
+        WHERE id = ?1 AND status IN ('open','resolved') AND status != ?2",
+        params![uuid_to_blob(change.pattern), status, now_ms()],
+    )?;
+    Ok(true)
+}
+
 const COLUMNS: &str =
     "id, node_id, pattern_id, target, evidence, mechanism, stronger_ruled_out, expects,
      contradicts, reconciled, commit_sha, tokens_delta, rules_delta, context_version_after,

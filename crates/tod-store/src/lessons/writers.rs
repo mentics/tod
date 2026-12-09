@@ -450,7 +450,7 @@ pub fn list(conn: &Connection, status: Option<&str>, source: Option<&str>) -> Re
 pub(crate) fn unassigned_patterns(conn: &Connection) -> Result<Vec<Lesson>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM improvement_lessons
-         WHERE pattern_id IS NULL AND status != 'declined' ORDER BY created_at, id"
+         WHERE pattern_id IS NULL AND status != 'declined' AND cause IS NOT 'noise' ORDER BY created_at, id"
     ))?;
     let rows = stmt.query_map([], lesson_of)?.collect::<rusqlite::Result<_>>()?;
     Ok(rows)
@@ -520,6 +520,14 @@ pub fn for_pattern(conn: &Connection, pattern: Uuid) -> Result<Vec<Lesson>> {
         "SELECT {COLUMNS} FROM improvement_lessons WHERE pattern_id = ?1 ORDER BY created_at, id"
     ))?;
     let rows = stmt.query_map([uuid_to_blob(pattern)], lesson_of)?.collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+pub fn for_backfill(conn: &Connection, run: Uuid) -> Result<Vec<Lesson>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM improvement_lessons WHERE backfill = 1 AND run_id = ?1 ORDER BY created_at, id"
+    ))?;
+    let rows = stmt.query_map([uuid_to_blob(run)], lesson_of)?.collect::<rusqlite::Result<_>>()?;
     Ok(rows)
 }
 

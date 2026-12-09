@@ -528,7 +528,10 @@ any number of times, only when started. (Design: "Mining".)
    everything the run wrote, then for each pattern `git log` on its target
    since its latest case: changed with no later case records the pattern
    `resolved` and a ledger row for that commit; changed with later cases
-   records the row as `no_effect`.
+   records the row as `no_effect`. Search starts at the first case so
+   changes followed by later cases can be detected, and compares each
+   candidate against the last case. A historical ledger row is owned by
+   the task with the mined case. Noise does not enter the unsorted queue.
 8.7 **The command and report.** The design's flags, with `--dry-run`
    printing what each pass would read and its estimated cost. The report:
    per pass, derived / known / new; then new and changed patterns by cost.

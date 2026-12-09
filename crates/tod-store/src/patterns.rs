@@ -191,6 +191,9 @@ fn key(conn: &Connection, lesson: &crate::lessons::Lesson) -> Result<Option<(Str
     else {
         return Ok(None);
     };
+    if cause.eq_ignore_ascii_case("noise") {
+        return Ok(None);
+    }
     let target = if let Some(finding) = lesson.attribution.review_finding_id {
         crate::review::ReviewRepo::new(conn)
             .get(finding)?
