@@ -1,0 +1,681 @@
+# The self-improving lifecycle: implementation plan
+
+The work-item breakdown for [self-improving-lifecycle.md](self-improving-lifecycle.md)
+(the design; section references below are to it). Sixteen items in build
+order, each split into steps sized for one worktree and one commit. Each item
+is useful alone and is merged to `main` when its **Done when** holds.
+
+Nothing here mines the real history. Step 8 builds and tests the miner on
+fixtures and on a few days of one node; running it over the live root is the
+user's.
+
+## What the code already has
+
+Found on 2026-12-09, so each step starts from the right place:
+
+| Design piece | Today |
+|---|---|
+| Session readers | `tod_agent::transcript` reads Claude and Cursor (`read_transcript`, `Transcript`, `TranscriptTurn`, `FormatProblem`). No Codex reader, no tool classes, no ok/error or size on tool results |
+| Transcript collection | `tod_store::fleet::session_log` (interactive sandboxes) and `tod-supervisor/src/transcripts.rs` (autonomous). Both know only Claude's directory |
+| Lessons | `improvement_lessons` (`tod_store::lessons`, writers in `lessons/writers.rs`), synced, with journey triggers. `source` and `category` are `CHECK` lists in the table, so a new source needs the table rebuilt |
+| Process review | `tod_core::process_review` (`groups`, `due`, `start_run`), `autopilot/process_review.rs`, `tod-agentd` `runners.rs` `process_review_pass`, `ProcessReviewSettings` in `tod_store::settings` |
+| Outside findings | `tod_core::outside_findings` reads GitHub when `learn`'s opening is built. Nothing is stored |
+| Usage | `conversation_usage` per turn; `lesson_stats`, `shepherd_stats`, `tod-cli stats`, and three Python scripts |
+| Skills by name | `tod-cli skills show <NAME>` exists for tod's own skills (`SkillsPaths`) |
+| Places | `worktree::ensure_worktree`, `cloud_sync::sync_now`, `environment_reset::reset`, `checks::fingerprint`, `tod-sandbox golden refresh` |
+| View | `views::self_improvement` over `tod_core::self_improvement` |
+
+## Rules for every step
+
+These are the project's standing rules, restated because every step meets them.
+
+- **Schema.** Each step that adds a table or column takes the next free
+  schema version at the time it merges (the latest is past v113; check
+  `fleet/schema.rs`). Migrations are idempotent, as `lessons::ensure_columns` is.
+- **Sync and journeys.** A new table that describes nodes follows
+  `improvement_lessons`: listed in `sync/mod.rs` and given a
+  `journey_changes` trigger. A table left out says why at its definition.
+  Machine-local tables (the overlay's applied commit, the efficiency
+  profiles) are named as such below.
+- **Layers.** Transcript reading is in `tod-agent` and knows no node. Stores
+  are in `tod-store`. Deciding when to run is in `tod-core`. The daemon
+  (`tod-agentd`) only calls passes.
+- **New sessions.** A new kind of session is a `ProtocolKind`, a protocol
+  impl, a registry arm, a `surface/*.md`, a `ContextRecipe` in `ALL_RECIPES`,
+  a lifecycle config key in `PHASES`, a `launch::phase_for` arm and a mock
+  directive. It records its result with `tod-cli`; replies are never parsed.
+- **New commands.** A `tod-cli` verb wraps a store mutation, is documented in
+  `media/context/cli/<noun>.md` and passes `doc_sync`. Operator-only verbs
+  call `refuse_agent_session`.
+- **Errors.** A transcript that cannot be found, a blame that cannot run, a
+  GitHub read that fails: each is recorded with its reason on the row it
+  belongs to. None is skipped silently and none falls back to a guess.
+- **Off the UI thread.** Everything here runs in the daemon or a background
+  executor.
+- **Tests.** Store and core steps come with `cargo nextest run -p <crate>`
+  tests using `tod_test_util::scratch_dir`; session steps with a
+  `--agent mock` run.
+
+## Order and what can overlap
+
+```
+1 readers ──────────────┬─> 5 efficiency ─┐
+2 stamp + measures ─┬───┼─────────────────┼─> 7 ledger + budget ─> 12 watch
+3 capture ─> 4 attribution ─> 6 patterns ─┘         │
+                               │                    └─> 11 follow project
+                               └─> 8 mining ─> 9 audit
+2 ─> 10 overlay ─> 11, 15          3 ─> 13 replay          5, 6 ─> 14 shepherds
+                                                           everything ─> 16 view
+```
+
+Built one after another in number order, as the design says. Where two people
+or two agents work at once, the only pairs that do not touch the same files
+are: 1 with 2; 10 with any of 3 to 9; 13 with 11 or 12.
+
+| Milestone | Items | What the user has at the end |
+|---|---|---|
+| A. Evidence | 1 to 5 | Every kickback and every wasteful session is recorded with its fault, live, on both platforms; measures by version |
+| B. Accumulate | 6, 7 | The process review works from persistent patterns, sees its own past changes, and cannot grow a prompt past the budget |
+| C. History | 8, 9 | `tod-cli improve mine` over any range; running it again audits the process |
+| D. Project docs | 10, 11 | The overlay in every worktree, kept current, following the project |
+| E. Proof | 12, 13 | A verdict on each change; replay before merging |
+| F. One process | 14, 15, 16 | Shepherd runs reviewed here; the old tools removed; the whole thing in the Lessons dialog |
+
+---
+
+## 1. Session readers
+
+**Goal.** One normalized session, read the same way from Claude and Codex,
+wherever the file is. (Design: "Agent platforms".)
+
+1.1 **The session model.** In `tod_agent::transcript`, add `Session`: ordered
+   events (prompt, text, thought, tool call, tool result, compaction), each
+   with a timestamp; a tool call carries its name, a `ToolClass` (`Read`,
+   `Search`, `Edit`, `Shell`, `TodCli`, `Subagent`, `Other`), its target
+   (path, pattern or command) and its result's `ok`/`error` and size; usage
+   per assistant turn. `Transcript` stays as the view of it the app shows
+   (`Session::to_transcript`), so no caller changes.
+1.2 **Claude reader.** Extend `transcript/claude.rs` to fill the model:
+   tool results joined to their calls by id, `is_error`, byte size, usage
+   from each assistant record, compaction records, subagent sidechains
+   attached to the call that started them.
+1.3 **Codex reader.** New `transcript/codex.rs` for
+   `rollout-*.jsonl`: the `session_meta` record gives the session id; map
+   function calls, their outputs, reasoning and token counts. Read real
+   rollouts from the live root first (read-only) and commit three trimmed
+   ones as fixtures; the format is not documented and must not be guessed.
+1.4 **Tool classes.** One table per platform from tool name to class. A
+   shell command starting with `tod-cli` is `TodCli`; `rg`, `grep`, `find`
+   and `ls` in a shell are `Search`; `cat`, `sed -n`, `head` are `Read`. An
+   unknown tool is `Other` and counted as a `FormatProblem`.
+1.5 **The locator.** `tod_store::fleet::session_files::locate(conversation)`
+   returns the file for a conversation or the reason there is none: the
+   agent's own directory on this machine, `<data root>/sandbox-sessions/<node>/`,
+   the supervisor's mirror. For Codex, an index from session id to rollout
+   path, built by reading each file's first record and cached by path and
+   mtime.
+1.6 **Collection covers Codex.** `session_log` and
+   `tod-supervisor/src/transcripts.rs` take a platform and collect
+   `${CODEX_HOME:-~/.codex}/sessions` as they do Claude's projects directory.
+   A conversation whose transcript was never collected is marked so
+   (`conversations.transcript_missing`, with the reason). This step waits on
+   the Codex support being finished separately; 1.1 to 1.5 do not.
+
+**Tests.** Fixture sessions of each platform produce the same event counts
+and classes for the same scripted work; an unknown record is reported, not
+fatal; the locator returns a reason for each kind of absence.
+
+**Done when.** `tod-cli stats session <conversation>` (a debugging verb added
+here) prints the same profile shape for a Claude and a Codex conversation of
+the live root.
+
+## 2. Version stamp and measures
+
+**Goal.** Every conversation says exactly what it was given, and one module
+computes every number. (Design: section 6, "Version stamp", "Measures".)
+
+2.1 **What an opening is made of.** `context_recipes::build_message` and the
+   launch sites return, beside the text, a manifest: each part's kind
+   (fragment, role doc, skill, guidance item, codebase rules, dynamic block),
+   its name, a hash of its text, its token count and whether it is **grown
+   guidance** (skills, project docs, lessons, rules) or fixed core. Dynamic
+   blocks contribute their kind and size, not their hash, so two nodes on the
+   same prompts share a version.
+2.2 **The stamp.** Table `context_versions` (hash, created, the manifest as
+   rows in `context_version_parts`) and `conversations.context_version`,
+   written by the driver when the opening is sent. The hash covers the parts,
+   the platform, the model and effort, and the overlay commit (empty until
+   item 10). A rotation stamps again.
+2.3 **Token counting.** One function in `tod-agent`, the same for both
+   platforms, good to a few percent (a tokenizer crate if one is already a
+   dependency, else characters over four, stated as such). The budget needs
+   consistency, not exactness.
+2.4 **The measures module.** `tod_store::measures`: by phase, platform and
+   context version over a date range: first-pass clean review rate, new
+   findings in round 2 or later (split in item 3), rejected findings, outside
+   findings per PR, send-backs by target, tokens and turns. `lesson_stats`
+   and `shepherd_stats` call it for the figures they share.
+2.5 **Baseline.** `tod-cli stats context [--phase]` prints each phase's
+   opening by part, with grown guidance totalled. The figures of the first
+   run on the live root go into the design's budget section, and
+   `budget.max_tokens` is revisited against them (the design's one deferred
+   decision).
+2.6 **The scripts.** `usage.py`, `usage_all.py` and `burn.py` are left in
+   place until item 14 removes them; `tod-cli stats` gains what they print
+   that it lacks, checked by running both on the same range.
+
+**Tests.** Two conversations with the same prompts and different nodes share
+a version; a one-word change to a fragment makes a new one; the measures
+match hand-counted fixtures.
+
+**Done when.** New conversations on a mock root carry a version whose parts
+can be listed, and `tod-cli stats` reports the headline rate per version.
+
+## 3. Kickback capture and mechanical attribution
+
+**Goal.** Every kickback is a lesson, with as much of its fault as can be
+decided without a model. (Design: section 1 and its table.)
+
+3.1 **Lessons table rebuilt.** A migration that recreates
+   `improvement_lessons` without the `CHECK` lists (the lists move to
+   constants validated in `lessons::record`, as `STATUSES` is) and adds:
+   `origin_phase`, `cause`, `platform`, `model`, `context_version`,
+   `review_finding_id`, `outside_finding_id`, `cost_tokens`, `cost_turns`,
+   `urgent`, `backfill`, `era`, `run_id`. New sources: `review`, `outside`,
+   `efficiency`, `shepherd`, `audit`. New table `lesson_misses` (lesson,
+   phase, round, reviewer, lens, cause) for `missed_by`. Sync and journey
+   lists updated.
+3.2 **Outside findings stored.** Table `outside_findings` (node, PR, thread
+   or review id, author, bot or person, path, line, text, time, resolved),
+   written by `tod_core::outside_findings` whenever it reads GitHub, keyed by
+   GitHub's id. `learn`'s section then reads the table.
+3.3 **Capture at the end of a review stay.** One function,
+   `tod_core::kickbacks::capture_stay(node, stay)`, called when a node leaves
+   `review` (and when a `pr_draft`/`pr_review` review loop ends). For each
+   finding of the stay it writes one lesson by `event_key`
+   (`finding:<id>`):
+   - rejected and not upheld: no origin; `noise` against its reviewer;
+   - rejected by the fixer, then upheld by the user or the next round: a
+     miss by `fix`;
+   - found in round 2 or later: `git blame` of the finding's lines at the
+     round's head, through `Workdir`, against the stay's fix commits (those
+     made by Fix and quick-fix sessions, known from `pr_pushes` and the
+     conversations' times). Lines a fix wrote: origin `fix`, cause
+     `fixer_regression`. Lines that predate them: a miss by every earlier
+     round and by the lens that covered the file (`review_coverage`), origin
+     left for 3.4's caller;
+   - everything else: origin undecided.
+   A finding with no path, or a branch that cannot be blamed, is recorded as
+   undecided with the reason.
+3.4 **What is left for the model.** `lessons::needs_attribution(node, round)`
+   lists lessons with no origin. Item 4 consumes it.
+3.5 **Existing writers.** `record_dispute_lesson`, send-backs, quick-fix
+   escalations and incidents fill `origin_phase`, `platform` and
+   `context_version` where they know them.
+
+**Tests.** A scripted stay with a fixer regression, a reviewer miss, a
+rejected finding and an upheld one produces exactly the table's rows;
+capturing the same stay twice writes nothing new.
+
+**Done when.** A mock node that takes two review rounds leaves lessons with
+the right origins and misses, visible in `tod-cli lessons list --source review`.
+
+## 4. The attribution session
+
+**Goal.** A cheap read-only session decides origin and cause where blame
+could not. (Design: section 1, "attribution session".)
+
+4.1 **The protocol.** `ProtocolKind::Attribution`, lifecycle config key
+   `attribution` (lowest tier, low effort), stance `bounded-session`,
+   `surface/attribution.md`. The opening holds at most
+   `attribution.max_findings` findings of one round, the design, the plan,
+   the obligations and the round's diff. It may not edit the node
+   (`conversation::settled` refuses it, as for an evaluator).
+4.2 **Recording.** `tod-cli lessons attribute <LESSON> --origin <PHASE>
+   --cause <CAUSE> [--missed-by <PHASE>:<CAUSE>]...`, refused outside an
+   attribution session and for a value not in the lists. The session is done
+   when `needs_attribution` is empty for its batch.
+4.3 **The step.** `Autopilot::attribution_step`, run after the node has left
+   `review`, never before its gate, so it cannot delay the node. A round with
+   more than the maximum is split by file. A failure is an Activity note and
+   leaves the lessons undecided for the next pass; it never stops the node.
+4.4 **Outside findings in `learn`.** The `learn` phase agent's opening lists
+   the node's unattributed outside lessons and its usual actions include
+   `lessons attribute`. Every outside finding gets a miss by our review
+   mechanically (3.3); `learn` supplies the origin and causes.
+4.5 **Mock.** Directive `attribute <lesson>: <origin> <cause>`.
+
+**Done when.** On a mock root, a node's undecided lessons are all decided
+after it leaves `review`, in one session per round, and the node's own run
+never waited on it.
+
+## 5. Session efficiency review
+
+**Goal.** Every session is profiled; waste that repeats across sessions is
+counted; a sample is read. (Design: section 5.)
+
+5.1 **Profile.** `tod_core::efficiency::profile(&Session)`: turns, tokens,
+   failed calls, calls retried after an error, repeated reads of one file,
+   searches and reads before the first edit, help lookups, time to first
+   write, turns after the last change. Stored in `session_profiles` (one row
+   per conversation, synced) when a conversation's turn ends its session and
+   again when the transcript is collected.
+5.2 **Lookups.** `session_lookups` (conversation, kind, a normalized key):
+   files read, search patterns, failed commands, help topics.
+   `efficiency::common_lookups(window)` returns keys seen in sessions of at
+   least `min_nodes` nodes, with their count and cost. Each becomes one
+   lesson of source `efficiency`, kind `avoidable_research` (or `stumble` for
+   a failing command), keyed by the lookup, its cases the sessions.
+5.3 **Outliers and sample.** `efficiency::to_read(day)`: sessions beyond a
+   fixed distance from their protocol's median on any profile measure, plus
+   `efficiency.sample_percent` of the rest chosen by a hash of the
+   conversation id (so a re-run picks the same ones).
+5.4 **The reading session.** `ProtocolKind::Efficiency`, key `efficiency`,
+   lowest tier. Given one session rendered turn by turn (tool results
+   shortened to their size and first lines), it records each stretch of waste
+   with `tod-cli lessons waste --conversation <ID> --kind <KIND> --turns
+   <FROM>-<TO> --prevented-by <TEXT> --target <TEXT>`. The app computes the
+   stretch's cost from the turns named.
+5.5 **The daily pass.** `tod-agentd` `efficiency_pass`: 5.1 and 5.2 for
+   sessions ended since the last pass, then 5.4 until
+   `efficiency.daily_budget` is spent, recording what it left unread.
+   Sessions of `Attribution` and `Efficiency` themselves are profiled but
+   never read by 5.4.
+
+**Tests.** Fixture sessions with a retried command, a reverted edit and a
+repeated read profile as expected; the same file read in sessions of three
+nodes yields one lesson with three cases; the budget stops the pass.
+
+**Done when.** After a day of mock runs, `tod-cli lessons list --source
+efficiency` shows profile-derived and read-derived lessons with costs.
+
+## 6. Patterns
+
+**Goal.** Lessons accumulate in persistent patterns, and the process review
+works from those. (Design: section 2.)
+
+6.1 **Tables.** `improvement_patterns` (target, cause, title, platforms,
+   status `open`/`addressed`/`resolved`/`declined`, first and last case) and
+   `improvement_lessons.pattern_id`. Cost and node count are computed over
+   `pattern_window_days`, never stored.
+6.2 **Matching.** `tod_store::patterns::assign(lesson)`: a normalized target
+   (a path, a fragment name, a check, a lookup key) and the cause give the
+   pattern; same target and cause is the same pattern, with no model. A
+   lesson whose target is free text goes to an `unsorted` list.
+6.3 **Sorting the unsorted.** The process-review run's first action is to
+   file each unsorted lesson under an existing pattern or a new one
+   (`tod-cli improve pattern assign|new|merge`). This is the only place a
+   model groups, and its result persists.
+6.4 **Eligibility and rank.** `patterns::eligible(now)`: at least
+   `min_nodes` nodes in the window or cost past a threshold; ordered by cost.
+   Urgent lessons bypass it (item 14).
+6.5 **The process review takes patterns.** `process_review::due` and
+   `start_run` take the costliest eligible patterns, up to a number the run
+   can do; `render_groups` becomes `render_patterns` with each pattern's full
+   case history. A lesson keeps its pattern after a run; `STATUS_GROUPED` is
+   retired (old rows read as `new`). `min_lessons` gives way to `min_nodes`.
+6.6 **Commands.** `tod-cli improve patterns [--status] [--target]` and
+   `improve pattern show <ID>`. New noun `improve`, with `cli/improve.md`.
+
+**Tests.** Two lessons a month apart on one target are one pattern; a pattern
+passed over is offered again next run; a lesson outside the window counts as
+history, not rank.
+
+**Done when.** A process-review run on a mock root opens with ranked patterns
+and their cases, and the lessons are still attached afterwards.
+
+## 7. Ledger and budget
+
+**Goal.** Every change is recorded with its evidence and size, later changes
+see earlier ones, and growth is capped by a check. (Design: sections 3, 4.)
+
+7.1 **The ledger.** `improvement_changes`: target, pattern, the lessons that
+   were its evidence, mechanism (`check`, `context`, `trigger`, `rule`,
+   `consolidation`, `code`), why no stronger mechanism fits, expected measure
+   and direction, tokens and rules added or removed, commit, context version
+   after, verdict (empty until item 12), run node.
+7.2 **Recording.** `tod-cli improve change record --pattern <ID> --target
+   <PATH> --mechanism <M> --stronger-ruled-out <TEXT> --expects <TEXT>
+   [--contradicts <CHANGE> --reconciled <TEXT>]`, in a process-review session
+   only. `lessons apply --ref` stays and requires a ledger row for the commit.
+7.3 **The ledger in the opening.** `process_review::render_context` adds, per
+   target the run's patterns name, that target's ledger: each past change,
+   its evidence and its verdict. `surface/process-review.md` states the
+   mechanism order and the no-flip rule.
+7.4 **Measuring a change.** `tod_core::budget::measure(run_node)`: for each
+   target the branch changed, tokens and distinct rules before and after
+   (2.3's counter; a rule is a list item or sentence in imperative form,
+   counted by one stated heuristic), and per phase the grown guidance of an
+   opening built from the branch.
+7.5 **The check.** A gate criterion on process-review nodes,
+   `process-review.budget`: fails when a target grew more than
+   `budget.step_percent`, when a phase's grown guidance passes
+   `budget.max_tokens`, when rules pass `budget.max_rules`, when a changed
+   target has no ledger row, or when a row marked `--contradicts` lacks its
+   reconciliation. The session's opening states its allowance per target;
+   warned at 100 rules.
+7.6 **The evaluator.** The process-review node's evaluator role doc gains
+   one checklist line: each change's evidence is cited and no earlier change
+   is reversed without reconciliation.
+7.7 **Settings.** `ProcessReviewSettings` gains the design's `budget`,
+   `min_nodes`, `pattern_window_days`, `watch_nodes`, `attribution`,
+   `efficiency` and `overlay` keys with their defaults.
+
+**Tests.** A branch that grows a fragment 6 percent fails the gate and one
+that grows it 4 percent passes; at the maximum only a net-zero change passes;
+a change with no row fails.
+
+**Done when.** A mock process-review run cannot reach `pr` with an over-budget
+or unrecorded change, and its opening shows earlier changes to the same file.
+
+## 8. Mining
+
+**Goal.** `tod-cli improve mine` runs the same analysis over a past range,
+any number of times, only when started. (Design: "Mining".)
+
+8.1 **Runs.** `improvement_runs` (kind `mine` or `live`, range, scope,
+   passes, budget, miner version, spent, counts per pass, state). The run is
+   a job under `tod-agentd`, resumable from its last finished unit (a node
+   within a pass), stoppable, with progress readable by the app.
+   `MINER_VERSION` is a constant raised whenever a pass's logic changes.
+8.2 **Eras.** `tod_core::era::for_time(t)`: the tod commit on `main` at that
+   time, from the build's own checkout when present, else from a table
+   shipped with the build. Backfilled lessons carry `backfill = 1` and the
+   era in place of a context version.
+8.3 **Mechanical pass.** For each node in scope: stays from `node_timeline`
+   (else gaps between sessions, marked as inferred), `kickbacks::capture_stay`
+   per stay, the existing writers for send-backs, quick fixes and incidents,
+   `efficiency::profile` and lookups for every locatable transcript, usage
+   from the transcript where `conversation_usage` has none. No model. Each
+   stand-in of the design's table is one function with its own test.
+8.4 **Import pass.** Readers for `improve-review`'s `data/greptile.db`
+   (findings as `outside_findings` and lessons, verdicts kept), the shepherd
+   ledger's open gaps, `reviews.md`. Each takes a path argument; none is
+   found by guessing. The two prose logs are not parsed: the report lists
+   them as unread.
+8.5 **Model passes.** Attribution (item 4's session, costliest nodes first)
+   and efficiency reading (item 5's), each until the run's `--budget` is
+   spent; what was left is in the report.
+8.6 **Patterns and the changed-since check.** `patterns::assign` over
+   everything the run wrote, then for each pattern `git log` on its target
+   since its latest case: changed with no later case records the pattern
+   `resolved` and a ledger row for that commit; changed with later cases
+   records the row as `no_effect`.
+8.7 **The command and report.** The design's flags, with `--dry-run`
+   printing what each pass would read and its estimated cost. The report:
+   per pass, derived / known / new; then new and changed patterns by cost.
+   `--then review` calls `process_review::start_run`.
+8.8 **The skill.** `assets/skills/improve-mine.md`: run the command, read the
+   report, discuss. No logic of its own.
+8.9 **Trial.** On a copy of the live root (never the live root), one node
+   over three days, all passes, a one-dollar budget. This is the only mining
+   this plan does.
+
+**Tests.** A fixture root mined twice writes nothing the second time; a
+stopped run resumes without repeating a unit; `--dry-run` writes nothing.
+
+**Done when.** 8.9's run produces a report, and running it again reports
+everything as known.
+
+## 9. The audit comparison
+
+**Goal.** Mining a covered range says how well the live process did.
+(Design: "Mining a range again, as an audit".)
+
+9.1 **Comparison.** For each kickback a run derives whose `event_key` is
+   already recorded, compare origin, cause and pattern (never wording) and
+   class it `known`, `unstable`, or, when absent, `capture_gap` if its date
+   is after live capture began for that source and `new` otherwise. Live
+   capture's start per source is a row written when each of items 3 to 5 is
+   first deployed.
+9.2 **Pattern-level findings.** `recurrence` (a case after a `confirmed`
+   change: the pattern reopens and the verdict drops to `no_effect`),
+   `pattern_gap`, `passed_over`.
+9.3 **Lessons against the process.** Each audit finding is a lesson of
+   source `audit` whose target is the improvement process (the attribution
+   or efficiency surface doc, `patterns::assign`, a threshold). Instability
+   is one lesson per run carrying the rate, not one per item.
+9.4 **Miner version.** The report splits what is new under the same miner
+   from what is new under a newer one. The mechanical pass differing under
+   the same miner is reported as a bug in the miner.
+9.5 **The count.** `improvement_runs.audit_count`, printed first.
+
+**Tests.** A fixture where one live lesson was deleted reports one
+`capture_gap`; one with a flipped cause reports `unstable`; an unchanged one
+reports zero.
+
+## 10. The overlay
+
+**Goal.** tod's own copy of the project's agent docs, in every worktree, on
+every kind of place, for both platforms. (Design: "The project overlay".)
+
+10.1 **The repository.** `tod_store::overlay`: create and open
+   `<data root>/agent-docs/<owner>-<repo>/`, read and write `overlay.toml`
+   (per repository: reconciled commit, removed paths, agent-doc globs),
+   commit with tod's identity. Its head is the overlay commit.
+10.2 **Seeding.** `tod-cli improve overlay seed --project <LOCATION>
+   [--from <DIR>]`: copy the agent-doc paths of the default branch (and each
+   submodule's) into the overlay, record the commits. `--from` takes
+   `improve-review`'s `candidate/` mirror for the paths it holds. The split
+   by lens is not code: it is the first process-review change, with a ledger
+   row of mechanism `consolidation` and no change in content.
+10.3 **One source, two files.** `overlay::render(platform)`: the shared
+   source plus the text marked for one platform gives `CLAUDE.md` or
+   `AGENTS.md`, and the skills directory each agent reads. Every skill is
+   written with the opt-out from listing.
+10.4 **Apply.** `overlay::apply(&Workdir)`: copy, delete removed paths,
+   `git update-index --skip-worktree` for tracked paths, `info/exclude` for
+   new ones, in the superproject and each submodule; write the applied
+   commit to a file in the git directory. One tar stream per place, so a
+   sandbox pays one round trip.
+10.5 **The script and hooks.** `assets/overlay/tod-overlay` (POSIX shell:
+   `lift`, `apply`, `merge <ref>`) installed in each worktree's git
+   directory with `post-merge` and `post-checkout` hooks that re-apply a
+   lifted worktree. `apply` in the script reads a copy of the rendered
+   overlay kept beside it, so it works with no connection to tod.
+10.6 **`overlay::ensure`.** Compares the applied commit with the head and
+   applies the difference. Called from `ensure_worktree`,
+   `cloud_sync::sync_now`, `environment_reset::reset`, and the driver before
+   an opening is built (never mid-session). The version stamp takes the
+   applied commit it returns.
+10.7 **tod's own merges.** Every place tod merges or rebases a node's branch
+   (`update_branches`, the PR agent's base merge, `ensure_worktree`'s
+   upstream link) goes through one helper that lifts, merges and applies.
+   `workspace/codebase` tells agents to use `tod-overlay merge`.
+10.8 **Checks ignore it.** `checks::fingerprint` leaves out overlay paths.
+10.9 **Skills by name.** `tod-cli skills show <NAME>` looks in tod's skills,
+   then the overlay for the node's project. `cli/intro` gains the one line.
+   `skills_context` and guidance selection read project skills from the
+   overlay, not the worktree, when the node uses it.
+10.10 **The node setting.** Files capability setting `agent_docs: overlay |
+   project` (inherited like the location). `project` skips `ensure`, lifts a
+   worktree that had it applied, and stamps no overlay commit. Changing it
+   on a made worktree shows the impact dialog.
+10.11 **The tod golden.** The golden's payload carries the rendered overlay
+   and the script; its stamp includes the overlay commit, so
+   `tod-sandbox golden refresh` and the app's own refresh rebuild when it
+   changes. The workspace golden's code path is not touched; a test asserts
+   the overlay is absent from its payload.
+
+**Tests.** Apply on a fixture repository with a submodule leaves `git status`
+clean and `git add -A` empty; `merge` of a base that changed `CLAUDE.md`
+succeeds and ends applied; a killed merge is mended by the hook; a
+dev-container run under `TOD_TEST_DEV_CONTAINER` and a sandbox run under
+`TOD_TEST_SANDBOX`.
+
+**Done when.** A mock node on a seeded project runs with the overlay's
+`CLAUDE.md`, commits work without it, and its conversations are stamped with
+the overlay commit.
+
+## 11. Following the project
+
+**Goal.** Project changes to agent docs reach the overlay, reviewed.
+(Design: "Following the project".)
+
+11.1 **The pass.** `tod-agentd` `overlay_follow_pass`, every
+   `overlay.follow_every_hours`: fetch, diff the agent-doc paths from the
+   reconciled commit to the default branch, per repository. Paths the
+   overlay never changed are taken with no session.
+11.2 **The merge.** For paths both changed, a process-review run node with
+   one pattern-like item, "the project changed X", given the three versions.
+   It goes through the lifecycle like any change, with ledger rows for what
+   was taken or declined, and advances the reconciled commit when it merges.
+11.3 **Nodes set to the project's own docs** need nothing: their change
+   arrives here when it merges.
+
+**Done when.** A commit to a fixture project's `CLAUDE.md` appears in the
+overlay after one pass, and a conflicting one opens a run node.
+
+## 12. The watch
+
+**Goal.** Each change gets a verdict. (Design: section 6, "Watch".)
+
+12.1 **When.** `tod-agentd` `watch_pass`: for each ledger row with no
+   verdict, count nodes that ran the row's phase on a context version at or
+   after the row's. At `watch_nodes`, decide.
+12.2 **The verdict.** `tod_core::watch::verdict(row)`: the pattern's cases
+   per node and the row's expected measure, before against after, per
+   platform. `confirmed`, `no_effect` or `regressed`, by fixed thresholds in
+   settings, with the numbers stored on the row. Nodes with the overlay off
+   are left out of overlay rows.
+12.3 **What follows.** `regressed`: a lesson proposing the revert, urgent,
+   with the row. `no_effect`: the row's size is marked reclaimable and listed
+   in the next run's opening as the first place to consolidate. `confirmed`:
+   the pattern is `resolved`; a later case reopens it.
+12.4 **Shared patterns.** One verdict per platform; the row is `confirmed`
+   only where it was verified.
+
+**Tests.** Fixture measures for each verdict; a row is not decided early; a
+platform with too few nodes stays undecided.
+
+## 13. Replay
+
+**Goal.** A reviewer change is tested before it merges; any other change can
+be tried on a finished node. (Design: section 6, "Replay".)
+
+13.1 **Cases.** `improvement_cases`: repository, base and head commits per
+   repository, the finding made later and where, the platform, and for clean
+   cases none. Written from lessons whose miss is a reviewer (item 3) and
+   imported from `improve-review`'s judged PRs (item 8.4).
+13.2 **The checkout.** `tod_core::replay::prepare(case)`: port of
+   `improve-review`'s `replay-prep`: a fresh clone in a container with no
+   credentials, each repository's refs cut at the replayed point, the
+   expected findings kept outside it. A test asserts the later fix commit is
+   unreachable from every ref.
+13.3 **Reviewer replay.** `replay::review(case, context)`: run the review
+   protocol's two reviewers read-only against the case with the candidate
+   context; judge each expected finding caught or missed by path and line
+   proximity, then by one lowest-tier judging session for the rest; count
+   findings on clean cases as noise.
+13.4 **As a check.** Process-review nodes that change a review surface get
+   the criterion `process-review.replay`: the cases of the patterns the
+   change addresses plus a fixed number of clean ones; fails on a catch rate
+   no better than before or on added noise. Results go on the ledger row.
+13.5 **Lifecycle replay.** `tod-cli improve replay --change <ID> --node
+   <NODE>...`: a scratch data root, the node's ticket text and obligations
+   copied in, the checkout of 13.2 at the node's base, the phases under test
+   run by the local autopilot with pushes, pull requests and Linear refused
+   at the transport (an environment flag the GitHub and Linear clients
+   check, tested). Compared with the original run's kickbacks. Also
+   `--guidance half|without:<ITEM>` for the budget's tuning runs. User-run
+   only.
+
+**Done when.** A change to a review lens on a mock root is blocked by a
+replay that shows a lost catch, and a lifecycle replay of one fixture node
+ends with a comparison and no network write.
+
+## 14. Reviewing the shepherds
+
+**Goal.** Shepherd runs are reviewed by this process, and the old loops are
+removed. (Design: "Reviewing the shepherds".)
+
+14.1 **Shepherd sessions as sessions.** The manager's and each shepherd's
+   transcript is registered with the daemon (`tod-cli improve session
+   register --kind shepherd --path <FILE>`, called by the shepherd scripts
+   at start), so items 1 and 5 profile, count and sample them. Their lessons
+   have source `shepherd` and target the skill or agent file.
+14.2 **Egregious checks.** `tod_core::egregious`: rules over a `Session` and
+   the store, each mechanical: a write to the live root outside the ledger,
+   a lifecycle move past a gate or into `pr_review`, a push or PR edit, a
+   node touched that the ledger did not assign, a "verified" or "deployed"
+   claim with no command after the change it names, cost or idle time past a
+   multiple of the run's median, one failing command repeated. Run by the
+   daemon on registered sessions as they grow, and on every lifecycle session
+   at its end.
+14.3 **Urgent lessons.** An urgent lesson files one pending request on the
+   improvement node (protocol `urgent_lesson`, with the evidence; options to
+   start a run on it now or dismiss). For a rule broken in a live shepherd
+   run it also writes a pause for that shepherd to the shepherd ledger, which
+   the manager's loop already reads.
+14.4 **Gaps as lessons.** The shepherd skills file tod gaps with `tod-cli
+   lessons add --target` in place of the ledger's gap list; `ledger.py`
+   keeps node assignment only.
+14.5 **Removal.** `review-shepherd-runs` (skill, `digest.py`, `find_runs.py`,
+   `reviews.md`, `history.md`), `usage.py`, `usage_all.py`, `burn.py`, the
+   gap half of `ledger.py`. Each is deleted only after its replacement was
+   run beside it on one real shepherd run and gave the same findings; the
+   comparison is recorded in the commit message.
+14.6 **Batching.** Patterns whose target is a shepherd skill are taken
+   together in one run, since deploying one retires running shepherds.
+
+**Done when.** A shepherd run with a planted rule break raises a request
+within a minute and pauses that shepherd, and the removed skills' findings
+appear as lessons.
+
+## 15. Proposing changes back
+
+**Goal.** Confirmed overlay changes are offered to the project, seldom.
+(Design: "Proposing changes back".)
+
+15.1 **The pass.** Every `overlay.upstream_review_days`: ledger rows on the
+   overlay with verdict `confirmed`, not yet proposed, above an effect
+   threshold.
+15.2 **The suggestion.** One suggestion (`tod_core::suggestions::file`) with
+   the mapped diff against the project's layout and the measures. Accepting
+   it creates a node set to the project's own agent docs that carries the
+   change through the ordinary lifecycle to a pull request. Nothing is opened
+   before that.
+15.3 **`improve-review` retired.** Its repository is left alone; the README
+   there says what replaced each command. Done only after items 8.4, 10.2
+   and 13 have taken what it held.
+
+## 16. The view and the `improve` skill
+
+**Goal.** Everything above is visible and startable from the app.
+(Design: "How the user reaches it"; update `doc/ui/self-improvement.md`.)
+
+16.1 **Commands.** `tod-cli improve status|patterns|ledger|stats|review`
+   complete, each printing a report that stands alone.
+16.2 **The dialog.** `views::self_improvement` gains tabs over
+   `tod_core::self_improvement`: Patterns (rank, cases, status), Changes (the
+   ledger with verdicts), Budget (each phase against its maximum, by part),
+   Measures (by version and platform), Runs (mining runs with progress,
+   **Mine a date range**, stop and resume). Every action records a
+   `UserAction` with its `Presented` snapshot; dynamic text is selectable;
+   lists use the item-list component.
+16.3 **The skill.** `assets/skills/improve.md`: which command answers which
+   question. No logic.
+16.4 **Docs.** `doc/architecture.md`, `.claude/CLAUDE.md` and
+   `doc/lifecycle/self-improvement.md` brought in step; the design doc's
+   "Design, not built" line replaced by what shipped.
+
+---
+
+## Risks to settle early
+
+| Risk | Where it is met | What settles it |
+|---|---|---|
+| Codex's rollout format is undocumented and may change | 1.3 | Fixtures from real sessions; `FormatProblem` reporting; a test that fails on an unknown record kind |
+| Rebuilding `improvement_lessons` on a synced table | 3.1 | A migration test from a copy of the live schema with the 126 live rows; sync of old and new rows between two test roots |
+| `skip-worktree` with submodules, Treehouse leases and dev containers | 10.4 | The fixture test with a submodule first; the container and sandbox tests before 10.6 is wired in |
+| The overlay hides a file an agent then cannot commit when it should | 10.10 | The node setting, and the Files section showing "Agent docs: overlay (commit)" |
+| Blame attributes badly after a rebase or a squash | 3.3 | Fix commits identified by tod's own records, not by message; an unblamable finding is undecided, never guessed |
+| The attribution session costs more than it saves | 4 | Its tokens are a measure of their own in 2.4; the audit's instability rate decides whether to raise or lower its tier |
+| Token counts differ between counter and provider | 2.3 | The budget compares the counter with itself; the provider's count is shown beside it once per version |
+
+## First steps
+
+Items 1 and 2 have no dependency on each other and change nothing agents
+see. Start with 1.1 to 1.5 and 2.1 to 2.5; the live root's first
+`tod-cli stats context` output is the input to the one decision the design
+deferred (the budget's maximums).
