@@ -75,6 +75,20 @@ pub fn groups(lessons: &[Lesson]) -> Vec<Group> {
     out
 }
 
+fn shepherd_target(target: &str) -> bool {
+    let target = target.trim().trim_start_matches("./");
+    target.starts_with(".claude/agents/shepherd/")
+        || target.starts_with(".claude/skills/shepherd-")
+        || target.starts_with(".claude/skills/review-shepherd-runs/")
+}
+
+fn batch_shepherds(ranked: Vec<(Ranked, bool)>, limit: usize) -> Vec<Ranked> {
+    let take_shepherds = ranked.iter().take(limit).any(|(_, shepherd)| *shepherd);
+    ranked.into_iter().enumerate().filter_map(|(index, (pattern, shepherd))| {
+        (index < limit || take_shepherds && shepherd).then_some(pattern)
+    }).collect()
+}
+
 /// Select the reviews due at this time, with the most costly patterns first.
 pub fn due(
     conn: &rusqlite::Connection,
@@ -84,10 +98,12 @@ pub fn due(
     if settings.parent.is_none() {
         return Ok(None);
     }
-    let ranked: Vec<Ranked> = patterns::eligible(conn, now, settings)?
-        .into_iter()
-        .take(settings.max_patterns)
-        .collect();
+    let ranked = patterns::eligible(conn, now, settings)?.into_iter().map(|ranked| {
+        let pattern = patterns::get(conn, ranked.id)?
+            .with_context(|| format!("eligible pattern {} disappeared", ranked.id))?;
+        Ok((ranked, shepherd_target(&pattern.target)))
+    }).collect::<Result<Vec<_>>>()?;
+    let ranked = batch_shepherds(ranked, settings.max_patterns);
     let unsorted: Vec<_> = patterns::unassigned(conn)?
         .into_iter()
         .filter(|case| case.status == lessons::STATUS_NEW && case.created_at <= now)
@@ -467,7 +483,7 @@ pub(crate) fn resolve_parent(conn: &rusqlite::Connection, raw: &str) -> Result<U
 
 fn project_target(target: &str) -> bool {
     let target = target.to_ascii_lowercase();
-    target.starts_with("project") || target.contains(".claude/skills")
+    !shepherd_target(&target) && (target.starts_with("project") || target.contains(".claude/skills"))
 }
 
 fn for_parent(
@@ -650,6 +666,20 @@ pub fn start_due(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selecting_one_shepherd_pattern_brings_every_eligible_shepherd_pattern() {
+        let ranked = |id| Ranked {
+            id: Uuid::from_u128(id), nodes: 2, cases: 2, tokens: 1, turns: 1, urgent: false, earliest: 1,
+        };
+        let patterns = vec![(ranked(1), false), (ranked(2), true), (ranked(3), false), (ranked(4), true)];
+        let ids = |limit| batch_shepherds(patterns.clone(), limit)
+            .into_iter().map(|pattern| pattern.id.as_u128()).collect::<Vec<_>>();
+        assert_eq!(ids(1), [1]);
+        assert_eq!(ids(2), [1, 2, 4]);
+        assert!(shepherd_target(".claude/agents/shepherd/ui-shepherd.md"));
+        assert!(!project_target(".claude/skills/shepherd-common/gap-report.md"));
+    }
 
     fn fleet() -> (std::path::PathBuf, FleetStore, Uuid, Uuid) {
         let root = tod_test_util::scratch_dir(format!("tod-process-review-{}", Uuid::new_v4()));

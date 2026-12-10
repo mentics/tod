@@ -856,7 +856,9 @@ removed. (Design: "Reviewing the shepherds".)
    matching the same run's findings, per-role and total usage, burn flags,
    and gap reports before the relevant files are removed.
 14.6 **Batching.** Patterns whose target is a shepherd skill are taken
-   together in one run, since deploying one retires running shepherds.
+   together in one tod review, since deploying one retires running
+   shepherds. Once ranking selects any shepherd pattern, all other eligible
+   shepherd patterns join the same run even across the normal pattern limit.
 
 **Done when.** A shepherd run with a planted rule break raises a request
 within a minute and pauses that shepherd, and the removed skills' findings
