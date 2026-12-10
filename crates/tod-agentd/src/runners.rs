@@ -921,8 +921,11 @@ impl Runners {
             return;
         }
         self.incident_pass();
-        self.process_review_pass();
         self.overlay_follow_pass();
+        if let Err(error) = tod_core::watch::pass(&self.inner.store, now_ms()) {
+            tracing::error!("improvement watch failed: {error:#}");
+        }
+        self.process_review_pass();
         self.capture_review_stays();
         self.attribution_pass();
         tod_core::efficiency::refresh_collected(&self.inner.store);

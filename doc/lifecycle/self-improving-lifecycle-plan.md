@@ -729,8 +729,10 @@ overlay after one pass, and a conflicting one opens a run node.
 **Goal.** Each change gets a verdict. (Design: section 6, "Watch".)
 
 12.1 **When.** `tod-agentd` `watch_pass`: for each ledger row with no
-   verdict, count nodes that ran the row's phase on a context version at or
-   after the row's. At `watch_nodes`, decide.
+   verdict, count distinct nodes per platform with an agent response to a
+   stamped opening in the phase at or after the recorded merge. Resolve the
+   phase from an explicit phase target or consistent evidence attribution.
+   Historical ledger entries and ambiguous phases stay out of the watch.
 12.2 **The verdict.** `tod_core::watch::verdict(row)`: the pattern's cases
    per node and the row's expected measure, before against after, per
    platform. `confirmed`, `no_effect` or `regressed`, by fixed thresholds in

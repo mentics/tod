@@ -472,6 +472,21 @@ pub fn get(conn: &Connection, id: Uuid) -> Result<Option<Change>> {
         .optional()?)
 }
 
+/// Only live ledger changes with an observed merge can enter the watch.
+pub fn awaiting_watch(conn: &Connection) -> Result<Vec<(Change, i64)>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {COLUMNS}, (SELECT MIN(t.at) FROM node_timeline t
+            WHERE t.node_id = improvement_changes.node_id AND t.kind = 'phase'
+              AND t.phase = 'merged' AND t.at >= improvement_changes.created_at) AS merged_at
+         FROM improvement_changes
+         WHERE verdict IS NULL AND stronger_ruled_out != ?1 AND merged_at IS NOT NULL
+         ORDER BY merged_at, id",
+    ))?;
+    Ok(statement
+        .query_map([ARCHIVED_REASON], |row| Ok((decode(row)?, row.get(16)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn for_run(conn: &Connection, run: Uuid) -> Result<Vec<Change>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM improvement_changes WHERE node_id = ?1 ORDER BY created_at, id"
