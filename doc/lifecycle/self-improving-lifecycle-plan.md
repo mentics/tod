@@ -901,7 +901,9 @@ appear as lessons.
    Measures (by version and platform), Runs (mining runs with progress,
    **Mine a date range**, stop and resume). Every action records a
    `UserAction` with its `Presented` snapshot; dynamic text is selectable;
-   lists use the item-list component.
+   lists use the item-list component. The Runs tab refreshes active passes
+   and starts date ranges with a zero model budget; the CLI supports a
+   caller-supplied paid budget.
 16.3 **The skill.** `assets/skills/improve.md`: which command answers which
    question. No logic.
 16.4 **Docs.** `doc/architecture.md`, `.claude/CLAUDE.md` and
