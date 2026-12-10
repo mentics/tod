@@ -95,6 +95,10 @@ pub fn due(
     settings: &ProcessReviewSettings,
     now: i64,
 ) -> Result<Option<Selection>> {
+    select(conn, settings, now, true)
+}
+
+fn select(conn: &rusqlite::Connection, settings: &ProcessReviewSettings, now: i64, scheduled: bool) -> Result<Option<Selection>> {
     if settings.parent.is_none() {
         return Ok(None);
     }
@@ -123,7 +127,7 @@ pub fn due(
         return Ok(None);
     };
     let last = patterns::last_review(conn)?.max(lessons::last_grouped_at(conn)?);
-    if now.saturating_sub(last.unwrap_or(earliest)) < i64::from(settings.every_hours) * HOUR_MS {
+    if scheduled && now.saturating_sub(last.unwrap_or(earliest)) < i64::from(settings.every_hours) * HOUR_MS {
         return Ok(None);
     }
     let unsorted: Vec<_> = unsorted.into_iter().map(|case| case.id).collect();
@@ -549,6 +553,29 @@ fn start_recorded(
     fleet: &FleetStore, settings: &ProcessReviewSettings, offered: &Selection, now: i64,
     handoff: Option<Uuid>, urgent: Option<Uuid>,
 ) -> Result<Vec<Uuid>> {
+    let (made, commands) = fleet.read(|conn| prepare_review(conn, settings, offered, now, handoff, urgent))?;
+    if !commands.is_empty() {
+        fleet.interview(tod_store::interview::ACTOR_USER, InterviewCommand::Batch { commands })?;
+    }
+    Ok(made)
+}
+
+pub fn prepare_manual_review(
+    conn: &rusqlite::Connection, settings: &ProcessReviewSettings, now: i64,
+) -> Result<(Vec<Uuid>, Vec<InterviewCommand>)> {
+    if settings.parent.is_none() {
+        bail!("process_review.parent is not set");
+    }
+    let Some(selection) = select(conn, settings, now, false)? else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    prepare_review(conn, settings, &selection, now, None, None)
+}
+
+fn prepare_review(
+    conn: &rusqlite::Connection, settings: &ProcessReviewSettings, offered: &Selection, now: i64,
+    handoff: Option<Uuid>, urgent: Option<Uuid>,
+) -> Result<(Vec<Uuid>, Vec<InterviewCommand>)> {
     let parent_raw = settings
         .parent
         .as_deref()
@@ -567,26 +594,17 @@ fn start_recorded(
         ),
     ] {
         let Some(raw) = raw else { continue };
-        let selection = fleet
-            .read(|conn| for_parent(conn, offered, project, settings.project_parent.is_some()))?;
+        let selection = for_parent(conn, offered, project, settings.project_parent.is_some())?;
         if selection.lessons.is_empty() {
             continue;
         }
-        let (parent, list_id, text) = fleet.read(|conn| {
-            let parent = resolve_parent(conn, raw)?;
-            let list = OutlineRepo::new(conn)
-                .get_entry(parent)?
-                .with_context(|| {
-                    format!("the process_review parent {parent} has no outline entry")
-                })?
-                .list_id;
-            Ok((parent, list, render_patterns(conn, &selection)?))
-        })?;
-        anyhow::ensure!(
-            crate::runner_place::RunnerPlace::of(fleet, parent)?
-                == crate::runner_place::RunnerPlace::Local,
-            "process_review parent {raw} must use local Files to act on cases from other nodes"
-        );
+        let parent = resolve_parent(conn, raw)?;
+        let list_id = OutlineRepo::new(conn).get_entry(parent)?
+            .with_context(|| format!("the process_review parent {parent} has no outline entry"))?.list_id;
+        let text = render_patterns(conn, &selection)?;
+        let files = tod_store::fleet::node_actions::resolve_files_for_node(conn, &parent.to_string())?;
+        anyhow::ensure!(!files.is_some_and(|files| files.runs_in_sandbox()),
+            "process_review parent {raw} must use local Files to act on cases from other nodes");
         let node = Uuid::new_v4();
         let mutations = [
             OutlineMutation::CreateNode {
@@ -630,13 +648,7 @@ fn start_recorded(
         }
         commands.push(InterviewCommand::FinishUrgentLesson { lesson });
     }
-    if !commands.is_empty() {
-        fleet.interview(
-            tod_store::interview::ACTOR_USER,
-            InterviewCommand::Batch { commands },
-        )?;
-    }
-    Ok(made)
+    Ok((made, commands))
 }
 
 /// Join structured cases to patterns on the authoritative store.

@@ -892,7 +892,9 @@ appear as lessons.
 (Design: "How the user reaches it"; update `doc/ui/self-improvement.md`.)
 
 16.1 **Commands.** `tod-cli improve status|patterns|ledger|stats|review`
-   complete, each printing a report that stands alone.
+   complete, each printing a report that stands alone. The CLI and app share
+   report projections; manual reviews use the same evidence and node
+   creation as the scheduled pass without waiting for its interval.
 16.2 **The dialog.** `views::self_improvement` gains tabs over
    `tod_core::self_improvement`: Patterns (rank, cases, status), Changes (the
    ledger with verdicts), Budget (each phase against its maximum, by part),

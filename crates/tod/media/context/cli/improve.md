@@ -81,3 +81,11 @@ At the start of a live shepherd run, register the current transcript with
 `tod-cli improve session register --kind shepherd --path <FILE> --role manager|cli|ui --owner <ID>`.
 Use the owner ID from the current ledger. Pass `--platform codex` for a
 Codex rollout, or `--node <NODE>` to attach the profile to a node.
+
+## Lifecycle reports
+
+- `tod-cli improve status` shows pattern status, ledger verdicts and mining progress.
+- `tod-cli improve ledger [--target <TARGET>] [--limit <N>]` shows recent changes
+  with their expected effects, replay checks and platform verdicts.
+- `tod-cli improve stats` shows opening guidance budgets and lifecycle measures.
+- An operator runs `tod-cli improve review` to start a review of eligible cases now.

@@ -23,6 +23,10 @@ COMMANDS:
     overlay seed --project <CHECKOUT> [--from <DIR>]
     overlay decide <PATH> --take project|overlay|merge --reason <TEXT> [--text <BODY>]
     overlay accept <NODE>
+    status
+    ledger [--target <TARGET>] [--limit <N>]
+    stats
+    review
     patterns [--status <STATUS>] [--target <TARGET>]
     pattern show <PATTERN>
     pattern assign <LESSON> <PATTERN>
@@ -111,6 +115,13 @@ pub(crate) fn run(inv: Invocation, env: crate::operator::Env) -> Result<String> 
             return Ok(format!("Merged the overlay review at {commit}."));
         }
         ["change", "record"] => return record_change(&inv, &args),
+        ["status"] => return lifecycle_status(&inv),
+        ["ledger"] => return ledger(&inv, &args),
+        ["stats"] => return lifecycle_stats(&inv),
+        ["review"] => {
+            crate::operator::refuse_agent_session("starting a process review", env)?;
+            return manual_review(&inv);
+        }
         ["patterns"] => return list(&inv, &args),
         ["pattern", "show", id] => return show(&inv, id.parse()?),
         ["pattern", "assign", lesson, pattern] => Sort::Assign {
@@ -147,27 +158,113 @@ pub(crate) fn run(inv: Invocation, env: crate::operator::Env) -> Result<String> 
 }
 
 fn list(inv: &Invocation, args: &Args) -> Result<String> {
-    let status = args.get("--status").map(str::to_owned);
-    let target = args.get("--target").map(str::to_owned);
-    let patterns = inv
-        .client()
-        .read(move |conn| patterns::list(conn, status.as_deref(), target.as_deref()))?;
-    if inv.json {
-        return Ok(serde_json::to_string(&patterns)?);
+    use tod_core::self_improvement::reports;
+    let settings = settings(inv)?;
+    let patterns = inv.client().read_existing(|conn| reports::patterns(
+        conn, &settings, tod_store::outline::now_ms(), args.get("--status"), args.get("--target"),
+    ))?;
+    if inv.json { return Ok(serde_json::to_string(&patterns)?); }
+    if patterns.is_empty() { return Ok("no patterns".into()); }
+    Ok(patterns.into_iter().map(|row| {
+        let rank = row.rank.map(|rank| format!("#{rank}")).unwrap_or_else(|| "unranked".into());
+        format!("{rank}  {}  {}  {}  {}", row.pattern.id, row.pattern.status, row.pattern.target, row.pattern.title)
+    }).collect::<Vec<_>>().join("\n"))
+}
+
+fn settings(inv: &Invocation) -> Result<tod_store::settings::ProcessReviewSettings> {
+    Ok(tod_store::TodSettings::load(&tod_store::TodPaths::at(&inv.data_root))?.process_review)
+}
+
+fn lifecycle_status(inv: &Invocation) -> Result<String> {
+    use std::fmt::Write;
+    let status = inv.client().read_existing(tod_core::self_improvement::reports::status)?;
+    if inv.json { return Ok(serde_json::to_string(&status)?); }
+    let mut out = String::from("Improvement lifecycle\n");
+    for (heading, counts) in [("Patterns", status.patterns), ("Changes", status.changes)] {
+        let _ = writeln!(out, "{heading}");
+        for (state, count) in counts { let _ = writeln!(out, "  {state}  {count}"); }
     }
-    if patterns.is_empty() {
-        return Ok("no patterns".into());
+    let _ = writeln!(out, "Mining runs");
+    for progress in status.runs {
+        let _ = writeln!(out, "  {}  {}  {}/{} passes  ${:.6}", progress.run.id, progress.run.state,
+            progress.completed, progress.total, progress.run.spent_micros as f64 / 1_000_000.0);
     }
-    Ok(patterns
-        .into_iter()
-        .map(|pattern| {
-            format!(
-                "{}  {}  {}  {}  {}",
-                pattern.id, pattern.status, pattern.target, pattern.cause, pattern.title
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n"))
+    Ok(out.trim_end().into())
+}
+
+fn ledger(inv: &Invocation, args: &Args) -> Result<String> {
+    use std::fmt::Write;
+    let limit = args.get("--limit").map(str::parse).transpose()?.unwrap_or(50);
+    anyhow::ensure!((1..=500).contains(&limit), "--limit must be between 1 and 500");
+    let rows = inv.client().read_existing(|conn|
+        tod_core::self_improvement::reports::changes(conn, args.get("--target"), limit))?;
+    if inv.json { return Ok(serde_json::to_string(&rows)?); }
+    if rows.is_empty() { return Ok("no improvement changes".into()); }
+    let mut out = String::new();
+    for row in rows {
+        let change = row.change;
+        let _ = writeln!(out, "{}  {}  {}  {}", change.id, change.draft.target, change.draft.commit,
+            change.verdict.as_deref().unwrap_or("pending"));
+        let _ = writeln!(out, "  Expected effect  {}", change.draft.expects);
+        if let Some(watch) = row.watch {
+            for platform in &watch.required {
+                match watch.platforms.get(platform) {
+                    Some(item) => { let _ = writeln!(out, "  {platform}  {}  {}/{} → {}/{} cases per node",
+                        item.verdict.as_str(), item.before.cases, item.before.nodes, item.after.cases, item.after.nodes); }
+                    None => { let _ = writeln!(out, "  {platform}  pending"); }
+                }
+            }
+        }
+        if let Some(replay) = row.replay { let _ = writeln!(out, "  Replay  {}", replay.detail); }
+    }
+    Ok(out.trim_end().into())
+}
+
+fn lifecycle_stats(inv: &Invocation) -> Result<String> {
+    use std::fmt::Write;
+    use tod_core::self_improvement::reports;
+    let settings = settings(inv)?;
+    let (budget, measures) = inv.client().read_existing(|conn| Ok((reports::budget(conn, &settings)?, reports::measures(conn)?)))?;
+    if inv.json { return Ok(serde_json::to_string(&serde_json::json!({"budget": budget, "measures": measures}))?); }
+    let mut out = String::from("Opening guidance budget\n");
+    for phase in budget {
+        let _ = writeln!(out, "{}  {} token maximum", phase.phase, phase.max_tokens);
+        for opening in phase.openings {
+            let guidance = opening.grown_guidance_tokens.map(|tokens| tokens.to_string()).unwrap_or_else(|| "unmeasured".into());
+            let _ = writeln!(out, "  {} {}  {} opening tokens  {guidance} guidance tokens", opening.platform, opening.protocol, opening.opening_tokens);
+            for part in opening.parts.into_iter().flatten() {
+                let _ = writeln!(out, "    {}  {} tokens", part.name, part.tokens);
+            }
+        }
+    }
+    let _ = writeln!(out, "Lifecycle measures");
+    for row in measures.rows {
+        let _ = writeln!(out, "  {}  {}  {}  {} clean / {} first reviews, {} later findings, {} agent turns",
+            row.dimensions.phase, row.dimensions.platform.as_deref().unwrap_or("unknown platform"),
+            row.dimensions.context_version.as_deref().unwrap_or("unversioned"), row.totals.first_pass_clean,
+            row.totals.first_passes, row.totals.later_round_findings, row.totals.turns);
+    }
+    for reason in measures.unavailable { let _ = writeln!(out, "  {reason}"); }
+    Ok(out.trim_end().into())
+}
+
+fn manual_review(inv: &Invocation) -> Result<String> {
+    let settings = settings(inv)?;
+    let client = tod_core::interview::client::InterviewClient::new(&inv.data_root, tod_store::interview::ACTOR_USER);
+    anyhow::ensure!(settings.parent.is_some(), "process_review.parent is not set");
+    let lessons = client.read_existing(tod_store::patterns::ready)?;
+    if !lessons.is_empty() {
+        client.interview(InterviewCommand::MatchPatterns { lessons })?;
+    }
+    let (nodes, commands) = client.read_existing(|conn| tod_core::process_review::prepare_manual_review(
+        conn, &settings, tod_store::outline::now_ms(),
+    ))?;
+    if !commands.is_empty() {
+        client.interview(InterviewCommand::Batch { commands })?;
+    }
+    if inv.json { return Ok(serde_json::to_string(&serde_json::json!({"review_nodes": nodes}))?); }
+    if nodes.is_empty() { return Ok("No eligible patterns or unsorted cases.".into()); }
+    Ok(nodes.into_iter().map(|id| format!("Created process review {id}")).collect::<Vec<_>>().join("\n"))
 }
 
 fn show(inv: &Invocation, id: Uuid) -> Result<String> {

@@ -576,6 +576,22 @@ pub fn apply_watch_effects(conn: &Connection, change: &Change, verdict: &str, at
     Ok(())
 }
 
+pub fn recent(conn: &Connection, target: Option<&str>, limit: usize) -> Result<Vec<Change>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM improvement_changes WHERE (?1 IS NULL OR target = ?1)
+         ORDER BY created_at DESC, id DESC LIMIT ?2"
+    ))?;
+    Ok(statement.query_map(params![target, limit], decode)?.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn watch_counts(conn: &Connection) -> Result<std::collections::BTreeMap<String, usize>> {
+    let mut statement = conn.prepare(
+        "SELECT COALESCE(verdict, 'pending'), COUNT(*) FROM improvement_changes GROUP BY verdict"
+    )?;
+    Ok(statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn for_run(conn: &Connection, run: Uuid) -> Result<Vec<Change>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM improvement_changes WHERE node_id = ?1 ORDER BY created_at, id"
