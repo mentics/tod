@@ -34,7 +34,9 @@ These are the project's standing rules, restated because every step meets them.
   `fleet/schema.rs`). Migrations are idempotent, as `lessons::ensure_columns` is.
 - **Sync and journeys.** A new table that describes nodes follows
   `improvement_lessons`: listed in `sync/mod.rs` and given a
-  `journey_changes` trigger. A table left out says why at its definition.
+  `journey_changes` trigger and a row key in `journey_rows::ROW_KEYS`
+  so the journey bundle can resolve its contents. A table left out says why
+  at its definition.
   Machine-local tables (the overlay's applied commit, the efficiency
   profiles) are named as such below.
 - **Layers.** Transcript reading is in `tod-agent` and knows no node. Stores

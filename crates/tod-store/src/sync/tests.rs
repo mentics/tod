@@ -858,6 +858,17 @@ fn attribution_and_misses_sync_with_their_lesson() {
             lens: Some("correctness".into()), cause: "shallow_review".into(),
         };
         assert!(misses::record(&conn, lesson.id, &miss).unwrap());
+        let row_id: String = conn
+            .query_row(
+                "SELECT row_id FROM journey_changes WHERE tbl = 'lesson_misses' AND op = 'insert'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let row = crate::journey_rows::fetch_row(&conn, "lesson_misses", &row_id)
+            .unwrap()
+            .expect("journey resolves the recorded review miss");
+        assert_eq!(row["cause"], miss.cause);
         (lesson, miss)
     };
     sync(&mut source, &mut target);
