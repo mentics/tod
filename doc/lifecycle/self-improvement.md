@@ -46,6 +46,11 @@ than guessed.
 
 ## The process review
 
+Open **Settings → Self-improvement** to set the review parent, schedule,
+pattern thresholds, budgets, session sampling, watch and overlay intervals,
+and replay sources. The desktop and ZGX settings use the workspace that
+runs the daemon.
+
 `ProtocolKind::ProcessReview` (`tod_core::conversation::process_review`,
 recipe `PROCESS_REVIEW`, `surface/process-review.md`, lifecycle config key
 `process_review`: Sonnet at low effort unless set). Settings

@@ -35,9 +35,10 @@ const SIDEBAR_MIN: f32 = 140.0;
 const PANEL_MIN: f32 = 320.0;
 const SETTINGS_CONTEXT: &str = "Settings";
 
-const SECTIONS: [SettingsSection; 11] = [
+const SECTIONS: [SettingsSection; 12] = [
     SettingsSection::Agents,
     SettingsSection::Lifecycle,
+    SettingsSection::SelfImprovement,
     SettingsSection::AgentContext,
     SettingsSection::Workspaces,
     SettingsSection::CloudSandboxes,
@@ -115,6 +116,7 @@ enum SettingsFocus {
 enum SettingsSection {
     Agents,
     Lifecycle,
+    SelfImprovement,
     AgentContext,
     Workspaces,
     CloudSandboxes,
@@ -131,6 +133,7 @@ impl SettingsSection {
         match self {
             Self::Agents => "Agents",
             Self::Lifecycle => "Lifecycle",
+            Self::SelfImprovement => "Self-improvement",
             Self::AgentContext => "Agent context",
             Self::Workspaces => "Workspaces",
             Self::CloudSandboxes => "Cloud sandboxes",
@@ -147,6 +150,7 @@ impl SettingsSection {
         match self {
             Self::Agents => "agents",
             Self::Lifecycle => "lifecycle",
+            Self::SelfImprovement => "self-improvement",
             Self::AgentContext => "agent-context",
             Self::Workspaces => "workspaces",
             Self::CloudSandboxes => "cloud-sandboxes",
@@ -169,6 +173,7 @@ impl SettingsSection {
                 MaxParallelSessions,
             ],
             Self::Lifecycle => &[LifecycleIndependentEvaluation, LifecycleTriage, LifecycleReviewRoundLimit, LifecycleRepoProfiles, PrReviewBots],
+            Self::SelfImprovement => &[SelfImprovement],
             Self::AgentContext => &[ContextBudget],
             Self::Workspaces => &[
                 WorktreeBackend,
@@ -223,6 +228,7 @@ enum SettingField {
     /// Claude's ACP adapter: what is installed, and installing it for tod.
     ClaudeAdapter,
     ContextBudget,
+    SelfImprovement,
     WorktreeBackend,
     TreehouseExecutable,
     TreehouseWorktreesRoot,
@@ -305,6 +311,7 @@ impl SettingField {
             Self::Agent(AgentRole::Chat) => "chat-agent",
             Self::ClaudeAdapter => "claude-adapter",
             Self::ContextBudget => "context-budget",
+            Self::SelfImprovement => "self-improvement",
             Self::WorktreeBackend => "worktree-backend",
             Self::TreehouseExecutable => "treehouse-executable",
             Self::TreehouseWorktreesRoot => "treehouse-worktrees-root",
@@ -470,6 +477,7 @@ impl AgentRoleSelects {
 pub struct SettingsView {
     paths: TodPaths,
     settings: TodSettings,
+    self_improvement: Entity<super::self_improvement_settings::Editor>,
     provider_order_status: Option<SharedString>,
     provider_order_generation: u64,
     log_dir_display: SharedString,
@@ -824,9 +832,13 @@ impl SettingsView {
             .map(|role| AgentRoleSelects::new(role, &settings, window, cx))
             .collect();
 
+        let self_improvement = cx.new(|cx| {
+            super::self_improvement_settings::Editor::new(fleet.paths().root().to_path_buf(), window, cx)
+        });
         Self {
             paths,
             settings,
+            self_improvement,
             provider_order_status: None,
             provider_order_generation: 0,
             log_dir_display,
@@ -1795,7 +1807,7 @@ impl SettingsView {
             return;
         }
         match self.selected_field() {
-            SettingField::EnvironmentPresetsFile | SettingField::OrchestratorGithub | SettingField::Databases => {}
+            SettingField::EnvironmentPresetsFile | SettingField::OrchestratorGithub | SettingField::Databases | SettingField::SelfImprovement => {}
             SettingField::Agent(role) => self.cycle_platform_for(role, delta, cx),
             SettingField::ContextBudget => self.step_context_budget(delta, cx),
             SettingField::WorktreeBackend => self.cycle_worktree_backend(delta, cx),
@@ -1887,6 +1899,9 @@ impl SettingsView {
             SettingField::OrchestratorGithub => {
                 let editor = self.orchestrator_github_editor.clone();
                 editor.update(cx, |e, cx| e.focus(window, cx));
+            }
+            SettingField::SelfImprovement => {
+                self.self_improvement.update(cx, |editor, cx| editor.focus(window, cx));
             }
             SettingField::Databases => {
                 let editor = self.databases_editor.clone();
@@ -2185,7 +2200,7 @@ impl SettingsView {
     }
 
     fn flush_save(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Err(err) = self.settings.save(&self.paths) {
+        if let Err(err) = tod_core::self_improvement::settings::save_other_settings(&self.paths, &mut self.settings) {
             tracing::error!("failed to save settings: {err:#}");
             return false;
         }
@@ -3296,6 +3311,7 @@ impl SettingsView {
                     |this, _, cx| this.step_log_max_size(1024, cx),
                 ))
                 .into_any_element(),
+            SettingsSection::SelfImprovement => self.self_improvement.clone().into_any_element(),
             SettingsSection::Databases => self.databases_editor.clone().into_any_element(),
             SettingsSection::OrchestratorGithub => {
                 self.orchestrator_github_editor.clone().into_any_element()

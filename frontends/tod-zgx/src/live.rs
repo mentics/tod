@@ -188,6 +188,25 @@ impl Backend {
         })
     }
 
+    pub fn load_improvement_settings(&self) -> tokio::task::JoinHandle<Result<Vec<String>, String>> {
+        let root = self.access.root.clone();
+        self.runtime.spawn_blocking(move || {
+            tod_core::self_improvement::settings::load(&root).map_err(|error| format!("{error:#}"))
+        })
+    }
+
+    pub fn save_improvement_settings(
+        &self,
+        original: Vec<String>,
+        values: Vec<String>,
+    ) -> tokio::task::JoinHandle<Result<Vec<String>, String>> {
+        let root = self.access.root.clone();
+        self.runtime.spawn_blocking(move || {
+            tod_core::self_improvement::settings::save(&root, &original, &values)
+                .map_err(|error| format!("{error:#}"))
+        })
+    }
+
     pub fn save_lifecycle_agent(
         &self,
         id: String,

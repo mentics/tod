@@ -9,6 +9,7 @@
 //! go through `InterviewCommand::Lessons`.
 
 pub mod reports;
+pub mod settings;
 
 use anyhow::Result;
 use rusqlite::Connection;

@@ -3,6 +3,8 @@ mod collection;
 mod lifecycle;
 mod lifecycle_editor;
 #[cfg(feature = "live")]
+mod improvement_settings;
+#[cfg(feature = "live")]
 mod live;
 #[cfg(feature = "live")]
 mod workflow_assets;
@@ -44,6 +46,8 @@ enum Surface {
     WorkflowRun,
     #[cfg(feature = "live")]
     WorkflowActions,
+    #[cfg(feature = "live")]
+    Settings,
 }
 
 #[derive(Clone)]
@@ -58,6 +62,8 @@ struct App {
     workflow_runs: workflow_runs::Panel,
     #[cfg(feature = "live")]
     workflow_assets: workflow_assets::Panel,
+    #[cfg(feature = "live")]
+    improvement_settings: improvement_settings::Panel,
     #[cfg(feature = "live")]
     draft_generation: Rc<RefCell<Option<(String, u64)>>>,
     #[cfg(feature = "live")]
@@ -1173,6 +1179,8 @@ fn mount(
         #[cfg(feature = "live")]
         workflow_assets: workflow_assets::Panel::new(cx),
         #[cfg(feature = "live")]
+        improvement_settings: improvement_settings::Panel::new(cx),
+        #[cfg(feature = "live")]
         draft_generation: Default::default(),
         #[cfg(feature = "live")]
         workflow_busy: cx.ui.signal(false),
@@ -1244,6 +1252,12 @@ fn mount(
                 .reactive_style(move || surface_style(&active, Surface::WorkflowActions)),
         );
     }
+    #[cfg(feature = "live")]
+    if app.backend.is_some() {
+        let active = app.surface.clone();
+        screens = screens.child(app.improvement_settings.view(&app)
+            .reactive_style(move || surface_style(&active, Surface::Settings)));
+    }
     let mut header = row()
         .items_center()
         .gap(10.)
@@ -1311,6 +1325,21 @@ fn mount(
             })
             .on_click(move || workflow_tab.show_workflows()),
     );
+    #[cfg(feature = "live")]
+    if app.backend.is_some() {
+        let settings = app.clone();
+        let active = app.surface.clone();
+        header = header.child(control("Settings").id("show-settings")
+            .reactive_style(move || Styles::new().bg(rgb(if active.get() == Surface::Settings {
+                ACCENT
+            } else {
+                PANEL
+            })))
+            .on_click(move || {
+                settings.surface.set(Surface::Settings);
+                settings.improvement_settings.load(&settings);
+            }));
+    }
     let view = cx.render(
         column()
             .takes_unfocused_keys()
