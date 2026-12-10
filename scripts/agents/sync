@@ -6,14 +6,20 @@ Sources (committed, edited by hand):
   .agents/skills/           skills (Agent Skills standard); .claude/skills symlinks to it
   .claude/agents/**/*.md    subagents (subdirectories allowed)
 
-Generated here (committed, so a fresh clone works without a setup step):
+Generated here (gitignored):
   .codex/agents/*.toml      Codex
   .agents/agents/*.md       Antigravity
 
 Cursor reads AGENTS.md and .agents/skills itself; .cursor/rules stays hand-written.
 
-    python3 scripts/agents/sync            write generated files, repair symlinks
+Each run also installs a block into the repository's shared post-checkout and
+post-merge hooks, so every new worktree, branch switch and pull reruns this
+script. Git never runs a repository's hooks on clone, so a fresh clone needs
+one manual run.
+
+    python3 scripts/agents/sync            write generated files, repair symlinks, install hooks
     python3 scripts/agents/sync --check    exit 1 if anything is stale or invalid
+    python3 scripts/agents/sync --quiet    print only changes and problems (what the hooks run)
 """
 
 from __future__ import annotations
@@ -21,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -200,18 +207,80 @@ def sync_agents(skills: set[str], check: bool) -> None:
     prune(agy_dir, keep_agy, ".md", check)
 
 
+# ---- git hooks ---------------------------------------------------------------
+
+HOOK_BEGIN = "# >>> agents sync (installed by scripts/agents/sync; edit it there) >>>"
+HOOK_END = "# <<< agents sync <<<"
+# post-checkout: only a branch checkout ($3 = 1), which includes `git worktree add`.
+# A failure is shown on stderr; it never fails the git command.
+HOOK_BODY = {
+    "post-checkout": '[ "$3" = 1 ]',
+    "post-merge": "true",
+}
+HOOK_RUN = ('if {guard}; then r=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f "$r/scripts/agents/sync" ] && '
+            '{{ python3 "$r/scripts/agents/sync" --quiet >&2 || echo "{name}: scripts/agents/sync failed" >&2; }}; fi')
+
+
+def hooks_dir() -> Path | None:
+    """The hooks directory git uses for this repository (shared by all its worktrees)."""
+    def git(*args: str) -> str | None:
+        out = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+        return out.stdout.strip() if out.returncode == 0 else None
+
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common is None:
+        return None
+    # Only a repository-wide core.hooksPath counts: a per-worktree one (tod's
+    # overlay sets one) is not where a new worktree looks.
+    configured = git("config", "--local", "--path", "--get", "core.hooksPath")
+    if configured:
+        return Path(configured) if os.path.isabs(configured) else ROOT / configured
+    return Path(common) / "hooks"
+
+
+def install_hooks(check: bool) -> None:
+    directory = hooks_dir()
+    if directory is None:
+        return
+    for name, guard in HOOK_BODY.items():
+        hook = directory / name
+        block = f"{HOOK_BEGIN}\n{HOOK_RUN.format(guard=guard, name=name)}\n{HOOK_END}\n"
+        text = hook.read_text(encoding="utf-8") if hook.exists() else "#!/bin/sh\n"
+        if HOOK_BEGIN in text and HOOK_END in text:
+            start, end = text.index(HOOK_BEGIN), text.index(HOOK_END) + len(HOOK_END) + 1
+            new = text[:start] + block + text[end:]
+        else:
+            # After the shebang, so an early `exit` in the existing hook cannot skip it.
+            first, _, rest = text.partition("\n")
+            new = f"{first}\n{block}{rest}" if first.startswith("#!") else f"#!/bin/sh\n{block}{text}"
+        if new == text and os.access(hook, os.X_OK):
+            continue
+        changes.append(f"hook {hook}")
+        if not check:
+            # Replace, never rewrite in place: this runs from inside the hook,
+            # and the shell is still reading the old file.
+            directory.mkdir(parents=True, exist_ok=True)
+            mode = (hook.stat().st_mode if hook.exists() else 0o644) | 0o111
+            tmp = hook.with_name(f".{name}.agents-sync.tmp")
+            tmp.write_text(new, encoding="utf-8", newline="\n")
+            tmp.chmod(mode)
+            os.replace(tmp, hook)
+
+
 def main() -> int:
     check = "--check" in sys.argv
+    quiet = "--quiet" in sys.argv
     sync_links(check)
     sync_agents(check_skills(), check)
-    for c in changes:
+    install_hooks(check)
+    for c in [] if quiet else changes:
         print(("stale: " if check else "updated: ") + c)
     for p in problems:
         print("problem: " + p, file=sys.stderr)
     if check and (changes or problems):
         print("agent config is out of date: run python3 scripts/agents/sync", file=sys.stderr)
         return 1
-    if not check:
+    if not check and not quiet:
         print(f"agents sync: {len(changes)} change(s), {len(problems)} problem(s)")
     return 1 if problems else 0
 

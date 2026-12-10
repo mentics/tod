@@ -14,7 +14,8 @@ One source for every agent CLI (Claude Code, Codex, Cursor, Antigravity):
 
 - Instructions: this file. `CLAUDE.md` is a symlink to it; edit `AGENTS.md`.
 - Skills: `.agents/skills/` (Agent Skills standard); `.claude/skills` is a symlink to it. Refer to skill files by their `.agents/skills/` path.
-- Subagents: `.claude/agents/**/*.md`. `python3 scripts/agents/sync` generates the Codex (`.codex/agents/`) and Antigravity (`.agents/agents/`) versions, which are committed; rerun it after changing a subagent or a skill's frontmatter, and `--check` reports anything stale.
+- Subagents: `.claude/agents/**/*.md`. `python3 scripts/agents/sync` generates the Codex (`.codex/agents/`) and Antigravity (`.agents/agents/`) versions (gitignored), and `--check` reports anything stale.
+- Run `python3 scripts/agents/sync` once after cloning. It installs a block in the repository's `post-checkout` and `post-merge` hooks that reruns it on every new worktree, branch switch and pull (git never runs a repository's hooks on clone). Rerun it by hand after editing a subagent.
 - On Windows, the symlinks need `git config core.symlinks true` (and Developer Mode) before checkout.
 
 ## Commands
