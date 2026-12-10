@@ -12,6 +12,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use tod_store::improvement_cases::{Evidence, Pin};
 
+mod review;
+pub use review::{Model, Provider, Score, review};
+
 pub const DEFAULT_IMAGE: &str = "mcr.microsoft.com/devcontainers/base:bookworm";
 
 pub struct Checkout {

@@ -779,7 +779,12 @@ be tried on a finished node. (Design: section 6, "Replay".)
    protocol's two reviewers read-only against the case with the candidate
    context; judge each expected finding caught or missed by path and line
    proximity, then by one lowest-tier judging session for the rest; count
-   findings on clean cases as noise.
+   findings on clean cases as noise. The two existing reviewer assignments
+   receive a bounded patch from the isolated checkout through tool-free
+   inference. Only the separate judge receives the expected findings.
+   [Claude Messages](https://platform.claude.com/docs/en/api/messages/create)
+   and [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create)
+   are supported.
 13.4 **As a check.** Process-review nodes that change a review surface get
    the criterion `process-review.replay`: the cases of the patterns the
    change addresses plus a fixed number of clean ones; fails on a catch rate
