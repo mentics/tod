@@ -74,6 +74,7 @@ use rusqlite::{Connection, params_from_iter};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod context_catalog;
 pub mod contract;
 pub mod slice;
 #[cfg(test)]
@@ -823,7 +824,12 @@ fn apply_changes_with(
     let tx = conn.transaction()?;
     tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
     let confinement = match confined_to {
-        Some(node) => Some((node, slice::subtree(&tx, node)?, slice::owners_of(&tx, changes, true)?)),
+        Some(node) => Some((
+            node,
+            slice::subtree(&tx, node)?,
+            slice::owners_of(&tx, changes, true)?,
+            context_catalog::Incoming::read(&tx, changes)?,
+        )),
         None => None,
     };
     // Everything logged after this inside the transaction is the apply's own.
@@ -837,6 +843,9 @@ fn apply_changes_with(
     // this batch sets for good ([`evict_unique_holders`]).
     let mut parked: Vec<(String, Row)> = Vec::new();
     for (at, change) in changes.iter().enumerate() {
+        if confinement.as_ref().is_some_and(|(_, _, _, catalog)| catalog.is_known(at)) {
+            continue;
+        }
         tx.execute_batch("SAVEPOINT sync_change")?;
         let conflicts_before = report.conflicts.len();
         let applied_before = report.applied;
@@ -847,6 +856,9 @@ fn apply_changes_with(
                 tx.execute_batch("ROLLBACK TO sync_change; RELEASE sync_change")?;
                 report.conflicts.truncate(conflicts_before);
                 report.applied = applied_before;
+                if confinement.as_ref().is_some_and(|(_, _, _, catalog)| catalog.contains(at)) {
+                    return Err(err.context("applying node context catalog"));
+                }
                 let error = format!("{err:#}");
                 let op = match (&change.before, &change.after) {
                     (_, None) => "delete",
@@ -866,13 +878,15 @@ fn apply_changes_with(
         }
     }
     drop_orphans(&tx, &mut report)?;
-    if let Some((node, mut allowed, deletes)) = confinement {
+    if let Some((node, mut allowed, deletes, catalog)) = confinement {
         allowed.extend(slice::subtree(&tx, node)?);
         let upserts = slice::owners_of(&tx, changes, false)?;
         let outside: Vec<String> = deletes
             .iter()
             .filter(|(_, owner)| owner.is_some_and(|o| !allowed.contains(&o)))
-            .chain(upserts.iter().filter(|(_, owner)| !owner.is_some_and(|o| allowed.contains(&o))))
+            .chain(upserts.iter().filter(|(index, owner)| {
+                !catalog.contains(*index) && !owner.is_some_and(|o| allowed.contains(&o))
+            }))
             .map(|(i, owner)| {
                 let c = &changes[*i];
                 let owner = owner.map_or("no node".to_string(), |o| format!("node {o}"));
@@ -885,6 +899,7 @@ fn apply_changes_with(
                 outside.join("; ")
             );
         }
+        catalog.validate(&tx, changes, &upserts, &allowed)?;
     }
     tx.execute_batch("UPDATE sync_state SET suppress = 0 WHERE id = 1;")?;
     if let Some(origin) = origin {

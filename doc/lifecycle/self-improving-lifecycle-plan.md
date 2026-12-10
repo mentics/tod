@@ -169,7 +169,10 @@ computes every number. (Design: section 6, "Version stamp", "Measures".)
    item 10). A rotation stamps again. The global version catalog syncs even
    to node replicas. The dispatched user turn also keeps its own manifest
    and version because nodes and rotations can share a version while
-   receiving different live data and opening sizes.
+   receiving different live data and opening sizes. A node supervisor may
+   append a catalog version when an in-scope user turn references it in the
+   same batch. The receiver checks the version hash and preserves existing
+   entries, including their original sample sizes.
 2.3 **Token counting.** One function in `tod-agent`, the same for both
    platforms, good to a few percent (a tokenizer crate if one is already a
    dependency, else characters over four, stated as such). The budget needs
