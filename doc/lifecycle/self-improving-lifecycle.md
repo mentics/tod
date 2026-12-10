@@ -884,6 +884,7 @@ process_review:
   overlay:
     follow_every_hours: 24
     upstream_review_days: 30
+    upstream_min_effect_percent: 30
 ```
 
 Models and effort are in the lifecycle config, like every other session's:

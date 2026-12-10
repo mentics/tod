@@ -540,6 +540,10 @@ pub fn improvement_audit_triggers_sql() -> String {
     simple_id_triggers("improvement_audit_events")
 }
 
+pub fn overlay_proposal_triggers_sql() -> String {
+    simple_id_triggers("overlay_proposals")
+}
+
 pub fn overlay_review_triggers_sql() -> String {
     node_keyed_triggers("overlay_reviews")
 }

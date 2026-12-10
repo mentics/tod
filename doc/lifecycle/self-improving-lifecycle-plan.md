@@ -871,7 +871,9 @@ appear as lessons.
 
 15.1 **The pass.** Every `overlay.upstream_review_days`: ledger rows on the
    overlay with verdict `confirmed`, not yet proposed, above an effect
-   threshold.
+   threshold. Schema v154 records proposals per project. Use the watch's
+   measured reduction and a configurable 30% threshold; proposals are
+   spaced independently for each project.
 15.2 **The suggestion.** One suggestion (`tod_core::suggestions::file`) with
    the mapped diff against the project's layout and the measures. Accepting
    it creates a node set to the project's own agent docs that carries the

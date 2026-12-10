@@ -106,6 +106,7 @@ pub mod checks;
 pub mod fixer;
 pub mod pr_readiness;
 pub mod overlay_follow;
+pub mod overlay_upstream;
 pub mod process_review;
 pub mod self_improvement;
 pub mod release_watch;

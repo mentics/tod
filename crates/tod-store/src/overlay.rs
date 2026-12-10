@@ -24,6 +24,7 @@ pub use render::{Rendered, render};
 mod skills;
 pub use skills::{SkillDocument, cached_skills, project_skills};
 pub mod review;
+pub mod upstream;
 mod seed;
 pub use seed::seed;
 

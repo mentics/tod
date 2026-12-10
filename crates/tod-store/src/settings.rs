@@ -230,11 +230,12 @@ impl ProcessBudget {
 pub struct OverlayReviewSettings {
     pub follow_every_hours: u32,
     pub upstream_review_days: u32,
+    pub upstream_min_effect_percent: u32,
 }
 
 impl Default for OverlayReviewSettings {
     fn default() -> Self {
-        Self { follow_every_hours: 24, upstream_review_days: 30 }
+        Self { follow_every_hours: 24, upstream_review_days: 30, upstream_min_effect_percent: 30 }
     }
 }
 
@@ -316,6 +317,8 @@ impl ProcessReviewSettings {
             "process_review.attribution.max_findings must be at least one");
         anyhow::ensure!(self.overlay.follow_every_hours > 0 && self.overlay.upstream_review_days > 0,
             "process_review.overlay intervals must be positive");
+        anyhow::ensure!((1..=100).contains(&self.overlay.upstream_min_effect_percent),
+            "process_review.overlay.upstream_min_effect_percent must be in 1..=100");
         if self.project_parent.is_some() && self.parent.is_none() {
             bail!("process_review.project_parent needs process_review.parent");
         }
