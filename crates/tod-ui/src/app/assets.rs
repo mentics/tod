@@ -28,6 +28,7 @@ gpui_kit_assets::icon_assets!(
         GitPullRequestClosed,
         GitMerge,
         Trash,
+        Lock,
         MessageSquareDot
     ]
 );
@@ -64,6 +65,11 @@ mod tests {
     #[test]
     fn trash_icon_is_bundled() {
         assert!(serves("icons/trash.svg"));
+    }
+
+    #[test]
+    fn task_dependency_lock_icon_is_bundled() {
+        assert!(serves(&gpui_kit_assets::IconName::Lock.path()));
     }
 
     #[test]
