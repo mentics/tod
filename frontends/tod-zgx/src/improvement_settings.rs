@@ -111,6 +111,9 @@ impl Panel {
                 .bg(rgb(PANEL))
                 .rounded(6.)
                 .child(text(section.title).text_size(17.));
+            if let Some(description) = section.description {
+                group = group.child(text(description).text_color(rgb(MUTED)).text_wrap(true));
+            }
             for field in section.fields {
                 let input = inputs.next().expect("one input per settings field");
                 let mut row = column().w_full().gap(4.).child(text(field.label));
