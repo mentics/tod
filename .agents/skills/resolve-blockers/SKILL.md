@@ -16,11 +16,13 @@ description: Walk through scoped tasks, tickets, or Codex chats explicitly waiti
 
 ## Handle each eligible task
 
+Start every user-facing item, including PR draft handoffs and choice prompts, with the ticket ID followed by the task title on the first line (`ENG-1234 · Task title`). Use the linked ticket's source ID and the task source's exact title. If the task has no linked ticket, start with its title alone. Put decision IDs, PR numbers, and action details after that opening line.
+
 For an eligible PR draft, use the PR Draft walkthrough in place of the steps below.
 
 1. Identify what is stopping the task and what would let it resume. Read the latest request and only the evidence needed to verify it. Identify which part, if any, requires the user's authority, access, or judgment.
 2. If a subagent can likely clear the blocker within existing authorization, launch one with the task ID, relevant evidence, where to work, and the expected verification. Tell it to report the result or the specific user action it still needs. Then proceed immediately to the next item. Avoid duplicate agents and conflicting writes. If capacity or tooling prevents delegation, track the item as pending and continue scanning. Retry when possible. A tool limitation alone does not make the blocker a user decision.
-3. If the user is needed, present just this task. Give its title or ID, the exact decision or action, and the fact or consequence that matters most. When meaningful choices exist, present a few with their effects and recommend one with a short reason. Preserve existing option labels or numbers. If there is only one viable action, state it directly. Offer to apply or relay the selected action when authorized and supported. Keep approvals and manual steps in the appropriate source UI when they cannot be performed here.
+3. If the user is needed, present just this task. Give the exact decision or action and the fact or consequence that matters most. When meaningful choices exist, present a few with their effects and recommend one with a short reason. Preserve existing option labels or numbers. If there is only one viable action, state it directly. Offer to apply or relay the selected action when authorized and supported. Keep approvals and manual steps in the appropriate source UI when they cannot be performed here.
 4. End the turn after the prompt. Accept a selection, free-form direction, or **Next**. If a supported choice prompt fits, use it and include **Next**. Otherwise use a compact chat prompt. Do not surface another task while this one awaits a reply.
 
 ## Resume after the reply
