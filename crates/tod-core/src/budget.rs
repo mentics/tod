@@ -190,19 +190,10 @@ impl<'a> Tree<'a> {
         if self.files.contains(&own) {
             return Some((own, true));
         }
-        let direct = format!(".claude/skills/{name}/SKILL.md");
-        if self.files.contains(&direct) {
-            return Some((direct, false));
-        }
-        let suffix = format!("/{name}/SKILL.md");
-        self.files
-            .iter()
-            .find(|path| {
-                path.strip_prefix(".claude/skills/")
-                    .and_then(|rest| rest.strip_suffix(&suffix))
-                    .is_some_and(|group| !group.is_empty() && !group.contains('/'))
-            })
-            .map(|path| (path.clone(), false))
+        // A `.claude/skills` committed as a symlink is one blob here, so the
+        // skill is found under `.agents/skills`, where its files are.
+        let files: Vec<&str> = self.files.iter().map(String::as_str).collect();
+        skills_context::skill_in_listing(&files, name).map(|path| (path, false))
     }
 }
 
@@ -303,7 +294,7 @@ fn guidance_target(path: &str, selected: &[Guidance]) -> bool {
         || path.starts_with("assets/skills/")
         || path.starts_with("assets/process/agents/")
         || path.starts_with("crates/tod/media/context/")
-        || path.starts_with(".claude/") && path.ends_with(".md")
+        || (path.starts_with(".claude/") || path.starts_with(".agents/")) && path.ends_with(".md")
         || selected
             .iter()
             .any(|item| item.kind == KIND_FILE && item.is_reading() && item.item == path)
@@ -398,6 +389,33 @@ mod tests {
     #[test]
     fn rule_counter_deduplicates_items_and_skips_fenced_examples() {
         assert_eq!(size("# Overview\n- Use one config.\n- use  one config\n1. Read the file.\n\nThis is background. Verify edges.\n\n```text\n- Ignore this example\n```\n").rules, 3);
+    }
+
+    /// A repository that commits `.claude/skills` as a symlink to
+    /// `.agents/skills` lists the symlink as one blob; the skill is read from
+    /// `.agents/skills`, and tod's own skills still come first.
+    #[cfg(unix)]
+    #[test]
+    fn a_skill_is_measured_from_agents_skills_through_a_committed_symlink() {
+        let root = tod_test_util::scratch_dir("tod-budget-agents");
+        let checkout = Workdir::Host(root.clone());
+        let git = |args: &[&str]| checkout.git(args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        let skill = root.join(".agents/skills/team/quick-check/SKILL.md");
+        std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        std::fs::write(&skill, "- Check the first file.\n").unwrap();
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        std::os::unix::fs::symlink("../.agents/skills", root.join(".claude/skills")).unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.name=Tod Test", "-c", "user.email=tod@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "Skills"]);
+        let tree = Tree::read(&checkout, "HEAD").unwrap();
+        assert!(tree.files.contains(".claude/skills"), "{:?}", tree.files);
+        let (path, own) = tree.skill_path("quick-check").unwrap();
+        assert_eq!((path.as_str(), own), (".agents/skills/team/quick-check/SKILL.md", false));
+        assert_eq!(tree.text(&path).unwrap().as_deref(), Some("- Check the first file.\n"));
+        assert!(tree.skill_path("skills").is_none());
+        assert!(guidance_target(".agents/skills/team/quick-check/SKILL.md", &[]));
     }
 
     #[test]

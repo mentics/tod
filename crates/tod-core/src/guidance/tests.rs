@@ -111,6 +111,72 @@ fn the_survey_finds_the_projects_skills_nearest_first_and_the_files_that_exist()
     assert!(survey.docs[0].0.ends_with("ws/CLAUDE.md"));
 }
 
+/// The layout every vendor shares: `AGENTS.md` canonical with `CLAUDE.md`
+/// a symlink to it, skills in `.agents/skills` with `.claude/skills` a
+/// symlink to it. Each skill and each file is found once, by its canonical
+/// name; a real `.claude/skills` beside `.agents/skills` adds only the names
+/// the latter lacks.
+#[cfg(unix)]
+#[test]
+fn the_survey_reads_agents_md_and_agents_skills_once_through_symlinks() {
+    let root = tod_test_util::scratch_dir(format!("tod-guidance-agents-{}", Uuid::new_v4()));
+    let repo = root.join("ws").join("repo");
+    let write = |path: PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let link = |target: &str, path: PathBuf| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, path).unwrap();
+    };
+    write(repo.join(".agents/skills/style/SKILL.md"), "---\ndescription: agents\n---\n");
+    write(repo.join(".agents/skills/team/sql/SKILL.md"), "---\ndescription: grouped\n---\n");
+    link("../.agents/skills", repo.join(".claude/skills"));
+    write(repo.join("AGENTS.md"), "| SQL | sql |\n");
+    link("AGENTS.md", repo.join("CLAUDE.md"));
+    // A workspace above with both kept apart: `.agents` first, `.claude` adds.
+    write(root.join("ws/.agents/skills/both/SKILL.md"), "---\ndescription: ws agents\n---\n");
+    write(root.join("ws/.claude/skills/both/SKILL.md"), "---\ndescription: ws claude\n---\n");
+    write(root.join("ws/.claude/skills/old/SKILL.md"), "---\ndescription: ws old\n---\n");
+    write(root.join("ws/CLAUDE.md"), "Claude only.\n");
+    // A submodule's instructions, under both names, are one always-read file.
+    write(repo.join("sub/AGENTS.md"), "Sub rules.");
+    link("AGENTS.md", repo.join("sub/CLAUDE.md"));
+    write(repo.join("other/CLAUDE.md"), "Other rules.");
+    let wanted: Vec<String> = ["sub/AGENTS.md", "sub/CLAUDE.md", "other/AGENTS.md", "other/CLAUDE.md"]
+        .map(String::from)
+        .to_vec();
+
+    let survey = survey_host(&repo, Some(&root), &wanted, true).unwrap();
+    let names: Vec<(&str, &str)> = survey.skills.iter().map(|s| (s.name.as_str(), s.description.as_str())).collect();
+    assert_eq!(names, [("style", "agents"), ("sql", "grouped"), ("both", "ws agents"), ("old", "ws old")]);
+    assert!(survey.skills[0].path.ends_with("repo/.agents/skills/style/SKILL.md"), "{}", survey.skills[0].path);
+    let docs: Vec<&str> = survey.docs.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(docs.len(), 2, "{docs:?}");
+    assert!(docs[0].ends_with("repo/AGENTS.md") && docs[1].ends_with("ws/CLAUDE.md"), "{docs:?}");
+    assert_eq!(survey.files, ["sub/AGENTS.md", "other/CLAUDE.md"]);
+
+    // The command a container or sandbox runs finds the same.
+    let mut args = vec!["-c", SURVEY_REMOTE, "sh", "yes"];
+    args.extend(wanted.iter().map(String::as_str));
+    let out = std::process::Command::new("sh")
+        .args(&args)
+        .current_dir(&repo)
+        .env("PWD", &repo)
+        .env("HOME", &root)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let remote = parse_survey(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    let remote_names: Vec<(&str, &str)> =
+        remote.skills.iter().map(|s| (s.name.as_str(), s.description.as_str())).collect();
+    assert_eq!(remote_names, names);
+    let remote_docs: Vec<&str> = remote.docs.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(remote_docs.len(), 2, "{remote_docs:?}");
+    assert!(remote_docs[0].ends_with("repo/AGENTS.md") && remote_docs[1].ends_with("ws/CLAUDE.md"), "{remote_docs:?}");
+    assert_eq!(remote.files, survey.files);
+}
+
 #[test]
 fn a_remote_surveys_records_parse_as_the_hosts_would() {
     let text = "\x1eskill /r/.claude/skills/a/SKILL.md\n---\ndescription: A\n---\nbody\n\

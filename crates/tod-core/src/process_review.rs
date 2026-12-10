@@ -80,6 +80,8 @@ fn shepherd_target(target: &str) -> bool {
     target.starts_with(".claude/agents/shepherd/")
         || target.starts_with(".claude/skills/shepherd-")
         || target.starts_with(".claude/skills/review-shepherd-runs/")
+        || target.starts_with(".agents/skills/shepherd-")
+        || target.starts_with(".agents/skills/review-shepherd-runs/")
 }
 
 fn batch_shepherds(ranked: Vec<(Ranked, bool)>, limit: usize) -> Vec<Ranked> {
@@ -487,7 +489,9 @@ pub(crate) fn resolve_parent(conn: &rusqlite::Connection, raw: &str) -> Result<U
 
 fn project_target(target: &str) -> bool {
     let target = target.to_ascii_lowercase();
-    !shepherd_target(&target) && (target.starts_with("project") || target.contains(".claude/skills"))
+    !shepherd_target(&target) && (target.starts_with("project")
+            || target.contains(".agents/skills")
+            || target.contains(".claude/skills"))
 }
 
 fn for_parent(
@@ -691,6 +695,8 @@ mod tests {
         assert_eq!(ids(2), [1, 2, 4]);
         assert!(shepherd_target(".claude/agents/shepherd/ui-shepherd.md"));
         assert!(!project_target(".claude/skills/shepherd-common/gap-report.md"));
+        assert!(!project_target(".agents/skills/shepherd-common/gap-report.md"));
+        assert!(project_target(".agents/skills/deploy/SKILL.md"));
     }
 
     fn fleet() -> (std::path::PathBuf, FleetStore, Uuid, Uuid) {

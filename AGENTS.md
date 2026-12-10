@@ -901,9 +901,15 @@ not how the work was done). The block holds each skill's **text**,
 not only its name, so no agent spends turns finding it and a skill marked
 `disable-model-invocation` (kept out of every session's context, refused by
 Claude Code's Skill tool) still works: a name is looked up among tod's own
-skills, then as `.claude/skills/[<group>/]<name>/SKILL.md` in the agent's
-working directory, then in `~/.claude/skills/` where the agent runs (host,
-container, or sandbox, off the UI thread). A name with no file (a built-in
+skills, then as `.agents/skills/[<group>/]<name>/SKILL.md` or
+`.claude/skills/[<group>/]<name>/SKILL.md` (`skills_context::SKILL_DIRS`,
+`.agents` first; a name in both is one skill, as one is usually a symlink to
+the other) in the agent's working directory and each directory above it, then
+in `~/.agents/skills/` and `~/.claude/skills/` where the agent runs (host,
+container, or sandbox, off the UI thread), then on the repository's default
+branch through `git ls-tree`. Guidance's survey reads the same skill
+directories and a directory's `AGENTS.md` before its `CLAUDE.md`, never one
+file twice through a symlink. A name with no file (a built-in
 such as `simplify`) is passed on for the agent's Skill tool, and the block
 says so. Edited in
 the task editor (`views::lifecycle_config_editor`) or with `tod-cli capabilities

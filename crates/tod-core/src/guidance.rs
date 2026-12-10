@@ -135,8 +135,10 @@ pub fn parse_skill(name: &str, path: &str, text: &str) -> Result<ProjectSkill> {
 }
 
 /// What the project offers where the agent works: its skills (nearest
-/// `.claude/skills` first, a name's first one wins), its `CLAUDE.md` files
-/// (nearest first), and which of the always-read candidates exist.
+/// directory first, `.agents/skills` before `.claude/skills`, a name's first
+/// one wins), its `AGENTS.md` and `CLAUDE.md` files (nearest first, each file
+/// once however many names it has), and which of the always-read candidates
+/// exist.
 #[derive(Debug, Clone, Default)]
 pub struct Survey {
     pub skills: Vec<ProjectSkill>,
@@ -199,28 +201,51 @@ fn survey_host(cwd: &Path, home: Option<&Path>, wanted: &[String], read_skills: 
     let read = |path: &Path| std::fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()));
     for dir in cwd.ancestors().filter(|d| Some(*d) != home) {
         if read_skills {
-            let skills = dir.join(".claude").join("skills");
-            let mut found = Vec::new();
-            for entry in sorted_dirs(&skills) {
-                found.push(entry.join("SKILL.md"));
-            }
-            for group in sorted_dirs(&skills) {
-                for entry in sorted_dirs(&group) {
+            for skills in crate::skills_context::SKILL_DIRS.iter().map(|d| dir.join(d)) {
+                let mut found = Vec::new();
+                for entry in sorted_dirs(&skills) {
                     found.push(entry.join("SKILL.md"));
                 }
-            }
-            for path in found.into_iter().filter(|p| p.is_file()) {
-                add_skill(&mut survey, &path.display().to_string(), &read(&path)?)?;
+                for group in sorted_dirs(&skills) {
+                    for entry in sorted_dirs(&group) {
+                        found.push(entry.join("SKILL.md"));
+                    }
+                }
+                for path in found.into_iter().filter(|p| p.is_file()) {
+                    add_skill(&mut survey, &path.display().to_string(), &read(&path)?)?;
+                }
             }
         }
-        for doc in [dir.join("CLAUDE.md"), dir.join(".claude").join("CLAUDE.md")] {
-            if doc.is_file() {
+        let mut seen = Vec::new();
+        for doc in INSTRUCTION_DOCS.iter().map(|d| dir.join(d)) {
+            if doc.is_file() && !same_file_as_any(&doc, &seen) {
                 survey.docs.push((doc.display().to_string(), read(&doc)?));
+                seen.push(doc);
             }
         }
     }
-    survey.files = wanted.iter().filter(|rel| cwd.join(rel).is_file()).cloned().collect();
+    let mut seen = Vec::new();
+    for rel in wanted {
+        let path = cwd.join(rel);
+        if path.is_file() && !same_file_as_any(&path, &seen) {
+            survey.files.push(rel.clone());
+            seen.push(path);
+        }
+    }
     Ok(survey)
+}
+
+/// The project's instruction files in a directory, in the order read:
+/// `AGENTS.md` (canonical) first. A `CLAUDE.md` that is a symlink to it is
+/// the same file and read once.
+pub const INSTRUCTION_DOCS: [&str; 3] = ["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"];
+
+/// Whether `path` is one of `seen` under another name (a symlink to it).
+fn same_file_as_any(path: &Path, seen: &[PathBuf]) -> bool {
+    let Ok(real) = path.canonicalize() else {
+        return false;
+    };
+    seen.iter().any(|s| s.canonicalize().is_ok_and(|s| s == real))
 }
 
 /// [`survey_host`] in one command: a record per file found, each opened by
@@ -238,18 +263,33 @@ $d"
 done
 IFS='
 '
+seen_before() {
+  for s in $seen; do [ "$1" -ef "$s" ] && return 0; done
+  return 1
+}
 for dir in $dirs; do
   if [ "$skills" = yes ]; then
-  for f in "$dir"/.claude/skills/*/SKILL.md "$dir"/.claude/skills/*/*/SKILL.md; do
+  for f in "$dir"/.agents/skills/*/SKILL.md "$dir"/.agents/skills/*/*/SKILL.md \
+           "$dir"/.claude/skills/*/SKILL.md "$dir"/.claude/skills/*/*/SKILL.md; do
     if [ -f "$f" ]; then printf '\036skill %s\n' "$f"; cat "$f"; fi
   done
   fi
-  for f in "$dir/CLAUDE.md" "$dir/.claude/CLAUDE.md"; do
-    if [ -f "$f" ]; then printf '\036doc %s\n' "$f"; cat "$f"; fi
+  seen=""
+  for f in "$dir/AGENTS.md" "$dir/CLAUDE.md" "$dir/.claude/CLAUDE.md"; do
+    if [ -f "$f" ] && ! seen_before "$f"; then
+      printf '\036doc %s\n' "$f"; cat "$f"
+      seen="$seen
+$f"
+    fi
   done
 done
+seen=""
 for rel in "$@"; do
-  if [ -f "$rel" ]; then printf '\036file %s\n' "$rel"; fi
+  if [ -f "$rel" ] && ! seen_before "$rel"; then
+    printf '\036file %s\n' "$rel"
+    seen="$seen
+$rel"
+  fi
 done
 exit 0"#;
 
@@ -286,7 +326,7 @@ fn parse_survey(text: &str) -> Result<Survey> {
     Ok(survey)
 }
 
-/// The lines of the project's `CLAUDE.md` files that route work to a skill:
+/// The lines of the project's `AGENTS.md` and `CLAUDE.md` files that route work to a skill:
 /// table rows and list items that name one, under the file they came from.
 pub fn routing_table(survey: &Survey) -> String {
     const CAP: usize = 80;
@@ -605,7 +645,9 @@ pub fn due(fleet: &FleetStore, node: Uuid, kind: ProtocolKind, cwd: &Workdir) ->
 }
 
 /// The files every reviewer is asked to read, when they exist: the root's
-/// `REVIEW.md`, and each submodule's `CLAUDE.md` and `REVIEW.md` (every
+/// `REVIEW.md`, and each submodule's `AGENTS.md`, `CLAUDE.md` (unless it is
+/// a symlink to `AGENTS.md`; the survey keeps one name per file) and
+/// `REVIEW.md` (every
 /// submodule before there is a change; the touched ones after).
 fn always_read_wanted(cwd: &Workdir, change: Option<&Change>) -> Result<Vec<String>> {
     let submodules = match change {
@@ -614,6 +656,7 @@ fn always_read_wanted(cwd: &Workdir, change: Option<&Change>) -> Result<Vec<Stri
     };
     let mut wanted = vec!["REVIEW.md".to_string()];
     for sub in submodules {
+        wanted.push(format!("{sub}/AGENTS.md"));
         wanted.push(format!("{sub}/CLAUDE.md"));
         wanted.push(format!("{sub}/REVIEW.md"));
     }
