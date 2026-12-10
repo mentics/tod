@@ -742,7 +742,8 @@ overlay after one pass, and a conflicting one opens a run node.
    `--measure opening_tokens_down`; free-form expectations remain visible.
 12.3 **What follows.** `regressed`: a lesson proposing the revert, urgent,
    with the row. `no_effect`: the row's size is marked reclaimable and listed
-   in the next run's opening as the first place to consolidate. `confirmed`:
+   in the next run's opening as the first place to consolidate, ordered by
+   measured growth. `confirmed`:
    the pattern is `resolved`; a later case reopens it.
 12.4 **Shared patterns.** One verdict per platform; the row is `confirmed`
    only where it was verified.

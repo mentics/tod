@@ -492,6 +492,51 @@ pub fn awaiting_watch(conn: &Connection) -> Result<Vec<(Change, i64)>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+pub fn reclaimable(conn: &Connection) -> Result<Vec<Change>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM improvement_changes c
+         WHERE verdict = 'no_effect' AND (tokens_delta > 0 OR rules_delta > 0)
+           AND NOT EXISTS (SELECT 1 FROM improvement_changes later
+                WHERE later.target = c.target AND later.created_at > c.created_at
+                  AND later.verdict = 'confirmed')
+         ORDER BY tokens_delta DESC, rules_delta DESC, created_at DESC LIMIT 10",
+    ))?;
+    Ok(statement.query_map([], decode)?.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn apply_watch_effects(conn: &Connection, change: &Change, verdict: &str, at: i64) -> Result<()> {
+    let status = match verdict {
+        "confirmed" => crate::patterns::RESOLVED,
+        "regressed" | "no_effect" => crate::patterns::OPEN,
+        _ => anyhow::bail!("unknown watch verdict {verdict:?}"),
+    };
+    conn.execute(
+        "UPDATE improvement_patterns SET status = ?2, updated_at = ?3
+         WHERE id = ?1 AND status IN ('open', 'resolved') AND status != ?2",
+        params![uuid_to_blob(change.draft.pattern), status, at],
+    )?;
+    if verdict == "regressed" {
+        let lesson = crate::lessons::NewLesson {
+            node_id: change.draft.run,
+            source: crate::lessons::SOURCE_WATCH.into(),
+            category: crate::lessons::CATEGORY_APP_SHOULD_HANDLE.into(),
+            target: change.draft.target.clone(),
+            summary: format!(
+                "Propose reverting commit {}: improvement change {} regressed in the watch.",
+                change.draft.commit, change.id,
+            ),
+            attribution: crate::lessons::Attribution {
+                urgent: true,
+                cause: Some("watch_regression".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        crate::lessons::record_once(conn, &lesson, &format!("watch:revert:{}", change.id))?;
+    }
+    Ok(())
+}
+
 pub fn for_run(conn: &Connection, run: Uuid) -> Result<Vec<Change>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM improvement_changes WHERE node_id = ?1 ORDER BY created_at, id"

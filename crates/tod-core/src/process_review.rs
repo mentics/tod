@@ -371,6 +371,16 @@ pub fn evaluator_context(conn: &rusqlite::Connection, run: Uuid) -> Result<Strin
 
 pub fn render_patterns(conn: &rusqlite::Connection, selection: &Selection) -> Result<String> {
     let mut out = String::new();
+    let reclaimable = tod_store::improvement_changes::reclaimable(conn)?;
+    if !reclaimable.is_empty() {
+        out.push_str("### Guidance to consolidate first\n\n");
+        for change in reclaimable {
+            let _ = writeln!(out, "- Change `{}` at `{}` · {} tokens, {} rules marked reclaimable.",
+                change.id, change.draft.target, change.tokens_delta.unwrap_or_default().max(0),
+                change.rules_delta.unwrap_or_default().max(0));
+        }
+        out.push('\n');
+    }
     let mut cases = Vec::new();
     for id in &selection.lessons {
         cases.push(
