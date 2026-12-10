@@ -124,6 +124,7 @@ pub mod runner_operator;
 pub mod shepherd_stats;
 pub mod shepherd_sessions;
 pub mod egregious;
+pub mod urgent_lessons;
 pub mod stop_mismatch;
 pub mod runner_place;
 pub mod sandbox_retire;

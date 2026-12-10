@@ -520,6 +520,19 @@ pub(crate) fn start_with_handoff(
     now: i64,
     handoff: Option<Uuid>,
 ) -> Result<Vec<Uuid>> {
+    start_recorded(fleet, settings, offered, now, handoff, None)
+}
+
+pub(crate) fn start_urgent(
+    fleet: &FleetStore, settings: &ProcessReviewSettings, offered: &Selection, now: i64, lesson: Uuid,
+) -> Result<Vec<Uuid>> {
+    start_recorded(fleet, settings, offered, now, None, Some(lesson))
+}
+
+fn start_recorded(
+    fleet: &FleetStore, settings: &ProcessReviewSettings, offered: &Selection, now: i64,
+    handoff: Option<Uuid>, urgent: Option<Uuid>,
+) -> Result<Vec<Uuid>> {
     let parent_raw = settings
         .parent
         .as_deref()
@@ -594,6 +607,12 @@ pub(crate) fn start_with_handoff(
         commands.push(InterviewCommand::ImprovementRun(tod_store::improvement_runs::Op::Handoff {
             run, nodes: made.clone(), error: None,
         }));
+    }
+    if let Some(lesson) = urgent {
+        if made.is_empty() {
+            bail!("the urgent case could not be included in the review");
+        }
+        commands.push(InterviewCommand::FinishUrgentLesson { lesson });
     }
     if !commands.is_empty() {
         fleet.interview(

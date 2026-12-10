@@ -117,6 +117,8 @@ pub enum InterviewCommand {
     RegisterShepherdSession(crate::shepherd_sessions::Register),
     MeasureShepherdSession { conversation: Uuid, tokens: Option<u64>, idle_ms: Option<u64> },
     RecordEgregiousFindings { findings: crate::egregious::Findings },
+    RaiseUrgentLesson { node: Uuid, lesson: Uuid },
+    FinishUrgentLesson { lesson: Uuid },
     ObserveShepherdSession {
         conversation: Uuid, at: i64, fingerprint: Option<String>, problem: Option<String>,
         observation: Option<crate::session_profiles::Observation>,
@@ -820,6 +822,16 @@ pub fn execute(
         InterviewCommand::MeasureShepherdSession { conversation, tokens, idle_ms } => {
             ensure!(actor == ACTOR_USER, "only the app records shepherd measures");
             crate::shepherd_sessions::record_measures(conn, *conversation, *tokens, *idle_ms)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::RaiseUrgentLesson { node, lesson } => {
+            ensure!(actor == ACTOR_USER, "only the app raises an urgent lesson");
+            crate::urgent_lessons::raise(conn, *node, *lesson)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::FinishUrgentLesson { lesson } => {
+            ensure!(actor == ACTOR_USER, "only the app completes urgent lesson requests");
+            crate::urgent_lessons::finish(conn, *lesson)?;
             Ok(json!({}))
         }
         InterviewCommand::RecordEgregiousFindings { findings } => {

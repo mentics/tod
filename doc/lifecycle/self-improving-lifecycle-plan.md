@@ -837,7 +837,10 @@ removed. (Design: "Reviewing the shepherds".)
    improvement node (protocol `urgent_lesson`, with the evidence; options to
    start a run on it now or dismiss). For a rule broken in a live shepherd
    run it also writes a pause for that shepherd to the shepherd ledger, which
-   the manager's loop already reads.
+   the manager's loop already reads. Schema v153 records one synced request
+   and journals it with the improvement node. The existing ledger signal is
+   idempotent per lesson, and starting a review settles the request in the
+   same writer transaction.
 14.4 **Gaps as lessons.** The shepherd skills file tod gaps with `tod-cli
    lessons add --target` in place of the ledger's gap list; `ledger.py`
    keeps node assignment only.

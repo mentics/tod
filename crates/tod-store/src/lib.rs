@@ -73,6 +73,7 @@ pub mod improvement_cases;
 pub mod replay_guard;
 pub mod shepherd_sessions;
 pub mod egregious;
+pub mod urgent_lessons;
 pub mod watch;
 pub mod improvement_runs;
 pub mod improvement_import;

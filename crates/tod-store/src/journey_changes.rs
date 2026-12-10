@@ -548,6 +548,10 @@ pub fn improvement_run_triggers_sql() -> String {
     optional_node_triggers("improvement_run_units")
 }
 
+pub fn urgent_lesson_triggers_sql() -> String {
+    simple_id_triggers("urgent_lesson_requests")
+}
+
 pub fn improvement_case_triggers_sql() -> String {
     simple_id_triggers("improvement_cases")
 }

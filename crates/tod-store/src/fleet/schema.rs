@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 152;
+pub const CURRENT_USER_VERSION: i32 = 153;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1094,6 +1094,13 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         let tx = conn.unchecked_transaction()?;
         crate::shepherd_sessions::ensure_measures(&tx)?;
         tx.pragma_update(None, "user_version", 152)?;
+        tx.commit()?;
+    }
+    if version < 153 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(crate::urgent_lessons::CREATE_TABLE)?;
+        tx.execute_batch(&crate::journey_changes::urgent_lesson_triggers_sql())?;
+        tx.pragma_update(None, "user_version", 153)?;
         tx.commit()?;
     }
     // Other branches (the task panel) numbered their own steps 66–67 at the

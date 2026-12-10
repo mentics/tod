@@ -928,6 +928,9 @@ impl Runners {
         if let Err(error) = tod_core::watch::pass(&self.inner.store, now_ms()) {
             tracing::error!("improvement watch failed: {error:#}");
         }
+        if let Err(error) = tod_core::urgent_lessons::pass(&self.inner.store, now_ms()) {
+            tracing::error!("urgent lessons: {error:#}");
+        }
         self.process_review_pass();
         self.capture_review_stays();
         self.attribution_pass();
