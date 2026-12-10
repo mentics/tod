@@ -40,6 +40,12 @@ pub enum Skill {
     ByName(String),
 }
 
+/// The directories a project keeps its skills in, relative to a directory,
+/// in the order they are searched: the Agent Skills standard location first,
+/// then Claude Code's. A name found in both is one skill (the first found),
+/// since one is usually a symlink to the other.
+pub const SKILL_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
+
 /// What a missing skill's message says it is, so a caller that only has the
 /// error's text (the supervisor, reading a failed turn) can tell a
 /// configuration problem from the agent failing.
@@ -57,8 +63,8 @@ pub fn is_missing_skill(error: &str) -> bool {
 pub enum SkillsError {
     #[error(
         "the skill `{name}` is configured but cannot be found: not among tod's own skills, not under \
-         `.claude/skills` in {cwd} or any directory above it, not in the home directory's \
-         `.claude/skills`, and not on the repository's default branch ({default_branch}). Add it \
+         `.agents/skills` or `.claude/skills` in {cwd} or any directory above it, not in the home \
+         directory's `.agents/skills` or `.claude/skills`, and not on the repository's default branch ({default_branch}). Add it \
          there, fix its name in the lifecycle config, or remove it"
     )]
     Missing { name: String, cwd: String, default_branch: String },
@@ -219,32 +225,47 @@ fn find_on_default_branch(cwd: &Workdir, name: &str) -> Result<std::result::Resu
     cwd.git(&["rev-parse", "--show-toplevel"])
         .with_context(|| format!("{} is not inside a git repository whose root can be read", cwd.storage()))?;
     let git_ref = default_branch_ref(cwd)?;
+    // A committed symlink (`.claude/skills` -> `.agents/skills`) lists as one
+    // blob with no files under it, so every location is listed and the real
+    // files are found where they are.
+    let pathspecs: Vec<String> = SKILL_DIRS.iter().map(|d| format!(":/{d}")).collect();
+    let mut args = vec!["ls-tree", "-r", "--name-only", "--full-name", git_ref.as_str(), "--"];
+    args.extend(pathspecs.iter().map(String::as_str));
     let listing = cwd
-        .git(&["ls-tree", "-r", "--name-only", "--full-name", &git_ref, "--", ":/.claude/skills"])
-        .with_context(|| format!("could not list `.claude/skills` on {git_ref}"))?;
-    let direct = format!(".claude/skills/{name}/SKILL.md");
-    let suffix = format!("/{name}/SKILL.md");
-    let mut files: Vec<&str> = listing.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    files.sort();
-    // Directly under `skills`, else inside a grouping folder (as on disk).
-    let path = files
-        .iter()
-        .find(|f| **f == direct)
-        .or_else(|| {
-            files.iter().find(|f| {
-                f.strip_prefix(".claude/skills/")
-                    .and_then(|rest| rest.strip_suffix(&suffix))
-                    .is_some_and(|group| !group.is_empty() && !group.contains('/'))
-            })
-        })
-        .map(|f| f.to_string());
-    let Some(path) = path else {
+        .git(&args)
+        .with_context(|| format!("could not list `{}` on {git_ref}", SKILL_DIRS.join("` and `")))?;
+    let files: Vec<&str> = listing.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let Some(path) = skill_in_listing(&files, name) else {
         return Ok(Err(git_ref));
     };
     let text = cwd
         .git(&["show", &format!("{git_ref}:{path}")])
         .with_context(|| format!("could not read {path} from {git_ref}"))?;
     Ok(Ok(OnBranch { git_ref, path, text }))
+}
+
+/// Where `name`'s `SKILL.md` is among `files` (repository-relative paths):
+/// in [`SKILL_DIRS`] order, directly under the skills directory, else inside
+/// a grouping folder (as on disk).
+pub(crate) fn skill_in_listing<S: AsRef<str>>(files: &[S], name: &str) -> Option<String> {
+    let suffix = format!("/{name}/SKILL.md");
+    let mut files: Vec<&str> = files.iter().map(AsRef::as_ref).collect();
+    files.sort();
+    SKILL_DIRS.iter().find_map(|dir| {
+        let direct = format!("{dir}/{name}/SKILL.md");
+        let prefix = format!("{dir}/");
+        files
+            .iter()
+            .find(|f| **f == direct)
+            .or_else(|| {
+                files.iter().find(|f| {
+                    f.strip_prefix(&prefix)
+                        .and_then(|rest| rest.strip_suffix(&suffix))
+                        .is_some_and(|group| !group.is_empty() && !group.contains('/'))
+                })
+            })
+            .map(|f| f.to_string())
+    })
 }
 
 /// `origin`'s default branch (`origin/HEAD`), else `origin/main`.
@@ -284,11 +305,14 @@ fn candidates_in(skills: &Path, name: &str) -> Vec<PathBuf> {
     out
 }
 
-/// [`resolve`]'s lookup on this machine: the `.claude/skills` of the working
+/// [`resolve`]'s lookup on this machine: the [`SKILL_DIRS`] of the working
 /// directory and of each directory above it, nearest first, then `home`'s.
 fn find_on_host(cwd: &Path, home: Option<&Path>, name: &str) -> Result<Option<(String, String)>> {
-    let mut roots: Vec<PathBuf> = cwd.ancestors().map(|d| d.join(".claude").join("skills")).collect();
-    roots.extend(home.map(|h| h.join(".claude").join("skills")));
+    let roots: Vec<PathBuf> = cwd
+        .ancestors()
+        .chain(home)
+        .flat_map(|d| SKILL_DIRS.iter().map(move |s| d.join(s)))
+        .collect();
     for root in roots {
         for path in candidates_in(&root, name) {
             if path.is_file() {
@@ -313,11 +337,13 @@ const FIND_REMOTE: &str = r#"d="$PWD"
 roots=""
 while :; do
   roots="$roots
+$d/.agents/skills
 $d/.claude/skills"
   [ "$d" = / ] && break
   d=$(dirname "$d")
 done
 roots="$roots
+$HOME/.agents/skills
 $HOME/.claude/skills"
 IFS='
 '
@@ -560,6 +586,87 @@ mod tests {
         assert_eq!(from_inner("mine"), None);
     }
 
+    /// `.agents/skills` is searched before `.claude/skills` in each
+    /// directory, and a `.claude/skills` that is a symlink to it is the same
+    /// skills, not a second copy.
+    #[cfg(unix)]
+    #[test]
+    fn agents_skills_come_first_and_a_symlinked_claude_skills_is_the_same() {
+        let project = tempfile::tempdir().unwrap();
+        let write = |rel: &str, body: &str| {
+            let path = project.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write(".agents/skills/both/SKILL.md", "agents");
+        write(".agents/skills/team/grouped/SKILL.md", "agents grouped");
+        write(".claude/skills/both/SKILL.md", "claude");
+        write(".claude/skills/claude-only/SKILL.md", "claude only");
+        let find = |name: &str| find_on_host(project.path(), None, name).unwrap();
+        let (path, text) = find("both").unwrap();
+        assert_eq!(text, "agents");
+        assert!(path.ends_with(".agents/skills/both/SKILL.md"), "{path}");
+        assert_eq!(find("grouped").unwrap().1, "agents grouped");
+        assert_eq!(find("claude-only").unwrap().1, "claude only");
+
+        let linked = tempfile::tempdir().unwrap();
+        let skill = linked.path().join(".agents/skills/x");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "x").unwrap();
+        std::fs::create_dir_all(linked.path().join(".claude")).unwrap();
+        std::os::unix::fs::symlink("../.agents/skills", linked.path().join(".claude/skills")).unwrap();
+        let (path, text) = find_on_host(linked.path(), None, "x").unwrap().unwrap();
+        assert_eq!(text, "x");
+        assert!(path.ends_with(".agents/skills/x/SKILL.md"), "{path}");
+    }
+
+    /// The container/sandbox lookup searches the same places in the same order.
+    #[cfg(unix)]
+    #[test]
+    fn the_remote_lookup_searches_agents_skills_first() {
+        let project = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let write = |root: &Path, rel: &str, body: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write(project.path(), ".agents/skills/g/both/SKILL.md", "agents");
+        write(project.path(), ".claude/skills/both/SKILL.md", "claude");
+        write(home.path(), ".agents/skills/mine/SKILL.md", "home agents");
+        let run = |name: &str| {
+            let out = std::process::Command::new("sh")
+                .args(["-c", FIND_REMOTE, "sh", name])
+                .current_dir(project.path())
+                .env("HOME", home.path())
+                .env("PWD", project.path())
+                .output()
+                .unwrap();
+            (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string())
+        };
+        let (code, out) = run("both");
+        assert_eq!(code, Some(0));
+        assert!(out.contains(".agents/skills/g/both/SKILL.md\nagents"), "{out}");
+        let (code, out) = run("mine");
+        assert_eq!(code, Some(0));
+        assert!(out.ends_with("home agents"), "{out}");
+        assert_eq!(run("none").0, Some(3));
+    }
+
+    #[test]
+    fn a_listing_prefers_agents_skills_and_ignores_a_symlink_blob() {
+        let files = [
+            ".claude/skills",
+            ".claude/skills/a/SKILL.md",
+            ".agents/skills/team/a/SKILL.md",
+            ".agents/skills/b/SKILL.md",
+        ];
+        assert_eq!(skill_in_listing(&files, "a").as_deref(), Some(".agents/skills/team/a/SKILL.md"));
+        assert_eq!(skill_in_listing(&files, "b").as_deref(), Some(".agents/skills/b/SKILL.md"));
+        assert_eq!(skill_in_listing(&files, "skills"), None);
+        assert_eq!(skill_in_listing(&[".claude/skills/c/SKILL.md"], "c").as_deref(), Some(".claude/skills/c/SKILL.md"));
+    }
+
     #[test]
     fn tods_own_skills_come_from_the_bundle_and_others_by_name() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/skills");
@@ -649,5 +756,42 @@ mod tests {
         let plain = tempfile::tempdir().unwrap();
         let err = format!("{:#}", resolve(&own, &Workdir::host(plain.path()), "nope-xyz").unwrap_err());
         assert!(err.contains("not inside a git repository") && err.contains("home directory"), "{err}");
+    }
+
+    /// The workspace repository commits `.claude/skills` as a symlink to
+    /// `.agents/skills`: `git ls-tree` lists the symlink as one blob, and the
+    /// skill is still found, under `.agents/skills`.
+    #[cfg(unix)]
+    #[test]
+    fn a_committed_claude_skills_symlink_still_finds_the_skill_on_the_default_branch() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        let clone = root.path().join("clone");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "a").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "first"]);
+        git(root.path(), &["clone", "-q", repo.to_str().unwrap(), clone.to_str().unwrap()]);
+        git(&clone, &["checkout", "-q", "-b", "task/old"]);
+        let skill = repo.join(".agents/skills/steps/y");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Y from main\n").unwrap();
+        std::fs::create_dir_all(repo.join(".claude")).unwrap();
+        std::os::unix::fs::symlink("../.agents/skills", repo.join(".claude/skills")).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "add skill"]);
+        git(&clone, &["fetch", "-q", "origin"]);
+
+        let own = crate::skills::SkillsPaths::from_root(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/skills"),
+        )
+        .unwrap();
+        let skill = resolve(&own, &Workdir::host(&clone), "y").unwrap();
+        let Skill::FromBranch { path, body, .. } = &skill else {
+            panic!("expected the default branch's copy: {skill:?}");
+        };
+        assert_eq!(path, ".agents/skills/steps/y/SKILL.md");
+        assert_eq!(body.trim(), "# Y from main");
     }
 }
