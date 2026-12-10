@@ -367,10 +367,29 @@ fn post_graphql(
     query: &str,
     variables: serde_json::Value,
 ) -> Result<serde_json::Value, LinearError> {
+    post_graphql_with(ureq::post(LINEAR_GRAPHQL_URL), api_key, query, variables)
+}
+
+fn read_prerequisite_page(
+    api_key: &str, query: &str, variables: serde_json::Value,
+) -> Result<serde_json::Value, LinearError> {
+    static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+        ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(15)))
+            .build().new_agent()
+    });
+    post_graphql_with(AGENT.post(LINEAR_GRAPHQL_URL), api_key, query, variables)
+}
+
+fn post_graphql_with(
+    request: ureq::RequestBuilder<ureq::typestate::WithBody>,
+    api_key: &str,
+    query: &str,
+    variables: serde_json::Value,
+) -> Result<serde_json::Value, LinearError> {
     if !query.trim_start().starts_with("query ") {
         crate::replay_guard::require_writes("Linear mutation").map_err(|error| LinearError::Api(error.to_string()))?;
     }
-    let mut response = ureq::post(LINEAR_GRAPHQL_URL)
+    let mut response = request
         .header("Authorization", api_key)
         .header("Content-Type", "application/json")
         .send_json(serde_json::json!({ "query": query, "variables": variables }))
@@ -492,32 +511,68 @@ pub fn ticket_context(api_key: &str, identifier: &str) -> Result<serde_json::Val
             }
           }
         }
-        fragment IssueSummary on Issue { identifier title url state { name type } }
+        fragment IssueSummary on Issue { id identifier title url state { name type } }
         "#,
         serde_json::json!({ "id": identifier }),
     )?;
     let mut issue = data.get("issue").filter(|issue| !issue.is_null())
         .cloned().ok_or_else(|| LinearError::NotFound(identifier.to_string()))?;
-    let mut relations = issue.as_object_mut().and_then(|issue| issue.remove("inverseRelations"))
+    let relations = issue.as_object_mut().and_then(|issue| issue.remove("inverseRelations"))
         .ok_or_else(|| LinearError::Api("Missing Linear issue relations".into()))?;
+    issue["blockedBy"] = serde_json::Value::Array(blocking_issues(api_key, identifier, relations)?);
+    Ok(issue)
+}
+
+/// Read only blocking relations for the background refresh.
+pub fn fetch_prerequisites(api_key: &str, identifier: &str)
+    -> Result<Vec<crate::node_blocks::LinearPrerequisite>, LinearError>
+{
+    let data = read_prerequisite_page(
+        api_key,
+        r#"
+        query IssuePrerequisites($id: String!) {
+          issue(id: $id) {
+            inverseRelations(first: 50) {
+              nodes { type issue { id identifier } }
+              pageInfo { hasNextPage endCursor }
+            }
+          }
+        }
+        "#,
+        serde_json::json!({ "id": identifier }),
+    )?;
+    if data["issue"].is_null() {
+        return Err(LinearError::NotFound(identifier.to_string()));
+    }
+    blocking_issues(api_key, identifier, data["issue"]["inverseRelations"].clone())?
+        .into_iter().map(|issue| {
+            serde_json::from_value(issue).map_err(|err| LinearError::Api(format!("Invalid blocker: {err}")))
+        }).collect()
+}
+
+fn blocking_issues(
+    api_key: &str, identifier: &str, mut relations: serde_json::Value,
+) -> Result<Vec<serde_json::Value>, LinearError> {
     let mut blockers = Vec::new();
     loop {
         let nodes = relations["nodes"].as_array()
             .ok_or_else(|| LinearError::Api("Missing Linear issue relation page".into()))?;
         blockers.extend(nodes.iter().filter(|relation| relation["type"] == "blocks")
             .map(|relation| relation["issue"].clone()));
-        if relations["pageInfo"]["hasNextPage"] != true {
+        let more = relations["pageInfo"]["hasNextPage"].as_bool()
+            .ok_or_else(|| LinearError::Api("Missing Linear issue page info".into()))?;
+        if !more {
             break;
         }
         let after = relations["pageInfo"]["endCursor"].as_str()
             .ok_or_else(|| LinearError::Api("Missing cursor for issue relations".into()))?;
-        let page = post_graphql(
+        let page = read_prerequisite_page(
             api_key,
             r#"
             query TicketRelations($id: String!, $after: String!) {
               issue(id: $id) {
                 inverseRelations(first: 50, after: $after) {
-                  nodes { type issue { identifier title url state { name type } } }
+                  nodes { type issue { id identifier title url state { name type } } }
                   pageInfo { hasNextPage endCursor }
                 }
               }
@@ -527,6 +582,5 @@ pub fn ticket_context(api_key: &str, identifier: &str) -> Result<serde_json::Val
         )?;
         relations = page["issue"]["inverseRelations"].clone();
     }
-    issue["blockedBy"] = serde_json::Value::Array(blockers);
-    Ok(issue)
+    Ok(blockers)
 }

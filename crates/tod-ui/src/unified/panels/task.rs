@@ -818,9 +818,7 @@ impl TaskPanel {
         .detach();
     }
 
-    /// The node's block on another node, when it has one: what it waits on and
-    /// why, with Unblock (the user's own removal, off the UI thread). Nothing
-    /// for a node that is not blocked.
+    /// Show each prerequisite and let the user remove manually recorded blocks.
     fn render_block(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(error) = &self.header.block_error {
             return Some(
@@ -846,13 +844,15 @@ impl TaskPanel {
                     .child(div().flex_1().min_w_0().child(selectable_text(
                         SharedString::from(format!("unified-task-block-{id}")), text, window, cx,
                     )))
-                    .child(
-                        Button::new(SharedString::from(format!("unified-task-unblock-{id}")))
-                            .label("Remove dependency")
-                            .ghost()
-                            .compact()
-                            .on_click(cx.listener(move |this, _, _, cx| this.unblock(id, cx))),
-                    )
+                    .when(blocker.block.linear_issue.is_none(), |row| {
+                        row.child(
+                            Button::new(SharedString::from(format!("unified-task-unblock-{id}")))
+                                .label("Remove dependency")
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| this.unblock(id, cx))),
+                        )
+                    })
             );
         }
         (!self.header.blocks.is_empty()).then(|| rows.into_any_element())

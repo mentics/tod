@@ -188,6 +188,7 @@ fn show(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
                 "state": b.state,
                 "reason": b.block.reason,
                 "for_review": b.block.for_review,
+                "linear_issue": b.block.linear_issue,
             })).collect::<Vec<_>>(),
         })
         .to_string());

@@ -86,6 +86,7 @@ pub mod node_block;
 pub mod node_problems;
 pub mod checkpoint;
 pub mod linear_import;
+pub mod linear_prerequisites;
 pub mod linear_sync;
 pub mod logging;
 pub mod media;

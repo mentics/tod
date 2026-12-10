@@ -264,6 +264,16 @@ pub fn update(
     pr: &NodePr,
     choice: &crate::pr_choices::Choice,
 ) -> Result<(), String> {
+    if choice.open == Some(true) || choice.reviewer.is_some() {
+        let pending = crate::linear_prerequisites::refresh_node(fleet, node)
+            .map_err(|error| format!("checking Linear prerequisites before review: {error:#}"))?;
+        if !pending.is_empty() {
+            return Err(format!("Waiting for release of {}", pending.join(", ")));
+        }
+        if let Some(detail) = dependency_hold(fleet, node)? {
+            return Err(detail);
+        }
+    }
     let mut facts = load(data_root, fleet, node, pr)?;
     if facts.merged {
         return Err("this pull request is merged".to_string());

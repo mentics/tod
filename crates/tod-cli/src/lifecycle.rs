@@ -65,10 +65,10 @@ IDs. `unblock` can remove a specific block and is operator-only.
 
 `ticket-context` reads the linked Linear issue, children, parent, siblings and
 blocker links using the node's Linear credentials. The child lists report
-whether Linear has more rows. `sync-prerequisites` records explicit Linear
-blockers that have an unambiguous TOD lifecycle node and names any it cannot
-resolve. It keeps existing TOD dependencies. Use `require-release` to select a
-particular work node if a ticket has multiple copies.
+whether Linear has more rows. `sync-prerequisites` refreshes the same release
+blockers the daemon syncs automatically. Linear blockers with no matching
+work node still hold review. Manual TOD dependencies are preserved. Use
+`require-release` to identify a work node if a ticket has multiple copies.
 
 `send-back` sends the session's own node back to an earlier state, before
 `pr_review`, with the reason and evidence that phase starts from. Only a

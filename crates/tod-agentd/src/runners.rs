@@ -147,6 +147,7 @@ struct Inner {
     mining: std::sync::atomic::AtomicBool,
     /// Blocks on supervised nodes in flight or owed a wake (gap 173).
     cloud_blocks: tod_core::node_block::CloudBlocks,
+    linear_prerequisites: Mutex<tod_core::linear_prerequisites::Poll>,
 }
 
 /// How often the reconciler sweeps waits nothing serves.
@@ -352,6 +353,7 @@ impl Runners {
                 efficiency_running: std::sync::atomic::AtomicBool::new(false),
                 mining: std::sync::atomic::AtomicBool::new(false),
                 cloud_blocks: Default::default(),
+                linear_prerequisites: Default::default(),
             }),
         }
     }
@@ -939,6 +941,7 @@ impl Runners {
         self.attribution_pass();
         tod_core::efficiency::refresh_collected(&self.inner.store);
         self.efficiency_pass();
+        self.inner.linear_prerequisites.lock().expect("Linear blocker refresh").tick(self.inner.store.clone());
         self.blocked_pass();
         self.start_due();
         self.resume_stale_request_waits();

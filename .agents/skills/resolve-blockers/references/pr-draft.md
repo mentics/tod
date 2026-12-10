@@ -18,13 +18,22 @@ WHERE l.state = 'pr_draft'
   AND w.kind = 'event'
   AND w.state = 'pending'
   AND w.match_spec GLOB 'github:pr:*:ready_for_review'
+  AND NOT EXISTS (
+    SELECT 1
+    FROM node_blocks AS b
+    LEFT JOIN node_lifecycle AS blocker ON blocker.node_id = b.blocked_on_node_id
+    WHERE b.node_id = n.id AND b.cleared_at IS NULL
+      AND COALESCE(blocker.state, '') NOT IN ('released', 'learn', 'done')
+  )
   AND (r.reason_text = w.detail
        OR (r.writer = 'supervisor' AND r.reason_text = 'event ' || w.match_spec));
 ```
 
 Use the PR URL in the wait detail and match it to the recorded PR number. If the detail omits the URL, match that number against the node's linked PRs and require an unambiguous match. A multi-PR node can wait on one PR at a time. Recheck the database as the walk progresses and avoid re-queueing a PR already handled in this pass while tod catches up.
 
-If asked why a draft was skipped, check its latest stored gate results and activity alongside the wait. Report the latest recorded blocker and when it was observed. A supervisor status can still name an event after its pending wait is gone. Keep an older observation qualified as historical.
+A Ready for review wait can predate a newly recorded dependency. Before offering a Linear-backed draft, verify current Blocked by links using `tod-cli lifecycle ticket-context <NODE>` or the Linear connector. Confirm each prerequisite's release in TOD or from release evidence. A merged PR or a Linear Done status alone does not establish release. Skip the draft if a prerequisite is still pending or its release cannot be verified. Keep the dependency in place.
+
+If asked why a draft was skipped, check its current dependencies, latest stored gate results, and activity alongside the wait. Report the latest recorded blocker and when it was observed. A supervisor status can still name an event after its pending wait is gone. Keep an older observation qualified as historical.
 
 ## Present one draft
 
@@ -54,4 +63,4 @@ Put substantive review warnings in a section on the initial overview, visible re
 
 Offer **Mark ready and request review** and **Next**, then end the turn. Collect the reviewer and, for repositories with an existing priority scheme, the priority unless already supplied. Use the repository's actual priority options and reviewer identities if known. Use separate choice fields when available and practical, and accept a typed reply such as `medium, Sunny`. If the user chooses Next, defer in the usual way.
 
-With the user's direction, recheck the database wait, apply the selected priority label if applicable, mark the PR ready, and request the reviewer. Replace conflicting labels from the same priority scheme and preserve unrelated labels and reviewers. Verify each requested change in the PR and retry only steps still pending. Continue the queue after a successful handoff. If a step cannot be completed, report the recorded outcome and keep the item pending.
+With the user's direction, recheck the database wait and current release prerequisites, apply the selected priority label if applicable, mark the PR ready, and request the reviewer. Replace conflicting labels from the same priority scheme and preserve unrelated labels and reviewers. Verify each requested change in the PR and retry only steps still pending. Continue the queue after a successful handoff. If a step cannot be completed, report the recorded outcome and keep the item pending.

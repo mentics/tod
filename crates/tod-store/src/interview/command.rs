@@ -283,6 +283,12 @@ pub enum InterviewCommand {
     /// `crate::node_blocks::block`). Any actor but an evaluator may.
     BlockNode { node_id: Uuid, on: Uuid, reason: String },
     RequireRelease { node_id: Uuid, on: Uuid, reason: String },
+    SyncLinearPrerequisites {
+        node_id: Uuid,
+        ticket: String,
+        issue: String,
+        prerequisites: Vec<crate::node_blocks::LinearPrerequisite>,
+    },
     /// Clear a node's block (`tod-cli lifecycle unblock`, the task panel's
     /// Unblock, and the autopilot when the blocker shipped): the user or the
     /// autopilot only (`crate::node_blocks::clear`).
@@ -1122,6 +1128,10 @@ pub fn execute(
         InterviewCommand::RequireRelease { node_id, on, reason } => {
             let block = crate::node_blocks::require_release(conn, actor, *node_id, *on, reason)?;
             Ok(json!({ "id": block.id, "node": node_id, "on": on }))
+        }
+        InterviewCommand::SyncLinearPrerequisites { node_id, ticket, issue, prerequisites } => {
+            let pending = crate::node_blocks::sync_linear(conn, *node_id, ticket, issue, prerequisites)?;
+            Ok(json!({ "recorded": pending }))
         }
         InterviewCommand::ClearNodeBlock { node_id, block_id } => {
             if actor != ACTOR_USER && actor != crate::node_blocks::CLEARED_BY_AUTOPILOT {

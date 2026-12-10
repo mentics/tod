@@ -86,3 +86,44 @@ fn release_dependencies_are_idempotent_and_check_every_branch_for_cycles() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].blocked_on_node_id, b);
 }
+
+#[test]
+fn linear_refresh_adopts_old_imports_tracks_unmatched_issues_and_preserves_manual_blocks() {
+    let (conn, node, local) = setup();
+    let nodes = NodeRepo::new(&conn);
+    let tasks = crate::fleet::repos::task::TaskRepo::new(&conn);
+    let manual = Uuid::new_v4();
+    nodes.create_with_id(manual, "manual", "Manual").unwrap();
+    tasks.update_ticket(&node.to_string(), Some("ENG-3421")).unwrap();
+    tasks.update_ticket(&local.to_string(), Some("ENG-3420")).unwrap();
+    nodes.set_lifecycle(node, "pr_draft").unwrap();
+    nodes.set_lifecycle(local, "pr_draft").unwrap();
+    let legacy = require_release(&conn, "user", node, local, "ENG-3421 is blocked by ENG-3420 in Linear").unwrap();
+    let manual = require_release(&conn, "user", node, manual, "manual prerequisite").unwrap();
+    let outside = LinearPrerequisite { id: Uuid::new_v4(), identifier: "ENG-3419".into() };
+    let imported = LinearPrerequisite { id: Uuid::new_v4(), identifier: "ENG-3420".into() };
+    let relations = [outside.clone(), imported.clone()];
+    assert_eq!(sync_linear(&conn, node, "ENG-3421", "ENG-3421", &relations).unwrap(), ["ENG-3419", "ENG-3420"]);
+    let rows = active_blocks(&conn, node).unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().any(|row| row.id == legacy.id && row.linear_issue.as_deref() == Some("ENG-3420")));
+    let unresolved = rows.iter().find(|row| row.linear_issue.as_deref() == Some("ENG-3419")).unwrap();
+    assert_eq!(unresolved.blocked_on_node_id, outside.id);
+    assert!(clear_block(&conn, node, unresolved.id, "user").unwrap_err().to_string().contains("Linear"));
+
+    let new_work = Uuid::new_v4();
+    nodes.create_with_id(new_work, "imported-later", "Imported later").unwrap();
+    tasks.update_ticket(&new_work.to_string(), Some("ENG-3419")).unwrap();
+    nodes.set_lifecycle(new_work, "released").unwrap();
+    assert_eq!(sync_linear(&conn, node, "ENG-3421", "ENG-3421", &relations).unwrap(), ["ENG-3420"]);
+    assert_eq!(active_blocks(&conn, node).unwrap().iter().find(|row| row.id == unresolved.id).unwrap().blocked_on_node_id, new_work);
+    clear_block(&conn, node, unresolved.id, CLEARED_BY_AUTOPILOT).unwrap();
+    sync_linear(&conn, node, "ENG-3421", "ENG-3421", &relations).unwrap();
+    assert_eq!(active_blocks(&conn, node).unwrap().len(), 2);
+
+    assert!(sync_linear(&conn, node, "ENG-0000", "ENG-0000", &[]).is_err());
+    assert_eq!(active_blocks(&conn, node).unwrap().len(), 2);
+    sync_linear(&conn, node, "ENG-3421", "ENG-3421", &[]).unwrap();
+    assert_eq!(active_blocks(&conn, node).unwrap(), [manual]);
+    assert_eq!(nodes.get_lifecycle(node).unwrap().as_deref(), Some("pr_draft"));
+}

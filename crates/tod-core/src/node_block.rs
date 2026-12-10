@@ -34,10 +34,7 @@ const ACTOR: &str = node_blocks::CLEARED_BY_AUTOPILOT;
 /// this is only the fallback that keeps it from reading as overdue.
 pub const RECHECK_MS: i64 = 2 * 60_000;
 
-/// Whether a blocker in lifecycle `state` has shipped.
-pub fn shipped(state: &str) -> bool {
-    matches!(state, "released" | "learn" | "done")
-}
+pub use tod_store::node_blocks::shipped;
 
 /// What a block's blocker is, as the views and the guard read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,15 +103,22 @@ impl Blocker {
 fn describe(conn: &rusqlite::Connection, block: NodeBlock) -> Result<Blocker> {
     let nodes = NodeRepo::new(conn);
     let node = nodes.get(block.blocked_on_node_id)?;
-    let state = nodes.get_lifecycle(block.blocked_on_node_id)?;
+    let state = if let Some(issue) = &block.linear_issue
+        && nodes.get_ticket_id(block.blocked_on_node_id)?.as_deref() != Some(issue)
+    {
+        None
+    } else {
+        nodes.get_lifecycle(block.blocked_on_node_id)?
+    };
     let (label, missing) = match node {
         Some(node) => {
             let reference = nodes.get_ticket_id(node.id)?.unwrap_or(node.slug);
             (format!("{reference} ({})", node.title), false)
         }
-        None => (block.blocked_on_node_id.to_string(), true),
+        None => (block.linear_issue.clone().unwrap_or_else(|| block.blocked_on_node_id.to_string()), true),
     };
-    let unknown = missing && tod_store::sync::slice::slice_info(conn)?.is_some();
+    let unknown = (block.linear_issue.is_some() && state.is_none())
+        || (missing && tod_store::sync::slice::slice_info(conn)?.is_some());
     Ok(Blocker { block, label, state, missing: missing && !unknown, unknown })
 }
 
