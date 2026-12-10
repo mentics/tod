@@ -771,7 +771,10 @@ be tried on a finished node. (Design: section 6, "Replay".)
    `improve-review`'s `replay-prep`: a fresh clone in a container with no
    credentials, each repository's refs cut at the replayed point, the
    expected findings kept outside it. A test asserts the later fix commit is
-   unreachable from every ref.
+   unreachable from every ref. The checkout imports a pack of only the
+   recorded head and ancestors rather than borrowing the source object store.
+   It uses a locally cached image with network disabled, and cannot resolve
+   the later commit even by its raw object ID.
 13.3 **Reviewer replay.** `replay::review(case, context)`: run the review
    protocol's two reviewers read-only against the case with the candidate
    context; judge each expected finding caught or missed by path and line
