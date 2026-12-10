@@ -524,6 +524,9 @@ fn push_branch_notifying(
     agent_turn_follows: bool,
     on_push: impl FnOnce(),
 ) -> Result<Option<Outcome>> {
+    if tod_store::replay_guard::active() {
+        return Ok(None);
+    }
     // The one local place every runner push goes through: commits tod's records
     // do not cover are not pushed (nor is origin's branch merged in to push
     // them), whoever asked (gap 163). The callers' own `holds_change` look

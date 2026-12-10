@@ -72,6 +72,8 @@ pub struct FindingLesson {
     pub key: String,
     pub lesson: NewLesson,
     pub misses: Vec<Miss>,
+    #[serde(default)]
+    pub replay: Option<crate::improvement_cases::Evidence>,
 }
 
 pub fn record_head(conn: &Connection, head: &TurnHead) -> Result<()> {
@@ -247,6 +249,9 @@ pub fn finish(conn: &Connection, stay: &Stay, writes: &[FindingLesson]) -> Resul
         };
         for miss in &write.misses {
             lessons::misses::record(conn, lesson.id, miss)?;
+        }
+        if let Some(evidence) = &write.replay {
+            crate::improvement_cases::record(conn, stay.node, Some(lesson.id), &write.key, stay.end_at, evidence)?;
         }
     }
     Ok(())

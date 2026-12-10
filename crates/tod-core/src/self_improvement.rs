@@ -8,6 +8,8 @@
 //! command cannot disagree. Nothing here writes: the user's decline and reopen
 //! go through `InterviewCommand::Lessons`.
 
+pub mod reports;
+
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::BTreeMap;

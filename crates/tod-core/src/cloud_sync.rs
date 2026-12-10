@@ -1808,6 +1808,10 @@ pub fn ensure_supervisor(
         .ok_or_else(|| anyhow!("node {} does not run in a sandbox: its Files setting must make one", task.slug))?
         .to_string();
     let made_now = !known.contains(&name);
+    if lost::runner_blocker(fleet, node_id)?.is_none() {
+        tod_store::overlay::ensure_node(fleet, node_id, &dir)?;
+    }
+
 
     let sandboxes = tod_store::fleet::sandbox::Sandboxes::load(root)?;
     let bx = sandboxes.blaxel()?;

@@ -69,6 +69,8 @@ pub const SUPPORTING_AGENTS: &[&str] = &[
     lifecycle_config::INCIDENT,
     lifecycle_config::TRIAGE,
     lifecycle_config::PROCESS_REVIEW,
+    lifecycle_config::ATTRIBUTION,
+    lifecycle_config::EFFICIENCY,
 ];
 
 pub const PHASES: [Phase; VALID_LIFECYCLE_STATES.len()] = [

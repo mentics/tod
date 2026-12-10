@@ -31,15 +31,16 @@ use crate::ui::style::{self, StatusTone};
 use crate::views::rows::{RowAction, RowHost, row_action_buttons, row_group};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement, StatefulInteractiveElement,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement, StatefulInteractiveElement,
     IntoElement, KeyBinding, MouseButton, ParentElement, Render, Styled, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Selectable, WindowExt, h_flex, v_flex};
+use gpui_component::input::{Input, InputState};
+use gpui_component::{ActiveTheme, Disableable, Selectable, WindowExt, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use std::rc::Rc;
 use std::sync::Arc;
-use tod_core::self_improvement::{AppliedRef, LessonRow, Overview, Section};
+use tod_core::self_improvement::{AppliedRef, LessonRow, Overview, Section, reports};
 use tod_journey::{Presented, PresentedAction};
 use tod_store::conversation::Focus;
 use tod_store::fleet::FleetStore;
@@ -91,6 +92,7 @@ enum Action {
     Reopen { lesson: Uuid, node: Uuid, source: Source },
     ShowChanges { node: Uuid, commit: String, source: Source },
     OpenEditor { node: Uuid, source: Source },
+    RunControl { run: Uuid, resume: bool },
     Ignored,
 }
 
@@ -324,8 +326,61 @@ fn build_rows(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    Lessons,
-    Measures,
+    Lessons, Patterns, Changes, Budget, Measures, Runs,
+}
+
+impl Tab {
+    const ALL: [Self; 6] = [Self::Lessons, Self::Patterns, Self::Changes, Self::Budget, Self::Measures, Self::Runs];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Lessons => "Lessons",
+            Self::Patterns => "Patterns",
+            Self::Changes => "Changes",
+            Self::Budget => "Budget",
+            Self::Measures => "Measures",
+            Self::Runs => "Runs",
+        }
+    }
+}
+
+struct LifecycleReports {
+    patterns: Vec<reports::PatternReport>,
+    changes: Vec<reports::ChangeReport>,
+    budget: Vec<reports::PhaseBudget>,
+    measures: tod_store::measures::Report,
+    runs: Vec<reports::RunProgress>,
+}
+
+impl LifecycleReports {
+    fn load(fleet: &FleetStore) -> anyhow::Result<Self> {
+        let settings = tod_store::TodSettings::load(&tod_store::TodPaths::at(fleet.paths().root()))?.process_review;
+        fleet.read(|conn| Ok(Self {
+            patterns: reports::patterns(conn, &settings, tod_store::outline::now_ms(), None, None)?,
+            changes: reports::changes(conn, None, 100)?,
+            budget: reports::budget(conn, &settings)?,
+            measures: reports::measures(conn)?,
+            runs: reports::runs(conn)?,
+        }))
+    }
+}
+
+#[derive(Clone)]
+struct ReportRow {
+    title: String,
+    detail: String,
+    run: Option<(Uuid, String)>,
+}
+
+impl ReportRow {
+    fn text(title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { title: title.into(), detail: detail.into(), run: None }
+    }
+}
+
+fn date(value: &str) -> anyhow::Result<i64> {
+    let value = chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")?;
+    Ok(value.and_time(chrono::NaiveTime::MIN).and_utc().timestamp_millis())
 }
 
 enum Load {
@@ -351,6 +406,13 @@ struct SelfImprovement {
     generation: u64,
     tab: Tab,
     list: ItemList<LessonRow>,
+    report_list: ItemList<ReportRow>,
+    reports: Option<Result<LifecycleReports, String>>,
+    from_input: Entity<InputState>,
+    to_input: Entity<InputState>,
+    node_input: Entity<InputState>,
+    report_busy: bool,
+    report_poll_pending: bool,
     host: RowHost<Action>,
     changes: Changes,
     /// A write or an editor open that failed.
@@ -364,7 +426,7 @@ pub fn open_self_improvement_dialog(
     fleet: Arc<FleetStore>,
     open_node: OpenNode,
 ) {
-    let view = cx.new(|cx| SelfImprovement::new(fleet, open_node, cx));
+    let view = cx.new(|cx| SelfImprovement::new(fleet, open_node, window, cx));
     view.update(cx, |this, cx| this.reload(cx));
     let handle = view.read(cx).focus_handle.clone();
     window.open_dialog(cx, move |d, _, _| {
@@ -380,7 +442,7 @@ pub fn open_self_improvement_dialog(
 }
 
 impl SelfImprovement {
-    fn new(fleet: Arc<FleetStore>, open_node: OpenNode, cx: &mut Context<Self>) -> Self {
+    fn new(fleet: Arc<FleetStore>, open_node: OpenNode, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let host = RowHost::for_entity(cx.weak_entity());
         let list = ItemList::new()
             .with_columns(columns())
@@ -394,6 +456,13 @@ impl SelfImprovement {
             generation: 0,
             tab: Tab::Lessons,
             list,
+            report_list: ItemList::new().with_row_text(|row: &ReportRow| format!("{}\n{}", row.title, row.detail)),
+            reports: None,
+            from_input: cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD")),
+            to_input: cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD")),
+            node_input: cx.new(|cx| InputState::new(window, cx).placeholder("Optional slug or UUID")),
+            report_busy: false,
+            report_poll_pending: false,
             host,
             changes: Changes::None,
             notice: None,
@@ -407,8 +476,11 @@ impl SelfImprovement {
         let fleet = self.fleet.clone();
         off_thread(
             cx,
-            move || fleet.read(tod_core::self_improvement::load).map_err(|e| format!("{e:#}")),
-            move |this, result, cx| {
+            move || (
+                fleet.read(tod_core::self_improvement::load).map_err(|e| format!("{e:#}")),
+                LifecycleReports::load(&fleet).map_err(|e| format!("{e:#}")),
+            ),
+            move |this, (result, reports), cx| {
                 if this.generation != generation {
                     return;
                 }
@@ -416,7 +488,10 @@ impl SelfImprovement {
                     Ok(overview) => Load::Loaded(Box::new(overview)),
                     Err(error) => Load::Failed(error),
                 };
+                this.reports = Some(reports);
                 this.rebuild_rows();
+                this.rebuild_reports();
+                this.poll_runs(cx);
                 cx.notify();
             },
         );
@@ -572,9 +647,10 @@ impl SelfImprovement {
         for action in self.host.drain() {
             match action {
                 Action::Select { row_ix } => {
-                    if self.list.set_cursor(row_ix) {
-                        cx.notify();
-                    }
+                    let selected = if self.tab == Tab::Lessons { self.list.set_cursor(row_ix) } else {
+                        self.report_list.set_cursor(row_ix)
+                    };
+                    if selected { cx.notify(); }
                 }
                 Action::ToggleGroup { key } => {
                     self.list.toggle_collapsed(&key);
@@ -586,13 +662,14 @@ impl SelfImprovement {
                 Action::Reopen { lesson, node, source } => self.set_declined(lesson, node, false, source, cx),
                 Action::ShowChanges { node, commit, source } => self.show_changes(node, commit, source, cx),
                 Action::OpenEditor { node, source } => self.open_editor(node, source, cx),
+                Action::RunControl { run, resume } => self.run_control(run, resume, cx),
                 Action::Ignored => {}
             }
         }
     }
 
     fn cursor_lesson(&self) -> Option<LessonRow> {
-        self.list.cursor_item().cloned()
+        (self.tab == Tab::Lessons).then(|| self.list.cursor_item().cloned()).flatten()
     }
 
     /// Enter: open the node of the lesson under the cursor; on a heading,
@@ -629,18 +706,18 @@ impl SelfImprovement {
     }
 
     fn on_refresh(&mut self, _: &SelfImprovementRefresh, _: &mut Window, cx: &mut Context<Self>) {
+        self.record_report_action("refresh", Source::Keyboard, cx);
         self.reload(cx);
     }
 
     fn on_toggle_tab(&mut self, _: &SelfImprovementToggleTab, _: &mut Window, cx: &mut Context<Self>) {
-        self.tab = if self.tab == Tab::Lessons { Tab::Measures } else { Tab::Lessons };
-        cx.notify();
+        let current = Tab::ALL.iter().position(|tab| *tab == self.tab).unwrap_or(0);
+        self.switch_tab(Tab::ALL[(current + 1) % Tab::ALL.len()], Source::Keyboard, cx);
     }
 
     fn move_cursor(&mut self, delta: i32, cx: &mut Context<Self>) {
-        if self.list.move_cursor(delta) {
-            cx.notify();
-        }
+        let moved = if self.tab == Tab::Lessons { self.list.move_cursor(delta) } else { self.report_list.move_cursor(delta) };
+        if moved { cx.notify(); }
     }
 
     fn on_arrow_up(&mut self, _: &ItemListUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -662,13 +739,13 @@ impl SelfImprovement {
     }
 
     fn on_home(&mut self, _: &ItemListHome, _: &mut Window, cx: &mut Context<Self>) {
-        if self.list.cursor_home() {
+        if if self.tab == Tab::Lessons { self.list.cursor_home() } else { self.report_list.cursor_home() } {
             cx.notify();
         }
     }
 
     fn on_end(&mut self, _: &ItemListEnd, _: &mut Window, cx: &mut Context<Self>) {
-        if self.list.cursor_end() {
+        if if self.tab == Tab::Lessons { self.list.cursor_end() } else { self.report_list.cursor_end() } {
             cx.notify();
         }
     }
@@ -691,46 +768,263 @@ impl SelfImprovement {
         }
     }
 
+    fn switch_tab(&mut self, tab: Tab, source: Source, cx: &mut Context<Self>) {
+        self.record_report_action(&format!("open_{}", tab.name().to_ascii_lowercase()), source, cx);
+        self.tab = tab;
+        self.rebuild_reports();
+        self.poll_runs(cx);
+        cx.notify();
+    }
+
+    fn poll_runs(&mut self, cx: &mut Context<Self>) {
+        let running = self.reports.as_ref().and_then(|report| report.as_ref().ok())
+            .is_some_and(|report| report.runs.iter().any(|item| matches!(item.run.state.as_str(), "queued" | "running")));
+        if self.tab != Tab::Runs || self.report_poll_pending || !running {
+            return;
+        }
+        self.report_poll_pending = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.report_poll_pending = false;
+                if this.tab == Tab::Runs {
+                    this.reload(cx);
+                }
+            });
+        }).detach();
+    }
+
+    fn record_report_action(&self, action: &str, source: Source, cx: &mut Context<Self>) {
+        let mut actions = Tab::ALL.into_iter().map(|tab| PresentedAction {
+            id: format!("open_{}", tab.name().to_ascii_lowercase()),
+            label: tab.name().into(), primary: tab == self.tab, disabled: false,
+        }).collect::<Vec<_>>();
+        actions.push(PresentedAction { id: "refresh".into(), label: "Refresh".into(), primary: false, disabled: false });
+        if self.tab == Tab::Runs {
+            actions.push(PresentedAction { id: "mine_range".into(), label: "Mine a date range".into(),
+                primary: true, disabled: self.report_busy });
+            if let Some(Ok(data)) = &self.reports {
+                for item in &data.runs {
+                    if let Some((action, label)) = Self::run_action(&item.run.state) {
+                        actions.push(PresentedAction { id: format!("{action}:{}", item.run.id), label: label.into(),
+                            primary: false, disabled: self.report_busy });
+                    }
+                }
+            }
+        }
+        if self.tab == Tab::Patterns {
+            actions.push(PresentedAction { id: "start_review".into(), label: "Start process review".into(),
+                primary: true, disabled: self.report_busy });
+        }
+        record_action(cx, Focus::Project, action, source, SURFACE, Presented {
+            actions, focused: self.report_list.cursor_key().map(str::to_owned), notices: self.notice.iter().cloned().collect(),
+        });
+    }
+
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let counts = match &self.load {
-            Load::Loaded(o) => format!("{} lesson(s)", o.lesson_count()),
-            Load::Loading => "Loading…".to_string(),
-            Load::Failed(_) => String::new(),
-        };
-        h_flex()
-            .gap(style::space::RELATED)
-            .items_center()
-            .child(
-                Button::new("self-improvement-tab-lessons")
-                    .label("Lessons")
-                    .ghost()
-                    .compact()
-                    .selected(self.tab == Tab::Lessons)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tab = Tab::Lessons;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("self-improvement-tab-measures")
-                    .label("Measures")
-                    .ghost()
-                    .compact()
-                    .selected(self.tab == Tab::Measures)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tab = Tab::Measures;
-                        cx.notify();
-                    })),
-            )
-            .child(style::text_dense_muted(div()).child(counts))
+        h_flex().gap(style::space::RELATED).items_center()
+            .children(Tab::ALL.into_iter().map(|tab| {
+                let name = tab.name();
+                Button::new(format!("self-improvement-tab-{name}"))
+                    .label(name).ghost().compact().selected(self.tab == tab)
+                    .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(tab, Source::Click, cx)))
+            }))
             .child(div().flex_1())
-            .child(
-                Button::new("self-improvement-refresh")
-                    .label("Refresh")
-                    .ghost()
-                    .compact()
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-            )
+            .child(Button::new("self-improvement-refresh").label("Refresh").ghost().compact()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.record_report_action("refresh", Source::Click, cx);
+                    this.reload(cx);
+                })))
+    }
+
+    fn rebuild_reports(&mut self) {
+        let Some(Ok(data)) = &self.reports else { self.report_list.set_rows(Vec::new()); return };
+        let mut rows = match self.tab {
+            Tab::Patterns => data.patterns.iter().map(|row| {
+                let rank = row.rank.map(|rank| format!("#{rank} · ")).unwrap_or_default();
+                let evidence = row.recent.as_ref().map(|data| format!(" · {} cases across {} tasks · {} tokens",
+                    data.cases, data.nodes, data.tokens)).unwrap_or_default();
+                (row.pattern.id.to_string(), ReportRow::text(format!("{rank}{}", row.pattern.title),
+                    format!("{} · {}{evidence}\n{}", row.pattern.target, row.pattern.status, row.pattern.id)))
+            }).collect::<Vec<_>>(),
+            Tab::Changes => data.changes.iter().map(|row| {
+                let change = &row.change;
+                let mut detail = format!("{} · {} · {}\n{}", change.id, change.draft.commit,
+                    change.verdict.as_deref().unwrap_or("pending"), change.draft.expects);
+                if let Some(watch) = &row.watch {
+                    for platform in &watch.required {
+                        let verdict = watch.platforms.get(platform).map_or("pending", |item| item.verdict.as_str());
+                        detail.push_str(&format!("\n{platform} · {verdict}"));
+                    }
+                }
+                if let Some(replay) = &row.replay { detail.push_str(&format!("\n{}", replay.detail)); }
+                (change.id.to_string(), ReportRow::text(&change.draft.target, detail))
+            }).collect(),
+            Tab::Budget => data.budget.iter().flat_map(|phase| {
+                let label = tod_store::settings::lifecycle_display_name(phase.phase);
+                let mut rows = Vec::new();
+                if phase.openings.is_empty() {
+                    rows.push((phase.phase.to_string(), ReportRow::text(&label, format!("{} guidance token maximum · No measured opening", phase.max_tokens))));
+                }
+                for opening in &phase.openings {
+                    let size = opening.grown_guidance_tokens.map(|value| format!("{value} / {} guidance tokens", phase.max_tokens))
+                        .unwrap_or_else(|| format!("{} guidance token maximum · Part sizes unavailable", phase.max_tokens));
+                    let mut detail = format!("{size} · {} total opening tokens", opening.opening_tokens);
+                    for part in opening.parts.iter().flatten() {
+                        detail.push_str(&format!("\n{} · {} tokens", part.name, part.tokens));
+                    }
+                    rows.push((format!("{}/{}/{}", phase.phase, opening.platform, opening.protocol),
+                        ReportRow::text(format!("{label} · {} · {}", opening.platform, opening.protocol), detail)));
+                }
+                rows
+            }).collect(),
+            Tab::Measures => data.measures.rows.iter().enumerate().map(|(i, row)| {
+                let title = format!("{} · {} · {}", row.dimensions.phase,
+                    row.dimensions.platform.as_deref().unwrap_or("unknown platform"),
+                    row.dimensions.context_version.as_deref().unwrap_or("unversioned"));
+                (i.to_string(), ReportRow::text(title,
+                    format!("{} clean / {} first reviews · {} later findings · {} rejected findings\n{} turns · {} turns with usage · {} input and {} output tokens · {} send-backs",
+                        row.totals.first_pass_clean, row.totals.first_passes, row.totals.later_round_findings,
+                        row.totals.rejected_findings, row.totals.turns, row.totals.usage_turns,
+                        row.totals.tokens.prompt(), row.totals.tokens.output, row.totals.send_backs.values().sum::<u64>())))
+            }).chain(data.measures.unavailable.iter().enumerate().map(|(i, reason)|
+                (format!("unavailable-{i}"), ReportRow::text("Measurement unavailable", *reason)))).collect(),
+            Tab::Runs => data.runs.iter().map(|progress| {
+                let run = &progress.run;
+                let mut detail = format!("{} / {} passes · ${:.6} spent · {} tasks", progress.completed, progress.total,
+                    run.spent_micros as f64 / 1_000_000., run.request.scope.nodes.len());
+                if let Some(error) = &run.error { detail.push_str(&format!("\n{error}")); }
+                let mut row = ReportRow::text(format!("{} · {}", run.id, run.state), detail);
+                row.run = Some((run.id, run.state.clone()));
+                (run.id.to_string(), row)
+            }).collect(),
+            Tab::Lessons => Vec::new(),
+        };
+        if self.tab == Tab::Measures
+            && let Load::Loaded(overview) = &self.load {
+            rows.push(("lesson-measures".into(), ReportRow::text("Lesson measures", overview.stats.render())));
+        }
+        self.report_list.set_rows(rows.into_iter().map(|(id, row)| ItemListRow::item(id, row)).collect());
+    }
+
+    fn run_action(state: &str) -> Option<(&'static str, &'static str)> {
+        match state {
+            "queued" | "running" => Some(("stop_run", "Stop")),
+            "stopped" | "failed" => Some(("resume_run", "Resume")),
+            _ => None,
+        }
+    }
+
+    fn run_control(&mut self, run: Uuid, resume: bool, cx: &mut Context<Self>) {
+        let action = if resume { "resume_run" } else { "stop_run" };
+        self.report_write(&format!("{action}:{run}"), cx, move |fleet| {
+            use tod_store::improvement_runs::Op;
+            let op = if resume { Op::Resume { run } } else { Op::Stop { run } };
+            fleet.interview("user", InterviewCommand::ImprovementRun(op))?;
+            Ok(())
+        });
+    }
+
+    fn report_write(&mut self, action: &str, cx: &mut Context<Self>,
+        task: impl FnOnce(&FleetStore) -> anyhow::Result<()> + Send + 'static,
+    ) {
+        if self.report_busy { return; }
+        self.record_report_action(action, Source::Click, cx);
+        self.report_busy = true;
+        self.notice = None;
+        let fleet = self.fleet.clone();
+        off_thread(cx, move || task(&fleet).map_err(|error| format!("{error:#}")), |this, result, cx| {
+            this.report_busy = false;
+            this.notice = result.err();
+            this.reload(cx);
+        });
+        cx.notify();
+    }
+
+    fn mine_range(&mut self, cx: &mut Context<Self>) {
+        let from = self.from_input.read(cx).value().to_string();
+        let to = self.to_input.read(cx).value().to_string();
+        let node = self.node_input.read(cx).value().trim().to_string();
+        self.report_write("mine_range", cx, move |fleet| {
+            use tod_store::improvement_runs::{ImportPaths, Kind, Op, Pass, Request};
+            let (from, to) = (date(&from)?, date(&to)?);
+            let nodes = (!node.is_empty()).then_some(node).into_iter().collect::<Vec<_>>();
+            let scope = fleet.read(|conn| tod_core::miner::scope(conn, from, to, &nodes, None, None))?;
+            let request = Request { kind: Kind::Mine, scope, passes: Pass::ALL.to_vec(),
+                miner_version: tod_core::miner::MINER_VERSION, budget_micros: 0, then_review: false,
+                imports: ImportPaths::default() };
+            let units = tod_core::miner::plan(&request);
+            fleet.interview("user", InterviewCommand::ImprovementRun(Op::Start { request, units }))?;
+            Ok(())
+        });
+    }
+
+    fn start_review(&mut self, cx: &mut Context<Self>) {
+        self.report_write("start_review", cx, |fleet| {
+            let settings = tod_store::TodSettings::load(&tod_store::TodPaths::at(fleet.paths().root()))?.process_review;
+            tod_core::process_review::match_patterns(fleet)?;
+            let (nodes, commands) = fleet.read(|conn| tod_core::process_review::prepare_manual_review(
+                conn, &settings, tod_store::outline::now_ms(),
+            ))?;
+            anyhow::ensure!(!nodes.is_empty(), "No eligible patterns or unsorted cases.");
+            fleet.interview("user", InterviewCommand::Batch { commands })?;
+            Ok(())
+        });
+    }
+
+    fn report_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        match self.tab {
+            Tab::Patterns => Some(Button::new("start-process-review").label("Start process review")
+                .disabled(self.report_busy).on_click(cx.listener(|this, _, _, cx| this.start_review(cx))).into_any_element()),
+            Tab::Runs => {
+                let field = |label: &'static str, input: &Entity<InputState>| {
+                    v_flex().flex_1().min_w_0().child(style::text_dense_label(div()).child(label))
+                        .child(Input::new(input))
+                };
+                Some(h_flex().gap_2().items_end()
+                    .child(field("From (UTC)", &self.from_input))
+                    .child(field("End date (exclusive, UTC)", &self.to_input))
+                    .child(field("Node", &self.node_input))
+                    .child(Button::new("mine-date-range").label("Mine a date range")
+                        .disabled(self.report_busy).on_click(cx.listener(|this, _, _, cx| this.mine_range(cx))))
+                    .into_any_element())
+            }
+            _ => None,
+        }
+    }
+
+    fn render_reports(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match &self.reports {
+            None => return style::empty_message(div()).child("Loading…").into_any_element(),
+            Some(Err(error)) => return style::text_error(div()).child(selectable_text("lifecycle-report-error", error.clone(), window, cx)).into_any_element(),
+            Some(Ok(_)) => {}
+        }
+        let host = self.host.clone();
+        let busy = self.report_busy;
+        v_flex().size_full().gap_2().children(self.report_controls(cx)).child(
+            div().flex_1().min_h_0().child(self.report_list.render(
+                "self-improvement-report-list", &self.host,
+                move |row, state, window, cx| {
+                    let handle = host.clone();
+                    let index = state.row_ix;
+                    let mut element = style::row(v_flex()).w_full().gap_1()
+                        .when(state.highlighted, style::highlighted)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| handle.push(Action::Select { row_ix: index }, cx))
+                        .child(selectable_text(format!("report-title-{}", state.key), row.title.clone(), window, cx))
+                        .child(selectable_text(format!("report-detail-{}", state.key), row.detail.clone(), window, cx));
+                    if let Some((run, status)) = &row.run
+                        && let Some((action, label)) = Self::run_action(status) {
+                        let run = *run;
+                        let resume = action == "resume_run";
+                        let control = host.clone();
+                        element = element.child(Button::new(format!("{action}-{run}")).label(label).compact().disabled(busy)
+                            .on_click(move |_, _, cx| control.push(Action::RunControl { run, resume }, cx)));
+                    }
+                    element.into_any_element()
+                },
+                window, cx,
+            ))
+        ).into_any_element()
     }
 
     fn render_lessons(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -756,30 +1050,6 @@ impl SelfImprovement {
                     cx,
                 )
             }
-        }
-    }
-
-    fn render_measures(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        match &self.load {
-            Load::Loaded(o) => {
-                // The same text `tod-cli lessons stats` prints, including what is not measured.
-                let text = o.stats.render().trim_end().to_string();
-                div()
-                    .id("self-improvement-measures-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .p(style::space::INSET)
-                    .font_family("monospace")
-                    .child(selectable_text("self-improvement-measures", text, window, cx))
-                    .into_any_element()
-            }
-            Load::Loading => {
-                style::empty_message(div()).p(style::space::INSET).child("Loading…").into_any_element()
-            }
-            Load::Failed(error) => style::text_error(div())
-                .p(style::space::INSET)
-                .child(selectable_text("self-improvement-measures-error", error.clone(), window, cx))
-                .into_any_element(),
         }
     }
 
@@ -870,7 +1140,7 @@ impl Render for SelfImprovement {
         self.drain_row_actions(window, cx);
         let body = match self.tab {
             Tab::Lessons => self.render_lessons(window, cx),
-            Tab::Measures => self.render_measures(window, cx),
+            _ => self.render_reports(window, cx),
         };
         let notice = self.notice.clone();
         let changes = self.render_changes(window, cx);
@@ -900,7 +1170,7 @@ impl Render for SelfImprovement {
             .child(div().flex_1().min_h_0().overflow_hidden().child(body))
             .children(changes)
             .child(style::text_dense_muted(div()).child(
-                "\u{2191}/\u{2193} navigate \u{b7} Enter opens the node \u{b7} D declines or reopens \u{b7} C shows an applied commit's changes \u{b7} M measures \u{b7} R refreshes",
+                "\u{2191}/\u{2193} navigate \u{b7} Enter opens the node \u{b7} D declines or reopens \u{b7} C shows an applied commit's changes \u{b7} M switches tabs \u{b7} R refreshes",
             ))
     }
 }
@@ -1021,7 +1291,7 @@ mod tests {
             .unwrap();
         let open_node: OpenNode = Rc::new(|_, _, _| {});
         let fleet_in = fleet.clone();
-        let (view, cx) = cx.add_window_view(move |_, cx| SelfImprovement::new(fleet_in, open_node, cx));
+        let (view, cx) = cx.add_window_view(move |window, cx| SelfImprovement::new(fleet_in, open_node, window, cx));
         view.update(cx, |this, cx| this.reload(cx));
         cx.run_until_parked();
 
@@ -1042,7 +1312,7 @@ mod tests {
         // A fresh view starts on the lesson, and D declines it.
         let fleet_in = fleet.clone();
         let open_node: OpenNode = Rc::new(|_, _, _| {});
-        let (view, cx) = cx.add_window_view(move |_, cx| SelfImprovement::new(fleet_in, open_node, cx));
+        let (view, cx) = cx.add_window_view(move |window, cx| SelfImprovement::new(fleet_in, open_node, window, cx));
         view.update(cx, |this, cx| this.reload(cx));
         cx.run_until_parked();
         view.update_in(cx, |this, window, cx| this.on_toggle_declined(&SelfImprovementToggleDeclined, window, cx));

@@ -88,25 +88,47 @@ impl Stamp {
     pub fn version(&self) -> Result<String> {
         // Dynamic blocks can appear, disappear or change size between nodes.
         // The ordered reusable parts identify what the process actually changed.
-        let identity: Vec<_> = self
-            .parts
-            .iter()
-            .filter_map(|part| {
-                part.hash
-                    .as_deref()
-                    .map(|hash| (&part.kind, &part.name, hash))
-            })
-            .collect();
-        let canonical = serde_json::to_vec(&(
-            "tod-context-v1",
+        version_hash(
             crate::platform_storage(self.launch.platform),
             &self.launch.model,
             &self.launch.effort,
-            &self.overlay_commit,
-            identity,
-        ))?;
-        Ok(format!("{:x}", Sha256::digest(canonical)))
+            self.overlay_commit.as_deref(),
+            &self.parts,
+        )
     }
+}
+
+fn version_hash(
+    platform: &str,
+    model: &str,
+    effort: &str,
+    overlay_commit: Option<&str>,
+    parts: &[Part],
+) -> Result<String> {
+    let identity: Vec<_> = parts
+        .iter()
+        .filter_map(|part| part.hash.as_deref().map(|hash| (&part.kind, &part.name, hash)))
+        .collect();
+    let canonical = serde_json::to_vec(&(
+        "tod-context-v1", platform, model, effort, overlay_commit, identity,
+    ))?;
+    Ok(format!("{:x}", Sha256::digest(canonical)))
+}
+
+pub(crate) fn verify_catalog_entry(conn: &Connection, version: &str) -> Result<()> {
+    let (platform, model, effort, overlay): (String, String, String, Option<String>) = conn
+        .query_row(
+            "SELECT platform, model, effort, overlay_commit FROM context_versions WHERE hash = ?1",
+            [version],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+    let parts = parts(conn, version)?;
+    ensure!(
+        parts.iter().all(|part| part.tokens >= 0)
+            && version_hash(&platform, &model, &effort, overlay.as_deref(), &parts)? == version,
+        "context catalog entry {version} does not match its manifest",
+    );
+    Ok(())
 }
 
 /// Record a dispatch and move the conversation's current pointer forward.

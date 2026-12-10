@@ -540,8 +540,24 @@ pub fn improvement_audit_triggers_sql() -> String {
     simple_id_triggers("improvement_audit_events")
 }
 
+pub fn overlay_proposal_triggers_sql() -> String {
+    simple_id_triggers("overlay_proposals")
+}
+
+pub fn overlay_review_triggers_sql() -> String {
+    node_keyed_triggers("overlay_reviews")
+}
+
 pub fn improvement_run_triggers_sql() -> String {
     optional_node_triggers("improvement_run_units")
+}
+
+pub fn urgent_lesson_triggers_sql() -> String {
+    simple_id_triggers("urgent_lesson_requests")
+}
+
+pub fn improvement_case_triggers_sql() -> String {
+    simple_id_triggers("improvement_cases")
 }
 
 pub fn improvement_change_triggers_sql() -> String {

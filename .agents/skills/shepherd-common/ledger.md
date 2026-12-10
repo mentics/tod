@@ -2,7 +2,9 @@
 
 Shared memory and coordination for parallel shepherds. A shepherd never keeps
 its own list of nodes: it asks the ledger what to look at, and tells the ledger
-what it concluded.
+what it concluded. The gap commands coordinate active fix assignments and
+wake blocked nodes on deploy. Use [gap reports](gap-report.md) to record the
+finding itself in tod Lessons.
 
 ```
 python3 -I .agents/skills/shepherd-common/scripts/ledger.py <data-root> <command> …

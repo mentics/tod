@@ -99,6 +99,8 @@ fn phase_label(phase: &str) -> &'static str {
         "incident" => "Incident investigation",
         "triage" => "Request triage",
         "process_review" => "Process review",
+        "attribution" => "Finding attribution",
+        "efficiency" => "Session efficiency",
         "planning" => "Planning",
         "implement" => "Implement",
         "verify" => "Verify",

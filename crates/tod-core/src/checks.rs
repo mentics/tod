@@ -64,15 +64,21 @@ const KIND_SCRIPT: &str = r#"for f in "$@"; do if [ -L "$f" ]; then printf 'L%s\
 
 /// What one repository's files look like: its `HEAD`, its diff against
 /// `HEAD`, and its untracked files' contents.
-fn repo_fingerprint(repo: &Workdir) -> Result<String> {
+fn repo_fingerprint(repo: &Workdir, overlay: &[String]) -> Result<String> {
     let mut hasher = Sha256::new();
     hasher.update(repo.git(&["rev-parse", "HEAD"]).with_context(|| format!("read HEAD in {repo}"))?);
-    let diff = repo.git_output(&["diff", "HEAD", "--binary", "--no-ext-diff"])?;
+    let excluded: Vec<_> = overlay.iter().map(|path| format!(":(top,exclude,literal){path}")).collect();
+    let mut diff_args = vec!["diff", "HEAD", "--binary", "--no-ext-diff"];
+    diff_args.push("--");
+    diff_args.extend(excluded.iter().map(String::as_str));
+    let diff = repo.git_output(&diff_args)?;
     anyhow::ensure!(diff.status.success(), "git diff failed in {repo}: {}", String::from_utf8_lossy(&diff.stderr).trim());
     hasher.update(&diff.stdout);
     let listed = repo.git_output(&["ls-files", "-o", "--exclude-standard", "-z"])?;
     anyhow::ensure!(listed.status.success(), "git ls-files failed in {repo}: {}", String::from_utf8_lossy(&listed.stderr).trim());
-    let files: Vec<&str> = listed.stdout.split(|b| *b == 0).filter(|f| !f.is_empty()).filter_map(|f| std::str::from_utf8(f).ok()).collect();
+    let files: Vec<&str> = listed.stdout.split(|b| *b == 0).filter(|f| !f.is_empty()).filter_map(|f| std::str::from_utf8(f).ok())
+        .filter(|path| !overlay.iter().any(|overlay_path| overlay_path == path))
+        .collect();
     for chunk in files.chunks(200) {
         // `git hash-object` follows a symlink and cannot read a directory, so
         // each path is classified first: a symlink counts as its target text
@@ -128,6 +134,7 @@ struct Tree {
     repos: Vec<(String, Workdir)>,
     fingerprints: std::cell::RefCell<std::collections::HashMap<usize, String>>,
     changes: std::cell::RefCell<std::collections::HashMap<usize, Changes>>,
+    overlay: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// What differs in one repository from where its branch left `origin`'s
@@ -147,7 +154,12 @@ impl Tree {
             let dir = cwd.join(&rel);
             repos.push((rel, dir));
         }
-        Ok(Self { repos, fingerprints: Default::default(), changes: Default::default() })
+        Ok(Self {
+            repos,
+            fingerprints: Default::default(),
+            changes: Default::default(),
+            overlay: tod_store::overlay::managed_paths(cwd)?,
+        })
     }
 
     /// The key naming the files' commits ([`tod_store::fleet::provision::heads_key`]:
@@ -164,10 +176,15 @@ impl Tree {
         if let Some(found) = self.fingerprints.borrow().get(&index) {
             return Ok(found.clone());
         }
-        let repo = &self.repos[index].1;
-        let fp = repo_fingerprint(repo)?;
+        let (rel, repo) = &self.repos[index];
+        let fp = repo_fingerprint(repo, self.overlay_paths(rel))?;
         self.fingerprints.borrow_mut().insert(index, fp.clone());
         Ok(fp)
+    }
+
+    fn overlay_paths(&self, rel: &str) -> &[String] {
+        let key = if rel.is_empty() { tod_store::overlay::PROJECT_ROOT } else { rel };
+        self.overlay.get(key).map(Vec::as_slice).unwrap_or_default()
     }
 
     fn fingerprint_all(&self) -> Result<String> {
@@ -206,6 +223,7 @@ impl Tree {
             format!("no origin/HEAD, origin/main or origin/master in {repo}: cannot tell what this branch changed")
         })?;
         let merge_base = repo.git(&["merge-base", &base, "HEAD"]).with_context(|| format!("find where this branch left {base} in {repo}"))?;
+        let overlay = self.overlay_paths(rel);
         let names = |args: &[&str]| -> Result<Vec<String>> {
             let out = repo.git_output(args)?;
             anyhow::ensure!(out.status.success(), "git {} failed in {repo}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim());
@@ -214,6 +232,7 @@ impl Tree {
                 .split(|b| *b == 0)
                 .filter(|f| !f.is_empty())
                 .filter_map(|f| std::str::from_utf8(f).ok())
+                .filter(|path| !overlay.iter().any(|overlay_path| overlay_path == path))
                 .map(|f| if rel.is_empty() { f.to_string() } else { format!("{rel}/{f}") })
                 .collect())
         };
@@ -1875,6 +1894,35 @@ mod tests {
     }
 
     #[test]
+    fn changing_applied_guidance_does_not_invalidate_checks() -> anyhow::Result<()> {
+        let root = tod_test_util::scratch_dir("tod-checks-overlay");
+        let checkout = root.join("repo");
+        std::fs::create_dir(&checkout)?;
+        let repo = Workdir::host(&checkout);
+        repo.git(&["init", "--initial-branch=main"])?;
+        std::fs::write(checkout.join("CLAUDE.md"), "Project guidance")?;
+        repo.git(&["add", "CLAUDE.md"])?;
+        repo.git(&["-c", "user.name=Test", "-c", "user.email=test@example.com",
+            "-c", "commit.gpgsign=false", "commit", "-m", "Fixture guidance"])?;
+        let before = fingerprint(&repo)?;
+        let overlay = tod_store::overlay::Overlay::create(&root, &tod_store::github::GithubRepo {
+            owner: "acme".into(), repo: "fixture".into(),
+        })?;
+        std::fs::write(overlay.path().join("CLAUDE.md"), "Overlay guidance")?;
+        std::fs::write(overlay.path().join("AGENTS.md"), "Codex guidance")?;
+        overlay.commit("Fixture overlay")?;
+        tod_store::overlay::apply(&overlay, &repo)?;
+        assert_eq!(fingerprint(&repo)?, before);
+        // An older Git or another UI can clear the skip-worktree bit.
+        repo.git(&["update-index", "--no-skip-worktree", "CLAUDE.md"])?;
+        assert!(repo.git(&["status", "--short"])?.contains("CLAUDE.md"));
+        assert_eq!(fingerprint(&repo)?, before);
+        std::fs::write(checkout.join("app.rs"), "New work")?;
+        assert_ne!(fingerprint(&repo)?, before);
+        Ok(())
+    }
+
+    #[test]
     fn the_fingerprint_changes_with_committed_uncommitted_and_untracked_files() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = Workdir::host(dir.path());
@@ -1916,14 +1964,14 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         Workdir::host(&nested).git(&["init", "-q"]).unwrap();
         std::fs::write(rootfs.join("usr/bin/tool"), "one").unwrap();
-        let before = repo_fingerprint(&sub_at).unwrap();
-        assert_eq!(before, repo_fingerprint(&sub_at).unwrap());
+        let before = repo_fingerprint(&sub_at, &[]).unwrap();
+        assert_eq!(before, repo_fingerprint(&sub_at, &[]).unwrap());
         std::fs::remove_file(rootfs.join("bin")).unwrap();
         std::os::unix::fs::symlink("usr/sbin", rootfs.join("bin")).unwrap();
-        let retargeted = repo_fingerprint(&sub_at).unwrap();
+        let retargeted = repo_fingerprint(&sub_at, &[]).unwrap();
         assert_ne!(before, retargeted, "a symlink's target counts");
         std::fs::write(rootfs.join("usr/bin/tool"), "two").unwrap();
-        assert_ne!(retargeted, repo_fingerprint(&sub_at).unwrap(), "a regular file under it still counts");
+        assert_ne!(retargeted, repo_fingerprint(&sub_at, &[]).unwrap(), "a regular file under it still counts");
     }
 
     fn commit(cwd: &Workdir, message: &str) {

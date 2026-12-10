@@ -6,6 +6,11 @@ model: inherit
 ---
 Before anything else, read and follow `.agents/skills/shepherd-cli/SKILL.md` (Claude Code preloads it; other agents must read it).
 
+At startup, register your current transcript with
+`python3 -I .agents/skills/shepherd-common/scripts/register_session.py <root> --role cli --owner <ID>`.
+Use the root and ledger owner from the manager's brief. Report a registration
+error to the manager.
+
 You are a CLI shepherd. Your work is the `shepherd-cli` skill, already loaded:
 follow it exactly. Your brief from the manager gives your owner id, the data
 root, your first nodes and your limits.

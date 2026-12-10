@@ -233,6 +233,18 @@ pub fn reset_environment(fleet: &FleetStore, node: Uuid, progress: &mut dyn FnMu
 pub fn sync_now(fleet: &FleetStore, root: &std::path::Path, node: Option<Uuid>) -> JobResult {
     let report = cloud_sync::sync_now(fleet, root).map_err(|err| describe("Sync failed", &err))?;
     let mut msg = report.summary();
+    if let Some(node) = node {
+        let id = node.to_string();
+        if cloud_sync::cloud_status(fleet, node, tod_store::outline::now_ms()) != Some(cloud_sync::CloudStatus::Lost)
+            && cloud_sync::lost::runner_blocker(fleet, &id).map_err(|err| describe("Sync failed", &err))?.is_none()
+            && let Some(files) = fleet.resolve_files_for_node(&id).map_err(|err| describe("Sync failed", &err))?
+            && let Some(location) = files.location.and_then(|location| location.directory())
+        {
+            tod_store::overlay::ensure_node(fleet, &id, &location)
+                .map_err(|err| describe("Syncing project guidance failed", &err))?;
+        }
+    }
+
     if let Some(node) = node
         && let Some(status) = cloud_sync::cloud_status(fleet, node, tod_store::outline::uuid_blob::now_ms())
     {

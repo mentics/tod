@@ -4,6 +4,7 @@
 //! process review and `tod-cli lessons` use.
 
 use super::*;
+use anyhow::{Context, ensure};
 
 /// Where lessons that belong to tod's own triage brief guidance point.
 pub const TARGET_TRIAGE_BRIEF: &str = "triage brief guidance (crates/tod/media/context/surface/triage.md)";
@@ -581,6 +582,8 @@ pub enum Op {
         #[serde(default)]
         target: String,
     },
+    /// A shepherd's explicit gap report, keyed to the live gap occurrence.
+    AddShepherdGap { node: Uuid, text: String, target: String, key: String },
     /// The user flagged a request as confusing with **This is confusing**, and
     /// no triage session read it to explain itself: a lesson (source `user`,
     /// category `brief_unclear`) linked to the request and the conversation
@@ -659,6 +662,19 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                     ..Default::default()
                 },
             )?;
+            Ok(serde_json::json!({ "id": lesson.id }))
+        }
+        Op::AddShepherdGap { node, text, target, key } => {
+            ensure!(actor == crate::interview::ACTOR_USER, "only the operator records a shepherd gap");
+            ensure!(!key.trim().is_empty() && !target.trim().is_empty() && !text.trim().is_empty(),
+                "a shepherd gap needs a stable key, target, and summary");
+            let event = format!("shepherd-gap:{node}:{key}");
+            let lesson = record_once(conn, &NewLesson {
+                node_id: *node, source: SOURCE_SHEPHERD.into(),
+                category: CATEGORY_APP_SHOULD_HANDLE.into(), target: target.clone(), summary: text.clone(),
+                attribution: Attribution { cause: Some("shepherd_gap".into()), ..Default::default() },
+                ..Default::default()
+            }, &event)?.or(by_event(conn, &event)?).context("the shepherd gap could not be recorded")?;
             Ok(serde_json::json!({ "id": lesson.id }))
         }
         Op::FlagRequest { decision, remark } => {

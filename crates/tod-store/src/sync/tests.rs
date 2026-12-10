@@ -858,10 +858,77 @@ fn attribution_and_misses_sync_with_their_lesson() {
             lens: Some("correctness".into()), cause: "shallow_review".into(),
         };
         assert!(misses::record(&conn, lesson.id, &miss).unwrap());
+        let row_id: String = conn
+            .query_row(
+                "SELECT row_id FROM journey_changes WHERE tbl = 'lesson_misses' AND op = 'insert'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let row = crate::journey_rows::fetch_row(&conn, "lesson_misses", &row_id)
+            .unwrap()
+            .expect("journey resolves the recorded review miss");
+        assert_eq!(row["cause"], miss.cause);
         (lesson, miss)
     };
     sync(&mut source, &mut target);
     let conn = target.conn();
     assert_eq!(lessons::get(&conn, lesson.id).unwrap().unwrap(), lesson);
     assert_eq!(misses::list(&conn, lesson.id).unwrap(), [miss]);
+}
+
+
+#[test]
+fn confined_context_catalog_requires_an_owned_turn_and_preserves_the_first_sample() {
+    use crate::context_versions::{self, Part, Stamp};
+    use crate::conversation::{ConversationRepo, Focus, ProtocolKind, TurnRole};
+    use tod_agent::{AgentLaunchOptions, AgentPlatform};
+
+    let (mut source, mut target) = pair();
+    let node = create_node(&source, None, "Opening context");
+    sync(&mut source, &mut target);
+    let mut receiver = target.conn();
+    let sender = source.conn();
+    let cursor = last_seq(&sender).unwrap();
+    let conversation = Uuid::new_v4();
+    let repo = ConversationRepo::new(&sender);
+    repo.create_with_id(conversation, Focus::Node(node), ProtocolKind::Phase, None, None, None)
+        .unwrap();
+    let seq = repo.append_turn(conversation, TurnRole::User, "Review this.").unwrap().seq;
+    let stamp = Stamp {
+        phase: "review".into(),
+        launch: AgentLaunchOptions::for_platform(AgentPlatform::Claude),
+        overlay_commit: None,
+        parts: vec![Part {
+            kind: "bundle".into(),
+            name: "review".into(),
+            hash: Some("fixture-content".into()),
+            tokens: 31,
+            grown_guidance: true,
+        }],
+        tokens: 31,
+    };
+    let version = context_versions::record(&sender, conversation, seq, &stamp).unwrap();
+    let changes = export_changes(&sender, cursor).unwrap();
+    let catalog_only: Vec<_> = changes.iter()
+        .filter(|change| context_versions::CATALOG_TABLES.contains(&change.table.as_str()))
+        .cloned()
+        .collect();
+    let error = apply_changes_confined(&mut receiver, &catalog_only, "worker", node).unwrap_err();
+    assert!(error.to_string().contains("unreferenced context catalog entry"));
+
+    let mut changed = changes.clone();
+    let part = changed.iter_mut().find(|change| change.table == "context_version_parts").unwrap();
+    part.after.as_mut().unwrap().insert("hash".into(), SqlValue::Text("wrong hash".into()));
+    let error = apply_changes_confined(&mut receiver, &changed, "worker", node).unwrap_err();
+    assert!(error.to_string().contains("does not match its manifest"));
+    assert!(context_versions::parts(&receiver, &version).unwrap().is_empty());
+
+    let report = apply_changes_confined(&mut receiver, &changes, "worker", node).unwrap();
+    assert_eq!(report.rejected, 0);
+    assert_eq!(context_versions::current(&receiver, conversation).unwrap(), Some(version.clone()));
+    let part = changed.iter_mut().find(|change| change.table == "context_version_parts").unwrap();
+    part.after.as_mut().unwrap().insert("tokens".into(), SqlValue::Integer(99));
+    apply_changes_confined(&mut receiver, &changed, "worker", node).unwrap();
+    assert_eq!(context_versions::parts(&receiver, &version).unwrap(), stamp.parts);
 }

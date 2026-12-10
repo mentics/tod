@@ -436,6 +436,87 @@ fn the_opening_context_is_recorded_as_sent() {
 }
 
 #[test]
+fn a_fresh_session_stamps_applied_project_guidance_without_refreshing_a_continuation() -> anyhow::Result<()> {
+    use tod_store::fleet::{FilesLocation, FilesPlace, FleetMutation, Workdir};
+    use tod_store::outline::Capability;
+
+    let fx = fixture();
+    let project_path = fx.root.join("project");
+    std::fs::create_dir(&project_path)?;
+    let project = Workdir::host(&project_path);
+    project.git(&["init", "--initial-branch=main"])?;
+    std::fs::write(project_path.join("CLAUDE.md"), "Project guidance")?;
+    project.git(&["add", "CLAUDE.md"])?;
+    project.git(&["-c", "user.name=Test", "-c", "user.email=test@example.com",
+        "-c", "commit.gpgsign=false", "commit", "-m", "Fixture"])?;
+    project.git(&["remote", "add", "origin", "https://github.com/acme/fixture.git"])?;
+    let location = fx.root.join("worktree");
+    project.git(&["worktree", "add", "-b", "fixture", location.to_str().unwrap()])?;
+    let overlay = tod_store::overlay::seed(&fx.root, &project, None)?;
+    std::fs::write(overlay.path().join("CLAUDE.md"), "First overlay guidance")?;
+    let first = overlay.commit("First overlay")?;
+
+    let node = fx.node.to_string();
+    fx.outline(OutlineMutation::EnableCapabilities {
+        node_id: fx.node,
+        capabilities: vec![Capability::Files],
+    });
+    let place_id = Uuid::new_v4().to_string();
+    let repo = project_path.to_string_lossy().into_owned();
+    fx.fleet.enqueue(FleetMutation::SaveFilesPlace {
+        place: FilesPlace {
+            id: place_id.clone(), name: "Overlay fixture".into(), repo: Some(repo.clone()),
+            use_worktree: true, ..Default::default()
+        },
+    })?;
+    fx.fleet.enqueue(FleetMutation::SetNodeFilesPlace { node_id: node.clone(), place_id: Some(place_id) })?;
+    fx.fleet.writer().flush()?;
+    fx.fleet.reload_if_stale()?;
+    let files = fx.fleet.resolve_files_for_node(&node)?.unwrap();
+    fx.fleet.enqueue(FleetMutation::RecordFilesLocation {
+        location: FilesLocation {
+            node_id: node.clone(), source_node_id: node, recipe: files.recipe_key(), repo: Some(repo),
+            container: None, worktree_path: Some(location.to_string_lossy().into_owned()),
+            worktree_lease_id: None, worktree_lease_holder: None, sandbox: None,
+            created_at: tod_store::outline::now_ms(),
+        },
+    })?;
+    fx.fleet.writer().flush()?;
+    fx.fleet.reload_if_stale()?;
+    let stamped = |id| {
+        fx.fleet.read(|conn| {
+            let version = tod_store::context_versions::opening_version(conn, id)?.unwrap();
+            Ok(conn.query_row("SELECT overlay_commit FROM context_versions WHERE hash = ?1", [version],
+                |row| row.get::<_, String>(0))?)
+        })
+    };
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let mut driver = ConversationDriver::new(config(&fx, 100_000), Focus::Node(fx.node), ProtocolKind::Outline);
+    say(&mut driver, &fx, &mut agent, "hello");
+    assert_eq!(stamped(driver.conversation_id().unwrap())?, first);
+    assert_eq!(std::fs::read_to_string(location.join("CLAUDE.md"))?, "First overlay guidance");
+
+    std::fs::write(overlay.path().join("CLAUDE.md"), "Second overlay guidance")?;
+    let second = overlay.commit("Second overlay")?;
+    say(&mut driver, &fx, &mut agent, "continue");
+    assert_eq!(std::fs::read_to_string(location.join("CLAUDE.md"))?, "First overlay guidance");
+
+    let mut next = ConversationDriver::new(config(&fx, 100_000), Focus::Node(fx.node), ProtocolKind::Outline);
+    say(&mut next, &fx, &mut agent, "new session");
+    assert_eq!(stamped(next.conversation_id().unwrap())?, second);
+    assert_eq!(std::fs::read_to_string(location.join("CLAUDE.md"))?, "Second overlay guidance");
+
+    let worktree = Workdir::host(&location);
+    std::fs::write(location.join("app.rs"), "Ordinary work")?;
+    worktree.git(&["add", "-A"])?;
+    assert_eq!(worktree.git(&["diff", "--cached", "--name-only"])?, "app.rs");
+    worktree.git(&["-c", "user.name=Test", "-c", "user.email=test@example.com",
+        "-c", "commit.gpgsign=false", "commit", "-m", "Fixture work"])?;
+    assert_eq!(worktree.git(&["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])?, "app.rs");
+    Ok(())
+}
+
+#[test]
 fn a_fresh_session_opens_with_what_the_user_answered_on_the_node() {
     use tod_store::decisions::{DecisionRepo, NewDecision};
     let fx = fixture();

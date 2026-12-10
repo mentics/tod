@@ -301,6 +301,7 @@ fn every_mutation() -> Vec<(M, Option<ActionKind>)> {
                 node_id: id(),
                 place_id: None,
                 branch: None,
+                agent_docs: None,
             },
             Some(Edit),
         ),

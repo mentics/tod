@@ -54,7 +54,8 @@ and reports.
 ## Start
 
 1. The root is the `data_root` in `install.toml` (read it, never write it).
-2. Read the config and apply the arguments' overrides.
+2. Run `python3 -I .agents/skills/shepherd-common/scripts/register_session.py <root> --role manager`
+   and report a registration error. Read the config and apply the arguments' overrides.
 3. **Scope.** Items in the arguments (a ticket, slug, UUID, or a parent for
    every node under it with Lifecycle) go in with `L scope add <item>…`. An
    item that matches nothing is an error to report. Scope rules persist: with
@@ -90,7 +91,9 @@ After every sync:
    context serves all its nodes), then launch it in the background:
    `Agent(subagent_type: "cli-shepherd" | "ui-shepherd", run_in_background: true, …)`.
    Pass `model`/`effort` only when the config differs from the agent's own
-   defaults (Sonnet, medium). The brief gives: owner id, root, claimed nodes,
+   defaults (Sonnet, medium). Put `Shepherd owner: <ID>` on its own line in
+   the brief so the worker can register the exact transcript. The brief
+   also gives the root, claimed nodes,
    `nodes_per_shepherd`, `linger_minutes`, `max_visits_per_shepherd`, and for
    the UI shepherd the socket port and window size.
 4. The UI shepherd gets nodes where the GUI gets real use first: a pending
@@ -102,7 +105,7 @@ shepherds' own. A deploy or a first dispatch makes many nodes due at once, and
 shepherds resuming them all start that many runs together. So the brief gives
 every shepherd `max_running_nodes`, `burn_stop_m` and `burn_stop_reviews`
 (shepherd-cli, "Cost"), and you run
-`python3 -I .agents/skills/shepherd-common/scripts/burn.py <root> --hours 6`
+`TOD_OPERATOR=shepherd tod-cli --data-root <root> stats burn --hours 6`
 at Start, after each deploy and in each report. A user asking to be
 "efficient" or to limit iterations means these limits, not shorter shepherds:
 never tell a shepherd to retire after one pass (each start re-reads its skills
@@ -121,8 +124,8 @@ When a shepherd returns:
 - a node it marked `parked` on a request only the user can answer: make a
   brief with the `node-request-brief` skill and give the user its link
   (once per request);
-- add what it says the skill should have told it to "Lessons from runs" in
-  `.agents/skills/review-shepherd-runs/reviews.md`;
+- file what the worker says its skill should have told it as a lesson
+  using the instructions under "Lessons for the skills";
 - sync and dispatch again.
 
 ## Gaps and fixes
@@ -164,8 +167,8 @@ shepherd that reported it.
 - A change to another repository goes on a branch and waits for the user's
   OK to push and open a PR.
 - A gap you learn of yourself (from a fixer, a deploy, the user) goes in with
-  `L gap report --owner manager --signature … --summary …` (`--node` when
-  one shows it). A new gap whose reply has `closed_before` means an earlier
+  the [gap reporting flow](../shepherd-common/gap-report.md). A new gap
+  whose reply has `closed_before` means an earlier
   fix didn't hold: give its fixer that commit.
 
 ## Deploy, with the shepherds drained
@@ -282,9 +285,18 @@ the user. Read it and `L owners` first after a compaction.
 
 ## Lessons for the skills
 
-When you learn something these skills should have told you, don't edit them
-mid-run (that would retire every shepherd): add it under "Lessons from runs"
-in `.agents/skills/review-shepherd-runs/reviews.md`.
+File guidance findings as lessons for the affected node, or use the process
+review parent for a run-wide finding. Set `--target` to the skill or agent file.
+Use the current session ID and the evidence timestamp in `--key` so retries
+reuse the same lesson. Include the action, the evidence, and what the guidance
+should have said. Save edits for a process review because changing a skill
+mid-run retires its shepherds.
+
+```sh
+TOD_OPERATOR=shepherd tod-cli --data-root "$ROOT" lessons add --node "$NODE" \
+  --source shepherd --key "$SESSION:$EVIDENCE_TIMESTAMP" \
+  --target "$SKILL_PATH" --text "$FINDING"
+```
 
 ## Report
 
@@ -293,8 +305,10 @@ When the user asks, and at the end:
 - each node's state and verdict (`L status`);
 - open gaps and what is still open (`L gap list`), and gaps that came back
   (`recurrence`);
-- usage: `burn.py` total by model and its top nodes, and whether the nodes'
-  agents or the shepherds, fixers and verifiers spent more;
+- lifecycle usage by model and top nodes from `stats burn`, and usage
+  by shepherd, fixer, and verifier role from `stats usage` using this run's
+  manager transcript as the input. Both commands use
+  `TOD_OPERATOR=shepherd tod-cli --data-root <root>`;
 - churn: shepherds started, visits, empty visits (`L owners` for running
   ones, `L history --event owner_gone --since-hours <run length>` for the
   rest).

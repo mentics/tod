@@ -148,9 +148,12 @@ tod-cli stats [<NODE>] [--section <NAME>] [--since <DURATION>]
 ```
 
 Read-only. One report from what tod already keeps, with a section per question
-(`--section cost|review|pr-draft|requests|stops|sandbox|git-retries`): per node and phase
-sessions, agent turns, tool calls and wall time; the review loop (rounds,
-findings, clean rounds, reopened findings, rejected/declined ratio); the PR
+(`--section cost|review|measures|pr-draft|requests|stops|sandbox|git-retries|stop-mismatch`).
+It reports sessions, agent turns, tool calls and wall time by node and phase.
+The review section covers rounds, findings, clean rounds, reopened findings,
+and rejected or declined findings. The measures section reports first-pass
+clearance, findings, send-backs, tokens, and turns by phase, platform, and
+context version. The PR
 loop (PR agent sessions, draft review rounds, threads posted, pushes, CI
 failures); requests (count, wait, answered with an offered option or carry-on
 words, about tod's setup); runs stopped now by reason; sandbox locations made,
@@ -164,6 +167,13 @@ what tod does not keep (tokens, a review bot's findings, stop history, setup
 time): read them before concluding anything from a zero. Use it to see where
 cost goes and which loops do not converge before choosing a gap to fix, and to
 measure a fix after it is deployed.
+
+For a shepherd-run usage report, pass its manager transcript to
+`stats usage <TRANSCRIPT>`. The report includes totals, roles, and models
+from that transcript and its workers. `stats burn --hours <HOURS>` reports
+lifecycle spend and the number of nodes currently running. Use `--nodes`
+with a comma-separated list of slugs to narrow spend, and set `--stop-m` and
+`--stop-reviews` to the limits in the shepherd brief.
 
 ## Checking your work
 

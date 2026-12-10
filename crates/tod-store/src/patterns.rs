@@ -325,6 +325,7 @@ pub(crate) fn attach(conn: &Connection, lesson: Uuid, pattern: Uuid) -> Result<(
         ],
     )?;
     refresh(conn, pattern)?;
+    crate::watch::reopen(conn, &before, pattern)?;
     if let Some(old) = before.pattern_id {
         refresh(conn, old)?;
     }

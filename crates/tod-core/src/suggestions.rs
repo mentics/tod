@@ -139,6 +139,18 @@ pub fn team_ticket(fleet: &FleetStore, node: Uuid) -> anyhow::Result<Option<Stri
     Ok(None)
 }
 
+/// Resolves a suggestion from the task panel. A guidance proposal is a
+/// local lifecycle task, so only ordinary follow-ups go to Linear.
+pub fn accept_from_panel(fleet: &FleetStore, id: Uuid, by: &str) -> anyhow::Result<()> {
+    if fleet.read(|conn| tod_store::overlay::upstream::get(conn, id))?.is_some() {
+        anyhow::ensure!(by == tod_store::interview::ACTOR_USER, "only the operator accepts project guidance");
+        crate::overlay_upstream::accept(fleet, id)?;
+    } else {
+        accept(fleet, id, by)?;
+    }
+    Ok(())
+}
+
 /// Accepts a suggestion: creates the ticket exactly as written, then records
 /// it (and who accepted) on the suggestion. Blocks (Linear): off the UI thread.
 pub fn accept(fleet: &FleetStore, id: Uuid, by: &str) -> anyhow::Result<CreatedIssue> {

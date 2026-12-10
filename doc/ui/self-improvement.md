@@ -4,7 +4,7 @@ Design: `doc/requests/design.md` 11.4. Loop: `doc/lifecycle/self-improvement.md`
 
 A dialog opened from the status bar's **Lessons** button, like the incidents
 dialog. Code: `crates/tod-ui/src/views/self_improvement.rs`; what it shows is
-`tod_core::self_improvement::load`, one store read off the UI thread.
+`tod_core::self_improvement` and its lifecycle report projections, read off the UI thread.
 
 ## Lessons tab
 
@@ -34,11 +34,19 @@ is shown above the list, never dropped. Each action records a journey
 `UserAction` (surface `self_improvement`) on the lesson's node with the row's
 actions as the `Presented` snapshot.
 
-## Measures tab
+## Lifecycle tabs
 
-`tod_store::lesson_stats::compute(conn, None).render()`: the text
-`tod-cli lessons stats` prints (requests, who settled them, triage rates, time
-to answer, cost, incidents, send-backs, lessons, and what is not measured).
+| Tab | Shows or does |
+| --- | --- |
+| Patterns | Rank, target, status, and recent cases and cost. **Start process review** opens a local review of eligible evidence. |
+| Changes | The ledger, expected effect, replay result, and each platform's watch verdict. |
+| Budget | The latest opening by phase and platform, part sizes where available, and the configured guidance maximum. |
+| Measures | Review outcomes, usage, and send-backs by phase, platform, and context version, alongside lesson measures. |
+| Runs | Mining progress and spending. **Mine a date range** queues an explicit UTC range with a zero model budget and an optional node filter. Stop and Resume keep the same job ID. |
 
-Keys: Up/Down/PageUp/PageDown/Home/End move, Left/Right fold a section, M
-switches tab, R reloads, Escape closes the dialog.
+These tabs use the item-list component and selectable report text. The
+Runs tab refreshes active jobs while visible. Tab changes and commands
+carry the available controls in their journey `Presented` snapshot.
+
+Keys: Up/Down/PageUp/PageDown/Home/End move, Left/Right fold a lesson
+section, M switches tabs, R reloads, Escape closes the dialog.

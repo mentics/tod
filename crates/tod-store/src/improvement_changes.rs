@@ -472,6 +472,126 @@ pub fn get(conn: &Connection, id: Uuid) -> Result<Option<Change>> {
         .optional()?)
 }
 
+/// Only live ledger changes with an observed merge can enter the watch.
+pub fn awaiting_watch(conn: &Connection) -> Result<Vec<(Change, i64)>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {COLUMNS}, (SELECT MIN(t.at) FROM node_timeline t
+            WHERE t.node_id = improvement_changes.node_id AND t.kind = 'phase'
+              AND t.phase = 'merged' AND (
+                  t.at >= improvement_changes.created_at OR EXISTS (
+                      SELECT 1 FROM overlay_reviews o
+                      WHERE o.node_id = t.node_id AND o.applied_commit = improvement_changes.commit_sha
+                  )
+              )) AS merged_at
+         FROM improvement_changes
+         WHERE verdict IS NULL AND stronger_ruled_out != ?1 AND merged_at IS NOT NULL
+         ORDER BY merged_at, id",
+    ))?;
+    Ok(statement
+        .query_map([ARCHIVED_REASON], |row| Ok((decode(row)?, row.get(16)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplayCheck {
+    pub fingerprint: String,
+    pub clear: bool,
+    pub detail: String,
+    pub comparisons: serde_json::Value,
+}
+
+pub(crate) fn ensure_replay(conn: &Connection) -> Result<()> {
+    let exists = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('improvement_changes') WHERE name = 'replay')",
+        [], |row| row.get::<_, bool>(0),
+    )?;
+    if !exists {
+        conn.execute_batch("ALTER TABLE improvement_changes ADD COLUMN replay TEXT")?;
+    }
+    Ok(())
+}
+
+pub fn replay_check(conn: &Connection, id: Uuid) -> Result<Option<ReplayCheck>> {
+    let saved = conn.query_row(
+        "SELECT replay FROM improvement_changes WHERE id = ?1",
+        [uuid_to_blob(id)], |row| row.get::<_, Option<String>>(0),
+    ).optional()?.flatten();
+    saved.map(|text| serde_json::from_str(&text).map_err(Into::into)).transpose()
+}
+
+pub(crate) fn record_replay(conn: &Connection, node: Uuid, ids: &[Uuid], check: &ReplayCheck) -> Result<()> {
+    let replay = serde_json::to_string(check)?;
+    for id in ids {
+        let changed = conn.execute(
+            "UPDATE improvement_changes SET replay = ?3 WHERE node_id = ?1 AND id = ?2",
+            params![uuid_to_blob(node), uuid_to_blob(*id), replay],
+        )?;
+        ensure!(changed == 1, "the replay change {id} does not belong to {node}");
+    }
+    Ok(())
+}
+
+pub fn reclaimable(conn: &Connection) -> Result<Vec<Change>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM improvement_changes c
+         WHERE verdict = 'no_effect' AND (tokens_delta > 0 OR rules_delta > 0)
+           AND NOT EXISTS (SELECT 1 FROM improvement_changes later
+                WHERE later.target = c.target AND later.created_at > c.created_at
+                  AND later.verdict = 'confirmed')
+         ORDER BY tokens_delta DESC, rules_delta DESC, created_at DESC LIMIT 10",
+    ))?;
+    Ok(statement.query_map([], decode)?.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn apply_watch_effects(conn: &Connection, change: &Change, verdict: &str, at: i64) -> Result<()> {
+    let status = match verdict {
+        "confirmed" => crate::patterns::RESOLVED,
+        "regressed" | "no_effect" => crate::patterns::OPEN,
+        _ => anyhow::bail!("unknown watch verdict {verdict:?}"),
+    };
+    conn.execute(
+        "UPDATE improvement_patterns SET status = ?2, updated_at = ?3
+         WHERE id = ?1 AND status IN ('open', 'resolved') AND status != ?2",
+        params![uuid_to_blob(change.draft.pattern), status, at],
+    )?;
+    if verdict == "regressed" {
+        let lesson = crate::lessons::NewLesson {
+            node_id: change.draft.run,
+            source: crate::lessons::SOURCE_WATCH.into(),
+            category: crate::lessons::CATEGORY_APP_SHOULD_HANDLE.into(),
+            target: change.draft.target.clone(),
+            summary: format!(
+                "Propose reverting commit {}: improvement change {} regressed in the watch.",
+                change.draft.commit, change.id,
+            ),
+            attribution: crate::lessons::Attribution {
+                urgent: true,
+                cause: Some("watch_regression".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        crate::lessons::record_once(conn, &lesson, &format!("watch:revert:{}", change.id))?;
+    }
+    Ok(())
+}
+
+pub fn recent(conn: &Connection, target: Option<&str>, limit: usize) -> Result<Vec<Change>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM improvement_changes WHERE (?1 IS NULL OR target = ?1)
+         ORDER BY created_at DESC, id DESC LIMIT ?2"
+    ))?;
+    Ok(statement.query_map(params![target, limit], decode)?.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn watch_counts(conn: &Connection) -> Result<std::collections::BTreeMap<String, usize>> {
+    let mut statement = conn.prepare(
+        "SELECT COALESCE(verdict, 'pending'), COUNT(*) FROM improvement_changes GROUP BY verdict"
+    )?;
+    Ok(statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn for_run(conn: &Connection, run: Uuid) -> Result<Vec<Change>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM improvement_changes WHERE node_id = ?1 ORDER BY created_at, id"

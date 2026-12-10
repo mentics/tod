@@ -42,9 +42,11 @@ pub const SOURCE_OUTSIDE: &str = "outside";
 pub const SOURCE_EFFICIENCY: &str = "efficiency";
 pub const SOURCE_SHEPHERD: &str = "shepherd";
 pub const SOURCE_AUDIT: &str = "audit";
-pub const SOURCES: [&str; 10] = [
+pub const SOURCE_OVERLAY: &str = "overlay";
+pub const SOURCE_WATCH: &str = "watch";
+pub const SOURCES: [&str; 12] = [
     SOURCE_TRIAGE, SOURCE_SEND_BACK, SOURCE_INCIDENT, SOURCE_LADDER, SOURCE_USER,
-    SOURCE_REVIEW, SOURCE_OUTSIDE, SOURCE_EFFICIENCY, SOURCE_SHEPHERD, SOURCE_AUDIT,
+    SOURCE_REVIEW, SOURCE_OUTSIDE, SOURCE_EFFICIENCY, SOURCE_SHEPHERD, SOURCE_AUDIT, SOURCE_OVERLAY, SOURCE_WATCH,
 ];
 
 /// The asker could have decided this itself.

@@ -23,7 +23,7 @@ COMMANDS:
     enable  <NODE> <CAP>...
     disable <NODE> <CAP>
     set     <NODE> agent [--platform claude|codex|cursor|google] [--model <TEXT>] [--effort <TEXT>]
-    set     <NODE> files [--location <NAME|ID>] [--branch <TEXT>]
+    set     <NODE> files [--location <NAME|ID>] [--branch <TEXT>] [--agent-docs overlay|project]
     set     <NODE> ticket [--ticket <ID>] [--pr <URL>]...
     set     <NODE> tags (--tags <A,B,..> | --add <TAG> | --remove <TAG>)
     set     <NODE> generator --source <TYPE> --config <JSON>
@@ -420,10 +420,15 @@ fn set(inv: &Invocation, node: Uuid, args: &Args) -> anyhow::Result<String> {
                     Some(place.id)
                 }
             };
+            let agent_docs = args.get("--agent-docs").map(str::parse).transpose()?;
+            if agent_docs.is_some() {
+                crate::operator::refuse_agent_session("changing the project's agent docs mode", &crate::operator::process_env)?;
+            }
             OutlineMutation::SetNodeFiles {
                 node_id: node,
                 place_id,
                 branch: merged(args, "--branch", s.branch),
+                agent_docs,
             }
         }
         Capability::Ticket => {

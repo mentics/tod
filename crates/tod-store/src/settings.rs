@@ -230,15 +230,17 @@ impl ProcessBudget {
 pub struct OverlayReviewSettings {
     pub follow_every_hours: u32,
     pub upstream_review_days: u32,
+    pub upstream_min_effect_percent: u32,
 }
 
 impl Default for OverlayReviewSettings {
     fn default() -> Self {
-        Self { follow_every_hours: 24, upstream_review_days: 30 }
+        Self { follow_every_hours: 24, upstream_review_days: 30, upstream_min_effect_percent: 30 }
     }
 }
 
 const fn default_watch_nodes() -> u32 { 10 }
+const fn default_watch_change_percent() -> u32 { 20 }
 
 /// `process_review` in `tod.yml`. The review runs only when `parent` names a
 /// node: its output is a node per run under it.
@@ -269,6 +271,12 @@ pub struct ProcessReviewSettings {
     pub budget: ProcessBudget,
     #[serde(default = "default_watch_nodes")]
     pub watch_nodes: u32,
+    #[serde(default = "default_watch_change_percent")]
+    pub watch_change_percent: u32,
+    #[serde(default)]
+    pub replay_sources: std::collections::BTreeMap<String, std::path::PathBuf>,
+    #[serde(default)]
+    pub replay_image: Option<String>,
     /// The legacy top-level setting applies if this key is omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attribution: Option<AttributionSettings>,
@@ -290,6 +298,9 @@ impl Default for ProcessReviewSettings {
             max_patterns: default_pattern_limit(),
             budget: ProcessBudget::default(),
             watch_nodes: default_watch_nodes(),
+            watch_change_percent: default_watch_change_percent(),
+            replay_sources: Default::default(),
+            replay_image: None,
             attribution: None,
             overlay: OverlayReviewSettings::default(),
             efficiency: EfficiencySettings::default(),
@@ -301,10 +312,13 @@ impl ProcessReviewSettings {
     pub fn validate(&self) -> Result<()> {
         self.budget.validate()?;
         anyhow::ensure!(self.watch_nodes > 0, "process_review.watch_nodes must be positive");
+        anyhow::ensure!((1..=100).contains(&self.watch_change_percent), "process_review.watch_change_percent must be in 1..=100");
         anyhow::ensure!(self.attribution.as_ref().is_none_or(|settings| settings.max_findings > 0),
             "process_review.attribution.max_findings must be at least one");
         anyhow::ensure!(self.overlay.follow_every_hours > 0 && self.overlay.upstream_review_days > 0,
             "process_review.overlay intervals must be positive");
+        anyhow::ensure!((1..=100).contains(&self.overlay.upstream_min_effect_percent),
+            "process_review.overlay.upstream_min_effect_percent must be in 1..=100");
         if self.project_parent.is_some() && self.parent.is_none() {
             bail!("process_review.project_parent needs process_review.parent");
         }
