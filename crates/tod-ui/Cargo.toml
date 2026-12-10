@@ -66,8 +66,10 @@ tempfile = "3.10"
 # `#[gpui::test]`, `TestAppContext` and simulated input, for UI regression tests.
 gpui = { version = "0.3.1", package = "gpui-pre", features = ["test-support"] }
 
-# Sets the Dock icon (`app::app_icon`). Same versions gpui's macOS backend uses.
 [target.'cfg(target_os = "macos")'.dependencies]
+# FSEvents can miss mockup edits. Use vnode notifications instead.
+notify = { version = "8.0", features = ["macos_kqueue"] }
+# Sets the Dock icon (`app::app_icon`). Same versions gpui's macOS backend uses.
 core-foundation = "0.9"
 core-graphics = "0.24"
 objc2 = "0.6"
