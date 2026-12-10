@@ -18,6 +18,8 @@ COMMANDS:
     mine stop <RUN>
     mine resume <RUN>
     replay --change <ID> --node <NODE>... [--phase design|active|review] [--guidance half|without:<ITEM>]
+    session register --kind shepherd --path <FILE> --role manager|cli|ui --owner <ID>
+                     [--platform claude|codex] [--node <NODE>]
     overlay seed --project <CHECKOUT> [--from <DIR>]
     overlay decide <PATH> --take project|overlay|merge --reason <TEXT> [--text <BODY>]
     overlay accept <NODE>
@@ -54,6 +56,26 @@ pub(crate) fn run(inv: Invocation, env: crate::operator::Env) -> Result<String> 
         return replay(&inv, &args);
     }
     let op = match positional.as_slice() {
+        ["session", "register"] => {
+            crate::operator::refuse_agent_session("registering a shepherd transcript", env)?;
+            anyhow::ensure!(args.require("--kind")? == "shepherd", "only shepherd sessions can be registered");
+            let paths = std::path::absolute(args.require("--path")?)?;
+            let path = if paths.exists() { std::fs::canonicalize(paths)? } else { paths };
+            let client = tod_core::interview::client::InterviewClient::new(&inv.data_root, tod_store::interview::ACTOR_USER);
+            let settings = tod_store::TodSettings::load(&tod_store::TodPaths::at(&inv.data_root))?;
+            let node = args.get("--node").or(settings.process_review.parent.as_deref())
+                .map(|slug| crate::node::resolve(&inv, slug)).transpose()?;
+            let platform = match args.get("--platform").unwrap_or("claude") {
+                "claude" => "claude",
+                "codex" | "open_ai" => "open_ai",
+                other => anyhow::bail!("unsupported shepherd platform {other:?}"),
+            };
+            let registered = client.interview(InterviewCommand::RegisterShepherdSession(tod_store::shepherd_sessions::Register {
+                path, owner: args.require("--owner")?.into(), role: args.require("--role")?.into(), platform: platform.into(), node,
+            }))?;
+            let id: Uuid = serde_json::from_value(registered["conversation"].clone())?;
+            return if inv.json { Ok(serde_json::to_string(&registered)?) } else { Ok(format!("registered shepherd session {id}")) };
+        }
         ["overlay", "seed"] => {
             crate::operator::refuse_agent_session("seeding an overlay", env)?;
             let project = std::fs::canonicalize(args.require("--project")?)?;

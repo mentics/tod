@@ -922,6 +922,9 @@ impl Runners {
         }
         self.incident_pass();
         self.overlay_follow_pass();
+        if let Err(error) = tod_core::shepherd_sessions::pass(&self.inner.store, now_ms()) {
+            tracing::error!("shepherd transcript profiles: {error:#}");
+        }
         if let Err(error) = tod_core::watch::pass(&self.inner.store, now_ms()) {
             tracing::error!("improvement watch failed: {error:#}");
         }

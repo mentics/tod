@@ -152,14 +152,19 @@ pub(crate) fn record(
     if let Some(lesson) = lessons::by_event(conn, &event)? {
         return Ok(lesson.id);
     }
+    let shepherd = crate::shepherd_sessions::get(conn, waste.source)?;
+    let (source, target) = shepherd.as_ref().map_or(
+        (lessons::SOURCE_EFFICIENCY, waste.target.as_str()),
+        |registered| (lessons::SOURCE_SHEPHERD, registered.target()),
+    );
     let lesson = lessons::record_once(
         conn,
         &NewLesson {
             node_id: assignment.node,
             conversation_id: Some(waste.source),
-            source: lessons::SOURCE_EFFICIENCY.into(),
+            source: source.into(),
             category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(),
-            target: waste.target.clone(),
+            target: target.into(),
             summary: waste.prevented_by.clone(),
             attribution: Attribution {
                 cause: Some(waste.kind.clone()),

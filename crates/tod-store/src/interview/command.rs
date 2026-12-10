@@ -114,6 +114,11 @@ pub enum InterviewCommand {
     RecordOutsideFindings { scan: crate::outside_findings::Scan },
     CreateAttributionBatch { batch: crate::attribution::Batch },
     RecordSessionProfile { observation: crate::session_profiles::Observation },
+    RegisterShepherdSession(crate::shepherd_sessions::Register),
+    ObserveShepherdSession {
+        conversation: Uuid, at: i64, fingerprint: Option<String>, problem: Option<String>,
+        observation: Option<crate::session_profiles::Observation>,
+    },
     RecordCommonLookups { since: i64, before: i64, min_nodes: usize },
     CreateEfficiencyRead { assignment: crate::efficiency_reads::Assignment },
     SaveEfficiencyPass { report: crate::efficiency_reads::Pass },
@@ -808,6 +813,16 @@ pub fn execute(
         InterviewCommand::RecordCommonLookups { since, before, min_nodes } => {
             ensure!(actor == ACTOR_USER, "common lookups are recorded by the app");
             crate::efficiency::record_common(conn, *since, *before, *min_nodes)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::RegisterShepherdSession(input) => {
+            ensure!(actor == ACTOR_USER, "only the operator registers a shepherd transcript");
+            Ok(json!({"conversation": crate::shepherd_sessions::register(conn, input)?}))
+        }
+        InterviewCommand::ObserveShepherdSession { conversation, at, fingerprint, problem, observation } => {
+            ensure!(actor == ACTOR_USER, "only the daemon profiles shepherd sessions");
+            crate::shepherd_sessions::observe(conn, *conversation, *at, fingerprint.as_deref(),
+                problem.as_deref(), observation.as_ref())?;
             Ok(json!({}))
         }
         InterviewCommand::RecordSessionProfile { observation } => {

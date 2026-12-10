@@ -818,7 +818,11 @@ removed. (Design: "Reviewing the shepherds".)
    transcript is registered with the daemon (`tod-cli improve session
    register --kind shepherd --path <FILE>`, called by the shepherd scripts
    at start), so items 1 and 5 profile, count and sample them. Their lessons
-   have source `shepherd` and target the skill or agent file.
+   have source `shepherd` and target the skill or agent file. Schema v151
+   keeps live registrations local to the daemon and reuses the existing
+   session profile rows for observations. The manager and worker startup
+   helper uses Claude's current session ID and the ledger owner in the
+   worker's first prompt. [Claude session environment](https://code.claude.com/docs/en/env-vars)
 14.2 **Egregious checks.** `tod_core::egregious`: rules over a `Session` and
    the store, each mechanical: a write to the live root outside the ledger,
    a lifecycle move past a gate or into `pr_review`, a push or PR edit, a

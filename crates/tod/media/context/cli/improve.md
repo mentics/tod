@@ -74,3 +74,10 @@ the first phase. `--guidance half` halves the candidate guidance.
 `--guidance without:<ITEM>` omits the named guidance file or heading.
 Replay compares kickbacks against the original task and stops before
 publishing.
+
+## Shepherd sessions
+
+At the start of a live shepherd run, register the current transcript with
+`tod-cli improve session register --kind shepherd --path <FILE> --role manager|cli|ui --owner <ID>`.
+Use the owner ID from the current ledger. Pass `--platform codex` for a
+Codex rollout, or `--node <NODE>` to attach the profile to a node.

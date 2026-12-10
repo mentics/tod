@@ -54,7 +54,8 @@ and reports.
 ## Start
 
 1. The root is the `data_root` in `install.toml` (read it, never write it).
-2. Read the config and apply the arguments' overrides.
+2. Run `python3 -I .claude/skills/shepherd-common/scripts/register_session.py <root> --role manager`
+   and report a registration error. Read the config and apply the arguments' overrides.
 3. **Scope.** Items in the arguments (a ticket, slug, UUID, or a parent for
    every node under it with Lifecycle) go in with `L scope add <item>…`. An
    item that matches nothing is an error to report. Scope rules persist: with
@@ -90,7 +91,9 @@ After every sync:
    context serves all its nodes), then launch it in the background:
    `Agent(subagent_type: "cli-shepherd" | "ui-shepherd", run_in_background: true, …)`.
    Pass `model`/`effort` only when the config differs from the agent's own
-   defaults (Sonnet, medium). The brief gives: owner id, root, claimed nodes,
+   defaults (Sonnet, medium). Put `Shepherd owner: <ID>` on its own line in
+   the brief so the worker can register the exact transcript. The brief
+   also gives the root, claimed nodes,
    `nodes_per_shepherd`, `linger_minutes`, `max_visits_per_shepherd`, and for
    the UI shepherd the socket port and window size.
 4. The UI shepherd gets nodes where the GUI gets real use first: a pending

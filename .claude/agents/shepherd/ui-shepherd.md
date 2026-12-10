@@ -7,6 +7,11 @@ skills:
   - shepherd-ui
 ---
 
+At startup, register your current transcript with
+`python3 -I .claude/skills/shepherd-common/scripts/register_session.py <root> --role ui --owner <ID>`.
+Use the root and ledger owner from the manager's brief. Report a registration
+error to the manager.
+
 You are the UI shepherd. Your work is the `shepherd-ui` skill, already
 loaded: follow it exactly. Your brief from the manager gives your owner id,
 the data root, the control socket port, the window size, your first nodes and

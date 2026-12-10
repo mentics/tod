@@ -119,9 +119,11 @@ pub(crate) fn prepare_window(
         .platform
         .clone()
         .context("the source session has no platform")?;
-    let mut session = session_files::locate(fleet.paths().root(), &conversation)?
-        .read()?
-        .session;
+    let mut session = if let Some(registered) = fleet.read(|conn| tod_store::shepherd_sessions::get(conn, conversation.id))? {
+        crate::shepherd_sessions::read(&registered)?.session
+    } else {
+        session_files::locate(fleet.paths().root(), &conversation)?.read()?.session
+    };
     if let Some(range) = range {
         trim_window(&mut session, range);
     }
@@ -151,9 +153,11 @@ pub fn read_assigned(fleet: &FleetStore, assignment: &Assignment) -> Result<Sess
         .context("the source session disappeared")?;
     conversation.agent_session_id = Some(assignment.source_session.clone());
     conversation.platform = Some(assignment.source_platform.clone());
-    let mut session = session_files::locate(fleet.paths().root(), &conversation)?
-        .read()?
-        .session;
+    let mut session = if let Some(registered) = fleet.read(|conn| tod_store::shepherd_sessions::get(conn, conversation.id))? {
+        crate::shepherd_sessions::read(&registered)?.session
+    } else {
+        session_files::locate(fleet.paths().root(), &conversation)?.read()?.session
+    };
     if let Some(scope) = fleet.read(|conn| tod_store::improvement_spend::reader_scope(conn, assignment.reader))? {
         trim_window(&mut session, scope.from..scope.to);
     }
