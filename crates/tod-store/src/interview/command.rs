@@ -120,6 +120,12 @@ pub enum InterviewCommand {
     MatchPatterns { lessons: Vec<Uuid> },
     SortPattern(crate::patterns::Sort),
     RecordImprovementChange(crate::improvement_changes::RecordChange),
+    SaveChangeWatch {
+        change: Uuid,
+        merged_at: i64,
+        required: std::collections::BTreeSet<String>,
+        observations: Vec<crate::watch::Observation>,
+    },
     ImprovementRun(crate::improvement_runs::Op),
     RecordBackfill(crate::backfill::Batch),
     RecordImprovementImport(crate::improvement_import::Import),
@@ -746,6 +752,11 @@ pub fn execute(
         InterviewCommand::ImprovementRun(op) => {
             ensure!(actor == ACTOR_USER, "only the operator controls mining jobs");
             crate::improvement_runs::execute(conn, op)
+        }
+        InterviewCommand::SaveChangeWatch { change, merged_at, required, observations } => {
+            ensure!(actor == ACTOR_USER, "only the app records watch outcomes");
+            crate::watch::record(conn, *change, *merged_at, required.clone(), observations.clone())?;
+            Ok(json!({}))
         }
         InterviewCommand::RecordImprovementChange(request) => {
             let id = crate::improvement_changes::record_for_session(conn, actor, request)?;

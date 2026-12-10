@@ -1,10 +1,10 @@
 //! Decide when a merged improvement has enough observed phase executions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use anyhow::Result;
 use tod_store::{TodSettings, fleet::FleetStore, improvement_changes, lessons, watch};
-use uuid::Uuid;
+use watch::{Cohort, Observation, Verdict};
 
 const DOABLE_PHASES: &[&str] = &[
     "requirements",
@@ -33,63 +33,6 @@ fn phase(change: &improvement_changes::Change, evidence: &[lessons::Lesson]) -> 
         return DOABLE_PHASES.contains(&phase).then(|| phase.to_owned());
     }
     None
-}
-
-#[cfg(test)]
-fn exposures(
-    openings: &[watch::Opening],
-    merged: i64,
-    overlay: Option<&str>,
-) -> BTreeMap<String, BTreeSet<Uuid>> {
-    let mut by_platform = BTreeMap::<String, BTreeSet<Uuid>>::new();
-    for opening in openings {
-        let applied = match overlay {
-            Some(commit) => opening.overlay.as_deref() == Some(commit),
-            None => opening.version_at >= merged,
-        };
-        if opening.at >= merged && applied {
-            by_platform
-                .entry(opening.platform.clone())
-                .or_default()
-                .insert(opening.node);
-        }
-    }
-    by_platform
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Verdict {
-    Confirmed,
-    NoEffect,
-    Regressed,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct Cohort {
-    pub nodes: usize,
-    pub cases: usize,
-    pub opening_tokens: i64,
-    pub versions: BTreeSet<String>,
-    pub through: i64,
-}
-
-impl Cohort {
-    fn rate(&self) -> f64 {
-        self.cases as f64 / self.nodes as f64
-    }
-    fn mean_tokens(&self) -> f64 {
-        self.opening_tokens as f64 / self.nodes as f64
-    }
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct Observation {
-    pub platform: String,
-    pub phase: String,
-    pub verdict: Verdict,
-    pub before: Cohort,
-    pub after: Cohort,
 }
 
 fn direction(before: f64, after: f64, percent: u32) -> Verdict {
@@ -140,6 +83,7 @@ fn cohort(openings: &[&watch::Opening], cases: &[lessons::Lesson], through: i64)
             .iter()
             .map(|opening| opening.version.clone())
             .collect(),
+        first_version: openings[0].version.clone(),
         through,
     }
 }
@@ -278,7 +222,7 @@ pub fn pass(fleet: &FleetStore, now: i64) -> Result<()> {
                 &change.draft.target,
                 &change.draft.commit,
             )?;
-            let observed = fleet.read(|conn| {
+            let (required, observed) = fleet.read(|conn| {
                 let evidence = change
                     .draft
                     .evidence
@@ -289,7 +233,7 @@ pub fn pass(fleet: &FleetStore, now: i64) -> Result<()> {
                     .flatten()
                     .collect::<Vec<_>>();
                 let Some(phase) = phase(&change, &evidence) else {
-                    return Ok(Vec::new());
+                    return Ok((BTreeSet::new(), Vec::new()));
                 };
                 let window = i64::from(settings.pattern_window_days) * 86_400_000;
                 let openings = watch::openings(
@@ -300,22 +244,45 @@ pub fn pass(fleet: &FleetStore, now: i64) -> Result<()> {
                     now,
                 )?;
                 let cases = lessons::for_pattern(conn, change.draft.pattern)?;
-                Ok(comparisons(
-                    Sample {
-                        phase: &phase,
-                        expects: &change.draft.expects,
-                        merged,
-                        now,
-                        minimum: settings.watch_nodes as usize,
-                        percent: settings.watch_change_percent,
-                        overlay: overlay.as_ref(),
-                    },
-                    &openings,
-                    &cases,
+                let Some(pattern) = tod_store::patterns::get(conn, change.draft.pattern)? else {
+                    anyhow::bail!("watch pattern {} disappeared", change.draft.pattern);
+                };
+                let mut required = pattern.platforms.into_iter().collect::<BTreeSet<_>>();
+                if required.is_empty() {
+                    required.extend(
+                        openings
+                            .iter()
+                            .filter(|opening| opening.at < merged)
+                            .map(|opening| opening.platform.clone()),
+                    );
+                }
+                Ok((
+                    required,
+                    comparisons(
+                        Sample {
+                            phase: &phase,
+                            expects: &change.draft.expects,
+                            merged,
+                            now,
+                            minimum: settings.watch_nodes as usize,
+                            percent: settings.watch_change_percent,
+                            overlay: overlay.as_ref(),
+                        },
+                        &openings,
+                        &cases,
+                    ),
                 ))
             })?;
-            for observation in observed {
-                tracing::debug!(change = %change.id, ?observation, "compared improvement watch cohorts");
+            if !observed.is_empty() {
+                fleet.interview(
+                    tod_store::interview::ACTOR_USER,
+                    tod_store::interview::InterviewCommand::SaveChangeWatch {
+                        change: change.id,
+                        merged_at: merged,
+                        required,
+                        observations: observed,
+                    },
+                )?;
             }
             Ok(())
         })();
@@ -341,37 +308,51 @@ mod tests {
     }
 
     #[test]
-    fn counts_distinct_responding_nodes_on_exposed_versions_per_platform() {
-        let node = Uuid::new_v4();
-        let opening = watch::Opening {
-            node,
-            platform: "claude".into(),
-            version: "old".into(),
-            at: 10,
-            version_at: 9,
-            overlay: None,
-            tokens: 50,
+    fn requires_distinct_exposed_nodes_on_each_platform() {
+        let opening = |platform: &str, version: &str, at, overlay: Option<&str>| watch::Opening {
+            node: uuid::Uuid::new_v4(),
+            platform: platform.into(),
+            version: version.into(),
+            at,
+            version_at: at,
+            overlay: overlay.map(str::to_owned),
+            tokens: if at < 10 { 50 } else { 20 },
         };
-        let new = watch::Opening {
-            version: "new".into(),
-            version_at: 10,
-            overlay: Some("applied".into()),
-            ..opening.clone()
+        let mut openings = vec![
+            opening("claude", "old", 1, Some("base")),
+            opening("claude", "old", 2, Some("base")),
+            opening("open_ai", "old", 3, Some("base")),
+            opening("open_ai", "old", 4, Some("base")),
+            opening("claude", "new", 11, Some("applied")),
+            opening("claude", "excluded", 12, None),
+            opening("open_ai", "new", 13, Some("applied")),
+        ];
+        openings.push(openings[4].clone());
+        let overlay = OverlayRevisions {
+            before: BTreeSet::from(["base".into()]),
+            after: BTreeSet::from(["applied".into(), "descendant".into()]),
         };
-        let other = watch::Opening {
-            platform: "open_ai".into(),
-            ..new.clone()
+        let compare = |openings: &[watch::Opening]| {
+            comparisons(
+                Sample {
+                    phase: "implement",
+                    expects: "opening_tokens_down: compact the opening",
+                    merged: 10,
+                    now: 20,
+                    minimum: 2,
+                    percent: 20,
+                    overlay: Some(&overlay),
+                },
+                openings,
+                &[],
+            )
         };
-        let opted_out = watch::Opening {
-            node: Uuid::new_v4(),
-            overlay: None,
-            ..new.clone()
-        };
-        let openings = [opening, new.clone(), new, other, opted_out];
-
-        let project = exposures(&openings, 10, Some("applied"));
-        assert_eq!(project["claude"].len(), 1);
-        assert_eq!(project["open_ai"].len(), 1);
-        assert_eq!(exposures(&openings, 10, None)["claude"].len(), 2);
+        assert!(compare(&openings).is_empty());
+        openings.push(opening("claude", "newer", 14, Some("descendant")));
+        let observed = compare(&openings);
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed[0].platform, "claude");
+        assert_eq!(observed[0].verdict, Verdict::Confirmed);
+        assert_eq!(observed[0].after.nodes, 2);
     }
 }

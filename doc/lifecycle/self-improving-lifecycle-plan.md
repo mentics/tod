@@ -746,7 +746,11 @@ overlay after one pass, and a conflicting one opens a run node.
    measured growth. `confirmed`:
    the pattern is `resolved`; a later case reopens it.
 12.4 **Shared patterns.** One verdict per platform; the row is `confirmed`
-   only where it was verified.
+   only where it was verified. Schema v148 saves the platform cohorts in
+   the existing synced and journaled ledger row. All required platforms must
+   agree to confirm, and a measured regression can raise an urgent lesson
+   immediately. Live recurrence uses stamps to tie a later case to the change;
+   for overlays it requires a revision observed in the verified cohort.
 
 **Tests.** Fixture measures for each verdict; a row is not decided early; a
 platform with too few nodes stays undecided.

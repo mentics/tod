@@ -318,6 +318,16 @@ fn render_change(
         "  - Expected effect: {}",
         one_line(&draft.expects, 400)
     );
+    if let Some(record) = tod_store::watch::record_for_change(conn, change.id)? {
+        for platform in record.required.iter().chain(record.platforms.keys()).collect::<std::collections::BTreeSet<_>>() {
+            if let Some(item) = record.platforms.get(platform) {
+                let _ = writeln!(out, "  - {platform}: {} ({} cases over {} nodes before, {} cases over {} nodes after)",
+                    item.verdict.as_str(), item.before.cases, item.before.nodes, item.after.cases, item.after.nodes);
+            } else {
+                let _ = writeln!(out, "  - {platform}: awaiting enough observed nodes");
+            }
+        }
+    }
     for id in &draft.evidence {
         if let Some(case) = lessons::get(conn, *id)? {
             let _ = writeln!(out, "  - Evidence `{id}`: {}", one_line(&case.summary, 400));
