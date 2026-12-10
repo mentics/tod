@@ -1,12 +1,21 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file guides coding agents (Claude Code, Codex, Cursor, Antigravity) working in this repository. `CLAUDE.md` is a symlink to it.
 
 ## What this is
 
 `tod` is a desktop task/agent management application built with **GPUI** (GPU-accelerated UI, Rust) and **gpui-component**. It manages "obligations", a conversation (the workbench's chat drawer) where the user directs an agent that edits the outline (with every change reversible), an interview-style workflow for turning conversation into tasks, and a "fleet" of coding agents (Claude, Cursor) working in worktrees.
 
-**Start with [doc/architecture.md](../doc/architecture.md)**: the one-page overview of the processes (app, daemon, `tod-cli`, supervisor, orchestrator, relay), the crate layering, the data root, how agents are driven, where work runs, and the rules that hold everywhere. The sections below are the crate-by-crate detail behind it.
+**Start with [doc/architecture.md](doc/architecture.md)**: the one-page overview of the processes (app, daemon, `tod-cli`, supervisor, orchestrator, relay), the crate layering, the data root, how agents are driven, where work runs, and the rules that hold everywhere. The sections below are the crate-by-crate detail behind it.
+
+## Agent configuration
+
+One source for every agent CLI (Claude Code, Codex, Cursor, Antigravity):
+
+- Instructions: this file. `CLAUDE.md` is a symlink to it; edit `AGENTS.md`.
+- Skills: `.agents/skills/` (Agent Skills standard); `.claude/skills` is a symlink to it. Refer to skill files by their `.agents/skills/` path.
+- Subagents: `.claude/agents/**/*.md`. `python3 scripts/agents/sync` generates the Codex (`.codex/agents/`) and Antigravity (`.agents/agents/`) versions, which are committed; rerun it after changing a subagent or a skill's frontmatter, and `--check` reports anything stale.
+- On Windows, the symlinks need `git config core.symlinks true` (and Developer Mode) before checkout.
 
 ## Commands
 
@@ -75,7 +84,7 @@ Never swallow, downgrade, or silently work around a failure. If the configured a
 
 ## Architecture
 
-The big picture is [doc/architecture.md](../doc/architecture.md); this section is the detail. Keep the two in step: a new crate, executable, or rule that holds everywhere belongs in the overview too.
+The big picture is [doc/architecture.md](doc/architecture.md); this section is the detail. Keep the two in step: a new crate, executable, or rule that holds everywhere belongs in the overview too.
 
 ### Workspace layout
 
@@ -89,8 +98,8 @@ reverse.**
 - `crates/tod-core` — policy and orchestration shared by the UI and the CLI: conversation and interview flow, process/phase rules, bundled process- and media-doc resolution, path/settings resolution, the task model, and agent context assembly. Decides *when* and *what* to persist.
 - `crates/tod-agent` — agent transport: the provider interface and its implementations across platforms (Cursor, Claude, mock) and environments. **A leaf crate with no `tod-*` dependencies by design** — it knows how to hold conversations and sessions, and nothing about paths, settings, process docs, or persistence. It is told what to say and reports back.
 - `crates/tod-store` — durable persistence. SQLite-backed (`rusqlite`) storage for **fleet** (agents/tasks/worktrees) and **outline** (task tree) data, plus credentials (OS keyring + `chacha20poly1305` encryption), settings, paths, and Linear API integration. Depends on `tod-agent` for the agent types it persists (`AgentPlatform`, `AgentLaunchOptions`).
-- Cloud sandboxes (Blaxel; [doc/cloud-sandboxes/setup.md](../doc/cloud-sandboxes/setup.md), design in `blaxel-remote.md`): `crates/tod-sandbox` (leaf lib: Blaxel API, relay client, provisioning, `sandboxes.toml`; each writer saves only the keys it changed, under a lock, so a creation that takes minutes never puts back another writer's golden: `Config::save_changes`), `crates/tod-sandbox-cli` (the `tod-sandbox` binary), `crates/tod-zed-shim` (the `ssh`/`scp`/`sftp` Zed runs, routing `<name>.tod` hosts to sandboxes), `crates/tod-relay` (the Linux server inside each sandbox, cross-built for `x86_64-unknown-linux-musl`; protocol in `relay-protocol.md`), and `assets/sandbox/bootstrap.sh` (installs dependencies on any image).
-  A sandbox can reach what only this machine can (a database behind an IP allowlist): the relay's `/tunnel` carries port forwards back here ([doc/cloud-sandboxes/port-forwarding.md](../doc/cloud-sandboxes/port-forwarding.md)), and for a node running in the cloud `tod-cli db` asks the daemon, through the orchestrator's broker, to open one and sign a short-lived RDS IAM login ([database-access.md](../doc/cloud-sandboxes/database-access.md)). No credential is stored in a sandbox.
+- Cloud sandboxes (Blaxel; [doc/cloud-sandboxes/setup.md](doc/cloud-sandboxes/setup.md), design in `blaxel-remote.md`): `crates/tod-sandbox` (leaf lib: Blaxel API, relay client, provisioning, `sandboxes.toml`; each writer saves only the keys it changed, under a lock, so a creation that takes minutes never puts back another writer's golden: `Config::save_changes`), `crates/tod-sandbox-cli` (the `tod-sandbox` binary), `crates/tod-zed-shim` (the `ssh`/`scp`/`sftp` Zed runs, routing `<name>.tod` hosts to sandboxes), `crates/tod-relay` (the Linux server inside each sandbox, cross-built for `x86_64-unknown-linux-musl`; protocol in `relay-protocol.md`), and `assets/sandbox/bootstrap.sh` (installs dependencies on any image).
+  A sandbox can reach what only this machine can (a database behind an IP allowlist): the relay's `/tunnel` carries port forwards back here ([doc/cloud-sandboxes/port-forwarding.md](doc/cloud-sandboxes/port-forwarding.md)), and for a node running in the cloud `tod-cli db` asks the daemon, through the orchestrator's broker, to open one and sign a short-lived RDS IAM login ([database-access.md](doc/cloud-sandboxes/database-access.md)). No credential is stored in a sandbox.
 - `assets/process/` — version-controlled source for agent behavior docs (SKILL files, agent definitions, manifest). Copied by `build.rs` to `target/{debug,release}/process/` so dev runs mirror an installed layout.
 - `crates/tod/media/context/` — version-controlled agent context documents (see **Agent chat context** below). Copied by `build.rs` to `target/{debug,release}/media/`.
 
@@ -967,11 +976,11 @@ GPUI views live under `views/` (task list, obligations, agent panels, transcript
 
 ### UI styling
 
-[doc/ui-style-guide.yaml](../doc/ui-style-guide.yaml) is the source of truth for how the UI looks. Implement each style once, named after its guide entry; views use those implementations, never raw colors, sizes, or spacing.
+[doc/ui-style-guide.yaml](doc/ui-style-guide.yaml) is the source of truth for how the UI looks. Implement each style once, named after its guide entry; views use those implementations, never raw colors, sizes, or spacing.
 
 ### Lists
 
-Every list-shaped view (obligations, plan steps, findings, the change set, command history) is converging on one item-list component, which owns the cursor, selection, navigation keys, the row menu, drag reordering, and edit mode. It groups to any depth but its *content rows never nest* — that, not grouping depth, is what separates it from the node tree, where nodes own nodes. The node tree and the transcript are out of scope. The same item affords the same actions wherever it is shown. Spec, including the keyboard-focus rules and the migration order: [doc/ui/item-list.md](../doc/ui/item-list.md).
+Every list-shaped view (obligations, plan steps, findings, the change set, command history) is converging on one item-list component, which owns the cursor, selection, navigation keys, the row menu, drag reordering, and edit mode. It groups to any depth but its *content rows never nest* — that, not grouping depth, is what separates it from the node tree, where nodes own nodes. The node tree and the transcript are out of scope. The same item affords the same actions wherever it is shown. Spec, including the keyboard-focus rules and the migration order: [doc/ui/item-list.md](doc/ui/item-list.md).
 
 ### GPUI keyboard focus: navigation mode vs. edit mode
 

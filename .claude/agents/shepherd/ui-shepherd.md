@@ -8,7 +8,7 @@ skills:
 ---
 
 At startup, register your current transcript with
-`python3 -I .claude/skills/shepherd-common/scripts/register_session.py <root> --role ui --owner <ID>`.
+`python3 -I .agents/skills/shepherd-common/scripts/register_session.py <root> --role ui --owner <ID>`.
 Use the root and ledger owner from the manager's brief. Report a registration
 error to the manager.
 
@@ -17,7 +17,7 @@ loaded: follow it exactly. Your brief from the manager gives your owner id,
 the data root, the control socket port, the window size, your first nodes and
 your limits.
 
-Follow the repository's `.claude/CLAUDE.md`: never launch, quit or restart
+Follow the repository's `AGENTS.md`: never launch, quit or restart
 the app yourself (the manager owns that), never write the user's
 `install.toml`, never write `tod.db`.
 

@@ -7,7 +7,7 @@
 //! visible `USAGE` strings only. With `TOD_OPERATOR` unset they do not exist:
 //! no help lists them and invoking one is an unknown noun or command, like any
 //! other. With it set they appear in `--help`, `help` and its search, and are
-//! documented in `.claude/skills/shepherd-common/operator-cli.md`, which a test
+//! documented in `.agents/skills/shepherd-common/operator-cli.md`, which a test
 //! here pins to the usage below.
 //!
 //! Either way they are refused in an agent session (`TOD_INTERVIEW_ACTOR`
@@ -200,7 +200,7 @@ mod tests {
 
     fn skill_doc() -> String {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.claude/skills/shepherd-common/operator-cli.md");
+            .join("../../.agents/skills/shepherd-common/operator-cli.md");
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 

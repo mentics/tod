@@ -331,7 +331,7 @@ fn stats_is_hidden_without_the_tier_refused_in_an_agent_session_and_reads_a_stor
 
 #[test]
 fn the_skill_doc_shows_stats_and_every_section() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.claude/skills/shepherd-common/operator-cli.md");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.agents/skills/shepherd-common/operator-cli.md");
     let doc = std::fs::read_to_string(&path).unwrap();
     assert!(doc.contains("tod-cli stats [<NODE>] [--section <NAME>] [--since <DURATION>]"));
     for section in tod_core::shepherd_stats::Section::ALL {

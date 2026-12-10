@@ -7,7 +7,7 @@ wake blocked nodes on deploy. Use [gap reports](gap-report.md) to record the
 finding itself in tod Lessons.
 
 ```
-python3 -I .claude/skills/shepherd-common/scripts/ledger.py <data-root> <command> …
+python3 -I .agents/skills/shepherd-common/scripts/ledger.py <data-root> <command> …
 ```
 
 - State: `<data-root>/shepherd/ledger.db` (SQLite, WAL, created on first use;
@@ -43,7 +43,7 @@ the sandbox name. Heartbeats, `updated_at`, `since`, wait due times and lease
 times are left out so a quiet node's fingerprint stays put. `survey.py` prints
 it in brackets and saves it with `--save`.
 
-The **shepherd version** hashes the files under `.claude/skills/shepherd-cli/`,
+The **shepherd version** hashes the files under `.agents/skills/shepherd-cli/`,
 `shepherd-ui/`, `shepherd-common/` (not `__pycache__`) and
 `.claude/agents/shepherd/*.md`. A verdict recorded under another version no
 longer counts: the node is due again.

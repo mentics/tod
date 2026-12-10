@@ -49,19 +49,23 @@ def now():
 def shepherd_version():
     """Hash of the shepherd skills and agents; a verdict under another version
     no longer counts. Found relative to this script."""
-    claude = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", ".."))
+    # Skills live in <repo>/.agents/skills, subagents in <repo>/.claude/agents.
+    # Each file is hashed under its path from that base ("skills/...",
+    # "agents/shepherd/..."), so the version did not change when skills moved.
+    repo = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", "..", ".."))
     files = []
     for sub in ("skills/shepherd-cli", "skills/shepherd-ui", "skills/shepherd-common"):
-        base = os.path.join(claude, sub)
+        base = os.path.join(repo, ".agents", sub)
         for dirpath, dirnames, filenames in os.walk(base):
             dirnames[:] = [d for d in dirnames if d != "__pycache__"]
-            files += [os.path.join(dirpath, f) for f in filenames]
-    agents = os.path.join(claude, "agents", "shepherd")
+            files += [(os.path.join(repo, ".agents"), os.path.join(dirpath, f)) for f in filenames]
+    agents = os.path.join(repo, ".claude", "agents", "shepherd")
     if os.path.isdir(agents):
-        files += [os.path.join(agents, f) for f in os.listdir(agents) if f.endswith(".md")]
+        files += [(os.path.join(repo, ".claude"), os.path.join(agents, f))
+                  for f in os.listdir(agents) if f.endswith(".md")]
     h = hashlib.sha256()
-    for path in sorted(files):
-        h.update(os.path.relpath(path, claude).encode() + b"\0")
+    for base, path in sorted(files, key=lambda bp: os.path.relpath(bp[1], bp[0])):
+        h.update(os.path.relpath(path, base).encode() + b"\0")
         with open(path, "rb") as f:
             h.update(f.read() + b"\0")
     return h.hexdigest()[:12]

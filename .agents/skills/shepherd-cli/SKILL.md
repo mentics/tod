@@ -23,7 +23,7 @@ Your brief gives: your owner id, the data root, `nodes_per_shepherd`,
 - [shepherd `tod-cli` verbs](../shepherd-common/operator-cli.md)
 - [reference](../shepherd-common/reference.md) when diagnosing
 
-Below, `L` is `python3 -I .claude/skills/shepherd-common/scripts/ledger.py <root>`
+Below, `L` is `python3 -I .agents/skills/shepherd-common/scripts/ledger.py <root>`
 and `T` is `TOD_OPERATOR=shepherd TOD_ACTOR=shepherd:<owner> tod-cli --data-root <root>`.
 
 ## The loop

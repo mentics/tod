@@ -39,7 +39,7 @@ and reports.
   improvements not yet deployed. What is finished goes to `history.jsonl`
   beside it (`L history`), which nothing reads to decide what to do. See
   [the ledger](../shepherd-common/ledger.md). Below, `L` is
-  `python3 -I .claude/skills/shepherd-common/scripts/ledger.py <root>`.
+  `python3 -I .agents/skills/shepherd-common/scripts/ledger.py <root>`.
 - **`cli-shepherd`** agents (several): work nodes through `tod-cli`
   ([shepherd-cli](../shepherd-cli/SKILL.md)).
 - **`ui-shepherd`** agent (at most one): works nodes through the app and
@@ -54,7 +54,7 @@ and reports.
 ## Start
 
 1. The root is the `data_root` in `install.toml` (read it, never write it).
-2. Run `python3 -I .claude/skills/shepherd-common/scripts/register_session.py <root> --role manager`
+2. Run `python3 -I .agents/skills/shepherd-common/scripts/register_session.py <root> --role manager`
    and report a registration error. Read the config and apply the arguments' overrides.
 3. **Scope.** Items in the arguments (a ticket, slug, UUID, or a parent for
    every node under it with Lifecycle) go in with `L scope add <item>…`. An
