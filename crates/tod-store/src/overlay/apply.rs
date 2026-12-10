@@ -6,12 +6,13 @@ use anyhow::{Context, Result, ensure};
 use tod_agent::AgentPlatform;
 use tod_agent::devcontainer::{ContainerExec, docker_bin};
 
+use super::golden::{BAKED_DIRECTORY, apply_baked, might_have_baked};
 use super::{Overlay, PROJECT_ROOT, Rendered, render, valid_commit, validate_path};
 use crate::fleet::{AgentDocs, FleetStore, Workdir, sandbox::SandboxExec};
 use crate::github::parse_remote_url;
 
 pub const STATE: &str = "tod-overlay-state";
-const APPLY: &str = include_str!("../../../../assets/overlay/tod-overlay");
+pub(super) const APPLY: &str = include_str!("../../../../assets/overlay/tod-overlay");
 const INSTALL: &str = r#"set -eu
 stage=$1
 archive=${2:--}
@@ -106,20 +107,41 @@ pub fn managed_paths(workdir: &Workdir) -> Result<std::collections::BTreeMap<Str
 }
 
 pub fn has_sources(data_root: &Path) -> Result<bool> {
-    Ok(data_root.join("agent-docs").try_exists()?)
+    Ok(data_root.join("agent-docs").try_exists()?
+        || Path::new(BAKED_DIRECTORY).join("current").try_exists()?)
 }
 
 pub fn ensure(data_root: &Path, workdir: &Workdir) -> Result<Option<String>> {
-    if has_sources(data_root)? {
+    let baked = might_have_baked(workdir)?;
+    if has_sources(data_root)? || baked {
         let remote = workdir.git_output(&["remote", "get-url", "origin"])?;
         if remote.status.success() {
-            if let Some(project) = parse_remote_url(std::str::from_utf8(&remote.stdout)?)
-                && let Some(overlay) = Overlay::open(data_root, &project)?
-                && overlay.manifest()?.repositories[PROJECT_ROOT]
-                    .reconciled_commit
-                    .is_some()
-            {
-                return apply(&overlay, workdir).map(Some);
+            if let Some(project) = parse_remote_url(std::str::from_utf8(&remote.stdout)?) {
+                if let Some(overlay) = Overlay::open(data_root, &project)?
+                    && overlay.manifest()?.repositories[PROJECT_ROOT]
+                        .reconciled_commit
+                        .is_some()
+                {
+                    let head = overlay.head()?;
+                    if applied_commit(workdir)?.as_deref() == Some(&head) {
+                        return Ok(Some(head));
+                    }
+                    if baked
+                        && let Some(commit) =
+                            apply_baked(workdir, &project, Some(&head), BAKED_DIRECTORY)?
+                    {
+                        return Ok(Some(commit));
+                    }
+                    return apply(&overlay, workdir).map(Some);
+                }
+                if let Some(commit) = applied_commit(workdir)? {
+                    return Ok(Some(commit));
+                }
+                if baked
+                    && let Some(commit) = apply_baked(workdir, &project, None, BAKED_DIRECTORY)?
+                {
+                    return Ok(Some(commit));
+                }
             }
         } else if remote.status.code() != Some(2) {
             checked(&remote, "resolve overlay project remote")?;
@@ -202,6 +224,12 @@ pub fn apply(overlay: &Overlay, workdir: &Workdir) -> Result<String> {
     if applied_commit(workdir)?.as_deref() == Some(&head) {
         return Ok(head);
     }
+    let bundle = render_bundle(overlay)?;
+    install(workdir, &bundle)?;
+    Ok(bundle.commit)
+}
+
+pub(super) fn render_bundle(overlay: &Overlay) -> Result<Rendered> {
     let claude = render(overlay, AgentPlatform::Claude)?;
     let codex = render(overlay, AgentPlatform::OpenAi)?;
     ensure!(
@@ -214,8 +242,7 @@ pub fn apply(overlay: &Overlay, workdir: &Workdir) -> Result<String> {
     bundle
         .removed
         .retain(|file| !bundle.files.contains_key(file));
-    install(workdir, &bundle)?;
-    Ok(bundle.commit)
+    Ok(bundle)
 }
 
 pub(crate) fn install(workdir: &Workdir, payload: &Rendered) -> Result<()> {
@@ -259,21 +286,11 @@ pub(crate) fn install(workdir: &Workdir, payload: &Rendered) -> Result<()> {
 
 pub(crate) fn payload_archive(payload: &Rendered) -> Result<Vec<u8>> {
     let root = tempfile::tempdir()?;
-    fs::write(root.path().join("commit"), format!("{}\n", payload.commit))?;
-    fs::write(root.path().join("tod-overlay"), APPLY)?;
-    let mut index = String::new();
-    for (path, contents) in &payload.files {
-        let relative = payload_path(payload, path)?;
-        let dest = root.path().join("files").join(path);
+    for (path, bytes) in payload_files(payload)? {
+        let dest = root.path().join(path);
         fs::create_dir_all(dest.parent().context("overlay file has no directory")?)?;
-        fs::write(dest, contents)?;
-        index.push_str(&format!("{}\tcopy\t{}\n", relative.0, relative.1));
+        fs::write(dest, bytes)?;
     }
-    for path in &payload.removed {
-        let (repo, relative) = payload_path(payload, path)?;
-        index.push_str(&format!("{repo}\tremove\t{relative}\n"));
-    }
-    fs::write(root.path().join("paths"), index)?;
     let out = Command::new("tar")
         .args(["-cf", "-", "-C"])
         .arg(root.path())
@@ -281,6 +298,28 @@ pub(crate) fn payload_archive(payload: &Rendered) -> Result<Vec<u8>> {
         .output()?;
     checked(&out, "pack rendered overlay")?;
     Ok(out.stdout)
+}
+
+pub(super) fn payload_files(payload: &Rendered) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut files = vec![
+        (
+            "commit".into(),
+            format!("{}\n", payload.commit).into_bytes(),
+        ),
+        ("tod-overlay".into(), APPLY.as_bytes().to_vec()),
+    ];
+    let mut index = String::new();
+    for (path, contents) in &payload.files {
+        let (repo, relative) = payload_path(payload, path)?;
+        files.push((format!("files/{path}"), contents.clone()));
+        index.push_str(&format!("{repo}\tcopy\t{relative}\n"));
+    }
+    for path in &payload.removed {
+        let (repo, relative) = payload_path(payload, path)?;
+        index.push_str(&format!("{repo}\tremove\t{relative}\n"));
+    }
+    files.push(("paths".into(), index.into_bytes()));
+    Ok(files)
 }
 
 fn payload_path<'a>(payload: &'a Rendered, path: &'a str) -> Result<(&'a str, &'a str)> {

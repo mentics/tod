@@ -681,7 +681,10 @@ every kind of place, for both platforms. (Design: "The project overlay".)
    and the script; its stamp includes the overlay commit, so
    `tod-sandbox golden refresh` and the app's own refresh rebuild when it
    changes. The workspace golden's code path is not touched; a test asserts
-   the overlay is absent from its payload.
+   the overlay is absent from its payload. The managed golden carries the
+   deterministic render under tod's bundle directory. A fork applies that
+   local copy after choosing its task branch, and uploads a new render only
+   if the local overlay head has moved.
 
 **Tests.** Apply on a fixture repository with a submodule leaves `git status`
 clean and `git add -A` empty; `merge` of a base that changed `CLAUDE.md`

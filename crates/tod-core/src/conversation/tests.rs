@@ -510,6 +510,9 @@ fn a_fresh_session_stamps_applied_project_guidance_without_refreshing_a_continua
     std::fs::write(location.join("app.rs"), "Ordinary work")?;
     worktree.git(&["add", "-A"])?;
     assert_eq!(worktree.git(&["diff", "--cached", "--name-only"])?, "app.rs");
+    worktree.git(&["-c", "user.name=Test", "-c", "user.email=test@example.com",
+        "-c", "commit.gpgsign=false", "commit", "-m", "Fixture work"])?;
+    assert_eq!(worktree.git(&["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])?, "app.rs");
     Ok(())
 }
 
