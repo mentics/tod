@@ -830,7 +830,9 @@ removed. (Design: "Reviewing the shepherds".)
    claim with no command after the change it names, cost or idle time past a
    multiple of the run's median, one failing command repeated. Run by the
    daemon on registered sessions as they grow, and on every lifecycle session
-   at its end.
+   at its end. Schema v152 stores local run measurements. Scope checks
+   use the shepherd ledger's current and last recorded owner, and outliers
+   require three other measured workers from the same manager run.
 14.3 **Urgent lessons.** An urgent lesson files one pending request on the
    improvement node (protocol `urgent_lesson`, with the evidence; options to
    start a run on it now or dismiss). For a rule broken in a live shepherd

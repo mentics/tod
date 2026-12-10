@@ -184,3 +184,54 @@ pub(crate) fn observe(
     );
     Ok(())
 }
+
+pub(crate) fn ensure_measures(conn: &Connection) -> Result<()> {
+    for column in ["tokens", "idle_ms"] {
+        let exists = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('shepherd_sessions') WHERE name = ?1)",
+            [column],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !exists {
+            conn.execute_batch(&format!(
+                "ALTER TABLE shepherd_sessions ADD COLUMN {column} INTEGER"
+            ))?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn record_measures(
+    conn: &Connection,
+    id: Uuid,
+    tokens: Option<u64>,
+    idle_ms: Option<u64>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE shepherd_sessions SET tokens = ?2, idle_ms = ?3 WHERE conversation_id = ?1",
+        params![uuid_to_blob(id), tokens, idle_ms],
+    )?;
+    Ok(())
+}
+
+pub fn peer_measures(
+    conn: &Connection,
+    registered: &Registered,
+) -> Result<Vec<(Option<u64>, Option<u64>)>> {
+    if registered.role == "manager" {
+        return Ok(Vec::new());
+    }
+    let Some(run) = registered.path.parent() else {
+        return Ok(Vec::new());
+    };
+    let mut statement = conn.prepare("SELECT path, tokens, idle_ms FROM shepherd_sessions
+        WHERE conversation_id != ?1 AND role != 'manager' AND (tokens IS NOT NULL OR idle_ms IS NOT NULL)")?;
+    let mut rows = statement.query([uuid_to_blob(registered.conversation)])?;
+    let mut measures = Vec::new();
+    while let Some(row) = rows.next()? {
+        if PathBuf::from(row.get::<_, String>(0)?).parent() == Some(run) {
+            measures.push((row.get(1)?, row.get(2)?));
+        }
+    }
+    Ok(measures)
+}

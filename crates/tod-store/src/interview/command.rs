@@ -115,6 +115,8 @@ pub enum InterviewCommand {
     CreateAttributionBatch { batch: crate::attribution::Batch },
     RecordSessionProfile { observation: crate::session_profiles::Observation },
     RegisterShepherdSession(crate::shepherd_sessions::Register),
+    MeasureShepherdSession { conversation: Uuid, tokens: Option<u64>, idle_ms: Option<u64> },
+    RecordEgregiousFindings { findings: crate::egregious::Findings },
     ObserveShepherdSession {
         conversation: Uuid, at: i64, fingerprint: Option<String>, problem: Option<String>,
         observation: Option<crate::session_profiles::Observation>,
@@ -814,6 +816,15 @@ pub fn execute(
             ensure!(actor == ACTOR_USER, "common lookups are recorded by the app");
             crate::efficiency::record_common(conn, *since, *before, *min_nodes)?;
             Ok(json!({}))
+        }
+        InterviewCommand::MeasureShepherdSession { conversation, tokens, idle_ms } => {
+            ensure!(actor == ACTOR_USER, "only the app records shepherd measures");
+            crate::shepherd_sessions::record_measures(conn, *conversation, *tokens, *idle_ms)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::RecordEgregiousFindings { findings } => {
+            ensure!(actor == ACTOR_USER, "only the app records mechanical findings");
+            Ok(json!({ "lessons": crate::egregious::record(conn, findings)? }))
         }
         InterviewCommand::RegisterShepherdSession(input) => {
             ensure!(actor == ACTOR_USER, "only the operator registers a shepherd transcript");

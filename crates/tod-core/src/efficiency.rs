@@ -363,7 +363,10 @@ pub fn record_session(fleet: &FleetStore, id: Uuid, ended_at: i64) -> Result<()>
     let conversation = fleet
         .read(|conn| ConversationRepo::new(conn).get(id))?
         .context("conversation vanished before profiling")?;
-    let (observation, _) = observe_session(fleet.paths().root(), &conversation, ended_at, None);
+    let (observation, session) = observe_session(fleet.paths().root(), &conversation, ended_at, None);
+    if let (Some(node), Some(session)) = (conversation.focus.node_id(), session.as_ref()) {
+        crate::egregious::lifecycle(fleet, node, id, session)?;
+    }
     let has_lookups = !observation.lookups.is_empty() && conversation.focus.node_id().is_some();
     fleet.interview(
         ACTOR_USER,

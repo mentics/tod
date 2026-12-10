@@ -123,6 +123,7 @@ pub mod direct_store;
 pub mod runner_operator;
 pub mod shepherd_stats;
 pub mod shepherd_sessions;
+pub mod egregious;
 pub mod stop_mismatch;
 pub mod runner_place;
 pub mod sandbox_retire;

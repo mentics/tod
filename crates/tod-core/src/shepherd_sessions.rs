@@ -36,6 +36,7 @@ pub fn pass(fleet: &FleetStore, now: i64) -> Result<()> {
                 return Ok((None, None));
             }
             let observed = read(&registration)?;
+            crate::egregious::shepherd(fleet, &registration, &observed.session)?;
             let ended_at = observed
                 .session
                 .events
