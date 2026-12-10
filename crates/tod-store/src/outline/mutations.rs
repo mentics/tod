@@ -89,6 +89,8 @@ pub enum OutlineMutation {
         #[serde(default)]
         place_id: Option<String>,
         branch: Option<String>,
+        #[serde(default)]
+        agent_docs: Option<crate::fleet::AgentDocs>,
     },
     /// The Ticket capability's ticket (at most one; `None` clears it) and
     /// pull requests.
@@ -659,12 +661,16 @@ impl OutlineMutation {
                 node_id,
                 place_id,
                 branch,
+                agent_docs,
             } => {
                 require_capability(conn, *node_id, Capability::Files)?;
                 let id = node_id.to_string();
                 crate::fleet::repos::task::TaskRepo::new(conn).update_branch(&id, branch.as_deref())?;
-                crate::fleet::repos::node_files::NodeFilesRepo::new(conn)
-                    .set_place(&id, place_id.as_deref())?;
+                let files = crate::fleet::repos::node_files::NodeFilesRepo::new(conn);
+                files.set_place(&id, place_id.as_deref())?;
+                if let Some(agent_docs) = agent_docs {
+                    files.set_agent_docs(&id, *agent_docs)?;
+                }
             }
             OutlineMutation::SetNodeTicket {
                 node_id,

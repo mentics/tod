@@ -166,10 +166,17 @@ fn add_skill(survey: &mut Survey, path: &str, text: &str) -> Result<()> {
 /// project's and are left out. Runs a command in a container or sandbox, so
 /// never on the UI thread.
 pub fn survey(cwd: &Workdir, wanted: &[String]) -> Result<Survey> {
-    match cwd {
-        Workdir::Host(dir) => survey_host(dir, home_dir().as_deref(), wanted),
-        _ => survey_remote(cwd, wanted),
+    let overlay = tod_store::overlay::cached_skills(cwd)?;
+    let mut survey = match cwd {
+        Workdir::Host(dir) => survey_host(dir, home_dir().as_deref(), wanted, overlay.is_none())?,
+        _ => survey_remote(cwd, wanted, overlay.is_none())?,
+    };
+    if let Some(files) = overlay {
+        for file in files {
+            add_skill(&mut survey, &file.path, &file.text)?;
+        }
     }
+    Ok(survey)
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -187,22 +194,24 @@ fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-fn survey_host(cwd: &Path, home: Option<&Path>, wanted: &[String]) -> Result<Survey> {
+fn survey_host(cwd: &Path, home: Option<&Path>, wanted: &[String], read_skills: bool) -> Result<Survey> {
     let mut survey = Survey::default();
     let read = |path: &Path| std::fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()));
     for dir in cwd.ancestors().filter(|d| Some(*d) != home) {
-        let skills = dir.join(".claude").join("skills");
-        let mut found = Vec::new();
-        for entry in sorted_dirs(&skills) {
-            found.push(entry.join("SKILL.md"));
-        }
-        for group in sorted_dirs(&skills) {
-            for entry in sorted_dirs(&group) {
+        if read_skills {
+            let skills = dir.join(".claude").join("skills");
+            let mut found = Vec::new();
+            for entry in sorted_dirs(&skills) {
                 found.push(entry.join("SKILL.md"));
             }
-        }
-        for path in found.into_iter().filter(|p| p.is_file()) {
-            add_skill(&mut survey, &path.display().to_string(), &read(&path)?)?;
+            for group in sorted_dirs(&skills) {
+                for entry in sorted_dirs(&group) {
+                    found.push(entry.join("SKILL.md"));
+                }
+            }
+            for path in found.into_iter().filter(|p| p.is_file()) {
+                add_skill(&mut survey, &path.display().to_string(), &read(&path)?)?;
+            }
         }
         for doc in [dir.join("CLAUDE.md"), dir.join(".claude").join("CLAUDE.md")] {
             if doc.is_file() {
@@ -217,7 +226,9 @@ fn survey_host(cwd: &Path, home: Option<&Path>, wanted: &[String]) -> Result<Sur
 /// [`survey_host`] in one command: a record per file found, each opened by
 /// the record separator (`\x1e`) and `skill <path>`, `doc <path>` or
 /// `file <relative path>`, then the file's text (none for `file`).
-const SURVEY_REMOTE: &str = r#"d="$PWD"
+const SURVEY_REMOTE: &str = r#"skills=$1
+shift
+d="$PWD"
 dirs=""
 while :; do
   [ "$d" != "$HOME" ] && dirs="$dirs
@@ -228,9 +239,11 @@ done
 IFS='
 '
 for dir in $dirs; do
+  if [ "$skills" = yes ]; then
   for f in "$dir"/.claude/skills/*/SKILL.md "$dir"/.claude/skills/*/*/SKILL.md; do
     if [ -f "$f" ]; then printf '\036skill %s\n' "$f"; cat "$f"; fi
   done
+  fi
   for f in "$dir/CLAUDE.md" "$dir/.claude/CLAUDE.md"; do
     if [ -f "$f" ]; then printf '\036doc %s\n' "$f"; cat "$f"; fi
   done
@@ -240,8 +253,8 @@ for rel in "$@"; do
 done
 exit 0"#;
 
-fn survey_remote(cwd: &Workdir, wanted: &[String]) -> Result<Survey> {
-    let mut args = vec!["-c", SURVEY_REMOTE, "sh"];
+fn survey_remote(cwd: &Workdir, wanted: &[String], read_skills: bool) -> Result<Survey> {
+    let mut args = vec!["-c", SURVEY_REMOTE, "sh", if read_skills { "yes" } else { "no" }];
     args.extend(wanted.iter().map(String::as_str));
     let out = cwd
         .output("sh", &args)
@@ -868,10 +881,15 @@ pub fn render_selection(fleet: &FleetStore, node: Uuid, cwd: &Workdir) -> Result
     }
     opening.dynamic("project_guidance_selection", &out);
     let own = crate::skills::SkillsPaths::discover()?;
+    let overlay = if reading.iter().any(|g| g.kind == KIND_SKILL) {
+        tod_store::overlay::cached_skills(cwd)?
+    } else {
+        None
+    };
     for g in reading {
         match g.kind.as_str() {
             KIND_SKILL => {
-                let skill = crate::skills_context::resolve(&own, cwd, &g.item)
+                let skill = crate::skills_context::resolve_with_overlay(&own, cwd, &g.item, overlay.as_deref())
                     .with_context(|| format!("the skill `{}` selected as this task's guidance", g.item))?;
                 crate::skills_context::append_skill(&mut opening, &skill);
             }

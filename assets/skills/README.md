@@ -10,6 +10,7 @@ do not know how.
 | `tod-open-pr` | You make sure a node has one up-to-date draft pull request per changed repository, and certify the `pr` phase. |
 | `tod-fix-ci` | A node's pull request has failing checks or review comments to answer (`pr_draft`, `pr_review`). |
 | `code-review-general` | You review a set of code changes (the `review` phase, or a review asked for directly): the method, checklists, severity and output. |
+| `improve` | The operator asks to inspect lifecycle lessons, patterns, changes, budgets, or measures. |
 | `improve-mine` | The operator asks to analyze a historical date range and read the resulting improvement evidence. |
 
 A skill may also be chosen for a lifecycle phase (the Lifecycle config

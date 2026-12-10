@@ -20,10 +20,31 @@ impl Autopilot {
         hook: &mut H,
     ) -> Result<Option<Outcome>> {
         let node = self.node;
-        if !fleet.read(|conn| crate::process_review::owed(conn, node))? {
-            return Ok(None);
+        if fleet.read(|conn| crate::process_review::owed(conn, node))? {
+            hook.working_on("reviewing the process lessons");
+            let outcome = self.converse_group(fleet, agent, hook, ProtocolKind::ProcessReview, None, 0)?;
+            if outcome.is_some() {
+                return Ok(outcome);
+            }
         }
-        hook.working_on("reviewing the process lessons");
-        self.converse_group(fleet, agent, hook, ProtocolKind::ProcessReview, None, 0)
+        if let Some(review) = fleet.read(|conn| tod_store::overlay::review::get(conn, node))?
+            && review.applied_commit.is_none()
+        {
+            let complete = review.conflicts.iter().all(|entry| review.choices.contains_key(&entry.path));
+            if complete && lifecycle::current_state(fleet, node)? == "proposed" {
+                fleet.interview(tod_store::interview::ACTOR_USER, InterviewCommand::Outline {
+                    mutation: tod_store::outline::OutlineMutation::SetLifecycle { node_id: node, state: "review".into() },
+                })?;
+            }
+            let criterion = if complete {
+                format!("Review the saved choices and run tod-cli improve overlay accept {node} to merge the overlay.")
+            } else {
+                "The overlay review still needs a decision for every offered path.".into()
+            };
+            return Ok(Some(Outcome::NeedsHuman {
+                reason: NeedsHuman::FailingCriteria { criteria: vec![criterion] },
+            }));
+        }
+        Ok(None)
     }
 }

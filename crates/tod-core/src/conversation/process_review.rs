@@ -40,7 +40,11 @@ impl Protocol for ProcessReviewProtocol {
     /// The run node's own checkout: what it drafts is committed there, and the
     /// session writes nowhere else.
     fn cwd(&self, env: &ProtocolEnv<'_>) -> Result<Workdir> {
-        resolve_launch_cwd(env.fleet, &node_id(env)?.to_string())
+        let node = node_id(env)?;
+        if env.fleet.read(|conn| Ok(tod_store::overlay::review::get(conn, node)?.is_some()))? {
+            return super::protocol::scratch_dir(env.data_root, "overlay-review").map(Workdir::host);
+        }
+        resolve_launch_cwd(env.fleet, &node.to_string())
     }
 
     fn turn_env(&self, env: &ProtocolEnv<'_>) -> Vec<(String, String)> {

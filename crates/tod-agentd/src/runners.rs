@@ -737,6 +737,12 @@ impl Runners {
         }
     }
 
+    fn overlay_follow_pass(&self) {
+        if let Err(error) = tod_core::overlay_follow::pass(&self.inner.store, now_ms()) {
+            tracing::error!("project overlay follow failed: {error:#}");
+        }
+    }
+
     /// The incidents' tick (`tod_core::incident`): expire, probe, escalate, and
     /// start the nodes released to resume (the probe node first, then the rest
     /// a few at a time). A released node that cannot be started goes back to
@@ -915,6 +921,19 @@ impl Runners {
             return;
         }
         self.incident_pass();
+        self.overlay_follow_pass();
+        if let Err(error) = tod_core::overlay_upstream::pass(&self.inner.store, now_ms()) {
+            tracing::error!("upstream overlay proposals: {error:#}");
+        }
+        if let Err(error) = tod_core::shepherd_sessions::pass(&self.inner.store, now_ms()) {
+            tracing::error!("shepherd transcript profiles: {error:#}");
+        }
+        if let Err(error) = tod_core::watch::pass(&self.inner.store, now_ms()) {
+            tracing::error!("improvement watch failed: {error:#}");
+        }
+        if let Err(error) = tod_core::urgent_lessons::pass(&self.inner.store, now_ms()) {
+            tracing::error!("urgent lessons: {error:#}");
+        }
         self.process_review_pass();
         self.capture_review_stays();
         self.attribution_pass();

@@ -34,7 +34,9 @@ These are the project's standing rules, restated because every step meets them.
   `fleet/schema.rs`). Migrations are idempotent, as `lessons::ensure_columns` is.
 - **Sync and journeys.** A new table that describes nodes follows
   `improvement_lessons`: listed in `sync/mod.rs` and given a
-  `journey_changes` trigger. A table left out says why at its definition.
+  `journey_changes` trigger and a row key in `journey_rows::ROW_KEYS`
+  so the journey bundle can resolve its contents. A table left out says why
+  at its definition.
   Machine-local tables (the overlay's applied commit, the efficiency
   profiles) are named as such below.
 - **Layers.** Transcript reading is in `tod-agent` and knows no node. Stores
@@ -134,7 +136,11 @@ wherever the file is. (Design: "Agent platforms".)
    `${CODEX_HOME:-~/.codex}/sessions` as they do Claude's projects directory.
    A conversation whose transcript was never collected is marked so
    (`conversations.transcript_missing`, with the reason). This step waits on
-   the Codex support being finished separately; 1.1 to 1.5 do not.
+   the Codex support being finished separately; 1.1 to 1.5 do not. The
+   supervisor already mirrors both native transcript directories through
+   the Codex VM support. The interactive collector now selects the active
+   platform and scopes Codex to the reported session ID. Schema v155
+   persists the transcript absence reason and clears it when a copy arrives.
 
 **Tests.** Fixture sessions of each platform produce the same event counts
 and classes for the same scripted work; an unknown record is reported, not
@@ -163,7 +169,10 @@ computes every number. (Design: section 6, "Version stamp", "Measures".)
    item 10). A rotation stamps again. The global version catalog syncs even
    to node replicas. The dispatched user turn also keeps its own manifest
    and version because nodes and rotations can share a version while
-   receiving different live data and opening sizes.
+   receiving different live data and opening sizes. A node supervisor may
+   append a catalog version when an in-scope user turn references it in the
+   same batch. The receiver checks the version hash and preserves existing
+   entries, including their original sample sizes.
 2.3 **Token counting.** One function in `tod-agent`, the same for both
    platforms, good to a few percent (a tokenizer crate if one is already a
    dependency, else characters over four, stated as such). The budget needs
@@ -192,8 +201,8 @@ computes every number. (Design: section 6, "Version stamp", "Measures".)
    place until item 14 removes them; `tod-cli stats` gains what they print
    that it lacks, checked by running both on the same fixture range. The
    transcript report requires explicit files or an explicit projects
-   directory to avoid an implicit scan. Test alongside a real shepherd run
-   only at item 14, before removing the scripts.
+   directory to avoid an implicit scan. Item 14 validates the native reports
+   with fixtures and switches the shepherd skills to those commands.
 
 **Tests.** Two conversations with the same prompts and different nodes share
 a version; a one-word change to a fragment makes a new one; the measures
@@ -349,7 +358,9 @@ counted; a sample is read. (Design: section 5.)
    <FROM>-<TO> --prevented-by <TEXT> --target <TEXT>`. The app computes the
    stretch's cost from the turns named. Schema v134 assigns a specific
    provider segment with numbered turns and their recorded usage. A turn
-   without usage leaves the stretch's token cost unknown.
+   without usage leaves the stretch's token cost unknown. The lifecycle
+   flow lists Attribution and Efficiency as supporting sessions, and the
+   settings editor names both.
 5.5 **The daily pass.** `tod-agentd` `efficiency_pass`: 5.1 and 5.2 for
    sessions ended since the last pass, then 5.4 until
    `efficiency.daily_budget` is spent, recording what it left unread.
@@ -613,36 +624,59 @@ every kind of place, for both platforms. (Design: "The project overlay".)
 10.1 **The repository.** `tod_store::overlay`: create and open
    `<data root>/agent-docs/<owner>-<repo>/`, read and write `overlay.toml`
    (per repository: reconciled commit, removed paths, agent-doc globs),
-   commit with tod's identity. Its head is the overlay commit.
+   commit with tod's identity. Its head is the overlay commit. The manifest
+   identifies the GitHub project so colliding owner–repository directory
+   names cannot silently share an overlay. Default paths also recognize the
+   Codex skill and agent directories.
 10.2 **Seeding.** `tod-cli improve overlay seed --project <LOCATION>
    [--from <DIR>]`: copy the agent-doc paths of the default branch (and each
    submodule's) into the overlay, record the commits. `--from` takes
    `improve-review`'s `candidate/` mirror for the paths it holds. The split
    by lens is not code: it is the first process-review change, with a ledger
-   row of mechanism `consolidation` and no change in content.
+   row of mechanism `consolidation` and no change in content. Seeding reads
+   locally available default branch objects from an initialized checkout.
+   The candidate archive puts its project tree under a repository-named
+   directory, so either that directory or its parent can be passed.
 10.3 **One source, two files.** `overlay::render(platform)`: the shared
    source plus the text marked for one platform gives `CLAUDE.md` or
    `AGENTS.md`, and the skills directory each agent reads. Every skill is
-   written with the opt-out from listing.
+   written with the opt-out from listing. Each repository can adopt the
+   shared `AGENT-DOCS.md` and mark platform sections with
+   `<!-- tod:claude -->` or `<!-- tod:codex -->` through
+   `<!-- tod:end -->`. Until consolidation, rendering keeps seeded platform
+   instructions as written. Claude skills carry `disable-model-invocation`
+   and Codex skills carry `policy.allow_implicit_invocation: false` in
+   `agents/openai.yaml`.
+   [Claude Code skills](https://code.claude.com/docs/en/skills)
+   [Codex skills](https://learn.chatgpt.com/docs/build-skills#optional-metadata)
 10.4 **Apply.** `overlay::apply(&Workdir)`: copy, delete removed paths,
    `git update-index --skip-worktree` for tracked paths, `info/exclude` for
    new ones, in the superproject and each submodule; write the applied
    commit to a file in the git directory. One tar stream per place, so a
-   sandbox pays one round trip.
+   sandbox pays one payload transfer. Linked worktrees share Git's default
+   `info/exclude`, so the applied worktree configures a private exclude file.
+   Applying refuses staged or modified guidance, and untracked files that
+   already occupy a rendered path.
 10.5 **The script and hooks.** `assets/overlay/tod-overlay` (POSIX shell:
    `lift`, `apply`, `merge <ref>`) installed in each worktree's git
    directory with `post-merge` and `post-checkout` hooks that re-apply a
    lifted worktree. `apply` in the script reads a copy of the rendered
-   overlay kept beside it, so it works with no connection to tod.
+   overlay kept beside it, so it works with no connection to tod. Hooks
+   chain existing hooks and defer reapplication while Git has an
+   unresolved merge.
 10.6 **`overlay::ensure`.** Compares the applied commit with the head and
-   applies the difference. Called from `ensure_worktree`,
-   `cloud_sync::sync_now`, `environment_reset::reset`, and the driver before
-   an opening is built (never mid-session). The version stamp takes the
-   applied commit it returns.
+   replaces the cached render when the head changes. Called from
+   provisioning a worktree, the node's Sync now action in `cloud_jobs`, environment
+   reset, and the driver before an opening is built (never during a turn).
+   Cloud reset uses the supervisor's setup path. The version stamp reads
+   the applied commit from the actual worktree, including on a supervisor
+   without a local copy of the overlay repository.
 10.7 **tod's own merges.** Every place tod merges or rebases a node's branch
    (`update_branches`, the PR agent's base merge, `ensure_worktree`'s
    upstream link) goes through one helper that lifts, merges and applies.
-   `workspace/codebase` tells agents to use `tod-overlay merge`.
+   `workspace/codebase` tells agents to use `tod-overlay merge` from the
+   checkout's Git directory. The shared `Workdir` Git entry point covers
+   direct merges, rebases, and pulls, including commands in submodules.
 10.8 **Checks ignore it.** `checks::fingerprint` leaves out overlay paths.
 10.9 **Skills by name.** `tod-cli skills show <NAME>` looks in tod's skills,
    then the overlay for the node's project. `cli/intro` gains the one line.
@@ -651,12 +685,17 @@ every kind of place, for both platforms. (Design: "The project overlay".)
 10.10 **The node setting.** Files capability setting `agent_docs: overlay |
    project` (inherited like the location). `project` skips `ensure`, lifts a
    worktree that had it applied, and stamps no overlay commit. Changing it
-   on a made worktree shows the impact dialog.
+   on a made worktree shows the impact dialog. The next fresh session
+   lifts or reapplies the cached overlay in place, so this setting can
+   change without replacing the worktree or pushing its branch.
 10.11 **The tod golden.** The golden's payload carries the rendered overlay
    and the script; its stamp includes the overlay commit, so
    `tod-sandbox golden refresh` and the app's own refresh rebuild when it
    changes. The workspace golden's code path is not touched; a test asserts
-   the overlay is absent from its payload.
+   the overlay is absent from its payload. The managed golden carries the
+   deterministic render under tod's bundle directory. A fork applies that
+   local copy after choosing its task branch, and uploads a new render only
+   if the local overlay head has moved.
 
 **Tests.** Apply on a fixture repository with a submodule leaves `git status`
 clean and `git add -A` empty; `merge` of a base that changed `CLAUDE.md`
@@ -676,13 +715,22 @@ the overlay commit.
 11.1 **The pass.** `tod-agentd` `overlay_follow_pass`, every
    `overlay.follow_every_hours`: fetch, diff the agent-doc paths from the
    reconciled commit to the default branch, per repository. Paths the
-   overlay never changed are taken with no session.
+   overlay never changed are taken with no session. The follow pass uses
+   the checkout recorded by seeding, keeps the reconciled commit until all
+   conflicts in a repository are settled, and reports missing checkouts
+   and new submodules with their paths.
 11.2 **The merge.** For paths both changed, a process-review run node with
    one pattern-like item, "the project changed X", given the three versions.
-   It goes through the lifecycle like any change, with ledger rows for what
-   was taken or declined, and advances the reconciled commit when it merges.
+   The ordinary process-review session records the decisions and pauses
+   in review. The operator approves the local Git merge with
+   `improve overlay accept <NODE>`, since the overlay repository has no pull
+   requests. The merge advances the reconciled commit, records a ledger
+   row for each choice, and moves the task to merged.
 11.3 **Nodes set to the project's own docs** need nothing: their change
-   arrives here when it merges.
+   arrives here when it merges. A fixture commits project docs on a task
+   branch, verifies the pass ignores that branch, then verifies the default
+   branch merge is taken. The Files mode column is checked idempotently
+   when opening stores because another development branch also used v146.
 
 **Done when.** A commit to a fixture project's `CLAUDE.md` appears in the
 overlay after one pass, and a conflicting one opens a run node.
@@ -692,19 +740,28 @@ overlay after one pass, and a conflicting one opens a run node.
 **Goal.** Each change gets a verdict. (Design: section 6, "Watch".)
 
 12.1 **When.** `tod-agentd` `watch_pass`: for each ledger row with no
-   verdict, count nodes that ran the row's phase on a context version at or
-   after the row's. At `watch_nodes`, decide.
+   verdict, count distinct nodes per platform with an agent response to a
+   stamped opening in the phase at or after the recorded merge. Resolve the
+   phase from an explicit phase target or consistent evidence attribution.
+   Historical ledger entries and ambiguous phases stay out of the watch.
 12.2 **The verdict.** `tod_core::watch::verdict(row)`: the pattern's cases
    per node and the row's expected measure, before against after, per
    platform. `confirmed`, `no_effect` or `regressed`, by fixed thresholds in
    settings, with the numbers stored on the row. Nodes with the overlay off
-   are left out of overlay rows.
+   are left out of overlay rows by checking Git ancestry. The pattern rate
+   is the default numeric measure. A change can declare
+   `--measure opening_tokens_down`; free-form expectations remain visible.
 12.3 **What follows.** `regressed`: a lesson proposing the revert, urgent,
    with the row. `no_effect`: the row's size is marked reclaimable and listed
-   in the next run's opening as the first place to consolidate. `confirmed`:
+   in the next run's opening as the first place to consolidate, ordered by
+   measured growth. `confirmed`:
    the pattern is `resolved`; a later case reopens it.
 12.4 **Shared patterns.** One verdict per platform; the row is `confirmed`
-   only where it was verified.
+   only where it was verified. Schema v148 saves the platform cohorts in
+   the existing synced and journaled ledger row. All required platforms must
+   agree to confirm, and a measured regression can raise an urgent lesson
+   immediately. Live recurrence uses stamps to tie a later case to the change;
+   for overlays it requires a revision observed in the verified cohort.
 
 **Tests.** Fixture measures for each verdict; a row is not decided early; a
 platform with too few nodes stays undecided.
@@ -717,21 +774,36 @@ be tried on a finished node. (Design: section 6, "Replay".)
 13.1 **Cases.** `improvement_cases`: repository, base and head commits per
    repository, the finding made later and where, the platform, and for clean
    cases none. Written from lessons whose miss is a reviewer (item 3) and
-   imported from `improve-review`'s judged PRs (item 8.4).
+   imported from `improve-review`'s judged PRs (item 8.4). Schema v149
+   stores node-owned cases. Live cases need the missed review's recorded
+   revisions and branch bases. Incomplete evidence remains a lesson without
+   a replay case.
 13.2 **The checkout.** `tod_core::replay::prepare(case)`: port of
    `improve-review`'s `replay-prep`: a fresh clone in a container with no
    credentials, each repository's refs cut at the replayed point, the
    expected findings kept outside it. A test asserts the later fix commit is
-   unreachable from every ref.
+   unreachable from every ref. The checkout imports a pack of only the
+   recorded head and ancestors rather than borrowing the source object store.
+   It uses a locally cached image with network disabled, and cannot resolve
+   the later commit even by its raw object ID.
 13.3 **Reviewer replay.** `replay::review(case, context)`: run the review
    protocol's two reviewers read-only against the case with the candidate
    context; judge each expected finding caught or missed by path and line
    proximity, then by one lowest-tier judging session for the rest; count
-   findings on clean cases as noise.
+   findings on clean cases as noise. The two existing reviewer assignments
+   receive a bounded patch from the isolated checkout through tool-free
+   inference. Only the separate judge receives the expected findings.
+   [Claude Messages](https://platform.claude.com/docs/en/api/messages/create)
+   and [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create)
+   are supported.
 13.4 **As a check.** Process-review nodes that change a review surface get
    the criterion `process-review.replay`: the cases of the patterns the
    change addresses plus a fixed number of clean ones; fails on a catch rate
-   no better than before or on added noise. Results go on the ledger row.
+   no better than before or on added noise. A lost catch on any individual
+   case also blocks the gate. Schema v150 stores results and the replay
+   fingerprint on the ledger row so unchanged gate retries reuse it.
+   `process_review.replay_sources` maps repository names to local checkouts
+   when the original Files checkout is gone; replay never fetches history.
 13.5 **Lifecycle replay.** `tod-cli improve replay --change <ID> --node
    <NODE>...`: a scratch data root, the node's ticket text and obligations
    copied in, the checkout of 13.2 at the node's base, the phases under test
@@ -739,7 +811,10 @@ be tried on a finished node. (Design: section 6, "Replay".)
    at the transport (an environment flag the GitHub and Linear clients
    check, tested). Compared with the original run's kickbacks. Also
    `--guidance half|without:<ITEM>` for the budget's tuning runs. User-run
-   only.
+   only. The CLI uses a fresh child data root and enables the replay
+   transport guard before the child starts. Model actions are limited to
+   lifecycle records and patches applied inside the network-disabled
+   checkout; providers have no shell. Replay stops at the publishing phase.
 
 **Done when.** A change to a review lens on a mock root is blocked by a
 replay that shows a lost catch, and a lifecycle replay of one fixture node
@@ -754,7 +829,11 @@ removed. (Design: "Reviewing the shepherds".)
    transcript is registered with the daemon (`tod-cli improve session
    register --kind shepherd --path <FILE>`, called by the shepherd scripts
    at start), so items 1 and 5 profile, count and sample them. Their lessons
-   have source `shepherd` and target the skill or agent file.
+   have source `shepherd` and target the skill or agent file. Schema v151
+   keeps live registrations local to the daemon and reuses the existing
+   session profile rows for observations. The manager and worker startup
+   helper uses Claude's current session ID and the ledger owner in the
+   worker's first prompt. [Claude session environment](https://code.claude.com/docs/en/env-vars)
 14.2 **Egregious checks.** `tod_core::egregious`: rules over a `Session` and
    the store, each mechanical: a write to the live root outside the ledger,
    a lifecycle move past a gate or into `pr_review`, a push or PR edit, a
@@ -762,26 +841,37 @@ removed. (Design: "Reviewing the shepherds".)
    claim with no command after the change it names, cost or idle time past a
    multiple of the run's median, one failing command repeated. Run by the
    daemon on registered sessions as they grow, and on every lifecycle session
-   at its end.
+   at its end. Schema v152 stores local run measurements. Scope checks
+   use the shepherd ledger's current and last recorded owner, and outliers
+   require three other measured workers from the same manager run.
 14.3 **Urgent lessons.** An urgent lesson files one pending request on the
    improvement node (protocol `urgent_lesson`, with the evidence; options to
    start a run on it now or dismiss). For a rule broken in a live shepherd
    run it also writes a pause for that shepherd to the shepherd ledger, which
-   the manager's loop already reads.
-14.4 **Gaps as lessons.** The shepherd skills file tod gaps with `tod-cli
-   lessons add --target` in place of the ledger's gap list; `ledger.py`
-   keeps node assignment only.
-14.5 **Removal.** `review-shepherd-runs` (skill, `digest.py`, `find_runs.py`,
-   `reviews.md`, `history.md`), `usage.py`, `usage_all.py`, `burn.py`, the
-   gap half of `ledger.py`. Each is deleted only after its replacement was
-   run beside it on one real shepherd run and gave the same findings; the
-   comparison is recorded in the commit message.
+   the manager's loop already reads. Schema v153 records one synced request
+   and journals it with the improvement node. The existing ledger signal is
+   idempotent per lesson, and starting a review settles the request in the
+   same writer transaction.
+14.4 **Gaps as lessons.** The shepherd skills record findings with
+   `tod-cli lessons add --target` and a stable event key. The assignment
+   ledger keeps the active gap ID and fix status used by `manager-wait`,
+   `blocked_on_gap`, and the deploy wake. Existing assignments keep their IDs.
+14.5 **Removal.** The manual `review-shepherd-runs` skill, its notes and
+   transcript scripts, and `burn.py` are retired. The shepherd skills use
+   native usage and burn reports and record guidance findings as lessons.
+   The acceptance check is that the replacements work on controlled
+   fixtures. Findings may change as the review improves. No historical
+   shepherd run was reprocessed. The operational gap commands remain because
+   the assignment ledger owns fix dispatch and deploy wakes.
 14.6 **Batching.** Patterns whose target is a shepherd skill are taken
-   together in one run, since deploying one retires running shepherds.
+   together in one tod review, since deploying one retires running
+   shepherds. Once ranking selects any shepherd pattern, all other eligible
+   shepherd patterns join the same run even across the normal pattern limit.
 
-**Done when.** A shepherd run with a planted rule break raises a request
-within a minute and pauses that shepherd, and the removed skills' findings
-appear as lessons.
+**Done when.** A shepherd fixture with a planted rule break raises a request
+within a minute and pauses that shepherd. Native usage and burn reports
+provide the operator's role totals and thresholds. Reported findings appear
+as lessons, and deploying a gap fix makes its blocked nodes due again.
 
 ## 15. Proposing changes back
 
@@ -790,12 +880,17 @@ appear as lessons.
 
 15.1 **The pass.** Every `overlay.upstream_review_days`: ledger rows on the
    overlay with verdict `confirmed`, not yet proposed, above an effect
-   threshold.
+   threshold. Schema v154 records proposals per project. Use the watch's
+   measured reduction and a configurable 30% threshold; proposals are
+   spaced independently for each project.
 15.2 **The suggestion.** One suggestion (`tod_core::suggestions::file`) with
    the mapped diff against the project's layout and the measures. Accepting
    it creates a node set to the project's own agent docs that carries the
    change through the ordinary lifecycle to a pull request. Nothing is opened
-   before that.
+   before that. Reuse the task panel's suggestion and approval path.
+   The proposal includes a patch against the project default branch, and
+   accepting creates a local Files task with Project agent docs. No tracker
+   issue or PR is created by the acceptance transaction.
 15.3 **`improve-review` retired.** Its repository is left alone; the README
    there says what replaced each command. Done only after items 8.4, 10.2
    and 13 have taken what it held.
@@ -806,14 +901,19 @@ appear as lessons.
 (Design: "How the user reaches it"; update `doc/ui/self-improvement.md`.)
 
 16.1 **Commands.** `tod-cli improve status|patterns|ledger|stats|review`
-   complete, each printing a report that stands alone.
+   complete, each printing a report that stands alone. The CLI and app share
+   report projections; manual reviews use the same evidence and node
+   creation as the scheduled pass without waiting for its interval.
 16.2 **The dialog.** `views::self_improvement` gains tabs over
    `tod_core::self_improvement`: Patterns (rank, cases, status), Changes (the
    ledger with verdicts), Budget (each phase against its maximum, by part),
    Measures (by version and platform), Runs (mining runs with progress,
    **Mine a date range**, stop and resume). Every action records a
    `UserAction` with its `Presented` snapshot; dynamic text is selectable;
-   lists use the item-list component.
+   lists use the item-list component. The Runs tab refreshes active passes
+   and starts date ranges with a zero model budget; the CLI supports a
+   caller-supplied paid budget. The dialog builds its date inputs with the
+   window context, which the GPUI fixture passes through when opening it.
 16.3 **The skill.** `assets/skills/improve.md`: which command answers which
    question. No logic.
 16.4 **Docs.** `doc/architecture.md`, `.claude/CLAUDE.md` and

@@ -32,6 +32,20 @@ pub fn my_stamp(files: &InstallFiles) -> Result<GoldenStamp> {
     Ok(GoldenStamp { install: files.install().stamp, schema: contract.schema, wire: contract.wire, built, on_main })
 }
 
+/// Only the managed tod golden receives project guidance. The existing
+/// install payload is still used for other sandboxes and for workspace
+/// images. A source golden is only read and forked by this module.
+fn install_files_for_tod_golden(root: &std::path::Path, repo: &str) -> Result<InstallFiles> {
+    let mut files = install_files(root)?;
+    add_overlay_bundle(&mut files, root, repo)?;
+    Ok(files)
+}
+
+fn add_overlay_bundle(files: &mut InstallFiles, root: &std::path::Path, repo: &str) -> Result<()> {
+    files.bundles.extend(tod_store::overlay::tod_golden_bundle(root, repo)?);
+    Ok(())
+}
+
 /// The repository as owner/name, lower case, from a slug or a URL.
 fn normalized(repo: &str) -> Result<String> {
     tod_store::cloud_nodes::normalize_repo(repo).ok_or_else(|| anyhow!("cannot read an owner and repository name from {repo:?}"))
@@ -118,7 +132,7 @@ fn usable_golden(sandboxes: &Sandboxes, bx: &Blaxel, repo: &str) -> Result<Optio
     // Not ready is not gone: waited out (bounded), and an error naming it after,
     // so a start is refused only when no usable golden exists.
     let info = bx.get_waiting_not_ready(&name, tod_sandbox::blaxel::NOT_READY_WAIT)?;
-    let mine = my_stamp(&install_files(&sandboxes.root)?)?;
+    let mine = my_stamp(&install_files_for_tod_golden(&sandboxes.root, repo)?)?;
     Ok(usable_in(&name, info.as_ref(), &mine)?.then_some(name))
 }
 
@@ -147,7 +161,7 @@ fn ensure_golden_current_locked(sandboxes: &mut Sandboxes, bx: &Blaxel, repo: &s
     let (info, origin_now, loaded) = std::thread::scope(|scope| {
         let info = own_name.as_ref().map(|name| scope.spawn(|| bx.get(name)));
         let origin = origin_setting.as_ref().map(|setting| scope.spawn(|| sandboxes.resolve_golden_setting(bx, setting)));
-        let loaded = install_files(&sandboxes.root).and_then(|files| my_stamp(&files).map(|mine| (files, mine)));
+        let loaded = install_files_for_tod_golden(&sandboxes.root, &repo).and_then(|files| my_stamp(&files).map(|mine| (files, mine)));
         (
             info.map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("looking up the golden panicked")))),
             origin.map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("looking up the original golden panicked")))),
@@ -626,7 +640,7 @@ fn refresh_each(repos: &[String], mut refresh: impl FnMut(&str) -> Result<String
 /// [`refresh_golden`] with the lock held and `sandboxes` current.
 fn refresh_locked(sandboxes: &mut Sandboxes, bx: &Blaxel, repo: &str, progress: &mut dyn FnMut(&str)) -> Result<String> {
     let repo = repo.to_string();
-    let files = install_files(&sandboxes.root)?;
+    let files = install_files_for_tod_golden(&sandboxes.root, &repo)?;
     let mine = my_stamp(&files)?;
     let old = match source_for(sandboxes, bx, &repo)? {
         golden::Source::Build { why } => {
@@ -1168,6 +1182,41 @@ mod tests {
 
     fn left(err: &anyhow::Error) -> Option<String> {
         err.downcast_ref::<golden::LeftBehind>().map(|l| l.0.clone())
+    }
+
+    #[test]
+    fn only_the_tod_golden_payload_carries_the_versioned_project_overlay() -> Result<()> {
+        let root = tod_test_util::scratch_dir("tod-golden-overlay-payload");
+        let project = tod_store::github::GithubRepo { owner: "acme".into(), repo: "workspace".into() };
+        let overlay = tod_store::overlay::Overlay::create(&root, &project)?;
+        let mut manifest = overlay.manifest()?;
+        manifest.repositories.get_mut(tod_store::overlay::PROJECT_ROOT).unwrap().reconciled_commit =
+            Some("a".repeat(40));
+        overlay.write_manifest(&manifest)?;
+        std::fs::write(overlay.path().join("CLAUDE.md"), "First")?;
+        let first = overlay.commit("First guidance")?;
+        let workspace_payload = || InstallFiles {
+            relay: b"fixture-relay".to_vec(), supervisor: None, local_cli: None,
+            bundles: vec![("media/fixture.md".into(), b"Base payload".to_vec())],
+        };
+        let workspace = workspace_payload();
+        let base = workspace.install().stamp;
+        let mut tod = workspace_payload();
+        add_overlay_bundle(&mut tod, &root, "acme/workspace")?;
+        let first_stamp = tod.install().stamp;
+        assert_ne!(first_stamp, base);
+        assert!(tod.bundles.iter().any(|(path, _)| path == &format!("project-overlays/{first}/tod-overlay")));
+        let mut again = workspace_payload();
+        add_overlay_bundle(&mut again, &root, "acme/workspace")?;
+        assert_eq!(again.install().stamp, first_stamp);
+        std::fs::write(overlay.path().join("CLAUDE.md"), "Second")?;
+        overlay.commit("Second guidance")?;
+        let mut revised = workspace_payload();
+        add_overlay_bundle(&mut revised, &root, "acme/workspace")?;
+        assert_ne!(revised.install().stamp, first_stamp);
+        assert_eq!(workspace.install().stamp, base);
+        assert!(workspace.bundles.iter().all(|(path, _)| !path.starts_with("project-overlays/")));
+        Ok(())
     }
 
     #[test]

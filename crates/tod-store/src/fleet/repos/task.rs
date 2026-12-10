@@ -502,6 +502,7 @@ mod tests {
             node_id: node.id,
             place_id: Some(place.id.clone()),
             branch: Some("feature".into()),
+            agent_docs: None,
         }
         .execute(&conn, &dir)
         .unwrap();

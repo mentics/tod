@@ -318,3 +318,22 @@ fn stamped_conversation(conn: &Connection, node: Uuid, kind: crate::conversation
     }).unwrap();
     (id, version)
 }
+
+#[test]
+fn shepherd_gap_report_reuses_the_original_event() -> anyhow::Result<()> {
+    let root = tod_test_util::scratch_dir("shepherd-gap-case");
+    let conn = crate::fleet::schema::open_writer_connection(&root.join("tod.db"))?;
+    let node = uuid::Uuid::new_v4();
+    crate::outline::repos::NodeRepo::new(&conn).create_with_id(node, "fixture-gap", "Fixture gap")?;
+    let operation = crate::lessons::Op::AddShepherdGap {
+        node, text: "The phase stopped without reporting its blocker".into(), target: "src/phase.rs".into(),
+        key: "12:bug:gate:blocker".into(),
+    };
+    let first = crate::lessons::run_op(&conn, crate::interview::ACTOR_USER, &operation)?;
+    assert_eq!(first, crate::lessons::run_op(&conn, crate::interview::ACTOR_USER, &operation)?);
+    let id = serde_json::from_value(first["id"].clone())?;
+    let saved = crate::lessons::get(&conn, id)?.unwrap();
+    assert_eq!(saved.source, crate::lessons::SOURCE_SHEPHERD);
+    assert_eq!(saved.target, "src/phase.rs");
+    Ok(())
+}

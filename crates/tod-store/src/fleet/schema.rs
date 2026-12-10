@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 146;
+pub const CURRENT_USER_VERSION: i32 = 156;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1052,6 +1052,78 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     }
     if version < 146 {
         let tx = conn.unchecked_transaction()?;
+        crate::fleet::repos::node_files::ensure_agent_docs(&tx)?;
+        tx.pragma_update(None, "user_version", 146)?;
+        tx.commit()?;
+    }
+    if version < 147 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(crate::overlay::review::CREATE_TABLE)?;
+        tx.execute_batch(&crate::journey_changes::overlay_review_triggers_sql())?;
+        tx.pragma_update(None, "user_version", 147)?;
+        tx.commit()?;
+    }
+    if version < 148 {
+        let tx = conn.unchecked_transaction()?;
+        crate::watch::ensure_schema(&tx)?;
+        tx.pragma_update(None, "user_version", 148)?;
+        tx.commit()?;
+    }
+    crate::watch::ensure_schema(conn)?;
+    if version < 149 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(crate::improvement_cases::CREATE_TABLE)?;
+        tx.execute_batch(&crate::journey_changes::improvement_case_triggers_sql())?;
+        tx.pragma_update(None, "user_version", 149)?;
+        tx.commit()?;
+    }
+    if version < 150 {
+        let tx = conn.unchecked_transaction()?;
+        crate::improvement_changes::ensure_replay(&tx)?;
+        tx.pragma_update(None, "user_version", 150)?;
+        tx.commit()?;
+    }
+    crate::improvement_changes::ensure_replay(conn)?;
+    if version < 151 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(crate::shepherd_sessions::CREATE_TABLE)?;
+        tx.pragma_update(None, "user_version", 151)?;
+        tx.commit()?;
+    }
+    if version < 152 {
+        let tx = conn.unchecked_transaction()?;
+        crate::shepherd_sessions::ensure_measures(&tx)?;
+        tx.pragma_update(None, "user_version", 152)?;
+        tx.commit()?;
+    }
+    if version < 153 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(crate::urgent_lessons::CREATE_TABLE)?;
+        tx.execute_batch(&crate::journey_changes::urgent_lesson_triggers_sql())?;
+        tx.pragma_update(None, "user_version", 153)?;
+        tx.commit()?;
+    }
+    if version < 154 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(crate::overlay::upstream::CREATE_TABLE)?;
+        tx.execute_batch(&crate::journey_changes::overlay_proposal_triggers_sql())?;
+        tx.pragma_update(None, "user_version", 154)?;
+        tx.commit()?;
+    }
+    if version < 155 {
+        let tx = conn.unchecked_transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversations') WHERE name = 'transcript_missing')",
+            [], |row| row.get(0),
+        )?;
+        if !exists {
+            tx.execute_batch("ALTER TABLE conversations ADD COLUMN transcript_missing TEXT")?;
+        }
+        tx.pragma_update(None, "user_version", 155)?;
+        tx.commit()?;
+    }
+    if version < 156 {
+        let tx = conn.unchecked_transaction()?;
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_blocks') WHERE name = 'for_review')",
             [], |row| row.get(0),
@@ -1059,7 +1131,7 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         if !exists {
             tx.execute_batch("ALTER TABLE node_blocks ADD COLUMN for_review INTEGER NOT NULL DEFAULT 0;")?;
         }
-        tx.pragma_update(None, "user_version", 146)?;
+        tx.pragma_update(None, "user_version", 156)?;
         tx.commit()?;
     }
     // Other branches (the task panel) numbered their own steps 66–67 at the
@@ -1154,6 +1226,7 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     crate::fleet::repos::files_place::ensure_container_treehouse(conn)?;
     // `node_files_locations.used_at`: machine-local, no schema version.
     crate::fleet::repos::files_location::ensure_used_at(conn)?;
+    crate::fleet::repos::node_files::ensure_agent_docs(conn)?;
     // The git identity cloud sandboxes author commits as: seeded from this
     // machine's git config when first made (`crate::git_identity`).
     crate::git_identity::ensure(conn, crate::git_identity::read_local())?;
@@ -1194,6 +1267,8 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch(crate::improvement_import::CREATE_TABLE)?;
     conn.execute_batch(&crate::journey_changes::improvement_import_triggers_sql())?;
     conn.execute_batch(crate::improvement_spend::CREATE_TABLE)?;
+    conn.execute_batch(crate::overlay::review::CREATE_TABLE)?;
+    conn.execute_batch(&crate::journey_changes::overlay_review_triggers_sql())?;
     conn.execute_batch(crate::improvement_audit::CREATE_TABLES)?;
     conn.execute_batch(&crate::journey_changes::improvement_audit_triggers_sql())?;
     conn.execute_batch(crate::efficiency_reads::CREATE_TABLE)?;

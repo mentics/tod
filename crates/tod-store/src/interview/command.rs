@@ -114,12 +114,33 @@ pub enum InterviewCommand {
     RecordOutsideFindings { scan: crate::outside_findings::Scan },
     CreateAttributionBatch { batch: crate::attribution::Batch },
     RecordSessionProfile { observation: crate::session_profiles::Observation },
+    SetConversationTranscriptMissing { conversation: Uuid, reason: Option<String> },
+    RegisterShepherdSession(crate::shepherd_sessions::Register),
+    MeasureShepherdSession { conversation: Uuid, tokens: Option<u64>, idle_ms: Option<u64> },
+    RecordEgregiousFindings { findings: crate::egregious::Findings },
+    RaiseUrgentLesson { node: Uuid, lesson: Uuid },
+    FinishUrgentLesson { lesson: Uuid },
+    ObserveShepherdSession {
+        conversation: Uuid, at: i64, fingerprint: Option<String>, problem: Option<String>,
+        observation: Option<crate::session_profiles::Observation>,
+    },
     RecordCommonLookups { since: i64, before: i64, min_nodes: usize },
     CreateEfficiencyRead { assignment: crate::efficiency_reads::Assignment },
     SaveEfficiencyPass { report: crate::efficiency_reads::Pass },
     MatchPatterns { lessons: Vec<Uuid> },
     SortPattern(crate::patterns::Sort),
     RecordImprovementChange(crate::improvement_changes::RecordChange),
+    SaveChangeReplay {
+        node: Uuid,
+        changes: Vec<Uuid>,
+        check: crate::improvement_changes::ReplayCheck,
+    },
+    SaveChangeWatch {
+        change: Uuid,
+        merged_at: i64,
+        required: std::collections::BTreeSet<String>,
+        observations: Vec<crate::watch::Observation>,
+    },
     ImprovementRun(crate::improvement_runs::Op),
     RecordBackfill(crate::backfill::Batch),
     RecordImprovementImport(crate::improvement_import::Import),
@@ -128,6 +149,11 @@ pub enum InterviewCommand {
     ReserveImprovementRead(crate::improvement_spend::Reserve),
     SettleImprovementRead(crate::improvement_spend::Settled),
     MeasureImprovementChanges { node: Uuid, sizes: Vec<crate::improvement_changes::MeasuredChange> },
+    FileOverlayProposal { proposal: crate::overlay::upstream::Proposal, interval: i64 },
+    AcceptOverlayProposal { id: Uuid, source: std::path::PathBuf },
+    QueueOverlayReview { review: crate::overlay::review::Queue },
+    DecideOverlayReview { choice: crate::overlay::review::Choice },
+    CompleteOverlayReview { node: Uuid, commit: String },
     RecordPatternReview { node: Uuid, selection: crate::patterns::Selection, at: i64 },
     ClaimAttributionBatch { conversation: Uuid, at: i64 },
     RecordAttributionResult { conversation: Uuid, error: Option<String> },
@@ -746,9 +772,42 @@ pub fn execute(
             ensure!(actor == ACTOR_USER, "only the operator controls mining jobs");
             crate::improvement_runs::execute(conn, op)
         }
+        InterviewCommand::SaveChangeReplay { node, changes, check } => {
+            ensure!(actor == ACTOR_USER, "only the app records replay checks");
+            crate::improvement_changes::record_replay(conn, *node, changes, check)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::SaveChangeWatch { change, merged_at, required, observations } => {
+            ensure!(actor == ACTOR_USER, "only the app records watch outcomes");
+            crate::watch::record(conn, *change, *merged_at, required.clone(), observations.clone())?;
+            Ok(json!({}))
+        }
         InterviewCommand::RecordImprovementChange(request) => {
             let id = crate::improvement_changes::record_for_session(conn, actor, request)?;
             Ok(json!({ "id": id }))
+        }
+        InterviewCommand::FileOverlayProposal { proposal, interval } => {
+            ensure!(actor == ACTOR_USER, "only the app files an overlay proposal");
+            Ok(json!({ "id": crate::overlay::upstream::file(conn, proposal, *interval)? }))
+        }
+        InterviewCommand::AcceptOverlayProposal { id, source } => {
+            ensure!(actor == ACTOR_USER, "only the operator accepts an overlay proposal");
+            Ok(json!({ "node": crate::overlay::upstream::accept(conn, media_root, *id, source)? }))
+        }
+        InterviewCommand::QueueOverlayReview { review } => {
+            ensure!(actor == ACTOR_USER, "only the app queues overlay reviews");
+            crate::overlay::review::queue(conn, review)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::DecideOverlayReview { choice } => {
+            let node = crate::improvement_changes::run_for_actor(conn, actor)?;
+            crate::overlay::review::decide(conn, node, choice)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::CompleteOverlayReview { node, commit } => {
+            ensure!(actor == ACTOR_USER, "only the operator completes an overlay review");
+            crate::overlay::review::complete(conn, *node, commit)?;
+            Ok(json!({}))
         }
         InterviewCommand::RecordPatternReview { node, selection, at } => {
             ensure!(actor == ACTOR_USER, "only the app records a process-review selection");
@@ -771,6 +830,44 @@ pub fn execute(
         InterviewCommand::RecordCommonLookups { since, before, min_nodes } => {
             ensure!(actor == ACTOR_USER, "common lookups are recorded by the app");
             crate::efficiency::record_common(conn, *since, *before, *min_nodes)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::MeasureShepherdSession { conversation, tokens, idle_ms } => {
+            ensure!(actor == ACTOR_USER, "only the app records shepherd measures");
+            crate::shepherd_sessions::record_measures(conn, *conversation, *tokens, *idle_ms)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::RaiseUrgentLesson { node, lesson } => {
+            ensure!(actor == ACTOR_USER, "only the app raises an urgent lesson");
+            crate::urgent_lessons::raise(conn, *node, *lesson)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::FinishUrgentLesson { lesson } => {
+            ensure!(actor == ACTOR_USER, "only the app completes urgent lesson requests");
+            crate::urgent_lessons::finish(conn, *lesson)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::RecordEgregiousFindings { findings } => {
+            ensure!(actor == ACTOR_USER, "only the app records mechanical findings");
+            Ok(json!({ "lessons": crate::egregious::record(conn, findings)? }))
+        }
+        InterviewCommand::RegisterShepherdSession(input) => {
+            ensure!(actor == ACTOR_USER, "only the operator registers a shepherd transcript");
+            Ok(json!({"conversation": crate::shepherd_sessions::register(conn, input)?}))
+        }
+        InterviewCommand::ObserveShepherdSession { conversation, at, fingerprint, problem, observation } => {
+            ensure!(actor == ACTOR_USER, "only the daemon profiles shepherd sessions");
+            crate::shepherd_sessions::observe(conn, *conversation, *at, fingerprint.as_deref(),
+                problem.as_deref(), observation.as_ref())?;
+            Ok(json!({}))
+        }
+        InterviewCommand::SetConversationTranscriptMissing { conversation, reason } => {
+            ensure!(actor == ACTOR_USER, "only the app records transcript availability");
+            let changed = conn.execute(
+                "UPDATE conversations SET transcript_missing = ?2 WHERE id = ?1",
+                params![crate::outline::uuid_to_blob(*conversation), reason],
+            )?;
+            ensure!(changed == 1, "the transcript's conversation disappeared");
             Ok(json!({}))
         }
         InterviewCommand::RecordSessionProfile { observation } => {

@@ -2772,6 +2772,7 @@ fn copy_node_subtree_copies_capability_settings_and_obligations() {
             node_id: src,
             place_id: Some(place.id.clone()),
             branch: Some("task/src".into()),
+            agent_docs: None,
         },
         OutlineMutation::SetNodeTicket {
             node_id: src,

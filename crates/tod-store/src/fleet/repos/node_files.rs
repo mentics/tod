@@ -173,6 +173,53 @@ impl DevContainerSetting {
     }
 }
 
+pub(crate) fn ensure_agent_docs(conn: &Connection) -> Result<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_files') WHERE name = 'agent_docs')",
+        [], |row| row.get(0),
+    )?;
+    if !exists {
+        conn.execute_batch("ALTER TABLE node_files ADD COLUMN agent_docs TEXT NOT NULL DEFAULT 'overlay' CHECK (agent_docs IN ('overlay', 'project'));")?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentDocs {
+    #[default]
+    Overlay,
+    Project,
+}
+
+impl AgentDocs {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Overlay => "overlay",
+            Self::Project => "project",
+        }
+    }
+
+    pub(crate) fn from_column(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Self> {
+        let value: String = row.get(index)?;
+        value.parse().map_err(|error: anyhow::Error| {
+            rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, error.into())
+        })
+    }
+}
+
+impl std::str::FromStr for AgentDocs {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "overlay" => Ok(Self::Overlay),
+            "project" => Ok(Self::Project),
+            _ => anyhow::bail!("agent docs must be overlay or project"),
+        }
+    }
+}
+
 /// A node's Files capability: the location it picked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeFiles {
@@ -180,6 +227,7 @@ pub struct NodeFiles {
     /// The location (`files_places.id`) this node's Files uses, if one is
     /// picked. The node's branch is its own, on `node_fields`.
     pub place_id: Option<String>,
+    pub agent_docs: AgentDocs,
 }
 
 pub struct NodeFilesRepo<'a> {
@@ -195,9 +243,9 @@ impl<'a> NodeFilesRepo<'a> {
         let blob = node_id_blob(node_id)?;
         self.conn
             .query_row(
-                "SELECT node_id, place_id FROM node_files WHERE node_id = ?1",
+                "SELECT node_id, place_id, agent_docs FROM node_files WHERE node_id = ?1",
                 params![blob],
-                |row| Ok(NodeFiles { node_id: node_id_column(row, 0)?, place_id: row.get(1)? }),
+                |row| Ok(NodeFiles { node_id: node_id_column(row, 0)?, place_id: row.get(1)?, agent_docs: AgentDocs::from_column(row, 2)? }),
             )
             .optional()
             .map_err(Into::into)
@@ -220,6 +268,18 @@ impl<'a> NodeFilesRepo<'a> {
         )?;
         Ok(())
     }
+
+    pub fn set_agent_docs(&self, node_id: &str, docs: AgentDocs) -> Result<()> {
+        let blob = node_id_blob(node_id)?;
+        self.conn.execute(
+            "INSERT INTO node_files (node_id, use_worktree, agent_docs, updated_at)
+              VALUES (?1, 0, ?2, ?3)
+              ON CONFLICT(node_id) DO UPDATE SET agent_docs = excluded.agent_docs, updated_at = excluded.updated_at",
+            params![blob, docs.as_str(), now_ms()],
+        )?;
+        Ok(())
+    }
+
 }
 
 
@@ -228,6 +288,25 @@ mod tests {
     use super::*;
     use crate::fleet::repos::files_place::{FilesPlace, FilesPlaceRepo};
     use crate::fleet::repos::{cleanup_test_dir, seed_node, test_writer_conn};
+
+    #[test]
+    fn a_sibling_schema_146_gets_the_files_mode_when_it_opens() -> Result<()> {
+        let root = tod_test_util::scratch_dir("tod-files-mode-migration");
+        let db = root.join("tod.db");
+        {
+            let conn = crate::fleet::schema::open_writer_connection(&db)?;
+            conn.execute_batch("DROP TRIGGER IF EXISTS trg_sync_node_files_insert;
+                DROP TRIGGER IF EXISTS trg_sync_node_files_update;
+                DROP TRIGGER IF EXISTS trg_sync_node_files_delete;
+                ALTER TABLE node_files DROP COLUMN agent_docs;
+                PRAGMA user_version = 146;")?;
+        }
+        let conn = crate::fleet::schema::open_writer_connection(&db)?;
+        let default: String = conn.query_row(
+            "SELECT dflt_value FROM pragma_table_info('node_files') WHERE name = 'agent_docs'", [], |row| row.get(0))?;
+        assert_eq!(default, "'overlay'");
+        Ok(())
+    }
 
     #[test]
     fn picking_a_location_round_trips() {

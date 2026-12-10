@@ -83,6 +83,10 @@ fn is_network_git(args: &[&str]) -> bool {
     }
 }
 
+fn is_overlay_git(args: &[&str]) -> bool {
+    matches!(git_subcommand(args), Some("merge" | "rebase" | "pull"))
+}
+
 fn is_submodule_update(args: &[&str]) -> bool {
     if git_subcommand(args) != Some("submodule") {
         return false;
@@ -418,6 +422,12 @@ impl Workdir {
     /// [`Self::git_output`], for a call that should be quick: in a sandbox it
     /// is an error after `limit` rather than a wait of up to ten minutes.
     pub fn git_output_within(&self, limit: std::time::Duration, args: &[&str]) -> Result<Output> {
+        if matches!(self, Self::Sandbox { .. })
+            && is_overlay_git(args)
+            && let Some(output) = crate::overlay::git_with_overlay(self, args, Some(limit))?
+        {
+            return Ok(output);
+        }
         match self {
             Self::Sandbox { sandbox, path } => {
                 let args: Vec<&str> = CONTAINER_GIT_CONFIG.iter().chain(args).copied().collect();
@@ -443,7 +453,14 @@ impl Workdir {
             &self.to_string(),
             args,
             FETCH_RETRY_BACKOFF,
-            || self.git_output_once(args),
+            || {
+                if is_overlay_git(args)
+                    && let Some(output) = crate::overlay::git_with_overlay(self, args, None)?
+                {
+                    return Ok(output);
+                }
+                self.git_output_once(args)
+            },
             || {
                 if is_submodule_update(args) {
                     // Best effort: the retry itself reports whatever remains.
@@ -465,6 +482,9 @@ impl Workdir {
     }
 
     fn git_output_once(&self, args: &[&str]) -> Result<Output> {
+        if git_subcommand(args) == Some("push") {
+            crate::replay_guard::require_writes("Git push")?;
+        }
         match self {
             Self::Host(path) => {
                 let path = strip_verbatim(path);

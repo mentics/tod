@@ -103,7 +103,7 @@ fn the_survey_finds_the_projects_skills_nearest_first_and_the_files_that_exist()
     write(repo.join("REVIEW.md"), "Review rules.");
     // The home directory's own are not the project's.
     write(root.join(".claude/skills/mine/SKILL.md"), "---\ndescription: home\n---\n");
-    let survey = survey_host(&repo, Some(&root), &["REVIEW.md".to_string(), "sub/CLAUDE.md".to_string()]).unwrap();
+    let survey = survey_host(&repo, Some(&root), &["REVIEW.md".to_string(), "sub/CLAUDE.md".to_string()], true).unwrap();
     let names: Vec<(&str, &str)> = survey.skills.iter().map(|s| (s.name.as_str(), s.description.as_str())).collect();
     assert_eq!(names, [("style", "near"), ("sql", "grouped")]);
     assert_eq!(survey.files, ["REVIEW.md"]);
@@ -120,4 +120,31 @@ fn a_remote_surveys_records_parse_as_the_hosts_would() {
     assert_eq!(survey.skills[0].description, "A");
     assert_eq!(survey.docs, [("/r/CLAUDE.md".to_string(), "| x | a |\n".to_string())]);
     assert_eq!(survey.files, ["REVIEW.md"]);
+}
+
+#[test]
+fn the_guidance_selector_and_named_skill_read_the_applied_overlay_render() -> anyhow::Result<()> {
+    let root = tod_test_util::scratch_dir("tod-guidance-overlay");
+    let checkout = root.join("repo");
+    std::fs::create_dir(&checkout)?;
+    let cwd = Workdir::host(&checkout);
+    cwd.git(&["init", "--initial-branch=main"])?;
+    cwd.git(&["-c", "user.name=Test", "-c", "user.email=test@example.com",
+        "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Fixture"])?;
+    let overlay = tod_store::overlay::Overlay::create(&root, &tod_store::github::GithubRepo {
+        owner: "acme".into(), repo: "fixture".into(),
+    })?;
+    let path = ".claude/skills/unique-fixture/SKILL.md";
+    std::fs::create_dir_all(overlay.path().join(path).parent().unwrap())?;
+    std::fs::write(overlay.path().join(path),
+        "---\nname: unique-fixture\ndescription: Stored description\n---\nStored body\n")?;
+    overlay.commit("Fixture skill")?;
+    tod_store::overlay::apply(&overlay, &cwd)?;
+    std::fs::write(checkout.join(path), "Edited outside the committed overlay")?;
+    let survey = survey(&cwd, &[])?;
+    assert!(survey.skills.iter().any(|skill| skill.name == "unique-fixture" && skill.description == "Stored description"));
+    let own = crate::skills::SkillsPaths::discover()?;
+    let skill = crate::skills_context::resolve(&own, &cwd, "unique-fixture")?;
+    assert!(crate::skills_context::render_skill(&skill).contains("Stored body"));
+    Ok(())
 }

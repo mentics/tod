@@ -38,6 +38,11 @@ pub enum Content {
         pr: String,
         finding: Finding,
         artifacts: Vec<Artifact>,
+        #[serde(default)]
+        replay: Option<crate::improvement_cases::Evidence>,
+    },
+    Replay {
+        evidence: crate::improvement_cases::Evidence,
     },
     OpenFinding {
         target: String,
@@ -79,6 +84,7 @@ pub(crate) fn record(conn: &Connection, input: &Import) -> Result<Report> {
                 pr,
                 finding,
                 artifacts,
+                replay,
             } => {
                 let (id, lesson) =
                     outside_findings::record_archived(conn, entry.node, pr, finding, entry.at)?;
@@ -106,6 +112,15 @@ pub(crate) fn record(conn: &Connection, input: &Import) -> Result<Report> {
                 } else {
                     report.known += 1;
                 }
+                if let Some(evidence) = replay {
+                    let original = lesson.or_else(|| prior.as_ref().map(|row| row.id));
+                    let inserted = crate::improvement_cases::record(
+                        conn, entry.node, original, &format!("legacy-replay:{}", entry.key), entry.at, evidence,
+                    )?;
+                    report.derived += 1;
+                    report.new += u64::from(inserted);
+                    report.known += u64::from(!inserted);
+                }
                 for artifact in artifacts {
                     ensure!(
                         (scope.from..scope.to).contains(&artifact.at),
@@ -130,6 +145,12 @@ pub(crate) fn record(conn: &Connection, input: &Import) -> Result<Report> {
                     report.new += inserted as u64;
                     report.known += u64::from(inserted == 0);
                 }
+            }
+            Content::Replay { evidence } => {
+                let inserted = crate::improvement_cases::record(conn, entry.node, None, &entry.key, entry.at, evidence)?;
+                report.derived += 1;
+                report.new += u64::from(inserted);
+                report.known += u64::from(!inserted);
             }
             Content::OpenFinding { target, summary } => {
                 let candidate = NewLesson {

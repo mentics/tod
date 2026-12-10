@@ -132,6 +132,34 @@ fn latest_review_head<'a>(
     }
 }
 
+fn replay_evidence(
+    cwd: &Workdir, born: &BTreeMap<String, String>, finding: &ReviewFinding,
+    first: &ReviewRound, turns: &[(TurnHead, String)], title: &str,
+) -> Result<tod_store::improvement_cases::Evidence> {
+    use tod_store::improvement_cases::{Evidence, Finding, Pin};
+    let heads = turns.iter().find_map(|(turn, _)| match &turn.evidence {
+        review_capture::Evidence::Heads(heads) if !turn.after && turn.conversation == first.lead => Some(heads),
+        _ => None,
+    }).context("the missed round has no recorded revision")?;
+    let mut repositories = BTreeMap::new();
+    for (path, head) in heads {
+        let repo = if path.is_empty() { cwd.clone() } else { cwd.join(path) };
+        let remote = repo.git(&["remote", "get-url", "origin"])?;
+        let project = tod_store::github::parse_remote_url(&remote).context("unsupported replay repository origin")?;
+        let base = born.get(path).with_context(|| format!("no recorded branch base for {path:?}"))?;
+        repositories.insert(path.clone(), Pin { repository: project.to_string(), base: base.clone(), head: head.clone() });
+    }
+    let evidence = Evidence {
+        repositories, brief: title.into(), platform: first.dimensions.platform.clone(),
+        expected: vec![Finding {
+            path: finding.file.clone().context("the missed finding has no path")?,
+            line: finding.line, summary: finding.summary.clone(),
+        }],
+    };
+    evidence.validate()?;
+    Ok(evidence)
+}
+
 fn blame(
     cwd: &Workdir,
     finding: &ReviewFinding,
@@ -282,10 +310,14 @@ pub(crate) fn derive_stay(
 ) -> Result<Vec<FindingLesson>> {
     ensure!(stay.node == node, "review stay is for a different node");
     fleet.read_detached(|conn| {
-        let slug = NodeRepo::new(conn)
-            .get(node)?
-            .context("review stay's node vanished")?
-            .slug;
+        let task = NodeRepo::new(conn).get(node)?.context("review stay's node vanished")?;
+        let slug = &task.slug;
+        let files = tod_store::fleet::node_actions::resolve_files_for_node(conn, &node.to_string())?;
+        let born = if let Some(branch) = files.as_ref().and_then(|entry| entry.branch()) {
+            tod_store::branch_starts::get(conn, &node.to_string(), branch)?.born
+        } else {
+            BTreeMap::new()
+        };
         let turns = review_capture::heads(conn, stay)?;
         let rounds: Vec<_> = measures::review_rounds(
             conn,
@@ -399,7 +431,22 @@ pub(crate) fn derive_stay(
                     attribution.attribution_reason =
                         Some("the first review found it; the origin needs attribution".into());
                 }
+                let replay = if !historical
+                    && misses.iter().any(|miss| miss.phase == stay.phase && miss.cause == "shallow_review")
+                    && let Some(cwd) = cwd
+                {
+                    match replay_evidence(cwd, &born, finding, &rounds[0], &turns, &task.title) {
+                        Ok(evidence) => Some(evidence),
+                        Err(error) => {
+                            tracing::warn!(%node, finding = %finding.id, "review replay evidence unavailable: {error:#}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 writes.push(FindingLesson {
+                    replay,
                     key: format!("finding:{}", finding.id),
                     lesson: NewLesson {
                         node_id: node,

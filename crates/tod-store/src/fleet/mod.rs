@@ -67,7 +67,7 @@ pub use repos::agent_session::{AgentSession, NewAgentSession};
 pub use repos::node_agent::NodeAgent;
 pub use repos::files_location::FilesLocation;
 pub use repos::files_place::FilesPlace;
-pub use repos::node_files::{DevContainerSetting, NodeFiles, SandboxFrom};
+pub use repos::node_files::{AgentDocs, DevContainerSetting, NodeFiles, SandboxFrom};
 pub use repos::notification::FleetNotification;
 pub use repos::shell::ShellSession;
 pub use repos::task::{FleetTask, NoteItem};

@@ -44,3 +44,48 @@ Import input comes only from supplied paths. Use `--greptile-db`,
 `--greptile-state`, `--gaps-db`, and `--reviews-file`. For dated review
 notes, also pass `--reviews-node <TASK-UUID>`. `--prose-log <PATH>` marks
 a legacy log as unread in the report.
+
+
+## Project agent docs
+
+An operator runs `tod-cli improve overlay seed --project <CHECKOUT>` once
+for a GitHub project. Use an initialized local checkout with its default
+branch and any submodule default branches available locally. Seeding
+reads committed files and leaves the project checkout untouched.
+`--from <DIR>` takes matching agent docs from an existing candidate mirror.
+
+
+An upstream conflict opens a process review with all three versions.
+Record each choice with `tod-cli improve overlay decide <PATH> --take
+project|overlay|merge --reason <TEXT>`. Pass the merged body in
+`--text <BODY>` for `merge`. After review, the operator runs
+`tod-cli improve overlay accept <NODE>` to merge the local overlay and record
+the decisions in the improvement ledger.
+
+## Replay and watch
+
+Use `--measure opening_tokens_down` with `improve change record` when a
+smaller stamped opening is the expected effect. The watch always checks
+the recorded pattern's rate.
+
+An operator can run `tod-cli improve replay --change <ID> --node <NODE>`
+for one or more finished tasks. Pass `--phase design|active|review` to pick
+the first phase. `--guidance half` halves the candidate guidance.
+`--guidance without:<ITEM>` omits the named guidance file or heading.
+Replay compares kickbacks against the original task and stops before
+publishing.
+
+## Shepherd sessions
+
+At the start of a live shepherd run, register the current transcript with
+`tod-cli improve session register --kind shepherd --path <FILE> --role manager|cli|ui --owner <ID>`.
+Use the owner ID from the current ledger. Pass `--platform codex` for a
+Codex rollout, or `--node <NODE>` to attach the profile to a node.
+
+## Lifecycle reports
+
+- `tod-cli improve status` shows pattern status, ledger verdicts and mining progress.
+- `tod-cli improve ledger [--target <TARGET>] [--limit <N>]` shows recent changes
+  with their expected effects, replay checks and platform verdicts.
+- `tod-cli improve stats` shows opening guidance budgets and lifecycle measures.
+- An operator runs `tod-cli improve review` to start a review of eligible cases now.

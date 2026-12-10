@@ -49,6 +49,13 @@ use plain git. The change's scope and base need no helper: `git merge-base
 `git log <base>..HEAD` (`origin/<base>` when the local ref is absent). Say in
 your notes which helper was unavailable and what you used.
 
+## Merging with project guidance applied
+
+If the checkout has an overlay, merge a base with
+`"$(git rev-parse --absolute-git-dir)/tod-overlay" merge <ref>`. This restores
+the project's tracked docs for the merge and reapplies the overlay afterward.
+If Git reports conflicts, resolve them before reapplying the overlay.
+
 ## Sites behind Cloudflare Access
 
 Some of the user's internal sites (a job scheduler, an admin console) sit

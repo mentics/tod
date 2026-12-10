@@ -156,6 +156,7 @@ impl Actions for Real {
         for warning in warnings {
             progress(&format!("warning: {warning}"));
         }
+        tod_store::overlay::ensure_node(fleet, node, &cwd)?;
         let files = fleet.resolve_files_for_node(node)?;
         let launch = tod_store::fleet::dev_container::launch_for(files.as_ref(), &cwd, fleet.paths().root())?
             .with_context(|| format!("{cwd:?} is not in a dev container"))?;

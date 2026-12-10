@@ -363,12 +363,18 @@ pub fn record_session(fleet: &FleetStore, id: Uuid, ended_at: i64) -> Result<()>
     let conversation = fleet
         .read(|conn| ConversationRepo::new(conn).get(id))?
         .context("conversation vanished before profiling")?;
-    let (observation, _) = observe_session(fleet.paths().root(), &conversation, ended_at, None);
+    let (observation, session) = observe_session(fleet.paths().root(), &conversation, ended_at, None);
+    if let (Some(node), Some(session)) = (conversation.focus.node_id(), session.as_ref()) {
+        crate::egregious::lifecycle(fleet, node, id, session)?;
+    }
     let has_lookups = !observation.lookups.is_empty() && conversation.focus.node_id().is_some();
-    fleet.interview(
-        ACTOR_USER,
-        InterviewCommand::RecordSessionProfile { observation },
-    )?;
+    let reason = observation.profile.is_none().then(|| observation.problems.join("; "));
+    fleet.interview(ACTOR_USER, InterviewCommand::Batch {
+        commands: vec![
+            InterviewCommand::SetConversationTranscriptMissing { conversation: id, reason },
+            InterviewCommand::RecordSessionProfile { observation },
+        ],
+    })?;
     if has_lookups {
         let settings =
             tod_store::TodSettings::load(&tod_store::TodPaths::at(fleet.paths().root()))?;
@@ -878,8 +884,32 @@ mod tests {
                 assert_eq!(saved.ended_at, 200);
                 assert!(saved.profile.is_none());
                 assert!(saved.problems[0].contains("no agent session ID"));
+                let missing: Option<String> = conn.query_row(
+                    "SELECT transcript_missing FROM conversations WHERE id = ?1",
+                    [tod_store::outline::uuid_to_blob(conversation)], |row| row.get(0),
+                )?;
+                assert!(missing.unwrap().contains("no agent session ID"));
                 Ok(())
             })
             .unwrap();
+
+        let session = Uuid::new_v4().to_string();
+        fx.fleet.interview(ACTOR_USER, InterviewCommand::SetConversationSession {
+            conversation_id: conversation, agent_session_id: Some(session.clone()),
+            session_name: None, launch: None,
+        }).unwrap();
+        let mirror = session_log::local_dir(fx.fleet.paths().root(), &fx.node.to_string());
+        std::fs::create_dir_all(&mirror).unwrap();
+        std::fs::write(mirror.join(format!("-fixture__{session}.jsonl")),
+            b"{\"type\":\"user\",\"message\":{\"content\":\"Review the change\"}}\n").unwrap();
+        record_session(&fx.fleet, conversation, 300).unwrap();
+        fx.fleet.read(|conn| {
+            let missing: Option<String> = conn.query_row(
+                "SELECT transcript_missing FROM conversations WHERE id = ?1",
+                [tod_store::outline::uuid_to_blob(conversation)], |row| row.get(0),
+            )?;
+            assert!(missing.is_none());
+            Ok(())
+        }).unwrap();
     }
 }

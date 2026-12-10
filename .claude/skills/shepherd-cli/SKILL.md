@@ -75,7 +75,7 @@ that will not converge pays it again and again. Your brief gives
 action that starts a node's agents:
 
 ```bash
-python3 -I .claude/skills/shepherd-common/scripts/burn.py <root> --hours 24 --nodes <slug>
+T stats burn --hours 24 --nodes <slug> --stop-m <burn_stop_m> --stop-reviews <burn_stop_reviews>
 ```
 
 - **`running now` is at or above `max_running_nodes`:** don't start it.

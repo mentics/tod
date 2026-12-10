@@ -75,19 +75,39 @@ pub fn groups(lessons: &[Lesson]) -> Vec<Group> {
     out
 }
 
+fn shepherd_target(target: &str) -> bool {
+    let target = target.trim().trim_start_matches("./");
+    target.starts_with(".claude/agents/shepherd/")
+        || target.starts_with(".claude/skills/shepherd-")
+        || target.starts_with(".claude/skills/review-shepherd-runs/")
+}
+
+fn batch_shepherds(ranked: Vec<(Ranked, bool)>, limit: usize) -> Vec<Ranked> {
+    let take_shepherds = ranked.iter().take(limit).any(|(_, shepherd)| *shepherd);
+    ranked.into_iter().enumerate().filter_map(|(index, (pattern, shepherd))| {
+        (index < limit || take_shepherds && shepherd).then_some(pattern)
+    }).collect()
+}
+
 /// Select the reviews due at this time, with the most costly patterns first.
 pub fn due(
     conn: &rusqlite::Connection,
     settings: &ProcessReviewSettings,
     now: i64,
 ) -> Result<Option<Selection>> {
+    select(conn, settings, now, true)
+}
+
+fn select(conn: &rusqlite::Connection, settings: &ProcessReviewSettings, now: i64, scheduled: bool) -> Result<Option<Selection>> {
     if settings.parent.is_none() {
         return Ok(None);
     }
-    let ranked: Vec<Ranked> = patterns::eligible(conn, now, settings)?
-        .into_iter()
-        .take(settings.max_patterns)
-        .collect();
+    let ranked = patterns::eligible(conn, now, settings)?.into_iter().map(|ranked| {
+        let pattern = patterns::get(conn, ranked.id)?
+            .with_context(|| format!("eligible pattern {} disappeared", ranked.id))?;
+        Ok((ranked, shepherd_target(&pattern.target)))
+    }).collect::<Result<Vec<_>>>()?;
+    let ranked = batch_shepherds(ranked, settings.max_patterns);
     let unsorted: Vec<_> = patterns::unassigned(conn)?
         .into_iter()
         .filter(|case| case.status == lessons::STATUS_NEW && case.created_at <= now)
@@ -107,7 +127,7 @@ pub fn due(
         return Ok(None);
     };
     let last = patterns::last_review(conn)?.max(lessons::last_grouped_at(conn)?);
-    if now.saturating_sub(last.unwrap_or(earliest)) < i64::from(settings.every_hours) * HOUR_MS {
+    if scheduled && now.saturating_sub(last.unwrap_or(earliest)) < i64::from(settings.every_hours) * HOUR_MS {
         return Ok(None);
     }
     let unsorted: Vec<_> = unsorted.into_iter().map(|case| case.id).collect();
@@ -178,6 +198,9 @@ fn render_groups(conn: &rusqlite::Connection, groups: &[Group]) -> Result<String
 /// words first (the first target is triage's brief guidance), then every
 /// group the run took in.
 pub fn render_context(conn: &rusqlite::Connection, run_node: Uuid) -> Result<String> {
+    if let Some(review) = tod_store::overlay::review::get(conn, run_node)? {
+        return Ok(crate::overlay_follow::render(&review));
+    }
     if let Some(selection) = patterns::selection(conn, run_node)? {
         return render_patterns(conn, &selection);
     }
@@ -315,6 +338,16 @@ fn render_change(
         "  - Expected effect: {}",
         one_line(&draft.expects, 400)
     );
+    if let Some(record) = tod_store::watch::record_for_change(conn, change.id)? {
+        for platform in record.required.iter().chain(record.platforms.keys()).collect::<std::collections::BTreeSet<_>>() {
+            if let Some(item) = record.platforms.get(platform) {
+                let _ = writeln!(out, "  - {platform}: {} ({} cases over {} nodes before, {} cases over {} nodes after)",
+                    item.verdict.as_str(), item.before.cases, item.before.nodes, item.after.cases, item.after.nodes);
+            } else {
+                let _ = writeln!(out, "  - {platform}: awaiting enough observed nodes");
+            }
+        }
+    }
     for id in &draft.evidence {
         if let Some(case) = lessons::get(conn, *id)? {
             let _ = writeln!(out, "  - Evidence `{id}`: {}", one_line(&case.summary, 400));
@@ -368,6 +401,16 @@ pub fn evaluator_context(conn: &rusqlite::Connection, run: Uuid) -> Result<Strin
 
 pub fn render_patterns(conn: &rusqlite::Connection, selection: &Selection) -> Result<String> {
     let mut out = String::new();
+    let reclaimable = tod_store::improvement_changes::reclaimable(conn)?;
+    if !reclaimable.is_empty() {
+        out.push_str("### Guidance to consolidate first\n\n");
+        for change in reclaimable {
+            let _ = writeln!(out, "- Change `{}` at `{}` · {} tokens, {} rules marked reclaimable.",
+                change.id, change.draft.target, change.tokens_delta.unwrap_or_default().max(0),
+                change.rules_delta.unwrap_or_default().max(0));
+        }
+        out.push('\n');
+    }
     let mut cases = Vec::new();
     for id in &selection.lessons {
         cases.push(
@@ -432,7 +475,7 @@ pub fn owed(conn: &rusqlite::Connection, node: Uuid) -> Result<bool> {
     Ok(started.is_none())
 }
 
-fn resolve_parent(conn: &rusqlite::Connection, raw: &str) -> Result<Uuid> {
+pub(crate) fn resolve_parent(conn: &rusqlite::Connection, raw: &str) -> Result<Uuid> {
     if let Ok(id) = Uuid::parse_str(raw) {
         return Ok(id);
     }
@@ -444,7 +487,7 @@ fn resolve_parent(conn: &rusqlite::Connection, raw: &str) -> Result<Uuid> {
 
 fn project_target(target: &str) -> bool {
     let target = target.to_ascii_lowercase();
-    target.starts_with("project") || target.contains(".claude/skills")
+    !shepherd_target(&target) && (target.starts_with("project") || target.contains(".claude/skills"))
 }
 
 fn for_parent(
@@ -497,6 +540,42 @@ pub(crate) fn start_with_handoff(
     now: i64,
     handoff: Option<Uuid>,
 ) -> Result<Vec<Uuid>> {
+    start_recorded(fleet, settings, offered, now, handoff, None)
+}
+
+pub(crate) fn start_urgent(
+    fleet: &FleetStore, settings: &ProcessReviewSettings, offered: &Selection, now: i64, lesson: Uuid,
+) -> Result<Vec<Uuid>> {
+    start_recorded(fleet, settings, offered, now, None, Some(lesson))
+}
+
+fn start_recorded(
+    fleet: &FleetStore, settings: &ProcessReviewSettings, offered: &Selection, now: i64,
+    handoff: Option<Uuid>, urgent: Option<Uuid>,
+) -> Result<Vec<Uuid>> {
+    let (made, commands) = fleet.read(|conn| prepare_review(conn, settings, offered, now, handoff, urgent))?;
+    if !commands.is_empty() {
+        fleet.interview(tod_store::interview::ACTOR_USER, InterviewCommand::Batch { commands })?;
+    }
+    Ok(made)
+}
+
+pub fn prepare_manual_review(
+    conn: &rusqlite::Connection, settings: &ProcessReviewSettings, now: i64,
+) -> Result<(Vec<Uuid>, Vec<InterviewCommand>)> {
+    if settings.parent.is_none() {
+        bail!("process_review.parent is not set");
+    }
+    let Some(selection) = select(conn, settings, now, false)? else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    prepare_review(conn, settings, &selection, now, None, None)
+}
+
+fn prepare_review(
+    conn: &rusqlite::Connection, settings: &ProcessReviewSettings, offered: &Selection, now: i64,
+    handoff: Option<Uuid>, urgent: Option<Uuid>,
+) -> Result<(Vec<Uuid>, Vec<InterviewCommand>)> {
     let parent_raw = settings
         .parent
         .as_deref()
@@ -515,26 +594,17 @@ pub(crate) fn start_with_handoff(
         ),
     ] {
         let Some(raw) = raw else { continue };
-        let selection = fleet
-            .read(|conn| for_parent(conn, offered, project, settings.project_parent.is_some()))?;
+        let selection = for_parent(conn, offered, project, settings.project_parent.is_some())?;
         if selection.lessons.is_empty() {
             continue;
         }
-        let (parent, list_id, text) = fleet.read(|conn| {
-            let parent = resolve_parent(conn, raw)?;
-            let list = OutlineRepo::new(conn)
-                .get_entry(parent)?
-                .with_context(|| {
-                    format!("the process_review parent {parent} has no outline entry")
-                })?
-                .list_id;
-            Ok((parent, list, render_patterns(conn, &selection)?))
-        })?;
-        anyhow::ensure!(
-            crate::runner_place::RunnerPlace::of(fleet, parent)?
-                == crate::runner_place::RunnerPlace::Local,
-            "process_review parent {raw} must use local Files to act on cases from other nodes"
-        );
+        let parent = resolve_parent(conn, raw)?;
+        let list_id = OutlineRepo::new(conn).get_entry(parent)?
+            .with_context(|| format!("the process_review parent {parent} has no outline entry"))?.list_id;
+        let text = render_patterns(conn, &selection)?;
+        let files = tod_store::fleet::node_actions::resolve_files_for_node(conn, &parent.to_string())?;
+        anyhow::ensure!(!files.is_some_and(|files| files.runs_in_sandbox()),
+            "process_review parent {raw} must use local Files to act on cases from other nodes");
         let node = Uuid::new_v4();
         let mutations = [
             OutlineMutation::CreateNode {
@@ -572,13 +642,13 @@ pub(crate) fn start_with_handoff(
             run, nodes: made.clone(), error: None,
         }));
     }
-    if !commands.is_empty() {
-        fleet.interview(
-            tod_store::interview::ACTOR_USER,
-            InterviewCommand::Batch { commands },
-        )?;
+    if let Some(lesson) = urgent {
+        if made.is_empty() {
+            bail!("the urgent case could not be included in the review");
+        }
+        commands.push(InterviewCommand::FinishUrgentLesson { lesson });
     }
-    Ok(made)
+    Ok((made, commands))
 }
 
 /// Join structured cases to patterns on the authoritative store.
@@ -608,6 +678,20 @@ pub fn start_due(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selecting_one_shepherd_pattern_brings_every_eligible_shepherd_pattern() {
+        let ranked = |id| Ranked {
+            id: Uuid::from_u128(id), nodes: 2, cases: 2, tokens: 1, turns: 1, urgent: false, earliest: 1,
+        };
+        let patterns = vec![(ranked(1), false), (ranked(2), true), (ranked(3), false), (ranked(4), true)];
+        let ids = |limit| batch_shepherds(patterns.clone(), limit)
+            .into_iter().map(|pattern| pattern.id.as_u128()).collect::<Vec<_>>();
+        assert_eq!(ids(1), [1]);
+        assert_eq!(ids(2), [1, 2, 4]);
+        assert!(shepherd_target(".claude/agents/shepherd/ui-shepherd.md"));
+        assert!(!project_target(".claude/skills/shepherd-common/gap-report.md"));
+    }
 
     fn fleet() -> (std::path::PathBuf, FleetStore, Uuid, Uuid) {
         let root = tod_test_util::scratch_dir(format!("tod-process-review-{}", Uuid::new_v4()));

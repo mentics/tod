@@ -1,9 +1,11 @@
 # The self-improving lifecycle
 
-Design, not built. It extends the lessons and process review of
-[self-improvement.md](self-improvement.md) and fills in the "separate process"
-that [find-it-first.md](find-it-first.md) ("Where the improvement process will
-plug in") left open.
+The lifecycle runs the evidence, review, replay, overlay, watch, and reporting
+workflow described here. The [implementation plan](self-improving-lifecycle-plan.md)
+records the remaining rollout checks, including the real-run comparison
+required before retiring the shepherd tools. This extends the
+[lessons and process review](self-improvement.md) and the review loop in
+[find-it-first.md](find-it-first.md).
 
 ## Goal
 
@@ -632,8 +634,8 @@ retires running shepherds when deployed, so their changes are batched into
 one per review, as `review-shepherd-runs` already required.
 
 The gaps a shepherd finds in tod itself are lessons whose target is tod's
-code, filed with `tod-cli lessons add`. The shepherd's node bookkeeping reads
-the one store.
+code, filed with `tod-cli lessons add`. The assignment ledger keeps active
+gap IDs and fix status to dispatch fixers and wake blocked nodes on deploy.
 
 ### How the user reaches it
 
@@ -866,7 +868,8 @@ process_review:
   pattern_window_days: 90   # cases inside it set a pattern's rank
   pattern_min_cost_tokens: 10000
   max_patterns: 4
-  watch_nodes: 10           # nodes on a new version before a verdict
+  watch_nodes: 10           # distinct nodes on each side, per platform
+  watch_change_percent: 20  # directional relative change for a verdict
   attribution:
     max_findings: 10        # per attribution session
   efficiency:
@@ -883,6 +886,7 @@ process_review:
   overlay:
     follow_every_hours: 24
     upstream_review_days: 30
+    upstream_min_effect_percent: 30
 ```
 
 Models and effort are in the lifecycle config, like every other session's:
@@ -928,8 +932,8 @@ and the user runs it.
     into tod as the reviewer replay check and as lifecycle replay.
 14. **Reviewing the shepherds.** The hard-rule and runaway checks, urgent
     lessons and the pause signal; shepherd sessions in the efficiency review;
-    gaps as lessons, shepherd skills as a target; `review-shepherd-runs`, the gap list and the usage scripts
-    removed.
+    gaps and guidance findings as lessons; manual review and usage scripts
+    retired. The assignment ledger still coordinates active gap fixes.
 15. **Proposing changes back.** The periodic review and its suggestion;
     `improve-review` retired.
 16. **The view and the `improve` skill.** Mining runs, patterns, the ledger,

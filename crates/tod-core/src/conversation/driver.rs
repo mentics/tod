@@ -697,6 +697,7 @@ impl ConversationDriver {
                 )
             } else {
                 // The first turn: the opening context, then the message.
+                self.refresh_opening_overlay(fleet, id)?;
                 let context = self.with_recent_answers(
                     fleet,
                     self.opening_context(fleet, id)?,
@@ -1029,11 +1030,13 @@ impl ConversationDriver {
                 // The agent's session log leaves the sandbox with each turn,
                 // so a recreated sandbox can resume this session.
                 let platform = self.launched.as_ref().map(|launch| launch.platform);
-                if let (Some(AgentPlatform::Claude), Some(sandbox), Some(node)) = (platform, run.sandbox.clone(), self.focus.node_id()) {
+                if let (Some(platform @ (AgentPlatform::Claude | AgentPlatform::OpenAi)), Some(sandbox), Some(node)) =
+                    (platform, run.sandbox.clone(), self.focus.node_id()) {
                     tod_store::fleet::session_log::pull_node_in_background(
                         fleet.paths().root().to_path_buf(),
                         node.to_string(),
                         sandbox,
+                        platform,
                         agent.with(|a| a.session_id(&run.key)),
                     );
                 } else if let (Some(AgentPlatform::Claude | AgentPlatform::OpenAi), Some(node), Some(session)) =
@@ -1539,6 +1542,7 @@ impl ConversationDriver {
                 },
             )?;
         }
+        self.refresh_opening_overlay(fleet, id)?;
         let budget = self.config.context.context_budget_tokens as i64;
         let env = self.env(fleet, id);
         let snapshot = if let Some(recipe) = self.workflow_context.as_ref().and_then(WorkflowContext::recipe) {
@@ -1767,11 +1771,23 @@ impl ConversationDriver {
                 },
             )?;
         }
+        let overlay_commit = match (context.is_some(), self.focus.node_id()) {
+            (true, Some(node)) => match tod_store::overlay::applied_node(fleet, &node.to_string(), &workdir) {
+                Ok(commit) => commit,
+                Err(error) => {
+                    self.start_failed(fleet, id, &error)?;
+                    return Err(error);
+                }
+            },
+            _ => None,
+        };
         let stamp = context.as_ref().map(|context| {
             let phase = self.workflow_context.as_ref().map(|workflow| workflow.request.node.clone())
                 .or_else(|| super::launch::phase_for(fleet, self.focus, self.protocol.kind(), conversation.reviewer))
                 .unwrap_or_else(|| self.protocol.kind().as_str().to_owned());
-            context.stamp(phase, options.clone())
+            let mut stamp = context.stamp(phase, options.clone());
+            stamp.overlay_commit = overlay_commit;
+            stamp
         });
         let opening = context.as_ref().map(|context| SessionOpening {
             context: Some(context.clone().into_text()),
@@ -1906,6 +1922,28 @@ impl ConversationDriver {
             surface.push_str(" (risk)");
         }
         Ok(session_name(Some(&surface), &focus.title, chrono::Local::now()))
+    }
+
+    fn refresh_opening_overlay(&mut self, fleet: &FleetStore, id: Uuid) -> Result<()> {
+        let Some(node) = self.focus.node_id() else { return Ok(()) };
+        let node = node.to_string();
+        if !tod_store::overlay::has_sources(fleet.paths().root())?
+            && !fleet.resolve_files_for_node(&node)?.is_some_and(|files| {
+                files.per_node() && files.agent_docs == tod_store::fleet::AgentDocs::Project
+            })
+        {
+            return Ok(());
+        }
+        let result = (|| -> Result<()> {
+            let cwd = self.protocol.cwd(&self.env(fleet, id))?;
+            tod_store::overlay::ensure_node(fleet, &node, &cwd)?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.start_failed(fleet, id, &error)?;
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn opening_context(&self, fleet: &FleetStore, id: Uuid) -> Result<OpeningContext> {

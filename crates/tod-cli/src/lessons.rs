@@ -18,6 +18,7 @@ COMMANDS:
     show     <LESSON>
     stats    [--days <N>]
     add      --node <NODE> --text <TEXT> [--category <CATEGORY>] [--target <TEXT>]
+             [--source shepherd --key <EVENT>]
     waste    --conversation <ID> --kind <KIND> --turns <FROM>-<TO> --prevented-by <TEXT> --target <TEXT>
     attribute <LESSON> --origin <PHASE> --cause <CAUSE> [--missed-by <PHASE>:<CAUSE> (repeatable)]
     decline  <LESSON>
@@ -252,6 +253,19 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
         }
         "add" => {
             let node = crate::node::resolve(&inv, args.require("--node")?)?;
+            if let Some(source) = args.get("--source") {
+                anyhow::ensure!(source == "shepherd", "the only explicit lesson source is shepherd");
+                crate::operator::refuse_agent_session("recording a shepherd gap", &crate::operator::process_env)?;
+                let op = Op::AddShepherdGap {
+                    node, text: args.require("--text")?.into(),
+                    target: args.require("--target")?.into(), key: args.require("--key")?.into(),
+                };
+                let client = tod_core::interview::client::InterviewClient::new(&inv.data_root, tod_store::interview::ACTOR_USER);
+                let result = client.interview(InterviewCommand::Lessons(op))?;
+                if inv.json { return Ok(serde_json::to_string(&result)?); }
+                let id: Uuid = serde_json::from_value(result["id"].clone())?;
+                return Ok(format!("ok lesson {}", short(id)));
+            }
             let op = Op::Add {
                 node,
                 text: args.require("--text")?.to_string(),

@@ -550,6 +550,7 @@ fn make_worktree(
         if !handle.path.is_dir() {
             bail!("the worktree made for this node is missing at {}", handle.path);
         }
+        crate::overlay::ensure_mode(paths.data_root(), &handle.path, files.agent_docs)?;
         record(fleet, &location)
     })();
     if let Err(err) = recorded {

@@ -107,9 +107,10 @@ pub fn for_group(fleet: &FleetStore, node: Uuid, phase: &str, cwd: &Workdir, gro
         return Ok(OpeningContext::default());
     }
     let own = crate::skills::SkillsPaths::discover()?;
+    let overlay = tod_store::overlay::cached_skills(cwd)?;
     let skills = names
         .iter()
-        .map(|name| resolve(&own, cwd, name).with_context(|| format!("the {phase} phase's skills")))
+        .map(|name| resolve_with_overlay(&own, cwd, name, overlay.as_deref()).with_context(|| format!("the {phase} phase's skills")))
         .collect::<Result<Vec<_>>>()?;
     Ok(render_skills_besides(phase, &skills, &[]))
 }
@@ -134,6 +135,16 @@ const BUILT_IN: &[&str] = &[
 /// Find `name`'s text: tod's own skill, else a `SKILL.md` where the agent
 /// runs, else [`Skill::ByName`] for a built-in; any other name is an error.
 pub fn resolve(own: &crate::skills::SkillsPaths, cwd: &Workdir, name: &str) -> Result<Skill> {
+    let overlay = tod_store::overlay::cached_skills(cwd)?;
+    resolve_with_overlay(own, cwd, name, overlay.as_deref())
+}
+
+pub(crate) fn resolve_with_overlay(
+    own: &crate::skills::SkillsPaths,
+    cwd: &Workdir,
+    name: &str,
+    overlay: Option<&[tod_store::overlay::SkillDocument]>,
+) -> Result<Skill> {
     if !is_plain_name(name) {
         anyhow::bail!("`{name}` (configured for a lifecycle phase) is not a skill name");
     }
@@ -143,6 +154,22 @@ pub fn resolve(own: &crate::skills::SkillsPaths, cwd: &Workdir, name: &str) -> R
             path: None,
             body: own.skill(name)?,
         });
+    }
+    if let Some(files) = overlay {
+        if let Some(document) = files.iter().find(|document| document.name() == name) {
+            return Ok(Skill::Text {
+                name: name.to_string(),
+                path: Some(document.path.clone()),
+                body: project_skill_text(document),
+            });
+        }
+        if BUILT_IN.contains(&name) {
+            return Ok(Skill::ByName(name.to_string()));
+        }
+        return Err(SkillsError::Missing {
+            name: name.to_string(), cwd: cwd.storage(),
+            default_branch: "looked in the applied project guidance overlay".into(),
+        }.into());
     }
     let found = match cwd {
         Workdir::Host(dir) => find_on_host(dir, home_dir().as_deref(), name)?,
@@ -172,6 +199,10 @@ pub fn resolve(own: &crate::skills::SkillsPaths, cwd: &Workdir, name: &str) -> R
         Err(err) => format!("it could not be read: {err:#}"),
     };
     Err(SkillsError::Missing { name: name.to_string(), cwd: cwd.storage(), default_branch }.into())
+}
+
+pub fn project_skill_text(document: &tod_store::overlay::SkillDocument) -> String {
+    strip_frontmatter(&document.text).trim().to_string()
 }
 
 struct OnBranch {

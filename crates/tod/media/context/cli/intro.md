@@ -41,4 +41,5 @@ stderr, not applied, so heed that warning.
 
 If you are asked to do something you do not know how to do, `tod-cli skills`
 lists skills for working with the app itself (for example, reviewing a journey)
-and `tod-cli skills show <name>` reads one.
+and `tod-cli skills show <name>` reads one. Use the same command to follow
+a named skill from this node’s project overlay.
