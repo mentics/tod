@@ -28,9 +28,9 @@ So for every run, ask three questions:
 The output is a change to the shepherd files, an updated review ledger
 (`reviews.md`, next to this file: only what is current) and this review's
 write-up appended to `history.md` beside it. The shepherd files are:
-- `.claude/skills/shepherd-manager/SKILL.md` and its `config.toml`;
-- `.claude/skills/shepherd-cli/SKILL.md`, `.claude/skills/shepherd-ui/SKILL.md`;
-- `.claude/skills/shepherd-common/` (shared rules, triage, gap reports,
+- `.agents/skills/shepherd-manager/SKILL.md` and its `config.toml`;
+- `.agents/skills/shepherd-cli/SKILL.md`, `.agents/skills/shepherd-ui/SKILL.md`;
+- `.agents/skills/shepherd-common/` (shared rules, triage, gap reports,
   reference, the shepherd ledger's docs and scripts);
 - `.claude/agents/shepherd/cli-shepherd.md`, `ui-shepherd.md`.
 
@@ -42,7 +42,7 @@ ledger (`ledger.py <root> gap report --owner review …`).
 ## 1. Find the runs
 
 ```bash
-python3 -I .claude/skills/review-shepherd-runs/scripts/find_runs.py shepherd-manager --ledger .claude/skills/review-shepherd-runs/reviews.md
+python3 -I .agents/skills/review-shepherd-runs/scripts/find_runs.py shepherd-manager --ledger .agents/skills/review-shepherd-runs/reviews.md
 ```
 
 It lists every manager transcript under `~/.claude/projects/` (the session
@@ -71,7 +71,7 @@ where a fix went back and forth. Start with the profile; it shows where to
 look:
 
 ```bash
-python3 -I .claude/skills/review-shepherd-runs/scripts/digest.py <transcript> --stats [--since <ISO>]
+python3 -I .agents/skills/review-shepherd-runs/scripts/digest.py <transcript> --stats [--since <ISO>]
 ```
 
 It prints wall time, compactions, subagents started, tool calls by tool,
@@ -79,7 +79,7 @@ errors grouped by kind, commands run more than twice, the longest gaps between
 records, and the number of self-correction lines. Then the full digest:
 
 ```bash
-python3 -I .claude/skills/review-shepherd-runs/scripts/digest.py <transcript> --tools [--since <ISO>] > <scratchpad>/<id>.txt
+python3 -I .agents/skills/review-shepherd-runs/scripts/digest.py <transcript> --tools [--since <ISO>] > <scratchpad>/<id>.txt
 ```
 
 In transcript order: what the user typed (`## USER`), the agent's prose
@@ -94,7 +94,7 @@ Then read the shepherd ledger's churn counts (read-only; the ledger is
 `<root>/shepherd/ledger.db`, `<root>` the `data_root` in `install.toml`):
 
 ```bash
-python3 -I .claude/skills/shepherd-common/scripts/ledger.py <root> owners
+python3 -I .agents/skills/shepherd-common/scripts/ledger.py <root> owners
 ```
 
 Per shepherd (owners are kept after they retire): heartbeat age, nodes held,
@@ -200,14 +200,14 @@ For each finding decide where it belongs:
 - **Config**: a default in `shepherd-manager/config.toml` that was wrong for
   the load (churn and idle slots usually land here).
 - **Tooling**: a script or query a shepherd keeps reconstructing by hand.
-  Add it under `.claude/skills/shepherd-common/scripts/` and point to it from
+  Add it under `.agents/skills/shepherd-common/scripts/` and point to it from
   the skill that uses it.
 - **tod**: what the product should do (a missing `tod-cli` command, a status
   that misled the agent). Report it as a gap
   ([gap reports](../shepherd-common/gap-report.md)); one already open with
   the same signature just gains the node.
 - **Neither**: a one-off, or already fixed. Check
-  `git log -p -- .claude/skills/shepherd-* .claude/agents/shepherd/` and the working-tree diff
+  `git log -p -- .agents/skills/shepherd-* .claude/agents/shepherd/` and the working-tree diff
   first, so you don't propose what's already there.
 
 Rank by cost: a wrong answer the user acted on, or hours idle, matters more
@@ -240,7 +240,7 @@ hand; it writes the line in the form `find_runs.py` reads, with the current
 version:
 
 ```bash
-python3 -I .claude/skills/review-shepherd-runs/scripts/find_runs.py shepherd-manager --ledger .claude/skills/review-shepherd-runs/reviews.md --mark <manager transcript path> "<session title>"
+python3 -I .agents/skills/review-shepherd-runs/scripts/find_runs.py shepherd-manager --ledger .agents/skills/review-shepherd-runs/reviews.md --mark <manager transcript path> "<session title>"
 ```
 
 Mark the manager's transcript only; its shepherds' transcripts count as part

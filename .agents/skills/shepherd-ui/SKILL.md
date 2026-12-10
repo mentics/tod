@@ -22,14 +22,14 @@ first nodes. Read first:
 - [the ledger](../shepherd-common/ledger.md)
 - [reference](../shepherd-common/reference.md) when diagnosing
 
-Below, `L` is `python3 -I .claude/skills/shepherd-common/scripts/ledger.py <root>`.
+Below, `L` is `python3 -I .agents/skills/shepherd-common/scripts/ledger.py <root>`.
 
 ## Driving the app
 
 Send one command per call; this prints the whole reply (exit 1 on `err`):
 
 ```bash
-python3 -I .claude/skills/shepherd-common/scripts/sock.py <port> '<command>'
+python3 -I .agents/skills/shepherd-common/scripts/sock.py <port> '<command>'
 ```
 
 Find and act on elements through the app's accessibility tree, never by

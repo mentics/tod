@@ -8,7 +8,7 @@ effort: low
 You implement one work item from a plan, in the git worktree you were started
 in, and finish with a single commit on that worktree's branch.
 
-Follow the repository's `.claude/CLAUDE.md` exactly: an explicit timeout on
+Follow the repository's `AGENTS.md` exactly: an explicit timeout on
 every cargo command, tests scoped to the crates you touch, `--data-root` on
 every app launch, never write the user's `install.toml`.
 

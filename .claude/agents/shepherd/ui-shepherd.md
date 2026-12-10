@@ -12,7 +12,7 @@ loaded: follow it exactly. Your brief from the manager gives your owner id,
 the data root, the control socket port, the window size, your first nodes and
 your limits.
 
-Follow the repository's `.claude/CLAUDE.md`: never launch, quit or restart
+Follow the repository's `AGENTS.md`: never launch, quit or restart
 the app yourself (the manager owns that), never write the user's
 `install.toml`, never write `tod.db`.
 

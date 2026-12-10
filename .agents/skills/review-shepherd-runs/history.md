@@ -52,7 +52,7 @@ E. **It accepted actions that did nothing.** An answer "Send back to active"
    elsewhere" clicks didn't take (23:12). After every GUI or CLI action that
    should change a node, read the database to confirm it did.
 F. **A self-improvement edit was blocked.** At 21:27 the Edit tool refused
-   `.claude/skills/shepherd-nodes/SKILL.md` (permission settings) and the
+   `.agents/skills/shepherd-nodes/SKILL.md` (permission settings) and the
    commit was denied, so the agent's own lesson was lost. Either allow the
    shepherd to edit its skill, or have it write lessons to a file this review
    skill reads (and say so in the skill).

@@ -23,7 +23,7 @@ Your brief gives: your owner id, the data root, `nodes_per_shepherd`,
 - [shepherd `tod-cli` verbs](../shepherd-common/operator-cli.md)
 - [reference](../shepherd-common/reference.md) when diagnosing
 
-Below, `L` is `python3 -I .claude/skills/shepherd-common/scripts/ledger.py <root>`
+Below, `L` is `python3 -I .agents/skills/shepherd-common/scripts/ledger.py <root>`
 and `T` is `TOD_OPERATOR=shepherd TOD_ACTOR=shepherd:<owner> tod-cli --data-root <root>`.
 
 ## The loop
@@ -75,7 +75,7 @@ that will not converge pays it again and again. Your brief gives
 action that starts a node's agents:
 
 ```bash
-python3 -I .claude/skills/shepherd-common/scripts/burn.py <root> --hours 24 --nodes <slug>
+python3 -I .agents/skills/shepherd-common/scripts/burn.py <root> --hours 24 --nodes <slug>
 ```
 
 - **`running now` is at or above `max_running_nodes`:** don't start it.

@@ -13,7 +13,7 @@ from days ago.
 ## Survey
 
 ```bash
-python3 -I .claude/skills/shepherd-common/scripts/survey.py <root> <item>…
+python3 -I .agents/skills/shepherd-common/scripts/survey.py <root> <item>…
 ```
 
 One line per node: its state and how long, its run state, pending requests

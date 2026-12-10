@@ -39,7 +39,7 @@ and reports.
   improvements not yet deployed. What is finished goes to `history.jsonl`
   beside it (`L history`), which nothing reads to decide what to do. See
   [the ledger](../shepherd-common/ledger.md). Below, `L` is
-  `python3 -I .claude/skills/shepherd-common/scripts/ledger.py <root>`.
+  `python3 -I .agents/skills/shepherd-common/scripts/ledger.py <root>`.
 - **`cli-shepherd`** agents (several): work nodes through `tod-cli`
   ([shepherd-cli](../shepherd-cli/SKILL.md)).
 - **`ui-shepherd`** agent (at most one): works nodes through the app and
@@ -102,7 +102,7 @@ shepherds' own. A deploy or a first dispatch makes many nodes due at once, and
 shepherds resuming them all start that many runs together. So the brief gives
 every shepherd `max_running_nodes`, `burn_stop_m` and `burn_stop_reviews`
 (shepherd-cli, "Cost"), and you run
-`python3 -I .claude/skills/shepherd-common/scripts/burn.py <root> --hours 6`
+`python3 -I .agents/skills/shepherd-common/scripts/burn.py <root> --hours 6`
 at Start, after each deploy and in each report. A user asking to be
 "efficient" or to limit iterations means these limits, not shorter shepherds:
 never tell a shepherd to retire after one pass (each start re-reads its skills
@@ -122,7 +122,7 @@ When a shepherd returns:
   brief with the `node-request-brief` skill and give the user its link
   (once per request);
 - add what it says the skill should have told it to "Lessons from runs" in
-  `.claude/skills/review-shepherd-runs/reviews.md`;
+  `.agents/skills/review-shepherd-runs/reviews.md`;
 - sync and dispatch again.
 
 ## Gaps and fixes
@@ -284,7 +284,7 @@ the user. Read it and `L owners` first after a compaction.
 
 When you learn something these skills should have told you, don't edit them
 mid-run (that would retire every shepherd): add it under "Lessons from runs"
-in `.claude/skills/review-shepherd-runs/reviews.md`.
+in `.agents/skills/review-shepherd-runs/reviews.md`.
 
 ## Report
 
