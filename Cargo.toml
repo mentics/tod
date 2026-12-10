@@ -112,6 +112,18 @@ opt-level = 0
 debug = "line-tables-only"
 codegen-units = 256
 
+# Optimized and incremental together once left a stale `.llvm.` symbol
+# reference in tod-agentd-client, so the link failed until a clean.
+[profile.dev-fast.package.tod-agentd-client]
+opt-level = 0
+debug = "line-tables-only"
+codegen-units = 256
+
+[profile.dev-fast.package.tod-agentd]
+opt-level = 0
+debug = "line-tables-only"
+codegen-units = 256
+
 
 # Dev-only accessibility hooks for the agent control socket: see vendor/README.md.
 [patch.crates-io]
