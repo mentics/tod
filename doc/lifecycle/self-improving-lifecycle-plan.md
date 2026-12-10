@@ -646,7 +646,15 @@ every kind of place, for both platforms. (Design: "The project overlay".)
    `<!-- tod:end -->`. Until consolidation, rendering keeps seeded platform
    instructions as written. Claude skills carry `disable-model-invocation`
    and Codex skills carry `policy.allow_implicit_invocation: false` in
-   `agents/openai.yaml`.
+   `agents/openai.yaml`. A project may make the two names one file
+   (`CLAUDE.md` a link to `AGENTS.md`, `.claude/skills` to `.agents/skills`),
+   so the bundle also carries, for each such pair, one version both read
+   (`Rendered::unified`: the shared source with every platform's sections, a
+   skill with both front matters merged). The script resolves each path
+   through the project's links when it prepares the paths, on every apply,
+   so a checkout that changes the layout is followed. Where two paths are
+   one file it writes that version, and refuses when there is none. Seeding
+   and following skip links and keep the documents they name.
    [Claude Code skills](https://code.claude.com/docs/en/skills)
    [Codex skills](https://learn.chatgpt.com/docs/build-skills#optional-metadata)
 10.4 **Apply.** `overlay::apply(&Workdir)`: copy, delete removed paths,

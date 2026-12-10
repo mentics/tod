@@ -144,6 +144,12 @@ pub(super) fn read_tree(repo: &Workdir, commit: &str, settings: &Repository) -> 
     for entry in std::str::from_utf8(&listing.stdout)?.split_terminator('\0') {
         let (meta, path) = entry.split_once('\t').context("invalid Git tree entry")?;
         let (mode_kind, id) = meta.rsplit_once(' ').context("invalid Git tree object")?;
+        if mode_kind == "120000 blob" {
+            // A link is another name for a document the tree already holds
+            // (`CLAUDE.md` -> `AGENTS.md`, `.claude/skills` -> `.agents/skills`);
+            // the overlay keeps the document itself.
+            continue;
+        }
         if mode_kind == "160000 commit" {
             validate_path(path)?;
             tree.submodules.push(path.into());

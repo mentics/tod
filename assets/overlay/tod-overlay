@@ -56,13 +56,91 @@ restore_exclude() {
     rm -f "$isolated" "$isolated.previous"
 }
 
+# Resolve a path through the links inside the current repository, so a file
+# is written where the project keeps it: with CLAUDE.md a link to AGENTS.md,
+# or .claude/skills a link to .agents/skills, both names are one file.
+normalize() {
+    result=
+    rest=$1
+    while [ -n "$rest" ]; do
+        case "$rest" in */*) part=${rest%%/*}; rest=${rest#*/} ;; *) part=$rest; rest= ;; esac
+        case "$part" in
+            ''|.) ;;
+            ..) [ -n "$result" ] || return 1
+                case "$result" in */*) result=${result%/*} ;; *) result= ;; esac ;;
+            *) result=${result:+$result/}$part ;;
+        esac
+    done
+    printf '%s' "$result"
+}
+canonical_rel() {
+    out=
+    rest=$1
+    hops=0
+    while [ -n "$rest" ]; do
+        case "$rest" in */*) part=${rest%%/*}; rest=${rest#*/} ;; *) part=$rest; rest= ;; esac
+        next=${out:+$out/}$part
+        if [ -L "$next" ]; then
+            hops=$((hops + 1))
+            [ "$hops" -le 32 ] || die "too many links in overlay path $1"
+            link=$(readlink "$next") || die "cannot read the link $next"
+            case "$link" in /*) die "$next links outside its repository" ;; esac
+            rest=$(normalize "${out:+$out/}$link${rest:+/$rest}") || die "$next links outside its repository"
+            out=
+        else
+            out=$next
+        fi
+    done
+    printf '%s' "$out"
+}
+in_repo() {
+    if [ "$repo" = . ]; then printf '%s' "$1"; else printf '%s/%s' "$repo" "$1"; fi
+}
+
+# Each overlay path, resolved through the project's links, with the file to
+# write there: its own, or, where several paths are one file, the version
+# every platform can read (unified/), which must exist and agree.
 prepare_paths() {
     payload=$1
-    : > "$payload/managed.new"
+    : > "$payload/resolving"
     while IFS="$tab" read -r repo action rel; do
+        enter_repo
+        canon=$(canonical_rel "$rel")
+        printf '%s\t%s\t%s\t%s\n' "$repo" "$action" "$canon" "$rel" >> "$payload/resolving"
+    done < "$payload/paths"
+    awk -F "$tab" -v OFS="$tab" '
+        { key = $1 OFS $3
+          if (!(key in seen)) { seen[key] = 1; order[++n] = key }
+          if ($2 == "copy") { copies[key]++; sources[key] = sources[key] OFS $4 } }
+        END { for (i = 1; i <= n; i++) { key = order[i]; print key, copies[key] + 0 sources[key] } }
+    ' "$payload/resolving" > "$payload/grouped"
+    rm -rf "$payload/resolved.new"
+    mkdir "$payload/resolved.new"
+    : > "$payload/managed.new"
+    while IFS="$tab" read -r repo rel count sources; do
         full=$(relative_file)
         cd "$root"
         verify_components "$full"
+        if [ "$count" -eq 0 ]; then
+            action=remove
+        else
+            action=copy
+            first=${sources%%"$tab"*}
+            if [ "$count" -eq 1 ]; then
+                source="$payload/files/$(in_repo "$first")"
+            else
+                source="$payload/unified/$(in_repo "$first")"
+                rest=$sources
+                while :; do
+                    one=${rest%%"$tab"*}
+                    [ -f "$payload/unified/$(in_repo "$one")" ] && cmp -s "$source" "$payload/unified/$(in_repo "$one")" ||
+                        die "overlay files $(in_repo "$first") and $(in_repo "$one") are one file $full in this project and differ"
+                    case "$rest" in *"$tab"*) rest=${rest#*"$tab"} ;; *) break ;; esac
+                done
+            fi
+            mkdir -p "$(dirname "$payload/resolved.new/$full")"
+            cp "$source" "$payload/resolved.new/$full"
+        fi
         enter_repo
         flags=$(git_for_overlay ls-files -v -- "$rel")
         if [ -n "$flags" ]; then
@@ -74,8 +152,17 @@ prepare_paths() {
             kind=new
         fi
         printf '%s\t%s\t%s\t%s\n' "$repo" "$action" "$rel" "$kind" >> "$payload/managed.new"
-    done < "$payload/paths"
+    done < "$payload/grouped"
+    rm -rf "$payload/resolved"
+    mv "$payload/resolved.new" "$payload/resolved"
     mv "$payload/managed.new" "$payload/managed"
+    rm -f "$payload/resolving" "$payload/grouped"
+}
+
+# The file written for a managed path. A state from before links were
+# resolved has none, and wrote its paths as listed.
+written() {
+    if [ -d "$state/resolved" ]; then printf '%s' "$state/resolved/$1"; else printf '%s' "$state/files/$1"; fi
 }
 
 apply_paths() {
@@ -92,7 +179,7 @@ apply_paths() {
         fi
         if [ "$action" = copy ]; then
             case "$rel" in */*) mkdir -p "${rel%/*}" ;; esac
-            cp "$state/files/$full" "$rel"
+            cp "$(written "$full")" "$rel"
         else
             rm -f "$rel"
         fi
@@ -135,7 +222,7 @@ lift() {
             esac
         fi
         if [ "$action" = copy ]; then
-            [ ! -e "$rel" ] || cmp -s "$state/files/$full" "$rel" || die "overlay path $full was edited"
+            [ ! -e "$rel" ] || cmp -s "$(written "$full")" "$rel" || die "overlay path $full was edited"
         else
             [ ! -e "$rel" ] || die "removed overlay path $full was recreated"
         fi

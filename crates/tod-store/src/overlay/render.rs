@@ -17,6 +17,12 @@ pub struct Rendered {
     pub repositories: BTreeSet<String>,
     pub files: BTreeMap<String, Vec<u8>>,
     pub removed: BTreeSet<String>,
+    /// One version of a file for every platform, for each path whose
+    /// counterpart on another platform may be the same file in the project
+    /// (`CLAUDE.md` a symlink to `AGENTS.md`, `.claude/skills` to
+    /// `.agents/skills`). The installer writes it only where the project's
+    /// links make two rendered paths one file.
+    pub unified: BTreeMap<String, Vec<u8>>,
 }
 
 pub fn render(overlay: &Overlay, platform: AgentPlatform) -> Result<Rendered> {
@@ -46,6 +52,7 @@ pub fn render_revision(overlay: &Overlay, platform: AgentPlatform, revision: &st
     let mut files = BTreeMap::new();
     let mut fallbacks = BTreeMap::new();
     let mut shared = BTreeMap::new();
+    let mut unified = BTreeMap::new();
     for line in std::str::from_utf8(&tree.stdout)?.split_terminator('\0') {
         let (mode, path) = line
             .split_once('\t')
@@ -77,8 +84,12 @@ pub fn render_revision(overlay: &Overlay, platform: AgentPlatform, revision: &st
             };
             shared.insert(
                 format!("{prefix}{target}"),
-                project_doc(text, platform)?.into_bytes(),
+                project_doc(text, Some(platform))?.into_bytes(),
             );
+            let every = project_doc(text, None)?.into_bytes();
+            for name in ["CLAUDE.md", "AGENTS.md"] {
+                unified.insert(format!("{prefix}{name}"), every.clone());
+            }
         } else if let Some((target, fallback)) = rendered_path(relative, platform) {
             let bytes = object(&repo, &format!("{commit}:{path}"))?;
             let map = if fallback { &mut fallbacks } else { &mut files };
@@ -112,6 +123,7 @@ pub fn render_revision(overlay: &Overlay, platform: AgentPlatform, revision: &st
         repositories: manifest.repositories.into_keys().collect(),
         files,
         removed,
+        unified,
     })
 }
 
@@ -150,7 +162,9 @@ fn rendered_path(path: &str, platform: AgentPlatform) -> Option<(String, bool)> 
     Some((path.to_string(), false))
 }
 
-fn project_doc(source: &str, platform: AgentPlatform) -> Result<String> {
+/// The shared doc for one platform, or with every platform's sections when
+/// `platform` is `None` (a file every platform reads).
+fn project_doc(source: &str, platform: Option<AgentPlatform>) -> Result<String> {
     let mut layer = None;
     let mut output = String::new();
     for line in source.split_inclusive('\n') {
@@ -167,7 +181,9 @@ fn project_doc(source: &str, platform: AgentPlatform) -> Result<String> {
                 layer.take().is_some(),
                 "unmatched overlay platform section end"
             ),
-            _ if layer.is_none_or(|selected| selected == platform) => output.push_str(line),
+            _ if layer.is_none_or(|selected| platform.is_none_or(|wanted| selected == wanted)) => {
+                output.push_str(line)
+            }
             _ => {}
         }
     }
@@ -228,6 +244,51 @@ fn enable_manual_skills(
         }
     }
     Ok(())
+}
+
+/// The path Codex reads for a path Claude reads, where a project may make the
+/// two one file: `CLAUDE.md` and `AGENTS.md` in one directory, and the same
+/// file under `.claude/skills/` and `.agents/skills/`.
+pub(super) fn codex_counterpart(path: &str) -> Option<String> {
+    let (dir, name) = path.rsplit_once('/').map_or(("", path), |(d, n)| (d, n));
+    if name == "CLAUDE.md" {
+        return Some(if dir.is_empty() { "AGENTS.md".into() } else { format!("{dir}/AGENTS.md") });
+    }
+    if let Some(rest) = path.strip_prefix(CLAUDE_SKILLS) {
+        return Some(format!("{CODEX_SKILLS}{rest}"));
+    }
+    let at = path.find(&format!("/{CLAUDE_SKILLS}"))?;
+    Some(format!("{}/{CODEX_SKILLS}{}", &path[..at], &path[at + 1 + CLAUDE_SKILLS.len()..]))
+}
+
+/// One file both platforms can read, from Claude's and Codex's versions of
+/// it: the same bytes, or a skill whose bodies match and whose front matter
+/// keys agree, merged. `None` when they cannot be one file.
+pub(super) fn unify(path: &str, claude: &[u8], codex: &[u8]) -> Result<Option<Vec<u8>>> {
+    if claude == codex {
+        return Ok(Some(claude.to_vec()));
+    }
+    if !path.ends_with("/SKILL.md") {
+        return Ok(None);
+    }
+    let (Ok(claude), Ok(codex)) = (std::str::from_utf8(claude), std::str::from_utf8(codex)) else {
+        return Ok(None);
+    };
+    let (mut yaml, body) = skill_front_matter(claude).with_context(|| format!("read skill {path}"))?;
+    let (other, other_body) = skill_front_matter(codex).with_context(|| format!("read skill {path}"))?;
+    if body != other_body {
+        return Ok(None);
+    }
+    for (key, value) in other {
+        match yaml.get(&key) {
+            Some(existing) if *existing != value => return Ok(None),
+            Some(_) => {}
+            None => {
+                yaml.insert(key, value);
+            }
+        }
+    }
+    Ok(Some(format!("---\n{}---\n{body}", serde_yaml::to_string(&yaml)?).into_bytes()))
 }
 
 fn skill_front_matter(source: &str) -> Result<(Mapping, &str)> {

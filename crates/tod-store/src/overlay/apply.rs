@@ -236,9 +236,27 @@ pub(super) fn render_bundle(overlay: &Overlay) -> Result<Rendered> {
         claude.commit == codex.commit,
         "the overlay changed while it was being rendered"
     );
+    let mut unified = claude.unified.clone();
+    unified.extend(codex.unified.clone());
+    for (path, bytes) in &claude.files {
+        let Some(counterpart) = super::render::codex_counterpart(path) else {
+            continue;
+        };
+        let Some(other) = codex.files.get(&counterpart) else {
+            continue;
+        };
+        if unified.contains_key(path) {
+            continue;
+        }
+        if let Some(both) = super::render::unify(path, bytes, other)? {
+            unified.insert(counterpart, both.clone());
+            unified.insert(path.clone(), both);
+        }
+    }
     let mut bundle = claude;
     bundle.files.extend(codex.files);
     bundle.removed.extend(codex.removed);
+    bundle.unified = unified;
     bundle
         .removed
         .retain(|file| !bundle.files.contains_key(file));
@@ -313,6 +331,10 @@ pub(super) fn payload_files(payload: &Rendered) -> Result<Vec<(String, Vec<u8>)>
         let (repo, relative) = payload_path(payload, path)?;
         files.push((format!("files/{path}"), contents.clone()));
         index.push_str(&format!("{repo}\tcopy\t{relative}\n"));
+    }
+    for (path, contents) in &payload.unified {
+        validate_path(path)?;
+        files.push((format!("unified/{path}"), contents.clone()));
     }
     for path in &payload.removed {
         let (repo, relative) = payload_path(payload, path)?;
@@ -509,6 +531,104 @@ mod tests {
         );
         Ok(())
     }
+    /// A project in the vendor-neutral layout (`CLAUDE.md` a link to
+    /// `AGENTS.md`, `.claude/skills` a link to `.agents/skills`) gets one file
+    /// every platform reads where the two names are one file, and its links
+    /// stay links. A project with separate files gets each platform's own.
+    #[cfg(unix)]
+    #[test]
+    fn writes_one_file_where_the_project_links_the_platforms_names() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let root = tod_test_util::scratch_dir("tod-overlay-linked");
+        let overlay = Overlay::create(
+            &root,
+            &GithubRepo {
+                owner: "acme".into(),
+                repo: "linked".into(),
+            },
+        )?;
+        fs::write(
+            overlay.path().join("AGENT-DOCS.md"),
+            "Shared\n<!-- tod:claude -->\nClaude\n<!-- tod:end -->\n<!-- tod:codex -->\nCodex\n<!-- tod:end -->\n",
+        )?;
+        let skill = overlay.path().join(".agents/skills/dev");
+        fs::create_dir_all(&skill)?;
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: dev\ndescription: local checks\n---\nRun the checks.\n",
+        )?;
+        overlay.commit("Overlay docs")?;
+
+        let linked_path = root.join("linked");
+        fs::create_dir_all(linked_path.join(".agents/skills/dev"))?;
+        fs::create_dir_all(linked_path.join(".claude"))?;
+        let linked = Workdir::host(&linked_path);
+        linked.git(&["init", "--initial-branch=main"])?;
+        fs::write(linked_path.join("AGENTS.md"), "Upstream")?;
+        symlink("AGENTS.md", linked_path.join("CLAUDE.md"))?;
+        symlink("../.agents/skills", linked_path.join(".claude/skills"))?;
+        fs::write(
+            linked_path.join(".agents/skills/dev/SKILL.md"),
+            "---\nname: dev\ndescription: upstream\n---\nUpstream.\n",
+        )?;
+        commit(&linked, "Upstream")?;
+
+        apply(&overlay, &linked)?;
+        assert!(fs::symlink_metadata(linked_path.join("CLAUDE.md"))?.file_type().is_symlink());
+        assert!(fs::symlink_metadata(linked_path.join(".claude/skills"))?.file_type().is_symlink());
+        assert_eq!(
+            fs::read_to_string(linked_path.join("AGENTS.md"))?,
+            "Shared\nClaude\nCodex\n"
+        );
+        let skill = fs::read_to_string(linked_path.join(".agents/skills/dev/SKILL.md"))?;
+        assert!(skill.contains("disable-model-invocation: true"), "{skill}");
+        assert!(skill.contains("description: local checks"), "{skill}");
+        assert!(
+            fs::read_to_string(linked_path.join(".agents/skills/dev/agents/openai.yaml"))?
+                .contains("allow_implicit_invocation: false")
+        );
+        assert_eq!(linked.git(&["status", "--porcelain"])?, "");
+        assert!(
+            managed_paths(&linked)?[PROJECT_ROOT]
+                .iter()
+                .all(|path| !path.starts_with(".claude/skills/") && path != "CLAUDE.md")
+        );
+        run_cached_action(&linked, "disable")?;
+        assert_eq!(fs::read_to_string(linked_path.join("AGENTS.md"))?, "Upstream");
+        assert!(fs::symlink_metadata(linked_path.join("CLAUDE.md"))?.file_type().is_symlink());
+        assert!(!linked_path.join(".agents/skills/dev/agents/openai.yaml").exists());
+        assert_eq!(linked.git(&["status", "--porcelain"])?, "");
+        // Applying again from the saved state resolves the links again (as a
+        // checkout that changes the project's layout does).
+        run_cached_action(&linked, "enable")?;
+        assert_eq!(
+            fs::read_to_string(linked_path.join("AGENTS.md"))?,
+            "Shared\nClaude\nCodex\n"
+        );
+        run_cached_action(&linked, "disable")?;
+
+        // Seeding from the linked layout keeps the documents, not their links.
+        linked.git(&["remote", "add", "origin", "https://github.com/acme/seeded.git"])?;
+        let seeded = crate::overlay::seed(&root.join("seed-root"), &linked, None)?;
+        assert!(seeded.path().join("AGENTS.md").is_file());
+        assert!(seeded.path().join(".agents/skills/dev/SKILL.md").is_file());
+        assert!(!seeded.path().join("CLAUDE.md").exists());
+        assert!(!seeded.path().join(".claude/skills").exists());
+
+        let split_path = root.join("split");
+        fs::create_dir_all(&split_path)?;
+        let split = Workdir::host(&split_path);
+        split.git(&["init", "--initial-branch=main"])?;
+        fs::write(split_path.join("CLAUDE.md"), "Upstream")?;
+        commit(&split, "Upstream")?;
+        apply(&overlay, &split)?;
+        assert_eq!(fs::read_to_string(split_path.join("CLAUDE.md"))?, "Shared\nClaude\n");
+        assert_eq!(fs::read_to_string(split_path.join("AGENTS.md"))?, "Shared\nCodex\n");
+        assert!(split_path.join(".claude/skills/dev/SKILL.md").is_file());
+        assert!(split_path.join(".agents/skills/dev/SKILL.md").is_file());
+        Ok(())
+    }
+
     #[test]
     fn ensure_refreshes_committed_guidance_and_preserves_the_previous_apply_on_conflict()
     -> Result<()> {
