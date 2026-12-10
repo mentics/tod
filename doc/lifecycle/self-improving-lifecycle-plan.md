@@ -704,7 +704,10 @@ the overlay commit.
 11.1 **The pass.** `tod-agentd` `overlay_follow_pass`, every
    `overlay.follow_every_hours`: fetch, diff the agent-doc paths from the
    reconciled commit to the default branch, per repository. Paths the
-   overlay never changed are taken with no session.
+   overlay never changed are taken with no session. The follow pass uses
+   the checkout recorded by seeding, keeps the reconciled commit until all
+   conflicts in a repository are settled, and reports missing checkouts
+   and new submodules with their paths.
 11.2 **The merge.** For paths both changed, a process-review run node with
    one pattern-like item, "the project changed X", given the three versions.
    It goes through the lifecycle like any change, with ledger rows for what

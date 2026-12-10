@@ -737,6 +737,13 @@ impl Runners {
         }
     }
 
+    fn overlay_follow_pass(&self) {
+        let root = self.inner.store.paths().root();
+        if let Err(error) = tod_core::overlay_follow::pass(root, now_ms()) {
+            tracing::error!("project overlay follow failed: {error:#}");
+        }
+    }
+
     /// The incidents' tick (`tod_core::incident`): expire, probe, escalate, and
     /// start the nodes released to resume (the probe node first, then the rest
     /// a few at a time). A released node that cannot be started goes back to
@@ -916,6 +923,7 @@ impl Runners {
         }
         self.incident_pass();
         self.process_review_pass();
+        self.overlay_follow_pass();
         self.capture_review_stays();
         self.attribution_pass();
         tod_core::efficiency::refresh_collected(&self.inner.store);

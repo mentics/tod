@@ -18,6 +18,7 @@ pub fn seed(data_root: &Path, checkout: &Workdir, candidate: Option<&Path>) -> R
             .reconciled_commit
             .is_some()
     {
+        overlay.remember_source(&root)?;
         return Ok(overlay);
     }
     let mut manifest = Manifest::new(format!(
@@ -61,6 +62,7 @@ pub fn seed(data_root: &Path, checkout: &Workdir, candidate: Option<&Path>) -> R
         populate(&overlay)?;
         overlay.commit("Seed project guidance from default branches")?;
     }
+    overlay.remember_source(&root)?;
     Ok(overlay)
 }
 
@@ -100,26 +102,53 @@ fn read_repo(
         reconciled_commit: Some(commit.clone()),
         ..Default::default()
     };
-    let listing = repo.git_output(&["ls-tree", "-r", "-z", &commit])?;
-    ensure!(
-        listing.status.success(),
-        "read the default tree of {repo}: {}",
-        String::from_utf8_lossy(&listing.stderr)
-    );
-    for entry in std::str::from_utf8(&listing.stdout)?.split_terminator('\0') {
-        let (meta, path) = entry.split_once('\t').context("invalid Git tree entry")?;
-        let (mode_kind, id) = meta.rsplit_once(' ').context("invalid Git tree object")?;
+    let tree = read_tree(repo, &commit, &settings)?;
+    for (path, bytes) in tree.documents {
         let full = if prefix == PROJECT_ROOT {
-            path.to_string()
+            path
         } else {
             format!("{prefix}/{path}")
         };
+        docs.insert(full, bytes);
+    }
+    for path in tree.submodules {
+        let full = if prefix == PROJECT_ROOT {
+            path.clone()
+        } else {
+            format!("{prefix}/{path}")
+        };
+        read_repo(&repo.join(&path), &full, manifest, docs)
+            .with_context(|| format!("seed submodule {full}"))?;
+    }
+    manifest.repositories.insert(prefix.into(), settings);
+    Ok(())
+}
+
+pub(super) struct Tree {
+    pub documents: BTreeMap<String, Vec<u8>>,
+    pub submodules: Vec<String>,
+}
+
+pub(super) fn read_tree(repo: &Workdir, commit: &str, settings: &Repository) -> Result<Tree> {
+    ensure!(valid_commit(commit), "invalid commit {commit} in {repo}");
+    let listing = repo.git_output(&["ls-tree", "-r", "-z", commit])?;
+    ensure!(
+        listing.status.success(),
+        "read tree {commit} in {repo}: {}",
+        String::from_utf8_lossy(&listing.stderr)
+    );
+    let mut tree = Tree {
+        documents: BTreeMap::new(),
+        submodules: Vec::new(),
+    };
+    for entry in std::str::from_utf8(&listing.stdout)?.split_terminator('\0') {
+        let (meta, path) = entry.split_once('\t').context("invalid Git tree entry")?;
+        let (mode_kind, id) = meta.rsplit_once(' ').context("invalid Git tree object")?;
         if mode_kind == "160000 commit" {
-            validate_path(&full)?;
-            read_repo(&repo.join(path), &full, manifest, docs)
-                .with_context(|| format!("seed submodule {full}"))?;
+            validate_path(path)?;
+            tree.submodules.push(path.into());
         } else if settings.includes(path) {
-            validate_path(&full)?;
+            validate_path(path)?;
             ensure!(
                 matches!(mode_kind, "100644 blob" | "100755 blob"),
                 "{repo}/{path} must be a regular agent doc"
@@ -130,11 +159,10 @@ fn read_repo(
                 "read {repo}/{path}: {}",
                 String::from_utf8_lossy(&blob.stderr)
             );
-            docs.insert(full, blob.stdout);
+            tree.documents.insert(path.into(), blob.stdout);
         }
     }
-    manifest.repositories.insert(prefix.into(), settings);
-    Ok(())
+    Ok(tree)
 }
 
 fn read_candidate(
