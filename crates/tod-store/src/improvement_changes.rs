@@ -477,7 +477,12 @@ pub fn awaiting_watch(conn: &Connection) -> Result<Vec<(Change, i64)>> {
     let mut statement = conn.prepare(&format!(
         "SELECT {COLUMNS}, (SELECT MIN(t.at) FROM node_timeline t
             WHERE t.node_id = improvement_changes.node_id AND t.kind = 'phase'
-              AND t.phase = 'merged' AND t.at >= improvement_changes.created_at) AS merged_at
+              AND t.phase = 'merged' AND (
+                  t.at >= improvement_changes.created_at OR EXISTS (
+                      SELECT 1 FROM overlay_reviews o
+                      WHERE o.node_id = t.node_id AND o.applied_commit = improvement_changes.commit_sha
+                  )
+              )) AS merged_at
          FROM improvement_changes
          WHERE verdict IS NULL AND stronger_ruled_out != ?1 AND merged_at IS NOT NULL
          ORDER BY merged_at, id",

@@ -737,7 +737,9 @@ overlay after one pass, and a conflicting one opens a run node.
    per node and the row's expected measure, before against after, per
    platform. `confirmed`, `no_effect` or `regressed`, by fixed thresholds in
    settings, with the numbers stored on the row. Nodes with the overlay off
-   are left out of overlay rows.
+   are left out of overlay rows by checking Git ancestry. The pattern rate
+   is the default numeric measure. A change can declare
+   `--measure opening_tokens_down`; free-form expectations remain visible.
 12.3 **What follows.** `regressed`: a lesson proposing the revert, urgent,
    with the row. `no_effect`: the row's size is marked reclaimable and listed
    in the next run's opening as the first place to consolidate. `confirmed`:

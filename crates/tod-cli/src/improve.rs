@@ -26,7 +26,7 @@ COMMANDS:
     pattern new <LESSON> --target <TARGET> --cause <CAUSE> --title <TITLE>
     pattern merge <FROM> <INTO>
     change record --pattern <PATTERN> --target <PATH> --mechanism <MECHANISM>
-                  --stronger-ruled-out <TEXT> --expects <TEXT> [--ref <COMMIT>]
+                  --stronger-ruled-out <TEXT> --expects <TEXT> [--measure opening_tokens_down] [--ref <COMMIT>]
                   [--lesson <LESSON> (repeatable)] [--contradicts <CHANGE> --reconciled <TEXT>]
 ";
 
@@ -228,12 +228,18 @@ fn record_change(inv: &Invocation, args: &Args) -> Result<String> {
         changed.split('\0').any(|file| file == target),
         "commit {commit} does not change {target}"
     );
+    let description = args.require("--expects")?;
+    let expects = match args.get("--measure") {
+        None => description.to_owned(),
+        Some("opening_tokens_down") => format!("opening_tokens_down: {description}"),
+        Some(measure) => anyhow::bail!("unknown watch measure {measure:?}"),
+    };
     let result = client.interview(InterviewCommand::RecordImprovementChange(RecordChange {
         pattern: args.require("--pattern")?.parse()?,
         target: target.into(),
         mechanism: args.require("--mechanism")?.parse()?,
         stronger_ruled_out: args.require("--stronger-ruled-out")?.into(),
-        expects: args.require("--expects")?.into(),
+        expects,
         contradicts: args.get("--contradicts").map(str::parse).transpose()?,
         reconciled: args.get("--reconciled").map(str::to_owned),
         commit,

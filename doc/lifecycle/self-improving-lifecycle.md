@@ -866,7 +866,8 @@ process_review:
   pattern_window_days: 90   # cases inside it set a pattern's rank
   pattern_min_cost_tokens: 10000
   max_patterns: 4
-  watch_nodes: 10           # nodes on a new version before a verdict
+  watch_nodes: 10           # distinct nodes on each side, per platform
+  watch_change_percent: 20  # directional relative change for a verdict
   attribution:
     max_findings: 10        # per attribution session
   efficiency:
