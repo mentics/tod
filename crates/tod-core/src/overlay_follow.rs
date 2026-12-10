@@ -1,19 +1,41 @@
 //! Periodic upstream reconciliation for projects with a seeded overlay.
 
-use std::path::Path;
+use std::collections::BTreeMap;
 
-use anyhow::{Result, bail};
+use tod_store::fleet::FleetStore;
+use tod_store::interview::{ACTOR_USER, InterviewCommand};
+use tod_store::outline::{Capability, CreatePosition, EXTRA_CONTENT_DETAILS, OutlineMutation};
+use tod_store::patterns::Selection;
+use tod_store::settings::ProcessReviewSettings;
+use uuid::Uuid;
+
+use anyhow::{Context, Result, bail, ensure};
 use tod_store::overlay;
 
-pub fn pass(root: &Path, now: i64) -> Result<()> {
+pub fn pass(fleet: &FleetStore, now: i64) -> Result<()> {
+    let root = fleet.paths().root();
     let overlays = overlay::listed_overlays(root)?;
-    if overlays.is_empty() {
+    let mut errors = Vec::new();
+    for node in fleet.read(overlay::review::merged_pending)? {
+        let result = (|| -> Result<()> {
+            let review = fleet.read(|conn| overlay::review::ready(conn, node))?;
+            let commit = overlay::review::apply_approved(root, &review)?;
+            fleet.interview(
+                ACTOR_USER,
+                InterviewCommand::CompleteOverlayReview { node, commit },
+            )?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            errors.push(format!("finalizing overlay review {node}: {error:#}"));
+        }
+    }
+    if overlays.is_empty() && errors.is_empty() {
         return Ok(());
     }
     let paths = tod_store::TodPaths::at(root);
-    let settings = tod_store::TodSettings::load(&paths)?.process_review.overlay;
-    let interval = i64::from(settings.follow_every_hours) * 3_600_000;
-    let mut errors = Vec::new();
+    let settings = tod_store::TodSettings::load(&paths)?.process_review;
+    let interval = i64::from(settings.overlay.follow_every_hours) * 3_600_000;
     for project in overlays {
         match project.last_followed().and_then(|last| {
             if last.is_some_and(|last| now.saturating_sub(last) < interval) {
@@ -29,12 +51,10 @@ pub fn pass(root: &Path, now: i64) -> Result<()> {
                     tracing::info!(project = project.project(), %commit, paths = result.changed.len(),
                         "reconciled upstream project guidance");
                 }
-                for conflict in result.conflicts {
-                    tracing::warn!(
-                        project = project.project(),
-                        path = conflict.path,
-                        "project and overlay guidance both changed"
-                    );
+                if let Err(error) =
+                    queue_reviews(fleet, &settings, project.project(), result.conflicts, now)
+                {
+                    errors.push(format!("{}: {error:#}", project.project()));
                 }
             }
             Ok(None) => {}
@@ -45,4 +65,178 @@ pub fn pass(root: &Path, now: i64) -> Result<()> {
         bail!("{}", errors.join("\n"));
     }
     Ok(())
+}
+
+fn queue_reviews(
+    fleet: &FleetStore,
+    settings: &ProcessReviewSettings,
+    project: &str,
+    conflicts: Vec<overlay::Conflict>,
+    at: i64,
+) -> Result<Vec<Uuid>> {
+    if conflicts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let raw = settings
+        .project_parent
+        .as_deref()
+        .or(settings.parent.as_deref())
+        .context("set a process-review parent to review incoming project guidance")?;
+    let (parent, list_id) = fleet.read(|conn| {
+        let parent = crate::process_review::resolve_parent(conn, raw)?;
+        let list = tod_store::outline::repos::OutlineRepo::new(conn)
+            .get_entry(parent)?
+            .context("the overlay review parent has no outline entry")?;
+        Ok((parent, list.list_id))
+    })?;
+    ensure!(
+        crate::runner_place::RunnerPlace::of(fleet, parent)?
+            == crate::runner_place::RunnerPlace::Local,
+        "the overlay review parent must run locally"
+    );
+    let mut grouped = BTreeMap::<String, Vec<overlay::Conflict>>::new();
+    for conflict in conflicts {
+        grouped
+            .entry(conflict.repository.clone())
+            .or_default()
+            .push(conflict);
+    }
+    let mut made = Vec::new();
+    for (repository, conflicts) in grouped {
+        if fleet.read(|conn| overlay::review::pending_for(conn, project, &repository))? {
+            continue;
+        }
+        let node = Uuid::new_v4();
+        let body = conflicts
+            .iter()
+            .map(|conflict| format!("The project changed `{}`.", conflict.path))
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
+        let mutations = [
+            OutlineMutation::CreateNode {
+                node_id: Some(node),
+                list_id,
+                parent_id: Some(parent),
+                anchor_id: None,
+                position: CreatePosition::Child,
+                title: format!("Review incoming guidance for {project}"),
+            },
+            OutlineMutation::EnableCapabilities {
+                node_id: node,
+                capabilities: vec![Capability::Spec, Capability::Lifecycle],
+            },
+            OutlineMutation::SetExtraContent {
+                node_id: node,
+                content_type: EXTRA_CONTENT_DETAILS.into(),
+                body,
+            },
+        ];
+        let mut commands = mutations
+            .into_iter()
+            .map(|mutation| InterviewCommand::Outline { mutation })
+            .collect::<Vec<_>>();
+        commands.push(InterviewCommand::RecordPatternReview {
+            node,
+            selection: Selection::default(),
+            at,
+        });
+        commands.push(InterviewCommand::QueueOverlayReview {
+            review: overlay::review::Queue {
+                node,
+                project: project.into(),
+                conflicts,
+                at,
+            },
+        });
+        fleet.interview(ACTOR_USER, InterviewCommand::Batch { commands })?;
+        tracing::info!(%node, %project, "queued an upstream project guidance review");
+        made.push(node);
+    }
+    Ok(made)
+}
+
+pub(crate) fn render(review: &overlay::review::Review) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!(
+        "## Incoming project guidance for {}
+
+Review the three saved versions of each path. Record each decision with `tod-cli improve overlay decide <PATH> --take project|overlay|merge --reason <TEXT>`. Use `--text <BODY>` for a merged version. The operator approves the local merge after reviewing your decisions.
+",
+        review.project
+    );
+    for conflict in &review.conflicts {
+        let _ = writeln!(
+            out,
+            "
+### The project changed {}
+",
+            conflict.path
+        );
+        for (label, text) in [
+            ("Previously reconciled", &conflict.base),
+            ("Project", &conflict.project),
+            ("Overlay", &conflict.overlay),
+        ] {
+            let _ = writeln!(
+                out,
+                "#### {label}
+
+{}",
+                text.as_deref().unwrap_or("(file absent)")
+            );
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diverged_project_guidance_opens_one_process_review_with_three_versions() -> Result<()> {
+        let fx = crate::interview::test_support::fixture();
+        let settings = ProcessReviewSettings {
+            parent: Some(fx.node.to_string()),
+            ..Default::default()
+        };
+        let conflict = overlay::Conflict {
+            repository: overlay::PROJECT_ROOT.into(),
+            path: "CLAUDE.md".into(),
+            base_commit: "a".repeat(40),
+            project_commit: "b".repeat(40),
+            base: Some("Before reconciliation".into()),
+            project: Some("Current project guidance".into()),
+            overlay: Some("Overlay guidance".into()),
+        };
+        let first = queue_reviews(
+            &fx.fleet,
+            &settings,
+            "acme/project",
+            vec![conflict.clone()],
+            1,
+        )?;
+        assert_eq!(first.len(), 1);
+        assert!(queue_reviews(&fx.fleet, &settings, "acme/project", vec![conflict], 2)?.is_empty());
+        let node = first[0];
+        assert!(
+            fx.fleet
+                .read(|conn| crate::process_review::owed(conn, node))?
+        );
+        let opening = fx
+            .fleet
+            .read(|conn| crate::process_review::render_context(conn, node))?;
+        for text in [
+            "The project changed CLAUDE.md",
+            "Before reconciliation",
+            "Current project guidance",
+            "Overlay guidance",
+        ] {
+            assert!(opening.contains(text), "missing {text}");
+        }
+        Ok(())
+    }
 }

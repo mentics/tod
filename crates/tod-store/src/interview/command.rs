@@ -128,6 +128,9 @@ pub enum InterviewCommand {
     ReserveImprovementRead(crate::improvement_spend::Reserve),
     SettleImprovementRead(crate::improvement_spend::Settled),
     MeasureImprovementChanges { node: Uuid, sizes: Vec<crate::improvement_changes::MeasuredChange> },
+    QueueOverlayReview { review: crate::overlay::review::Queue },
+    DecideOverlayReview { choice: crate::overlay::review::Choice },
+    CompleteOverlayReview { node: Uuid, commit: String },
     RecordPatternReview { node: Uuid, selection: crate::patterns::Selection, at: i64 },
     ClaimAttributionBatch { conversation: Uuid, at: i64 },
     RecordAttributionResult { conversation: Uuid, error: Option<String> },
@@ -747,6 +750,21 @@ pub fn execute(
         InterviewCommand::RecordImprovementChange(request) => {
             let id = crate::improvement_changes::record_for_session(conn, actor, request)?;
             Ok(json!({ "id": id }))
+        }
+        InterviewCommand::QueueOverlayReview { review } => {
+            ensure!(actor == ACTOR_USER, "only the app queues overlay reviews");
+            crate::overlay::review::queue(conn, review)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::DecideOverlayReview { choice } => {
+            let node = crate::improvement_changes::run_for_actor(conn, actor)?;
+            crate::overlay::review::decide(conn, node, choice)?;
+            Ok(json!({}))
+        }
+        InterviewCommand::CompleteOverlayReview { node, commit } => {
+            ensure!(actor == ACTOR_USER, "only the operator completes an overlay review");
+            crate::overlay::review::complete(conn, *node, commit)?;
+            Ok(json!({}))
         }
         InterviewCommand::RecordPatternReview { node, selection, at } => {
             ensure!(actor == ACTOR_USER, "only the app records a process-review selection");

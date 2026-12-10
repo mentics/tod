@@ -178,6 +178,9 @@ fn render_groups(conn: &rusqlite::Connection, groups: &[Group]) -> Result<String
 /// words first (the first target is triage's brief guidance), then every
 /// group the run took in.
 pub fn render_context(conn: &rusqlite::Connection, run_node: Uuid) -> Result<String> {
+    if let Some(review) = tod_store::overlay::review::get(conn, run_node)? {
+        return Ok(crate::overlay_follow::render(&review));
+    }
     if let Some(selection) = patterns::selection(conn, run_node)? {
         return render_patterns(conn, &selection);
     }
@@ -432,7 +435,7 @@ pub fn owed(conn: &rusqlite::Connection, node: Uuid) -> Result<bool> {
     Ok(started.is_none())
 }
 
-fn resolve_parent(conn: &rusqlite::Connection, raw: &str) -> Result<Uuid> {
+pub(crate) fn resolve_parent(conn: &rusqlite::Connection, raw: &str) -> Result<Uuid> {
     if let Ok(id) = Uuid::parse_str(raw) {
         return Ok(id);
     }

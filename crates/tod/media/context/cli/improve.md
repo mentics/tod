@@ -53,3 +53,11 @@ for a GitHub project. Use an initialized local checkout with its default
 branch and any submodule default branches available locally. Seeding
 reads committed files and leaves the project checkout untouched.
 `--from <DIR>` takes matching agent docs from an existing candidate mirror.
+
+
+An upstream conflict opens a process review with all three versions.
+Record each choice with `tod-cli improve overlay decide <PATH> --take
+project|overlay|merge --reason <TEXT>`. Pass the merged body in
+`--text <BODY>` for `merge`. After review, the operator runs
+`tod-cli improve overlay accept <NODE>` to merge the local overlay and record
+the decisions in the improvement ledger.

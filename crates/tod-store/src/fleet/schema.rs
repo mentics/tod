@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 146;
+pub const CURRENT_USER_VERSION: i32 = 147;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1062,6 +1062,13 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", 146)?;
         tx.commit()?;
     }
+    if version < 147 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(crate::overlay::review::CREATE_TABLE)?;
+        tx.execute_batch(&crate::journey_changes::overlay_review_triggers_sql())?;
+        tx.pragma_update(None, "user_version", 147)?;
+        tx.commit()?;
+    }
     // Other branches (the task panel) numbered their own steps 66–67 at the
     // same time as 66–70 above, so a store may be past a version without
     // having these. Every one is idempotent: make sure of them all.
@@ -1194,6 +1201,8 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch(crate::improvement_import::CREATE_TABLE)?;
     conn.execute_batch(&crate::journey_changes::improvement_import_triggers_sql())?;
     conn.execute_batch(crate::improvement_spend::CREATE_TABLE)?;
+    conn.execute_batch(crate::overlay::review::CREATE_TABLE)?;
+    conn.execute_batch(&crate::journey_changes::overlay_review_triggers_sql())?;
     conn.execute_batch(crate::improvement_audit::CREATE_TABLES)?;
     conn.execute_batch(&crate::journey_changes::improvement_audit_triggers_sql())?;
     conn.execute_batch(crate::efficiency_reads::CREATE_TABLE)?;

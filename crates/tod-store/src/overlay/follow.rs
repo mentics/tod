@@ -231,16 +231,22 @@ impl Overlay {
             }
         }
         if manifest != old_manifest || !changes.is_empty() {
-            report.commit = Some(self.commit_follow(&head, &manifest, &changes)?);
+            report.commit = Some(self.commit_follow(
+                &head,
+                &manifest,
+                &changes,
+                "Reconcile unchanged project guidance",
+            )?);
         }
         Ok(report)
     }
 
-    fn commit_follow(
+    pub(super) fn commit_follow(
         &self,
         head: &str,
         manifest: &Manifest,
         changes: &BTreeMap<String, Option<Vec<u8>>>,
+        message: &str,
     ) -> Result<String> {
         ensure!(
             self.git(&["status", "--porcelain"])?.is_empty(),
@@ -280,7 +286,7 @@ impl Overlay {
                 }
             }
             staging.write_manifest(manifest)?;
-            let next = staging.commit("Reconcile unchanged project guidance")?;
+            let next = staging.commit(message)?;
             ensure!(
                 self.head()? == head,
                 "the overlay changed while preparing its upstream guidance"

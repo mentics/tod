@@ -738,8 +738,7 @@ impl Runners {
     }
 
     fn overlay_follow_pass(&self) {
-        let root = self.inner.store.paths().root();
-        if let Err(error) = tod_core::overlay_follow::pass(root, now_ms()) {
+        if let Err(error) = tod_core::overlay_follow::pass(&self.inner.store, now_ms()) {
             tracing::error!("project overlay follow failed: {error:#}");
         }
     }

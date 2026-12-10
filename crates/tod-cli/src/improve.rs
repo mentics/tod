@@ -18,6 +18,8 @@ COMMANDS:
     mine stop <RUN>
     mine resume <RUN>
     overlay seed --project <CHECKOUT> [--from <DIR>]
+    overlay decide <PATH> --take project|overlay|merge --reason <TEXT> [--text <BODY>]
+    overlay accept <NODE>
     patterns [--status <STATUS>] [--target <TARGET>]
     pattern show <PATTERN>
     pattern assign <LESSON> <PATTERN>
@@ -55,6 +57,27 @@ pub(crate) fn run(inv: Invocation, env: crate::operator::Env) -> Result<String> 
             } else {
                 Ok(format!("Seeded overlay {} at {head}", overlay.path().display()))
             };
+        }
+        ["overlay", "decide", path] => {
+            let client = phase_client(&inv, env);
+            client.interview(InterviewCommand::DecideOverlayReview {
+                choice: tod_store::overlay::review::Choice {
+                    path: path.to_string(),
+                    take: args.require("--take")?.parse()?,
+                    text: args.get("--text").map(str::to_owned),
+                    reason: args.require("--reason")?.into(),
+                },
+            })?;
+            return Ok(format!("Recorded the overlay decision for {path}."));
+        }
+        ["overlay", "accept", node] => {
+            crate::operator::refuse_agent_session("accepting an overlay review", env)?;
+            let node = crate::node::resolve(&inv, node)?;
+            let client = tod_core::interview::client::InterviewClient::new(&inv.data_root, tod_store::interview::ACTOR_USER);
+            let review = client.read_existing(|conn| tod_store::overlay::review::ready(conn, node))?;
+            let commit = tod_store::overlay::review::apply_approved(&inv.data_root, &review)?;
+            client.interview(InterviewCommand::CompleteOverlayReview { node, commit: commit.clone() })?;
+            return Ok(format!("Merged the overlay review at {commit}."));
         }
         ["change", "record"] => return record_change(&inv, &args),
         ["patterns"] => return list(&inv, &args),
@@ -154,6 +177,15 @@ fn show(inv: &Invocation, id: Uuid) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+fn phase_client(inv: &Invocation, env: crate::operator::Env) -> tod_core::interview::client::InterviewClient {
+    let actor = env(tod_store::interview::ACTOR_ENV)
+        .or_else(|| env(tod_core::conversation::implement::IMPLEMENT_CONVERSATION_ENV)
+            .and_then(|value| value.parse::<Uuid>().ok())
+            .map(tod_store::conversation::agent_actor_for))
+        .unwrap_or_else(|| tod_store::interview::ACTOR_AGENT.to_string());
+    tod_core::interview::client::InterviewClient::new(&inv.data_root, actor)
 }
 
 fn record_change(inv: &Invocation, args: &Args) -> Result<String> {

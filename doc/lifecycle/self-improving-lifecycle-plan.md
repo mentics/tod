@@ -710,8 +710,11 @@ the overlay commit.
    and new submodules with their paths.
 11.2 **The merge.** For paths both changed, a process-review run node with
    one pattern-like item, "the project changed X", given the three versions.
-   It goes through the lifecycle like any change, with ledger rows for what
-   was taken or declined, and advances the reconciled commit when it merges.
+   The ordinary process-review session records the decisions and pauses
+   in review. The operator approves the local Git merge with
+   `improve overlay accept <NODE>`, since the overlay repository has no pull
+   requests. The merge advances the reconciled commit, records a ledger
+   row for each choice, and moves the task to merged.
 11.3 **Nodes set to the project's own docs** need nothing: their change
    arrives here when it merges.
 
