@@ -120,6 +120,11 @@ pub enum InterviewCommand {
     MatchPatterns { lessons: Vec<Uuid> },
     SortPattern(crate::patterns::Sort),
     RecordImprovementChange(crate::improvement_changes::RecordChange),
+    SaveChangeReplay {
+        node: Uuid,
+        changes: Vec<Uuid>,
+        check: crate::improvement_changes::ReplayCheck,
+    },
     SaveChangeWatch {
         change: Uuid,
         merged_at: i64,
@@ -752,6 +757,11 @@ pub fn execute(
         InterviewCommand::ImprovementRun(op) => {
             ensure!(actor == ACTOR_USER, "only the operator controls mining jobs");
             crate::improvement_runs::execute(conn, op)
+        }
+        InterviewCommand::SaveChangeReplay { node, changes, check } => {
+            ensure!(actor == ACTOR_USER, "only the app records replay checks");
+            crate::improvement_changes::record_replay(conn, *node, changes, check)?;
+            Ok(json!({}))
         }
         InterviewCommand::SaveChangeWatch { change, merged_at, required, observations } => {
             ensure!(actor == ACTOR_USER, "only the app records watch outcomes");

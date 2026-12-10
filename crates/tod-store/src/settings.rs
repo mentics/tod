@@ -272,6 +272,10 @@ pub struct ProcessReviewSettings {
     pub watch_nodes: u32,
     #[serde(default = "default_watch_change_percent")]
     pub watch_change_percent: u32,
+    #[serde(default)]
+    pub replay_sources: std::collections::BTreeMap<String, std::path::PathBuf>,
+    #[serde(default)]
+    pub replay_image: Option<String>,
     /// The legacy top-level setting applies if this key is omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attribution: Option<AttributionSettings>,
@@ -294,6 +298,8 @@ impl Default for ProcessReviewSettings {
             budget: ProcessBudget::default(),
             watch_nodes: default_watch_nodes(),
             watch_change_percent: default_watch_change_percent(),
+            replay_sources: Default::default(),
+            replay_image: None,
             attribution: None,
             overlay: OverlayReviewSettings::default(),
             efficiency: EfficiencySettings::default(),

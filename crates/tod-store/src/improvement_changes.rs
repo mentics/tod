@@ -492,6 +492,45 @@ pub fn awaiting_watch(conn: &Connection) -> Result<Vec<(Change, i64)>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplayCheck {
+    pub fingerprint: String,
+    pub clear: bool,
+    pub detail: String,
+    pub comparisons: serde_json::Value,
+}
+
+pub(crate) fn ensure_replay(conn: &Connection) -> Result<()> {
+    let exists = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('improvement_changes') WHERE name = 'replay')",
+        [], |row| row.get::<_, bool>(0),
+    )?;
+    if !exists {
+        conn.execute_batch("ALTER TABLE improvement_changes ADD COLUMN replay TEXT")?;
+    }
+    Ok(())
+}
+
+pub fn replay_check(conn: &Connection, id: Uuid) -> Result<Option<ReplayCheck>> {
+    let saved = conn.query_row(
+        "SELECT replay FROM improvement_changes WHERE id = ?1",
+        [uuid_to_blob(id)], |row| row.get::<_, Option<String>>(0),
+    ).optional()?.flatten();
+    saved.map(|text| serde_json::from_str(&text).map_err(Into::into)).transpose()
+}
+
+pub(crate) fn record_replay(conn: &Connection, node: Uuid, ids: &[Uuid], check: &ReplayCheck) -> Result<()> {
+    let replay = serde_json::to_string(check)?;
+    for id in ids {
+        let changed = conn.execute(
+            "UPDATE improvement_changes SET replay = ?3 WHERE node_id = ?1 AND id = ?2",
+            params![uuid_to_blob(node), uuid_to_blob(*id), replay],
+        )?;
+        ensure!(changed == 1, "the replay change {id} does not belong to {node}");
+    }
+    Ok(())
+}
+
 pub fn reclaimable(conn: &Connection) -> Result<Vec<Change>> {
     let mut statement = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM improvement_changes c

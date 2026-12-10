@@ -311,6 +311,11 @@ fn settle_gate_unleased(fleet: &FleetStore, node: Uuid, branch_template: &str, o
     {
         gate.criteria.push(budget);
     }
+    if let Some(to) = &gate.to
+        && let Some(replay) = crate::replay::gate_criterion(fleet, node, &from, to)?
+    {
+        gate.criteria.push(replay);
+    }
     let rows: Vec<(Uuid, String, Option<String>, String)> = gate
         .criteria
         .iter()
@@ -318,7 +323,7 @@ fn settle_gate_unleased(fleet: &FleetStore, node: Uuid, branch_template: &str, o
         // A check is not a row of the catalog: nothing to save it against.
         .filter(|c| !crate::checks::is_check_criterion(&c.criterion)
             && !crate::lost_work::is_work_criterion(&c.criterion)
-            && c.criterion.slug != crate::budget::CRITERION)
+            && c.criterion.slug != crate::budget::CRITERION && c.criterion.slug != crate::replay::CRITERION)
         .map(|c| {
             (
                 c.criterion.id,

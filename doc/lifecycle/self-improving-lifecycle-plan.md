@@ -788,7 +788,11 @@ be tried on a finished node. (Design: section 6, "Replay".)
 13.4 **As a check.** Process-review nodes that change a review surface get
    the criterion `process-review.replay`: the cases of the patterns the
    change addresses plus a fixed number of clean ones; fails on a catch rate
-   no better than before or on added noise. Results go on the ledger row.
+   no better than before or on added noise. A lost catch on any individual
+   case also blocks the gate. Schema v150 stores results and the replay
+   fingerprint on the ledger row so unchanged gate retries reuse it.
+   `process_review.replay_sources` maps repository names to local checkouts
+   when the original Files checkout is gone; replay never fetches history.
 13.5 **Lifecycle replay.** `tod-cli improve replay --change <ID> --node
    <NODE>...`: a scratch data root, the node's ticket text and obligations
    copied in, the checkout of 13.2 at the node's base, the phases under test
