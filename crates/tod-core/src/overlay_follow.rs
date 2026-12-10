@@ -239,4 +239,107 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn a_project_docs_worktree_change_reaches_the_overlay_only_after_it_merges() -> Result<()> {
+        use tod_store::fleet::{AgentDocs, Workdir};
+        use tod_store::github::GithubRepo;
+        let fx = crate::interview::test_support::fixture();
+        let upstream_path = fx.root.join("project");
+        let checkout_path = fx.root.join("source");
+        std::fs::create_dir(&upstream_path)?;
+        let upstream = Workdir::host(&upstream_path);
+        let commit = |repo: &Workdir, message| -> Result<String> {
+            repo.git(&["add", "-A"])?;
+            repo.git(&[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                message,
+            ])?;
+            repo.git(&["rev-parse", "HEAD"])
+        };
+        upstream.git(&["init", "--initial-branch=main"])?;
+        std::fs::write(upstream_path.join("CLAUDE.md"), "Original")?;
+        let base = commit(&upstream, "Fixture guidance")?;
+        upstream.git(&["clone", ".", checkout_path.to_str().unwrap()])?;
+        let overlay = overlay::Overlay::create(
+            &fx.root,
+            &GithubRepo {
+                owner: "acme".into(),
+                repo: "fixture".into(),
+            },
+        )?;
+        let mut manifest = overlay.manifest()?;
+        manifest
+            .repositories
+            .get_mut(overlay::PROJECT_ROOT)
+            .unwrap()
+            .reconciled_commit = Some(base);
+        overlay.write_manifest(&manifest)?;
+        std::fs::write(overlay.path().join("CLAUDE.md"), "Original")?;
+        overlay.commit("Seeded project guidance")?;
+        Workdir::host(overlay.path()).git(&[
+            "config",
+            "--local",
+            "tod.overlayCheckout",
+            checkout_path.to_str().unwrap(),
+        ])?;
+        let settings = tod_store::TodSettings {
+            process_review: ProcessReviewSettings {
+                parent: Some(fx.node.to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        settings.save(&tod_store::TodPaths::at(&fx.root))?;
+        let day = 24 * 3_600_000;
+        upstream.git(&["checkout", "-b", "task/project-docs"])?;
+        assert_eq!(
+            overlay::ensure_mode(&fx.root, &upstream, AgentDocs::Project)?,
+            None
+        );
+        std::fs::write(upstream_path.join("CLAUDE.md"), "Task's project docs")?;
+        let published = commit(&upstream, "Change the project's guidance")?;
+        pass(&fx.fleet, 100)?;
+        assert_eq!(
+            std::fs::read_to_string(overlay.path().join("CLAUDE.md"))?,
+            "Original"
+        );
+
+        upstream.git(&["checkout", "main"])?;
+        upstream.git(&["merge", "--ff-only", "task/project-docs"])?;
+        pass(&fx.fleet, day + 100)?;
+        assert_eq!(
+            std::fs::read_to_string(overlay.path().join("CLAUDE.md"))?,
+            "Task's project docs"
+        );
+        assert_eq!(
+            overlay.manifest()?.repositories[overlay::PROJECT_ROOT].reconciled_commit,
+            Some(published)
+        );
+
+        std::fs::write(
+            overlay.path().join("CLAUDE.md"),
+            "Overlay divergent guidance",
+        )?;
+        overlay.commit("Edit this project's overlay")?;
+        std::fs::write(upstream_path.join("CLAUDE.md"), "Second project guidance")?;
+        commit(&upstream, "Edit this project's guidance again")?;
+        pass(&fx.fleet, 2 * day + 100)?;
+        assert!(fx.fleet.read(|conn| overlay::review::pending_for(
+            conn,
+            "acme/fixture",
+            overlay::PROJECT_ROOT
+        ))?);
+        assert_eq!(
+            std::fs::read_to_string(overlay.path().join("CLAUDE.md"))?,
+            "Overlay divergent guidance"
+        );
+        Ok(())
+    }
 }

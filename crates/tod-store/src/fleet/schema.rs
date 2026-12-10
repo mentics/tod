@@ -1052,13 +1052,7 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     }
     if version < 146 {
         let tx = conn.unchecked_transaction()?;
-        let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_files') WHERE name = 'agent_docs')",
-            [], |row| row.get(0),
-        )?;
-        if !exists {
-            tx.execute_batch("ALTER TABLE node_files ADD COLUMN agent_docs TEXT NOT NULL DEFAULT 'overlay' CHECK (agent_docs IN ('overlay', 'project'));")?;
-        }
+        crate::fleet::repos::node_files::ensure_agent_docs(&tx)?;
         tx.pragma_update(None, "user_version", 146)?;
         tx.commit()?;
     }
@@ -1161,6 +1155,7 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     crate::fleet::repos::files_place::ensure_container_treehouse(conn)?;
     // `node_files_locations.used_at`: machine-local, no schema version.
     crate::fleet::repos::files_location::ensure_used_at(conn)?;
+    crate::fleet::repos::node_files::ensure_agent_docs(conn)?;
     // The git identity cloud sandboxes author commits as: seeded from this
     // machine's git config when first made (`crate::git_identity`).
     crate::git_identity::ensure(conn, crate::git_identity::read_local())?;

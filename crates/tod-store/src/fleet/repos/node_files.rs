@@ -173,6 +173,17 @@ impl DevContainerSetting {
     }
 }
 
+pub(crate) fn ensure_agent_docs(conn: &Connection) -> Result<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_files') WHERE name = 'agent_docs')",
+        [], |row| row.get(0),
+    )?;
+    if !exists {
+        conn.execute_batch("ALTER TABLE node_files ADD COLUMN agent_docs TEXT NOT NULL DEFAULT 'overlay' CHECK (agent_docs IN ('overlay', 'project'));")?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentDocs {
@@ -277,6 +288,25 @@ mod tests {
     use super::*;
     use crate::fleet::repos::files_place::{FilesPlace, FilesPlaceRepo};
     use crate::fleet::repos::{cleanup_test_dir, seed_node, test_writer_conn};
+
+    #[test]
+    fn a_sibling_schema_146_gets_the_files_mode_when_it_opens() -> Result<()> {
+        let root = tod_test_util::scratch_dir("tod-files-mode-migration");
+        let db = root.join("tod.db");
+        {
+            let conn = crate::fleet::schema::open_writer_connection(&db)?;
+            conn.execute_batch("DROP TRIGGER IF EXISTS trg_sync_node_files_insert;
+                DROP TRIGGER IF EXISTS trg_sync_node_files_update;
+                DROP TRIGGER IF EXISTS trg_sync_node_files_delete;
+                ALTER TABLE node_files DROP COLUMN agent_docs;
+                PRAGMA user_version = 146;")?;
+        }
+        let conn = crate::fleet::schema::open_writer_connection(&db)?;
+        let default: String = conn.query_row(
+            "SELECT dflt_value FROM pragma_table_info('node_files') WHERE name = 'agent_docs'", [], |row| row.get(0))?;
+        assert_eq!(default, "'overlay'");
+        Ok(())
+    }
 
     #[test]
     fn picking_a_location_round_trips() {

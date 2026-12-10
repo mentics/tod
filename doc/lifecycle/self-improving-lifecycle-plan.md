@@ -716,7 +716,10 @@ the overlay commit.
    requests. The merge advances the reconciled commit, records a ledger
    row for each choice, and moves the task to merged.
 11.3 **Nodes set to the project's own docs** need nothing: their change
-   arrives here when it merges.
+   arrives here when it merges. A fixture commits project docs on a task
+   branch, verifies the pass ignores that branch, then verifies the default
+   branch merge is taken. The Files mode column is checked idempotently
+   when opening stores because another development branch also used v146.
 
 **Done when.** A commit to a fixture project's `CLAUDE.md` appears in the
 overlay after one pass, and a conflicting one opens a run node.
