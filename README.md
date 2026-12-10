@@ -10,6 +10,18 @@ The [redesign specifications](doc/redesign/README.md) track proposed product beh
 - **Windows:** GPUI requires a GPU and runtime support for the desktop window (typical Windows dev machine).
 - **Other OS:** macOS and Linux are project targets but not verified for this scaffolding task.
 
+## Agent setup
+
+Coding agents (Claude Code, Codex, Cursor, Antigravity) share one configuration: instructions in `AGENTS.md` (`CLAUDE.md` is a symlink to it), skills in `.agents/skills/` (`.claude/skills` is a symlink to it), and subagents in `.claude/agents/`. The Codex (`.codex/agents/`) and Antigravity (`.agents/agents/`) subagents are generated and gitignored. After cloning, run once:
+
+```bash
+python3 scripts/agents/sync
+```
+
+It generates them and adds a block to the repository's `post-checkout` and `post-merge` hooks that reruns it on every new worktree, branch switch and pull (git never runs a repository's hooks on clone). Rerun it after editing a subagent; `--check` reports anything stale.
+
+On Windows, the symlinks need Developer Mode and `git config core.symlinks true` before checkout.
+
 ## Build and run
 
 From the repository root:
