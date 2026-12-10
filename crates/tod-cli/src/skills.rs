@@ -52,7 +52,7 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
                 tod_store::fleet::node_actions::resolve_files_for_node(conn, &node.to_string())
             })?;
             let files = location
-                .filter(|files| files.per_node())
+                .filter(|files| files.per_node() && files.agent_docs == tod_store::fleet::AgentDocs::Overlay)
                 .ok_or_else(|| anyhow::anyhow!("this node has no overlay location"))?;
             let documents = match files.directory() {
                 tod_store::fleet::FilesDirectory::Ready(cwd) => {

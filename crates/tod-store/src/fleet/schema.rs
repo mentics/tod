@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 145;
+pub const CURRENT_USER_VERSION: i32 = 146;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1048,6 +1048,18 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
             WHERE e.run_id = improvement_runs.id AND e.class NOT IN ('known', 'new')
         ) WHERE EXISTS (SELECT 1 FROM improvement_audit_events e WHERE e.run_id = improvement_runs.id);")?;
         tx.pragma_update(None, "user_version", 145)?;
+        tx.commit()?;
+    }
+    if version < 146 {
+        let tx = conn.unchecked_transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_files') WHERE name = 'agent_docs')",
+            [], |row| row.get(0),
+        )?;
+        if !exists {
+            tx.execute_batch("ALTER TABLE node_files ADD COLUMN agent_docs TEXT NOT NULL DEFAULT 'overlay' CHECK (agent_docs IN ('overlay', 'project'));")?;
+        }
+        tx.pragma_update(None, "user_version", 146)?;
         tx.commit()?;
     }
     // Other branches (the task panel) numbered their own steps 66–67 at the

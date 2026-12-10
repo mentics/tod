@@ -76,3 +76,8 @@ and reversible, but only disable a capability when that is what was asked for.
 It is refused while a live agent, open shell, or worktree still depends on it.
 
 A node's lifecycle state cannot be set here; only the lifecycle process moves it.
+
+
+The Files capability also accepts `--agent-docs overlay|project`. An operator
+can choose `project` for work that edits the project's own agent docs. The
+setting is inherited with Files and takes effect for fresh sessions.

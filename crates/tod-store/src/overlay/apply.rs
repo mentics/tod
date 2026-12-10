@@ -7,7 +7,7 @@ use tod_agent::AgentPlatform;
 use tod_agent::devcontainer::{ContainerExec, docker_bin};
 
 use super::{Overlay, PROJECT_ROOT, Rendered, render, valid_commit, validate_path};
-use crate::fleet::{FleetStore, Workdir, sandbox::SandboxExec};
+use crate::fleet::{AgentDocs, FleetStore, Workdir, sandbox::SandboxExec};
 use crate::github::parse_remote_url;
 
 pub const STATE: &str = "tod-overlay-state";
@@ -125,34 +125,76 @@ pub fn ensure(data_root: &Path, workdir: &Workdir) -> Result<Option<String>> {
             checked(&remote, "resolve overlay project remote")?;
         }
     }
-    applied_commit(workdir)
-}
-
-/// Only per-node locations carry overlays. Shared project checkouts remain
-/// the source for other tasks and for independent Git work.
-pub fn ensure_node(fleet: &FleetStore, node: &str, workdir: &Workdir) -> Result<Option<String>> {
-    if is_node_location(fleet, node, workdir)? {
-        return ensure(fleet.paths().root(), workdir);
+    if let Some(commit) = applied_commit(workdir)? {
+        return Ok(Some(commit));
     }
-    Ok(None)
-}
-
-pub fn applied_node(fleet: &FleetStore, node: &str, workdir: &Workdir) -> Result<Option<String>> {
-    if is_node_location(fleet, node, workdir)? {
+    if run_cached_action(workdir, "enable")? {
         return applied_commit(workdir);
     }
     Ok(None)
 }
 
-fn is_node_location(fleet: &FleetStore, node: &str, workdir: &Workdir) -> Result<bool> {
-    let Some(files) = fleet.resolve_files_for_node(node)? else {
-        return Ok(false);
+pub fn ensure_mode(data_root: &Path, workdir: &Workdir, mode: AgentDocs) -> Result<Option<String>> {
+    match mode {
+        AgentDocs::Overlay => ensure(data_root, workdir),
+        AgentDocs::Project => {
+            run_cached_action(workdir, "disable")?;
+            Ok(None)
+        }
+    }
+}
+
+fn run_cached_action(workdir: &Workdir, action: &str) -> Result<bool> {
+    let directory = workdir.git(&["rev-parse", "--absolute-git-dir"])?;
+    let script = format!("{directory}/tod-overlay");
+    let output = if let Workdir::Host(_) = workdir {
+        if !Path::new(&script).try_exists()? {
+            return Ok(false);
+        }
+        workdir.output(&script, &[action])?
+    } else {
+        workdir.output(
+            "sh",
+            &[
+                "-c",
+                "if test -x \"$1\"; then exec \"$1\" \"$2\"; fi",
+                "tod-overlay",
+                &script,
+                action,
+            ],
+        )?
     };
-    Ok(files.per_node()
+    checked(&output, "set the project guidance overlay mode")?;
+    Ok(true)
+}
+
+/// Only per-node locations carry overlays. Shared project checkouts remain
+/// the source for other tasks and for independent Git work.
+pub fn ensure_node(fleet: &FleetStore, node: &str, workdir: &Workdir) -> Result<Option<String>> {
+    match node_mode(fleet, node, workdir)? {
+        Some(mode) => ensure_mode(fleet.paths().root(), workdir, mode),
+        None => Ok(None),
+    }
+}
+
+pub fn applied_node(fleet: &FleetStore, node: &str, workdir: &Workdir) -> Result<Option<String>> {
+    if node_mode(fleet, node, workdir)? == Some(AgentDocs::Overlay) {
+        return applied_commit(workdir);
+    }
+    Ok(None)
+}
+
+fn node_mode(fleet: &FleetStore, node: &str, workdir: &Workdir) -> Result<Option<AgentDocs>> {
+    let Some(files) = fleet.resolve_files_for_node(node)? else {
+        return Ok(None);
+    };
+    let mode = files.agent_docs;
+    let matches = files.per_node()
         && files
             .location
             .and_then(|location| location.directory())
-            .is_some_and(|dir| dir.same_location(workdir)))
+            .is_some_and(|dir| dir.same_location(workdir));
+    Ok(matches.then_some(mode))
 }
 
 pub fn apply(overlay: &Overlay, workdir: &Workdir) -> Result<String> {
@@ -467,6 +509,44 @@ mod tests {
         assert_eq!(
             fs::read_to_string(checkout.join("AGENTS.md"))?,
             "Manual file"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn opting_out_lifts_without_reintroducing_guidance_during_a_merge() -> Result<()> {
+        let root = tod_test_util::scratch_dir("tod-overlay-project-mode");
+        let checkout = root.join("checkout");
+        fs::create_dir_all(&checkout)?;
+        let worktree = Workdir::host(&checkout);
+        worktree.git(&["init", "--initial-branch=main"])?;
+        fs::write(checkout.join("CLAUDE.md"), "Project guidance")?;
+        commit(&worktree, "Project guidance")?;
+        let overlay = Overlay::create(
+            &root,
+            &GithubRepo {
+                owner: "acme".into(),
+                repo: "fixture".into(),
+            },
+        )?;
+        fs::write(overlay.path().join("CLAUDE.md"), "Overlay guidance")?;
+        let revision = overlay.commit("Overlay guidance")?;
+        apply(&overlay, &worktree)?;
+        assert_eq!(ensure_mode(&root, &worktree, AgentDocs::Project)?, None);
+        worktree.git(&["merge", "--no-edit", "HEAD"])?;
+        assert_eq!(applied_commit(&worktree)?, None);
+        assert_eq!(
+            fs::read_to_string(checkout.join("CLAUDE.md"))?,
+            "Project guidance"
+        );
+        let offline = root.join("offline");
+        assert_eq!(
+            ensure_mode(&offline, &worktree, AgentDocs::Overlay)?,
+            Some(revision)
+        );
+        assert_eq!(
+            fs::read_to_string(checkout.join("CLAUDE.md"))?,
+            "Overlay guidance"
         );
         Ok(())
     }

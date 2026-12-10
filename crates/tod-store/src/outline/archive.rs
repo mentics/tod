@@ -124,6 +124,8 @@ pub struct ArchivedNodeFiles {
     /// are not restored.
     #[serde(default)]
     pub place_id: Option<String>,
+    #[serde(default)]
+    pub agent_docs: crate::fleet::AgentDocs,
 }
 
 fn image_source() -> String {
@@ -363,7 +365,7 @@ fn snapshot_node_files(conn: &Connection, node_id: Uuid) -> Result<Option<Archiv
     conn.query_row(
         "SELECT use_worktree, worktree_path, worktree_lease_id, worktree_lease_holder, updated_at,
                 dev_container, container, container_repo_on_host, container_kind,
-                sandbox_source, sandbox_from, place_id
+                sandbox_source, sandbox_from, place_id, agent_docs
          FROM node_files WHERE node_id = ?1",
         params![uuid_to_blob(node_id)],
         |row| {
@@ -380,6 +382,7 @@ fn snapshot_node_files(conn: &Connection, node_id: Uuid) -> Result<Option<Archiv
                 sandbox_source: row.get(9)?,
                 sandbox_from: row.get(10)?,
                 place_id: row.get(11)?,
+                agent_docs: crate::fleet::AgentDocs::from_column(row, 12)?,
             })
         },
     )
@@ -820,9 +823,9 @@ fn restore_node(conn: &Connection, archived: &ArchivedNode) -> Result<()> {
             "INSERT OR IGNORE INTO node_files
                (node_id, use_worktree, worktree_path, worktree_lease_id, worktree_lease_holder, updated_at,
                 dev_container, container, container_repo_on_host, container_kind,
-                sandbox_source, sandbox_from, place_id)
+                sandbox_source, sandbox_from, place_id, agent_docs)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                     (SELECT id FROM files_places WHERE id = ?13))",
+                     (SELECT id FROM files_places WHERE id = ?13), ?14)",
             params![
                 blob,
                 i32::from(files.use_worktree),
@@ -837,6 +840,7 @@ fn restore_node(conn: &Connection, archived: &ArchivedNode) -> Result<()> {
                 files.sandbox_source,
                 files.sandbox_from,
                 files.place_id,
+                files.agent_docs.as_str(),
             ],
         )?;
     }

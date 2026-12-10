@@ -177,6 +177,7 @@ mod tests {
             inherited: false,
             repo: Some(dir.to_string_lossy().into_owned()),
             branch: None,
+            agent_docs: crate::fleet::AgentDocs::Overlay,
             use_worktree: false,
             location: None,
             stale_location: None,

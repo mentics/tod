@@ -255,6 +255,7 @@ fn capabilities_inverse(action: &ActionRow) -> Result<Vec<OutlineMutation>> {
             node_id,
             place_id: s.files_place,
             branch: s.branch,
+            agent_docs: Some(s.files_agent_docs),
         }],
         M::SetNodeTicket { .. } => vec![M::SetNodeTicket {
             node_id,

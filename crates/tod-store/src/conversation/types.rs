@@ -266,6 +266,8 @@ pub struct CapabilitySettings {
     /// which are ignored.
     #[serde(default)]
     pub files_place: Option<String>,
+    #[serde(default)]
+    pub files_agent_docs: crate::fleet::AgentDocs,
     /// That location's name, for the change set (not compared).
     #[serde(default)]
     pub files_place_name: Option<String>,
@@ -380,6 +382,7 @@ pub fn capabilities_changes(
         let none = |v: &Option<String>| v.clone().unwrap_or_else(|| "none".into());
         setting("location", place(&old), place(&new));
         setting("branch", none(&old.branch), none(&new.branch));
+        setting("agent docs", old.files_agent_docs.as_str().into(), new.files_agent_docs.as_str().into());
     }
     if both(Capability::Ticket) {
         let none = |v: &Option<String>| v.clone().unwrap_or_else(|| "none".into());

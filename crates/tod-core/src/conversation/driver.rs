@@ -1924,12 +1924,17 @@ impl ConversationDriver {
 
     fn refresh_opening_overlay(&mut self, fleet: &FleetStore, id: Uuid) -> Result<()> {
         let Some(node) = self.focus.node_id() else { return Ok(()) };
-        if !tod_store::overlay::has_sources(fleet.paths().root())? {
+        let node = node.to_string();
+        if !tod_store::overlay::has_sources(fleet.paths().root())?
+            && !fleet.resolve_files_for_node(&node)?.is_some_and(|files| {
+                files.per_node() && files.agent_docs == tod_store::fleet::AgentDocs::Project
+            })
+        {
             return Ok(());
         }
         let result = (|| -> Result<()> {
             let cwd = self.protocol.cwd(&self.env(fleet, id))?;
-            tod_store::overlay::ensure_node(fleet, &node.to_string(), &cwd)?;
+            tod_store::overlay::ensure_node(fleet, &node, &cwd)?;
             Ok(())
         })();
         if let Err(error) = result {

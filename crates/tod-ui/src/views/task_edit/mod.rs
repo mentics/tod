@@ -22,7 +22,7 @@ use gpui_component::scroll::Scrollbar;
 use gpui_component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui_component::tag::Tag;
-use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use std::collections::HashSet;
 use std::sync::Arc;
 use tod_core::generator::ConfigFieldType;
@@ -4578,6 +4578,73 @@ impl TaskEditView {
         )
     }
 
+    fn set_agent_docs(
+        &mut self,
+        mode: tod_store::fleet::AgentDocs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.node_uuid() else { return };
+        let id = node.to_string();
+        let affected = match tod_store::fleet::provision::locations_affected_by(&self.fleet, &id) {
+            Ok(locations) => locations.into_iter()
+                .filter(|entry| entry.location.source_node_id == id).count(),
+            Err(error) => {
+                self.pending_toast = Some(format!("Could not check project guidance impact: {error:#}"));
+                cx.notify();
+                return;
+            }
+        };
+        if affected == 0 {
+            self.save_agent_docs(mode, cx);
+            return;
+        }
+        let view = cx.entity().downgrade();
+        let message = match mode {
+            tod_store::fleet::AgentDocs::Overlay => format!(
+                "Fresh sessions in {affected} existing location(s) will use tod’s overlay."
+            ),
+            tod_store::fleet::AgentDocs::Project => format!(
+                "Fresh sessions in {affected} existing location(s) will use the project’s agent docs. tod will restore the tracked docs in each worktree."
+            ),
+        };
+        window.open_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog.title("Change agent docs?")
+                .child(div().text_sm().child(message.clone()))
+                .footer(h_flex().justify_end().gap_2()
+                    .child(Button::new("agent-docs-cancel").label("Cancel")
+                        .on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("agent-docs-confirm").label("Change agent docs").primary()
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| this.save_agent_docs(mode, cx));
+                            window.close_dialog(cx);
+                        })))
+        });
+    }
+
+    fn save_agent_docs(&mut self, mode: tod_store::fleet::AgentDocs, cx: &mut Context<Self>) {
+        let Some(node) = self.node_uuid() else { return };
+        let result = (|| -> anyhow::Result<()> {
+            let Some(files) = self.fleet.resolve_files_for_node(&node.to_string())?
+                .filter(|files| !files.inherited) else {
+                anyhow::bail!("this node no longer owns its Files settings");
+            };
+            self.fleet.enqueue_outline(OutlineMutation::SetNodeFiles {
+                node_id: node, place_id: files.place_id, branch: files.branch,
+                agent_docs: Some(mode),
+            })?;
+            self.fleet.writer().flush()?;
+            self.fleet.reload_if_stale()?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.pending_toast = Some(format!("Could not save agent docs: {error:#}"));
+        }
+        self.load_action_capabilities();
+        cx.notify();
+    }
+
     fn render_files_body(
         &self,
         muted: gpui::Hsla,
@@ -4732,6 +4799,21 @@ impl TaskEditView {
                         )),
                 ),
             )
+            .when_some(self.own_files(), |el, files| {
+                use tod_store::fleet::AgentDocs;
+                let selected = files.agent_docs;
+                el.child(h_flex().gap_2().items_center()
+                    .child(Self::render_field_label("Agent docs", cx))
+                    .children([(AgentDocs::Overlay, "Overlay"), (AgentDocs::Project, "Project")].map(|(mode, label)| {
+                        Button::new(if mode == AgentDocs::Overlay { "task-edit-overlay-docs" } else { "task-edit-project-docs" })
+                            .label(label).outline().compact().selected(selected == mode)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if selected != mode {
+                                    this.set_agent_docs(mode, window, cx);
+                                }
+                            }))
+                    })))
+            })
             .child(
                 v_flex()
                     .gap_1()

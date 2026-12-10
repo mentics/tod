@@ -13,7 +13,7 @@ use crate::agent_launch::AgentLaunchOptions;
 use crate::fleet::repos::files_location::{FilesLocation, FilesLocationRepo, recipe_key};
 use crate::fleet::repos::files_place::FilesPlaceRepo;
 use crate::fleet::repos::node_agent::{NodeAgent, NodeAgentRepo};
-use crate::fleet::repos::node_files::{DevContainerSetting, NodeFilesRepo};
+use crate::fleet::repos::node_files::{AgentDocs, DevContainerSetting, NodeFilesRepo};
 use crate::fleet::workdir::Workdir;
 use crate::outline::repos::NodeRepo;
 use crate::outline::types::Capability;
@@ -50,6 +50,7 @@ pub struct ResolvedFiles {
     /// Each node works in a worktree of its own (not with a sandbox, which
     /// is already its own).
     pub use_worktree: bool,
+    pub agent_docs: AgentDocs,
     /// Set when launches run in a dev container or cloud sandboxes. When the
     /// repository lives in it, `repo` and worktrees are paths there; when it
     /// is mounted from this machine they stay host paths, and the
@@ -371,9 +372,9 @@ pub fn resolve_files_for_node(conn: &Connection, node_id: &str) -> Result<Option
             .flatten())
     };
     let source_branch = branch_of(source)?;
-    let place_id = NodeFilesRepo::new(conn)
-        .get(&source_node_id)?
-        .and_then(|f| f.place_id);
+    let settings = NodeFilesRepo::new(conn).get(&source_node_id)?;
+    let agent_docs = settings.as_ref().map(|files| files.agent_docs).unwrap_or_default();
+    let place_id = settings.and_then(|files| files.place_id);
     let place = match &place_id {
         Some(id) => FilesPlaceRepo::new(conn).get(id)?,
         None => None,
@@ -388,6 +389,7 @@ pub fn resolve_files_for_node(conn: &Connection, node_id: &str) -> Result<Option
         repo: place.as_ref().and_then(|p| p.repo.clone()),
         branch: source_branch,
         use_worktree: place.as_ref().is_some_and(|p| p.use_worktree),
+        agent_docs,
         dev_container: place.and_then(|p| p.dev_container),
         location: None,
         stale_location: None,
@@ -789,6 +791,7 @@ mod tests {
             inherited: false,
             repo: Some(repo.into()),
             branch: None,
+            agent_docs: AgentDocs::Overlay,
             use_worktree: false,
             dev_container: dev,
             location: None,

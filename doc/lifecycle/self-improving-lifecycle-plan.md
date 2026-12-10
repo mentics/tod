@@ -655,7 +655,7 @@ every kind of place, for both platforms. (Design: "The project overlay".)
    unresolved merge.
 10.6 **`overlay::ensure`.** Compares the applied commit with the head and
    replaces the cached render when the head changes. Called from
-   `ensure_worktree`, the node's Sync now action in `cloud_jobs`, environment
+   provisioning a worktree, the node's Sync now action in `cloud_jobs`, environment
    reset, and the driver before an opening is built (never during a turn).
    Cloud reset uses the supervisor's setup path. The version stamp reads
    the applied commit from the actual worktree, including on a supervisor
@@ -674,7 +674,9 @@ every kind of place, for both platforms. (Design: "The project overlay".)
 10.10 **The node setting.** Files capability setting `agent_docs: overlay |
    project` (inherited like the location). `project` skips `ensure`, lifts a
    worktree that had it applied, and stamps no overlay commit. Changing it
-   on a made worktree shows the impact dialog.
+   on a made worktree shows the impact dialog. The next fresh session
+   lifts or reapplies the cached overlay in place, so this setting can
+   change without replacing the worktree or pushing its branch.
 10.11 **The tod golden.** The golden's payload carries the rendered overlay
    and the script; its stamp includes the overlay commit, so
    `tod-sandbox golden refresh` and the app's own refresh rebuild when it

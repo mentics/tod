@@ -113,7 +113,7 @@ git_in_progress() {
 }
 
 apply_cached() {
-    [ -d "$state" ] && [ ! -f "$state/applied" ] || return 0
+    [ -d "$state" ] && [ ! -f "$state/applied" ] && [ ! -f "$state/disabled" ] || return 0
     if git_in_progress; then return 0; fi
     [ -f "$state/applying" ] || prepare_paths "$state"
     apply_paths
@@ -208,6 +208,7 @@ install() {
     if [ ! -d "$state" ] && [ -d "$state.previous" ]; then mv "$state.previous" "$state"; fi
     if [ -d "$state" ]; then
         if [ "$(cat "$state/commit")" = "$(cat "$staged/commit")" ]; then
+            rm -f "$state/disabled"
             apply_cached
             if [ -d "$state.previous" ]; then rm -rf "$state.previous"; fi
             return
@@ -235,6 +236,8 @@ command=${1:-}
 [ "$#" -eq 0 ] || shift
 case "$command" in
     repair) [ -f "$state/pending" ] || exit 0 ;;
+    enable) [ -f "$state/disabled" ] || exit 0 ;;
+    disable) [ -d "$state" ] || exit 0 ;;
     install|apply|lift|merge|git-at) ;;
     *) die "usage: tod-overlay lift | apply | merge <ref>" ;;
 esac
@@ -253,6 +256,15 @@ case "$command" in
     install) install "$@" ;;
     repair|apply) apply_cached ;;
     lift) lift ;;
+    disable)
+        if [ -f "$state/applying" ]; then apply_cached; fi
+        lift
+        touch "$state/disabled"
+        rm -f "$state/pending" ;;
+    enable)
+        if git_in_progress; then die "finish the Git operation before applying the project overlay"; fi
+        rm -f "$state/disabled"
+        apply_cached ;;
     merge|git-at)
         [ "$#" -gt 0 ] || die "usage: tod-overlay merge <ref>"
         if [ "$command" = merge ]; then

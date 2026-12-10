@@ -113,6 +113,7 @@ fn capabilities_snapshot(conn: &Connection, node_id: Uuid) -> Result<Option<Enti
             None => None,
         };
         settings.files_place = files.place_id;
+        settings.files_agent_docs = files.agent_docs;
     }
     let generators = GeneratorRepo::new(conn);
     settings.generator = generators
