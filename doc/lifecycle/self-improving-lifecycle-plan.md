@@ -134,7 +134,11 @@ wherever the file is. (Design: "Agent platforms".)
    `${CODEX_HOME:-~/.codex}/sessions` as they do Claude's projects directory.
    A conversation whose transcript was never collected is marked so
    (`conversations.transcript_missing`, with the reason). This step waits on
-   the Codex support being finished separately; 1.1 to 1.5 do not.
+   the Codex support being finished separately; 1.1 to 1.5 do not. The
+   supervisor already mirrors both native transcript directories through
+   the Codex VM support. The interactive collector now selects the active
+   platform and scopes Codex to the reported session ID. Schema v155
+   persists the transcript absence reason and clears it when a copy arrives.
 
 **Tests.** Fixture sessions of each platform produce the same event counts
 and classes for the same scripted work; an unknown record is reported, not

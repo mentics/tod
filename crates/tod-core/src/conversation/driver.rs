@@ -1030,11 +1030,13 @@ impl ConversationDriver {
                 // The agent's session log leaves the sandbox with each turn,
                 // so a recreated sandbox can resume this session.
                 let platform = self.launched.as_ref().map(|launch| launch.platform);
-                if let (Some(AgentPlatform::Claude), Some(sandbox), Some(node)) = (platform, run.sandbox.clone(), self.focus.node_id()) {
+                if let (Some(platform @ (AgentPlatform::Claude | AgentPlatform::OpenAi)), Some(sandbox), Some(node)) =
+                    (platform, run.sandbox.clone(), self.focus.node_id()) {
                     tod_store::fleet::session_log::pull_node_in_background(
                         fleet.paths().root().to_path_buf(),
                         node.to_string(),
                         sandbox,
+                        platform,
                         agent.with(|a| a.session_id(&run.key)),
                     );
                 } else if let (Some(AgentPlatform::Claude | AgentPlatform::OpenAi), Some(node), Some(session)) =

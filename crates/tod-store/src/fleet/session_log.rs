@@ -855,12 +855,25 @@ pub fn take_problems() -> Vec<(String, String)> {
     std::mem::take(&mut *PROBLEMS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// [`pull_node`] on a thread of its own (after a turn); a failure is
-/// reported ([`take_problems`]).
-pub fn pull_node_in_background(data_root: PathBuf, node_id: String, sandbox: String, session: Option<String>) {
+fn pull_after_turn(remote: &dyn Remote, local: &Path, platform: AgentPlatform, session: Option<&str>) -> Result<u64> {
+    match platform {
+        AgentPlatform::Claude => pull_claude(remote, local),
+        AgentPlatform::OpenAi => {
+            let session = session.context("Codex did not report a rollout session ID")?;
+            pull_matching(remote, local, |log| codex_rollout::is_project(&log.project) && log.session == session)
+        }
+        _ => Ok(0),
+    }
+}
+
+/// Collect the active platform's sandbox log after a turn. Scope Codex
+/// to the reported session so reused sandboxes cannot copy another task.
+pub fn pull_node_in_background(
+    data_root: PathBuf, node_id: String, sandbox: String, platform: AgentPlatform, session: Option<String>,
+) {
     let node = node_id.clone();
     let spawned = std::thread::Builder::new().name("tod-session-log".into()).spawn(move || {
-        match pull_node(&data_root, &node_id, &sandbox) {
+        match pull_after_turn(&SandboxRemote::new(&sandbox), &local_dir(&data_root, &node_id), platform, session.as_deref()) {
             Ok(copied) if copied > 0 => {
                 if let Some(session) = session {
                     collected(&data_root, node_id, session);
@@ -922,6 +935,26 @@ pub fn keep_session_in_background(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interactive_collection_only_copies_the_requested_codex_rollout() -> Result<()> {
+        let root = tod_test_util::scratch_dir("tod-platform-collector");
+        let remote = MirrorRemote::new(&root, "remote");
+        let saved = local_dir(&root, "local");
+        let project = "codex-2026-12-09T08-15-00";
+        let first = "12345678-1234-1234-1234-123456789abc";
+        let second = "12345678-1234-1234-1234-123456789abd";
+        std::fs::create_dir_all(&remote.dir)?;
+        std::fs::write(remote.dir.join(file_name(project, first).unwrap()), b"active\n")?;
+        std::fs::write(remote.dir.join(file_name(project, second).unwrap()), b"unrelated\n")?;
+        std::fs::write(remote.dir.join(file_name("-workspace", first).unwrap()), b"different provider\n")?;
+        assert_eq!(pull_after_turn(&remote, &saved, AgentPlatform::OpenAi, Some(first))?, 7);
+        assert_eq!(std::fs::read(saved.join(file_name(project, first).unwrap()))?, b"active\n");
+        assert!(!saved.join(file_name(project, second).unwrap()).exists());
+        assert!(!saved.join(file_name("-workspace", first).unwrap()).exists());
+        assert_eq!(pull_after_turn(&remote, &saved, AgentPlatform::OpenAi, Some(first))?, 0);
+        Ok(())
+    }
 
     #[test]
     fn codex_rollout_moves_to_remote_and_back_without_forking() {

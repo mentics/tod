@@ -114,6 +114,7 @@ pub enum InterviewCommand {
     RecordOutsideFindings { scan: crate::outside_findings::Scan },
     CreateAttributionBatch { batch: crate::attribution::Batch },
     RecordSessionProfile { observation: crate::session_profiles::Observation },
+    SetConversationTranscriptMissing { conversation: Uuid, reason: Option<String> },
     RegisterShepherdSession(crate::shepherd_sessions::Register),
     MeasureShepherdSession { conversation: Uuid, tokens: Option<u64>, idle_ms: Option<u64> },
     RecordEgregiousFindings { findings: crate::egregious::Findings },
@@ -856,6 +857,15 @@ pub fn execute(
             ensure!(actor == ACTOR_USER, "only the daemon profiles shepherd sessions");
             crate::shepherd_sessions::observe(conn, *conversation, *at, fingerprint.as_deref(),
                 problem.as_deref(), observation.as_ref())?;
+            Ok(json!({}))
+        }
+        InterviewCommand::SetConversationTranscriptMissing { conversation, reason } => {
+            ensure!(actor == ACTOR_USER, "only the app records transcript availability");
+            let changed = conn.execute(
+                "UPDATE conversations SET transcript_missing = ?2 WHERE id = ?1",
+                params![crate::outline::uuid_to_blob(*conversation), reason],
+            )?;
+            ensure!(changed == 1, "the transcript's conversation disappeared");
             Ok(json!({}))
         }
         InterviewCommand::RecordSessionProfile { observation } => {

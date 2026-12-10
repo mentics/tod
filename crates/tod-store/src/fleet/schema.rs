@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 154;
+pub const CURRENT_USER_VERSION: i32 = 155;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1108,6 +1108,18 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         tx.execute_batch(crate::overlay::upstream::CREATE_TABLE)?;
         tx.execute_batch(&crate::journey_changes::overlay_proposal_triggers_sql())?;
         tx.pragma_update(None, "user_version", 154)?;
+        tx.commit()?;
+    }
+    if version < 155 {
+        let tx = conn.unchecked_transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversations') WHERE name = 'transcript_missing')",
+            [], |row| row.get(0),
+        )?;
+        if !exists {
+            tx.execute_batch("ALTER TABLE conversations ADD COLUMN transcript_missing TEXT")?;
+        }
+        tx.pragma_update(None, "user_version", 155)?;
         tx.commit()?;
     }
     // Other branches (the task panel) numbered their own steps 66–67 at the
