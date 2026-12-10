@@ -91,7 +91,7 @@ For each node you hold:
    ([reference](../shepherd-common/reference.md), "Diagnosing").
 5. **Cost first.** Resume, Rerun, Run with a new session and Check now start
    the node's agents, which are most of the usage. Apply "Cost" in
-   [shepherd-cli](../shepherd-cli/SKILL.md) before each (`burn.py`, and a
+   [shepherd-cli](../shepherd-cli/SKILL.md) before each (`stats burn`, and a
    `BURN` node is paused and parked "LATER REVIEW", not resumed).
 6. **Act through the GUI**: the runner menu (Resume, "Resume with a fresh
    budget", Check now, Rerun this phase, Run with a new session, Reset

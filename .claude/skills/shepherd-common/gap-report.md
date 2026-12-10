@@ -6,8 +6,13 @@ misleading status, a prompt that asked the user what tod could decide, a
 shepherd couldn't reach. Shepherds report gaps; only the manager starts
 fixers. Many nodes hit the same gap, so one gap must collect them all.
 
-Before reporting, list the open gaps (`ledger.py gap list`) and attach the
-node to one that matches (`gap report` with the same signature does this).
+Check the manager's active queue with `L gap list`, where `L` invokes
+`ledger.py <root>`. Use the same signature to join an active fix and retain
+the returned numeric ID for the node verdict.
+
+```sh
+L gap report --owner "$OWNER" --node "$NODE" --signature "$SIGNATURE" --summary "$SUMMARY"
+```
 If the reply has `closed_before`, an earlier fix for it did not hold: say so
 in the summary, with the commit it names.
 
@@ -35,17 +40,17 @@ One paragraph the manager can brief a fixer from without asking you:
 - every code path you know of that does the same thing;
 - what tod should have done instead.
 
-Record the same report as a lesson so the process review can group it.
+Record the finding as a tod lesson so the process review can group it.
 Use a checkout-relative file, a named check, or a documented guidance
-fragment as the target. The current gap ID and signature make retries of
-the same report idempotent.
+fragment as the target. The gap ID and signature make retries idempotent.
+For a run-wide gap, use the process review parent for the lesson and omit
+`--node` from the ledger command.
 
 ```sh
-tod-cli --data-root "$ROOT" lessons add --node "$NODE" --source shepherd \
+TOD_OPERATOR=shepherd tod-cli --data-root "$ROOT" lessons add --node "$NODE" --source shepherd \
   --key "$GAP_ID:$SIGNATURE" --target "$TARGET" --text "$SUMMARY"
 ```
 
-Keep the ledger gap ID available during the side-by-side run.
-
-Then set the node's verdict to `blocked_on_gap` with the gap id, unless
-another action of yours can still move it.
+For a blocked node, set its verdict to `blocked_on_gap` with the gap ID.
+The manager's deploy command uses that ID to make the node due again.
+If recording the lesson fails, retry it with the same key.

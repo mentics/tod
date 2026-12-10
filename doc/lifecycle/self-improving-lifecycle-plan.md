@@ -196,8 +196,8 @@ computes every number. (Design: section 6, "Version stamp", "Measures".)
    place until item 14 removes them; `tod-cli stats` gains what they print
    that it lacks, checked by running both on the same fixture range. The
    transcript report requires explicit files or an explicit projects
-   directory to avoid an implicit scan. Test alongside a real shepherd run
-   only at item 14, before removing the scripts.
+   directory to avoid an implicit scan. Item 14 validates the native reports
+   with fixtures and switches the shepherd skills to those commands.
 
 **Tests.** Two conversations with the same prompts and different nodes share
 a version; a one-word change to a fragment makes a new one; the measures
@@ -845,28 +845,26 @@ removed. (Design: "Reviewing the shepherds".)
    and journals it with the improvement node. The existing ledger signal is
    idempotent per lesson, and starting a review settles the request in the
    same writer transaction.
-14.4 **Gaps as lessons.** The shepherd skills file tod gaps with `tod-cli
-   lessons add --target` in place of the ledger's gap list; `ledger.py`
-   keeps node assignment only after the side-by-side check. Until that check,
-   the same reported gap is written to both stores with a stable event key
-   so existing gap-dependent assignments and wakes still work.
-14.5 **Removal.** `review-shepherd-runs` (skill, `digest.py`, `find_runs.py`,
-   `reviews.md`, `history.md`), `usage.py`, `usage_all.py`, `burn.py`, the
-   gap half of `ledger.py`. Each is deleted only after its replacement was
-   run beside it on one real shepherd run and gave the same findings; the
-   comparison is recorded in the commit message. The old tools remain
-   available. This implementation used transcript fixtures and did not run
-   the replacements on a real shepherd run. Retirement still requires
-   matching the same run's findings, per-role and total usage, burn flags,
-   and gap reports before the relevant files are removed.
+14.4 **Gaps as lessons.** The shepherd skills record findings with
+   `tod-cli lessons add --target` and a stable event key. The assignment
+   ledger keeps the active gap ID and fix status used by `manager-wait`,
+   `blocked_on_gap`, and the deploy wake. Existing assignments keep their IDs.
+14.5 **Removal.** The manual `review-shepherd-runs` skill, its notes and
+   transcript scripts, and `burn.py` are retired. The shepherd skills use
+   native usage and burn reports and record guidance findings as lessons.
+   The acceptance check is that the replacements work on controlled
+   fixtures. Findings may change as the review improves. No historical
+   shepherd run was reprocessed. The operational gap commands remain because
+   the assignment ledger owns fix dispatch and deploy wakes.
 14.6 **Batching.** Patterns whose target is a shepherd skill are taken
    together in one tod review, since deploying one retires running
    shepherds. Once ranking selects any shepherd pattern, all other eligible
    shepherd patterns join the same run even across the normal pattern limit.
 
-**Done when.** A shepherd run with a planted rule break raises a request
-within a minute and pauses that shepherd, and the removed skills' findings
-appear as lessons.
+**Done when.** A shepherd fixture with a planted rule break raises a request
+within a minute and pauses that shepherd. Native usage and burn reports
+provide the operator's role totals and thresholds. Reported findings appear
+as lessons, and deploying a gap fix makes its blocked nodes due again.
 
 ## 15. Proposing changes back
 

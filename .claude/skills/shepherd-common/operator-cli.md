@@ -165,6 +165,13 @@ time): read them before concluding anything from a zero. Use it to see where
 cost goes and which loops do not converge before choosing a gap to fix, and to
 measure a fix after it is deployed.
 
+For a shepherd-run usage report, pass its manager transcript to
+`stats usage <TRANSCRIPT>`. The report includes totals, roles, and models
+from that transcript and its workers. `stats burn --hours <HOURS>` reports
+lifecycle spend and the number of nodes currently running. Use `--nodes`
+with a comma-separated list of slugs to narrow spend, and set `--stop-m` and
+`--stop-reviews` to the limits in the shepherd brief.
+
 ## Checking your work
 
 After any verb, read `tod-cli runner menu <NODE>` again: the run state and the

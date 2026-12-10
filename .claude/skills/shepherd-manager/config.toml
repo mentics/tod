@@ -22,7 +22,7 @@ max_visits_per_shepherd = 40
 # shepherd starts or resumes a node only below this.
 max_running_nodes = 3
 # A node is a BURN when in the last 24 hours it cost this many millions of
-# input-token equivalents (`burn.py`) or had this many review sessions (two
+# input-token equivalents (`stats burn`) or had this many review sessions (two
 # per round). A BURN node is not resumed; it is parked "LATER REVIEW".
 burn_stop_m = 10
 burn_stop_reviews = 6

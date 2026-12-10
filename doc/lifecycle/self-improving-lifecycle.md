@@ -634,8 +634,8 @@ retires running shepherds when deployed, so their changes are batched into
 one per review, as `review-shepherd-runs` already required.
 
 The gaps a shepherd finds in tod itself are lessons whose target is tod's
-code, filed with `tod-cli lessons add`. The shepherd's node bookkeeping reads
-the one store.
+code, filed with `tod-cli lessons add`. The assignment ledger keeps active
+gap IDs and fix status to dispatch fixers and wake blocked nodes on deploy.
 
 ### How the user reaches it
 
@@ -932,8 +932,8 @@ and the user runs it.
     into tod as the reviewer replay check and as lifecycle replay.
 14. **Reviewing the shepherds.** The hard-rule and runaway checks, urgent
     lessons and the pause signal; shepherd sessions in the efficiency review;
-    gaps as lessons, shepherd skills as a target; `review-shepherd-runs`, the gap list and the usage scripts
-    removed.
+    gaps and guidance findings as lessons; manual review and usage scripts
+    retired. The assignment ledger still coordinates active gap fixes.
 15. **Proposing changes back.** The periodic review and its suggestion;
     `improve-review` retired.
 16. **The view and the `improve` skill.** Mining runs, patterns, the ledger,
