@@ -905,7 +905,8 @@ as lessons, and deploying a gap fix makes its blocked nodes due again.
    `UserAction` with its `Presented` snapshot; dynamic text is selectable;
    lists use the item-list component. The Runs tab refreshes active passes
    and starts date ranges with a zero model budget; the CLI supports a
-   caller-supplied paid budget.
+   caller-supplied paid budget. The dialog builds its date inputs with the
+   window context, which the GPUI fixture passes through when opening it.
 16.3 **The skill.** `assets/skills/improve.md`: which command answers which
    question. No logic.
 16.4 **Docs.** `doc/architecture.md`, `.claude/CLAUDE.md` and

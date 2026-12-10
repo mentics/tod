@@ -148,9 +148,12 @@ tod-cli stats [<NODE>] [--section <NAME>] [--since <DURATION>]
 ```
 
 Read-only. One report from what tod already keeps, with a section per question
-(`--section cost|review|pr-draft|requests|stops|sandbox|git-retries`): per node and phase
-sessions, agent turns, tool calls and wall time; the review loop (rounds,
-findings, clean rounds, reopened findings, rejected/declined ratio); the PR
+(`--section cost|review|measures|pr-draft|requests|stops|sandbox|git-retries|stop-mismatch`).
+It reports sessions, agent turns, tool calls and wall time by node and phase.
+The review section covers rounds, findings, clean rounds, reopened findings,
+and rejected or declined findings. The measures section reports first-pass
+clearance, findings, send-backs, tokens, and turns by phase, platform, and
+context version. The PR
 loop (PR agent sessions, draft review rounds, threads posted, pushes, CI
 failures); requests (count, wait, answered with an offered option or carry-on
 words, about tod's setup); runs stopped now by reason; sandbox locations made,

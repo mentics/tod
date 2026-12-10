@@ -1291,7 +1291,7 @@ mod tests {
             .unwrap();
         let open_node: OpenNode = Rc::new(|_, _, _| {});
         let fleet_in = fleet.clone();
-        let (view, cx) = cx.add_window_view(move |_, cx| SelfImprovement::new(fleet_in, open_node, cx));
+        let (view, cx) = cx.add_window_view(move |window, cx| SelfImprovement::new(fleet_in, open_node, window, cx));
         view.update(cx, |this, cx| this.reload(cx));
         cx.run_until_parked();
 
@@ -1312,7 +1312,7 @@ mod tests {
         // A fresh view starts on the lesson, and D declines it.
         let fleet_in = fleet.clone();
         let open_node: OpenNode = Rc::new(|_, _, _| {});
-        let (view, cx) = cx.add_window_view(move |_, cx| SelfImprovement::new(fleet_in, open_node, cx));
+        let (view, cx) = cx.add_window_view(move |window, cx| SelfImprovement::new(fleet_in, open_node, window, cx));
         view.update(cx, |this, cx| this.reload(cx));
         cx.run_until_parked();
         view.update_in(cx, |this, window, cx| this.on_toggle_declined(&SelfImprovementToggleDeclined, window, cx));
