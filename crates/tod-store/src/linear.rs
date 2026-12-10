@@ -300,6 +300,7 @@ pub fn create_issue_in_team_of(
     title: &str,
     description: &str,
 ) -> Result<CreatedIssue, LinearError> {
+    crate::replay_guard::require_writes("Linear issue creation").map_err(|error| LinearError::Api(error.to_string()))?;
     let data = post_graphql(api_key, TEAM_QUERY, serde_json::json!({ "id": sibling }))?;
     let team_id = data
         .pointer("/issue/team/id")
@@ -366,6 +367,9 @@ fn post_graphql(
     query: &str,
     variables: serde_json::Value,
 ) -> Result<serde_json::Value, LinearError> {
+    if !query.trim_start().starts_with("query ") {
+        crate::replay_guard::require_writes("Linear mutation").map_err(|error| LinearError::Api(error.to_string()))?;
+    }
     let mut response = ureq::post(LINEAR_GRAPHQL_URL)
         .header("Authorization", api_key)
         .header("Content-Type", "application/json")

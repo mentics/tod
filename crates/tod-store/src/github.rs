@@ -1034,6 +1034,10 @@ impl Github {
         body: serde_json::Value,
         repo: Option<(&str, &str)>,
     ) -> Result<T, GithubError> {
+        if path != "/graphql" || !body.get("query").and_then(serde_json::Value::as_str)
+            .is_some_and(|query| query.trim_start().starts_with("query ")) {
+            crate::replay_guard::require_writes("GitHub mutation").map_err(|error| GithubError::Api(error.to_string()))?;
+        }
         if self.proxy_missing {
             return Err(GithubError::ProxyMissing);
         }
@@ -1044,6 +1048,7 @@ impl Github {
 
     /// `PUT <api><path>` with a JSON body, the reply as JSON.
     fn put_json<T: serde::de::DeserializeOwned>(&self, path: &str, body: serde_json::Value) -> Result<T, GithubError> {
+        crate::replay_guard::require_writes("GitHub mutation").map_err(|error| GithubError::Api(error.to_string()))?;
         if self.proxy_missing {
             return Err(GithubError::ProxyMissing);
         }

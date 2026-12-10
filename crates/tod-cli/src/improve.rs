@@ -17,6 +17,7 @@ COMMANDS:
     mine status [<RUN>]
     mine stop <RUN>
     mine resume <RUN>
+    replay --change <ID> --node <NODE>... [--phase design|active|review] [--guidance half|without:<ITEM>]
     overlay seed --project <CHECKOUT> [--from <DIR>]
     overlay decide <PATH> --take project|overlay|merge --reason <TEXT> [--text <BODY>]
     overlay accept <NODE>
@@ -44,6 +45,14 @@ pub(crate) fn run(inv: Invocation, env: crate::operator::Env) -> Result<String> 
     }
     let args = Args::parse(&inv.rest)?;
     let positional: Vec<_> = args.positional.iter().map(String::as_str).collect();
+    if positional.as_slice() == ["replay-child"] {
+        let request = serde_json::from_reader(std::io::stdin().lock())?;
+        return Ok(serde_json::to_string(&tod_core::replay::lifecycle::run(request, &inv.data_root)?)?);
+    }
+    if positional.as_slice() == ["replay"] {
+        crate::operator::refuse_agent_session("starting a lifecycle replay", env)?;
+        return replay(&inv, &args);
+    }
     let op = match positional.as_slice() {
         ["overlay", "seed"] => {
             crate::operator::refuse_agent_session("seeding an overlay", env)?;
@@ -254,4 +263,44 @@ fn record_change(inv: &Invocation, args: &Args) -> Result<String> {
     }
     let id: Uuid = serde_json::from_value(result["id"].clone())?;
     Ok(format!("improvement change {id}"))
+}
+
+
+fn replay(inv: &Invocation, args: &Args) -> Result<String> {
+    use std::{io::Write, process::{Command, Stdio}};
+    let change = args.require("--change")?.parse::<Uuid>()?;
+    let names = args.get_all("--node");
+    anyhow::ensure!(!names.is_empty(), "replay needs at least one --node");
+    let mut comparisons = Vec::new();
+    let client = inv.client();
+    for raw in names {
+        let node = match raw.parse::<Uuid>() {
+            Ok(id) => id,
+            Err(_) => client.read_existing(|conn| Ok(tod_store::outline::repos::NodeRepo::new(conn)
+                .get_by_slug(raw)?.with_context(|| format!("node {raw:?} does not exist"))?.id))?,
+        };
+        let phase = args.get("--phase").unwrap_or("active");
+        let request = client.read_existing(|conn| tod_core::replay::lifecycle::capture(
+            conn, &inv.data_root, node, change, phase, args.get("--guidance"), false,
+        ))?;
+        let root = tempfile::Builder::new().prefix("tod-lifecycle-replay-").tempdir()?;
+        let mut command = Command::new(std::env::current_exe()?);
+        command.env_clear().env(tod_store::replay_guard::ENV, "1").env("HOME", root.path());
+        for key in ["PATH", "DOCKER_HOST", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "TOD_MEDIA_ROOT", "TMPDIR"] {
+            if let Some(value) = std::env::var_os(key) { command.env(key, value); }
+        }
+        let mut child = command.arg("--data-root").arg(root.path()).args(["improve", "replay-child"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        child.stdin.take().context("replay child has no input")?.write_all(&serde_json::to_vec(&request)?)?;
+        let output = child.wait_with_output()?;
+        anyhow::ensure!(output.status.success(), "replay of {node} failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+        comparisons.push(serde_json::from_slice::<tod_core::replay::lifecycle::Comparison>(&output.stdout)?);
+    }
+    if inv.json {
+        return Ok(serde_json::to_string_pretty(&comparisons)?);
+    }
+    Ok(comparisons.iter().map(|result| format!(
+        "{} · {} original kickbacks, {} in replay · ended in {} ({:?})",
+        result.original, result.original_kickbacks, result.replay_kickbacks, result.stopped_in, result.outcome,
+    )).collect::<Vec<_>>().join("\n"))
 }

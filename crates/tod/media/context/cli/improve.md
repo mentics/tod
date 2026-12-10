@@ -61,3 +61,16 @@ project|overlay|merge --reason <TEXT>`. Pass the merged body in
 `--text <BODY>` for `merge`. After review, the operator runs
 `tod-cli improve overlay accept <NODE>` to merge the local overlay and record
 the decisions in the improvement ledger.
+
+## Replay and watch
+
+Use `--measure opening_tokens_down` with `improve change record` when a
+smaller stamped opening is the expected effect. The watch always checks
+the recorded pattern's rate.
+
+An operator can run `tod-cli improve replay --change <ID> --node <NODE>`
+for one or more finished tasks. Pass `--phase design|active|review` to pick
+the first phase. `--guidance half` halves the candidate guidance.
+`--guidance without:<ITEM>` omits the named guidance file or heading.
+Replay compares kickbacks against the original task and stops before
+publishing.

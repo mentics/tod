@@ -800,7 +800,10 @@ be tried on a finished node. (Design: section 6, "Replay".)
    at the transport (an environment flag the GitHub and Linear clients
    check, tested). Compared with the original run's kickbacks. Also
    `--guidance half|without:<ITEM>` for the budget's tuning runs. User-run
-   only.
+   only. The CLI uses a fresh child data root and enables the replay
+   transport guard before the child starts. Model actions are limited to
+   lifecycle records and patches applied inside the network-disabled
+   checkout; providers have no shell. Replay stops at the publishing phase.
 
 **Done when.** A change to a review lens on a mock root is blocked by a
 replay that shows a lost catch, and a lifecycle replay of one fixture node

@@ -13,6 +13,7 @@ use anyhow::{Context, Result, ensure};
 use tod_store::improvement_cases::{Evidence, Pin};
 
 mod gate;
+pub mod lifecycle;
 mod review;
 pub use gate::{CRITERION, gate_criterion, is_review_surface};
 pub use review::{Model, Provider, Score, review};
@@ -126,6 +127,34 @@ fn docker(image: &str, root: &Path, readonly: bool) -> Result<Command> {
 impl Checkout {
     pub fn path(&self) -> PathBuf {
         self.scratch.path().join("workspace")
+    }
+
+    pub(crate) fn apply_patch(&self, patch: &str) -> Result<()> {
+        let mut cmd = docker(&self.image, &self.path(), false)?;
+        let mut child = cmd
+            .args([
+                "--entrypoint",
+                "/usr/bin/git",
+                &self.image,
+                "-c",
+                "safe.directory=*",
+                "-C",
+                "/replay",
+                "apply",
+                "--index",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .context("patch input is missing")?
+            .write_all(patch.as_bytes())?;
+        success(child.wait_with_output()?, "applying the replay patch")?;
+        Ok(())
     }
 
     /// Read Git evidence in the same isolated filesystem view given to replay.

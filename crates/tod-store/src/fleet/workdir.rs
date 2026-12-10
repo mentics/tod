@@ -482,6 +482,9 @@ impl Workdir {
     }
 
     fn git_output_once(&self, args: &[&str]) -> Result<Output> {
+        if git_subcommand(args) == Some("push") {
+            crate::replay_guard::require_writes("Git push")?;
+        }
         match self {
             Self::Host(path) => {
                 let path = strip_verbatim(path);

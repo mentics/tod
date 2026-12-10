@@ -152,7 +152,7 @@ struct JudgeOutput {
     matches: Vec<[usize; 2]>,
 }
 
-fn response_json<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
+pub(super) fn response_json<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
     let text = text.trim();
     let raw = text
         .strip_prefix("```json")
