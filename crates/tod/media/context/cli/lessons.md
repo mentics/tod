@@ -50,3 +50,7 @@ tod-cli --data-root <DATA_ROOT> lessons apply [<LESSON_ID>] [--lesson <LESSON_ID
 - `apply` marks lessons acted on, by the commit (or task) in `--ref`. Only the
   process review's session may use it, and only for the lessons its own run
   took in.
+
+The shepherd operator records a live gap with `lessons add --source shepherd
+--key <EVENT> --node <NODE> --target <TARGET> --text <TEXT>`. Reusing an
+event key on the same node returns the original lesson.

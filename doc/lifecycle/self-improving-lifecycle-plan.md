@@ -843,7 +843,9 @@ removed. (Design: "Reviewing the shepherds".)
    same writer transaction.
 14.4 **Gaps as lessons.** The shepherd skills file tod gaps with `tod-cli
    lessons add --target` in place of the ledger's gap list; `ledger.py`
-   keeps node assignment only.
+   keeps node assignment only after the side-by-side check. Until that check,
+   the same reported gap is written to both stores with a stable event key
+   so existing gap-dependent assignments and wakes still work.
 14.5 **Removal.** `review-shepherd-runs` (skill, `digest.py`, `find_runs.py`,
    `reviews.md`, `history.md`), `usage.py`, `usage_all.py`, `burn.py`, the
    gap half of `ledger.py`. Each is deleted only after its replacement was

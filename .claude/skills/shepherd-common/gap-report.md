@@ -35,5 +35,17 @@ One paragraph the manager can brief a fixer from without asking you:
 - every code path you know of that does the same thing;
 - what tod should have done instead.
 
+Record the same report as a lesson so the process review can group it.
+Use a checkout-relative file, a named check, or a documented guidance
+fragment as the target. The current gap ID and signature make retries of
+the same report idempotent.
+
+```sh
+tod-cli --data-root "$ROOT" lessons add --node "$NODE" --source shepherd \
+  --key "$GAP_ID:$SIGNATURE" --target "$TARGET" --text "$SUMMARY"
+```
+
+Keep the ledger gap ID available during the side-by-side run.
+
 Then set the node's verdict to `blocked_on_gap` with the gap id, unless
 another action of yours can still move it.
