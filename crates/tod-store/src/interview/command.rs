@@ -148,6 +148,8 @@ pub enum InterviewCommand {
     ReserveImprovementRead(crate::improvement_spend::Reserve),
     SettleImprovementRead(crate::improvement_spend::Settled),
     MeasureImprovementChanges { node: Uuid, sizes: Vec<crate::improvement_changes::MeasuredChange> },
+    FileOverlayProposal { proposal: crate::overlay::upstream::Proposal, interval: i64 },
+    AcceptOverlayProposal { id: Uuid, source: std::path::PathBuf },
     QueueOverlayReview { review: crate::overlay::review::Queue },
     DecideOverlayReview { choice: crate::overlay::review::Choice },
     CompleteOverlayReview { node: Uuid, commit: String },
@@ -780,6 +782,14 @@ pub fn execute(
         InterviewCommand::RecordImprovementChange(request) => {
             let id = crate::improvement_changes::record_for_session(conn, actor, request)?;
             Ok(json!({ "id": id }))
+        }
+        InterviewCommand::FileOverlayProposal { proposal, interval } => {
+            ensure!(actor == ACTOR_USER, "only the app files an overlay proposal");
+            Ok(json!({ "id": crate::overlay::upstream::file(conn, proposal, *interval)? }))
+        }
+        InterviewCommand::AcceptOverlayProposal { id, source } => {
+            ensure!(actor == ACTOR_USER, "only the operator accepts an overlay proposal");
+            Ok(json!({ "node": crate::overlay::upstream::accept(conn, media_root, *id, source)? }))
         }
         InterviewCommand::QueueOverlayReview { review } => {
             ensure!(actor == ACTOR_USER, "only the app queues overlay reviews");

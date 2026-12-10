@@ -20,12 +20,17 @@ pub struct Rendered {
 }
 
 pub fn render(overlay: &Overlay, platform: AgentPlatform) -> Result<Rendered> {
+    render_revision(overlay, platform, &overlay.head()?)
+}
+
+pub fn render_revision(overlay: &Overlay, platform: AgentPlatform, revision: &str) -> Result<Rendered> {
     ensure!(
         matches!(platform, AgentPlatform::Claude | AgentPlatform::OpenAi),
         "project guidance rendering is unavailable for {}",
         platform.label()
     );
-    let commit = overlay.head()?;
+    ensure!(crate::improvement_cases::full_commit(revision), "overlay rendering needs an exact commit");
+    let commit = revision.to_owned();
     let repo = Workdir::host(overlay.path());
     let manifest: Manifest = toml::from_str(std::str::from_utf8(&object(
         &repo,

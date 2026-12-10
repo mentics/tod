@@ -20,7 +20,7 @@ pub use follow::{Conflict, FollowResult, listed_overlays};
 mod golden;
 pub use golden::tod_golden_bundle;
 mod render;
-pub use render::{Rendered, render};
+pub use render::{Rendered, render, render_revision};
 mod skills;
 pub use skills::{SkillDocument, cached_skills, project_skills};
 pub mod review;

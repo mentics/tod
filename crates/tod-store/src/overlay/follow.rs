@@ -92,6 +92,14 @@ impl Overlay {
         Ok(())
     }
 
+    pub fn source_checkout(&self) -> Result<Workdir> {
+        let source = self.git(&["config", "--local", "--get", SOURCE])
+            .context("seed the overlay again to record the project checkout")?;
+        let checkout = Workdir::host(source);
+        ensure!(checkout.is_dir(), "the saved project checkout is unavailable");
+        Ok(checkout)
+    }
+
     pub fn last_followed(&self) -> Result<Option<i64>> {
         match fs::read_to_string(self.path.join(LAST)) {
             Ok(value) => Ok(Some(value.trim().parse()?)),

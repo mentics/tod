@@ -144,7 +144,7 @@ impl Suggestions {
                 .background_executor()
                 .spawn(async move {
                     if accept {
-                        tod_core::suggestions::accept(&fleet, id, ACTOR_USER).map(|_| ())
+                        tod_core::suggestions::accept_from_panel(&fleet, id, ACTOR_USER)
                     } else {
                         tod_core::suggestions::dismiss(&fleet, id, ACTOR_USER)
                     }

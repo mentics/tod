@@ -170,3 +170,264 @@ mod tests {
         Ok(())
     }
 }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Proposal {
+    pub project: String,
+    pub node: Uuid,
+    pub changes: Vec<Uuid>,
+    pub title: String,
+    pub body: String,
+    pub at: i64,
+}
+
+pub fn get(conn: &Connection, id: Uuid) -> Result<Option<(Proposal, Option<Uuid>)>> {
+    use crate::outline::uuid_blob::uuid_to_blob;
+    use rusqlite::OptionalExtension;
+    let saved = conn
+        .query_row(
+            "SELECT payload, accepted_node FROM overlay_proposals WHERE id = ?1",
+            [uuid_to_blob(id)],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<Vec<u8>>>(1)?
+                        .as_deref()
+                        .map(blob_to_uuid_sql)
+                        .transpose()?,
+                ))
+            },
+        )
+        .optional()?;
+    saved
+        .map(|(payload, node)| Ok((serde_json::from_str(&payload)?, node)))
+        .transpose()
+}
+
+pub(crate) fn file(conn: &Connection, proposal: &Proposal, interval: i64) -> Result<Option<Uuid>> {
+    use crate::outline::uuid_blob::uuid_to_blob;
+    let busy: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM overlay_proposals p JOIN node_suggestions s ON s.id = p.id
+            WHERE p.project = ?1 AND (p.created_at > ?2 OR s.status = 'open'))",
+        params![proposal.project, proposal.at.saturating_sub(interval)],
+        |row| row.get(0),
+    )?;
+    if busy {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        !proposal.changes.is_empty(),
+        "an overlay proposal needs confirmed changes"
+    );
+    for id in &proposal.changes {
+        let change =
+            improvement_changes::get(conn, *id)?.context("the proposed change disappeared")?;
+        anyhow::ensure!(
+            change.verdict.as_deref() == Some("confirmed")
+                && parse_target(&change.draft.target)
+                    .is_some_and(|(project, _)| project == proposal.project),
+            "the change {id} is no longer confirmed for {}",
+            proposal.project
+        );
+    }
+    let mut suggestion = crate::suggestions::NewSuggestion::follow_up_ticket(
+        proposal.node,
+        &proposal.title,
+        &proposal.body,
+        crate::suggestions::FILED_BY_APP,
+    );
+    suggestion.duplicates_note =
+        "Accepting creates a local lifecycle task for the project's agent docs.".into();
+    let filed = crate::suggestions::file(conn, &suggestion)?;
+    conn.execute(
+        "INSERT INTO overlay_proposals (id, node_id, project, changes, payload, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO NOTHING",
+        params![
+            uuid_to_blob(filed.id),
+            uuid_to_blob(proposal.node),
+            proposal.project,
+            serde_json::to_string(&proposal.changes)?,
+            serde_json::to_string(proposal)?,
+            proposal.at
+        ],
+    )?;
+    Ok(Some(filed.id))
+}
+
+pub(crate) fn accept(
+    conn: &Connection,
+    media_root: &std::path::Path,
+    id: Uuid,
+    source: &std::path::Path,
+) -> Result<Uuid> {
+    use crate::{
+        fleet::repos::{
+            files_place::{FilesPlace, FilesPlaceRepo},
+            node_files::{AgentDocs, NodeFilesRepo},
+        },
+        interview::{self, ACTOR_USER, InterviewCommand},
+        outline::{
+            Capability, CreatePosition, EXTRA_CONTENT_DETAILS, OutlineMutation,
+            repos::{NodeRepo, OutlineRepo},
+            uuid_blob::uuid_to_blob,
+        },
+        suggestions,
+    };
+    let (proposal, accepted) = get(conn, id)?.context("no such overlay proposal")?;
+    if let Some(accepted) = accepted {
+        return Ok(accepted);
+    }
+    let suggestion = suggestions::get(conn, id)?.context("the overlay suggestion disappeared")?;
+    anyhow::ensure!(
+        suggestion.is_open(),
+        "the suggestion has already been resolved"
+    );
+    let parent = OutlineRepo::new(conn)
+        .get_entry(proposal.node)?
+        .context("the proposal node has no outline position")?;
+    let node = Uuid::new_v4();
+    let source = source
+        .to_str()
+        .context("the project checkout path is not UTF-8")?;
+    let mut place = FilesPlace {
+        id: Uuid::new_v4().to_string(),
+        name: format!("{} project guidance", proposal.project),
+        repo: Some(source.into()),
+        use_worktree: true,
+        dev_container: None,
+    };
+    let places = FilesPlaceRepo::new(conn);
+    if let Some(existing) = places
+        .list()?
+        .into_iter()
+        .find(|saved| saved.recipe_key() == place.recipe_key())
+    {
+        place = existing;
+    } else {
+        place = places.save(&place)?;
+    }
+    for mutation in [
+        OutlineMutation::CreateNode {
+            node_id: Some(node),
+            list_id: parent.list_id,
+            parent_id: Some(proposal.node),
+            anchor_id: None,
+            position: CreatePosition::Child,
+            title: proposal.title.clone(),
+        },
+        OutlineMutation::EnableCapabilities {
+            node_id: node,
+            capabilities: vec![Capability::Spec, Capability::Files, Capability::Lifecycle],
+        },
+        OutlineMutation::SetExtraContent {
+            node_id: node,
+            content_type: EXTRA_CONTENT_DETAILS.into(),
+            body: proposal.body,
+        },
+    ] {
+        interview::execute(
+            conn,
+            media_root,
+            ACTOR_USER,
+            &InterviewCommand::Outline { mutation },
+        )?;
+    }
+    let branch = format!("tod/overlay-proposal/{}", &id.simple().to_string()[..12]);
+    NodeRepo::new(conn).set_fields(node, None, Some(&branch), None, None, &[])?;
+    let files = NodeFilesRepo::new(conn);
+    files.set_place(&node.to_string(), Some(&place.id))?;
+    files.set_agent_docs(&node.to_string(), AgentDocs::Project)?;
+    suggestions::resolve(
+        conn,
+        id,
+        suggestions::STATUS_ACCEPTED,
+        &node.to_string(),
+        "",
+        ACTOR_USER,
+    )?;
+    conn.execute(
+        "UPDATE overlay_proposals SET accepted_node = ?2 WHERE id = ?1",
+        params![uuid_to_blob(id), uuid_to_blob(node)],
+    )?;
+    Ok(node)
+}
+
+#[cfg(test)]
+mod acceptance_tests {
+    use super::*;
+    use crate::{
+        interview::{self, ACTOR_USER, InterviewCommand},
+        outline::{CreatePosition, OutlineMutation, repos::list::ListRepo},
+    };
+
+    #[test]
+    fn upstream_suggestion_creates_one_local_project_task_only_after_acceptance() -> Result<()> {
+        let root = tod_test_util::scratch_dir("tod-upstream-accept");
+        let db = crate::fleet::schema::open_writer_connection(&root.join("tod.db"))?;
+        let outline = |mutation| {
+            interview::execute(
+                &db,
+                &root,
+                ACTOR_USER,
+                &InterviewCommand::Outline { mutation },
+            )
+        };
+        outline(OutlineMutation::CreateList {
+            slug: "work".into(),
+            title: "Work".into(),
+        })?;
+        let list = ListRepo::new(&db).get_by_slug("work")?.unwrap();
+        let node = Uuid::new_v4();
+        outline(OutlineMutation::CreateNode {
+            node_id: Some(node),
+            list_id: list.id,
+            parent_id: None,
+            anchor_id: None,
+            position: CreatePosition::Child,
+            title: "Overlay review".into(),
+        })?;
+        let target = "project acme/tool/AGENTS.md";
+        let pattern = crate::patterns::create(&db, target, "stale", "Guidance stale")?;
+        let change = improvement_changes::record(
+            &db,
+            &improvement_changes::NewChange {
+                run: node,
+                pattern,
+                target: target.into(),
+                evidence: vec![Uuid::new_v4()],
+                mechanism: improvement_changes::Mechanism::Rule,
+                stronger_ruled_out: "Use a scoped rule".into(),
+                expects: "Fewer stale cases".into(),
+                contradicts: None,
+                reconciled: None,
+                commit: "fixture".into(),
+            },
+        )?;
+        db.execute(
+            "UPDATE improvement_changes SET verdict = 'confirmed' WHERE id = ?1",
+            [crate::outline::uuid_to_blob(change)],
+        )?;
+        let proposal = Proposal {
+            project: "acme/tool".into(),
+            node,
+            changes: vec![change],
+            title: "Improve project docs".into(),
+            body: "--- a/AGENTS.md\n+++ b/AGENTS.md".into(),
+            at: 100,
+        };
+        let id = file(&db, &proposal, 30)?.unwrap();
+        assert!(file(&db, &proposal, 30)?.is_none());
+        assert!(get(&db, id)?.unwrap().1.is_none());
+        let child = accept(&db, &root, id, &root)?;
+        assert_eq!(accept(&db, &root, id, &root)?, child);
+        let files = crate::fleet::repos::node_files::NodeFilesRepo::new(&db)
+            .get(&child.to_string())?
+            .unwrap();
+        assert_eq!(
+            files.agent_docs,
+            crate::fleet::repos::node_files::AgentDocs::Project
+        );
+        assert!(crate::github::NodePrRepo::new(&db).links(child)?.is_empty());
+        Ok(())
+    }
+}

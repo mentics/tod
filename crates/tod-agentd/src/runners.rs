@@ -922,6 +922,9 @@ impl Runners {
         }
         self.incident_pass();
         self.overlay_follow_pass();
+        if let Err(error) = tod_core::overlay_upstream::pass(&self.inner.store, now_ms()) {
+            tracing::error!("upstream overlay proposals: {error:#}");
+        }
         if let Err(error) = tod_core::shepherd_sessions::pass(&self.inner.store, now_ms()) {
             tracing::error!("shepherd transcript profiles: {error:#}");
         }

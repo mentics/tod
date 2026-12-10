@@ -878,7 +878,10 @@ appear as lessons.
    the mapped diff against the project's layout and the measures. Accepting
    it creates a node set to the project's own agent docs that carries the
    change through the ordinary lifecycle to a pull request. Nothing is opened
-   before that.
+   before that. Reuse the task panel's suggestion and approval path.
+   The proposal includes a patch against the project default branch, and
+   accepting creates a local Files task with Project agent docs. No tracker
+   issue or PR is created by the acceptance transaction.
 15.3 **`improve-review` retired.** Its repository is left alone; the README
    there says what replaced each command. Done only after items 8.4, 10.2
    and 13 have taken what it held.
