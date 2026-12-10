@@ -2,12 +2,12 @@
 
 The app records what went wrong in its own process as **lessons**, and a
 periodic **process review** turns groups of them into drafted changes that go
-through the lifecycle, so the user approves them. Design:
-`doc/requests/design.md` section 11. The view is `doc/ui/self-improvement.md`.
+through the lifecycle for user approval. See the [lifecycle design](self-improving-lifecycle.md)
+and the [Lessons dialog](../ui/self-improvement.md).
 
 ## Lessons
 
-`improvement_lessons` (`tod_store::lessons`, schema v113, synced, journaled).
+`improvement_lessons` (`tod_store::lessons`) is synced and journaled.
 Each row has a `source`, links (node, request, conversation, send-back,
 incident), a `category`, a `target` (where the fix belongs), a `summary`, the
 user's own words when given (`user_quote`), a `status` (`new`, `grouped`,
@@ -20,6 +20,9 @@ user's own words when given (`user_quote`), a `status` (`new`, `grouped`,
 | `ladder` | a quick fix that escalated (`record_quick_fix_escalation`); a configured fixer that failed (`record_fixer_failure`, `Op::FixerFailed`) |
 | `incident` | a tool incident (`record_tool_incident`) |
 | `user` | `tod-cli lessons add` |
+| `review`, `outside` | local review stays and findings from the linked PR |
+| `efficiency`, `shepherd` | session evidence, mechanical checks, and explicit shepherd gap reports |
+| `audit`, `overlay`, `watch` | bounded mining audits, overlay reviews, and measured regressions |
 
 Every mechanical writer carries an `event_key` (unique), so a replayed event,
 a restart or a second writer never records the same lesson twice. The
@@ -53,18 +56,17 @@ recipe `PROCESS_REVIEW`, `surface/process-review.md`, lifecycle config key
 - `project_parent`: optional; groups whose target is project scoped (a
   project skill, `.claude/skills`) go in a second node under it. Without it
   they are in the one node.
-- `every_hours` (24) and `min_lessons` (10): a review is due when the parent is
-  set, at least `min_lessons` lessons are new, and `every_hours` have passed
-  since the last grouping.
+- `every_hours`, `min_nodes`, `pattern_window_days`, and
+  `pattern_min_cost_tokens` govern the cadence and eligible case history.
+  `max_patterns` limits the ranked selection. Urgent lessons can open a
+  request before the next scheduled review.
+- `budget`, `watch_nodes`, and `watch_change_percent` govern guidance
+  growth and the per-platform watch.
 
-The daemon's tick (`process_review_pass`, `tod-agentd`) calls
-`process_review::start_due`: it groups the new lessons by target and cause
-(`process_review::groups`; `brief_unclear` lessons with the user's quotes
-first), marks them `grouped` with the run node (`run_node_id`, `grouped_at`),
-and creates the run node under the parent with Spec and Lifecycle, whose
-description lists the groups by lesson id and node slug. The node inherits the
-parent's Files location, so the session works in a checkout of the repository
-that holds the targets.
+The daemon matches structured cases to persistent patterns and stores each
+review's ranked selection and unsorted cases. `tod-cli improve review`
+starts the same workflow on demand. The run inherits its parent's Files
+location and has access to the evidence it was offered.
 
 The review session runs as the autopilot's `process_review_step` when that node
 runs (`process_review::owed`: lessons grouped and no review conversation yet).
@@ -80,15 +82,11 @@ silently. A lesson the user declines stays out of later groups.
 The status bar's **Lessons** button (`views::self_improvement`, projection
 `tod_core::self_improvement`): see `doc/ui/self-improvement.md`.
 
-## Known gaps
+## Lifecycle reports
 
-- The daemon only creates the run node; the review session starts when the
-  node is run or started (the autopilot step), not by the daemon.
-- Links in the node's description are slug references, not link URLs.
-- No daemon-level test of the enabled pass (it needs time travel for
-  `created_at`); due, grouping and node creation are tested in `tod-core`.
-- Stats cannot give a request's lifecycle phase (the asking protocol is used),
-  the share of items rung 0 settled, per-request cost beyond triage and quick
-  fix, or the sessions saved by an incident beyond an assumption.
-- The self-improvement view shows a lesson's request and session as short ids,
-  not links; its node link opens the task panel, where the requests are.
+Use `tod-cli improve status` for patterns, verdict counts, and mining
+progress. `improve patterns` lists persistent patterns, `improve ledger`
+shows changes and verification, and `improve stats` reports measured
+openings and phase outcomes. The Lessons dialog presents the same
+projections and exposes mining progress and controls. Archived openings
+without part sizes still show their recorded whole-opening totals.

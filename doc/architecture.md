@@ -175,6 +175,19 @@ user data: `assets/process/` (role docs, agent definitions),
 beside the executable at build time and found through an env override, the
 executable's directory, or a walk up from the working directory.
 
+### Lifecycle improvement data
+
+Provider transcript normalization lives in `tod-agent`. The store records
+context versions, review evidence, lessons, ranked patterns, changes, and
+their measured outcomes. The daemon schedules observations and reviews
+through `tod-core`; the CLI and Lessons dialog share its report projections.
+
+Per-project Git overlays live under the tod data root and are applied
+outside the user's Git index. Replay checks materialize isolated Git
+histories, and the lifecycle replay child refuses publishing at the
+transports. Historical mining runs are explicit jobs with a saved scope,
+checkpoints, and spending limit. [Lifecycle improvement](lifecycle/self-improving-lifecycle.md)
+
 ## How an agent is driven
 
 **Context.** Every surface's prompt is assembled by one function,

@@ -1,9 +1,11 @@
 # The self-improving lifecycle
 
-Design, not built. It extends the lessons and process review of
-[self-improvement.md](self-improvement.md) and fills in the "separate process"
-that [find-it-first.md](find-it-first.md) ("Where the improvement process will
-plug in") left open.
+The lifecycle runs the evidence, review, replay, overlay, watch, and reporting
+workflow described here. The [implementation plan](self-improving-lifecycle-plan.md)
+records the remaining rollout checks, including the real-run comparison
+required before retiring the shepherd tools. This extends the
+[lessons and process review](self-improvement.md) and the review loop in
+[find-it-first.md](find-it-first.md).
 
 ## Goal
 
