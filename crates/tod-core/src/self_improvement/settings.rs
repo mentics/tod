@@ -15,6 +15,7 @@ pub struct Field {
 
 pub struct Section {
     pub title: &'static str,
+    pub description: Option<&'static str>,
     pub fields: &'static [Field],
 }
 
@@ -53,6 +54,7 @@ macro_rules! optional_text {
 pub const SECTIONS: &[Section] = &[
     Section {
         title: "Process reviews",
+        description: None,
         fields: &[
             optional_text!(
                 "Review parent task",
@@ -98,6 +100,7 @@ pub const SECTIONS: &[Section] = &[
     },
     Section {
         title: "Guidance budget",
+        description: None,
         fields: &[
             number!("Maximum growth per change (%)", budget.step_percent),
             number!("Maximum rules", budget.max_rules),
@@ -109,9 +112,13 @@ pub const SECTIONS: &[Section] = &[
     },
     Section {
         title: "Session efficiency",
+        description: None,
         fields: &[
             Field {
-                hint: Some("Use 0 to skip paid transcript reads."),
+                hint: Some(
+                    "Caps spending on model calls that analyze selected transcripts each UTC day. \
+                     Original agent sessions have their own costs. Set to 0 to skip paid analysis.",
+                ),
                 ..number!(
                     "Daily transcript budget in dollars",
                     efficiency.daily_budget
@@ -134,6 +141,7 @@ pub const SECTIONS: &[Section] = &[
     },
     Section {
         title: "Follow-up and project guidance",
+        description: None,
         fields: &[
             number!("Comparable tasks required to judge a change", watch_nodes),
             number!("Minimum measured change (%)", watch_change_percent),
@@ -153,6 +161,10 @@ pub const SECTIONS: &[Section] = &[
     },
     Section {
         title: "Replay",
+        description: Some(
+            "Replay runs a saved case against its original code in an isolated checkout. \
+             It compares what happened under the original guidance with what happens under a proposed change.",
+        ),
         fields: &[
             optional_text!(
                 "Replay container image",
@@ -162,7 +174,9 @@ pub const SECTIONS: &[Section] = &[
             Field {
                 id: "replay_sources",
                 label: "Replay repository checkouts",
-                hint: Some(r#"Use a JSON object such as {"owner/repository": "/local/checkout"}."#),
+                hint: Some(
+                    r#"Local Git repositories that contain the case’s original commits. Leave blank to use the task’s checkout. To provide another source, use JSON such as {"owner/repository": "/local/checkout"}."#,
+                ),
                 read: |settings| {
                     let sources = &settings.process_review.replay_sources;
                     if sources.is_empty() {

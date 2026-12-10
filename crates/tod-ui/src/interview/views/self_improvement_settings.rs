@@ -142,7 +142,15 @@ impl Render for Editor {
         for section in SECTIONS {
             let mut fields = v_flex()
                 .gap_3()
-                .child(div().font_semibold().child(section.title));
+                .child(div().font_semibold().child(section.title))
+                .when_some(section.description, |group, description| {
+                    group.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(description),
+                    )
+                });
             for field in section.fields {
                 let input = inputs.next().expect("one input per settings field");
                 fields = fields.child(
