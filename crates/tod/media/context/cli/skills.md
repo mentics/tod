@@ -1,6 +1,6 @@
 ## `tod-cli skills`
 
-Read a tod skill or a skill from this node’s project overlay when you need it.
+Read a bundled skill or a skill from this task’s project overlay when you need it.
 Use `--node` to look up a project skill from outside a session.
 
 ```
