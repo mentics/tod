@@ -850,7 +850,11 @@ removed. (Design: "Reviewing the shepherds".)
    `reviews.md`, `history.md`), `usage.py`, `usage_all.py`, `burn.py`, the
    gap half of `ledger.py`. Each is deleted only after its replacement was
    run beside it on one real shepherd run and gave the same findings; the
-   comparison is recorded in the commit message.
+   comparison is recorded in the commit message. The old tools remain
+   available. This implementation used transcript fixtures and did not run
+   the replacements on a real shepherd run. Retirement still requires
+   matching the same run's findings, per-role and total usage, burn flags,
+   and gap reports before the relevant files are removed.
 14.6 **Batching.** Patterns whose target is a shepherd skill are taken
    together in one run, since deploying one retires running shepherds.
 
