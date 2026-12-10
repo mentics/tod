@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -9,6 +9,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tod_store::fleet::FleetStore;
 use tod_store::github::{NodePr, NodePrRepo, parse_pr_link};
+use tod_store::improvement_cases::{
+    self, Evidence as ReplayEvidence, Finding as ReplayFinding, Pin,
+};
 use tod_store::improvement_import::{Artifact, Content, Entry, Import};
 use tod_store::improvement_runs::{Run, Scope};
 use tod_store::interview::{ACTOR_USER, InterviewCommand};
@@ -175,6 +178,8 @@ struct Greptile {
     path: Option<String>,
     line: Option<i64>,
     original_line: Option<i64>,
+    original_commit: Option<String>,
+    diff_key: Option<String>,
     #[serde(default)]
     outcome: Value,
     #[serde(default)]
@@ -188,6 +193,11 @@ fn read_greptile(
     out: &mut Pending<'_>,
 ) -> Result<()> {
     let conn = external_db(path)?;
+    let has_prs: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'prs' AND type = 'table')",
+        [],
+        |row| row.get(0),
+    )?;
     let mut stmt = conn.prepare("SELECT id, pr_key, created_at, status, data FROM findings
         WHERE created_at IS NULL OR (julianday(created_at) >= julianday(?1) AND julianday(created_at) < julianday(?2))
         ORDER BY created_at, id")?;
@@ -245,6 +255,22 @@ fn read_greptile(
             let resolution = serde_json::json!({ "status": status, "resolution": data.resolution });
             saved.push(artifact("resolution", at, resolution)?);
         }
+        let replay = if status.as_deref() == Some("fixed")
+            && matches!(
+                data.resolution["confidence"].as_str(),
+                Some("medium" | "high")
+            ) {
+            match fixed_case(path, &pr, &data) {
+                Ok(case) => Some(case),
+                Err(error) => {
+                    out.skipped
+                        .push(format!("Greptile {id} replay evidence: {error:#}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let evidence = Finding {
             github_id: format!("greptile:{id}"),
             kind: THREAD.into(),
@@ -266,6 +292,133 @@ fn read_greptile(
                     pr: link.url.clone(),
                     finding: evidence.clone(),
                     artifacts: saved.clone(),
+                    replay: replay.clone(),
+                },
+            );
+        }
+    }
+    if has_prs {
+        read_clean_prs(&conn, links, out)?;
+    }
+    Ok(())
+}
+
+fn fixed_case(db: &Path, pr: &NodePr, data: &Greptile) -> Result<ReplayEvidence> {
+    let key = data
+        .diff_key
+        .as_deref()
+        .filter(|key| !key.is_empty())
+        .context("missing archived diff key")?;
+    let digest = sha1::Sha1::digest(key.as_bytes());
+    let diff = db
+        .parent()
+        .context("archived db has no parent directory")?
+        .join("cache/diffs")
+        .join(format!("{digest:x}.json"));
+    let diff: Value = serde_json::from_slice(
+        &std::fs::read(&diff).with_context(|| format!("reading {}", diff.display()))?,
+    )?;
+    let base = diff["merge_base"]
+        .as_str()
+        .context("archived diff has no merge base")?;
+    let head = data
+        .original_commit
+        .as_deref()
+        .context("finding has no reviewed commit")?;
+    let path = data.path.as_ref().context("finding has no path")?;
+    let evidence = ReplayEvidence {
+        repositories: BTreeMap::from([(
+            String::new(),
+            Pin {
+                repository: format!("{}/{}", pr.owner, pr.repo),
+                base: base.into(),
+                head: head.into(),
+            },
+        )]),
+        platform: None,
+        brief: format!("Review {}", pr.url),
+        expected: vec![ReplayFinding {
+            path: path.clone(),
+            line: data.original_line.or(data.line),
+            summary: data.body.clone(),
+        }],
+    };
+    evidence.validate()?;
+    Ok(evidence)
+}
+
+fn read_clean_prs(
+    conn: &Connection,
+    links: &HashMap<Uuid, Vec<NodePr>>,
+    out: &mut Pending<'_>,
+) -> Result<()> {
+    let mut statement = conn.prepare(
+        "SELECT key, merged_at, info FROM prs p WHERE reviewed = 1
+         AND julianday(merged_at) >= julianday(?1) AND julianday(merged_at) < julianday(?2)
+         AND NOT EXISTS (SELECT 1 FROM findings f WHERE f.pr_key = p.key)
+         ORDER BY merged_at, key",
+    )?;
+    let from =
+        DateTime::<Utc>::from_timestamp_millis(out.scope.from).context("invalid import start")?;
+    let to = DateTime::<Utc>::from_timestamp_millis(out.scope.to).context("invalid import end")?;
+    let mut rows = statement.query(params![from.to_rfc3339(), to.to_rfc3339()])?;
+    while let Some(row) = rows.next()? {
+        let key: String = row.get(0)?;
+        let at: Option<String> = row.get(1)?;
+        let (Some(pr), Some(at)) = (parse_pr_link(&key), at.as_deref().and_then(timestamp)) else {
+            continue;
+        };
+        if !(out.scope.from..out.scope.to).contains(&at) {
+            continue;
+        }
+        let matching = links
+            .iter()
+            .filter(|(_, prs)| prs.iter().any(|link| link.same_as(&pr)))
+            .map(|(node, _)| *node)
+            .collect::<Vec<_>>();
+        if matching.is_empty() {
+            continue;
+        }
+        let info: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        let (Some(base), Some(head)) = (info["base_oid"].as_str(), info["head_oid"].as_str())
+        else {
+            out.skipped
+                .push(format!("clean PR {key}: missing source revisions"));
+            continue;
+        };
+        let reviewed_head = info["greptile_reviews"].as_array().is_some_and(|reviews| {
+            reviews
+                .iter()
+                .any(|review| review["commit"].as_str() == Some(head))
+        });
+        if !reviewed_head
+            || !improvement_cases::full_commit(base)
+            || !improvement_cases::full_commit(head)
+        {
+            out.skipped
+                .push(format!("clean PR {key}: no exact reviewed head and base"));
+            continue;
+        }
+        let evidence = ReplayEvidence {
+            repositories: BTreeMap::from([(
+                String::new(),
+                Pin {
+                    repository: format!("{}/{}", pr.owner, pr.repo),
+                    base: base.into(),
+                    head: head.into(),
+                },
+            )]),
+            platform: None,
+            brief: info["title"].as_str().unwrap_or("Review the task").into(),
+            expected: Vec::new(),
+        };
+        for node in matching {
+            out.record(
+                node,
+                at,
+                format!("greptile-clean:{key}"),
+                Content::Replay {
+                    evidence: evidence.clone(),
                 },
             );
         }
@@ -425,6 +578,32 @@ mod tests {
     use super::*;
     use tod_store::improvement_runs::{self, ImportPaths, Kind, Pass, Request};
     use tod_store::outline::repos::NodeRepo;
+
+    #[test]
+    fn replay_uses_the_original_commit_and_archived_merge_base() -> Result<()> {
+        let root = tod_test_util::scratch_dir("tod-replay-archived-diff");
+        let db = root.join("greptile.db");
+        let pr = NodePr::new("co", "tool", 4);
+        let head = "a".repeat(40);
+        let base = "b".repeat(40);
+        let diff_key = format!("co/tool@{}...{head}", "c".repeat(40));
+        let digest = sha1::Sha1::digest(diff_key.as_bytes());
+        let cache = root.join("cache/diffs");
+        std::fs::create_dir_all(&cache)?;
+        std::fs::write(
+            cache.join(format!("{digest:x}.json")),
+            serde_json::to_vec(&serde_json::json!({"merge_base": base}))?,
+        )?;
+        let data: Greptile = serde_json::from_value(serde_json::json!({
+            "body": "Check the result", "path": "src/input.rs", "original_line": 7,
+            "original_commit": head, "diff_key": diff_key,
+        }))?;
+        let case = fixed_case(&db, &pr, &data)?;
+        assert_eq!(case.repositories[""].base, base);
+        assert_eq!(case.repositories[""].head, head);
+        assert_eq!(case.expected[0].line, Some(7));
+        Ok(())
+    }
 
     #[test]
     fn imports_scoped_external_evidence_and_keeps_archived_verdicts_once() {

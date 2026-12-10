@@ -763,7 +763,10 @@ be tried on a finished node. (Design: section 6, "Replay".)
 13.1 **Cases.** `improvement_cases`: repository, base and head commits per
    repository, the finding made later and where, the platform, and for clean
    cases none. Written from lessons whose miss is a reviewer (item 3) and
-   imported from `improve-review`'s judged PRs (item 8.4).
+   imported from `improve-review`'s judged PRs (item 8.4). Schema v149
+   stores node-owned cases. Live cases need the missed review's recorded
+   revisions and branch bases. Incomplete evidence remains a lesson without
+   a replay case.
 13.2 **The checkout.** `tod_core::replay::prepare(case)`: port of
    `improve-review`'s `replay-prep`: a fresh clone in a container with no
    credentials, each repository's refs cut at the replayed point, the
