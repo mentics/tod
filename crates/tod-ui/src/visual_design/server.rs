@@ -645,38 +645,59 @@ mod tests {
         assert!(st.contains("200") && body.contains("EventSource"));
     }
 
+    fn expect_event(stream: &mut TcpStream, expected: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut received = String::new();
+        let mut buf = [0u8; 512];
+        while !received.contains(expected) {
+            assert!(Instant::now() < deadline, "missing {expected:?}: {received}");
+            match stream.read(&mut buf) {
+                Ok(0) => panic!("stream closed before {expected:?}: {received}"),
+                Ok(n) => received.push_str(&String::from_utf8_lossy(&buf[..n])),
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {}
+                Err(error) => panic!("reading {expected:?}: {error}"),
+            }
+        }
+    }
+
     #[test]
     fn edit_sends_reload_and_set_path_navigates() {
         let dir = tmp();
-        let f = dir.join("m.html");
-        std::fs::write(&f, "<body>1</body>").unwrap();
+        let first_dir = dir.join("first");
+        std::fs::create_dir(&first_dir).unwrap();
+        let first = first_dir.join("m.html");
+        std::fs::write(&first, "<body>1</body>").unwrap();
+        let next_dir = dir.join("next");
+        std::fs::create_dir(&next_dir).unwrap();
+        let next = next_dir.join("other.html");
+        std::fs::write(&next, "<body>3</body>").unwrap();
+
         let srv = DesignServer::start().unwrap();
-        let url = srv.open(&f);
-        let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, srv.port())).unwrap();
-        c.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
-        write!(c, "GET {}__tod/events HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", path_of(&url), srv.port()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !srv.connected(&url) {
-            assert!(Instant::now() < deadline, "never connected");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        std::fs::write(&f, "<body>2</body>").unwrap();
-        let mut got = String::new();
-        let mut buf = [0u8; 512];
-        while !got.contains("event: reload") {
-            assert!(Instant::now() < deadline, "no reload: {got}");
-            if let Ok(n) = c.read(&mut buf) {
-                got.push_str(&String::from_utf8_lossy(&buf[..n]));
-            }
-        }
-        srv.set_path(&url, &dir.join("other.html"));
-        while !got.contains("event: navigate") {
-            assert!(Instant::now() < deadline, "no navigate: {got}");
-            if let Ok(n) = c.read(&mut buf) {
-                got.push_str(&String::from_utf8_lossy(&buf[..n]));
-            }
-        }
+        let url = srv.open(&first);
+        let route = path_of(&url);
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, srv.port())).unwrap();
+        stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        write!(stream, "GET {route}__tod/events HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", srv.port()).unwrap();
+        expect_event(&mut stream, ": connected\n\n");
+        assert!(srv.connected(&url));
+
+        std::fs::write(&first, "<body>2</body>").unwrap();
+        expect_event(&mut stream, "event: reload\ndata: reload\n\n");
+        let (status, html) = get(srv.port(), &route, None);
+        assert!(status.contains("200") && html.contains("<body>2"), "{status}: {html}");
+
+        srv.set_path(&url, &next);
+        expect_event(&mut stream, "event: navigate\ndata: navigate\n\n");
+        let (status, html) = get(srv.port(), &route, None);
+        assert!(status.contains("200") && html.contains("<body>3"), "{status}: {html}");
+
+        std::fs::write(&next, "<body>4</body>").unwrap();
+        expect_event(&mut stream, "event: reload\ndata: reload\n\n");
+        let (status, html) = get(srv.port(), &route, None);
+        assert!(status.contains("200") && html.contains("<body>4"), "{status}: {html}");
+
         srv.close(&url);
+        expect_event(&mut stream, "event: closed\ndata: closed\n\n");
         assert_eq!(srv.session_count(), 0);
     }
 
