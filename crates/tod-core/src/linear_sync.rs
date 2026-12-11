@@ -10,6 +10,7 @@
 //! node's ticket and goes to Linear on a thread of its own, and does nothing
 //! for a node with no Linear-shaped ticket or when no API key is stored. A
 //! failure is logged; the next milestone tries again.
+//! Tasks linked through a Linear collection use Linear as a read-only source.
 
 use crate::linear_import::parse_ticket_reference;
 use tod_store::credentials::CredentialStore;
@@ -82,8 +83,14 @@ pub fn accept(fleet: &FleetStore, node: Uuid) {
 /// store (the OS keyring) on the thread that goes to Linear.
 fn spawn_sync(fleet: &FleetStore, node: Uuid, ticket: String, milestone: Milestone, assign: bool) {
     let root = fleet.paths().root().to_path_buf();
-    let resolved = match fleet.read(|conn| tod_store::environment::resolve(conn, node)) {
-        Ok(resolved) => resolved,
+    let resolved = match fleet.read(|conn| {
+        if tod_store::linear_collection::linked_task(conn, node)? {
+            return Ok(None);
+        }
+        tod_store::environment::resolve(conn, node).map(Some)
+    }) {
+        Ok(Some(resolved)) => resolved,
+        Ok(None) => return,
         Err(err) => {
             tracing::warn!(%ticket, "Linear ticket not updated: could not read the environment: {err:#}");
             return;

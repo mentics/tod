@@ -31,7 +31,6 @@ use std::path::PathBuf;
 use tod_store::conversation::ProtocolKind;
 use tod_store::fleet::provision::resolve_launch_cwd;
 use tod_store::github::NodePrRepo;
-use tod_store::outline::EXTRA_CONTENT_DETAILS;
 use tod_store::outline::repos::NodeRepo;
 use uuid::Uuid;
 
@@ -136,10 +135,7 @@ impl Protocol for PrProtocol {
         let node = fleet
             .get_node(&node_id.to_string())?
             .with_context(|| format!("node {node_id} not found"))?;
-        let body = fleet
-            .get_extra_content(node_id, EXTRA_CONTENT_DETAILS)
-            .ok()
-            .flatten();
+        let body = fleet.read(|conn| crate::node_context::task_details(conn, node_id))?;
         let obligations = fleet.list_obligations_for_node(node_id).context("could not read the node's obligations")?;
         let ancestor_context = fleet
             .read(|conn| {

@@ -1,4 +1,6 @@
 mod completion;
+#[cfg(feature = "live")]
+pub(super) mod linear;
 mod model;
 #[cfg(feature = "live")]
 mod outline;

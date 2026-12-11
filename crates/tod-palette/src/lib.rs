@@ -339,7 +339,12 @@ impl Palette {
                         2
                     };
                     candidates[group].push((
-                        match_score(&query, &item.title, &item.id, ""),
+                        match_score(
+                            &query,
+                            &item.title,
+                            &item.id,
+                            item.scope.as_deref().unwrap_or(""),
+                        ),
                         ResultRow {
                             title: item.title.clone(),
                             detail: item.scope.clone().unwrap_or_default(),
@@ -476,6 +481,24 @@ fn match_score(query: &str, label: &str, aliases: &str, target: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_a_linked_task_by_ticket_identifier() {
+        let mut palette = Palette::new(
+            vec![Item {
+                id: "local-task".into(),
+                title: "Fix sync retries".into(),
+                kind: Kind::Task,
+                scope: Some("ENG-123".into()),
+            }],
+            vec![],
+            Context::default(),
+            BTreeMap::new(),
+            None,
+        );
+        palette.set_query("eng-123".into());
+        assert_eq!(palette.rows()[0].effect, Effect::Open("local-task".into()));
+    }
 
     #[test]
     fn click_on_an_unselected_row_overrides_ambient_selection() {

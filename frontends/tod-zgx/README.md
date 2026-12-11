@@ -41,23 +41,34 @@ specification history.
 
 ## Existing TOD workspace
 
+**Tasks** shows a flat catalog from TOD's existing store. Search the command
+palette by task title, slug, or linked Linear ticket ID.
+
+Live runner controls use the TOD daemon. Build ZGX and its companion binaries
+from the same checkout after each update. Place them next to ZGX or point
+`TOD_PROGRAM_DIR` at their directory. From the repository root:
+
 ```sh
-cargo run --release --locked --manifest-path frontends/tod-zgx/Cargo.toml --features live -- --data-root /path/to/tod/data
+cargo build --release --locked -p tod --bin tod-agentd
+cargo build --release --locked -p tod-cli -p tod-supervisor
+TOD_PROGRAM_DIR="$PWD/target/release" cargo run --release --locked --manifest-path frontends/tod-zgx/Cargo.toml --features live -- --data-root /path/to/tod/data
 ```
 
-The palette's live catalog comes from TOD's existing store. Search for a saved
-outline and press **Enter** to open it in the collection pane. The pane loads
-the tree when you open the outline and shows its saved hierarchy, sibling
-order, and initial collapsed branches. Use the arrow keys to browse and
-expand or collapse branches, and **Enter** to inspect a row. The pane shows
-item type, lifecycle phase, and tags from the store. Browse state stays in
-the pane during the session. Reopen the outline from the palette to load
-the current saved tree.
+### Assigned Linear tickets
 
-Live **Pause runner** and **Resume runner** call TOD's runner operator off
-the UI thread and use the daemon for local runners. The live outline pane
-is read-only for outline data. The demo exercises editable collection
-configs and pinning.
+In a live workspace, open **Collection panels**, choose **New collection**,
+name it, select **Linear · Assigned to me**, then choose **Save collection**.
+TOD uses the workspace's configured Linear API key. The collection opens from
+the last fetched data while it checks Linear for updates. Use **Refresh tickets**
+to check sooner.
+
+Filter by ticket ID or title, open the issue, and choose **Accept ticket**.
+Acceptance creates or links a local TOD task. You can find it again in
+**Tasks**. The cached issue description appears in agent context alongside
+the task's own details.
+Use **Open workflow** on the accepted ticket to configure its checkout and agent,
+assign a published workflow revision, and start the runner. Select the Linear
+ticket ID in the workflow panel to read the cached description.
 
 ## Agent chat
 
@@ -91,8 +102,8 @@ The bundled Luau chat view and design system come from Zeron (MIT). See
 Open **Lifecycle** from the window header. The diagram shows the Default
 lifecycle, including review and fix work and the paths that send a task back.
 Select a phase, gate, or return arrow to see its details beside the diagram.
-In a live workspace, the tab uses the item open in Tasks or focused in a
-saved outline. If the item has **Lifecycle config** enabled, the inspector
+In a live workspace, the tab uses the task open in **Tasks**. If the task
+has **Lifecycle config** enabled, the inspector
 can save skills, model, and effort overrides for its agents.
 
 Open **Workflows** to build a draft, load **Review and fix**, or copy the
@@ -125,6 +136,17 @@ records the observations and route decisions, and supports replay against
 the current draft, metrics by revision, and lessons linked to specific steps,
 rules, sources, prompts, skills, or context. Migration previews a
 restart at the new revision's entry and preserves the old run history.
+
+If the runner stops for input, open its workflow run and choose **Refresh**.
+**Needs your decision** appears below the task title. Choose an option or
+submit an answer when the request asks for text, then select **Start or resume
+agent**. If Codex asks to retry a `tod-cli` command after a relay socket denial,
+the same panel shows the command for approval before the runner retries it.
+
+Choose **Discuss with an agent** on a decision to open its chat alongside the
+workflow. The discussion starts with the question, its options, the task
+context, and recent turns from the asking session when available. You can
+return to the decision card to record your answer.
 
 ## Boundaries
 

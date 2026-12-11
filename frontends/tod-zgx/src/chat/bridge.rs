@@ -902,7 +902,12 @@ impl Chat {
 
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
         for harness in Harness::ALL {
-            let (agent, mut own) = acp::spawn(&self.runtime, cwd.clone(), harness);
+            let (agent, mut own) = acp::spawn(
+                &self.runtime,
+                cwd.clone(),
+                harness,
+                state.context.decision_discussion,
+            );
             let tx = tx.clone();
             self.runtime.spawn(async move {
                 while let Some(event) = own.recv().await {
@@ -982,7 +987,7 @@ pub(super) fn install(
     updated: zgx::reactive::Signal<u64>,
 ) -> Rc<Chat> {
     let chat = Rc::new(Chat {
-        state: RefCell::new(State::new(Context::default(), Session::new())),
+        state: RefCell::new(State::new(Context::default(), Session::new(None))),
         session: host.shared("chat.session", Value::Nil),
         messages: host.shared("chat.messages", Value::List(Rc::from([]))),
         catalog: host.shared(

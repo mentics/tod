@@ -403,7 +403,11 @@ const REMOTE_CLI_NOTE: &str = "**`tod-cli`:** run plain `tod-cli` (on your `PATH
     It relays to the app, which uses its own data root, so the `--data-root` \
     path above is on the app's machine and does not exist on this filesystem: \
     never look for it or for a `tod-cli` binary here. If `tod-cli` is not \
-    found, report that; do not build your own copy.\n\n";
+    found, report that; do not build your own copy. If the shell denies the \
+    relay socket, request a retry through the shell tool's approval flow. \
+    Submit the original `tod-cli` invocation by itself, with a reason that \
+    names the local TOD relay. If the tool supports `sandbox_permissions`, \
+    request `require_escalated` for that retry. Wait for its approval result.\n\n";
 
 /// `context` (an opening or snapshot built on this machine) adjusted for an
 /// agent that runs in a sandbox or dev container: the host `tod-cli` path is
@@ -412,6 +416,7 @@ const REMOTE_CLI_NOTE: &str = "**`tod-cli`:** run plain `tod-cli` (on your `PATH
 pub fn for_remote_agent(context: String) -> String {
     match host_cli_note() {
         Some(note) if context.contains(&note) => context.replacen(&note, REMOTE_CLI_NOTE, 1),
+        _ if context.contains("**Data root:**") => format!("{context}\n\n{REMOTE_CLI_NOTE}"),
         _ => context,
     }
 }

@@ -67,6 +67,14 @@ pub enum FleetMutation {
     InsertTask {
         task: FleetTask,
     },
+    CacheAssignedLinearIssues {
+        issues: Vec<crate::linear::CollectionIssue>,
+        checked_at: i64,
+    },
+    CacheLinearIssue(crate::linear::CollectionIssue),
+    AcceptLinearIssue {
+        issue_id: String,
+    },
     DeleteTask {
         id: String,
     },
@@ -306,6 +314,9 @@ impl FleetMutation {
         matches!(
             self,
             FleetMutation::DeleteTask { .. }
+                | FleetMutation::CacheAssignedLinearIssues { .. }
+                | FleetMutation::CacheLinearIssue(_)
+                | FleetMutation::AcceptLinearIssue { .. }
                 | FleetMutation::SetNodeFilesPlace { .. }
                 | FleetMutation::SaveFilesPlace { .. }
                 | FleetMutation::DeleteFilesPlace { .. }
@@ -393,6 +404,15 @@ impl FleetMutation {
             }
             FleetMutation::InsertTask { task } => {
                 TaskRepo::new(conn).insert(task)?;
+            }
+            FleetMutation::CacheAssignedLinearIssues { issues, checked_at } => {
+                crate::linear_collection::cache_assigned(conn, issues, *checked_at)?;
+            }
+            FleetMutation::CacheLinearIssue(issue) => {
+                crate::linear_collection::cache_issue(conn, issue)?;
+            }
+            FleetMutation::AcceptLinearIssue { issue_id } => {
+                crate::linear_collection::accept_issue(conn, issue_id)?;
             }
             FleetMutation::DeleteTask { id } => {
                 TaskRepo::new(conn).delete(id)?;

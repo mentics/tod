@@ -1,6 +1,7 @@
-//! Linear GraphQL client for issue lookup by identifier (e.g. `TOD-142`).
+//! Linear GraphQL client for issue collections, lookup, and ticket operations.
 
 use serde::Deserialize;
+use std::time::Duration;
 use thiserror::Error;
 
 const LINEAR_GRAPHQL_URL: &str = "https://api.linear.app/graphql";
@@ -12,6 +13,108 @@ pub struct LinearIssue {
     pub identifier: String,
     pub title: String,
     pub description: Option<String>,
+}
+
+const ASSIGNED_ISSUES_QUERY: &str = "
+    query AssignedIssues($after: String) {
+        viewer {
+            assignedIssues(first: 50, after: $after, orderBy: updatedAt) {
+                nodes { id identifier title description url updatedAt state { name } }
+                pageInfo { hasNextPage endCursor }
+            }
+        }
+    }";
+
+const COLLECTION_ISSUE_QUERY: &str = "
+    query CollectionIssue($id: String!) {
+        issue(id: $id) { id identifier title description url updatedAt state { name } }
+    }";
+
+/// The issue fields cached by a flat Linear collection, keyed by Linear's UUID.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionIssue {
+    pub id: String,
+    pub identifier: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub url: String,
+    pub updated_at: String,
+    pub state: CollectionIssueState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct CollectionIssueState {
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Connection<T> {
+    nodes: Vec<T>,
+    page_info: PageInfo,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+/// Fetch the authenticated viewer's assigned issues, excluding archived issues.
+pub fn fetch_assigned_issues(api_key: &str) -> Result<Vec<CollectionIssue>, LinearError> {
+    let agent = collection_agent();
+    let mut issues = Vec::new();
+    let mut after = None;
+    loop {
+        let data = post_graphql_with(
+            agent.post(LINEAR_GRAPHQL_URL),
+            api_key,
+            ASSIGNED_ISSUES_QUERY,
+            serde_json::json!({ "after": after }),
+        )?;
+        let connection: Connection<CollectionIssue> = serde_json::from_value(
+            data.pointer("/viewer/assignedIssues")
+                .cloned()
+                .ok_or_else(|| {
+                    LinearError::Api("Assigned issues are missing from the response".into())
+                })?,
+        )
+        .map_err(|error| LinearError::Api(format!("Invalid assigned issues response: {error}")))?;
+        issues.extend(connection.nodes);
+        if !connection.page_info.has_next_page {
+            return Ok(issues);
+        }
+        let cursor = connection
+            .page_info
+            .end_cursor
+            .filter(|cursor| !cursor.is_empty() && Some(cursor) != after.as_ref());
+        after = Some(cursor.ok_or_else(|| LinearError::Api("Missing next issue cursor".into()))?);
+    }
+}
+
+pub fn fetch_collection_issue(api_key: &str, id: &str) -> Result<CollectionIssue, LinearError> {
+    let data = post_graphql_with(
+        collection_agent().post(LINEAR_GRAPHQL_URL),
+        api_key,
+        COLLECTION_ISSUE_QUERY,
+        serde_json::json!({ "id": id }),
+    )?;
+    let issue = data
+        .get("issue")
+        .filter(|value| !value.is_null())
+        .cloned()
+        .ok_or_else(|| LinearError::NotFound(id.into()))?;
+    serde_json::from_value(issue)
+        .map_err(|error| LinearError::Api(format!("Invalid issue response: {error}")))
+}
+
+fn collection_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .into()
 }
 
 #[derive(Debug, Error)]

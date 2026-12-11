@@ -5163,6 +5163,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tod-agent",
+ "tod-agentd-client",
  "tod-core",
  "tod-palette",
  "tod-store",

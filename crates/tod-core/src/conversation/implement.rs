@@ -28,7 +28,6 @@ use tod_store::fleet::provision::resolve_launch_cwd;
 use tod_store::fleet::worktree::{self, current_branch};
 use tod_store::fleet::{FleetMutation, FleetStore};
 use tod_store::interview::short_id;
-use tod_store::outline::EXTRA_CONTENT_DETAILS;
 use tod_store::outline::PlanStep;
 use tod_store::outline::repos::plan_steps::{
     HandoffReason, PHASE_ACTIVE, STATUS_FAILED, STATUS_IMPLEMENTED, STATUS_VERIFIED, needs_user,
@@ -207,10 +206,7 @@ impl Protocol for ImplementationProtocol {
         let node = fleet
             .get_node(&node_id.to_string())?
             .with_context(|| format!("node {node_id} not found"))?;
-        let body = fleet
-            .get_extra_content(node_id, EXTRA_CONTENT_DETAILS)
-            .ok()
-            .flatten();
+        let body = fleet.read(|conn| crate::node_context::task_details(conn, node_id))?;
         let plan_steps = open_plan_steps(implement_steps(fleet, node_id));
         let obligations = fleet.list_obligations_for_node(node_id).context("could not read the node's obligations")?;
         let ancestor_context = fleet

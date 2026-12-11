@@ -110,10 +110,7 @@ fn build_request<'a>(
         node_id: node,
         node_title: node_row.title,
         node_lifecycle: from.to_string(),
-        node_body: fleet
-            .get_extra_content(node, tod_store::outline::EXTRA_CONTENT_DETAILS)
-            .ok()
-            .flatten(),
+        node_body: fleet.read(|conn| crate::node_context::task_details(conn, node))?,
         obligations,
         ancestor_context,
         plan_steps,

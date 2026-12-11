@@ -13,7 +13,7 @@ use tod_palette::{Effect, Item, Kind};
 use tod_store::outline::{
     OutlineMutation,
     repos::gate::GateRepo,
-    repos::{ListRepo, NodeRepo, OutlineRepo, TreeLoader},
+    repos::{GeneratorRepo, ListRepo, NodeRepo, OutlineRepo, TreeLoader},
     types::Capability,
 };
 use tod_store::{fleet::FleetStore, lifecycle_config};
@@ -37,6 +37,56 @@ struct StoreAccess {
     opening: Mutex<()>,
 }
 
+impl Backend {
+    pub(crate) fn linear_collection_path(&self) -> PathBuf {
+        self.access.root.join("zgx-linear-collections.json")
+    }
+
+    pub(crate) fn linear_assigned(
+        &self,
+        refresh: bool,
+    ) -> tokio::task::JoinHandle<Result<tod_core::linear_collection::Collection, String>> {
+        self.linear_operation(move |fleet| {
+            if refresh {
+                tod_core::linear_collection::refresh_assigned(fleet)
+            } else {
+                tod_core::linear_collection::load_assigned(fleet)
+            }
+            .map_err(|error| format!("{error:#}"))
+        })
+    }
+
+    pub(crate) fn linear_refresh_issue(
+        &self,
+        id: String,
+    ) -> tokio::task::JoinHandle<Result<tod_core::linear_collection::Issue, String>> {
+        self.linear_operation(move |fleet| {
+            tod_core::linear_collection::refresh_issue(fleet, &id)
+                .map_err(|error| format!("{error:#}"))
+        })
+    }
+
+    pub(crate) fn linear_accept(
+        &self,
+        id: String,
+    ) -> tokio::task::JoinHandle<Result<uuid::Uuid, String>> {
+        self.linear_operation(move |fleet| {
+            tod_core::linear_collection::accept(fleet, &id).map_err(|error| format!("{error:#}"))
+        })
+    }
+
+    fn linear_operation<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&FleetStore) -> Result<T, String> + Send + 'static,
+    ) -> tokio::task::JoinHandle<Result<T, String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            operation(&session.fleet)
+        })
+    }
+}
+
 impl StoreAccess {
     fn open(&self) -> Result<(MutexGuard<'_, ()>, Session), Box<dyn std::error::Error>> {
         let opening = self
@@ -58,6 +108,18 @@ impl Backend {
             .worker_threads(2)
             .enable_all()
             .build()?;
+        let paths = tod_agentd_client::Paths::new(&root);
+        if tod_agentd_client::client::connect(&paths)
+            .is_none_or(|connection| connection.info.stamp != tod_agentd_client::BUILD_STAMP)
+            && let Some(directory) = tod_store::install::program_dir()
+        {
+            let executable = directory.join(format!("tod-agentd{}", std::env::consts::EXE_SUFFIX));
+            if executable.is_file() {
+                tod_agentd_client::client::ensure_running(&root, &executable).map_err(|error| {
+                    format!("Could not start the TOD daemon for {}: {error:#}", root.display())
+                })?;
+            }
+        }
         tod_store::set_data_root(root.clone());
         Ok(Self {
             access: Arc::new(StoreAccess {
@@ -147,6 +209,74 @@ impl Backend {
                 Ok((context, previous))
             };
             load().map_err(|error| format!("Could not open task chat. {error}"))
+        })
+    }
+
+    pub fn load_decision_chat(
+        &self,
+        task: String,
+        decision_id: uuid::Uuid,
+    ) -> tokio::task::JoinHandle<Result<(crate::chat::Context, Vec<crate::chat::Session>), String>> {
+        use crate::chat::{Context, Harness, Session as ChatSession};
+        use tod_store::{
+            conversation::ConversationRepo,
+            decisions::{DECISION_PENDING, DecisionRepo},
+            fleet::node_actions::resolve_agent_for_node,
+        };
+
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let load = || -> Result<_, Box<dyn std::error::Error>> {
+                let task_id = task.parse()?;
+                let (_opening, session) = access.open()?;
+                Ok(session.fleet.read(|conn| {
+                    let decision = DecisionRepo::new(conn).get(decision_id)?
+                        .filter(|decision| decision.node_id == task_id && decision.status == DECISION_PENDING)
+                        .ok_or_else(|| std::io::Error::other("This task is no longer waiting for that decision."))?;
+                    let node = NodeRepo::new(conn).get(task_id)?
+                        .ok_or_else(|| std::io::Error::other("The task is no longer available."))?;
+                    let mut description = String::from(
+                        "Help the user understand this pending decision and compare the consequences of the options. The user records their answer in TOD. Keep the discussion advisory.\n\n",
+                    );
+                    description.push_str(&tod_core::conversation::triage::render_discussion(conn, &decision)?);
+                    let issue = tod_store::linear_collection::issue_for_task(conn, task_id)?;
+                    if let Some(issue) = &issue {
+                        use std::fmt::Write;
+                        writeln!(description, "\n### Linked Linear issue {}\n\n{}", issue.identifier, issue.url)?;
+                        if let Some(body) = &issue.description {
+                            writeln!(description, "\n{}", body.chars().take(8_000).collect::<String>())?;
+                        }
+                    }
+
+                    let conversations = ConversationRepo::new(conn);
+                    let mut previous = Vec::new();
+                    for id in [decision.conversation_id, decision.triage_conversation_id].into_iter().flatten() {
+                        if previous.iter().any(|(loaded, _)| *loaded == id) {
+                            continue;
+                        }
+                        if let Some(conversation) = conversations.get(id)? {
+                            previous.push((id, ChatSession::from_tod(conversation, conversations.turns(id)?)));
+                        }
+                    }
+                    let provider = resolve_agent_for_node(conn, &task)?.and_then(|resolved| resolved.agent.platform);
+                    let preferred_harness = match provider.as_deref() {
+                        Some("open_ai" | "openai" | "codex") => Some(Harness::Codex),
+                        Some("claude") => Some(Harness::Claude),
+                        _ => None,
+                    };
+                    let title = issue.map_or(node.title, |issue| issue.identifier);
+                    Ok((Context {
+                        key: format!("decision:{decision_id}"),
+                        title: format!("Discuss · {title}"),
+                        note: Some(decision.question),
+                        description,
+                        decision_discussion: true,
+                        preferred_harness,
+                        ..Default::default()
+                    }, previous.into_iter().map(|(_, session)| session).collect()))
+                })?)
+            };
+            load().map_err(|error| format!("Could not open decision chat. {error}"))
         })
     }
 
@@ -397,6 +527,7 @@ fn run_workflow_agent(
         .find_map(|entry| match entry.verb {
             "start" => Some(Verb::Start),
             "resume" => Some(Verb::Resume),
+            "resume-fresh-budget" => Some(Verb::ResumeFreshBudget),
             _ => None,
         })
         .ok_or("This task cannot start or resume its runner. Check its agent and working files.")?;
@@ -415,6 +546,27 @@ fn run_workflow_agent(
     }
 }
 
+fn prepare_workflow_files(
+    fleet: &tod_store::fleet::FleetStore,
+    task: uuid::Uuid,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let task = task.to_string();
+    if !fleet.resolve_files_for_node(&task)?.is_some_and(|files| {
+        files.use_worktree && !files.runs_in_sandbox()
+    }) {
+        return Ok(None);
+    }
+    let (directory, warnings) = tod_store::fleet::provision::resolve_launch_cwd_with(
+        fleet, &task, &mut |_| {},
+    )?;
+    let mut message = format!("Worktree ready at {}.", directory.path_text());
+    if !warnings.is_empty() {
+        message.push_str("\n");
+        message.push_str(&warnings.join("\n"));
+    }
+    Ok(Some(message))
+}
+
 fn load_records(
     fleet: &tod_store::fleet::FleetStore,
 ) -> Result<Vec<Record>, Box<dyn std::error::Error>> {
@@ -422,6 +574,10 @@ fn load_records(
         let lists = ListRepo::new(conn).list_all()?;
         let placements = OutlineRepo::new(conn);
         let nodes = NodeRepo::new(conn);
+        let generator = GeneratorRepo::new(conn);
+        let linear_links: BTreeMap<_, _> = tod_store::linear_collection::linked_tasks(conn)?
+            .into_iter()
+            .collect();
         let mut locations = BTreeMap::new();
         let mut records = Vec::new();
         for list in lists {
@@ -441,7 +597,8 @@ fn load_records(
             });
         }
         for node in nodes.list_all()? {
-            let task = tod_store::fleet::node_actions::is_task_node(conn, node.id)?;
+            let task = tod_store::fleet::node_actions::is_task_node(conn, node.id)?
+                && !generator.is_managed(node.id)?;
             let kind = row_kind(
                 task,
                 !task
@@ -455,10 +612,10 @@ fn load_records(
                     id: node.id.to_string(),
                     title: node.title,
                     kind,
-                    scope,
+                    scope: linear_links.get(&node.id).cloned().or(scope),
                 },
                 outline: outline.map(|id| id.to_string()),
-                description: format!("Node · {}", node.slug),
+                description: format!("{} · {}", kind.label(), node.slug),
                 status: String::new(),
             });
         }
@@ -574,7 +731,7 @@ impl Backend {
         title: String,
         command: crate::workflow_runs::Command,
     ) -> tokio::task::JoinHandle<Result<(crate::workflow_runs::Snapshot, String), String>> {
-        use crate::workflow_runs::{Command, Snapshot};
+        use crate::workflow_runs::{Command, PendingDecision, Snapshot};
         use tod_core::lifecycle::workflow::{
             NodeKind, Observations, Source,
             builtin::{ACTIONS, MANUAL},
@@ -628,6 +785,110 @@ impl Backend {
                 let mut inspected = None;
                 match command {
                     Command::Load => {}
+                    Command::RefreshLinear => {
+                        let cached = fleet.read(|conn| tod_store::linear_collection::issue_for_task(conn, task))?
+                            .ok_or("This task has no linked Linear issue.")?;
+                        let refreshed = tod_core::linear_collection::refresh_issue(fleet, &cached.id)?;
+                        notice = if refreshed.updated_at == cached.updated_at {
+                            format!("{} is up to date.", cached.identifier)
+                        } else {
+                            format!("Refreshed {} from Linear.", refreshed.identifier)
+                        };
+                    }
+                    Command::PickFiles(place) => {
+                        let selected = tod_store::fleet::places::find(fleet, &place)?
+                            .filter(|place| place.repo().is_some() && !place.dev_container.as_ref().is_some_and(|dev| dev.sandbox))
+                            .ok_or("Choose an existing local Files location.")?;
+                        if fleet.read(|conn| tod_store::workflow_migration::has_live_work(conn, task))? {
+                            return Err("Stop the task's runner before changing its Files location.".into());
+                        }
+                        if !tod_store::fleet::places::migrate_impact(fleet, &task.to_string(), &selected.id)?.is_empty() {
+                            return Err("This task has existing working files. Use TOD's Files migration to keep them before switching locations.".into());
+                        }
+                        tod_store::fleet::places::migrate(fleet, &task.to_string(), &selected.id)?;
+                        notice = format!("Files location set to {}.", selected.name);
+                    }
+                    Command::CreateFiles { name, repository, container, use_worktree, repo_on_host, treehouse } => {
+                        use tod_store::fleet::repos::{files_place::FilesPlace, node_files::DevContainerSetting};
+                        let task_id = task.to_string();
+                        if fleet.read(|conn| tod_store::workflow_migration::has_live_work(conn, task))? {
+                            return Err("Stop the task's runner before configuring its Files location.".into());
+                        }
+                        let repository = repository.trim();
+                        if !Path::new(repository).is_absolute() {
+                            return Err("Enter an absolute path to an existing repository.".into());
+                        }
+                        let container = container.trim();
+                        let treehouse = treehouse.trim();
+                        let treehouse = (!container.is_empty() && use_worktree && !repo_on_host && !treehouse.is_empty())
+                            .then_some(treehouse);
+                        if treehouse.is_some_and(|path| !path.starts_with('/')) {
+                            return Err("Enter the absolute Treehouse path inside the dev container.".into());
+                        }
+                        let place = tod_store::fleet::places::save(fleet, &FilesPlace {
+                            name,
+                            repo: Some(repository.to_owned()),
+                            use_worktree,
+                            dev_container: (!container.is_empty()).then(|| DevContainerSetting {
+                                container: Some(container.to_owned()),
+                                repo_on_host,
+                                treehouse: treehouse.map(str::to_owned),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        })?;
+                        let selection = (|| -> Result<(), Box<dyn std::error::Error>> {
+                            if !tod_store::fleet::places::migrate_impact(fleet, &task_id, &place.id)?.is_empty() {
+                                return Err("Use TOD's Files migration to preserve existing working files before switching locations.".into());
+                            }
+                            tod_store::fleet::places::migrate(fleet, &task_id, &place.id)?;
+                            Ok(())
+                        })();
+                        notice = match selection {
+                            Ok(()) => format!("Files location set to {}.", place.name),
+                            Err(error) => format!("Saved {}. {error:#}", place.name),
+                        };
+                    }
+                    Command::PrepareFiles => {
+                        if fleet.read(|conn| tod_store::workflow_migration::has_live_work(conn, task))? {
+                            return Err("Stop the task's runner before preparing its worktree.".into());
+                        }
+                        notice = prepare_workflow_files(fleet, task)?
+                            .ok_or("Select a local Files location that makes a worktree for each task.")?;
+                    }
+                    Command::PickAgent(provider) => {
+                        let platform = tod_store::agent_launch::parse_platform(&provider).ok_or("Unknown agent provider.")?;
+                        if fleet.read(|conn| tod_store::workflow_migration::has_live_work(conn, task))? {
+                            return Err("Stop the task's runner before changing its agent provider.".into());
+                        }
+                        let task_id = task.to_string();
+                        let resolved = fleet.read(|conn| tod_store::fleet::node_actions::resolve_agent_for_node(conn, &task_id))?
+                            .ok_or("This task has no Agent capability.")?;
+                        if resolved.inherited {
+                            fleet.enqueue_outline(OutlineMutation::EnableCapabilities {
+                                node_id: task,
+                                capabilities: vec![Capability::Agent],
+                            })?;
+                            fleet.writer().flush()?;
+                        }
+                        fleet.enqueue_outline(OutlineMutation::SetNodeAgent {
+                            node_id: task,
+                            platform: Some(tod_store::agent_launch::platform_storage(platform).to_owned()),
+                            model: None,
+                            effort: None,
+                        })?;
+                        fleet.writer().flush()?;
+                        fleet.reload_if_stale()?;
+                        notice = format!("Agent provider set to {provider}.");
+                    }
+                    Command::Answer { decision, option, text } => {
+                        let pending = fleet.read(|conn| tod_store::decisions::DecisionRepo::new(conn).get(decision))?;
+                        if !pending.is_some_and(|pending| pending.node_id == task && pending.status == tod_store::decisions::DECISION_PENDING) {
+                            return Err("This request is no longer waiting for an answer on the selected task.".into());
+                        }
+                        tod_core::lifecycle::answer::record_decision_answer(fleet, decision, option, text)?;
+                        notice = "Answer recorded. Resume the task runner to continue.".into();
+                    }
                     Command::Inspect(run) => {
                         inspected = Some(own_run(run)?);
                     }
@@ -673,6 +934,9 @@ impl Backend {
                         runner.cancel(&run)?;
                         notice = "Run cancelled.".into();
                     }
+                    Command::PauseAgent(run) if run_id() == Some(run) => {
+                        notice = run_runner(&session, &task.to_string(), Verb::Pause)?;
+                    }
                     Command::Replay { run } => {
                         let known = own_run(run)?;
                         let candidate = catalog.draft(&known.revision.id)?.ok_or("Workflow draft not found.")?;
@@ -691,7 +955,38 @@ impl Backend {
                         item.title, tod_core::lifecycle::workflow::Revision { id: item.id, number },
                     ))
                 }).collect();
-                let mut snapshot = Snapshot { title, choices, replay, cloud_location, ..Snapshot::default() };
+                let (files, agent_provider, runner_active, decisions, linear_issue) = fleet.read(|conn| {
+                    use tod_store::fleet::node_actions::{resolve_agent_for_node, resolve_files_for_node};
+                    let task_id = task.to_string();
+                    let files = resolve_files_for_node(conn, &task_id)?;
+                    let provider = resolve_agent_for_node(conn, &task_id)?.and_then(|resolved| resolved.agent.platform);
+                    let running = tod_store::workflow_migration::has_live_work(conn, task)?;
+                    let decisions = tod_store::decisions::DecisionRepo::new(conn).list_pending_for_node(task)?;
+                    let linear_issue = tod_store::linear_collection::issue_for_task(conn, task)?;
+                    Ok((files, provider, running, decisions, linear_issue))
+                })?;
+                let cloud_location = files.as_ref().is_some_and(|files| files.runs_in_sandbox());
+                let files_recipe = files.as_ref().map(|files| {
+                    let recipe = files.describe_recipe();
+                    files.repo().map_or(recipe.clone(), |path| format!("{path} · {recipe}"))
+                });
+                let files_use_worktree = files.as_ref().is_some_and(|files| files.use_worktree);
+                let files_worktree_path = files.as_ref().and_then(|files| files.worktree_path()).map(str::to_owned);
+                let files_location = files.and_then(|files| files.place_name);
+                let files_choices = tod_store::fleet::places::list(fleet)?.into_iter()
+                    .filter(|place| place.repo().is_some() && !place.dev_container.as_ref().is_some_and(|dev| dev.sandbox))
+                    .map(|place| (place.id, place.name)).collect();
+                let decisions = decisions.into_iter().map(|decision| PendingDecision {
+                    question: tod_core::request_brief::of(&decision).map_or(decision.question, |brief| brief.markdown()),
+                    options: decision.options,
+                    id: decision.id,
+                    detail: (!decision.new_evidence.is_empty()).then_some(decision.new_evidence),
+                }).collect();
+                let mut snapshot = Snapshot {
+                    title, choices, replay, cloud_location, linear_issue, files_location, files_recipe,
+                    files_use_worktree, files_worktree_path, files_choices, agent_provider,
+                    runner_active, decisions, daemon_running: session.daemon.is_some(), ..Snapshot::default()
+                };
                 for (_, revision) in &snapshot.choices {
                     if catalog.published(&revision.id, revision.number)?
                         .is_some_and(|published| !published.definition.task_phases.is_empty())
@@ -708,6 +1003,44 @@ impl Backend {
                 let current = runner.current(task)?;
                 snapshot.active_run = current.as_ref().map(|run| run.id);
                 if let Some(run) = inspected.or(current) {
+                    if snapshot.active_run == Some(run.id) {
+                        (snapshot.runner_status, snapshot.runner_waiting, snapshot.resume_fresh_budget, snapshot.runner_stopped, snapshot.recent_choice) = fleet.read(|conn| {
+                            let wait = tod_store::workflow_run::scheduled_wait(conn, task)?;
+                            let status = tod_store::run_state::get(conn, task)?
+                                .filter(|status| status.updated_at >= run.started_at);
+                            let waiting = wait.is_some() || status.as_ref().is_some_and(|status| {
+                                matches!(status.reason_kind.as_str(), tod_core::run_state::kind::WAITING_OUTSIDE | tod_core::run_state::kind::WAITING_RETRY)
+                            });
+                            let budget = status.as_ref().is_some_and(|status| status.reason_kind == tod_core::run_state::kind::BUDGET);
+                            let stopped = status.as_ref().is_some_and(|status| {
+                                status.phase == tod_store::run_state::Phase::Stopped
+                                    && status.reason_kind != tod_core::run_state::kind::REQUEST
+                            });
+                            let reason = wait.map(|wait| wait.schedule.what).or_else(|| status
+                                .filter(|status| !status.reason_text.trim().is_empty())
+                                .map(|status| status.reason_text));
+                            let repo = tod_store::decisions::DecisionRepo::new(conn);
+                            let mut recent_choice = None;
+                            for decision in repo.list_for_node(task)?.into_iter()
+                                .filter(|decision| decision.status == tod_store::decisions::DECISION_ANSWERED)
+                            {
+                                let Some(history) = repo.get_with_answers(decision.id)? else { continue };
+                                let Some(answer) = history.answers.last().filter(|answer| {
+                                    !answer.is_automatic() && answer.answered_at >= run.started_at
+                                }) else { continue };
+                                if recent_choice.as_ref().is_some_and(|(at, _)| *at >= answer.answered_at) {
+                                    continue;
+                                }
+                                let message = answer.option
+                                    .and_then(|option| usize::try_from(option).ok())
+                                    .and_then(|option| option.checked_sub(1))
+                                    .and_then(|index| decision.options.get(index))
+                                    .map_or_else(|| "Decision answered".into(), |option| format!("Decision answered · {option}"));
+                                recent_choice = Some((answer.answered_at, message));
+                            }
+                            Ok((reason, waiting, budget, stopped, recent_choice))
+                        })?;
+                    }
                     let definition = execute::pinned_definition(fleet, &run)?;
                     let node = definition.nodes.get(&run.node).ok_or("Workflow node not found.")?;
                     let visit = runner.current_visit(&run)?;

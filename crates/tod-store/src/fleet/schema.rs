@@ -1248,6 +1248,13 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     // Transient git failures that were retried: machine-local telemetry, no
     // schema version (`crate::git_retries`).
     conn.execute_batch(crate::git_retries::CREATE_TABLE)?;
+    // The ZGX Linear cache is additive and local. Initialize it on every
+    // writer open, including on current stores shared with the main app.
+    {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(crate::linear_collection::DDL)?;
+        tx.commit()?;
+    }
     // Pull request heads and whether tod's review cleared them (v102).
     crate::pr_pushes::ensure_mechanical(conn)?;
     conn.execute_batch(&crate::journey_changes::pr_pushes_triggers_sql())?;
@@ -4905,6 +4912,25 @@ mod tests {
         let path = dir.join("tod.db");
         let conn = open_writer_connection(&path).unwrap();
         (dir, conn)
+    }
+
+    #[test]
+    fn current_main_store_can_add_the_linear_collection_cache() {
+        let (dir, conn) = temp_db();
+        conn.execute_batch(
+            "DROP TABLE linear_collection_issues; DROP TABLE linear_collection_snapshot;",
+        )
+        .unwrap();
+        drop(conn);
+
+        let conn = open_writer_connection(&dir.join("tod.db")).unwrap();
+        let collection = crate::linear_collection::assigned(&conn).unwrap();
+        assert!(collection.issues.is_empty());
+        assert_eq!(collection.checked_at, None);
+        let version: i32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_USER_VERSION);
     }
 
     /// v117 replaces `severity` with the three scores, keeps every finding and

@@ -47,6 +47,7 @@ pub mod github_routes;
 pub mod orchestrator_github;
 pub mod github_token;
 pub mod linear;
+pub mod linear_collection;
 pub mod log_level;
 pub mod outline;
 pub mod path_util;

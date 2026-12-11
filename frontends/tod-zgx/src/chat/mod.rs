@@ -22,6 +22,7 @@ use zgx_desktop::{Application, FontData, WindowContext};
 use zgx_script::ScriptHost;
 
 use crate::{PANEL, control};
+pub(crate) use acp::Harness;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Context {
@@ -30,6 +31,8 @@ pub(crate) struct Context {
     pub description: String,
     pub cwd: Option<PathBuf>,
     pub note: Option<String>,
+    pub decision_discussion: bool,
+    pub preferred_harness: Option<Harness>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -41,10 +44,10 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    fn new() -> Self {
+    fn new(preferred_harness: Option<Harness>) -> Self {
         Self {
             id: Uuid::new_v4(),
-            harness: acp::Harness::Claude,
+            harness: preferred_harness.unwrap_or(Harness::Claude),
             updated: 0,
             messages: Vec::new(),
         }
@@ -68,7 +71,7 @@ impl Session {
         turns: Vec<tod_store::conversation::Turn>,
     ) -> Self {
         let harness = match conversation.platform.as_deref() {
-            Some("openai" | "codex") => acp::Harness::Codex,
+            Some("open_ai" | "openai" | "codex") => acp::Harness::Codex,
             _ => acp::Harness::Claude,
         };
         Self {
@@ -160,6 +163,13 @@ pub(crate) struct Slot {
 }
 
 impl Slot {
+    pub fn decision_discussion_open(&self) -> bool {
+        self.visible.get()
+            && self.placement.with(|placement| {
+                placement.as_ref().is_some_and(|item| item.context.decision_discussion)
+            })
+    }
+
     pub fn new(
         cx: &WindowContext,
         runtime: tokio::runtime::Handle,
@@ -243,16 +253,20 @@ impl Slot {
         self.expanded.set(false);
         self.scroll.set(0.);
         let initial = match history(&self.path, &context.key) {
-            Ok(sessions) => sessions.into_iter().next().unwrap_or_else(Session::new),
+            Ok(sessions) => sessions
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Session::new(context.preferred_harness)),
             Err(error) => {
-                self.select(context, Session::new(), false);
+                let session = Session::new(context.preferred_harness);
+                self.select(context, session, false);
                 self.problem
                     .set(format!("Could not read chat history. {error}"));
                 return;
             }
         };
         #[cfg(feature = "live")]
-        if initial.updated == 0 {
+        if initial.updated == 0 && !context.decision_discussion {
             let previous = self.previous.borrow().first().cloned();
             if let Some(previous) = previous {
                 self.select(context, previous, true);
@@ -388,7 +402,9 @@ impl Slot {
             title = title.child(
                 control("New chat")
                     .id("chat-new")
-                    .on_click(move || create.select(context.clone(), Session::new(), false)),
+                    .on_click(move || {
+                        create.select(context.clone(), Session::new(context.preferred_harness), false);
+                    }),
             );
         }
         column()

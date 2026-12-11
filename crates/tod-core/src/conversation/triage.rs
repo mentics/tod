@@ -96,6 +96,16 @@ pub fn reflection_message(conn: &Connection, decision: &Decision) -> Result<Stri
 
 /// The request and what is needed to judge it, as the session sees it.
 pub fn render(conn: &Connection, decision: &Decision) -> Result<String> {
+    render_request(conn, decision, false)
+}
+
+/// Evidence for a user-led discussion. Leave unrelated decision answers and
+/// triage instructions out of the chat's context.
+pub fn render_discussion(conn: &Connection, decision: &Decision) -> Result<String> {
+    render_request(conn, decision, true)
+}
+
+fn render_request(conn: &Connection, decision: &Decision, discussion: bool) -> Result<String> {
     let nodes = NodeRepo::new(conn);
     let repo = DecisionRepo::new(conn);
     let mut out = String::new();
@@ -105,9 +115,9 @@ pub fn render(conn: &Connection, decision: &Decision) -> Result<String> {
     let _ = writeln!(out, "Request `{}` on the task \"{}\", which is in `{state}`.\n", short_id(decision.id), one_line(&title));
     let _ = writeln!(out, "Status: {}. Reason the agent gave: `{}`. Asked by: {}.\n", decision.status, decision.reason, decision.protocol.as_deref().unwrap_or("an agent"));
 
-    let (question, options) = match &decision.asked {
-        Some(asked) => (asked.question.as_str(), asked.options.as_slice()),
-        None => (decision.question.as_str(), decision.options.as_slice()),
+    let (question, options) = match (&decision.asked, discussion) {
+        (Some(asked), false) => (asked.question.as_str(), asked.options.as_slice()),
+        _ => (decision.question.as_str(), decision.options.as_slice()),
     };
     let _ = writeln!(out, "### What the agent asked\n\n{}\n", question.trim());
     if options.is_empty() {
@@ -155,7 +165,7 @@ pub fn render(conn: &Connection, decision: &Decision) -> Result<String> {
 
     // The requests that share this one's cause: this session reads them too,
     // and answering this one answers them all.
-    if let Some(conversation) = decision.triage_conversation_id {
+    if !discussion && let Some(conversation) = decision.triage_conversation_id {
         let group: Vec<Decision> =
             repo.all_for_triage_conversation(conversation)?.into_iter().filter(|d| d.id != decision.id).collect();
         if !group.is_empty() {
@@ -181,7 +191,9 @@ pub fn render(conn: &Connection, decision: &Decision) -> Result<String> {
     }
 
     // The asking session's last turns.
-    if let Some(asker) = decision.conversation_id {
+    if let Some(asker) = decision.conversation_id
+        && !(discussion && crate::environment_request::is_request(decision))
+    {
         let turns = ConversationRepo::new(conn).turns(asker)?;
         let shown: Vec<_> = turns
             .iter()
@@ -211,6 +223,10 @@ pub fn render(conn: &Connection, decision: &Decision) -> Result<String> {
     }
     if let Some(summary) = nodes.get_summary(decision.node_id)? {
         let _ = writeln!(out, "### Design summary\n\n{}\n", summary.body.trim());
+    }
+
+    if discussion {
+        return Ok(out);
     }
 
     // What the user already answered on this task.

@@ -53,12 +53,17 @@ if [ -z "$port" ] || [ -z "$token" ]; then
   echo "tod-cli: this shell was not started by tod (TOD_CLI_RELAY_PORT is not set)" >&2
   exit 70
 fi
-if ! exec 3<>"/dev/tcp/$host/$port"; then
-  echo "tod-cli: cannot reach tod at $host:$port; is the app still running?" >&2
-  exit 70
-fi
 tmp="$(mktemp -d)" || exit 70
 trap 'rm -rf "$tmp"' EXIT
+if ! { exec 3<>"/dev/tcp/$host/$port"; } 2>"$tmp/connect-error"; then
+  if LC_ALL=C grep -Eq 'Operation not permitted|Permission denied' "$tmp/connect-error"; then
+    echo 'tod-cli: the shell denied the TOD relay socket. Request approval to retry this exact tod-cli command by itself.' >&2
+  else
+    echo "tod-cli: cannot reach tod at $host:$port; is the app still running?" >&2
+  fi
+  cat "$tmp/connect-error" >&2
+  exit 70
+fi
 # A far end that closes at once (a sandbox's tunnel with nobody on this
 # machine's side) must reach the error below, not kill this with SIGPIPE.
 trap '' PIPE

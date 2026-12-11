@@ -54,8 +54,9 @@ fn title_part_for_slug(title: &str, ticket_id: Option<&str>) -> String {
             ticket.to_ascii_lowercase(),
         ];
         for prefix in prefixes {
-            if remainder.len() >= prefix.len()
-                && remainder[..prefix.len()].eq_ignore_ascii_case(prefix.as_str())
+            if remainder
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(&prefix))
             {
                 remainder = remainder[prefix.len()..].trim();
                 remainder = remainder

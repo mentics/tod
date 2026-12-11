@@ -14,10 +14,7 @@ use tod_store::{
     decisions::DecisionRepo,
     fleet::{FleetStore, Workdir},
     incoming::IncomingRepo,
-    outline::{
-        EXTRA_CONTENT_DETAILS,
-        repos::{NodeRepo, ObligationRepo, PlanStepRepo},
-    },
+    outline::repos::{NodeRepo, ObligationRepo, PlanStepRepo},
     review::{ReviewFinding, ReviewRepo},
     verification::VerdictRepo,
 };
@@ -105,7 +102,7 @@ impl WorkflowContext {
                     id: task_node.id,
                     title: task_node.title,
                     slug: Some(task_node.slug),
-                    body: repo.get_extra_content(task, EXTRA_CONTENT_DETAILS)?,
+                    body: crate::node_context::task_details(conn, task)?,
                     // The generic run, not the independent legacy state, identifies the step.
                     lifecycle: Some(self.request.node.clone()),
                 };

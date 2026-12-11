@@ -293,12 +293,13 @@ pub fn spawn(
     handle: &tokio::runtime::Handle,
     cwd: PathBuf,
     harness: Harness,
+    supervised: bool,
 ) -> (Agent, mpsc::UnboundedReceiver<Event>) {
     let (command_tx, command_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let failed = event_tx.clone();
     handle.spawn(async move {
-        if let Err(error) = run(cwd, harness, command_rx, event_tx).await {
+        if let Err(error) = run(cwd, harness, supervised, command_rx, event_tx).await {
             let _ = failed.send(Event::Error(error));
         }
     });
@@ -313,6 +314,7 @@ pub fn spawn(
 async fn run(
     cwd: PathBuf,
     harness: Harness,
+    supervised: bool,
     mut commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
 ) -> Result<(), String> {
@@ -418,7 +420,17 @@ async fn run(
         .ok_or("session/new gave no sessionId")?
         .to_string();
     *session.lock().unwrap() = session_id.clone();
-    let _ = events.send(Event::Ready(parse_config(&opened)));
+    let mut config = parse_config(&opened);
+    if supervised
+        && let Some(mode) = harness.mode_for("supervised")
+        && config.mode.as_deref().is_some_and(|current| current != mode)
+    {
+        call("session/set_mode", json!({ "sessionId": session_id, "modeId": mode }))
+            .await
+            .map_err(|error| format!("Could not start the discussion in supervised mode: {error}"))?;
+        config.mode = Some(mode.into());
+    }
+    let _ = events.send(Event::Ready(config));
 
     while let Some(command) = commands.recv().await {
         match command {

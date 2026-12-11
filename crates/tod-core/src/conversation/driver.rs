@@ -1690,15 +1690,15 @@ impl ConversationDriver {
         self.session_place = Some(session_place.clone());
         self.progress_before = progress;
         // Whatever the protocol, an agent running in a codebase gets its rules.
-        let context =
-            context.map(|context| crate::codebase_rules::with_codebase_rules_in(context, &cwd));
+        let context = context.map(|context| {
+            crate::codebase_rules::with_codebase_rules_in(context, &cwd, &environment, options.platform)
+        });
         // The opening names this machine's `tod-cli` path; an agent in a
         // sandbox or container has the relay shim on its PATH instead.
-        let context = match &cwd {
-            Workdir::Host(_) => context,
-            Workdir::Container { .. } | Workdir::Sandbox { .. } => {
-                context.map(OpeningContext::adjust_for_remote)
-            }
+        let context = if matches!(&environment, tod_agent::AgentEnvironment::Host) {
+            context
+        } else {
+            context.map(OpeningContext::adjust_for_remote)
         };
         // Last of all, what the protocol puts at the very end of a fresh
         // session's context (a reviewer's assignment), so everything before

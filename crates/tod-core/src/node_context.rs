@@ -25,6 +25,24 @@ use tod_store::outline::{
 };
 use uuid::Uuid;
 
+/// Render the task's own details and any linked Linear issue for an agent.
+/// Reading a task's context works from the last fetched source snapshot.
+pub(crate) fn task_details(conn: &Connection, task: Uuid) -> Result<Option<String>> {
+    let local = NodeRepo::new(conn).get_extra_content(task, tod_store::outline::EXTRA_CONTENT_DETAILS)?;
+    let Some(issue) = tod_store::linear_collection::issue_for_task(conn, task)? else {
+        return Ok(local);
+    };
+    let mut details = local.unwrap_or_default();
+    if !details.trim().is_empty() {
+        details.push_str("\n\n");
+    }
+    write!(details, "### Linked Linear issue {}\n\nURL: {}\nLast updated in Linear: {}\n", issue.identifier, issue.url, issue.updated_at)?;
+    if let Some(description) = issue.description.filter(|body| !body.trim().is_empty()) {
+        write!(details, "\n{description}")?;
+    }
+    Ok(Some(details))
+}
+
 pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -532,6 +550,34 @@ fn render_answers_since(conn: &Connection, node_id: Uuid, since: i64, sending: &
 mod tests {
     use super::*;
     use tod_store::outline::KIND_REQUIREMENT;
+
+    #[test]
+    fn accepted_linear_source_is_available_to_agents_without_copying_task_details() {
+        use tod_store::fleet::FleetMutation;
+        use tod_store::linear::{CollectionIssue, CollectionIssueState};
+        use tod_store::outline::EXTRA_CONTENT_DETAILS;
+
+        let fx = crate::interview::test_support::fixture();
+        let source = CollectionIssue {
+            id: Uuid::new_v4().to_string(),
+            identifier: "ENG-123".into(),
+            title: "Correct the startup command".into(),
+            description: Some("The current command starts a different service.".into()),
+            url: "https://linear.app/example/issue/ENG-123".into(),
+            updated_at: "2026-11-24T18:22:00Z".into(),
+            state: CollectionIssueState { name: "Backlog".into() },
+        };
+        fx.fleet.enqueue(FleetMutation::CacheAssignedLinearIssues {
+            checked_at: 1,
+            issues: vec![source.clone()],
+        }).unwrap();
+        let task = crate::linear_collection::accept(&fx.fleet, &source.id).unwrap();
+        assert_eq!(fx.fleet.get_extra_content(task, EXTRA_CONTENT_DETAILS).unwrap(), None);
+        let rendered = fx.fleet.read(|conn| task_details(conn, task)).unwrap().unwrap();
+        assert!(rendered.contains("Linked Linear issue ENG-123"));
+        assert!(rendered.contains(&source.url));
+        assert!(rendered.contains(source.description.as_deref().unwrap()));
+    }
 
     /// What the user answered a moment ago reaches the agent's next turn, so
     /// it acts on it instead of asking again; what nobody answered does not.

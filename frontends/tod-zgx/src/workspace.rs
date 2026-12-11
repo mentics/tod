@@ -214,10 +214,6 @@ impl Workspace {
 
     #[cfg(feature = "live")]
     pub fn live(records: Vec<Record>, frequency: BTreeMap<String, u32>) -> Self {
-        let collection = records
-            .iter()
-            .find(|record| record.item.kind == Kind::Collection)
-            .map_or_else(String::new, |record| record.item.id.clone());
         let mut workspace = Self {
             records: records.into(),
             demo_collections: BTreeMap::new(),
@@ -227,7 +223,7 @@ impl Workspace {
                 .cloned()
                 .collect(),
             live: true,
-            collection,
+            collection: String::new(),
             cursor: String::new(),
             detail: String::new(),
             selected: BTreeSet::new(),
@@ -235,6 +231,13 @@ impl Workspace {
             message: String::new(),
             frequency,
         };
+        workspace.commands.push(Command {
+            id: "new-linear-collection",
+            label: "New collection",
+            plural: None,
+            aliases: "create Linear",
+            target: Target::Global,
+        });
         if let Some(task) = workspace.visible_tasks().first() {
             workspace.cursor = task.item.id.clone();
             workspace.detail = task.item.id.clone();
@@ -260,6 +263,57 @@ impl Workspace {
             .filter(|record| record.item.kind == Kind::Collection)
     }
 
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+
+    #[cfg(feature = "live")]
+    pub fn register_linear_task(&mut self, id: &str, identifier: String, title: String) {
+        if self
+            .record(id)
+            .is_some_and(|record| record.item.scope.as_ref() == Some(&identifier))
+        {
+            return;
+        }
+        let mut records = self.records.to_vec();
+        if let Some(record) = records.iter_mut().find(|record| record.item.id == id) {
+            record.item.scope = Some(identifier);
+        } else {
+            records.push(Record {
+                item: Item {
+                    id: id.into(),
+                    title,
+                    kind: Kind::Task,
+                    scope: Some(identifier),
+                },
+                outline: None,
+                description: String::new(),
+                status: String::new(),
+            });
+        }
+        self.records = records.into();
+    }
+
+    #[cfg(feature = "live")]
+    pub fn open_linear_task(&mut self, id: String) {
+        self.collection.clear();
+        self.selected.clear();
+        self.cursor = id.clone();
+        self.detail = id;
+    }
+
+    pub fn show_all_tasks(&mut self) {
+        self.collection.clear();
+        self.selected.clear();
+        if let Some(task) = self.visible_tasks().into_iter().next() {
+            self.cursor = task.item.id.clone();
+            self.detail = task.item.id.clone();
+        } else {
+            self.cursor.clear();
+            self.detail.clear();
+        }
+    }
+
     pub fn visible_tasks(&self) -> Vec<Record> {
         let mut records: Vec<_> = self
             .records
@@ -270,7 +324,11 @@ impl Workspace {
             })
             .filter(|record| {
                 if self.live {
-                    record.outline.as_deref() == Some(self.collection.as_str())
+                    if self.collection.is_empty() {
+                        record.item.kind == Kind::Task
+                    } else {
+                        record.outline.as_deref() == Some(self.collection.as_str())
+                    }
                 } else {
                     match self.demo_collections.get(self.collection.as_str()) {
                         Some(Membership::All) => true,
@@ -308,6 +366,7 @@ impl Workspace {
         Palette::new(
             self.records
                 .iter()
+                .filter(|record| !self.live || record.item.kind == Kind::Task)
                 .map(|record| record.item.clone())
                 .chain(extra)
                 .collect(),

@@ -7,12 +7,13 @@ edition = "2024"
 publish = false
 
 [features]
-live = ["dep:tod-store"]
+live = ["dep:tod-agentd-client", "dep:tod-store"]
 agent-socket = ["zgx-script/inspect"]
 
 [dependencies]
 tod-agent = { path = "../../crates/tod-agent" }
 tod-palette = { path = "../../crates/tod-palette" }
+tod-agentd-client = { path = "../../crates/tod-agentd-client", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tod-core = { path = "../../crates/tod-core" }

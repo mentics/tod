@@ -41,6 +41,8 @@ const RESULTS_HEIGHT: f32 = 319.;
 enum Surface {
     Workspace,
     Collections,
+    #[cfg(feature = "live")]
+    LinearCollections,
     Lifecycle,
     Workflows,
     WorkflowRun,
@@ -57,6 +59,8 @@ struct App {
     #[cfg(feature = "live")]
     chat_request: Rc<std::cell::Cell<u64>>,
     collections: Option<collection::Panels>,
+    #[cfg(feature = "live")]
+    linear_collections: Option<collection::linear::Panel>,
     lifecycle: lifecycle::Panel,
     workflow_editor: lifecycle_editor::Editor,
     workflow_runs: workflow_runs::Panel,
@@ -75,6 +79,7 @@ struct App {
     open: Signal<bool>,
     draft: Signal<String>,
     scroll: Signal<f32>,
+    task_scroll: Signal<f32>,
     error: Signal<String>,
     list: Rc<RefCell<Option<NodeHandle>>>,
     input: Rc<RefCell<Option<NodeHandle>>>,
@@ -94,6 +99,12 @@ impl App {
             .collections
             .as_ref()
             .map_or_else(Vec::new, |panels| panels.search_items().collect());
+        #[cfg(feature = "live")]
+        let extra = if let Some(panel) = &self.linear_collections {
+            extra.into_iter().chain(panel.search_items()).collect()
+        } else {
+            extra
+        };
         let context = if self.surface.get() == Surface::Collections {
             self.collections.as_ref().map(|_| Context {
                 focused: Some(collection::ID.into()),
@@ -134,21 +145,18 @@ impl App {
     }
 
     fn show_collections(&self) {
+        #[cfg(feature = "live")]
+        if let Some(panel) = &self.linear_collections {
+            let entering = self.surface.get() != Surface::LinearCollections;
+            self.surface.set(Surface::LinearCollections);
+            if entering {
+                panel.show(self);
+            }
+            return;
+        }
         if let Some(panels) = &self.collections {
             self.surface.set(Surface::Collections);
             panels.focus();
-        }
-        #[cfg(feature = "live")]
-        if let Some(outline) = &self.outline {
-            if outline.ready() {
-                self.surface.set(Surface::Collections);
-                outline.focus();
-            } else if self.surface.get() != Surface::Collections {
-                let id = self
-                    .workspace
-                    .with(|workspace| workspace.collection.clone());
-                self.open_saved_outline(&id);
-            }
         }
     }
 
@@ -383,13 +391,22 @@ impl App {
     }
 
     fn show_workflow_run(&self) {
-        if self.workflow_runs.busy.get() {
-            return;
-        }
         let task = self
             .lifecycle
             .data
             .with(|data| data.node.clone().map(|id| (id, data.title.clone())));
+        self.open_workflow_run(task);
+    }
+
+    #[cfg(feature = "live")]
+    fn show_workflow_run_for_task(&self, task: (String, String)) {
+        self.open_workflow_run(Some(task));
+    }
+
+    fn open_workflow_run(&self, task: Option<(String, String)>) {
+        if self.workflow_runs.busy.get() {
+            return;
+        }
         self.surface.set(Surface::WorkflowRun);
         self.workflow_runs.open(task);
         self.workflow_run_command(workflow_runs::Command::Load);
@@ -403,8 +420,14 @@ impl App {
                 return;
             }
             let panel = self.workflow_runs.clone();
+            panel.command_revision.set(panel.command_revision.get() + 1);
+            let progress = match &command {
+                workflow_runs::Command::PrepareFiles => "Preparing the worktree and its submodules…",
+                workflow_runs::Command::RunAgent(_) => "Starting the runner…",
+                _ => "",
+            };
+            panel.notice.set(progress.into());
             panel.busy.set(true);
-            panel.notice.set(String::new());
             let expected = task.clone();
             let operation = backend.workflow_run(task, title, command);
             self.tasks.spawn(async move {
@@ -432,6 +455,33 @@ impl App {
             return;
         }
         let _ = command;
+    }
+
+    #[cfg(feature = "live")]
+    fn follow_workflow_run(&self) {
+        let Some(backend) = self.backend.clone() else { return };
+        let surface = self.surface.clone();
+        let panel = self.workflow_runs.clone();
+        self.tasks.spawn(async move {
+            loop {
+                zgx::timer::sleep(Duration::from_secs(3)).await;
+                if surface.get() != Surface::WorkflowRun || !panel.follows_progress() {
+                    continue;
+                }
+                let Some((task, title)) = panel.task.get() else { continue };
+                let revision = panel.command_revision.get();
+                let result = backend.workflow_run(task, title, workflow_runs::Command::Load).await;
+                if let Ok(Ok((snapshot, _))) = result
+                    && surface.get() == Surface::WorkflowRun
+                    && panel.command_revision.get() == revision
+                    && panel.follows_progress()
+                    && panel.state.with(|state| *state != snapshot)
+                {
+                    panel.state.set(snapshot);
+                    panel.notice.set(String::new());
+                }
+            }
+        });
     }
 
     fn save_lifecycle_agent(
@@ -550,6 +600,26 @@ impl App {
                     self.open.set(false);
                     self.surface.set(Surface::Collections);
                     panels.open_config();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        #[cfg(feature = "live")]
+        if let Some(panel) = &self.linear_collections {
+            match &effect {
+                Effect::Open(id) if panel.open_saved(id, self) => return,
+                Effect::Run {
+                    command: "new-linear-collection",
+                    ..
+                } => {
+                    let mut workspace = self.workspace.get();
+                    workspace.record_use("new-linear-collection");
+                    self.save_frequency(&mut workspace);
+                    self.workspace.set(workspace);
+                    self.open.set(false);
+                    self.show_collections();
+                    panel.start_new();
                     return;
                 }
                 _ => {}
@@ -748,6 +818,40 @@ impl App {
             Err(error) => context.note = Some(format!("Could not find the working directory. {error}")),
         }
         self.chat.open(context, #[cfg(feature = "live")] Vec::new());
+    }
+
+    #[cfg(feature = "live")]
+    fn open_decision_chat(&self, decision: uuid::Uuid) {
+        let (Some(backend), Some((task, _))) = (&self.backend, self.workflow_runs.task.get()) else {
+            return;
+        };
+        if !self.chat.can_open(&format!("decision:{decision}")) {
+            return;
+        }
+        let request = self.chat_request.get() + 1;
+        self.chat_request.set(request);
+        let operation = backend.load_decision_chat(task.clone(), decision);
+        let app = self.clone();
+        self.tasks.spawn(async move {
+            let result = operation.await;
+            if app.chat_request.get() != request
+                || app.surface.get() != Surface::WorkflowRun
+                || !app.workflow_runs.task.with(|current| {
+                    current.as_ref().is_some_and(|(id, _)| id == &task)
+                })
+            {
+                return;
+            }
+            match result {
+                Ok(Ok((context, previous))) => app.chat.open(context, previous),
+                Ok(Err(error)) => {
+                    app.workflow_runs.notice.set(error);
+                }
+                Err(error) => {
+                    app.workflow_runs.notice.set(format!("Could not open decision chat. {error}"));
+                }
+            }
+        });
     }
 
     fn open_item(&self, id: String) {
@@ -971,7 +1075,7 @@ fn task_list(app: &App) -> View {
     let row_app = app.clone();
     column()
         .id("task-list")
-        .accessible_label("Collection rows")
+        .accessible_label("Task rows")
         .focusable(true)
         .grow()
         .gap(2.)
@@ -985,94 +1089,102 @@ fn task_list(app: &App) -> View {
             mount.replace(Some(node));
         })
         .on_event(move |event| keys.workspace_key(event))
-        .child(switch(
-            move || rows.get(),
-            move |workspace, _| {
-                let mut list = column().gap(3.).w_full();
-                let mut last_group = None;
-                for record in workspace.visible_tasks() {
-                    let id = record.item.id;
-                    if last_group != record.item.scope {
-                        if let Some(group) = &record.item.scope {
-                            list = list.child(
-                                text(group.clone())
-                                    .p(5.)
-                                    .text_size(12.)
-                                    .text_color(rgb(MUTED)),
-                            );
+        .child(
+            scroll(app.task_scroll.clone())
+                .grow()
+                .min_h(0.)
+                .child(switch(
+                    move || rows.get(),
+                    move |workspace, _| {
+                        let mut list = column().gap(3.).w_full();
+                        let mut last_group = None;
+                        let records = workspace.visible_tasks();
+                        if records.is_empty() {
+                            return list.child(text("No tasks in this collection.").p(7.));
                         }
-                        last_group = record.item.scope;
-                    }
-                    let mark_id = id.clone();
-                    let open_id = id.clone();
-                    let explicit_id = id.clone();
-                    let open = row_app.clone();
-                    let mark = row_app.clone();
-                    let actions = row_app.clone();
-                    list = list.child(
-                        row()
-                            .id(format!("task-{id}"))
-                            .h(34.)
-                            .gap(6.)
-                            .px(3.)
-                            .w_full()
-                            .items_center()
-                            .rounded(5.)
-                            .bg(rgb(if workspace.cursor == id {
-                                ACCENT
-                            } else {
-                                PANEL
-                            }))
-                            .on_event(move |event| {
-                                if event.phase != EventPhase::Bubble
-                                    && matches!(
-                                        event.event,
-                                        InputEvent::PointerDown {
-                                            button: PointerButton::Secondary,
-                                            ..
-                                        }
-                                    )
-                                {
-                                    actions.open(Some(&explicit_id), true);
-                                    event.prevent_default();
-                                    event.stop_propagation();
+                        for record in records {
+                            let id = record.item.id;
+                            if !workspace.is_live() && last_group != record.item.scope {
+                                if let Some(group) = &record.item.scope {
+                                    list = list.child(
+                                        text(group.clone())
+                                            .p(5.)
+                                            .text_size(12.)
+                                            .text_color(rgb(MUTED)),
+                                    );
                                 }
-                            })
-                            .child(
-                                control(if workspace.selected.contains(&id) {
-                                    "☑"
-                                } else {
-                                    "☐"
+                                last_group = record.item.scope;
+                            }
+                            let mark_id = id.clone();
+                            let open_id = id.clone();
+                            let explicit_id = id.clone();
+                            let open = row_app.clone();
+                            let mark = row_app.clone();
+                            let actions = row_app.clone();
+                            let active = workspace.cursor == id;
+                            let mut row = row()
+                                .id(format!("task-{id}"))
+                                .h(34.)
+                                .gap(6.)
+                                .px(3.)
+                                .w_full()
+                                .items_center()
+                                .rounded(5.)
+                                .bg(rgb(if active { ACCENT } else { PANEL }))
+                                .on_event(move |event| {
+                                    if event.phase != EventPhase::Bubble
+                                        && matches!(
+                                            event.event,
+                                            InputEvent::PointerDown {
+                                                button: PointerButton::Secondary,
+                                                ..
+                                            }
+                                        )
+                                    {
+                                        actions.open(Some(&explicit_id), true);
+                                        event.prevent_default();
+                                        event.stop_propagation();
+                                    }
                                 })
-                                .id(format!("mark-{id}"))
-                                .accessible_label(format!("Mark {}", record.item.title))
-                                .on_click(move || {
-                                    mark.workspace
-                                        .update(|workspace| workspace.toggle_mark(&mark_id));
-                                    mark.focus_list();
-                                }),
-                            )
-                            .child(
-                                button()
-                                    .grow()
-                                    .id(format!("open-{id}"))
-                                    .h(30.)
-                                    .child(text(record.item.title))
-                                    .on_click(move || open.open_item(open_id.clone())),
-                            )
-                            .child(text(record.status).text_size(12.).text_color(rgb(MUTED))),
-                    );
-                }
-                if list_is_empty(&workspace) {
-                    list = list.child(text("No tasks in this collection.").p(7.));
-                }
-                list
-            },
-        ))
-}
-
-fn list_is_empty(workspace: &Workspace) -> bool {
-    workspace.visible_tasks().is_empty()
+                                .child(
+                                    control(if workspace.selected.contains(&id) {
+                                        "☑"
+                                    } else {
+                                        "☐"
+                                    })
+                                    .id(format!("mark-{id}"))
+                                    .accessible_label(format!("Mark {}", record.item.title))
+                                    .on_click(move || {
+                                        mark.workspace
+                                            .update(|workspace| workspace.toggle_mark(&mark_id));
+                                        mark.focus_list();
+                                    }),
+                                )
+                                .child(
+                                    button()
+                                        .grow()
+                                        .id(format!("open-{id}"))
+                                        .h(30.)
+                                        .child(text(record.item.title))
+                                        .on_click(move || open.open_item(open_id.clone())),
+                                )
+                                .child(text(record.status).text_size(12.).text_color(rgb(MUTED)));
+                            if active && workspace.is_live() {
+                                row = row.on_mount(|node| {
+                                    let later = node.clone();
+                                    node.after_layout(move || {
+                                        later.scroll_into_view(
+                                            zgx::compose::ScrollIntoView::default(),
+                                        );
+                                    });
+                                });
+                            }
+                            list = list.child(row);
+                        }
+                        list
+                    },
+                )),
+        )
 }
 
 fn workspace_view(app: &App) -> View {
@@ -1082,14 +1194,27 @@ fn workspace_view(app: &App) -> View {
     let detail_app = app.clone();
     column().id("task-workspace").w_full().h_full().gap(14.)
         .child(switch(move || chips.get(), move |workspace, _| {
-            row().gap(6.).children(workspace.collections().map(|record| {
+            let chips = row().gap(6.);
+            if workspace.is_live() {
+                let app = chip_app.clone();
+                return chips.child(
+                    control("All tasks")
+                        .id("all-live-tasks")
+                        .bg(rgb(if workspace.collection.is_empty() { ACCENT } else { PANEL }))
+                        .on_click(move || {
+                            app.workspace.update(Workspace::show_all_tasks);
+                            app.focus_list();
+                        }),
+                );
+            }
+            chips.children(workspace.collections().map(|record| {
                 let id = record.item.id.clone();
                 let app = chip_app.clone();
                 control(record.item.title.clone()).bg(rgb(if workspace.collection == id { ACCENT } else { PANEL }))
                     .on_click(move || app.open_item(id.clone()))
             }))
         }))
-        .child(row().gap(18.).grow()
+        .child(row().gap(18.).grow().min_h(0.)
             .child(task_list(app))
             .child(switch(move || detail.get(), move |workspace, _| {
                 let (title, body) = if workspace.detail == "shortcuts" {
@@ -1146,11 +1271,11 @@ fn surface_tabs(app: &App) -> View {
             control("Collection panels")
                 .id("show-collections")
                 .reactive_style(move || {
-                    Styles::new().bg(rgb(if active_collections.get() == Surface::Collections {
-                        ACCENT
-                    } else {
-                        PANEL
-                    }))
+                    let active = active_collections.get();
+                    let selected = active == Surface::Collections;
+                    #[cfg(feature = "live")]
+                    let selected = selected || active == Surface::LinearCollections;
+                    Styles::new().bg(rgb(if selected { ACCENT } else { PANEL }))
                 })
                 .on_click(move || collections.show_collections()),
         )
@@ -1163,16 +1288,24 @@ fn mount(
     usage_path: Option<PathBuf>,
     collection_data: Option<&collection::Data>,
     #[cfg(feature = "live")] backend: Option<live::Backend>,
+    #[cfg(feature = "live")] collection_state: Option<PathBuf>,
 ) -> (App, ViewHandle) {
     #[cfg(feature = "live")]
     let outline = (backend.is_some() && workspace.collections().next().is_some())
         .then(|| collection::OutlinePanel::new(cx));
+    #[cfg(feature = "live")]
+    let linear_collections = backend.as_ref().map(|backend| {
+        let path = collection_state.unwrap_or_else(|| backend.linear_collection_path());
+        collection::linear::Panel::new(cx, path)
+    });
     let app = App {
         chat,
         #[cfg(feature = "live")]
         chat_request: Default::default(),
         workspace: cx.ui.signal(workspace),
         collections: collection_data.map(|data| collection::Panels::new(cx, data)),
+        #[cfg(feature = "live")]
+        linear_collections,
         lifecycle: lifecycle::Panel::new(cx),
         workflow_editor: lifecycle_editor::Editor::new(cx),
         workflow_runs: workflow_runs::Panel::new(cx),
@@ -1191,6 +1324,7 @@ fn mount(
         open: cx.ui.signal(false),
         draft: cx.ui.signal(String::new()),
         scroll: cx.ui.signal(0.),
+        task_scroll: cx.ui.signal(0.),
         error: cx.ui.signal(String::new()),
         list: Default::default(),
         input: Default::default(),
@@ -1200,6 +1334,8 @@ fn mount(
         #[cfg(feature = "live")]
         tasks: cx.tasks.clone(),
     };
+    #[cfg(feature = "live")]
+    app.follow_workflow_run();
     app.workflow_editor
         .set_starter(tod_core::lifecycle::workflow::builtin::review_workflow());
     let workflow_surface = app.surface.clone();
@@ -1238,6 +1374,14 @@ fn mount(
         );
     #[cfg(feature = "live")]
     {
+        if let Some(linear) = &app.linear_collections {
+            let active = app.surface.clone();
+            screens = screens.child(
+                linear
+                    .view(&app)
+                    .reactive_style(move || surface_style(&active, Surface::LinearCollections)),
+            );
+        }
         let actions = app.clone();
         let back = app.clone();
         let active = app.surface.clone();
@@ -1290,6 +1434,13 @@ fn mount(
             collection_screen
                 .reactive_style(move || surface_style(&collections_screen, Surface::Collections)),
         );
+    }
+    #[cfg(feature = "live")]
+    let has_collection_screen =
+        app.collections.is_some() || app.outline.is_some() || app.linear_collections.is_some();
+    #[cfg(not(feature = "live"))]
+    let has_collection_screen = app.collections.is_some();
+    if has_collection_screen {
         header = header.child(surface_tabs(&app));
     } else {
         let tasks = app.clone();
@@ -1476,7 +1627,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let demo = workspace.label() == "Command palette demo";
     let collection_data = demo
-        .then(|| collection::Data::load(collection_state, smoke))
+        .then(|| collection::Data::load(collection_state.clone(), smoke))
         .transpose()?;
     #[cfg(feature = "agent-socket")]
     let socket = zgx_script::inspect::asked();
@@ -1522,6 +1673,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 collection_data.as_ref(),
                 #[cfg(feature = "live")]
                 backend.clone(),
+                #[cfg(feature = "live")]
+                collection_state.clone(),
             );
             #[cfg(feature = "agent-socket")]
             if socket && let Err(error) = start_socket(cx, view.clone()) {
