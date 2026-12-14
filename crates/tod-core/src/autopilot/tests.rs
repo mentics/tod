@@ -6389,6 +6389,25 @@ fn a_failed_download_is_rerun_by_tod_with_no_agent_turn() {
     assert!(pending_requests(&fx).is_empty());
 }
 
+/// Gap 159: a missing mirrored container image is the registry's state, so tod
+/// reruns the job with no agent turn and files no request; its rerun settles
+/// for longer than a lost job's so the mirror can publish.
+#[test]
+fn a_missing_container_image_is_rerun_by_tod_with_no_agent_turn_and_no_request() {
+    let (fx, feed, mut agent, _) = failing_check_node(false);
+    *feed.infra.lock().unwrap() = Some(tod_store::github::InfraFailure {
+        check: "terraform".into(),
+        job_id: 4242,
+        kind: tod_store::github::IMAGE_PULL_KIND.into(),
+    });
+    *feed.rerun_result.lock().unwrap() = Some(true);
+    run_babysitter(&fx, &mut agent);
+    assert_eq!(agent.turns, 0);
+    assert_eq!(*feed.reruns.lock().unwrap(), vec![4242]);
+    assert!(pending_requests(&fx).is_empty());
+    assert!(unrelated_decisions(&fx).is_empty());
+}
+
 /// Design 4.2.1: a cancelled job is rerun whatever else is failing, bounded by
 /// `max_infra_reruns`, and the other failure goes its usual way to the agent.
 #[test]

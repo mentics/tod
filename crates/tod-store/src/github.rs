@@ -625,7 +625,39 @@ pub fn infra_kind(conclusion: &str, annotation_text: &str) -> Option<&'static st
     if TRANSIENT_DOWNLOAD.iter().any(|p| lower.contains(p)) || has_http_5xx_fetch_error(&lower) {
         return Some("download failed");
     }
+    // A container image that could not be pulled (gap 159: "manifest for
+    // <ecr>/postgres/postgres:18.3 not found" while the prerequisite PR that
+    // mirrors the image had not merged yet). The registry's or the mirror's
+    // state, never the change's verdict; a rerun after a wait is the answer.
+    const IMAGE_PULL: &[&str] = &[
+        "manifest unknown",
+        "failed to pull image",
+        "error response from daemon: pull access denied",
+        "pull access denied for",
+        "no basic auth credentials",
+        "toomanyrequests",
+        "imagepullbackoff",
+        "errimagepull",
+    ];
+    if IMAGE_PULL.iter().any(|p| lower.contains(p)) || has_manifest_not_found(&lower) {
+        return Some(IMAGE_PULL_KIND);
+    }
     None
+}
+
+/// The kind [`infra_kind`] gives a container image that could not be pulled;
+/// its reruns wait longer ([`infra_settle_ms`]) so a mirror can publish.
+pub const IMAGE_PULL_KIND: &str = "image pull failed";
+
+/// How long after a rerun of this kind the next one may start, ms: two
+/// minutes for a lost job, ten for an image that may still be mirrored.
+pub fn infra_settle_ms(kind: &str) -> i64 {
+    if kind == IMAGE_PULL_KIND { 600_000 } else { 120_000 }
+}
+
+/// `manifest for <image> not found` (docker's and containerd's words).
+fn has_manifest_not_found(lower: &str) -> bool {
+    lower.lines().any(|l| l.contains("manifest for ") && l.contains("not found"))
 }
 
 /// `the requested url returned error: 502` (git and curl's words for a 5xx).
@@ -4294,6 +4326,16 @@ mod tests {
         assert_eq!(infra_kind("failure", "curl: (6) Could not resolve host: github.com"), Some("download failed"));
         assert_eq!(infra_kind("failure", "fatal: The requested URL returned error: 503"), Some("download failed"));
         assert_eq!(infra_kind("failure", "The requested URL returned error: 404"), None);
+    }
+
+    /// Gap 159: a missing mirrored image is the registry's state, not the change's.
+    #[test]
+    fn a_missing_container_image_is_the_infrastructures() {
+        let log = "Error response from daemon: manifest for 123.dkr.ecr.us-east-1.amazonaws.com/postgres/postgres:18.3 not found: manifest unknown: Requested image not found\n##[error]Process completed with exit code 1.";
+        assert_eq!(infra_kind("failure", log), Some(IMAGE_PULL_KIND));
+        assert_eq!(infra_kind("failure", "manifest for x/y:1 not found"), Some(IMAGE_PULL_KIND));
+        assert_eq!(infra_kind("failure", "Error: expected manifest.json not found in package"), None);
+        assert!(infra_settle_ms(IMAGE_PULL_KIND) > infra_settle_ms("cancelled"));
     }
 
     #[test]

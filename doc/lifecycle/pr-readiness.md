@@ -702,7 +702,11 @@ tod handles them before any agent turn (`Autopilot::rerun_infra_failures`,
   out, or lost its runner ("The runner has received a shutdown signal", "lost
   communication with the server", "runner ... offline"), or whose failing
   step's log (or annotations) shows a transient download or network error
-  rather than a verdict (git-lfs "Error downloading object" / "smudge filter
+  rather than a verdict, or a container image that could not be pulled
+  ("manifest for ... not found", `manifest unknown`, `pull access denied`; kind
+  `image pull failed`, gap 159: the prerequisite PR that mirrors the image had
+  not merged yet; its reruns are spaced ten minutes apart, `infra_settle_ms`,
+  so a mirror can publish) (git-lfs "Error downloading object" / "smudge filter
   lfs failed", "Could not resolve host", "Connection reset by peer", "RPC
   failed; curl", "The requested URL returned error: 5xx"; kind `download
   failed`, gap 124: "Fetch the live tip of the base branch" failed twice on
