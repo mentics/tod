@@ -454,6 +454,23 @@ pub struct ToastGate {
     seen: std::collections::HashMap<(&'static str, String), std::time::Instant>,
 }
 
+/// The toast's words for a logged message: its first line, and for a failure
+/// that carries causes (`cloud_jobs::describe`: a title, then each cause, then
+/// what to do) the first cause too, since the title alone ("Reset environment
+/// failed") names nothing; the rest is in the task panel and the log.
+pub fn toast_summary(message: &str) -> String {
+    let mut lines = message.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or("").to_string();
+    match lines.next() {
+        Some(cause) => {
+            let more = lines.next().is_some();
+            let cause: String = cause.chars().take(160).collect();
+            format!("{first}: {cause}{}", if more { " (more in the log panel)" } else { "" })
+        }
+        None => first,
+    }
+}
+
 impl ToastGate {
     /// Toast texts for `entries` (new errors, oldest first), at time `now`.
     pub fn texts(&mut self, entries: &[LogEntry], now: std::time::Instant) -> Vec<String> {
@@ -477,7 +494,7 @@ impl ToastGate {
             .map(|key| {
                 let n = counts[&key];
                 self.seen.insert(key.clone(), now);
-                let first_line = key.1.lines().next().unwrap_or("").to_string();
+                let first_line = toast_summary(&key.1);
                 if n > 1 {
                     format!("{}: {first_line} (×{n})", key.0)
                 } else {
@@ -620,6 +637,15 @@ mod tests {
         assert!(mine[0].message.starts_with("careful") && mine[0].message.contains("node=3"));
         assert_eq!(mine[1].level, Level3::Error);
         assert_eq!(mine[1].message, "broke");
+    }
+
+    #[test]
+    fn toast_summary_names_the_cause_of_a_multi_line_failure() {
+        let msg = "cloud: Reset environment failed\nthe relay did not answer\nWhat to do: try again.";
+        let text = toast_summary(msg);
+        assert!(text.contains("Reset environment failed: the relay did not answer"), "{text}");
+        assert!(text.contains("more in the log panel"), "{text}");
+        assert_eq!(toast_summary("boom"), "boom");
     }
 
     #[test]

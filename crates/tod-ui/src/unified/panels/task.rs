@@ -298,6 +298,13 @@ fn reason_lines(text: &str) -> usize {
     text.lines().map(|line| line.chars().count().div_ceil(REASON_WRAP_COLUMNS).max(1)).sum()
 }
 
+/// The rows of a multi-line runner note: a failure's title, then each cause
+/// and what to do (`tod_core::cloud_jobs::describe`), empty lines dropped.
+/// Every row is shown (selectable), so no cause stays only in the log.
+fn note_rows(note: &str) -> Vec<&str> {
+    note.lines().filter(|l| !l.trim().is_empty()).collect()
+}
+
 pub struct TaskPanel {
     node_id: Uuid,
     fleet: Arc<FleetStore>,
@@ -1841,7 +1848,7 @@ impl TaskPanel {
             // text; a one-line note stays on the runner line.
             if note.contains('\n') {
                 let mut block = div().w_full().flex().flex_col().gap_1();
-                for (i, text) in note.lines().filter(|l| !l.trim().is_empty()).enumerate() {
+                for (i, text) in note_rows(&note).into_iter().enumerate() {
                     let id = SharedString::from(format!("unified-task-runner-note-{i}"));
                     let row = div().w_full().pl(gpui::px(if i == 0 { 0. } else { 12. }));
                     let row = match (failed, i) {
@@ -2472,6 +2479,25 @@ mod tests {
             let note = view.runner.cloud_note.clone().unwrap_or_default();
             assert!(note.contains("Could not migrate to elsewhere"), "{note}");
             assert!(view.runner.cloud_failed);
+        });
+    }
+
+    /// A failed Reset environment reaches the panel with its cause and what to
+    /// do, not only the title (gap 192).
+    #[gpui::test]
+    fn failed_reset_environment_keeps_its_cause_and_what_to_do(cx: &mut gpui::TestAppContext) {
+        let (_fixture, view, cx) = supervised_panel(cx);
+        let err = anyhow::anyhow!("relay did not answer on port 8080").context("set the sandbox up again");
+        let msg = tod_core::cloud_jobs::describe("Reset environment failed", &err);
+        let node = view.read_with(cx, |view, _| view.node_id);
+        view.update(cx, |view, cx| view.on_cloud_update(node, CloudUpdate::failed(msg), cx));
+        view.read_with(cx, |view, _| {
+            assert!(view.runner.cloud_failed);
+            let note = view.runner.cloud_note.clone().unwrap_or_default();
+            let rows = note_rows(&note);
+            assert_eq!(rows[0], "Reset environment failed");
+            assert!(rows.iter().any(|r| r.contains("relay did not answer on port 8080")), "{rows:?}");
+            assert!(rows.iter().any(|r| r.starts_with("What to do:")), "{rows:?}");
         });
     }
 

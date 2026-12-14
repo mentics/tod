@@ -280,7 +280,8 @@ impl ListDelegate for TaskListDelegate {
                         .child(label),
                 );
             return Some(
-                ListItem::new(("task-row", ix.row))
+                ListItem::new(group_row_id(&item))
+                    .aria_label(group_label(&state))
                     .selected(selected)
                     .h(TREE_ROW_HEIGHT)
                     .child(row),
@@ -859,7 +860,9 @@ impl ListDelegate for TaskListDelegate {
             .when_some(menu_at, |el, (at, menu)| el.child(popup_at(at, menu)));
 
         Some(
-            ListItem::new(("task-row", ix.row))
+            ListItem::new(row_element_id(&item))
+                .role(gpui::accesskit::Role::TreeItem)
+                .aria_label(row_label(&item))
                 .selected(selected)
                 .h(TREE_ROW_HEIGHT)
                 .child(row_content),
@@ -881,6 +884,30 @@ impl ListDelegate for TaskListDelegate {
         _window: &mut Window,
         _cx: &mut Context<ListState<Self>>,
     ) {
+    }
+}
+
+/// The element id of a node's row: keyed by the node's id, never its
+/// position, so a control-socket selector (`#task-row-<node id>`) still finds
+/// the row after the tree scrolls, filters or reorders. (The wrapper the list
+/// component puts around it, `list-item-IndexPath(..)`, is positional; the
+/// path suffix `#task-row-<id>` matches through it.)
+pub(crate) fn row_element_id(item: &TaskItem) -> SharedString {
+    SharedString::from(format!("task-row-{}", item.id))
+}
+
+/// The element id of a lifecycle group header row, keyed by its group.
+fn group_row_id(item: &TaskItem) -> SharedString {
+    SharedString::from(format!("task-group-{}", item.id))
+}
+
+/// What the accessibility tree (and `tree --label`) calls a node's row: its
+/// ticket, then its title.
+pub(crate) fn row_label(item: &TaskItem) -> String {
+    let title = if item.title.is_empty() { "(new item)" } else { item.title.as_str() };
+    match item.ticket_id.as_deref().filter(|t| !t.is_empty()) {
+        Some(ticket) => format!("{ticket} {title}"),
+        None => title.to_string(),
     }
 }
 
@@ -1382,5 +1409,23 @@ mod hover_tests {
             pr_lines(&prs),
             ["acme/widgets#1: draft", "acme/widgets#3: merged"]
         );
+    }
+
+    #[test]
+    fn row_id_follows_the_node_and_label_is_ticket_then_title() {
+        let mut item = crate::views::task_list::fixtures::large_fixture_set(1)[0].clone();
+        item.id = "0190aaaa-0000-7000-8000-000000000001".into();
+        item.ticket_id = Some("COF-12".into());
+        item.title = "Fix the bom import".into();
+        assert_eq!(row_element_id(&item).as_ref(), "task-row-0190aaaa-0000-7000-8000-000000000001");
+        assert_eq!(row_label(&item), "COF-12 Fix the bom import");
+        // The same node keeps its id wherever it sits in the list.
+        let mut moved = item.clone();
+        moved.depth += 3;
+        assert_eq!(row_element_id(&moved), row_element_id(&item));
+        item.ticket_id = None;
+        assert_eq!(row_label(&item), "Fix the bom import");
+        item.title.clear();
+        assert_eq!(row_label(&item), "(new item)");
     }
 }
