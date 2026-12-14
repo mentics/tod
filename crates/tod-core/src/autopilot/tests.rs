@@ -3239,6 +3239,22 @@ fn a_run_that_makes_progress_never_hits_the_cycle_limit() {
     }
 }
 
+/// Gap 202: a stop line pasted a ~3000-character obligation whole.
+#[test]
+fn a_looping_stop_names_a_long_obligation_by_short_id_and_first_words() {
+    let body = "Before merge, replay branch code read-only against a bounded sample ".repeat(60);
+    let id = "3a94eaa3-1111-4222-8333-444455556666".to_string();
+    let mut loops = LoopCounters::default();
+    let mut stop = None;
+    for _ in 0..CYCLE_LIMIT {
+        stop = cycle_stop(&mut loops, "verifying", &[(id.clone(), body.clone())]);
+    }
+    let text = stop.expect("looped").describe();
+    assert!(text.contains("[3a94eaa3] Before merge, replay"), "{text}");
+    assert!(text.chars().count() < 400, "{} chars", text.chars().count());
+    assert!(text.contains('\u{2026}'));
+}
+
 #[test]
 fn looping_is_stated_in_plain_words_and_is_on_you_as_stopped() {
     let reason = NeedsHuman::Looping { what: "it must keep the cache warm".into(), times: 3 };

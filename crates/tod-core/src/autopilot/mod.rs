@@ -599,14 +599,46 @@ impl NeedsHuman {
 fn cycle_stop(loops: &mut LoopCounters, state: &str, failing: &[(String, String)]) -> Option<NeedsHuman> {
     let ids: Vec<String> = failing.iter().map(|(id, _)| id.clone()).collect();
     loops.keep_only(state, &ids);
-    let mut worst: Option<(&str, u32)> = None;
+    let mut worst: Option<(&str, &str, u32)> = None;
     for (id, what) in failing {
         let times = loops.note(state, id);
-        if times >= CYCLE_LIMIT && worst.is_none_or(|(_, t)| times > t) {
-            worst = Some((what.as_str(), times));
+        if times >= CYCLE_LIMIT && worst.is_none_or(|(_, _, t)| times > t) {
+            worst = Some((id.as_str(), what.as_str(), times));
         }
     }
-    worst.map(|(what, times)| NeedsHuman::Looping { what: what.trim().to_string(), times })
+    worst.map(|(id, what, times)| NeedsHuman::Looping { what: brief_problem(id, what), times })
+}
+
+/// Longest a problem's own words run in a stop line.
+const BRIEF_PROBLEM_CHARS: usize = 120;
+
+/// A problem named for a status line: its short id (when the key is an id
+/// rather than the words themselves) and its first words, never the whole
+/// text (an obligation can run to thousands of characters). The full text
+/// stays on the obligation.
+fn brief_problem(id: &str, what: &str) -> String {
+    let what = what.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut shown = String::new();
+    for word in what.split(' ') {
+        let next = if shown.is_empty() { word.len() } else { shown.len() + 1 + word.len() };
+        if next > BRIEF_PROBLEM_CHARS && !shown.is_empty() {
+            shown.push('\u{2026}');
+            break;
+        }
+        if !shown.is_empty() {
+            shown.push(' ');
+        }
+        shown.push_str(word);
+    }
+    if shown.chars().count() > BRIEF_PROBLEM_CHARS + 1 {
+        shown = shown.chars().take(BRIEF_PROBLEM_CHARS).collect::<String>() + "\u{2026}";
+    }
+    if id != what && !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        let short: String = id.chars().take(8).collect();
+        format!("[{short}] {shown}")
+    } else {
+        shown
+    }
 }
 
 /// A step's recorded name ([`step_name`], or a protocol's) in words for the user.
