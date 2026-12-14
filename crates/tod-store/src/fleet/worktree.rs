@@ -950,6 +950,112 @@ pub fn reattach_detached_head(worktree: &Workdir, branch: &str) -> Result<()> {
     )
 }
 
+/// Gap 199: a node's worktree on a detached HEAD **with uncommitted changes**
+/// (a pool repair or a Treehouse take-back left it on origin's head while the
+/// node's files stayed) is put back on the node's `branch` without losing any
+/// of them. Does nothing on a branch, on a clean tree (see
+/// [`reattach_detached_head`]), when the branch is not in the repository, or
+/// when another worktree holds it. Otherwise:
+///
+/// 1. The work (tracked, staged and untracked files; not ignored ones) is saved
+///    first as a commit under `refs/tod/rescue/<branch>/<time>`, made with a
+///    temporary index, so nothing below can lose it.
+/// 2. If the files are closer to the branch's tip than to HEAD (fewer paths
+///    differ), they are the branch's work and HEAD only names the wrong
+///    commit: HEAD is pointed at the branch and the index rebuilt (a mixed
+///    reset touches no file), so `status` shows only what is truly uncommitted.
+/// 3. Otherwise the work was made on HEAD: `git switch` carries it when it
+///    applies. When it does not, an error names the files, the rescue ref and
+///    the choices; nothing was changed.
+///
+/// Returns what was done, for the node's Activity.
+pub fn reattach_dirty_detached_head(worktree: &Workdir, branch: &str) -> Result<Option<String>> {
+    if branch.is_empty() || current_branch(worktree).is_some() || !branch_exists(worktree, branch) {
+        return Ok(None);
+    }
+    let status = run_git(worktree, &["status", "--porcelain", "--ignore-submodules=all"])?;
+    let files: Vec<String> =
+        status
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| !l.is_empty())
+            .map(|l| l.split_once(' ').map_or(l, |(_, path)| path.trim_start()).to_string())
+            .collect();
+    if files.is_empty() {
+        return Ok(None);
+    }
+    // Another worktree on the branch is a duplicate lease (gap 180), settled by its own rule.
+    if let Some(other) = worktree_holding_branch(worktree, branch)?
+        && !other.same_location(worktree)
+    {
+        return Ok(None);
+    }
+    let head = run_git(worktree, &["rev-parse", "HEAD"])?;
+    let short = |sha: &str| sha.chars().take(9).collect::<String>();
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let rescue_ref = format!("refs/tod/rescue/{branch}/{stamp}");
+    let out = worktree.output("sh", &["-c", RESCUE_WORK_SH, "sh", &rescue_ref, branch])?;
+    if !out.status.success() {
+        bail!(
+            "its checkout is on a detached HEAD ({}) with {} uncommitted file(s) and their copy could not be saved, so nothing was moved: {}{}",
+            short(&head),
+            files.len(),
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let rescue = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let differing = |base: &str| -> Result<usize> {
+        Ok(run_git(worktree, &["diff-tree", "-r", "--name-only", base, &rescue])?.lines().filter(|l| !l.is_empty()).count())
+    };
+    let from_head = differing("HEAD")?;
+    let from_tip = differing(&format!("refs/heads/{branch}"))?;
+    if from_tip < from_head {
+        run_git(worktree, &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])
+            .with_context(|| format!("point the detached HEAD ({}) at {branch}", short(&head)))?;
+        run_git(worktree, &["reset", "-q"]).with_context(|| format!("rebuild the index on {branch}"))?;
+        return Ok(Some(format!(
+            "{worktree}: on a detached HEAD ({}) with {} uncommitted file(s) that match {branch} ({from_tip} path(s) differ) better than {} ({from_head}); it is back on {branch} with every file as it was. A copy of the work is {rescue_ref}",
+            short(&head),
+            files.len(),
+            short(&head),
+        )));
+    }
+    let switched = worktree.git_output(&["switch", "-q", branch])?;
+    if switched.status.success() {
+        return Ok(Some(format!(
+            "{worktree}: on a detached HEAD ({}) with {} uncommitted file(s); `git switch {branch}` carried them over. A copy of the work is {rescue_ref}",
+            short(&head),
+            files.len(),
+        )));
+    }
+    let shown: Vec<&str> = files.iter().map(String::as_str).take(12).collect();
+    bail!(
+        "its checkout is on a detached HEAD ({}) with {} uncommitted file(s) that were made on it, not on {branch}, and they do not apply there ({}): {}{}. Nothing was changed, and a copy of the work is {rescue_ref}. Commit them, discard them, or open a shell in the worktree (the Files impact dialog offers Commit, Discard and Shell), then resume",
+        short(&head),
+        files.len(),
+        String::from_utf8_lossy(&switched.stderr).trim().lines().next().unwrap_or(""),
+        shown.join(", "),
+        if files.len() > shown.len() { ", ..." } else { "" }
+    )
+}
+
+/// Saves the working tree (tracked and untracked, not ignored files) as a
+/// commit on top of HEAD under ref `$1`, through a temporary index, so HEAD, the
+/// real index and every file stay as they are. Prints the commit.
+const RESCUE_WORK_SH: &str = r#"set -eu
+idx="$(git -c safe.directory='*' rev-parse --git-dir)/tod-rescue-index"
+rm -f "$idx"
+export GIT_INDEX_FILE="$idx"
+trap 'rm -f "$idx"' EXIT
+git -c safe.directory='*' read-tree HEAD
+git -c safe.directory='*' add -A
+tree=$(git -c safe.directory='*' write-tree)
+commit=$(git -c safe.directory='*' -c user.name=tod -c user.email=tod@localhost commit-tree "$tree" -p HEAD -m "tod: uncommitted work saved before moving a detached HEAD onto $2")
+git -c safe.directory='*' update-ref "$1" "$commit"
+printf '%s' "$commit"
+"#;
+
 /// Undo [`branch_submodules`] where it was not needed: a submodule still on
 /// the `branch` this app created, at the commit it started from, with nothing
 /// uncommitted, goes back to a detached HEAD and the branch is deleted.
@@ -1290,7 +1396,14 @@ fn treehouse_get_lease(
             && let Some(pool) = Path::new(&slot).parent().and_then(Path::parent)
         {
             let pool = pool.to_string_lossy().into_owned();
-            let out = repo.output("sh", &["-c", REPAIR_POOL_SH, "sh", &pool])?;
+            // A leased slot is a node's: registered on origin's head it would
+            // show that node's work as local changes against the wrong commit
+            // (gap 199). Only the slots Treehouse says are free are repaired;
+            // a leased one is mended onto its node's branch by `heal_worktree`.
+            let leased = leased_slot_paths(repo, &pool)?;
+            let mut args = vec!["-c", REPAIR_POOL_SH, "sh", pool.as_str()];
+            args.extend(leased.iter().map(String::as_str));
+            let out = repo.output("sh", &args)?;
             if !out.status.success() {
                 bail!(
                     "treehouse get --lease failed ({slot} already exists) and the pool {pool} could not be repaired: {}",
@@ -1714,16 +1827,29 @@ pub(crate) fn existing_slot_path_for_test(message: &str) -> Option<String> {
 
 /// Registers again every slot `$1/<n>/<repo>` of a Treehouse pool whose `.git`
 /// file names an administrative folder that is gone, on a detached HEAD at
-/// origin's default branch (a slot in the pool is clean; a leased one is
-/// mended with its branch by `heal_worktree`). Files are not touched. Prints
-/// the slots done.
+/// origin's default branch, except the leased slots named by the other
+/// arguments: a slot in the pool is clean, a leased one holds a node's work and
+/// is mended with its branch by `heal_worktree` (gap 199: this once registered
+/// leased slots at origin's head too). Files are not touched. Prints the slots
+/// done.
 const REPAIR_POOL_SH: &str = r#"set -u
-for g in "$1"/*/*/.git; do
+pool="$1"; shift
+for g in "$pool"/*/*/.git; do
   [ -f "$g" ] || continue
   d=$(dirname "$g")
+  # Leased slots ($2...) belong to a node and are never registered here.
+  held=0
+  for l in "$@"; do [ "$l" = "$d" ] && held=1; done
+  [ "$held" = 1 ] && continue
   line=$(sed -n 's/^gitdir: //p' "$g" | head -n 1)
   case "$line" in /*) t="$line" ;; *) t="$d/$line" ;; esac
-  [ -d "$t" ] && continue
+  if [ -d "$t" ]; then
+    claimed=$(head -n 1 "$t/gitdir" 2>/dev/null || true)
+    # Its own registration: nothing to do. Another folder's: make one of its own.
+    if [ -z "$claimed" ] || [ ! -e "$claimed" ] || [ "$claimed" -ef "$g" ]; then continue; fi
+    t="$(dirname "$t")/tod-$(basename "$(dirname "$d")")-$(basename "$d")"
+    printf 'gitdir: %s\n' "$t" > "$d/.git.tod-new" && mv "$d/.git.tod-new" "$g" || exit 1
+  fi
   wt=$(dirname "$t")
   [ "$(basename "$wt")" = worktrees ] || continue
   common=$(dirname "$wt")
@@ -1738,6 +1864,33 @@ for g in "$1"/*/*/.git; do
 done
 "#;
 
+/// The slots (`<pool>/<n>/<repo>`) Treehouse's state under `pool` says are
+/// leased. An unreadable or missing state is an error: without it nothing can
+/// say which slots hold a node's work, and a guess would register one on the
+/// wrong commit (gap 199).
+fn leased_slot_paths(repo: &Workdir, pool: &str) -> Result<Vec<String>> {
+    let state_path = format!("{pool}/treehouse-state.json");
+    let out = repo.output("sh", &["-c", "cat \"$1\"", "sh", &state_path])?;
+    if !out.status.success() {
+        bail!(
+            "cannot tell which slots of {pool} are leased, so none is registered again: {} ({})",
+            String::from_utf8_lossy(&out.stderr).trim(),
+            out.status
+        );
+    }
+    let state: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .with_context(|| format!("Treehouse's state {state_path} is not valid JSON"))?;
+    let entries = state
+        .get("worktrees")
+        .and_then(|w| w.as_array())
+        .with_context(|| format!("Treehouse's state {state_path} has no worktrees list"))?;
+    Ok(entries
+        .iter()
+        .filter(|e| e.get("leased").and_then(|l| l.as_bool()) == Some(true))
+        .filter_map(|e| e.get("path").and_then(|p| p.as_str()).map(str::to_string))
+        .collect())
+}
+
 /// Whether a made worktree's registration is sound (gap 188).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorktreeHealth {
@@ -1747,6 +1900,12 @@ pub enum WorktreeHealth {
     /// that no longer exists, so every git call in it fails ("gitfile does not
     /// point to a valid repository"). The files are intact.
     Dangling { admin: String },
+    /// Its `.git` file names a registration that exists but belongs to another
+    /// folder (the registration's own `gitdir` names a different, existing
+    /// path), so two folders share one registration and git reads the other's
+    /// HEAD and index here (gap 200). Never repaired with `git worktree repair`,
+    /// which would take the registration from its owner.
+    CrossWired { admin: String },
     /// Git reads it but HEAD names no commit (the branch it is on is gone:
     /// "ambiguous argument 'HEAD': unknown revision"). `head_ref` is the ref
     /// HEAD names, when it names one.
@@ -1755,6 +1914,7 @@ pub enum WorktreeHealth {
 
 /// Exit codes of [`HEALTH_SH`].
 const HEALTH_DANGLING: i32 = 10;
+const HEALTH_CROSS_WIRED: i32 = 11;
 const HEALTH_HEAD_UNRESOLVABLE: i32 = 12;
 
 /// Run in the worktree's directory. Prints what the exit code needs.
@@ -1763,6 +1923,8 @@ if [ -f .git ]; then
   line=$(sed -n 's/^gitdir: //p' .git | head -n 1)
   case "$line" in /*) t="$line" ;; *) t="$PWD/$line" ;; esac
   if [ ! -d "$t" ]; then printf '%s' "$t"; exit 10; fi
+  claimed=$(head -n 1 "$t/gitdir" 2>/dev/null || true)
+  if [ -n "$claimed" ] && [ -e "$claimed" ] && [ ! "$claimed" -ef "$PWD/.git" ]; then printf '%s' "$t"; exit 11; fi
 fi
 git -c safe.directory='*' rev-parse --git-dir >/dev/null 2>&1 || exit 0
 if ! git -c safe.directory='*' rev-parse --verify -q HEAD >/dev/null 2>&1; then
@@ -1786,6 +1948,12 @@ wt=$(dirname "$t")
 common=$(dirname "$wt")
 [ -f "$common/HEAD" ] || fail "$common is not a git directory"
 [ -n "$branch" ] || fail "the node has no branch"
+if [ "${4:-}" = cross ]; then
+  # The registration named is another folder's: make one of its own and point
+  # this folder's .git at it.
+  t="$wt/tod-$(basename "$(dirname "$dir")")-$(basename "$dir")"
+  printf 'gitdir: %s\n' "$t" > "$dir/.git.tod-new" && mv "$dir/.git.tod-new" "$dir/.git" || fail "cannot rewrite $dir/.git"
+fi
 git -c safe.directory='*' --git-dir="$common" rev-parse --verify -q "refs/heads/$branch" >/dev/null || fail "branch $branch is not in $common"
 if git -c safe.directory='*' --git-dir="$common" worktree list --porcelain | grep -qx "branch refs/heads/$branch"; then
   fail "branch $branch is checked out in another worktree"
@@ -1821,6 +1989,7 @@ pub fn worktree_health(worktree: &Workdir) -> Result<WorktreeHealth> {
     match out.status.code() {
         Some(0) => Ok(WorktreeHealth::Sound),
         Some(HEALTH_DANGLING) => Ok(WorktreeHealth::Dangling { admin: stdout }),
+        Some(HEALTH_CROSS_WIRED) => Ok(WorktreeHealth::CrossWired { admin: stdout }),
         Some(HEALTH_HEAD_UNRESOLVABLE) => Ok(WorktreeHealth::HeadUnresolvable { head_ref: stdout }),
         _ => bail!(
             "look at the registration of {worktree} failed ({}): {}",
@@ -1846,6 +2015,9 @@ pub fn heal_worktree(repo: Option<&Workdir>, worktree: &Workdir, branch: Option<
         WorktreeHealth::Dangling { admin } => {
             format!("its .git file names {admin}, which no longer exists, so git cannot read it")
         }
+        WorktreeHealth::CrossWired { admin } => {
+            format!("its .git file names {admin}, which belongs to another folder, so git reads that folder's HEAD and index here")
+        }
         WorktreeHealth::HeadUnresolvable { head_ref } => {
             format!("its HEAD ({}) names no commit", if head_ref.is_empty() { "no ref" } else { head_ref })
         }
@@ -1865,6 +2037,10 @@ pub fn heal_worktree(repo: Option<&Workdir>, worktree: &Workdir, branch: Option<
         WorktreeHealth::Dangling { admin } => worktree.output(
             "sh",
             &["-c", REBUILD_REGISTRATION_SH, "sh", admin, branch.unwrap_or(""), &worktree.path_text()],
+        )?,
+        WorktreeHealth::CrossWired { admin } => worktree.output(
+            "sh",
+            &["-c", REBUILD_REGISTRATION_SH, "sh", admin, branch.unwrap_or(""), &worktree.path_text(), "cross"],
         )?,
         WorktreeHealth::HeadUnresolvable { head_ref } => worktree.output("sh", &["-c", REVIVE_HEAD_SH, "sh", head_ref])?,
         WorktreeHealth::Sound => unreachable!(),
@@ -3196,13 +3372,101 @@ git -c user.name=t -c user.email=t@t commit -q -m 'add sub'"#;
         std::fs::create_dir_all(slot.parent().unwrap()).unwrap();
         let out = StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&slot).current_dir(&repo).output().unwrap();
         assert!(out.status.success());
-        std::fs::remove_dir_all(registration_of(&repo, &slot)).unwrap();
+        // A second slot, leased to a node, lost its registration too (gap 199).
+        let held = pool.join("2").join("workspace");
+        std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+        let out = StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&held).current_dir(&repo).output().unwrap();
+        assert!(out.status.success());
+        for dir in [&slot, &held] {
+            let gitfile = std::fs::read_to_string(dir.join(".git")).unwrap();
+            std::fs::remove_dir_all(gitfile.trim().trim_start_matches("gitdir: ")).unwrap();
+        }
+        std::fs::write(
+            pool.join("treehouse-state.json"),
+            format!(
+                r#"{{"worktrees":[{{"path":"{}","kind":"root","leased":false}},{{"path":"{}","kind":"root","leased":true,"lease_id":"l","lease_holder":"h"}}]}}"#,
+                slot.display(),
+                held.display()
+            ),
+        )
+        .unwrap();
         let slot_dir = Workdir::host(slot.clone());
+        let held_dir = Workdir::host(held.clone());
         assert!(matches!(worktree_health(&slot_dir).unwrap(), WorktreeHealth::Dangling { .. }));
-        let out = Workdir::host(repo).output("sh", &["-c", REPAIR_POOL_SH, "sh", &pool.to_string_lossy()]).unwrap();
+        let pool_text = pool.to_string_lossy().into_owned();
+        let leased = leased_slot_paths(&Workdir::host(repo.clone()), &pool_text).unwrap();
+        assert_eq!(leased, vec![held.to_string_lossy().into_owned()]);
+        let mut args = vec!["-c", REPAIR_POOL_SH, "sh", pool_text.as_str()];
+        args.extend(leased.iter().map(String::as_str));
+        let out = Workdir::host(repo).output("sh", &args).unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(worktree_health(&slot_dir).unwrap(), WorktreeHealth::Sound);
         assert!(slot_dir.git(&["rev-parse", "HEAD"]).is_ok());
+        assert!(
+            matches!(worktree_health(&held_dir).unwrap(), WorktreeHealth::Dangling { .. }),
+            "a leased slot was registered on origin's head"
+        );
+    }
+
+    /// Gap 200: a slot whose `.git` names another folder's registration is
+    /// detected, and mended by a registration of its own, leaving the owner's.
+    #[test]
+    fn a_cross_wired_slot_is_detected_and_given_a_registration_of_its_own() {
+        let repo = init_temp_repo();
+        let pool = crate::fleet::test_util::scratch_dir("tod-wt-pool-");
+        let mut slots = Vec::new();
+        for n in ["1", "2"] {
+            let slot = pool.join(n).join("workspace");
+            std::fs::create_dir_all(slot.parent().unwrap()).unwrap();
+            let out = StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&slot).current_dir(&repo).output().unwrap();
+            assert!(out.status.success());
+            slots.push(slot);
+        }
+        let first = std::fs::read_to_string(slots[0].join(".git")).unwrap();
+        std::fs::write(slots[1].join(".git"), &first).unwrap();
+        let second = Workdir::host(slots[1].clone());
+        assert!(matches!(worktree_health(&second).unwrap(), WorktreeHealth::CrossWired { .. }));
+        assert_eq!(worktree_health(&Workdir::host(slots[0].clone())).unwrap(), WorktreeHealth::Sound);
+        assert!(StdCommand::new("git").args(["branch", "node-branch"]).current_dir(&repo).output().unwrap().status.success());
+        let notes = heal_worktree(Some(&Workdir::host(repo.clone())), &second, Some("node-branch")).unwrap();
+        assert!(notes.iter().any(|n| n.contains("belongs to another folder")), "{notes:?}");
+        assert_eq!(worktree_health(&second).unwrap(), WorktreeHealth::Sound);
+        assert_eq!(worktree_health(&Workdir::host(slots[0].clone())).unwrap(), WorktreeHealth::Sound);
+        assert_eq!(current_branch(&second), Some("node-branch".to_string()));
+        assert_ne!(
+            std::fs::read_to_string(slots[0].join(".git")).unwrap(),
+            std::fs::read_to_string(slots[1].join(".git")).unwrap()
+        );
+    }
+
+    /// Gap 200: the pool repair gives a free cross-wired slot a registration of its own.
+    #[test]
+    fn the_pool_repair_unties_a_free_cross_wired_slot() {
+        let repo = init_temp_repo();
+        let pool = crate::fleet::test_util::scratch_dir("tod-wt-pool-");
+        let mut slots = Vec::new();
+        for n in ["1", "2"] {
+            let slot = pool.join(n).join("workspace");
+            std::fs::create_dir_all(slot.parent().unwrap()).unwrap();
+            assert!(StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&slot).current_dir(&repo).output().unwrap().status.success());
+            slots.push(slot);
+        }
+        std::fs::write(slots[1].join(".git"), std::fs::read_to_string(slots[0].join(".git")).unwrap()).unwrap();
+        let pool_text = pool.to_string_lossy().into_owned();
+        let out = Workdir::host(repo).output("sh", &["-c", REPAIR_POOL_SH, "sh", pool_text.as_str()]).unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        for slot in &slots {
+            assert_eq!(worktree_health(&Workdir::host(slot.clone())).unwrap(), WorktreeHealth::Sound);
+        }
+    }
+
+    /// Gap 199: with no readable Treehouse state nothing says which slots are
+    /// leased, so none is registered.
+    #[test]
+    fn the_pool_repair_refuses_to_guess_when_treehouse_state_is_missing() {
+        let pool = crate::fleet::test_util::scratch_dir("tod-wt-pool-");
+        let err = leased_slot_paths(&Workdir::host(pool.clone()), &pool.to_string_lossy()).unwrap_err();
+        assert!(format!("{err:#}").contains("cannot tell which slots"), "{err:#}");
     }
 
     #[test]

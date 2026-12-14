@@ -580,6 +580,15 @@ fn heal_location(fleet: &FleetStore, node_id: &str, location: &FilesLocation) ->
     let branch = resolve_files(fleet, node_id)?.branch().map(str::to_string).filter(|b| !b.is_empty());
     let notes = worktree::heal_worktree(repo.as_ref(), &dir, branch.as_deref())
         .with_context(|| format!("files for {node_id}: its worktree is broken"))?;
+    let mut notes = notes;
+    // Gap 199: a held worktree on a detached HEAD with uncommitted work is put
+    // back on the node's branch, losing none of it, before anything switches it.
+    if let Some(branch) = branch.as_deref()
+        && let Some(note) = worktree::reattach_dirty_detached_head(&dir, branch)
+            .with_context(|| format!("files for {node_id}: its worktree is on a detached HEAD"))?
+    {
+        notes.push(note);
+    }
     if notes.is_empty() {
         return Ok(());
     }
@@ -592,7 +601,7 @@ fn heal_location(fleet: &FleetStore, node_id: &str, location: &FilesLocation) ->
         id,
         crate::node_timeline::KIND_NOTE,
         &lifecycle,
-        "Mended the node's worktree, which git could no longer read",
+        "Mended the node's worktree (git could not read it, or it was on the wrong commit)",
         false,
         notes.join("\n"),
     );
@@ -5985,6 +5994,101 @@ mod tests {
         let _ = location_state(&p2.store, &p2.paths, &p2.node);
         assert!(!admin2.exists());
         done_with(p2);
+        done_with(p);
+    }
+
+    /// What the pool repair leaves a held slot in (gap 199): the node's branch
+    /// has a commit of its own, and the tree is detached at its parent (origin's
+    /// head) with the index rebuilt there and every file as it was.
+    fn detach_at_parent_keeping_files(path: &Path) -> String {
+        git(path, &["config", "user.email", "t@example.com"]);
+        git(path, &["config", "user.name", "t"]);
+        std::fs::write(path.join("work.txt"), "committed on the branch").unwrap();
+        std::fs::write(path.join("work2.txt"), "also committed").unwrap();
+        git(path, &["add", "work.txt", "work2.txt"]);
+        git(path, &["commit", "-q", "-m", "the node's work"]);
+        let parent = git(path, &["rev-parse", "HEAD~1"]);
+        git(path, &["update-ref", "--no-deref", "HEAD", &parent]);
+        git(path, &["reset", "-q"]);
+        parent
+    }
+
+    /// Gap 199 (ENG-3707, ENG-2924): a held worktree left on a detached HEAD at
+    /// origin's head, its files the branch's plus uncommitted work, is put back
+    /// on its branch by the launch (so by Check now and Reset environment too)
+    /// with every file as it was, and a copy of the work is kept.
+    #[test]
+    fn a_launch_puts_a_detached_worktree_with_uncommitted_work_back_on_its_branch() {
+        let p = parked_worktree();
+        let (_, path, branch) = parked_dir(&p);
+        let parent = detach_at_parent_keeping_files(&path);
+        std::fs::write(path.join("uncommitted.txt"), "mine").unwrap();
+        std::fs::write(path.join("work2.txt"), "edited by the node").unwrap();
+        assert_eq!(worktree::current_branch(&Workdir::host(path.clone())), None);
+
+        let (dir, _) = resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
+        assert_eq!(worktree::current_branch(&dir), Some(branch.clone()));
+        assert_eq!(std::fs::read_to_string(path.join("uncommitted.txt")).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(path.join("work2.txt")).unwrap(), "edited by the node");
+        let status = dir.git(&["status", "--porcelain"]).unwrap();
+        let mut lines: Vec<&str> = status.lines().map(str::trim).collect();
+        lines.sort();
+        assert_eq!(lines, vec!["?? uncommitted.txt", "M work2.txt"], "only the true changes remain: {status}");
+        let refs = git(&path, &["for-each-ref", "--format=%(refname)", "refs/tod/rescue"]);
+        assert!(refs.contains(&branch), "no copy of the work was kept: {refs:?}");
+        let rescue = refs.lines().next().unwrap();
+        assert_eq!(git(&path, &["show", &format!("{rescue}:uncommitted.txt")]), "mine");
+        assert_eq!(git(&path, &["rev-parse", &format!("{rescue}^")]), parent);
+        // The mend is on the node's Activity.
+        let notes = p.store.read(|c| crate::node_timeline::TimelineRepo::new(c).list(p.node.parse().unwrap())).unwrap();
+        assert!(
+            notes.iter().any(|n| n.detail.contains("uncommitted file(s)") && n.detail.contains("refs/tod/rescue")),
+            "{:?}",
+            notes.iter().map(|n| &n.detail).collect::<Vec<_>>()
+        );
+        done_with(p);
+    }
+
+    /// Gap 199: work made on the detached commit itself that does not apply on
+    /// the branch is never carried by force: nothing changes, the error names
+    /// the files and the choices, and a copy is kept.
+    #[test]
+    fn a_detached_worktree_whose_work_does_not_apply_on_the_branch_is_an_error_naming_its_files() {
+        let p = parked_worktree();
+        let (_, path, branch) = parked_dir(&p);
+        std::fs::write(path.join("shared.txt"), "base").unwrap();
+        git(&path, &["config", "user.email", "t@example.com"]);
+        git(&path, &["config", "user.name", "t"]);
+        git(&path, &["add", "shared.txt"]);
+        git(&path, &["commit", "-q", "-m", "base"]);
+        let base = git(&path, &["rev-parse", "HEAD"]);
+        std::fs::write(path.join("shared.txt"), "branch version").unwrap();
+        git(&path, &["commit", "-q", "-am", "the branch's"]);
+        git(&path, &["update-ref", "--no-deref", "HEAD", &base]);
+        git(&path, &["reset", "-q", "--hard"]);
+        std::fs::write(path.join("shared.txt"), "edited on the detached commit").unwrap();
+
+        let err = format!("{:#}", resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap_err());
+        assert!(err.contains("shared.txt") && err.contains("refs/tod/rescue") && err.contains("Commit") && err.contains("Discard") && err.contains("Shell"), "{err}");
+        assert!(err.contains(&branch), "{err}");
+        assert_eq!(std::fs::read_to_string(path.join("shared.txt")).unwrap(), "edited on the detached commit");
+        assert_eq!(worktree::current_branch(&Workdir::host(path.clone())), None);
+        done_with(p);
+    }
+
+    /// Gap 199: a worktree with uncommitted work is never released to the pool,
+    /// on a branch or detached.
+    #[test]
+    fn a_detached_worktree_with_uncommitted_work_is_never_released() {
+        let p = parked_worktree();
+        let (_, path, _) = parked_dir(&p);
+        detach_at_parent_keeping_files(&path);
+        std::fs::write(path.join("uncommitted.txt"), "mine").unwrap();
+        age_location(&p.store, &p.node);
+        let kept = release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap();
+        assert!(matches!(&kept, Release::Kept(why) if why.contains("uncommitted")), "{kept:?}");
+        assert_eq!(std::fs::read_to_string(path.join("uncommitted.txt")).unwrap(), "mine");
+        assert!(node_location(&p.store, &p.node).unwrap().is_some());
         done_with(p);
     }
 
