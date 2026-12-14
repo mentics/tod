@@ -27,6 +27,7 @@ fn open<'a>(fixture: &Fixture, cx: &'a mut TestAppContext) -> (Entity<Suggestion
         Root::new(view, window, cx)
     });
     let view = slot.borrow_mut().take().unwrap();
+    cx.run_until_parked();
     draw(cx);
     (view, cx)
 }
@@ -84,6 +85,7 @@ fn a_node_with_none_renders_nothing_and_a_suggestion_filed_later_appears(cx: &mu
     file(&fixture.store, &request(fixture.node_id, "Later")).unwrap();
     view.update(cx, |view, cx| view.set_node(Uuid::new_v4(), cx));
     view.update(cx, |view, cx| view.set_node(fixture.node_id, cx));
+    cx.run_until_parked();
     draw(cx);
     view.read_with(cx, |view, _| assert_eq!(view.open().count(), 1));
 }

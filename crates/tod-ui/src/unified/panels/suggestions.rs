@@ -43,6 +43,8 @@ pub struct Suggestions {
     busy: HashSet<Uuid>,
     /// The last failure of an Accept or Dismiss, said where it happened.
     error: Option<String>,
+    /// Bumped by every reload, so a slow read never overwrites a newer one.
+    generation: u64,
     _poll: Task<()>,
 }
 
@@ -62,8 +64,8 @@ impl Suggestions {
                 }
             }
         });
-        let mut section = Self { node_id, fleet, rows: Vec::new(), busy: HashSet::new(), error: None, _poll };
-        section.rows = section.read();
+        let mut section = Self { node_id, fleet, rows: Vec::new(), busy: HashSet::new(), error: None, generation: 0, _poll };
+        section.reload(cx);
         section
     }
 
@@ -78,19 +80,33 @@ impl Suggestions {
         self.reload(cx);
     }
 
-    fn read(&self) -> Vec<Suggestion> {
-        match self.fleet.read(|conn| suggestions::list_for_node(conn, self.node_id)) {
+    /// Reads on the background executor through a connection of its own:
+    /// the projection's lock is never taken on the UI thread (gap 194: the
+    /// daemon's commits kept it busy and the app stopped answering).
+    fn read(node_id: Uuid, fleet: Arc<FleetStore>) -> Vec<Suggestion> {
+        match fleet.read_detached(|conn| suggestions::list_for_node(conn, node_id)) {
             Ok(rows) => rows,
             Err(err) => {
-                tracing::warn!(node = %self.node_id, "could not read the node's suggestions: {err:#}");
+                tracing::warn!(node = %node_id, "could not read the node's suggestions: {err:#}");
                 Vec::new()
             }
         }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.rows = self.read();
-        cx.notify();
+        self.generation += 1;
+        let generation = self.generation;
+        let (node_id, fleet) = (self.node_id, self.fleet.clone());
+        cx.spawn(async move |this, cx| {
+            let rows = cx.background_executor().spawn(async move { Self::read(node_id, fleet) }).await;
+            let _ = this.update(cx, |this: &mut Suggestions, cx| {
+                if this.generation == generation {
+                    this.rows = rows;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// The open suggestions, which the section's buttons act on.

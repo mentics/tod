@@ -105,6 +105,24 @@ impl FleetProjection {
         Ok(())
     }
 
+    /// What a reload needs, so it can run with no lock held.
+    fn reload_source(&self) -> PathBuf {
+        self.db_path.clone()
+    }
+
+    /// Swap in a load made by [`Loaded::from_disk`]. Cheap: no SQLite work.
+    /// A load made for a path the projection has since left is dropped.
+    fn install(&mut self, from: &Path, loaded: Loaded) -> bool {
+        if from != self.db_path {
+            return false;
+        }
+        self.data_version = loaded.data_version;
+        self.metadata = loaded.metadata;
+        *self.conn.lock().expect("projection connection mutex") = loaded.conn;
+        let _ = self.change_tx.send(());
+        true
+    }
+
     /// Reopen the projection against a new database path (storage-root handoff).
     pub fn reopen(&mut self, db_path: impl AsRef<Path>) -> Result<()> {
         self.db_path = db_path.as_ref().to_path_buf();
@@ -114,6 +132,57 @@ impl FleetProjection {
     pub fn connection(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().expect("projection connection mutex")
     }
+}
+
+/// A connection that has already parsed the schema, with what it read.
+struct Loaded {
+    conn: Connection,
+    data_version: i64,
+    metadata: FleetMetadata,
+}
+
+impl Loaded {
+    /// All the slow SQLite work of a reload (opening, parsing the schema,
+    /// counting). It must run with the projection's lock NOT held: gap 194,
+    /// the UI thread waited on that lock for minutes while this ran after
+    /// every commit the daemon made.
+    fn from_disk(db_path: &Path) -> Result<Self> {
+        let conn = schema::open_read_connection(db_path)?;
+        let data_version = read_data_version(&conn)?;
+        let metadata = load_metadata(&conn)?;
+        Ok(Self { conn, data_version, metadata })
+    }
+}
+
+/// Reload the projection from disk, holding its lock only to read the path
+/// and to swap the result in. `mid_load` runs while the load is in progress
+/// (a test seam: the lock must be free then).
+fn reload_outside_lock(
+    projection: &Mutex<FleetProjection>,
+    only_if_external_commit: bool,
+    mid_load: impl FnOnce(),
+) -> Result<bool> {
+    let (path, stale) = {
+        let guard = projection.lock().expect("fleet projection mutex");
+        let stale = !only_if_external_commit
+            || read_data_version(&guard.connection())? != guard.data_version;
+        (guard.reload_source(), stale)
+    };
+    if !stale {
+        return Ok(false);
+    }
+    let started = std::time::Instant::now();
+    let loaded = Loaded::from_disk(&path)?;
+    mid_load();
+    let load_ms = started.elapsed().as_millis();
+    let held = std::time::Instant::now();
+    let installed = projection.lock().expect("fleet projection mutex").install(&path, loaded);
+    tracing::debug!(
+        load_ms,
+        lock_held_us = held.elapsed().as_micros() as u64,
+        "fleet projection reloaded"
+    );
+    Ok(installed)
 }
 
 fn read_data_version(conn: &Connection) -> Result<i64> {
@@ -169,12 +238,10 @@ pub fn spawn_commit_reloader(
                         if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                             break;
                         }
-                        if let Ok(mut guard) = projection.lock() {
-                            if let Err(err) = guard.reload() {
-                                tracing::error!(
-                                    "fleet projection reload after commit failed: {err:#}"
-                                );
-                            }
+                        if let Err(err) = reload_outside_lock(&projection, false, || {}) {
+                            tracing::error!(
+                                "fleet projection reload after commit failed: {err:#}"
+                            );
                         }
                     }
                     _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
@@ -182,10 +249,8 @@ pub fn spawn_commit_reloader(
                         // commit notice (a sync applying the orchestrator's
                         // changes, a `tod-cli` run straight on the file)
                         // still has to reach the views.
-                        if let Ok(mut guard) = projection.lock() {
-                            if let Err(err) = guard.reload_on_external_commit() {
-                                tracing::error!("fleet projection external-change check failed: {err:#}");
-                            }
+                        if let Err(err) = reload_outside_lock(&projection, true, || {}) {
+                            tracing::error!("fleet projection external-change check failed: {err:#}");
                         }
                     }
                 }
@@ -213,6 +278,22 @@ mod tests {
         .unwrap();
         let projection = FleetProjection::open(&path).unwrap();
         (dir, writer, projection)
+    }
+
+    #[test]
+    fn a_reload_does_not_hold_the_projection_lock_while_loading() {
+        let (dir, _writer, projection) = temp_projection();
+        let projection = Mutex::new(projection);
+        let other = rusqlite::Connection::open(dir.join("tod.db")).unwrap();
+        other.execute_batch("CREATE TABLE IF NOT EXISTS external_probe (x INTEGER)").unwrap();
+        let mut lock_was_free = false;
+        let reloaded = reload_outside_lock(&projection, true, || {
+            lock_was_free = projection.try_lock().is_ok();
+        })
+        .unwrap();
+        assert!(reloaded, "the external commit went unnoticed");
+        assert!(lock_was_free, "the projection lock was held during the reload's SQLite work");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
