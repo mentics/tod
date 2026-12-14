@@ -609,17 +609,28 @@ fn heal_location(fleet: &FleetStore, node_id: &str, location: &FilesLocation) ->
 /// repository (its commits are in the branch, not in the tree).
 fn forget_if_lease_lost(fleet: &FleetStore, node_id: &str) -> Result<bool> {
     let Some(location) = node_location(fleet, node_id)? else { return Ok(false) };
-    // Before anything runs git in the tree: a registration git lost makes
-    // every call in it fail (gap 188).
-    heal_location(fleet, node_id, &location)?;
-    let Some(lease_id) = location.lease_id().map(str::to_string) else { return Ok(false) };
+    let Some(lease_id) = location.lease_id().map(str::to_string) else {
+        // No lease to lose: before anything runs git in the tree, mend a
+        // registration git lost (gap 188).
+        heal_location(fleet, node_id, &location)?;
+        return Ok(false);
+    };
     if location.sandbox().is_some() {
         return Ok(false);
     }
     let dir = location_dir(&location)?;
     match worktree::lease_state(&dir, &lease_id)? {
-        worktree::LeaseState::Held => forget_duplicate_lease(fleet, node_id, &location, &dir, &lease_id),
-        worktree::LeaseState::Unknown => Ok(false),
+        worktree::LeaseState::Held => {
+            // Only a tree the node still holds is mended onto its branch: one
+            // re-leased to another node is never touched (the lease state is
+            // Treehouse's file, readable with git's registration gone).
+            heal_location(fleet, node_id, &location)?;
+            forget_duplicate_lease(fleet, node_id, &location, &dir, &lease_id)
+        }
+        worktree::LeaseState::Unknown => {
+            heal_location(fleet, node_id, &location)?;
+            Ok(false)
+        }
         worktree::LeaseState::Lost(why) => {
             tracing::warn!("files for {node_id}: its recorded worktree is no longer its own ({why}); the record is forgotten and the files are made again");
             forget_removed_location(fleet, node_id, &location)?;
@@ -2479,7 +2490,15 @@ pub fn location_state(fleet: &FleetStore, paths: &TodPaths, node_id: &str) -> Re
     if !dir.is_dir() {
         return Ok(LocationState::Gone);
     }
-    heal_location(fleet, node_id, &location)?;
+    // Only a tree the node still holds is mended (see `forget_if_lease_lost`);
+    // one whose lease is lost is left as it is.
+    let holds = match location.lease_id() {
+        Some(lease_id) => !matches!(worktree::lease_state(&dir, lease_id)?, worktree::LeaseState::Lost(_)),
+        None => true,
+    };
+    if holds {
+        heal_location(fleet, node_id, &location)?;
+    }
     // A submodule's recorded commit is not work worth keeping (it moves
     // whenever the submodule does), so the parent ignores submodules
     // altogether and each one is checked for its own uncommitted files.
@@ -5943,6 +5962,29 @@ mod tests {
         resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
         assert!(git_ok(&path, &["rev-parse", "--verify", "-q", "HEAD"]));
         assert!(path.join("keep.txt").is_file());
+        done_with(p);
+    }
+
+    /// Gap 188: a slot Treehouse leased to someone else, whose registration is
+    /// gone, is never mended onto this node's branch: the row is forgotten.
+    #[test]
+    fn a_dangling_slot_leased_to_another_holder_is_not_mended_onto_this_nodes_branch() {
+        let p = parked_worktree();
+        let (path, admin) = lose_registration(&p);
+        write_treehouse_state_for(&path, "other-lease", "someone-else");
+        // Making the files again may fail in this fixture (a git-only worktree
+        // is made at the same folder); what matters is what became of the slot.
+        let _ = resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {});
+        assert!(!admin.exists(), "the registration was made again on a tree another node holds");
+        let location = node_location(&p.store, &p.node).unwrap();
+        assert!(location.is_none_or(|l| l.lease_id() != Some("lease-1")), "the lost lease's row was kept");
+        // The state read for a release or removal leaves it alone too.
+        let p2 = parked_worktree();
+        let (path2, admin2) = lose_registration(&p2);
+        write_treehouse_state_for(&path2, "other-lease", "someone-else");
+        let _ = location_state(&p2.store, &p2.paths, &p2.node);
+        assert!(!admin2.exists());
+        done_with(p2);
         done_with(p);
     }
 
