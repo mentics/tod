@@ -411,6 +411,21 @@ pub enum InterviewCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ran: Option<String>,
     },
+    /// Verification cannot exercise an obligation here: file one `access`
+    /// request for what it needs (`VerdictRepo::block`).
+    BlockObligation {
+        node_id: Uuid,
+        obligation_id: Uuid,
+        #[serde(default)]
+        conversation_id: Option<Uuid>,
+        need: String,
+        #[serde(default)]
+        command: String,
+        /// What was tried and what happened.
+        evidence: String,
+        #[serde(default)]
+        after: String,
+    },
     /// Withdraw what verification confirmed on a node whose code changed
     /// since (`PlanStepRepo::reopen_verification`).
     ReopenVerification { node_id: Uuid, why: String },
@@ -1266,6 +1281,26 @@ pub fn execute(
                 },
             )?;
             Ok(json!({ "id": verdict.id, "status": verdict.status }))
+        }
+        InterviewCommand::BlockObligation {
+            node_id,
+            obligation_id,
+            conversation_id,
+            need,
+            command,
+            evidence,
+            after,
+        } => {
+            let (decision, filed) = crate::verification::VerdictRepo::new(conn).block(
+                *node_id,
+                *obligation_id,
+                *conversation_id,
+                need,
+                command,
+                evidence,
+                after,
+            )?;
+            Ok(json!({ "id": decision.id.to_string(), "filed": filed }))
         }
         InterviewCommand::ReopenVerification { node_id, why } => {
             let (steps, verdicts) = crate::outline::repos::PlanStepRepo::new(conn)

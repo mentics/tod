@@ -19,6 +19,7 @@
 //! `obligations-verified` gate accepts `unit` and `static` only for an
 //! obligation the design phase marked code-only ([`method_proves_live`]).
 
+use crate::decisions::{Brief, Decision, DecisionRepo, EvidenceRef, NewDecision, REASON_ACCESS};
 use crate::outline::repos::plan_steps::PHASE_ACTIVE;
 use crate::outline::repos::{ObligationRepo, PlanStepRepo};
 use crate::outline::repos::obligations::NodeObligation;
@@ -51,6 +52,17 @@ pub const LISTING_STATUSES: [&str; 5] = [
     VERDICT_VERIFIED,
 ];
 pub const AGENT_VERDICTS: [&str; 2] = [VERDICT_VERIFIED, VERDICT_FAILED];
+
+/// What an agent says when it cannot exercise an obligation in its own
+/// environment (it needs access, data, a credential or a live system it does
+/// not have). Not a verdict and never a row of `obligation_verdicts`: it files
+/// ONE `access` request on the node ([`VerdictRepo::block`]), which holds the
+/// obligation (`ObligationStanding::blocked_on`) until the user answers. It is
+/// not a failure: nothing reopens implementation, and the cycle counter never
+/// sees it (gap 204).
+pub const VERDICT_BLOCKED: &str = "blocked";
+/// The protocol a blocked obligation's request is filed under.
+pub const BLOCK_PROTOCOL: &str = "verification";
 
 /// Exercised against the real system: the live API, production read-only,
 /// the running app driven the way its user meets it.
@@ -153,6 +165,9 @@ pub struct ObligationStanding {
     /// `design` for one the design phase carries out: verification does not
     /// rule on it (see [`Self::due_by`]).
     pub phase: String,
+    /// What the user must supply, while an open `access` request filed by a
+    /// `blocked` record covers this obligation ([`VerdictRepo::block`]).
+    pub blocked_on: Option<String>,
 }
 
 impl ObligationStanding {
@@ -193,7 +208,12 @@ impl ObligationStanding {
     /// [`Self::is_unproven_live`]. The one rule the gate, `lifecycle_next` and
     /// the Verify protocol share.
     pub fn needs_verdict(&self) -> bool {
-        self.is_unchecked() || self.is_unproven_live()
+        self.blocked_on.is_none() && (self.is_unchecked() || self.is_unproven_live())
+    }
+
+    /// Waiting on the user's answer to the access request it was blocked with.
+    pub fn is_blocked(&self) -> bool {
+        self.blocked_on.is_some()
     }
 
     /// What listings show as its status.
@@ -396,6 +416,7 @@ impl<'a> VerdictRepo<'a> {
     pub fn standings(&self, node_id: Uuid) -> Result<Vec<ObligationStanding>> {
         let mut latest = self.latest_for_node(node_id)?;
         let mut phases = PlanStepRepo::new(self.conn).obligation_phases(node_id)?;
+        let mut blocked = self.open_blocks(node_id)?;
         Ok(ObligationRepo::new(self.conn)
             .list_for_node(node_id)?
             .into_iter()
@@ -406,10 +427,123 @@ impl<'a> VerdictRepo<'a> {
                 ObligationStanding {
                     verdict: latest.remove(&obligation.id),
                     phase: later_phase(&obligation.acts_in, by_steps),
+                    blocked_on: blocked.remove(&obligation.id),
                     obligation,
                 }
             })
             .collect())
+    }
+
+    /// The obligations of `node_id` an open `blocked` request covers, with
+    /// what it needs.
+    pub fn open_blocks(&self, node_id: Uuid) -> Result<HashMap<Uuid, String>> {
+        let mut out = HashMap::new();
+        for d in self.open_block_requests(node_id)? {
+            for e in d.evidence.iter().filter(|e| e.kind == "obligation") {
+                out.insert(e.id, d.brief.need.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    fn open_block_requests(&self, node_id: Uuid) -> Result<Vec<Decision>> {
+        Ok(DecisionRepo::new(self.conn)
+            .list_open_for_node(node_id)?
+            .into_iter()
+            .filter(|d| {
+                d.reason == REASON_ACCESS && d.protocol.as_deref() == Some(BLOCK_PROTOCOL)
+            })
+            .collect())
+    }
+
+    /// The agent cannot exercise `obligation_id` here: file ONE `access`
+    /// request naming `need` (what the user must supply), which holds the
+    /// obligation until answered. Another obligation blocked on the same need
+    /// (compared ignoring case and spacing) joins that request instead of
+    /// filing a second. A `verified`/`failed` verdict the obligation had is
+    /// reopened, so a stale failure does not send the node back to
+    /// implementation. Returns the request and whether this call filed it.
+    pub fn block(
+        &self,
+        node_id: Uuid,
+        obligation_id: Uuid,
+        conversation_id: Option<Uuid>,
+        need: &str,
+        command: &str,
+        tried: &str,
+        after: &str,
+    ) -> Result<(Decision, bool)> {
+        let need = need.trim();
+        if need.is_empty() {
+            bail!(
+                "--needs says exactly what you need from the user (the access, data, credential or system \
+                 you could not reach); it cannot be empty"
+            );
+        }
+        let tried = tried.trim();
+        if tried.is_empty() {
+            bail!("--evidence says what you tried and the error you got; it cannot be empty");
+        }
+        let obligation = ObligationRepo::new(self.conn)
+            .get(obligation_id)?
+            .with_context(|| format!("obligation {obligation_id} does not exist"))?;
+        let squash = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let repo = DecisionRepo::new(self.conn);
+        let open = self.open_block_requests(node_id)?;
+        let same_need = open.iter().find(|d| squash(&d.brief.need) == squash(need)).cloned();
+        let covered = open.iter().find(|d| d.evidence.iter().any(|e| e.kind == "obligation" && e.id == obligation_id)).cloned();
+        let latest = self.latest_for_node(node_id)?;
+        if latest
+            .get(&obligation_id)
+            .is_some_and(|v| v.is_verified() || v.is_failed())
+        {
+            self.insert(
+                node_id,
+                obligation_id,
+                conversation_id,
+                VERDICT_REOPENED,
+                &format!("could not be checked here: {need}"),
+                None,
+                None,
+            )?;
+        }
+        if let Some(found) = covered.or_else(|| same_need.clone()) {
+            if found.evidence.iter().any(|e| e.kind == "obligation" && e.id == obligation_id) {
+                return Ok((found, false));
+            }
+            let mut evidence = found.evidence.clone();
+            evidence.push(EvidenceRef { kind: "obligation".into(), id: obligation_id });
+            self.conn.execute(
+                "UPDATE decisions SET evidence = ?1 WHERE id = ?2",
+                params![serde_json::to_string(&evidence)?, uuid_to_blob(found.id)],
+            )?;
+            let joined = repo.get(found.id)?.context("request vanished after joining it")?;
+            return Ok((joined, false));
+        }
+        let short = crate::interview::short_id(obligation.id);
+        let decision = repo.create(
+            node_id,
+            conversation_id,
+            Some(BLOCK_PROTOCOL),
+            &NewDecision {
+                question: format!("Verification cannot check obligation {short} here: {need}"),
+                reason: REASON_ACCESS.to_string(),
+                evidence: vec![EvidenceRef { kind: "obligation".into(), id: obligation_id }],
+                brief: Brief {
+                    need: need.to_string(),
+                    command: command.trim().to_string(),
+                    error: String::new(),
+                    tried: vec![tried.to_string()],
+                    after: if after.trim().is_empty() {
+                        "Verify it again.".to_string()
+                    } else {
+                        after.trim().to_string()
+                    },
+                },
+                ..Default::default()
+            },
+        )?;
+        Ok((decision, true))
     }
 
     /// Every verdict recorded for `node_id`, oldest first.

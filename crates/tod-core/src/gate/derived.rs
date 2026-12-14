@@ -469,7 +469,10 @@ fn obligations_verified_outcome(conn: &Connection, node_id: Uuid) -> Result<Deri
     let unchecked: Vec<String> = standings
         .iter()
         .filter(|s| s.is_unchecked())
-        .map(line)
+        .map(|s| match &s.blocked_on {
+            Some(need) => format!("{} (waiting on your access request: {need})", line(s)),
+            None => line(s),
+        })
         .collect();
     let not_live: Vec<String> = standings
         .iter()

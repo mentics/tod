@@ -190,12 +190,18 @@ audits the evidence and may send verdicts back with what is missing.
 
 ### Missing access is the user's to supply
 
-When a check needs a credential or access you do not have, ask the user for
-it (the `access` reason): what you need, the command you ran, and the error
-it gave. Do not record a verdict for that obligation meanwhile, never
-`verified` on the strength of the code, and never move the check to
-`merged` or `released` because access is missing. Verify everything else
-first; the answer comes back to you.
+When a check needs a credential, data, a live system or access you do not
+have, record the obligation `blocked`, never `failed`: `verdicts record <id>
+--status blocked --needs <exactly what the user must supply> --evidence <what
+you tried and the error>` (`--command` the command that would supply it).
+The app files one `access` request for you, shared by every obligation blocked on
+the same need, and holds the obligation; nothing goes back to implementation
+for a check the work did not fail. Never `verified` on the strength of the
+code, and never move the check to `merged` or `released` because access is
+missing. An obligation of the agent's own that cannot be checked anywhere as
+written (not just here) is disputed back to the phase that wrote it
+(`lifecycle send-back --obligation`) instead. Verify everything else first;
+the answer comes back to you.
 
 ### Running the work
 
