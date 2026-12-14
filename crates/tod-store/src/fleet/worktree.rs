@@ -994,7 +994,7 @@ pub fn reattach_dirty_detached_head(worktree: &Workdir, branch: &str) -> Result<
     let short = |sha: &str| sha.chars().take(9).collect::<String>();
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let rescue_ref = format!("refs/tod/rescue/{branch}/{stamp}");
-    let out = worktree.output("sh", &["-c", RESCUE_WORK_SH, "sh", &rescue_ref, branch])?;
+    let out = run_rescue_work(worktree, &rescue_ref, branch, RESCUE_LOCK_ATTEMPTS, RESCUE_LOCK_BACKOFF)?;
     if !out.status.success() {
         bail!(
             "its checkout is on a detached HEAD ({}) with {} uncommitted file(s) and their copy could not be saved, so nothing was moved: {}{}",
@@ -1038,6 +1038,36 @@ pub fn reattach_dirty_detached_head(worktree: &Workdir, branch: &str) -> Result<
         shown.join(", "),
         if files.len() > shown.len() { ", ..." } else { "" }
     )
+}
+
+/// How often the rescue copy is tried when a lock file git needs is held by
+/// another git process, and the first wait (doubled each time): the other
+/// process is short-lived (gap 209).
+const RESCUE_LOCK_ATTEMPTS: u32 = 6;
+const RESCUE_LOCK_BACKOFF: Duration = Duration::from_millis(250);
+
+/// Runs [`RESCUE_WORK_SH`], again after a wait while it failed on a lock file
+/// that exists ("Unable to create '...lock': File exists"). Any other failure,
+/// and a lock still held after `attempts`, is returned as it is.
+fn run_rescue_work(
+    worktree: &Workdir,
+    rescue_ref: &str,
+    branch: &str,
+    attempts: u32,
+    backoff: Duration,
+) -> Result<std::process::Output> {
+    let mut wait = backoff;
+    let mut out = worktree.output("sh", &["-c", RESCUE_WORK_SH, "sh", rescue_ref, branch])?;
+    for _ in 1..attempts {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if out.status.success() || !(stderr.contains(".lock") && stderr.contains("File exists")) {
+            break;
+        }
+        std::thread::sleep(wait);
+        wait *= 2;
+        out = worktree.output("sh", &["-c", RESCUE_WORK_SH, "sh", rescue_ref, branch])?;
+    }
+    Ok(out)
 }
 
 /// Saves the working tree (tracked and untracked, not ignored files) as a
@@ -1853,7 +1883,17 @@ for g in "$pool"/*/*/.git; do
   if [ -d "$t" ]; then
     claimed=$(head -n 1 "$t/gitdir" 2>/dev/null || true)
     # Its own registration: nothing to do. Another folder's: make one of its own.
-    if [ -z "$claimed" ] || [ ! -e "$claimed" ] || [ "$claimed" -ef "$g" ]; then continue; fi
+    # A registration another slot's .git also names is shared too (gap 209), even
+    # when its gitdir names nothing that exists.
+    shared=0
+    for o in "$pool"/*/*/.git; do
+      [ -f "$o" ] && [ "$o" != "$g" ] || continue
+      ol=$(sed -n 's/^gitdir: //p' "$o" | head -n 1)
+      case "$ol" in /*) ot="$ol" ;; *) ot="$(dirname "$o")/$ol" ;; esac
+      [ "$ot" = "$t" ] && shared=1
+    done
+    if [ -n "$claimed" ] && [ "$claimed" -ef "$g" ]; then continue; fi
+    if [ "$shared" = 0 ] && { [ -z "$claimed" ] || [ ! -e "$claimed" ]; }; then continue; fi
     t="$(dirname "$t")/tod-$(basename "$(dirname "$d")")-$(basename "$d")"
     printf 'gitdir: %s\n' "$t" > "$d/.git.tod-new" && mv "$d/.git.tod-new" "$g" || exit 1
   fi
@@ -1911,8 +1951,8 @@ fn leased_slot_paths(repo: &Workdir, pool: &str) -> Result<Vec<String>> {
 /// free number, finds the folder, and refuses "already exists" for every
 /// lease after, whatever the pool repair registered. A recorded slot is never
 /// looked at. For each orphan:
-/// - uncommitted work (anything `git status` shows, a dirty submodule included)
-///   keeps it: it is left alone and named on stderr with its files, and the
+/// - uncommitted work (anything `git status` shows, a dirty submodule included,
+///   judged only through the submodule's own registration) keeps it: it is left alone and named on stderr with its files, and the
 ///   script exits 3 after the others;
 /// - commits no remote has are saved first as `refs/tod/rescue/orphan-slot/<n>-<time>`;
 /// - then the folder and the registration only it owned are removed.
@@ -1921,6 +1961,41 @@ const RESOLVE_ORPHAN_SLOTS_SH: &str = r#"set -u
 pool="${1%/}"; shift
 case "$pool" in /?*) ;; *) echo "pool $pool is not an absolute path" >&2; exit 1 ;; esac
 count=0; dirty=0; removed=""
+# The registration folder a checkout's `.git` file names.
+reg_of() {
+  l=$(sed -n 's/^gitdir: //p' "$1/.git" 2>/dev/null | head -n 1)
+  case "$l" in /*) printf '%s' "$l" ;; *) printf '%s' "$1/$l" ;; esac
+}
+# Prints the uncommitted work of the submodules of checkout $1, judged only
+# through each submodule's own registration (gap 210). A submodule whose `.git`
+# names a registration that another checkout owns (its `gitdir` file names a
+# different existing path), or whose folder is empty, holds no work of $1: git
+# there reads the other checkout's index (every file a staged deletion).
+sub_work() {
+  git -c safe.directory='*' -C "$1" ls-files -s 2>/dev/null | awk '$1=="160000"{print $4}' | while IFS= read -r p; do
+    s="$1/$p"
+    [ -e "$s/.git" ] || continue
+    if [ -f "$s/.git" ]; then
+      st=$(reg_of "$s")
+      sc=$(head -n 1 "$st/gitdir" 2>/dev/null || true)
+      if [ -n "$sc" ] && [ -e "$sc" ] && [ ! "$sc" -ef "$s/.git" ]; then continue; fi
+    fi
+    [ -n "$(ls -A "$s" | grep -vx '.git')" ] || continue
+    out=$(git -c safe.directory='*' -C "$s" status --porcelain --ignore-submodules=all 2>&1) || out="git status failed: $out"
+    printf '%s\n' "$out" | sed "/^$/d; s|^ *|$p: |"
+    sub_work "$s"
+  done
+}
+# Prints the registrations that only a submodule of $1 owns.
+sub_regs() {
+  git -c safe.directory='*' -C "$1" ls-files -s 2>/dev/null | awk '$1=="160000"{print $4}' | while IFS= read -r p; do
+    s="$1/$p"
+    [ -f "$s/.git" ] || continue
+    st=$(reg_of "$s")
+    case "$st" in */worktrees/*) ;; *) continue ;; esac
+    [ "$(head -n 1 "$st/gitdir" 2>/dev/null)" = "$s/.git" ] && printf '%s\n' "$st"
+  done
+}
 for d in "$pool"/*/*; do
   [ -d "$d" ] || continue
   [ -e "$d/.git" ] || continue
@@ -1931,7 +2006,9 @@ for d in "$pool"/*/*; do
   if [ ! -f "$d/.git" ]; then
     echo "orphan slot $d is not a linked worktree; left alone" >&2; dirty=1; continue
   fi
-  status=$(git -c safe.directory='*' -C "$d" status --porcelain --ignore-submodules=none 2>&1) || { echo "orphan slot $d: git status failed, left alone: $status" >&2; dirty=1; continue; }
+  status=$(git -c safe.directory='*' -C "$d" status --porcelain --ignore-submodules=all 2>&1) || { echo "orphan slot $d: git status failed, left alone: $status" >&2; dirty=1; continue; }
+  subs=$(sub_work "$d")
+  [ -z "$subs" ] || status=$(printf '%s\n%s' "$status" "$subs" | sed '/^$/d')
   if [ -n "$status" ]; then
     echo "orphan slot $d has uncommitted work, left alone: $(printf '%s' "$status" | head -n 12 | sed 's/^ *//' | tr '\n' ',')" >&2
     dirty=1; continue
@@ -1949,8 +2026,16 @@ for d in "$pool"/*/*; do
   owned=0
   # Only a registration that names this folder is its own; a shared one stays with its owner.
   [ -d "$t" ] && [ "$(head -n 1 "$t/gitdir" 2>/dev/null)" = "$d/.git" ] && owned=1
+  # ...and not one another slot's `.git` also names (gap 209/210).
+  for o in "$pool"/*/*/.git; do
+    [ -f "$o" ] || continue
+    [ "$(dirname "$o")" = "$d" ] && continue
+    [ "$(reg_of "$(dirname "$o")")" = "$t" ] && owned=0
+  done
+  subregs=$(sub_regs "$d")
   rm -rf "$d" || { echo "could not remove $d" >&2; exit 1; }
   [ "$owned" = 1 ] && rm -rf "$t"
+  for r in $subregs; do rm -rf "$r"; done
   [ -f "$common/HEAD" ] && git -c safe.directory='*' --git-dir="$common" worktree prune
 done
 echo "orphans=$count removed:$removed"
@@ -2020,6 +2105,16 @@ if [ -f .git ]; then
   if [ ! -d "$t" ]; then printf '%s' "$t"; exit 10; fi
   claimed=$(head -n 1 "$t/gitdir" 2>/dev/null || true)
   if [ -n "$claimed" ] && [ -e "$claimed" ] && [ ! "$claimed" -ef "$PWD/.git" ]; then printf '%s' "$t"; exit 11; fi
+  # Another slot of the pool whose .git names the same registration, which
+  # does not name this folder (so neither can be told to own it): shared (gap 209).
+  if ! { [ -n "$claimed" ] && [ "$claimed" -ef "$PWD/.git" ]; }; then
+    for o in "$PWD"/../../*/*/.git; do
+      [ -f "$o" ] && ! [ "$o" -ef "$PWD/.git" ] || continue
+      ol=$(sed -n 's/^gitdir: //p' "$o" | head -n 1)
+      case "$ol" in /*) ot="$ol" ;; *) ot="$(dirname "$o")/$ol" ;; esac
+      [ "$ot" = "$t" ] && { printf '%s' "$t"; exit 11; }
+    done
+  fi
 fi
 git -c safe.directory='*' rev-parse --git-dir >/dev/null 2>&1 || exit 0
 if ! git -c safe.directory='*' rev-parse --verify -q HEAD >/dev/null 2>&1; then
@@ -3617,6 +3712,158 @@ git -c user.name=t -c user.email=t@t commit -q -m 'add sub'"#;
         assert!(!slots[0].exists() && !slots[1].exists());
         let again = StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&slots[1]).current_dir(&repo).output().unwrap();
         assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
+    }
+
+    /// A pool slot of `top` at `<pool>/<n>/workspace`, detached, with a
+    /// worktree of submodule `a` of its own at `a` (as Treehouse leases it).
+    fn slot_with_submodule(top: &Path, pool: &Path, n: &str) -> PathBuf {
+        let slot = pool.join(n).join("workspace");
+        std::fs::create_dir_all(slot.parent().unwrap()).unwrap();
+        let out = StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&slot).current_dir(top).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(slot.join("a")).current_dir(top.join("a")).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        slot
+    }
+
+    fn write_state(pool: &Path, leased: &[&Path]) {
+        let entries: Vec<String> = leased
+            .iter()
+            .map(|p| format!(r#"{{"path":"{}","kind":"root","leased":true,"lease_id":"l","lease_holder":"h"}}"#, p.display()))
+            .collect();
+        std::fs::write(pool.join("treehouse-state.json"), format!(r#"{{"worktrees":[{}]}}"#, entries.join(","))).unwrap();
+    }
+
+    /// Gap 210: an orphan whose submodule `.git` names the registration of
+    /// another slot (its tree empty, every file a staged deletion in the
+    /// borrowed index) holds no work of its own: it is removed, the other
+    /// slot's submodule registration stays, and the pool takes a lease again.
+    /// A submodule that is truly dirty through its own registration still
+    /// keeps the orphan, named with its files.
+    #[test]
+    fn an_orphan_whose_submodule_is_cross_wired_holds_no_work_and_the_owner_keeps_its_registration() {
+        let top_dir = repo_with_submodules();
+        let top = top_dir.host_path().unwrap().to_path_buf();
+        let pool = crate::fleet::test_util::scratch_dir("tod-wt-pool-");
+        let owner = slot_with_submodule(&top, &pool, "42");
+        write_state(&pool, &[&owner]);
+        let orphan = pool.join("43").join("workspace");
+        std::fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+        assert!(StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&orphan).current_dir(&top).output().unwrap().status.success());
+        // slot 43's submodule is slot 42's registration, with nothing checked out
+        std::fs::write(orphan.join("a/.git"), std::fs::read_to_string(owner.join("a/.git")).unwrap()).unwrap();
+        let sub_reg = {
+            let line = std::fs::read_to_string(owner.join("a/.git")).unwrap();
+            PathBuf::from(line.trim().trim_start_matches("gitdir: "))
+        };
+        assert!(sub_reg.is_dir());
+        let pool_text = pool.to_string_lossy().into_owned();
+        let done = resolve_orphan_slots(&top_dir, &pool_text).unwrap();
+        assert!(done.contains("orphans=1"), "{done}");
+        assert!(!orphan.exists(), "the cross-wired orphan was kept");
+        assert!(sub_reg.join("gitdir").is_file(), "the owner's submodule registration was removed");
+        assert!(Workdir::host(owner.join("a")).git(&["rev-parse", "HEAD"]).is_ok(), "the owner's submodule broke");
+        let again = StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&orphan).current_dir(&top).output().unwrap();
+        assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
+
+        // Truly dirty through its own registration: refused, naming the file.
+        let dirty = slot_with_submodule(&top, &pool, "44");
+        std::fs::write(dirty.join("a/precious.txt"), "work").unwrap();
+        let err = format!("{:#}", resolve_orphan_slots(&top_dir, &pool_text).unwrap_err());
+        assert!(err.contains(&dirty.to_string_lossy().into_owned()) && err.contains("precious.txt"), "{err}");
+        assert!(dirty.join("a/precious.txt").is_file());
+    }
+
+    /// Gap 209: two slots whose `.git` name one registration (whose own
+    /// `gitdir` names neither) are separated by healing each, and each keeps
+    /// its files.
+    #[test]
+    fn two_slots_sharing_a_registration_are_separated_and_keep_their_files() {
+        let repo = init_temp_repo();
+        let pool = crate::fleet::test_util::scratch_dir("tod-wt-pool-");
+        let mut slots = Vec::new();
+        for n in ["1", "2"] {
+            let slot = pool.join(n).join("workspace");
+            std::fs::create_dir_all(slot.parent().unwrap()).unwrap();
+            assert!(StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&slot).current_dir(&repo).output().unwrap().status.success());
+            std::fs::write(slot.join(format!("scratch-{n}.txt")), n).unwrap();
+            slots.push(slot);
+        }
+        let shared = std::fs::read_to_string(slots[0].join(".git")).unwrap();
+        std::fs::write(slots[1].join(".git"), &shared).unwrap();
+        let reg = PathBuf::from(shared.trim().trim_start_matches("gitdir: "));
+        std::fs::write(reg.join("gitdir"), "/nowhere/at/all/.git\n").unwrap();
+        for b in ["b1", "b2"] {
+            assert!(StdCommand::new("git").args(["branch", b]).current_dir(&repo).output().unwrap().status.success());
+        }
+        let host = Workdir::host(repo.clone());
+        for (slot, b) in slots.iter().zip(["b1", "b2"]) {
+            let dir = Workdir::host(slot.clone());
+            // Healing the first separates it; the second is then alone on the old one.
+            let notes = heal_worktree(Some(&host), &dir, Some(b)).unwrap();
+            let _ = notes;
+        }
+        let git0 = std::fs::read_to_string(slots[0].join(".git")).unwrap();
+        let git1 = std::fs::read_to_string(slots[1].join(".git")).unwrap();
+        assert_ne!(git0, git1, "both slots still name one registration");
+        for (i, slot) in slots.iter().enumerate() {
+            let dir = Workdir::host(slot.clone());
+            assert_eq!(worktree_health(&dir).unwrap(), WorktreeHealth::Sound);
+            assert!(dir.git(&["rev-parse", "HEAD"]).is_ok());
+            assert_eq!(std::fs::read_to_string(slot.join(format!("scratch-{}.txt", i + 1))).unwrap(), (i + 1).to_string());
+            assert!(!slot.join(format!("scratch-{}.txt", 2 - i)).exists(), "a file moved between slots");
+        }
+    }
+
+    /// Gap 209: the pool repair separates free slots that share a registration
+    /// whose `gitdir` names nothing that exists.
+    #[test]
+    fn the_pool_repair_unties_free_slots_sharing_a_registration_nobody_owns() {
+        let repo = init_temp_repo();
+        let pool = crate::fleet::test_util::scratch_dir("tod-wt-pool-");
+        let mut slots = Vec::new();
+        for n in ["1", "2"] {
+            let slot = pool.join(n).join("workspace");
+            std::fs::create_dir_all(slot.parent().unwrap()).unwrap();
+            assert!(StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&slot).current_dir(&repo).output().unwrap().status.success());
+            slots.push(slot);
+        }
+        let shared = std::fs::read_to_string(slots[0].join(".git")).unwrap();
+        std::fs::write(slots[1].join(".git"), &shared).unwrap();
+        std::fs::write(PathBuf::from(shared.trim().trim_start_matches("gitdir: ")).join("gitdir"), "/nowhere/.git\n").unwrap();
+        let pool_text = pool.to_string_lossy().into_owned();
+        let out = Workdir::host(repo).output("sh", &["-c", REPAIR_POOL_SH, "sh", pool_text.as_str()]).unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_ne!(std::fs::read_to_string(slots[0].join(".git")).unwrap(), std::fs::read_to_string(slots[1].join(".git")).unwrap());
+        for slot in &slots {
+            assert_eq!(worktree_health(&Workdir::host(slot.clone())).unwrap(), WorktreeHealth::Sound);
+        }
+    }
+
+    /// Gap 209: the rescue copy waits out a lock file another git process holds
+    /// instead of failing, and a lock that never goes is still an error.
+    #[test]
+    fn the_rescue_copy_retries_while_a_lock_file_exists() {
+        let repo = init_temp_repo();
+        assert!(StdCommand::new("git").args(["checkout", "-q", "--detach"]).current_dir(&repo).output().unwrap().status.success());
+        std::fs::write(repo.join("work.txt"), "w").unwrap();
+        let dir = Workdir::host(repo.clone());
+        let lock = repo.join(".git/tod-rescue-index.lock");
+        std::fs::write(&lock, "").unwrap();
+        let remover = {
+            let lock = lock.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                std::fs::remove_file(lock).unwrap();
+            })
+        };
+        let out = run_rescue_work(&dir, "refs/tod/rescue/t/1", "feature", 8, Duration::from_millis(100)).unwrap();
+        remover.join().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        std::fs::write(&lock, "").unwrap();
+        let stuck = run_rescue_work(&dir, "refs/tod/rescue/t/2", "feature", 2, Duration::from_millis(10)).unwrap();
+        assert!(!stuck.status.success());
+        assert!(String::from_utf8_lossy(&stuck.stderr).contains("File exists"));
     }
 
     fn registration_of_exists(repo: &Path, n: &str) -> bool {
