@@ -1414,6 +1414,13 @@ fn treehouse_get_lease(
                 "treehouse refused {slot} as existing; re-registered the pool slots git had lost: {}",
                 String::from_utf8_lossy(&out.stdout).trim()
             );
+            // Registered again or not, a folder Treehouse's state does not
+            // record is still refused "already exists" (gap 205): it is an
+            // orphan (a lease cut short before Treehouse wrote its state).
+            // Removed when it holds nothing; an error naming its files when it
+            // does; a recorded slot is never touched.
+            let resolved = resolve_orphan_slots(repo, &pool)?;
+            tracing::warn!("treehouse refused {slot} as existing; pool {pool}: {resolved}");
             output = run()?;
         }
         if !output.status.success() {
@@ -1864,11 +1871,11 @@ for g in "$pool"/*/*/.git; do
 done
 "#;
 
-/// The slots (`<pool>/<n>/<repo>`) Treehouse's state under `pool` says are
-/// leased. An unreadable or missing state is an error: without it nothing can
-/// say which slots hold a node's work, and a guess would register one on the
-/// wrong commit (gap 199).
-fn leased_slot_paths(repo: &Workdir, pool: &str) -> Result<Vec<String>> {
+/// Every slot (`<pool>/<n>/<repo>`) Treehouse's state under `pool` records,
+/// with whether it is leased. An unreadable or missing state is an error:
+/// without it nothing can say which slots hold a node's work, and a guess would
+/// register one on the wrong commit (gap 199) or delete a node's work (gap 205).
+fn recorded_slots(repo: &Workdir, pool: &str) -> Result<Vec<(String, bool)>> {
     let state_path = format!("{pool}/treehouse-state.json");
     let out = repo.output("sh", &["-c", "cat \"$1\"", "sh", &state_path])?;
     if !out.status.success() {
@@ -1886,9 +1893,97 @@ fn leased_slot_paths(repo: &Workdir, pool: &str) -> Result<Vec<String>> {
         .with_context(|| format!("Treehouse's state {state_path} has no worktrees list"))?;
     Ok(entries
         .iter()
-        .filter(|e| e.get("leased").and_then(|l| l.as_bool()) == Some(true))
-        .filter_map(|e| e.get("path").and_then(|p| p.as_str()).map(str::to_string))
+        .filter_map(|e| {
+            let path = e.get("path").and_then(|p| p.as_str())?.to_string();
+            Some((path, e.get("leased").and_then(|l| l.as_bool()) == Some(true)))
+        })
         .collect())
+}
+
+/// The slots Treehouse's state under `pool` says are leased.
+fn leased_slot_paths(repo: &Workdir, pool: &str) -> Result<Vec<String>> {
+    Ok(recorded_slots(repo, pool)?.into_iter().filter(|(_, leased)| *leased).map(|(p, _)| p).collect())
+}
+
+/// Resolves the orphan slots of the pool `$1`: folders `$1/<n>/<repo>` that
+/// are on disk but that Treehouse's state (the other arguments: every path it
+/// records, leased or free) does not know (gap 205). Treehouse offers the next
+/// free number, finds the folder, and refuses "already exists" for every
+/// lease after, whatever the pool repair registered. A recorded slot is never
+/// looked at. For each orphan:
+/// - uncommitted work (anything `git status` shows, a dirty submodule included)
+///   keeps it: it is left alone and named on stderr with its files, and the
+///   script exits 3 after the others;
+/// - commits no remote has are saved first as `refs/tod/rescue/orphan-slot/<n>-<time>`;
+/// - then the folder and the registration only it owned are removed.
+/// Prints `orphans=<count>` and the slots removed.
+const RESOLVE_ORPHAN_SLOTS_SH: &str = r#"set -u
+pool="${1%/}"; shift
+case "$pool" in /?*) ;; *) echo "pool $pool is not an absolute path" >&2; exit 1 ;; esac
+count=0; dirty=0; removed=""
+for d in "$pool"/*/*; do
+  [ -d "$d" ] || continue
+  [ -e "$d/.git" ] || continue
+  known=0
+  for k in "$@"; do [ "$k" = "$d" ] && known=1; done
+  [ "$known" = 1 ] && continue
+  count=$((count+1))
+  if [ ! -f "$d/.git" ]; then
+    echo "orphan slot $d is not a linked worktree; left alone" >&2; dirty=1; continue
+  fi
+  status=$(git -c safe.directory='*' -C "$d" status --porcelain --ignore-submodules=none 2>&1) || { echo "orphan slot $d: git status failed, left alone: $status" >&2; dirty=1; continue; }
+  if [ -n "$status" ]; then
+    echo "orphan slot $d has uncommitted work, left alone: $(printf '%s' "$status" | head -n 12 | sed 's/^ *//' | tr '\n' ',')" >&2
+    dirty=1; continue
+  fi
+  if [ -n "$(git -c safe.directory='*' -C "$d" rev-list -n 1 HEAD --not --remotes 2>/dev/null)" ]; then
+    ref="refs/tod/rescue/orphan-slot/$(basename "$(dirname "$d")")-$(date +%s)"
+    git -c safe.directory='*' -C "$d" update-ref "$ref" HEAD || { echo "orphan slot $d: could not save its commits, left alone" >&2; dirty=1; continue; }
+    removed="$removed $d(commits kept at $ref)"
+  else
+    removed="$removed $d"
+  fi
+  line=$(sed -n 's/^gitdir: //p' "$d/.git" | head -n 1)
+  case "$line" in /*) t="$line" ;; *) t="$d/$line" ;; esac
+  common=$(dirname "$(dirname "$t")")
+  owned=0
+  # Only a registration that names this folder is its own; a shared one stays with its owner.
+  [ -d "$t" ] && [ "$(head -n 1 "$t/gitdir" 2>/dev/null)" = "$d/.git" ] && owned=1
+  rm -rf "$d" || { echo "could not remove $d" >&2; exit 1; }
+  [ "$owned" = 1 ] && rm -rf "$t"
+  [ -f "$common/HEAD" ] && git -c safe.directory='*' --git-dir="$common" worktree prune
+done
+echo "orphans=$count removed:$removed"
+[ "$dirty" = 0 ] || exit 3
+exit 0
+"#;
+
+/// Resolves the pool's orphan slots (see [`RESOLVE_ORPHAN_SLOTS_SH`]). An error
+/// names the folders that hold work and their files.
+fn resolve_orphan_slots(repo: &Workdir, pool: &str) -> Result<String> {
+    let slots = recorded_slots(repo, pool)?;
+    // Each orphan needs a registration of its own to be judged: `git status` in
+    // a dangling or cross-wired one reads nothing, or another folder's index.
+    // The repair never touches a leased slot.
+    let leased: Vec<&str> = slots.iter().filter(|(_, l)| *l).map(|(p, _)| p.as_str()).collect();
+    let mut repair = vec!["-c", REPAIR_POOL_SH, "sh", pool];
+    repair.extend(leased);
+    let mended = repo.output("sh", &repair)?;
+    if !mended.status.success() {
+        bail!("the pool {pool} could not be repaired before its orphan slots were judged: {}", String::from_utf8_lossy(&mended.stderr).trim());
+    }
+    let known: Vec<String> = slots.into_iter().map(|(p, _)| p).collect();
+    let mut args = vec!["-c", RESOLVE_ORPHAN_SLOTS_SH, "sh", pool];
+    args.extend(known.iter().map(String::as_str));
+    let out = repo.output("sh", &args)?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if !out.status.success() {
+        bail!(
+            "the pool {pool} holds slot folders Treehouse does not record (so every lease there is refused \"already exists\") and some hold work, so they were not removed: {stderr}. Commit or discard that work (or remove the folder), then try again"
+        );
+    }
+    Ok(stdout)
 }
 
 /// Whether a made worktree's registration is sound (gap 188).
@@ -3458,6 +3553,77 @@ git -c user.name=t -c user.email=t@t commit -q -m 'add sub'"#;
         for slot in &slots {
             assert_eq!(worktree_health(&Workdir::host(slot.clone())).unwrap(), WorktreeHealth::Sound);
         }
+    }
+
+    /// Gap 205: a slot folder Treehouse's state does not record (a lease cut
+    /// short) is removed when clean, kept with an error naming its files when
+    /// it holds work, and a recorded slot is never touched.
+    #[test]
+    fn an_orphan_slot_is_removed_when_clean_and_kept_when_it_holds_work() {
+        let repo = init_temp_repo();
+        let pool = crate::fleet::test_util::scratch_dir("tod-wt-pool-");
+        let mk = |n: &str| {
+            let slot = pool.join(n).join("workspace");
+            std::fs::create_dir_all(slot.parent().unwrap()).unwrap();
+            let out = StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&slot).current_dir(&repo).output().unwrap();
+            assert!(out.status.success());
+            slot
+        };
+        let leased = mk("1");
+        std::fs::write(leased.join("work.txt"), "a node's work").unwrap();
+        let clean_orphan = mk("2");
+        // The state records only slot 1.
+        std::fs::write(
+            pool.join("treehouse-state.json"),
+            format!(r#"{{"worktrees":[{{"path":"{}","kind":"root","leased":true,"lease_id":"l","lease_holder":"h"}}]}}"#, leased.display()),
+        )
+        .unwrap();
+        let pool_text = pool.to_string_lossy().into_owned();
+        let host = Workdir::host(repo.clone());
+        let done = resolve_orphan_slots(&host, &pool_text).unwrap();
+        assert!(done.contains("orphans=1"), "{done}");
+        assert!(!clean_orphan.exists(), "a clean orphan was kept");
+        assert!(leased.join("work.txt").is_file(), "a recorded slot was touched");
+        assert!(!registration_of_exists(&repo, "2"), "the orphan's registration stayed");
+
+        // An orphan with work is refused, naming the folder and its files.
+        let dirty_orphan = mk("3");
+        std::fs::write(dirty_orphan.join("precious.txt"), "work").unwrap();
+        let err = resolve_orphan_slots(&host, &pool_text).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains(&dirty_orphan.to_string_lossy().into_owned()) && text.contains("precious.txt"), "{text}");
+        assert!(dirty_orphan.join("precious.txt").is_file());
+        assert!(leased.join("work.txt").is_file());
+    }
+
+    /// Gap 205: two orphan folders sharing one registration (the cross-wired
+    /// shape) are both resolved, and the pool takes a new worktree there again.
+    #[test]
+    fn a_cross_wired_orphan_is_removed_and_the_slot_is_free_again() {
+        let repo = init_temp_repo();
+        let pool = crate::fleet::test_util::scratch_dir("tod-wt-pool-");
+        let mut slots = Vec::new();
+        for n in ["1", "2"] {
+            let slot = pool.join(n).join("workspace");
+            std::fs::create_dir_all(slot.parent().unwrap()).unwrap();
+            assert!(StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&slot).current_dir(&repo).output().unwrap().status.success());
+            slots.push(slot);
+        }
+        std::fs::write(slots[1].join(".git"), std::fs::read_to_string(slots[0].join(".git")).unwrap()).unwrap();
+        std::fs::write(pool.join("treehouse-state.json"), r#"{"worktrees":[]}"#).unwrap();
+        let pool_text = pool.to_string_lossy().into_owned();
+        let done = resolve_orphan_slots(&Workdir::host(repo.clone()), &pool_text).unwrap();
+        assert!(done.contains("orphans=2"), "{done}");
+        assert!(!slots[0].exists() && !slots[1].exists());
+        let again = StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&slots[1]).current_dir(&repo).output().unwrap();
+        assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
+    }
+
+    fn registration_of_exists(repo: &Path, n: &str) -> bool {
+        let dir = repo.join(".git/worktrees");
+        std::fs::read_dir(dir).map(|d| d.flatten().any(|e| {
+            std::fs::read_to_string(e.path().join("gitdir")).is_ok_and(|g| g.contains(&format!("/{n}/workspace/")))
+        })).unwrap_or(false)
     }
 
     /// Gap 199: with no readable Treehouse state nothing says which slots are
