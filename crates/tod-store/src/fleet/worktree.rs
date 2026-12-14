@@ -1280,6 +1280,29 @@ fn treehouse_get_lease(
             prune_worktrees_recursive(repo, stale_worktree_path(&stderr).as_deref());
             output = run()?;
         }
+        // A pool slot whose registration git lost is still a folder on disk, so
+        // Treehouse's `git worktree add` there is refused "already exists"
+        // (gap 188). Every such slot of the pool is registered again (a
+        // detached HEAD at origin's, each its files untouched), then the same
+        // lease is asked again.
+        if !output.status.success()
+            && let Some(slot) = existing_slot_path(&String::from_utf8_lossy(&output.stderr))
+            && let Some(pool) = Path::new(&slot).parent().and_then(Path::parent)
+        {
+            let pool = pool.to_string_lossy().into_owned();
+            let out = repo.output("sh", &["-c", REPAIR_POOL_SH, "sh", &pool])?;
+            if !out.status.success() {
+                bail!(
+                    "treehouse get --lease failed ({slot} already exists) and the pool {pool} could not be repaired: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            tracing::warn!(
+                "treehouse refused {slot} as existing; re-registered the pool slots git had lost: {}",
+                String::from_utf8_lossy(&out.stdout).trim()
+            );
+            output = run()?;
+        }
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             bail!("treehouse get --lease failed: {}", stderr.trim());
@@ -1293,7 +1316,9 @@ fn treehouse_get_lease(
             lease_id: parsed.lease_id,
             lease_holder: parsed.lease_holder,
         }),
-        warnings: Vec::new(),
+        // A pool's slots are registered in a repository a dev container shares
+        // with this machine: git's own gc must not forget them (gap 188).
+        warnings: protect_registrations(repo).into_iter().collect(),
     })
 }
 
@@ -1671,6 +1696,210 @@ pub fn remove_git_worktree(repo: &Workdir, worktree: &Workdir) -> Result<()> {
         tracing::warn!("git removed worktree {worktree} but left its folder: {err:#}");
     }
     Ok(())
+}
+
+/// The folder git named in `fatal: '<path>' already exists`, as a worktree
+/// add that met a folder nothing registers says it.
+fn existing_slot_path(message: &str) -> Option<String> {
+    let end = message.find("' already exists")?;
+    let start = message[..end].rfind('\'')? + 1;
+    let path = &message[start..end];
+    path.starts_with('/').then(|| path.to_string())
+}
+
+#[cfg(test)]
+pub(crate) fn existing_slot_path_for_test(message: &str) -> Option<String> {
+    existing_slot_path(message)
+}
+
+/// Registers again every slot `$1/<n>/<repo>` of a Treehouse pool whose `.git`
+/// file names an administrative folder that is gone, on a detached HEAD at
+/// origin's default branch (a slot in the pool is clean; a leased one is
+/// mended with its branch by `heal_worktree`). Files are not touched. Prints
+/// the slots done.
+const REPAIR_POOL_SH: &str = r#"set -u
+for g in "$1"/*/*/.git; do
+  [ -f "$g" ] || continue
+  d=$(dirname "$g")
+  line=$(sed -n 's/^gitdir: //p' "$g" | head -n 1)
+  case "$line" in /*) t="$line" ;; *) t="$d/$line" ;; esac
+  [ -d "$t" ] && continue
+  wt=$(dirname "$t")
+  [ "$(basename "$wt")" = worktrees ] || continue
+  common=$(dirname "$wt")
+  [ -f "$common/HEAD" ] || continue
+  sha=$(git -c safe.directory='*' --git-dir="$common" rev-parse --verify -q origin/HEAD || git -c safe.directory='*' --git-dir="$common" rev-parse --verify -q HEAD) || { echo "no commit to register $d on" >&2; exit 1; }
+  mkdir -p "$t" || exit 1
+  printf '%s\n' "$sha" > "$t/HEAD" || exit 1
+  printf '../..\n' > "$t/commondir" || exit 1
+  printf '%s/.git\n' "$d" > "$t/gitdir" || exit 1
+  (cd "$d" && git -c safe.directory='*' reset -q) || { echo "git reset failed in $d" >&2; exit 1; }
+  printf '%s ' "$d"
+done
+"#;
+
+/// Whether a made worktree's registration is sound (gap 188).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeHealth {
+    /// Git can read it (or it is not a linked worktree at all).
+    Sound,
+    /// Its `.git` file names an administrative folder (`<repo>/.git/worktrees/<id>`)
+    /// that no longer exists, so every git call in it fails ("gitfile does not
+    /// point to a valid repository"). The files are intact.
+    Dangling { admin: String },
+    /// Git reads it but HEAD names no commit (the branch it is on is gone:
+    /// "ambiguous argument 'HEAD': unknown revision"). `head_ref` is the ref
+    /// HEAD names, when it names one.
+    HeadUnresolvable { head_ref: String },
+}
+
+/// Exit codes of [`HEALTH_SH`].
+const HEALTH_DANGLING: i32 = 10;
+const HEALTH_HEAD_UNRESOLVABLE: i32 = 12;
+
+/// Run in the worktree's directory. Prints what the exit code needs.
+const HEALTH_SH: &str = r#"set -u
+if [ -f .git ]; then
+  line=$(sed -n 's/^gitdir: //p' .git | head -n 1)
+  case "$line" in /*) t="$line" ;; *) t="$PWD/$line" ;; esac
+  if [ ! -d "$t" ]; then printf '%s' "$t"; exit 10; fi
+fi
+git -c safe.directory='*' rev-parse --git-dir >/dev/null 2>&1 || exit 0
+if ! git -c safe.directory='*' rev-parse --verify -q HEAD >/dev/null 2>&1; then
+  printf '%s' "$(git -c safe.directory='*' symbolic-ref -q HEAD 2>/dev/null)"
+  exit 12
+fi
+exit 0
+"#;
+
+/// Re-creates a worktree's missing administrative folder, `$1` (named by its
+/// `.git` file), with HEAD on branch `$2`; `$3` is the worktree's folder. The
+/// folder holds three files (`HEAD`, `commondir`, `gitdir`); the index is
+/// rebuilt by `git reset` (mixed: no file of the working tree is touched, so
+/// uncommitted work stays as it was). Refused, with the reason on stdout, when
+/// the branch is not in the repository or another worktree has it.
+const REBUILD_REGISTRATION_SH: &str = r#"set -u
+t="$1"; branch="$2"; dir="$3"
+fail() { printf '%s' "$1"; exit 1; }
+wt=$(dirname "$t")
+[ "$(basename "$wt")" = worktrees ] || fail "the registration $t is not under a repository's worktrees folder"
+common=$(dirname "$wt")
+[ -f "$common/HEAD" ] || fail "$common is not a git directory"
+[ -n "$branch" ] || fail "the node has no branch"
+git -c safe.directory='*' --git-dir="$common" rev-parse --verify -q "refs/heads/$branch" >/dev/null || fail "branch $branch is not in $common"
+if git -c safe.directory='*' --git-dir="$common" worktree list --porcelain | grep -qx "branch refs/heads/$branch"; then
+  fail "branch $branch is checked out in another worktree"
+fi
+mkdir -p "$t" || fail "cannot create $t"
+printf 'ref: refs/heads/%s\n' "$branch" > "$t/HEAD" || fail "cannot write $t/HEAD"
+printf '../..\n' > "$t/commondir" || fail "cannot write $t/commondir"
+printf '%s/.git\n' "$dir" > "$t/gitdir" || fail "cannot write $t/gitdir"
+git -c safe.directory='*' reset -q 2>&1 || fail "git reset failed in $dir"
+"#;
+
+/// Re-creates the branch `$1` HEAD names (a ref under `refs/heads/`) from
+/// `origin/<branch>` and rebuilds the index with a mixed reset, which leaves
+/// every file as it is. Refused when origin does not have the branch.
+const REVIVE_HEAD_SH: &str = r#"set -u
+ref="$1"
+fail() { printf '%s' "$1"; exit 1; }
+case "$ref" in refs/heads/*) b="${ref#refs/heads/}" ;; *) fail "HEAD names '$ref', not a branch" ;; esac
+git -c safe.directory='*' rev-parse --verify -q "refs/remotes/origin/$b" >/dev/null || fail "origin has no branch $b to make it again from"
+git -c safe.directory='*' branch "$b" "origin/$b" >/dev/null 2>&1 || fail "git branch $b failed"
+git -c safe.directory='*' reset -q 2>&1 || fail "git reset failed"
+"#;
+
+/// Looks at `worktree`'s registration without changing anything. One process
+/// (in a container, one `docker exec`): not on the UI thread. A folder that is
+/// not there is [`WorktreeHealth::Sound`] (other paths report it).
+pub fn worktree_health(worktree: &Workdir) -> Result<WorktreeHealth> {
+    if !worktree.is_dir() {
+        return Ok(WorktreeHealth::Sound);
+    }
+    let out = worktree.output("sh", &["-c", HEALTH_SH])?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    match out.status.code() {
+        Some(0) => Ok(WorktreeHealth::Sound),
+        Some(HEALTH_DANGLING) => Ok(WorktreeHealth::Dangling { admin: stdout }),
+        Some(HEALTH_HEAD_UNRESOLVABLE) => Ok(WorktreeHealth::HeadUnresolvable { head_ref: stdout }),
+        _ => bail!(
+            "look at the registration of {worktree} failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+    }
+}
+
+/// Makes a worktree whose registration [`worktree_health`] found broken
+/// usable again, losing nothing: `git worktree repair` from `repo` first (it
+/// fixes a registration whose back-link moved, but cannot make one git
+/// deleted), then, for a registration that is gone, the folder re-created for
+/// the node's `branch` ([`REBUILD_REGISTRATION_SH`]); for a HEAD on a missing
+/// branch, the branch made again from origin's. Returns what was done, for the
+/// Activity and the log. An error names why it could not be, and nothing has
+/// been deleted: the files are where they were.
+pub fn heal_worktree(repo: Option<&Workdir>, worktree: &Workdir, branch: Option<&str>) -> Result<Vec<String>> {
+    let health = worktree_health(worktree)?;
+    let mut notes = Vec::new();
+    let reason = match &health {
+        WorktreeHealth::Sound => return Ok(notes),
+        WorktreeHealth::Dangling { admin } => {
+            format!("its .git file names {admin}, which no longer exists, so git cannot read it")
+        }
+        WorktreeHealth::HeadUnresolvable { head_ref } => {
+            format!("its HEAD ({}) names no commit", if head_ref.is_empty() { "no ref" } else { head_ref })
+        }
+    };
+    if matches!(health, WorktreeHealth::Dangling { .. })
+        && let Some(repo) = repo
+    {
+        let path = git_path_arg(worktree)?;
+        // Not an error when it does nothing: it cannot make a deleted registration.
+        let _ = repo.git_output(&["worktree", "repair", &path]);
+        if worktree_health(worktree)? == WorktreeHealth::Sound {
+            notes.push(format!("{worktree}: {reason}; `git worktree repair` fixed it"));
+            return Ok(notes);
+        }
+    }
+    let out = match &health {
+        WorktreeHealth::Dangling { admin } => worktree.output(
+            "sh",
+            &["-c", REBUILD_REGISTRATION_SH, "sh", admin, branch.unwrap_or(""), &worktree.path_text()],
+        )?,
+        WorktreeHealth::HeadUnresolvable { head_ref } => worktree.output("sh", &["-c", REVIVE_HEAD_SH, "sh", head_ref])?,
+        WorktreeHealth::Sound => unreachable!(),
+    };
+    if !out.status.success() {
+        bail!(
+            "{worktree} is broken ({reason}) and could not be mended: {}. Its files were not touched",
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+                + String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    if worktree_health(worktree)? != WorktreeHealth::Sound {
+        bail!("{worktree} is broken ({reason}) and is still unreadable by git after it was mended. Its files were not touched");
+    }
+    let changed = worktree
+        .git(&["status", "--porcelain", "--ignore-submodules=all"])
+        .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
+        .unwrap_or(0);
+    notes.push(format!(
+        "{worktree}: {reason}; its registration was made again on {} ({changed} uncommitted change(s) are still there, untouched)",
+        branch.unwrap_or("its branch")
+    ));
+    Ok(notes)
+}
+
+/// Stops git's own `gc` from forgetting worktrees whose folders it cannot
+/// see: `gc.worktreePruneExpire=never` in `repo`'s configuration. A
+/// repository shared between this machine and a dev container holds the
+/// registrations of folders each side cannot see, and a `git gc --auto` (an
+/// editor's fetch, a commit) on either side prunes the other's after three
+/// months (gap 188). Returns a warning when it could not be set.
+pub fn protect_registrations(repo: &Workdir) -> Option<String> {
+    repo.git(&["config", "gc.worktreePruneExpire", "never"])
+        .err()
+        .map(|err| format!("could not stop git from pruning worktrees of {repo} (gc.worktreePruneExpire): {err:#}"))
 }
 
 /// Forget worktrees of `repo` whose folders no longer exist.
@@ -2955,6 +3184,25 @@ git -c user.name=t -c user.email=t@t commit -q -m 'add sub'"#;
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// Gap 188: a pool slot whose registration is gone is registered again by
+    /// the pool repair, so Treehouse's add at it is no longer refused.
+    #[test]
+    fn the_pool_repair_registers_a_slot_whose_registration_was_deleted() {
+        let repo = init_temp_repo();
+        let pool = crate::fleet::test_util::scratch_dir("tod-wt-pool-");
+        let slot = pool.join("1").join("workspace");
+        std::fs::create_dir_all(slot.parent().unwrap()).unwrap();
+        let out = StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&slot).current_dir(&repo).output().unwrap();
+        assert!(out.status.success());
+        std::fs::remove_dir_all(registration_of(&repo, &slot)).unwrap();
+        let slot_dir = Workdir::host(slot.clone());
+        assert!(matches!(worktree_health(&slot_dir).unwrap(), WorktreeHealth::Dangling { .. }));
+        let out = Workdir::host(repo).output("sh", &["-c", REPAIR_POOL_SH, "sh", &pool.to_string_lossy()]).unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(worktree_health(&slot_dir).unwrap(), WorktreeHealth::Sound);
+        assert!(slot_dir.git(&["rev-parse", "HEAD"]).is_ok());
     }
 
     #[test]

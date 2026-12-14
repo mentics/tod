@@ -559,6 +559,47 @@ fn make_worktree(
     Ok((location, handle.warnings))
 }
 
+/// Mends `location`'s worktree when git can no longer read it (gap 188): its
+/// administrative folder under the repository's `.git/worktrees` is gone (every
+/// git call fails with "gitfile does not point to a valid repository"), or its
+/// HEAD names a branch that is gone. **The one place every path that touches a
+/// made worktree goes through**: [`resolve_launch_cwd_with`] (launch, shell,
+/// editor, Check now, Reset environment), [`read_made_files`],
+/// [`launch_cwd_if_made_checked`], [`push_node_branch_notifying`] (all through
+/// [`forget_if_lease_lost`]) and [`location_state`] ([`release_worktree`],
+/// [`remove_location`]). The tree keeps its lease and every file in it
+/// (uncommitted work included; the count is noted on the node's Activity);
+/// what cannot be mended is an error naming why, never a silent delete. The
+/// node's lock is held. Runs one process (in a container, a `docker exec`).
+fn heal_location(fleet: &FleetStore, node_id: &str, location: &FilesLocation) -> Result<()> {
+    if location.sandbox().is_some() || location.worktree_path().is_none() {
+        return Ok(());
+    }
+    let dir = location_dir(location)?;
+    let repo = location.repo_dir();
+    let branch = resolve_files(fleet, node_id)?.branch().map(str::to_string).filter(|b| !b.is_empty());
+    let notes = worktree::heal_worktree(repo.as_ref(), &dir, branch.as_deref())
+        .with_context(|| format!("files for {node_id}: its worktree is broken"))?;
+    if notes.is_empty() {
+        return Ok(());
+    }
+    for note in &notes {
+        tracing::warn!("files for {node_id}: {note}");
+    }
+    let id: uuid::Uuid = node_id.parse().with_context(|| format!("node id {node_id}"))?;
+    let lifecycle = fleet.get_node(node_id)?.map(|n| n.lifecycle).unwrap_or_default();
+    let entry = crate::node_timeline::TimelineEntry::new(
+        id,
+        crate::node_timeline::KIND_NOTE,
+        &lifecycle,
+        "Mended the node's worktree, which git could no longer read",
+        false,
+        notes.join("\n"),
+    );
+    fleet.enqueue(FleetMutation::RecordTimeline(Box::new(entry)))?;
+    Ok(())
+}
+
 /// Forgets `node_id`'s location row when it records a Treehouse lease that
 /// Treehouse no longer holds for it (its own state says the tree is back in
 /// the pool, or leased under another id), so the tree is never used or pushed
@@ -568,6 +609,9 @@ fn make_worktree(
 /// repository (its commits are in the branch, not in the tree).
 fn forget_if_lease_lost(fleet: &FleetStore, node_id: &str) -> Result<bool> {
     let Some(location) = node_location(fleet, node_id)? else { return Ok(false) };
+    // Before anything runs git in the tree: a registration git lost makes
+    // every call in it fail (gap 188).
+    heal_location(fleet, node_id, &location)?;
     let Some(lease_id) = location.lease_id().map(str::to_string) else { return Ok(false) };
     if location.sandbox().is_some() {
         return Ok(false);
@@ -2435,6 +2479,7 @@ pub fn location_state(fleet: &FleetStore, paths: &TodPaths, node_id: &str) -> Re
     if !dir.is_dir() {
         return Ok(LocationState::Gone);
     }
+    heal_location(fleet, node_id, &location)?;
     // A submodule's recorded commit is not work worth keeping (it moves
     // whenever the submodule does), so the parent ignores submodules
     // altogether and each one is checked for its own uncommitted files.
@@ -2706,6 +2751,10 @@ pub fn is_transient_push_error(message: &str) -> bool {
         "detached head",
         "is not in its checkout or on its origin",
         "not a git repository",
+        // A worktree git cannot read: asking again changes nothing (gap 188).
+        "gitfile does not point to a valid repository",
+        "could not be mended",
+        "ambiguous argument 'head'",
     ];
     let lower = message.to_lowercase();
     // The branch created on the remote by someone else a moment ago: a race
@@ -5803,6 +5852,106 @@ mod tests {
         let kept = release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap();
         assert!(matches!(&kept, Release::Kept(_)), "{kept:?}");
         done_with(p);
+    }
+
+    /// Deletes the worktree's registration folder under the repository, as a
+    /// prune from a side that cannot see the folder does (gap 188).
+    fn lose_registration(p: &Parked) -> (std::path::PathBuf, std::path::PathBuf) {
+        let (_, path, _) = parked_dir(p);
+        let gitfile = std::fs::read_to_string(path.join(".git")).unwrap();
+        let admin = std::path::PathBuf::from(gitfile.trim().trim_start_matches("gitdir: "));
+        assert!(admin.is_dir());
+        std::fs::remove_dir_all(&admin).unwrap();
+        assert!(!git_ok(&path, &["status"]), "git still reads the tree");
+        (path, admin)
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) -> bool {
+        std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap().status.success()
+    }
+
+    /// Gap 188: a worktree whose administrative folder is gone is detected and
+    /// registered again with its files (uncommitted ones too) untouched, by a
+    /// launch, which is what Check now and Reset environment go through.
+    #[test]
+    fn a_launch_mends_a_worktree_whose_registration_was_deleted() {
+        let p = parked_worktree();
+        let (path, admin) = lose_registration(&p);
+        std::fs::write(path.join("uncommitted.txt"), "mine").unwrap();
+        let before = worktree::worktree_health(&Workdir::host(path.clone())).unwrap();
+        assert!(matches!(before, worktree::WorktreeHealth::Dangling { .. }), "{before:?}");
+
+        let (dir, _) = resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
+        assert_eq!(dir.host_path().unwrap(), path);
+        assert!(admin.join("gitdir").is_file(), "the registration was not made again");
+        assert_eq!(std::fs::read_to_string(path.join("uncommitted.txt")).unwrap(), "mine");
+        let (_, _, branch) = parked_dir(&p);
+        assert_eq!(worktree::current_branch(&dir), Some(branch));
+        assert!(git_ok(&path, &["status"]));
+        let status = dir.git(&["status", "--porcelain"]).unwrap();
+        assert_eq!(status.trim(), "?? uncommitted.txt", "the index was not rebuilt from the branch: {status}");
+        // The node keeps its lease and its row.
+        assert!(node_location(&p.store, &p.node).unwrap().unwrap().lease_id().is_some());
+        done_with(p);
+    }
+
+    /// Gap 188: the other paths that touch a made worktree meet the same
+    /// broken tree: the state read for a release or a removal, a push, the
+    /// check's read.
+    #[test]
+    fn every_path_that_touches_a_made_worktree_mends_a_lost_registration() {
+        let p = parked_worktree();
+        lose_registration(&p);
+        assert_eq!(location_state(&p.store, &p.paths, &p.node).unwrap(), LocationState::Clean);
+        let (path, _) = lose_registration(&p);
+        assert!(read_made_files(&p.store, &p.node, |dir| dir.git(&["rev-parse", "HEAD"])).unwrap().is_some());
+        assert!(git_ok(&path, &["status"]));
+        lose_registration(&p);
+        assert!(push_node_branch(&p.store, &p.node).unwrap().is_some());
+        lose_registration(&p);
+        assert_eq!(release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released);
+        done_with(p);
+    }
+
+    /// Gap 188: what cannot be mended is an error naming why, with the files
+    /// left where they are, and asking again is not worth it.
+    #[test]
+    fn a_lost_registration_whose_branch_is_gone_is_an_error_and_deletes_nothing() {
+        let p = parked_worktree();
+        let (path, _) = lose_registration(&p);
+        let (_, _, branch) = parked_dir(&p);
+        git(&p.repo, &["branch", "-D", &branch]);
+        let err = format!("{:#}", resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap_err());
+        assert!(err.contains("could not be mended") && err.contains(&branch), "{err}");
+        assert!(path.join(".git").is_file());
+        assert!(!is_transient_push_error(&err), "{err}");
+        done_with(p);
+    }
+
+    /// Gap 188: a HEAD on a branch that is gone is made again from origin's.
+    #[test]
+    fn a_head_on_a_deleted_branch_is_revived_from_origin() {
+        let p = parked_worktree();
+        let (dir, path, branch) = parked_dir(&p);
+        std::fs::write(path.join("keep.txt"), "x").unwrap();
+        // Git refuses to delete a checked-out branch: move HEAD to an unborn one.
+        git(&path, &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")]);
+        git(&p.repo, &["update-ref", "-d", &format!("refs/heads/{branch}")]);
+        assert!(!git_ok(&path, &["rev-parse", "--verify", "-q", "HEAD"]));
+        let health = worktree::worktree_health(&dir).unwrap();
+        assert!(matches!(health, worktree::WorktreeHealth::HeadUnresolvable { .. }), "{health:?}");
+        resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
+        assert!(git_ok(&path, &["rev-parse", "--verify", "-q", "HEAD"]));
+        assert!(path.join("keep.txt").is_file());
+        done_with(p);
+    }
+
+    #[test]
+    fn a_slot_folder_that_exists_is_named_from_gits_refusal() {
+        assert_eq!(
+            worktree::existing_slot_path_for_test("fatal: '/home/vscode/worktrees/p/43/workspace' already exists"),
+            Some("/home/vscode/worktrees/p/43/workspace".to_string())
+        );
     }
 
     /// The pushed head of a node whose worktree is not made is read from the
