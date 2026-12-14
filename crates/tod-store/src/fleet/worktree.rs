@@ -1969,7 +1969,8 @@ reg_of() {
 # Prints the uncommitted work of the submodules of checkout $1, judged through
 # each submodule's own registration (gap 210). A submodule whose `.git` names a
 # registration that another checkout owns holds no work of $1 only when its
-# folder is empty (git there reads the other checkout's index: every file a
+# folder is empty (gap 214: a folder with no file but `.git` holds none through
+# any registration, the owner's folder gone or not) (git there reads the other checkout's index: every file a
 # staged deletion); a folder with files, cross-wired or with no `.git` at all,
 # is work, listed.
 sub_work() {
@@ -1977,6 +1978,10 @@ sub_work() {
     s="$1/$p"
     [ -d "$s" ] || continue
     files=$(ls -A "$s" | grep -vx '.git' | head -n 12 | tr '\n' ',')
+    # No file but `.git`: nothing of the slot's is there to lose, whatever
+    # registration `.git` names (gap 214: a cross-wired one's index against an
+    # empty folder is 2903 staged deletions, not work).
+    [ -n "$files" ] || continue
     if [ ! -e "$s/.git" ]; then
       [ -z "$files" ] || printf '%s: files with no git checkout: %s\n' "$p" "$files"
       continue
@@ -2003,7 +2008,9 @@ sub_save() {
     [ -f "$s/.git" ] || continue
     st=$(reg_of "$s")
     sc=$(head -n 1 "$st/gitdir" 2>/dev/null || true)
-    if [ -n "$sc" ] && [ -e "$sc" ] && [ ! "$sc" -ef "$s/.git" ]; then continue; fi
+    # Only a registration that names this very folder is its own to save from
+    # (a borrowed one, or one naming nothing, is some other slot's HEAD).
+    if [ -z "$sc" ] || [ ! -e "$sc" ] || [ ! "$sc" -ef "$s/.git" ]; then continue; fi
     [ -n "$(git -c safe.directory='*' -C "$s" rev-list -n 1 HEAD --not --remotes 2>/dev/null)" ] || continue
     ref="refs/tod/rescue/orphan-slot/$(basename "$(dirname "$1")")-$(printf '%s' "$p" | tr '/' '_')-$(date +%s)"
     git -c safe.directory='*' -C "$s" update-ref "$ref" HEAD || { printf 'FAIL could not save the commits of submodule %s\n' "$p"; continue; }
@@ -3799,6 +3806,61 @@ git -c user.name=t -c user.email=t@t commit -q -m 'add sub'"#;
         let err = format!("{:#}", resolve_orphan_slots(&top_dir, &pool_text).unwrap_err());
         assert!(err.contains(&dirty.to_string_lossy().into_owned()) && err.contains("precious.txt"), "{err}");
         assert!(dirty.join("a/precious.txt").is_file());
+    }
+
+    /// Gap 214 (slot 43 of the live pool): the orphan's submodule `.git` names
+    /// another slot's registration whose own `gitdir` no longer names a folder
+    /// that exists, and the folder is empty. Through that registration git
+    /// reads every file as a staged deletion; it is no work, the orphan goes,
+    /// and the borrowed registration is left exactly as it was. The same
+    /// folder with a file in it is still work.
+    #[test]
+    fn an_orphan_with_an_empty_submodule_on_a_borrowed_registration_is_removable_and_leaves_it_alone() {
+        let top_dir = repo_with_submodules();
+        let top = top_dir.host_path().unwrap().to_path_buf();
+        let pool = crate::fleet::test_util::scratch_dir("tod-wt-pool-");
+        let owner = slot_with_submodule(&top, &pool, "42");
+        write_state(&pool, &[&owner]);
+        let orphan = pool.join("43").join("workspace");
+        std::fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+        assert!(StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&orphan).current_dir(&top).output().unwrap().status.success());
+        // The owner's submodule has a committed file, so through its
+        // registration an empty folder reads as a staged deletion.
+        let owner_sub = Workdir::host(owner.join("a"));
+        std::fs::write(owner.join("a/tracked.txt"), "x").unwrap();
+        git_in(&owner_sub, &["add", "tracked.txt"]);
+        git_in(&owner_sub, &["commit", "-q", "-m", "tracked"]);
+        let owner_git = std::fs::read_to_string(owner.join("a/.git")).unwrap();
+        std::fs::write(orphan.join("a/.git"), &owner_git).unwrap();
+        let sub_reg = PathBuf::from(owner_git.trim().trim_start_matches("gitdir: "));
+        // The registration's gitdir names a folder that is not there.
+        std::fs::write(sub_reg.join("gitdir"), "/nowhere/at/all/.git\n").unwrap();
+        let snapshot = |d: &Path| {
+            let mut v: Vec<(String, String)> = std::fs::read_dir(d)
+                .unwrap()
+                .map(|e| {
+                    let e = e.unwrap();
+                    (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap_or_default())
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        let before = snapshot(&sub_reg);
+        let pool_text = pool.to_string_lossy().into_owned();
+
+        // With a file in the folder it is work.
+        std::fs::write(orphan.join("a/notes.txt"), "mine").unwrap();
+        let err = format!("{:#}", resolve_orphan_slots(&top_dir, &pool_text).unwrap_err());
+        assert!(err.contains("notes.txt"), "{err}");
+        assert!(orphan.join("a/notes.txt").is_file());
+        std::fs::remove_file(orphan.join("a/notes.txt")).unwrap();
+
+        let done = resolve_orphan_slots(&top_dir, &pool_text).unwrap();
+        assert!(done.contains("orphans=1"), "{done}");
+        assert!(!orphan.exists(), "the empty cross-wired orphan was kept");
+        assert_eq!(snapshot(&sub_reg), before, "the borrowed registration was changed");
+        assert!(owner.join("a/.git").is_file());
     }
 
     /// Gap 210 review: a cross-wired submodule folder that holds files, a
