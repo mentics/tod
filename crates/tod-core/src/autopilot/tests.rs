@@ -3221,7 +3221,7 @@ fn a_verify_fix_verify_ping_pong_stops_at_the_limit() {
     }
     assert_eq!(
         cycle_stop(&mut loops, "verifying", &failing(&["a"])),
-        Some(NeedsHuman::Looping { what: "obligation a".into(), times: CYCLE_LIMIT })
+        Some(NeedsHuman::Looping { what: "[a] obligation a".into(), times: CYCLE_LIMIT })
     );
 }
 

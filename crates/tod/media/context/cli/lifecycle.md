@@ -2,6 +2,7 @@
 
 ```
 tod-cli --data-root <DATA_ROOT> lifecycle send-back --to <STATE> --reason <TEXT> [--evidence <KIND>:<ID>]... [--obligation <ID>]...
+tod-cli --data-root <DATA_ROOT> lifecycle require-release [<NODE>] --on <NODE> --reason <TEXT>
 ```
 
 `send-back` sends the node this session is about back to an earlier state,
@@ -54,6 +55,20 @@ after recording it. A node has one block at a time; a block on itself, on a
 node that does not exist or that makes a cycle is refused. `tod-cli node
 show` shows a block. `lifecycle unblock <NODE>` removes one and is the
 operator's own, refused in an agent session.
+
+`lifecycle require-release [<NODE>] --on <NODE> --reason <TEXT>` records that
+the node's verification and PR review wait until the `--on` node has shipped
+(`released` or `done`), while its implementation goes on. Use it for each
+prerequisite whose release is needed first, and to name the work node when a
+ticket has several copies. Like `block`, it refuses a missing node, a
+self-dependency and a cycle.
+
+`lifecycle ticket-context [<NODE>] [--issue <LINEAR-ID>]` reads the node's
+linked Linear issue with its children, parent, siblings and blocker links
+(the child lists say whether Linear has more rows).
+`lifecycle sync-prerequisites [<NODE>]` refreshes the release blockers the
+daemon syncs from those links; a Linear blocker with no matching work node
+still holds review, and manual dependencies are kept.
 
 `lifecycle set <NODE> <STATE> --reason <TEXT>` is the operator's own move
 and is refused in an agent session.
