@@ -63,6 +63,33 @@ pub fn claimed_sandboxes(fleet: &FleetStore, root: &std::path::Path, node_id: &s
     Ok((!names.is_empty()).then_some(names))
 }
 
+/// Whether an adoption notice (`KIND_ADOPT`) can apply to the node: only when
+/// its resolved Files location runs in a cloud sandbox. A node on this machine
+/// or in a dev container has no sandbox to adopt, so a notice about one (left by
+/// an older build, or from before the node's location was changed) is stale.
+pub fn notice_applies(fleet: &FleetStore, node_id: &str) -> Result<bool> {
+    Ok(fleet.resolve_files_for_node(node_id)?.is_some_and(|files| files.runs_in_sandbox()))
+}
+
+/// Clears every adoption notice whose node's Files are not a cloud sandbox
+/// (see [`notice_applies`]). Returns how many it cleared.
+pub fn clear_stale_notices(fleet: &FleetStore) -> Result<usize> {
+    use tod_store::node_problems::{KIND_ADOPT, NodeProblemRepo};
+    let mut cleared = 0;
+    for problem in fleet.read(|c| NodeProblemRepo::new(c).list_all())? {
+        if problem.kind != KIND_ADOPT {
+            continue;
+        }
+        let id = problem.node_id.to_string();
+        if !notice_applies(fleet, &id)? {
+            tracing::info!("cloud: dropping the stale adoption notice on node {id}, whose Files are not a cloud sandbox");
+            crate::node_problems::clear(fleet, &id, KIND_ADOPT)?;
+            cleared += 1;
+        }
+    }
+    Ok(cleared)
+}
+
 /// Whether the node is in the state adoption is for (the runner menu's
 /// entry shows then). It says nothing of whether adoption will succeed.
 pub fn adoptable(fleet: &FleetStore, root: &std::path::Path, node_id: &str) -> Result<bool> {
@@ -316,6 +343,7 @@ fn candidates(fleet: &FleetStore, root: &std::path::Path) -> Result<Vec<String>>
 /// when no node is in the state.
 pub fn adopt_at_start(fleet: &FleetStore) -> Result<Vec<String>> {
     let root = fleet.paths().root().to_path_buf();
+    clear_stale_notices(fleet)?;
     let nodes = candidates(fleet, &root)?;
     if nodes.is_empty() {
         return Ok(Vec::new());
@@ -746,6 +774,30 @@ mod tests {
         assert_eq!(crate::node_problems::for_node(&fx.fleet, fx.node).unwrap().len(), 1);
         let mut fake = Fake::with(vec![info("quiet", Some("node"), Some(&fx.id()), "DEPLOYED")]);
         assert_eq!(adopt_each(&fx.fleet, &fx.root, &[fx.id()], &mut fake).unwrap(), ["quiet"]);
+        fx.fleet.reload_if_stale().unwrap();
+        assert!(crate::node_problems::for_node(&fx.fleet, fx.node).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_dev_container_node_with_a_stale_adoption_notice_does_not_show_it_and_is_skipped() {
+        use tod_store::fleet::DevContainerSetting;
+        let fx = fx();
+        fx.raw_row("tod-old-abc123");
+        let msg = "The node's old sandbox was not adopted. Blaxel no longer has sandbox tod-old-abc123";
+        crate::node_problems::report(&fx.fleet, &fx.id(), tod_store::node_problems::KIND_ADOPT, msg.into()).unwrap();
+        // A real sandbox node keeps its notice.
+        assert_eq!(clear_stale_notices(&fx.fleet).unwrap(), 0);
+        assert_eq!(crate::node_problems::for_node(&fx.fleet, fx.node).unwrap().len(), 1);
+        // Its location becomes a dev container.
+        let dev = DevContainerSetting { container: Some("workspace-dev-app-1".into()), ..Default::default() };
+        set_files(&fx.fleet, fx.node, Some(dev), false);
+        assert!(!notice_applies(&fx.fleet, &fx.id()).unwrap());
+        // The start-up pass drops the stale notice and takes it as no candidate.
+        assert_eq!(clear_stale_notices(&fx.fleet).unwrap(), 1);
+        assert!(candidates(&fx.fleet, &fx.root).unwrap().is_empty());
+        let mut fake = Fake::with(Vec::new());
+        assert!(adopt_each(&fx.fleet, &fx.root, &[fx.id()], &mut fake).unwrap().is_empty());
+        assert!(fake.calls.is_empty(), "{:?}", fake.calls);
         fx.fleet.reload_if_stale().unwrap();
         assert!(crate::node_problems::for_node(&fx.fleet, fx.node).unwrap().is_empty());
     }
