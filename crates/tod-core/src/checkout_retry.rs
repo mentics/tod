@@ -47,7 +47,11 @@ pub fn is_checkout_error(error: &str) -> bool {
         "the registration",
         "checked out in another worktree",
     ];
-    NEEDLES.iter().any(|n| lower.contains(n)) || (lower.contains("treehouse") && lower.contains("lease"))
+    // A read of the object store that raced another git's gc/repack (gap 211):
+    // tod retries it itself, but one that outlasted that stops the run, and the
+    // checkout is fine once the other git is done.
+    tod_sandbox::git_retry::is_transient_object_read_error(error)
+        || NEEDLES.iter().any(|n| lower.contains(n)) || (lower.contains("treehouse") && lower.contains("lease"))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -239,6 +243,7 @@ mod tests {
         assert!(is_checkout_error(DANGLING));
         assert!(is_checkout_error("the branch could not be pushed (after 5 of 5 tries): git rev-parse HEAD failed: fatal: gitfile does not point to a valid repository"));
         assert!(is_checkout_error("files for x: its worktree is on a detached HEAD"));
+        assert!(is_checkout_error("git -C /w status failed: error: unable to open loose object 7f98: Permission denied"));
         assert!(!is_checkout_error("the store is locked"));
         assert!(!is_checkout_error("GitHub could not be read: 502"));
         assert!(!is_checkout_error("the agent failed: rate limited"));

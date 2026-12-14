@@ -1406,9 +1406,10 @@ fn check_repo_in_container(
             exec.name
         ));
     };
-    let [config, safe] = tod_store::fleet::workdir::CONTAINER_GIT_CONFIG;
+    let mut args: Vec<&str> = tod_store::fleet::workdir::CONTAINER_GIT_CONFIG.to_vec();
+    args.extend(["-C", repo, "rev-parse", "--show-toplevel"]);
     let git = exec
-        .output("/", "git", &[config, safe, "-C", repo, "rev-parse", "--show-toplevel"])
+        .output("/", "git", &args)
         .map_err(|err| format!("{err:#}"))?;
     let is_dir = || -> Result<bool, String> {
         exec.output("/", "test", &["-d", repo])
