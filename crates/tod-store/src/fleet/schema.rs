@@ -154,6 +154,23 @@ pub(crate) fn require_free_space(
     }
 }
 
+/// VACUUM was not run because the disk has no room for its copy (or could not
+/// be measured). Distinct from a VACUUM that ran and failed, so a caller can
+/// carry on without vacuuming while still reporting it.
+#[derive(Debug)]
+pub struct VacuumRefused {
+    pub db: std::path::PathBuf,
+    pub reason: String,
+}
+
+impl std::fmt::Display for VacuumRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "not vacuuming {}: {}", self.db.display(), self.reason)
+    }
+}
+
+impl std::error::Error for VacuumRefused {}
+
 /// Checks there is room for VACUUM's temporary copy of `db`: on the volume
 /// holding it and on the one SQLite puts temporary files on.
 pub(crate) fn require_vacuum_space(
@@ -165,7 +182,7 @@ pub(crate) fn require_vacuum_space(
     let tmp = std::env::var_os("SQLITE_TMPDIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
     for d in [dir, tmp.as_path()] {
         require_free_space(d, needed, "vacuum the database", available)
-            .map_err(|e| anyhow::anyhow!("not vacuuming {}: {e}", db.display()))?;
+            .map_err(|reason| VacuumRefused { db: db.to_path_buf(), reason })?;
     }
     Ok(())
 }
@@ -199,7 +216,7 @@ pub fn reclaim_free_space(db: &Path, min_free_bytes: u64) -> Result<Option<u64>>
 }
 
 /// [`reclaim_free_space`] with the free-space reading given.
-fn reclaim_free_space_with(
+pub(crate) fn reclaim_free_space_with(
     db: &Path,
     min_free_bytes: u64,
     available: &dyn Fn(&Path) -> std::io::Result<u64>,
