@@ -643,14 +643,26 @@ fn own_review_outcome(conn: &Connection, node_id: Uuid) -> Result<DerivedOutcome
         Err(outcome) => return Ok(outcome),
     };
     let mut heads = std::collections::BTreeMap::new();
+    let mut merged = Vec::new();
     for pr in &prs {
         let snapshot = match github.snapshot(pr) {
             Ok(snapshot) => snapshot,
             Err(err) => return Ok(fail(format!("Could not read {}: {err}", pr.url))),
         };
+        // A merged pull request owes no review (gap 212).
+        if snapshot.status.merged {
+            merged.push(pr.url.clone());
+            continue;
+        }
         if let Some(sha) = snapshot.status.head_sha {
             heads.insert(crate::pr_readiness::pr_label(pr), sha);
         }
+    }
+    if merged.len() == prs.len() {
+        return Ok(DerivedOutcome {
+            outcome: OUTCOME_PASS,
+            detail: format!("{} already merged: tod's review has nothing left to cover.", merged.join(", ")),
+        });
     }
     Ok(match crate::pr_draft_review::gate(conn, node_id, &heads)? {
         Ok(detail) => DerivedOutcome { outcome: OUTCOME_PASS, detail },

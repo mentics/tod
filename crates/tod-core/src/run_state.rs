@@ -431,6 +431,27 @@ pub fn failing_gate_nodes(fleet: &FleetStore) -> Result<Vec<Uuid>> {
     })
 }
 
+/// The nodes whose local run the user stopped or paused ([`kind::PAUSED`],
+/// [`kind::STOPPED_NOW`]) while they are in a state that waits on a pull
+/// request (`pr_draft`, `pr_review`, `approved`): the daemon looks at whether
+/// the pull request was merged outside tod, a fact it records with no agent
+/// (gap 212, `crate::lifecycle::settle_merged_prs`).
+pub fn paused_pr_nodes(fleet: &FleetStore) -> Result<Vec<Uuid>> {
+    fleet.read(|conn| {
+        let mut found = Vec::new();
+        for row in tod_store::run_state::list_stopped(conn)? {
+            if !matches!(row.reason_kind.as_str(), kind::PAUSED | kind::STOPPED_NOW) || row.writer != "local" {
+                continue;
+            }
+            let state = tod_store::phase::PhaseRepo::new(conn).current_state(row.node_id)?;
+            if matches!(state.as_deref(), Some("pr_draft" | "pr_review" | "approved")) {
+                found.push(row.node_id);
+            }
+        }
+        Ok(found)
+    })
+}
+
 /// How long a run's "waiting outside" row may stand with no pending wait under
 /// it before [`unserved_github_waits`] reports it: past the daemon's tick and
 /// the write that records a wait just after the row.

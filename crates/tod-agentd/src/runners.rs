@@ -1125,12 +1125,29 @@ impl Runners {
                 return;
             }
         };
-        let due = self.inner.gate_rechecks.lock().expect("gate rechecks").take_due(&failing, now_ms());
+        // A paused or stopped node in a pull request state is looked at on the
+        // same gaps for a merge made outside tod (gap 212): recorded with no
+        // agent, and the run is never continued.
+        let paused = match tod_core::run_state::paused_pr_nodes(&self.inner.store) {
+            Ok(paused) => paused,
+            Err(err) => {
+                tracing::error!("could not look for paused nodes waiting on a pull request: {err:#}");
+                Vec::new()
+            }
+        };
+        let mut watched = failing.clone();
+        watched.extend(paused.iter().copied().filter(|n| !failing.contains(n)));
+        let due = self.inner.gate_rechecks.lock().expect("gate rechecks").take_due(&watched, now_ms());
         for node in due {
+            let only_paused = !failing.contains(&node);
             let idle = {
                 let slots = self.inner.slots.lock().expect("runner slots");
                 slots.get(&node).is_none_or(|slot| {
-                    slot.run.is_none() && !slot.starting && !matches!(slot.desired, Desired::Pause | Desired::Stop)
+                    // A paused node's slot says Pause for as long as it is paused:
+                    // only a node whose run could continue is held back by it.
+                    slot.run.is_none()
+                        && !slot.starting
+                        && (only_paused || !matches!(slot.desired, Desired::Pause | Desired::Stop))
                 })
             };
             let local = match RunnerPlace::of(&self.inner.store, node) {
@@ -1150,6 +1167,17 @@ impl Runners {
                 // ends, by a panic too (gap 166).
                 let mut slot = GateRecheckSlot::new(&this.inner.gate_rechecks, node);
                 let root = this.inner.store.paths().root().to_path_buf();
+                if only_paused {
+                    match tod_core::lifecycle::settle_merged_prs(&this.inner.store, node, &root) {
+                        Ok(entered) if !entered.is_empty() => {
+                            tracing::info!(%node, ?entered, "the pull request was merged outside tod; the paused node was moved on");
+                        }
+                        Ok(_) => {}
+                        Err(err) => tracing::warn!(%node, "could not check whether a paused node's pull request was merged: {err:#}"),
+                    }
+                    slot.release();
+                    return;
+                }
                 let found = tod_core::lifecycle::recheck_failing_gate(&this.inner.store, node, &root);
                 match found {
                     Ok(found) if found.cleared() => {

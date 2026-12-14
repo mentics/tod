@@ -59,6 +59,51 @@ pub fn recheck_failing_gate(fleet: &FleetStore, node: Uuid, data_root: &std::pat
     check_now(fleet, node, data_root)
 }
 
+/// Whether every pull request linked to `node` is merged on GitHub (and there
+/// is at least one, and none is unrecognized). An error when GitHub cannot be
+/// read: never taken as "not merged".
+fn all_prs_merged(fleet: &FleetStore, node: Uuid, data_root: &std::path::Path) -> Result<bool> {
+    let links = fleet.read(|conn| tod_store::github::NodePrRepo::new(conn).read(node))?;
+    if links.prs.is_empty() || !links.unrecognized.is_empty() {
+        return Ok(false);
+    }
+    let Some(feed) = crate::pr_readiness::feed_for(data_root) else {
+        bail!("GitHub credentials are not set up, so whether the pull requests are merged cannot be read");
+    };
+    for pr in &links.prs {
+        let snapshot = feed.snapshot(pr).map_err(|err| anyhow::anyhow!("could not read {}: {err}", pr.url))?;
+        if !snapshot.status.merged {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Gap 212: a pull request merged outside tod (the user merged it on GitHub)
+/// is a fact about the node, recorded whether or not a run is awake: a node
+/// in `pr_draft`, `pr_review` or `approved` whose every linked pull request is
+/// merged is moved on, as Check now would, with no agent, until it reaches
+/// `merged` (every gate criterion treats a merged pull request as passed). A
+/// pause is respected for agent work: this never starts or wakes a run. Returns
+/// the states entered, in order; empty when the node is not in such a state,
+/// not every pull request is merged, or a gate or decision holds it (what
+/// holds it is where Check now shows it).
+pub fn settle_merged_prs(fleet: &FleetStore, node: Uuid, data_root: &std::path::Path) -> Result<Vec<&'static str>> {
+    let mut entered = Vec::new();
+    // pr_draft -> pr_review -> approved -> merged.
+    for _ in 0..3 {
+        let state = current_state(fleet, node)?;
+        if !matches!(state.as_str(), "pr_draft" | "pr_review" | "approved") || !all_prs_merged(fleet, node, data_root)? {
+            break;
+        }
+        match check_now(fleet, node, data_root)?.advanced {
+            Some(to) => entered.push(to),
+            None => break,
+        }
+    }
+    Ok(entered)
+}
+
 /// The states whose standing depends on the node's pull requests.
 fn reads_github(state: &str) -> bool {
     matches!(state, "pr_draft" | "approved" | "merged")
@@ -757,6 +802,96 @@ mod tests {
         assert!(found.gate.clear());
         assert!(found.advanced.is_some(), "{found:?}");
         assert_eq!((found.held, found.github), (None, None));
+    }
+
+    /// A pull request merged on GitHub with tod's review never having run.
+    struct Merged;
+    impl crate::pr_readiness::PrFeed for Merged {
+        fn viewer_login(&self) -> Result<String, String> {
+            Ok("tod-test-user".to_string())
+        }
+        fn snapshot(&self, _: &tod_store::github::NodePr) -> Result<PrSnapshot, String> {
+            Draft.snapshot(&tod_store::github::NodePr::new("acme", "app", 42)).map(|mut snap| {
+                snap.status.merged = true;
+                snap.status.open = false;
+                snap.status.draft = false;
+                snap.status.head_sha = Some("abc123".into());
+                snap
+            })
+        }
+    }
+
+    /// The lifecycle config's "Include review steps" for `pr_draft`, on.
+    fn include_review_steps(fx: &Fixture) {
+        fx.fleet
+            .enqueue_outline(OutlineMutation::EnableCapabilities {
+                node_id: fx.node,
+                capabilities: vec![Capability::LifecycleConfig],
+            })
+            .unwrap();
+        fx.fleet
+            .enqueue_outline(OutlineMutation::SetNodeLifecyclePrDraftReview {
+                node_id: fx.node,
+                pr_draft_review: Some(true),
+            })
+            .unwrap();
+        fx.fleet.writer().flush().unwrap();
+        fx.fleet.reload_if_stale().ok();
+    }
+
+    fn pause(fx: &Fixture) {
+        let draft = crate::run_state::for_outcome(
+            &crate::autopilot::Outcome::Stopped { reason: crate::autopilot::local::PAUSED.to_string() },
+            crate::run_state::Words::local(),
+        );
+        crate::run_state::record(&fx.fleet, fx.node, draft, "local").unwrap();
+    }
+
+    /// Gap 212 (ENG-3739): the pull request was merged on GitHub while the node
+    /// sat in `pr_draft` and tod's own review had never run. The real gate
+    /// (not retired criteria) is clear, and Check now moves the node on.
+    #[test]
+    fn a_pull_request_merged_outside_tod_does_not_fail_the_own_review_criterion() {
+        let fx = fixture();
+        link_pr(&fx);
+        enable_lifecycle(&fx, "pr_draft");
+        include_review_steps(&fx);
+        crate::pr_readiness::set_feed_override(Some(Arc::new(Merged)));
+        let found = check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+        crate::pr_readiness::set_feed_override(None);
+        assert!(found.gate.clear(), "{:?}", found.gate);
+        assert_eq!(found.advanced, Some("pr_review"), "{found:?}");
+    }
+
+    /// A paused node is moved to `merged` as a fact, with no agent, and stays
+    /// paused (its run row is the user's pause still).
+    #[test]
+    fn a_paused_node_whose_pull_request_was_merged_is_moved_on_and_stays_paused() {
+        let fx = fixture();
+        link_pr(&fx);
+        enable_lifecycle(&fx, "pr_draft");
+        include_review_steps(&fx);
+        pause(&fx);
+        crate::pr_readiness::set_feed_override(Some(Arc::new(Merged)));
+        let entered = settle_merged_prs(&fx.fleet, fx.node, &fx.root);
+        crate::pr_readiness::set_feed_override(None);
+        assert_eq!(entered.unwrap(), vec!["pr_review", "approved", "merged"]);
+        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "merged");
+        assert_eq!(run_row(&fx).reason_kind, crate::run_state::kind::PAUSED);
+    }
+
+    /// An open pull request is not a merge: a paused node stays where it is.
+    #[test]
+    fn a_paused_node_whose_pull_request_is_open_is_left_alone() {
+        let fx = fixture();
+        link_pr(&fx);
+        enable_lifecycle(&fx, "pr_draft");
+        pause(&fx);
+        crate::pr_readiness::set_feed_override(Some(Arc::new(Ready(Vec::new()))));
+        let entered = settle_merged_prs(&fx.fleet, fx.node, &fx.root);
+        crate::pr_readiness::set_feed_override(None);
+        assert!(entered.unwrap().is_empty());
+        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "pr_draft");
     }
 
     #[test]
