@@ -1083,8 +1083,9 @@ pub fn snapshot(db: &Path, to: &Path) -> Result<()> {
     if !has_log {
         return Ok(());
     }
-    conn.execute_batch("DELETE FROM sync_changes; DROP TABLE IF EXISTS sync_rejects; VACUUM;")
+    conn.execute_batch("DELETE FROM sync_changes; DROP TABLE IF EXISTS sync_rejects;")
         .context("leave the change log out of the snapshot")?;
+    crate::fleet::schema::vacuum_checked(&conn, to).context("leave the change log out of the snapshot")?;
     Ok(())
 }
 

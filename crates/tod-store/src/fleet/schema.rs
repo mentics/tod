@@ -121,6 +121,69 @@ fn remove_legacy_interviews(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Margin kept free on top of a database-sized copy.
+const COPY_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Bytes a copy of the database at `db` needs (a backup, or VACUUM's
+/// temporary copy): the file, its write-ahead log, and a margin.
+pub(crate) fn database_copy_space_needed(db: &Path) -> u64 {
+    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let wal = db.with_file_name(format!("{}-wal", db.file_name().and_then(|n| n.to_str()).unwrap_or("tod.db")));
+    len(db) + len(&wal) + COPY_MARGIN_BYTES
+}
+
+/// Fails, naming the path, the free bytes and the needed bytes, when `dir`'s
+/// volume has less than `needed` free. `available` reads the free bytes
+/// (`fs2::available_space`; tests inject a short disk). A reading that fails is
+/// an error too, never a pass.
+pub(crate) fn require_free_space(
+    dir: &Path,
+    needed: u64,
+    what: &str,
+    available: &dyn Fn(&Path) -> std::io::Result<u64>,
+) -> std::result::Result<(), String> {
+    match available(dir) {
+        Ok(free) if free < needed => Err(format!(
+            "only {} MB free on {} ({free} bytes free, {needed} bytes needed), {} MB needed to {what}",
+            free / (1024 * 1024),
+            dir.display(),
+            needed.div_ceil(1024 * 1024)
+        )),
+        Ok(_) => Ok(()),
+        Err(err) => Err(format!("could not read the free space of {}: {err}", dir.display())),
+    }
+}
+
+/// Checks there is room for VACUUM's temporary copy of `db`: on the volume
+/// holding it and on the one SQLite puts temporary files on.
+pub(crate) fn require_vacuum_space(
+    db: &Path,
+    available: &dyn Fn(&Path) -> std::io::Result<u64>,
+) -> Result<()> {
+    let needed = database_copy_space_needed(db);
+    let dir = db.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let tmp = std::env::var_os("SQLITE_TMPDIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    for d in [dir, tmp.as_path()] {
+        require_free_space(d, needed, "vacuum the database", available)
+            .map_err(|e| anyhow::anyhow!("not vacuuming {}: {e}", db.display()))?;
+    }
+    Ok(())
+}
+
+/// Runs `VACUUM` on `conn` (the database at `db`) after checking the disk.
+pub(crate) fn vacuum_checked(conn: &Connection, db: &Path) -> Result<()> {
+    vacuum_checked_with(conn, db, &|p| fs2::available_space(p))
+}
+
+pub(crate) fn vacuum_checked_with(
+    conn: &Connection,
+    db: &Path,
+    available: &dyn Fn(&Path) -> std::io::Result<u64>,
+) -> Result<()> {
+    require_vacuum_space(db, available)?;
+    conn.execute_batch("VACUUM;").with_context(|| format!("failed to vacuum {}", db.display()))
+}
+
 /// Free space in the database file (pages on the freelist) that is worth
 /// giving back: deleting rows never shrinks a SQLite file.
 pub const RECLAIM_THRESHOLD_BYTES: u64 = 64 * 1024 * 1024;
@@ -132,6 +195,15 @@ pub const RECLAIM_THRESHOLD_BYTES: u64 = 64 * 1024 * 1024;
 /// under its lock, before any other connection exists) and only when the
 /// threshold is met, never on every start. A failure is an error.
 pub fn reclaim_free_space(db: &Path, min_free_bytes: u64) -> Result<Option<u64>> {
+    reclaim_free_space_with(db, min_free_bytes, &|p| fs2::available_space(p))
+}
+
+/// [`reclaim_free_space`] with the free-space reading given.
+fn reclaim_free_space_with(
+    db: &Path,
+    min_free_bytes: u64,
+    available: &dyn Fn(&Path) -> std::io::Result<u64>,
+) -> Result<Option<u64>> {
     let conn = Connection::open(db).with_context(|| format!("failed to open {}", db.display()))?;
     conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS as u64))?;
     let page_size: u64 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
@@ -145,7 +217,7 @@ pub fn reclaim_free_space(db: &Path, min_free_bytes: u64) -> Result<Option<u64>>
     };
     let before = size(&conn)?;
     let started = std::time::Instant::now();
-    conn.execute_batch("VACUUM;").with_context(|| format!("failed to vacuum {}", db.display()))?;
+    vacuum_checked_with(&conn, db, available)?;
     let after = size(&conn)?;
     let reclaimed = before.saturating_sub(after);
     tracing::info!(
@@ -6743,6 +6815,29 @@ mod reclaim_tests {
         assert!(size(&db) < before / 2);
         // Nothing left to give back.
         assert_eq!(reclaim_free_space(&db, 1_000_000).unwrap(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn vacuum_on_a_short_disk_is_refused_naming_path_free_and_needed() {
+        let dir = tod_test_util::scratch_dir(format!("tod-reclaim-short-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, v BLOB);").unwrap();
+        for _ in 0..40 {
+            conn.execute("INSERT INTO t (v) VALUES (zeroblob(100000))", []).unwrap();
+        }
+        conn.execute("DELETE FROM t", []).unwrap();
+        drop(conn);
+        let before = std::fs::metadata(&db).unwrap().len();
+        let err = reclaim_free_space_with(&db, 1_000_000, &|_| Ok(1234)).unwrap_err().to_string();
+        assert!(err.contains(&db.display().to_string()), "{err}");
+        assert!(err.contains("1234 bytes free") && err.contains("bytes needed"), "{err}");
+        assert_eq!(std::fs::metadata(&db).unwrap().len(), before, "must not vacuum");
+        // A reading that fails is an error, not a pass.
+        let err = reclaim_free_space_with(&db, 1_000_000, &|_| Err(std::io::Error::other("boom"))).unwrap_err();
+        assert!(err.to_string().contains("could not read the free space"), "{err:#}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
