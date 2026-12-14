@@ -14,7 +14,7 @@
 
 use super::{advance, current_state};
 use crate::autopilot::{GithubCheck, check_github};
-use crate::phase::{GateCheck, settle_gate};
+use crate::phase::{GateCheck, settle_gate_rerunning_failed};
 use anyhow::{Result, bail};
 use tod_store::fleet::FleetStore;
 use uuid::Uuid;
@@ -157,7 +157,7 @@ pub fn check_now(fleet: &FleetStore, node: Uuid, data_root: &std::path::Path) ->
         });
     }
     let branch_template = tod_store::TodSettings::load(&tod_store::TodPaths::at(data_root))?.branch_template;
-    let gate = match settle_gate(fleet, node, &branch_template) {
+    let gate = match settle_gate_rerunning_failed(fleet, node, &branch_template) {
         Ok(gate) => gate,
         // Another node is making its files, which the phase's checks need:
         // nothing was checked, and nothing is advanced. A wait, not a failure.

@@ -713,6 +713,11 @@ pub struct Autopilot {
     /// The state [`crate::lost_work`] last looked in for this run, so the
     /// checkout is read once per state, not at every step in it.
     lost_checked: Option<String>,
+    /// Whether this run (an `Autopilot` lives for one run, so a resume starts
+    /// with it false) has looked at its checks yet. The first look reruns a
+    /// failed check instead of serving its stored failure: the files it
+    /// failed on may be ignored ones that changed since (gap 213).
+    checks_looked: bool,
     /// An agent sent the node back during the step that just ended
     /// ([`Self::sent_back_during`]): the step's outcome only unwinds it, and
     /// the run goes on in the new state.
@@ -811,6 +816,7 @@ impl Autopilot {
             state,
             fresh_session,
             lost_checked: None,
+            checks_looked: false,
             sent_back: false,
             first_message: None,
         };
@@ -1554,7 +1560,8 @@ impl Autopilot {
         lifecycle: &str,
     ) -> Result<ChecksStep> {
         let node = self.node;
-        let round = crate::checks::run_stale_notifying(fleet, node, lifecycle, &mut |what| hook.working_on(what))?;
+        let first_look = !std::mem::replace(&mut self.checks_looked, true);
+        let mut round = crate::checks::run_stale_with(fleet, node, lifecycle, first_look, &mut |what| hook.working_on(what))?;
         if round.runs.is_empty() {
             return Ok(ChecksStep::Proceed);
         }
@@ -1562,6 +1569,22 @@ impl Autopilot {
             return Ok(ChecksStep::Stop(Outcome::NeedsHuman {
                 reason: NeedsHuman::CheckBroken { check: crate::checks::run_name(run).to_string(), why: crate::checks::broken_why(run) },
             }));
+        }
+        if !round.clear()
+            && !first_look
+            && self.state.loops.checks_sent.as_deref() == Some(round.fingerprint.as_str())
+            && self.fix_ran_to_end(fleet)?
+        {
+            // The fix changed no tracked file, which reads as "no progress"; but
+            // it may have repaired what the check reads outside them (ignored
+            // files, the environment). Run the failures again before saying so
+            // (gap 213).
+            round = crate::checks::run_stale_with(fleet, node, lifecycle, true, &mut |what| hook.working_on(what))?;
+            if let Some(run) = round.broken().next() {
+                return Ok(ChecksStep::Stop(Outcome::NeedsHuman {
+                    reason: NeedsHuman::CheckBroken { check: crate::checks::run_name(run).to_string(), why: crate::checks::broken_why(run) },
+                }));
+            }
         }
         if round.clear() {
             if self.state.loops.check_rounds != 0

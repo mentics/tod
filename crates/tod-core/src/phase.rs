@@ -241,6 +241,22 @@ pub fn settle_gate_notifying(
     branch_template: &str,
     on_work: &mut dyn FnMut(&str),
 ) -> Result<GateCheck> {
+    settle_gate_with(fleet, node, branch_template, false, on_work)
+}
+
+/// [`settle_gate`] for an explicit Check now: a failed check is run again,
+/// never answered from its stored failure (gap 213, `checks::may_serve`).
+pub fn settle_gate_rerunning_failed(fleet: &FleetStore, node: Uuid, branch_template: &str) -> Result<GateCheck> {
+    settle_gate_with(fleet, node, branch_template, true, &mut |_| {})
+}
+
+fn settle_gate_with(
+    fleet: &FleetStore,
+    node: Uuid,
+    branch_template: &str,
+    rerun_failed: bool,
+    on_work: &mut dyn FnMut(&str),
+) -> Result<GateCheck> {
     // The check may call GitHub: while it runs the node is being worked on,
     // and says so (`tod_core::next_actor`).
     let gate = tod_store::activity::with_lease(
@@ -248,7 +264,7 @@ pub fn settle_gate_notifying(
         node,
         tod_store::activity::KIND_GATE_CHECK,
         &crate::next_actor::this_process(),
-        || settle_gate_unleased(fleet, node, branch_template, on_work),
+        || settle_gate_unleased(fleet, node, branch_template, rerun_failed, on_work),
     )??;
     record_gate_timeline(fleet, node, &gate)?;
     Ok(gate)
@@ -284,14 +300,14 @@ fn record_gate_timeline(fleet: &FleetStore, node: Uuid, gate: &GateCheck) -> Res
     Ok(())
 }
 
-fn settle_gate_unleased(fleet: &FleetStore, node: Uuid, branch_template: &str, on_work: &mut dyn FnMut(&str)) -> Result<GateCheck> {
+fn settle_gate_unleased(fleet: &FleetStore, node: Uuid, branch_template: &str, rerun_failed: bool, on_work: &mut dyn FnMut(&str)) -> Result<GateCheck> {
     let from = crate::lifecycle::current_state(fleet, node)?;
     if from == "ready" {
         crate::gate::derived::generate_missing_branch(fleet, node, branch_template)?;
     }
     // The phase's configured checks run first, those whose files changed since
     // their last run; a command that cannot run is an error, not a failure.
-    let round = crate::checks::run_stale_notifying(fleet, node, &from, on_work)?;
+    let round = crate::checks::run_stale_with(fleet, node, &from, rerun_failed, on_work)?;
     if let Some(run) = round.broken().next() {
         anyhow::bail!("the check `{}` could not run: {}", crate::checks::run_name(run), crate::checks::broken_why(run));
     }

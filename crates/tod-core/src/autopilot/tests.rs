@@ -4091,6 +4091,62 @@ fn a_fix_that_changes_nothing_stops_the_run_instead_of_going_round() {
     assert!(outcome_words(&outcome).contains("changed nothing"));
 }
 
+/// A check that reads a file outside the tracked tree (as an ignored file or
+/// the environment is), so the repair never changes the files' fingerprint.
+fn env_check(fx: &Fixture) -> PathBuf {
+    let flag = fx.root.join("env-flag");
+    with_check(fx, "review", "env", &format!("test -f '{}' || {{ echo 'env flag is missing'; exit 1; }}", flag.display()));
+    flag
+}
+
+#[test]
+fn a_fix_that_changed_no_tracked_file_but_cured_the_check_is_progress() {
+    // Gap 213: the Fix agent repaired the environment (nothing tracked
+    // changed), so the failing check's fingerprint was the same and the round
+    // stopped as "changed nothing" without running the check again.
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let flag = env_check(&fx);
+    let mut agent = FakeAgent::new(&fx.fleet);
+    agent.fix_writes = Some((flag, "ok".into()));
+    let mut pilot = autopilot(&fx, Budget::default());
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    assert_eq!(outcome, Outcome::Done, "{outcome:?} {:#?}", pilot.state().steps);
+}
+
+#[test]
+fn a_run_resumed_after_checks_unfixed_runs_the_failed_check_again() {
+    // Gap 213: the files the check failed on went away on their own; the
+    // resume served the stored failure (same fingerprint) and stopped again.
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let flag = env_check(&fx);
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let first = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
+    assert!(matches!(first, Outcome::NeedsHuman { reason: NeedsHuman::ChecksUnfixed { .. } }), "{first:?}");
+    std::fs::write(&flag, "ok").unwrap();
+    let mut pilot = autopilot(&fx, Budget::default());
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    assert_eq!(outcome, Outcome::Done, "{outcome:?} {:#?}", pilot.state().steps);
+}
+
+#[test]
+fn check_now_runs_a_failed_check_again_instead_of_serving_its_stored_failure() {
+    // Gap 213: Check now returned the old failed output twice, byte for byte.
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let flag = env_check(&fx);
+    crate::lifecycle::set_lifecycle(&fx.fleet, fx.node, "review").unwrap();
+    let first = crate::lifecycle::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    let outcome = |found: &crate::lifecycle::CheckNow| {
+        found.gate.criteria.iter().find(|c| c.criterion.slug == "check.env").map(|c| c.outcome.to_string()).unwrap()
+    };
+    assert_eq!(outcome(&first), "fail", "{first:?}");
+    std::fs::write(&flag, "ok").unwrap();
+    let second = crate::lifecycle::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert_eq!(outcome(&second), "pass", "{second:?}");
+}
+
 #[test]
 fn a_fix_that_could_not_start_is_not_a_fix_that_changed_nothing() {
     // Gap 109: the quick fix and Fix agents failed to start (no agent in the

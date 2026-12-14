@@ -93,6 +93,10 @@ fn repo_fingerprint(repo: &Workdir, overlay: &[String]) -> Result<String> {
         anyhow::ensure!(kinds.len() > chunk.len(), "classifying untracked files in {repo} answered {} lines for {} paths", kinds.len().saturating_sub(1), chunk.len());
         let mut regular: Vec<&str> = Vec::new();
         for (name, kind) in chunk.iter().zip(&kinds) {
+            anyhow::ensure!(
+                !kind.is_empty(),
+                "classifying untracked files in {repo} answered an empty line for {name} (a symlink target containing a newline?)"
+            );
             match kind.split_at(1) {
                 ("F", _) => regular.push(name),
                 ("L", target) => hasher.update(format!("{name} link {target}\n")),
@@ -435,6 +439,17 @@ fn place_name(cwd: &Workdir) -> String {
 /// the machine at that moment, so the next look runs the check again.
 pub fn reusable(run: &CheckRun) -> bool {
     run.verdict != Verdict::Broken
+}
+
+/// [`reusable`], and not a failure when `rerun_failed`: the one place that
+/// decides whether a stored run may be served for unchanged files. The
+/// fingerprint ignores gitignored files (too costly to read), so a failure
+/// caused by them (gap 213: eleven ignored files another node left behind) is
+/// never seen to have healed by comparing fingerprints. Whoever asks outright
+/// (Check now) or resumes a run that stopped on a failed check passes
+/// `rerun_failed`, and the command runs again.
+pub fn may_serve(run: &CheckRun, rerun_failed: bool) -> bool {
+    reusable(run) && !(rerun_failed && run.verdict == Verdict::Failed)
 }
 
 /// When a run finished, as a person reads it.
@@ -1020,11 +1035,11 @@ fn current_without_files(fleet: &FleetStore, node: Uuid, key: &str, checks: &[Ch
 /// `assessment`, when `clean_head` is the head if they are exactly a commit:
 /// the same files (fingerprint), or the same commit and check ([`tree_key`]; a
 /// worktree made again elsewhere has other paths, so another fingerprint).
-fn current_run(latest: Option<CheckRun>, check: &Check, assessment: &Assessment, clean_head: Option<&str>) -> Option<CheckRun> {
+fn current_run(latest: Option<CheckRun>, check: &Check, assessment: &Assessment, clean_head: Option<&str>, rerun_failed: bool) -> Option<CheckRun> {
     let run = latest?;
     let key_now = clean_head.map(|head| tree_key(head, check));
     let same = run.fingerprint == assessment.fingerprint || key_now.as_deref().is_some_and(|k| run.tree_key == k);
-    (run.label == check.label && reusable(&run) && same).then_some(run)
+    (run.label == check.label && may_serve(&run, rerun_failed) && same).then_some(run)
 }
 
 /// The round for a node whose worktree is made, answered by looking at the
@@ -1032,7 +1047,7 @@ fn current_run(latest: Option<CheckRun>, check: &Check, assessment: &Assessment,
 /// review, woken every few minutes to find nothing changed, does not keep its
 /// lease from being given back (`worktree_release`). `None` when any check has
 /// to run: the caller then resolves the files as a use.
-fn current_in_made_files(fleet: &FleetStore, node: Uuid, key: &str, checks: &[Check]) -> Result<Option<Round>> {
+fn current_in_made_files(fleet: &FleetStore, node: Uuid, key: &str, checks: &[Check], rerun_failed: bool) -> Result<Option<Round>> {
     let looked = tod_store::fleet::provision::read_made_files(fleet, &node.to_string(), |cwd| {
         let tree = Tree::new(cwd)?;
         let clean_head = tree.clean_head()?;
@@ -1041,7 +1056,7 @@ fn current_in_made_files(fleet: &FleetStore, node: Uuid, key: &str, checks: &[Ch
             let dir = clean_dir(&check.dir);
             let assessment = assess(&tree, check)?;
             let latest = fleet.read(|conn| CheckRunRepo::new(conn).latest(node, key, &dir, &check.command))?;
-            let Some(run) = current_run(latest, check, &assessment, clean_head.as_deref()) else { return Ok(None) };
+            let Some(run) = current_run(latest, check, &assessment, clean_head.as_deref(), rerun_failed) else { return Ok(None) };
             let run = match clean_head.as_deref().map(|head| tree_key(head, check)) {
                 // Remember which commit it answers for, so a later look needs no files.
                 Some(k) if run.tree_key != k => {
@@ -1073,6 +1088,13 @@ pub fn run_stale(fleet: &FleetStore, node: Uuid, state: &str) -> Result<Round> {
 /// "waiting" through a cheap re-check can say "working" exactly when the
 /// minutes begin (gap 80).
 pub fn run_stale_notifying(fleet: &FleetStore, node: Uuid, state: &str, on_work: &mut dyn FnMut(&str)) -> Result<Round> {
+    run_stale_with(fleet, node, state, false, on_work)
+}
+
+/// [`run_stale_notifying`], and with `rerun_failed` a check whose latest run
+/// failed is run again even on unchanged files ([`may_serve`]; gap 213).
+/// Passed and skipped runs are still served from the stored answer.
+pub fn run_stale_with(fleet: &FleetStore, node: Uuid, state: &str, rerun_failed: bool, on_work: &mut dyn FnMut(&str)) -> Result<Round> {
     let Some(key) = phase_key(state) else { return Ok(Round::default()) };
     let checks = fleet.read(|conn| configured(conn, node, state))?;
     if checks.is_empty() {
@@ -1082,7 +1104,7 @@ pub fn run_stale_notifying(fleet: &FleetStore, node: Uuid, state: &str, on_work:
     let current = tod_store::resume_activity::measure("Check whether earlier command results still apply", || {
         match current_without_files(fleet, node, key, &checks)? {
             current @ Some(_) => Ok(current),
-            None => current_in_made_files(fleet, node, key, &checks),
+            None => current_in_made_files(fleet, node, key, &checks, rerun_failed),
         }
     })?;
     if let Some(round) = current {
@@ -1113,7 +1135,7 @@ pub fn run_stale_notifying(fleet: &FleetStore, node: Uuid, state: &str, on_work:
             // again elsewhere has other paths, so another fingerprint).
             Some(run)
                 if run.label == check.label
-                    && reusable(&run)
+                    && may_serve(&run, rerun_failed)
                     && (run.fingerprint == assessment.fingerprint || key_now.as_deref().is_some_and(|k| run.tree_key == k)) =>
             {
                 match key_now {
@@ -1972,6 +1994,41 @@ mod tests {
         assert_ne!(before, retargeted, "a symlink's target counts");
         std::fs::write(rootfs.join("usr/bin/tool"), "two").unwrap();
         assert_ne!(retargeted, repo_fingerprint(&sub_at, &[]).unwrap(), "a regular file under it still counts");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_target_with_blank_lines_is_an_error_naming_the_file_not_a_panic() {
+        // Gap 187: the classifier answers one line per path; a target holding
+        // an empty line gave `kind.split_at(1)` an empty string.
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = Workdir::host(dir.path());
+        cwd.git(&["init", "-q", "-b", "main"]).unwrap();
+        cwd.git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "first"]).unwrap();
+        std::os::unix::fs::symlink("x\n\ny", dir.path().join("a-link")).unwrap();
+        std::fs::write(dir.path().join("z.txt"), "z").unwrap();
+        let err = repo_fingerprint(&cwd, &[]).unwrap_err().to_string();
+        assert!(err.contains("z.txt") || err.contains("a-link"), "{err}");
+    }
+
+    #[test]
+    fn a_failed_run_is_served_unless_the_caller_asks_for_it_again() {
+        let run = |verdict| CheckRun {
+            node_id: Uuid::nil(),
+            phase: "review".into(),
+            dir: String::new(),
+            command: "x".into(),
+            label: String::new(),
+            fingerprint: String::new(),
+            verdict,
+            output: String::new(),
+            ran_at: 0,
+            tree_key: String::new(),
+        };
+        assert!(may_serve(&run(Verdict::Failed), false));
+        assert!(!may_serve(&run(Verdict::Failed), true));
+        assert!(may_serve(&run(Verdict::Passed), true));
+        assert!(!may_serve(&run(Verdict::Broken), false));
     }
 
     fn commit(cwd: &Workdir, message: &str) {
