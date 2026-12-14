@@ -2911,6 +2911,95 @@ fn check_now_in_pr_draft_waits_for_the_draft_to_be_ready_and_reviewed() {
     assert!(pending_specs(&fx).is_empty());
 }
 
+/// Gap 197 (ENG-3418): a run waited on `github:pr:N:ready_for_review`, the
+/// webhook was missed and the wait row expired, and the node sat in `pr_draft`
+/// for weeks after its pull request left draft. A wait registered after the
+/// pull request left draft is never waited on, and a run row that waits with no
+/// wait under it is found and reconciled against GitHub as it is now.
+#[test]
+fn a_missed_ready_for_review_event_is_found_and_reconciled_against_github() {
+    use tod_store::github::{PrReview, PrSnapshot, PrStatus};
+    struct Feed(std::sync::Mutex<PrSnapshot>);
+    impl crate::pr_readiness::PrFeed for Feed {
+        fn viewer_login(&self) -> Result<String, String> {
+            Ok("tod-test-user".to_string())
+        }
+        fn snapshot(&self, _: &tod_store::github::NodePr) -> Result<PrSnapshot, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+    let fx = bare();
+    retire_outside_criteria(&fx);
+    let status = PrStatus {
+        mergeable: Some(true),
+        mergeable_state: Some("draft".into()),
+        behind_by: Some(0),
+        draft: true,
+        open: true,
+        ..Default::default()
+    };
+    let feed = Arc::new(Feed(std::sync::Mutex::new(PrSnapshot { status, threads: vec![], comments: vec![], reviews: vec![] })));
+    crate::pr_readiness::set_feed_override(Some(feed.clone()));
+    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
+
+    // The run waits for the draft to be marked ready, a wait row under it.
+    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(matches!(found, super::GithubCheck::Waiting { .. }), "{found:?}");
+    let long_ago = state::now_ms() - 3 * 60 * 60 * 1000;
+    {
+        let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
+        tod_store::run_state::set(
+            &conn,
+            fx.node,
+            &crate::run_state::waiting_outside("event github:pr:42:ready_for_review"),
+            "supervisor",
+            long_ago,
+        )
+        .unwrap();
+    }
+    fx.fleet.reload_if_stale().ok();
+    let unserved = || crate::run_state::unserved_github_waits(&fx.fleet, state::now_ms()).unwrap();
+    assert!(unserved().is_empty(), "a wait row is under the run");
+
+    // The webhook is missed and the wait row is gone: the run waits on nothing.
+    for wait in fx.fleet.read(|conn| tod_store::waits::WaitRepo::new(conn).list_pending_for_node(fx.node)).unwrap() {
+        fx.fleet
+            .interview("test", tod_store::interview::InterviewCommand::SetWaitState { wait_id: wait.id, state: "expired".into() })
+            .unwrap();
+    }
+    assert_eq!(unserved().iter().map(|(n, _)| *n).collect::<Vec<_>>(), vec![fx.node]);
+
+    // Still a draft: the look records the wait again, and the run is served.
+    let found = super::reconcile_unserved(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(matches!(found, super::Reconciled::StillWaiting { .. }), "{found:?}");
+    assert_eq!(pending_specs(&fx), ["github:pr:42:ready_for_review"]);
+    assert!(unserved().is_empty());
+
+    // The pull request left draft while the wait row was gone: the poll sees it.
+    for wait in fx.fleet.read(|conn| tod_store::waits::WaitRepo::new(conn).list_pending_for_node(fx.node)).unwrap() {
+        fx.fleet
+            .interview("test", tod_store::interview::InterviewCommand::SetWaitState { wait_id: wait.id, state: "expired".into() })
+            .unwrap();
+    }
+    {
+        let mut snap = feed.0.lock().unwrap();
+        snap.status.draft = false;
+        snap.status.mergeable_state = Some("blocked".into());
+        snap.reviews.push(PrReview {
+            id: None,
+            author_kind: None,
+            author: Some("alice".into()),
+            submitted_at: "2026-01-01T10:00:00Z".into(),
+            state: "COMMENTED".into(),
+            body: String::new(),
+        });
+    }
+    let found = super::reconcile_unserved(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(matches!(found, super::Reconciled::GoOn { .. }), "{found:?}");
+    assert!(pending_specs(&fx).is_empty(), "nothing is waited for once the condition holds");
+    crate::pr_readiness::set_feed_override(None);
+}
+
 /// A draft waiting for a person to mark it ready, then main moves: being
 /// behind alone changes nothing (no sandbox is woken for it); a conflict is
 /// work for the agent and cancels the wait, instead of waiting on. GitHub reports a draft's

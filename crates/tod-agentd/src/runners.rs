@@ -141,6 +141,8 @@ struct Inner {
     last_github_probe_failures: Mutex<Vec<String>>,
     /// When each gate-failing stop's gate is next re-checked (gap 164).
     gate_rechecks: Mutex<tod_core::run_state::GateRecheckSchedule>,
+    /// The looks at runs that wait on GitHub with no wait recorded (gap 197).
+    unserved_rechecks: Mutex<tod_core::run_state::GateRecheckSchedule>,
     /// One attribution background pass at a time, independent of run slots.
     attributing: std::sync::atomic::AtomicBool,
     efficiency_running: std::sync::atomic::AtomicBool,
@@ -349,6 +351,7 @@ impl Runners {
                 wake_cooldown: Mutex::new(Default::default()),
                 last_github_probe_failures: Mutex::new(Vec::new()),
                 gate_rechecks: Mutex::new(Default::default()),
+                unserved_rechecks: Mutex::new(Default::default()),
                 attributing: std::sync::atomic::AtomicBool::new(false),
                 efficiency_running: std::sync::atomic::AtomicBool::new(false),
                 mining: std::sync::atomic::AtomicBool::new(false),
@@ -955,6 +958,7 @@ impl Runners {
         self.recheck_requests();
         self.recheck_github_requests();
         self.recheck_failing_gates();
+        self.recheck_unserved_github_waits();
     }
 
     fn mining_pass(&self) {
@@ -1160,6 +1164,68 @@ impl Runners {
             if let Err(err) = spawned {
                 tracing::error!(%node, "could not start a gate re-check: {err}");
                 self.inner.gate_rechecks.lock().expect("gate rechecks").checked(node, now_ms());
+            }
+        }
+    }
+
+    /// A run that waits on GitHub with no wait recorded (gap 197) is looked at
+    /// on a growing gap, like a failing gate: the webhook that should have
+    /// woken it was missed and its wait expired, so nothing else would ever
+    /// move it. A local node is simply started (its autopilot reads GitHub); a
+    /// supervised one gets the wake gate's look here, which records its wait
+    /// again, or wakes its sandbox when it can go on.
+    fn recheck_unserved_github_waits(&self) {
+        let now = now_ms();
+        let unserved = match tod_core::run_state::unserved_github_waits(&self.inner.store, now) {
+            Ok(found) => found,
+            Err(err) => {
+                tracing::error!("could not look for runs waiting on GitHub with no wait recorded: {err:#}");
+                return;
+            }
+        };
+        let nodes: Vec<Uuid> = unserved.iter().map(|(n, _)| *n).collect();
+        let due = self.inner.unserved_rechecks.lock().expect("unserved rechecks").take_due(&nodes, now);
+        for node in due {
+            let owed_ms = unserved.iter().find(|(n, _)| *n == node).map_or(0, |(_, ms)| *ms);
+            let idle = self.inner.slots.lock().expect("runner slots").get(&node).is_none_or(|slot| {
+                slot.run.is_none() && !slot.starting && !matches!(slot.desired, Desired::Pause | Desired::Stop)
+            });
+            if !idle {
+                self.inner.unserved_rechecks.lock().expect("unserved rechecks").checked(node, now_ms());
+                continue;
+            }
+            // The statistic: how long a run has waited with no wait under it.
+            tracing::warn!(%node, owed_ms, "a run waits on GitHub with no wait recorded; looking at the pull request");
+            let this = self.clone();
+            let spawned = std::thread::Builder::new().name("tod-agentd-unserved-wait".into()).spawn(move || {
+                let store = this.inner.store.clone();
+                let root = store.paths().root().to_path_buf();
+                match RunnerPlace::of(&store, node) {
+                    Ok(RunnerPlace::Local) => {
+                        if let Err(err) = this.start_auto(node) {
+                            tracing::error!(%node, "could not check the unserved wait again: {err:#}");
+                        }
+                    }
+                    Ok(RunnerPlace::Supervisor) => match tod_core::autopilot::reconcile_unserved(&store, node, &root) {
+                        Ok(tod_core::autopilot::Reconciled::GoOn { what }) => {
+                            tracing::info!(%node, %what, "an unserved GitHub wait is over; waking its supervisor");
+                            let id = node.to_string();
+                            if let Err(err) = tod_core::cloud_sync::wake_node_requesting(
+                                &store, &root, &id, tod_core::cloud_sync::REQUEST_CHECK_NOW,
+                            ) {
+                                tracing::error!(%node, "could not wake the supervisor of an unserved wait: {err:#}");
+                            }
+                        }
+                        Ok(other) => tracing::info!(%node, ?other, "looked at an unserved GitHub wait"),
+                        Err(err) => tracing::error!(%node, "could not look at an unserved GitHub wait: {err:#}"),
+                    },
+                    Err(err) => tracing::error!(%node, "could not tell where an unserved wait belongs: {err:#}"),
+                }
+                this.inner.unserved_rechecks.lock().expect("unserved rechecks").checked(node, now_ms());
+            });
+            if let Err(err) = spawned {
+                tracing::error!(%node, "could not start the look at an unserved wait: {err}");
+                self.inner.unserved_rechecks.lock().expect("unserved rechecks").checked(node, now_ms());
             }
         }
     }

@@ -34,7 +34,7 @@ mod triage;
 mod workflow;
 pub use api_work::{ApiAction, Classification, classify};
 pub use github_wait::{
-    GithubCheck, Look as GithubLook, check_github_as, PUSH_WAIT_SPEC, PushRetrier, branch_push_failed, push_retry_delay_ms, branch_push_ok, check_github, check_now, github_look_failed, look_failed_next_look, read_wait_spec,
+    GithubCheck, Look as GithubLook, check_github_as, reconcile_unserved, Reconciled, PUSH_WAIT_SPEC, PushRetrier, branch_push_failed, push_retry_delay_ms, branch_push_ok, check_github, check_now, github_look_failed, look_failed_next_look, read_wait_spec,
     retry_delay_ms,
 };
 pub mod local;

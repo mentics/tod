@@ -153,6 +153,50 @@ pub fn check_github_as(
     Ok(found)
 }
 
+/// What [`reconcile_unserved`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reconciled {
+    /// The node is not in a state that waits on GitHub any more.
+    NotWaiting,
+    /// GitHub still has the node waiting: the wait is recorded again, so the
+    /// orchestrator's gate or the daemon serves it.
+    StillWaiting { what: String, due_at_ms: i64 },
+    /// What the node waited for has happened (the pull request left draft, was
+    /// merged, was reviewed) or there is work for its agent: it goes on now.
+    GoOn { what: String },
+    /// GitHub could not be read; the failure is recorded on the node.
+    Unreadable(String),
+}
+
+/// A node whose run says it waits on GitHub but has no wait recorded (gap 197:
+/// the webhook was missed and the wait expired, or the wait was registered
+/// after the event) is looked at as the wake gate looks ([`Look::Act`]), which
+/// reads the pull request as it is now: a condition that already holds is
+/// never waited for, and one that does not has its wait recorded again.
+pub fn reconcile_unserved(
+    fleet: &FleetStore,
+    node: uuid::Uuid,
+    data_root: &std::path::Path,
+) -> Result<Reconciled> {
+    let lifecycle = fleet
+        .get_node(&node.to_string())?
+        .map(|n| n.lifecycle)
+        .ok_or_else(|| anyhow::anyhow!("node {node} is not in the database"))?;
+    if !matches!(lifecycle.as_str(), "pr_draft" | "pr_review" | "approved" | "merged") {
+        return Ok(Reconciled::NotWaiting);
+    }
+    Ok(match check_github_as(fleet, node, data_root, &lifecycle, Look::Act)? {
+        GithubCheck::Waiting { what, due_at_ms } => Reconciled::StillWaiting { what, due_at_ms },
+        GithubCheck::Clear => Reconciled::GoOn { what: "what it waited for has happened".to_string() },
+        GithubCheck::NothingToWaitOn => Reconciled::GoOn { what: "there is nothing on GitHub to wait for".to_string() },
+        GithubCheck::Feedback { what } => Reconciled::GoOn { what },
+        GithubCheck::Unreadable(why) => {
+            look_failed_next_look(fleet, node, lifecycle == "merged", &why, chrono::Utc::now().timestamp_millis())?;
+            Reconciled::Unreadable(why)
+        }
+    })
+}
+
 /// The wait that carries the failures of looking at GitHub, so they are
 /// recorded, counted, and shown (`tod_core::next_actor`) instead of logged:
 /// one per kind of look, replaced by the look that succeeds.
