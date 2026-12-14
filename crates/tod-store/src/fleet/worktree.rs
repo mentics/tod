@@ -1966,24 +1966,48 @@ reg_of() {
   l=$(sed -n 's/^gitdir: //p' "$1/.git" 2>/dev/null | head -n 1)
   case "$l" in /*) printf '%s' "$l" ;; *) printf '%s' "$1/$l" ;; esac
 }
-# Prints the uncommitted work of the submodules of checkout $1, judged only
-# through each submodule's own registration (gap 210). A submodule whose `.git`
-# names a registration that another checkout owns (its `gitdir` file names a
-# different existing path), or whose folder is empty, holds no work of $1: git
-# there reads the other checkout's index (every file a staged deletion).
+# Prints the uncommitted work of the submodules of checkout $1, judged through
+# each submodule's own registration (gap 210). A submodule whose `.git` names a
+# registration that another checkout owns holds no work of $1 only when its
+# folder is empty (git there reads the other checkout's index: every file a
+# staged deletion); a folder with files, cross-wired or with no `.git` at all,
+# is work, listed.
 sub_work() {
   git -c safe.directory='*' -C "$1" ls-files -s 2>/dev/null | awk '$1=="160000"{print $4}' | while IFS= read -r p; do
     s="$1/$p"
-    [ -e "$s/.git" ] || continue
+    [ -d "$s" ] || continue
+    files=$(ls -A "$s" | grep -vx '.git' | head -n 12 | tr '\n' ',')
+    if [ ! -e "$s/.git" ]; then
+      [ -z "$files" ] || printf '%s: files with no git checkout: %s\n' "$p" "$files"
+      continue
+    fi
     if [ -f "$s/.git" ]; then
       st=$(reg_of "$s")
       sc=$(head -n 1 "$st/gitdir" 2>/dev/null || true)
-      if [ -n "$sc" ] && [ -e "$sc" ] && [ ! "$sc" -ef "$s/.git" ]; then continue; fi
+      if [ -n "$sc" ] && [ -e "$sc" ] && [ ! "$sc" -ef "$s/.git" ]; then
+        [ -z "$files" ] || printf '%s: files in a submodule wired to another slot'"'"'s registration: %s\n' "$p" "$files"
+        continue
+      fi
     fi
-    [ -n "$(ls -A "$s" | grep -vx '.git')" ] || continue
     out=$(git -c safe.directory='*' -C "$s" status --porcelain --ignore-submodules=all 2>&1) || out="git status failed: $out"
     printf '%s\n' "$out" | sed "/^$/d; s|^ *|$p: |"
     sub_work "$s"
+  done
+}
+# Saves the commits no remote has of each submodule of $1 that has a
+# registration of its own, as refs/tod/rescue/orphan-slot/<n>-<path>-<time> in
+# the submodule's repository. Prints a line "FAIL ..." for one it could not save.
+sub_save() {
+  git -c safe.directory='*' -C "$1" ls-files -s 2>/dev/null | awk '$1=="160000"{print $4}' | while IFS= read -r p; do
+    s="$1/$p"
+    [ -f "$s/.git" ] || continue
+    st=$(reg_of "$s")
+    sc=$(head -n 1 "$st/gitdir" 2>/dev/null || true)
+    if [ -n "$sc" ] && [ -e "$sc" ] && [ ! "$sc" -ef "$s/.git" ]; then continue; fi
+    [ -n "$(git -c safe.directory='*' -C "$s" rev-list -n 1 HEAD --not --remotes 2>/dev/null)" ] || continue
+    ref="refs/tod/rescue/orphan-slot/$(basename "$(dirname "$1")")-$(printf '%s' "$p" | tr '/' '_')-$(date +%s)"
+    git -c safe.directory='*' -C "$s" update-ref "$ref" HEAD || { printf 'FAIL could not save the commits of submodule %s\n' "$p"; continue; }
+    printf 'saved %s: %s\n' "$p" "$ref"
   done
 }
 # Prints the registrations that only a submodule of $1 owns.
@@ -2013,6 +2037,9 @@ for d in "$pool"/*/*; do
     echo "orphan slot $d has uncommitted work, left alone: $(printf '%s' "$status" | head -n 12 | sed 's/^ *//' | tr '\n' ',')" >&2
     dirty=1; continue
   fi
+  saved=$(sub_save "$d")
+  case "$saved" in *FAIL*) echo "orphan slot $d: $(printf '%s' "$saved" | grep FAIL | head -n 1), left alone" >&2; dirty=1; continue ;; esac
+  [ -z "$saved" ] || removed="$removed $d(submodule commits kept: $(printf '%s' "$saved" | tr '\n' ';'))"
   if [ -n "$(git -c safe.directory='*' -C "$d" rev-list -n 1 HEAD --not --remotes 2>/dev/null)" ]; then
     ref="refs/tod/rescue/orphan-slot/$(basename "$(dirname "$d")")-$(date +%s)"
     git -c safe.directory='*' -C "$d" update-ref "$ref" HEAD || { echo "orphan slot $d: could not save its commits, left alone" >&2; dirty=1; continue; }
@@ -3772,6 +3799,51 @@ git -c user.name=t -c user.email=t@t commit -q -m 'add sub'"#;
         let err = format!("{:#}", resolve_orphan_slots(&top_dir, &pool_text).unwrap_err());
         assert!(err.contains(&dirty.to_string_lossy().into_owned()) && err.contains("precious.txt"), "{err}");
         assert!(dirty.join("a/precious.txt").is_file());
+    }
+
+    /// Gap 210 review: a cross-wired submodule folder that holds files, a
+    /// gitlink folder with files and no `.git`, and a submodule's unpushed
+    /// commits are never deleted unseen.
+    #[test]
+    fn an_orphan_keeps_files_in_a_cross_wired_or_unregistered_submodule_and_saves_unpushed_commits() {
+        let top_dir = repo_with_submodules();
+        let top = top_dir.host_path().unwrap().to_path_buf();
+        let pool = crate::fleet::test_util::scratch_dir("tod-wt-pool-");
+        let owner = slot_with_submodule(&top, &pool, "42");
+        write_state(&pool, &[&owner]);
+        let pool_text = pool.to_string_lossy().into_owned();
+        let mk_top = |n: &str| {
+            let slot = pool.join(n).join("workspace");
+            std::fs::create_dir_all(slot.parent().unwrap()).unwrap();
+            assert!(StdCommand::new("git").args(["worktree", "add", "--detach"]).arg(&slot).current_dir(&top).output().unwrap().status.success());
+            slot
+        };
+        // 1. cross-wired, with a real file
+        let wired = mk_top("43");
+        std::fs::write(wired.join("a/.git"), std::fs::read_to_string(owner.join("a/.git")).unwrap()).unwrap();
+        std::fs::write(wired.join("a/notes.txt"), "mine").unwrap();
+        let err = format!("{:#}", resolve_orphan_slots(&top_dir, &pool_text).unwrap_err());
+        assert!(err.contains("a: ") && err.contains("notes.txt"), "{err}");
+        assert!(wired.join("a/notes.txt").is_file());
+        std::fs::remove_dir_all(&wired).unwrap();
+        let _ = StdCommand::new("git").args(["worktree", "prune"]).current_dir(&top).output();
+        // 2. no .git at all, with a file
+        let bare = mk_top("44");
+        std::fs::write(bare.join("a/loose.txt"), "mine").unwrap();
+        let err = format!("{:#}", resolve_orphan_slots(&top_dir, &pool_text).unwrap_err());
+        assert!(err.contains("loose.txt"), "{err}");
+        assert!(bare.join("a/loose.txt").is_file());
+        std::fs::remove_dir_all(&bare).unwrap();
+        let _ = StdCommand::new("git").args(["worktree", "prune"]).current_dir(&top).output();
+        // 3. unpushed commit in a submodule with its own registration
+        let ahead = slot_with_submodule(&top, &pool, "45");
+        let sub = Workdir::host(ahead.join("a"));
+        git_in(&sub, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+        let done = resolve_orphan_slots(&top_dir, &pool_text).unwrap();
+        assert!(done.contains("submodule commits kept"), "{done}");
+        assert!(!ahead.exists());
+        let refs = StdCommand::new("git").args(["for-each-ref", "refs/tod/rescue/orphan-slot/"]).current_dir(top.join("a")).output().unwrap();
+        assert!(String::from_utf8_lossy(&refs.stdout).contains("45-a-"), "{}", String::from_utf8_lossy(&refs.stdout));
     }
 
     /// Gap 209: two slots whose `.git` name one registration (whose own
