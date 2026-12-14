@@ -120,6 +120,7 @@ pub mod run_transcript;
 pub mod session_profile;
 pub mod session_usage_stats;
 pub mod answered_wake;
+pub mod checkout_retry;
 pub mod run_state;
 pub mod runner_menu;
 pub mod direct_store;

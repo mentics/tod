@@ -143,6 +143,9 @@ struct Inner {
     gate_rechecks: Mutex<tod_core::run_state::GateRecheckSchedule>,
     /// The looks at runs that wait on GitHub with no wait recorded (gap 197).
     unserved_rechecks: Mutex<tod_core::run_state::GateRecheckSchedule>,
+    /// Retries of runs stopped on an unusable checkout (gap 208).
+    checkout_retries: Mutex<tod_core::checkout_retry::RetrySchedule>,
+    checkout_pass_running: std::sync::atomic::AtomicBool,
     /// One attribution background pass at a time, independent of run slots.
     attributing: std::sync::atomic::AtomicBool,
     efficiency_running: std::sync::atomic::AtomicBool,
@@ -352,6 +355,8 @@ impl Runners {
                 last_github_probe_failures: Mutex::new(Vec::new()),
                 gate_rechecks: Mutex::new(Default::default()),
                 unserved_rechecks: Mutex::new(Default::default()),
+                checkout_retries: Mutex::new(Default::default()),
+                checkout_pass_running: std::sync::atomic::AtomicBool::new(false),
                 attributing: std::sync::atomic::AtomicBool::new(false),
                 efficiency_running: std::sync::atomic::AtomicBool::new(false),
                 mining: std::sync::atomic::AtomicBool::new(false),
@@ -959,6 +964,7 @@ impl Runners {
         self.recheck_github_requests();
         self.recheck_failing_gates();
         self.recheck_unserved_github_waits();
+        self.retry_checkout_failures();
     }
 
     fn mining_pass(&self) {
@@ -1165,6 +1171,45 @@ impl Runners {
                 tracing::error!(%node, "could not start a gate re-check: {err}");
                 self.inner.gate_rechecks.lock().expect("gate rechecks").checked(node, now_ms());
             }
+        }
+    }
+
+    /// Gap 208: a local run stopped `failed` on an unusable checkout is
+    /// started again once the checkout is healthy (`tod_core::checkout_retry`),
+    /// a bounded number of times. On a thread: it runs git.
+    fn retry_checkout_failures(&self) {
+        use std::sync::atomic::Ordering::{AcqRel, Release};
+        match tod_core::checkout_retry::checkout_failed(&self.inner.store) {
+            Ok(found) if found.is_empty() => return,
+            Ok(_) => {}
+            Err(err) => {
+                tracing::error!("could not look for runs stopped on their checkout: {err:#}");
+                return;
+            }
+        }
+        if self.inner.checkout_pass_running.swap(true, AcqRel) {
+            return;
+        }
+        let this = self.clone();
+        let spawned = std::thread::Builder::new().name("tod-agentd-checkout-retry".into()).spawn(move || {
+            let store = this.inner.store.clone();
+            let healthy = |node: Uuid| tod_core::checkout_retry::checkout_healthy(&store, node);
+            let mut resume = |node: Uuid| this.start_auto(node);
+            let mut schedule = this.inner.checkout_retries.lock().expect("checkout retries");
+            match tod_core::checkout_retry::pass(&store, &mut schedule, now_ms(), &healthy, &mut resume) {
+                Ok(resumed) => {
+                    for node in resumed {
+                        tracing::info!(%node, "resumed a run that stopped on its checkout, which is healthy again");
+                    }
+                }
+                Err(err) => tracing::error!("retrying runs stopped on their checkout failed: {err:#}"),
+            }
+            drop(schedule);
+            this.inner.checkout_pass_running.store(false, Release);
+        });
+        if let Err(err) = spawned {
+            self.inner.checkout_pass_running.store(false, Release);
+            tracing::error!("could not start the checkout retry pass: {err}");
         }
     }
 
