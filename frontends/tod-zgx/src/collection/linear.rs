@@ -349,7 +349,7 @@ impl Panel {
                         .unwrap_or_else(|| status.notice.get())
                 })
                 .id("linear-collection-status")
-                .text_color(rgb(MUTED))
+                .text_color(MUTED)
                 .text_wrap(true),
             )
             .child(
@@ -373,7 +373,7 @@ impl Panel {
                                 text("Create a collection to view your assigned Linear tickets.")
                                     .grow()
                                     .text_wrap(true)
-                                    .text_color(rgb(MUTED))
+                                    .text_color(MUTED)
                             }
                         },
                     )),
@@ -393,11 +393,11 @@ impl Panel {
                     let id = config.palette_id();
                     control(config.name)
                         .id(id)
-                        .bg(rgb(if Some(config.id) == active {
+                        .bg(if Some(config.id) == active {
                             ACCENT
                         } else {
                             PANEL
-                        }))
+                        })
                         .on_click(move || panel.open_config(config.id, &app))
                 }))
             },
@@ -433,11 +433,11 @@ impl Panel {
                 control(Source::LinearAssignedToMe.label())
                     .id("linear-assigned-source")
                     .reactive_style(move || {
-                        Styles::new().bg(rgb(if source.get().is_some() {
+                        Styles::new().bg(if source.get().is_some() {
                             ACCENT
                         } else {
                             PANEL
-                        }))
+                        })
                     })
                     .on_click(move || {
                         choose.set(Some(Source::LinearAssignedToMe));
@@ -484,7 +484,7 @@ impl Panel {
                             .on_click(move || refresh.refresh(&refresh_app, false)),
                     ),
             )
-            .child(text(source).text_color(rgb(MUTED)))
+            .child(text(source).text_color(MUTED))
             .child(input(
                 "Filter tickets by ID or title",
                 "filter-linear-tickets",
@@ -529,11 +529,11 @@ impl Panel {
                                 .w_full()
                                 .p(7.)
                                 .rounded(5.)
-                                .bg(rgb(if selected.as_ref() == Some(&issue.id) {
+                                .bg(if selected.as_ref() == Some(&issue.id) {
                                     ACCENT
                                 } else {
                                     PANEL
-                                }))
+                                })
                                 .child(text(label).text_wrap(true))
                                 .on_click(move || {
                                     panel.selected.set(Some(issue.id.clone()));
@@ -565,7 +565,7 @@ impl Panel {
             .grow()
             .min_w(0.)
             .min_h(0.)
-            .bg(rgb(PANEL))
+            .bg(PANEL)
             .rounded(6.)
             .child(switch(
                 move || {
@@ -584,7 +584,7 @@ impl Panel {
                         return text("Select a ticket to view its details.")
                             .p(9.)
                             .text_wrap(true)
-                            .text_color(rgb(MUTED));
+                            .text_color(MUTED);
                     };
                     panel.issue_detail(issue, &app)
                 },
@@ -656,7 +656,7 @@ impl Panel {
             .w_full()
             .p(9.)
             .gap(8.)
-            .child(text(format!("{} · {}", issue.identifier, issue.state)).text_color(rgb(MUTED)))
+            .child(text(format!("{} · {}", issue.identifier, issue.state)).text_color(MUTED))
             .child(text(issue.title).text_size(18.).text_wrap(true))
             .child(actions)
             .child(
@@ -680,7 +680,7 @@ fn input(label: &str, id: &str, value: Signal<String>) -> View {
         .id(id.to_owned())
         .h(32.)
         .px(8.)
-        .bg(rgb(BACKGROUND))
+        .bg(BACKGROUND)
         .border(1.)
-        .border_color(rgb(LINE))
+        .border_color(LINE)
 }

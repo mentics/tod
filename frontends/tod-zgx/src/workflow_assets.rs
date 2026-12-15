@@ -331,7 +331,7 @@ fn phase_picker(
             |phase, _| {
                 text(phase.replace('_', " "))
                     .text_size(12.)
-                    .text_color(rgb(MUTED))
+                    .text_color(MUTED)
             },
         ))
 }
@@ -372,7 +372,7 @@ fn reviewer_picker(runtime: &Runtime, role: Signal<String>) -> View {
                     .map(|(label, _)| *label);
                 text(label.unwrap_or("Choose reviewer role"))
                     .text_size(12.)
-                    .text_color(rgb(MUTED))
+                    .text_color(MUTED)
             },
         ))
 }
@@ -389,7 +389,7 @@ fn choice_dialog(
         .p(14.)
         .gap(9.)
         .rounded(9.)
-        .bg(rgb(BACKGROUND))
+        .bg(BACKGROUND)
         .child(text(title).text_size(19.))
         .child(row().gap(6.).flex_wrap().children(choices))
         .child(control("Cancel").on_click(move || {
@@ -581,7 +581,7 @@ impl Panel {
                     }
                 })
                 .text_wrap(true)
-                .text_color(rgb(MUTED)),
+                .text_color(MUTED),
             )
             .child(
                 scroll(self.offset.clone())
@@ -673,7 +673,7 @@ impl Panel {
                                     .gap(8.)
                                     .p(10.)
                                     .rounded(8.)
-                                    .bg(rgb(PANEL))
+                                    .bg(PANEL)
                                     .child(
                                         text_signal(move || {
                                             base.with(|base| {
@@ -707,11 +707,11 @@ impl Panel {
                                                     control(option.label())
                                                         .reactive_style(move || {
                                                             Styles::new().border(1.).border_color(
-                                                                rgb(if active.get() == option {
-                                                                    0x87beff
+                                                                if active.get() == option {
+                                                                    zgx::theme::tok::INFO
                                                                 } else {
                                                                     LINE
-                                                                }),
+                                                                },
                                                             )
                                                         })
                                                         .on_click(move || {
@@ -779,7 +779,7 @@ impl Panel {
                 text("Each run reads these sources for the action's task or workflow visit.")
                     .text_size(12.)
                     .text_wrap(true)
-                    .text_color(rgb(MUTED)),
+                    .text_color(MUTED),
             )
             .child(switch(
                 move || current.get(),
@@ -797,7 +797,7 @@ impl Panel {
                                 .p(8.)
                                 .rounded(5.)
                                 .border(1.)
-                                .border_color(rgb(LINE))
+                                .border_color(LINE)
                                 .id(format!("workflow-context-source-{id}"))
                                 .child(
                                     row()
@@ -860,7 +860,7 @@ impl Panel {
                             .p(8.)
                             .rounded(5.)
                             .border(1.)
-                            .border_color(rgb(LINE))
+                            .border_color(LINE)
                             .child(
                                 row()
                                     .gap(5.)
@@ -896,28 +896,28 @@ fn move_context(sources: &mut [ContextInput], id: Uuid, offset: isize) {
 fn input(label: &str, value: Signal<String>) -> View {
     column()
         .gap(3.)
-        .child(text(label.to_owned()).text_size(12.).text_color(rgb(MUTED)))
+        .child(text(label.to_owned()).text_size(12.).text_color(MUTED))
         .child(
             text_input(label.to_owned(), value)
                 .h(32.)
                 .px(8.)
-                .bg(rgb(BACKGROUND))
+                .bg(BACKGROUND)
                 .border(1.)
-                .border_color(rgb(LINE)),
+                .border_color(LINE),
         )
 }
 
 fn area(label: &str, value: Signal<String>, height: f32) -> View {
     column()
         .gap(3.)
-        .child(text(label.to_owned()).text_size(12.).text_color(rgb(MUTED)))
+        .child(text(label.to_owned()).text_size(12.).text_color(MUTED))
         .child(
             text_area(label.to_owned(), value)
                 .h(height)
                 .p(8.)
-                .bg(rgb(BACKGROUND))
+                .bg(BACKGROUND)
                 .border(1.)
-                .border_color(rgb(LINE)),
+                .border_color(LINE),
         )
 }
 

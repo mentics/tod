@@ -125,7 +125,7 @@ pub fn inspect(
             .min_h(0.)
             .gap(5.)
             .p(9.)
-            .bg(rgb(0x171717))
+            .bg(zgx::theme::tok::SURFACE_BASE)
             .rounded(6.)
             .child(
                 text(title)
@@ -212,7 +212,7 @@ fn edit_form(
                 (!message.is_empty()).then(|| {
                     text(message)
                         .text_wrap(true)
-                        .text_color(rgb(0xffb4a5))
+                        .text_color(zgx::theme::tok::DANGER)
                         .live(Live::Polite)
                 })
             },
@@ -226,9 +226,9 @@ fn edit_form(
                 .p(8.)
                 .text_size(13.)
                 .text_wrap(true)
-                .bg(rgb(0x20252d))
+                .bg(zgx::theme::tok::SURFACE_RAISED)
                 .border(1.)
-                .border_color(rgb(0x66788c))
+                .border_color(zgx::theme::tok::BORDER_STRONG)
                 .rounded(4.)
                 .on_mount(|node| {
                     node.focus();
@@ -296,7 +296,7 @@ fn document(
             })
             .id(slot.id("spec-version"))
             .h(30.)
-            .text_color(rgb(0xa3a3a3))
+            .text_color(zgx::theme::tok::TEXT_SECONDARY)
             .text_size(12.),
         );
     let buttons = if revision.is_none() {
@@ -333,7 +333,7 @@ fn document(
                 .w_full()
                 .text_wrap(true)
                 .text_size(13.)
-                .text_color(rgb(0xd4d4d4)),
+                .text_color(zgx::theme::tok::TEXT_PRIMARY),
             ),
         )
 }

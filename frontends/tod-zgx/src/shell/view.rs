@@ -52,6 +52,7 @@ pub struct Hosted {
 pub struct Shell {
     pub state: Signal<State>,
     pub available: Rc<Vec<(Panel, String)>>,
+    themes: Rc<zgx::theme::Themes>,
 }
 
 impl Shell {
@@ -63,7 +64,10 @@ impl Shell {
         appearance_path: Option<PathBuf>,
     ) -> Self {
         theme::set_theme(appearance.theme);
+        let themes = cx.ui.theme();
+        theme::register(&themes, appearance.theme);
         Shell {
+            themes: themes.clone(),
             state: cx.ui.signal(State {
                 views,
                 history: History::new(),
@@ -92,6 +96,9 @@ impl Shell {
         self.state.update(|state| {
             change(&mut state.appearance);
             theme::set_theme(state.appearance.theme);
+            if let Err(error) = self.themes.set(theme::zgx_name(state.appearance.theme)) {
+                state.error = format!("Could not apply the theme: {error}");
+            }
             if let Some(path) = &state.appearance_path
                 && let Err(error) = state.appearance.save(path)
             {

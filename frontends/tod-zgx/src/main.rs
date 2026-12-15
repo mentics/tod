@@ -32,12 +32,18 @@ use zgx::{
 use zgx_desktop::{Application, WindowContext, WindowOptions};
 
 const COLLECTIONS: &str = collection::ID;
-const INK: u32 = 0xe9eef5;
-const MUTED: u32 = 0xa2afc1;
-const BACKGROUND: u32 = 0x111722;
-const PANEL: u32 = 0x1a2231;
-const LINE: u32 = 0x344257;
-const ACCENT: u32 = 0x284a6e;
+use zgx::theme::{ColorToken, tok};
+
+// Panel colours are zgx theme tokens, so Settings › Appearance restyles them live.
+const INK: ColorToken = tok::TEXT_PRIMARY;
+const MUTED: ColorToken = tok::TEXT_SECONDARY;
+/// An inset field or card inside a panel.
+const BACKGROUND: ColorToken = tok::INPUT_BG;
+const PANEL: ColorToken = tok::SURFACE_RAISED;
+const LINE: ColorToken = tok::BORDER;
+/// The selected or active row.
+const ACCENT: ColorToken = tok::SELECTION_ITEM;
+const BLUE: ColorToken = tok::INFO;
 const ROW_HEIGHT: f32 = 44.;
 const HEADING_HEIGHT: f32 = 26.;
 const RESULTS_HEIGHT: f32 = 319.;
@@ -964,8 +970,8 @@ fn control(label: impl Into<String>) -> View {
         .h(30.)
         .px(10.)
         .rounded(5.)
-        .bg(rgb(PANEL))
-        .hover(|style| style.bg(rgb(ACCENT)))
+        .bg(PANEL)
+        .hover(|style| style.bg(ACCENT))
         .child(text(label.into()))
 }
 
@@ -978,8 +984,8 @@ fn result(app: &App, index: usize, row: ResultRow, active: bool) -> View {
         .w_full()
         .px(9.)
         .rounded(5.)
-        .bg(rgb(if active { ACCENT } else { PANEL }))
-        .hover(|style| style.bg(rgb(ACCENT)))
+        .bg(if active { ACCENT } else { PANEL })
+        .hover(|style| style.bg(ACCENT))
         .child(
             zgx::compose::row()
                 .w_full()
@@ -990,9 +996,9 @@ fn result(app: &App, index: usize, row: ResultRow, active: bool) -> View {
                         .grow()
                         .min_w(0.)
                         .child(text(row.title))
-                        .child(text(row.detail).text_size(11.).text_color(rgb(MUTED))),
+                        .child(text(row.detail).text_size(11.).text_color(MUTED)),
                 )
-                .child(text(row.kind).text_size(11.).text_color(rgb(MUTED))),
+                .child(text(row.kind).text_size(11.).text_color(MUTED)),
         )
         .on_click(move || {
             if let Some(palette) = click.current() {
@@ -1020,7 +1026,7 @@ fn results(app: App) -> View {
                                 .h(HEADING_HEIGHT)
                                 .px(8.)
                                 .text_size(12.)
-                                .text_color(rgb(MUTED)),
+                                .text_color(MUTED),
                         );
                     } else {
                         list = list.child(div().h(HEADING_HEIGHT));
@@ -1039,7 +1045,7 @@ fn results(app: App) -> View {
                     }
                 }
                 if palette.rows().is_empty() {
-                    list = list.child(text("No matches").p(10.).text_color(rgb(MUTED)));
+                    list = list.child(text("No matches").p(10.).text_color(MUTED));
                 }
                 Some(list)
             },
@@ -1062,10 +1068,10 @@ fn palette_view(app: &App) -> View {
         .p(16.)
         .gap(8.)
         .rounded(10.)
-        .bg(rgb(PANEL))
+        .bg(PANEL)
         .border(1.)
-        .border_color(rgb(LINE))
-        .text_color(rgb(INK))
+        .border_color(LINE)
+        .text_color(INK)
         .dismiss_on_backdrop(false)
         .on_event(move |event| keys.palette_key(event))
         .child(
@@ -1095,9 +1101,9 @@ fn palette_view(app: &App) -> View {
                 .h(36.)
                 .px(8.)
                 .rounded(5.)
-                .bg(rgb(BACKGROUND))
+                .bg(BACKGROUND)
                 .border(1.)
-                .border_color(rgb(LINE))
+                .border_color(LINE)
                 .placeholder("Search commands, items, and collections")
                 .active_descendant(move || {
                     active
@@ -1126,7 +1132,7 @@ fn palette_view(app: &App) -> View {
         .child(
             text_signal(move || error.get())
                 .text_size(12.)
-                .text_color(rgb(0xffb3a5)),
+                .text_color(zgx::theme::tok::DANGER),
         )
         .child(
             row()
@@ -1136,7 +1142,7 @@ fn palette_view(app: &App) -> View {
                     text("↑ ↓ Move   ·   Option/Alt ↑ ↓ Section   ·   Enter Open or run")
                         .grow()
                         .text_size(12.)
-                        .text_color(rgb(MUTED)),
+                        .text_color(MUTED),
                 )
                 .child(switch_or_none(
                     move || {
@@ -1201,7 +1207,7 @@ fn task_list(app: &App) -> View {
                                         text(group.clone())
                                             .p(5.)
                                             .text_size(12.)
-                                            .text_color(rgb(MUTED)),
+                                            .text_color(MUTED),
                                     );
                                 }
                                 last_group = record.item.scope;
@@ -1221,7 +1227,7 @@ fn task_list(app: &App) -> View {
                                 .w_full()
                                 .items_center()
                                 .rounded(5.)
-                                .bg(rgb(if active { ACCENT } else { PANEL }))
+                                .bg(if active { ACCENT } else { PANEL })
                                 .on_event(move |event| {
                                     if event.phase != EventPhase::Bubble
                                         && matches!(
@@ -1259,7 +1265,7 @@ fn task_list(app: &App) -> View {
                                         .child(text(record.item.title))
                                         .on_click(move || open.open_item(open_id.clone())),
                                 )
-                                .child(text(record.status).text_size(12.).text_color(rgb(MUTED)));
+                                .child(text(record.status).text_size(12.).text_color(MUTED));
                             if active && workspace.is_live() {
                                 row = row.on_mount(|node| {
                                     let later = node.clone();
@@ -1291,7 +1297,7 @@ fn workspace_view(app: &App) -> View {
                 return chips.child(
                     control("All tasks")
                         .id("all-live-tasks")
-                        .bg(rgb(if workspace.collection.is_empty() { ACCENT } else { PANEL }))
+                        .bg(if workspace.collection.is_empty() { ACCENT } else { PANEL })
                         .on_click(move || {
                             app.workspace.update(Workspace::show_all_tasks);
                             app.focus_list();
@@ -1301,7 +1307,7 @@ fn workspace_view(app: &App) -> View {
             chips.children(workspace.collections().map(|record| {
                 let id = record.item.id.clone();
                 let app = chip_app.clone();
-                control(record.item.title.clone()).bg(rgb(if workspace.collection == id { ACCENT } else { PANEL }))
+                control(record.item.title.clone()).bg(if workspace.collection == id { ACCENT } else { PANEL })
                     .on_click(move || app.open_item(id.clone()))
             }))
         }))
@@ -1315,9 +1321,9 @@ fn workspace_view(app: &App) -> View {
                         (record.item.title.clone(), record.description.clone())
                     })
                 };
-                let mut detail = column().w(290.).p(14.).gap(8.).rounded(7.).bg(rgb(PANEL))
+                let mut detail = column().w(290.).p(14.).gap(8.).rounded(7.).bg(PANEL)
                     .child(text(title).text_size(20.).text_wrap(true))
-                    .child(text(body).text_wrap(true).text_color(rgb(MUTED)));
+                    .child(text(body).text_wrap(true).text_color(MUTED));
                 if let Some(record) = workspace.record(&workspace.detail)
                     && matches!(record.item.kind, tod_palette::Kind::Task | tod_palette::Kind::Node | tod_palette::Kind::ProductDefinition)
                 {
@@ -1338,7 +1344,7 @@ fn pages_layer(pages: View, surface: Signal<Surface>) -> View {
         .w_full()
         .h_full()
         .pt(theme::TITLEBAR_HEIGHT)
-        .bg(rgba(theme::theme().window))
+        .bg(tok::BACKGROUND)
         .child(pages)
         .reactive_style(move || {
             let page = match surface.get() {
@@ -1356,15 +1362,14 @@ fn message_bar(message: Signal<Workspace>) -> View {
         move || message.with(|workspace| workspace.message.clone()),
         |message, _| {
             (!message.is_empty()).then(|| {
-                let t = theme::theme();
                 text(message)
                     .absolute()
                     .left(12.)
                     .bottom(12.)
                     .p(8.)
                     .rounded(theme::RADIUS_MD)
-                    .bg(rgba(t.menu))
-                    .text_color(rgba(t.text_secondary))
+                    .bg(tok::MENU_BG)
+                    .text_color(tok::TEXT_SECONDARY)
                     .text_wrap(true)
             })
         },
@@ -1390,11 +1395,11 @@ fn surface_tabs(app: &App) -> View {
             control("Tasks")
                 .id("show-tasks")
                 .reactive_style(move || {
-                    Styles::new().bg(rgb(if active_tasks.get() == Surface::Workspace {
+                    Styles::new().bg(if active_tasks.get() == Surface::Workspace {
                         ACCENT
                     } else {
                         PANEL
-                    }))
+                    })
                 })
                 .on_click(move || tasks.show_workspace()),
         )
@@ -1406,7 +1411,7 @@ fn surface_tabs(app: &App) -> View {
                     let selected = active == Surface::Collections;
                     #[cfg(feature = "live")]
                     let selected = selected || active == Surface::LinearCollections;
-                    Styles::new().bg(rgb(if selected { ACCENT } else { PANEL }))
+                    Styles::new().bg(if selected { ACCENT } else { PANEL })
                 })
                 .on_click(move || collections.show_collections()),
         )
@@ -1642,7 +1647,7 @@ fn mount(
         overlay()
             .w_full()
             .h_full()
-            .bg(rgba(theme::theme().window))
+            .bg(tok::BACKGROUND)
             .on_event(move |event| {
                 if event.phase != EventPhase::Bubble
                     && let InputEvent::KeyDown {
@@ -2062,6 +2067,25 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     press(ui, Key::Character(",".into()), primary);
     assert!(view.find("theme-light").is_some() && view.find("theme-mono").is_some());
     assert!(view.find("hover-delay").is_some());
+    // Choosing a theme restyles views that use zgx tokens (the panels and the chat).
+    let raised = |ui: &zgx::widgets::Ui| ui.theme().color(zgx::theme::tok::SURFACE_RAISED);
+    let dark = raised(ui);
+    let node = view.find("theme-light").unwrap();
+    let bounds = ui.scene.borrow().visible_bounds(node).unwrap();
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+    let button = zgx::input::PointerButton::Primary;
+    ui.dispatch(InputEvent::PointerDown { x, y, button });
+    ui.dispatch(InputEvent::PointerUp { x, y, button });
+    ui.prepare_frame();
+    assert_eq!(&*ui.theme().current(), "tod-light");
+    assert_ne!(raised(ui), dark, "the panels' colours follow the theme");
+    let node = view.find("theme-dark").unwrap();
+    let bounds = ui.scene.borrow().visible_bounds(node).unwrap();
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+    ui.dispatch(InputEvent::PointerDown { x, y, button });
+    ui.dispatch(InputEvent::PointerUp { x, y, button });
+    ui.prepare_frame();
+    assert_eq!(raised(ui), dark);
     press(ui, Key::Escape, ordinary);
     assert!(view.find("theme-light").is_none(), "Escape closes Settings");
 }

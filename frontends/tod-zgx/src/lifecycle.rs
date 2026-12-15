@@ -17,8 +17,25 @@ const HOP: f32 = 132.;
 const ROW: f32 = 107.;
 const FIRST_X: f32 = 74.;
 const FIRST_Y: f32 = 48.;
-const AMBER: u32 = 0xe6b26b;
-const BLUE: u32 = 0x87beff;
+const BLUE: zgx::theme::ColorToken = zgx::theme::tok::INFO;
+const AMBER: zgx::theme::ColorToken = zgx::theme::tok::WARNING;
+
+/// An arrow's colour, resolved when it is drawn (a canvas takes no token).
+#[derive(Clone, Copy)]
+enum Edge {
+    Quiet,
+    Amber,
+}
+
+impl Edge {
+    fn color(self) -> u32 {
+        let t = crate::theme::theme();
+        match self {
+            Edge::Quiet => t.text_secondary,
+            Edge::Amber => t.warning,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Agent {
@@ -137,7 +154,7 @@ impl Panel {
                             .child(
                                 text_signal(move || title.with(|data| data.title.clone()))
                                     .text_size(12.)
-                                    .text_color(rgb(MUTED)),
+                                    .text_color(MUTED),
                             ),
                     )
                     .child(
@@ -166,9 +183,9 @@ impl Panel {
                             .w(GRAPH_WIDTH + 18.)
                             .h_full()
                             .rounded(8.)
-                            .bg(rgb(PANEL))
+                            .bg(PANEL)
                             .border(1.)
-                            .border_color(rgb(LINE))
+                            .border_color(LINE)
                             .child(switch(
                                 move || {
                                     graph_state
@@ -184,11 +201,11 @@ impl Panel {
                             .min_w(0.)
                             .h_full()
                             .rounded(8.)
-                            .bg(rgb(PANEL))
+                            .bg(PANEL)
                             .border(1.)
-                            .border_color(rgb(LINE))
-                            .child(text("Details").text_size(12.).text_color(rgb(MUTED)).p(12.))
-                            .child(div().w_full().h(1.).bg(rgb(LINE)))
+                            .border_color(LINE)
+                            .child(text("Details").text_size(12.).text_color(MUTED).p(12.))
+                            .child(div().w_full().h(1.).bg(LINE))
                             .child(
                                 scroll(self.details_offset.clone())
                                     .id("lifecycle-details-scroll")
@@ -261,7 +278,7 @@ impl Panel {
                         (gate.0, start.1),
                         (gate.0, gate.1 - 9. * direction),
                     ],
-                    MUTED,
+                    Edge::Quiet,
                 ));
                 edges.push((
                     vec![
@@ -269,14 +286,14 @@ impl Panel {
                         (gate.0, end.1),
                         (end.0 + NODE_WIDTH / 2., end.1),
                     ],
-                    MUTED,
+                    Edge::Quiet,
                 ));
             } else {
                 let entry = boundary(end, start, NODE_WIDTH / 2., NODE_HEIGHT / 2.);
-                edges.push((vec![boundary(gate, end, 9., 9.), entry], MUTED));
+                edges.push((vec![boundary(gate, end, 9., 9.), entry], Edge::Quiet));
                 if phase.cycle.is_none() {
                     let exit = boundary(start, end, NODE_WIDTH / 2., NODE_HEIGHT / 2.);
-                    edges.push((vec![exit, boundary(gate, start, 9., 9.)], MUTED));
+                    edges.push((vec![exit, boundary(gate, start, 9., 9.)], Edge::Quiet));
                 }
             }
 
@@ -295,7 +312,7 @@ impl Panel {
                     let direction = (gate.0 - start.0).signum();
                     let from = (start.0 + direction * 43., start.1 + 34.);
                     let lane = gate.0 - direction * 7.;
-                    edges.push((vec![from, (lane, from.1), (lane, gate.1)], MUTED));
+                    edges.push((vec![from, (lane, from.1), (lane, gate.1)], Edge::Quiet));
                 }
             }
         }
@@ -326,7 +343,7 @@ impl Panel {
                     (rail, (from.1 + y) / 2.),
                 )
             };
-            edges.push((points, AMBER));
+            edges.push((points, Edge::Amber));
             nodes.push(self.node(
                 Selection::Return(index),
                 format!("lifecycle-return-{index}"),
@@ -345,7 +362,7 @@ impl Panel {
                 canvas(move |_| {
                     let mut drawing = Canvas::new();
                     for (points, color) in &edges {
-                        arrow(&mut drawing, points, *color);
+                        arrow(&mut drawing, points, color.color());
                     }
                     drawing
                 })
@@ -360,14 +377,14 @@ impl Panel {
         id: &'static str,
         phase: (f32, f32),
         cycle: WorkCycle,
-        edges: &mut Vec<(Vec<(f32, f32)>, u32)>,
+        edges: &mut Vec<(Vec<(f32, f32)>, Edge)>,
         nodes: &mut Vec<View>,
     ) {
         let (x, y) = phase;
         let check = y + 34.;
         let fix = y + 72.;
-        edges.push((vec![(x, y + 15.), (x, check - 12.)], MUTED));
-        edges.push((vec![(x, check + 12.), (x, fix - 12.)], AMBER));
+        edges.push((vec![(x, y + 15.), (x, check - 12.)], Edge::Quiet));
+        edges.push((vec![(x, check + 12.), (x, fix - 12.)], Edge::Amber));
         edges.push((
             vec![
                 (x - 43., fix),
@@ -375,7 +392,7 @@ impl Panel {
                 (x - 56., check),
                 (x - 43., check),
             ],
-            AMBER,
+            Edge::Amber,
         ));
         for (action, at, key, title) in [
             (cycle.check, check, "check", "Run review"),
@@ -418,31 +435,31 @@ impl Panel {
             .items_center()
             .justify_center()
             .rounded(if gate || edge { 12. } else { 6. })
-            .bg(rgb(if gate { PANEL } else { BACKGROUND }))
+            .bg(if gate { PANEL } else { BACKGROUND })
             .border(1.)
-            .border_color(rgb(LINE))
+            .border_color(LINE)
             .reactive_style(move || {
                 let selected = active.get() == selection;
                 Styles::new()
-                    .bg(rgb(if selected {
+                    .bg(if selected {
                         ACCENT
                     } else if gate {
                         PANEL
                     } else {
                         BACKGROUND
-                    }))
-                    .border_color(rgb(if selected || current {
+                    })
+                    .border_color(if selected || current {
                         BLUE
                     } else if edge {
                         AMBER
                     } else {
                         LINE
-                    }))
+                    })
             })
             .child(
                 text(title)
                     .text_size(if gate { 20. } else { 12. })
-                    .text_color(rgb(if edge { AMBER } else { INK })),
+                    .text_color(if edge { AMBER } else { INK }),
             )
             .on_click(move || {
                 if !panel.busy.get() {
@@ -514,7 +531,7 @@ impl Panel {
                         .child(
                             text(check.outcome.clone())
                                 .text_size(12.)
-                                .text_color(rgb(MUTED)),
+                                .text_color(MUTED),
                         );
                     if let Some(description) = &check.detail {
                         card = card.child(text(description.clone()).text_wrap(true));
@@ -552,18 +569,18 @@ impl Panel {
             card = card.child(
                 text(agent.effective_skills.clone())
                     .text_wrap(true)
-                    .text_color(rgb(MUTED)),
+                    .text_color(MUTED),
             );
         }
         if !agent.effective_agent.is_empty() {
             card = card.child(
                 text(agent.effective_agent.clone())
                     .text_wrap(true)
-                    .text_color(rgb(MUTED)),
+                    .text_color(MUTED),
             );
         }
         for check in &agent.checks {
-            card = card.child(text(check.clone()).text_wrap(true).text_color(rgb(MUTED)));
+            card = card.child(text(check.clone()).text_wrap(true).text_color(MUTED));
         }
         if editing == Some(key) {
             let save = app.clone();
@@ -629,9 +646,9 @@ fn section() -> View {
         .gap(7.)
         .p(10.)
         .rounded(6.)
-        .bg(rgb(BACKGROUND))
+        .bg(BACKGROUND)
         .border(1.)
-        .border_color(rgb(LINE))
+        .border_color(LINE)
 }
 
 fn detail(title: &str, description: &str) -> View {
@@ -646,7 +663,7 @@ fn detail(title: &str, description: &str) -> View {
         body.child(
             text(description.to_owned())
                 .text_wrap(true)
-                .text_color(rgb(MUTED)),
+                .text_color(MUTED),
         )
     }
 }
@@ -654,7 +671,7 @@ fn detail(title: &str, description: &str) -> View {
 fn input(label: &str, value: &Signal<String>) -> View {
     column()
         .gap(4.)
-        .child(text(label.to_owned()).text_size(12.).text_color(rgb(MUTED)))
+        .child(text(label.to_owned()).text_size(12.).text_color(MUTED))
         .child(
             text_input(label.to_owned(), value.clone())
                 .w_full()
@@ -662,7 +679,7 @@ fn input(label: &str, value: &Signal<String>) -> View {
                 .px(6.)
                 .rounded(4.)
                 .border(1.)
-                .border_color(rgb(LINE)),
+                .border_color(LINE),
         )
 }
 
@@ -725,7 +742,7 @@ fn arrow(canvas: &mut Canvas, points: &[(f32, f32)], color: u32) {
     if let Ok(path) = path.build() {
         canvas.stroke(
             path,
-            rgb(color),
+            rgba(color),
             Stroke {
                 width: 1.4,
                 ..Stroke::default()

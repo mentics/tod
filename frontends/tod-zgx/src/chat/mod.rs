@@ -366,7 +366,7 @@ impl Slot {
             .h_full()
             .gap(6.)
             .rounded(7.)
-            .bg(rgb(PANEL))
+            .bg(PANEL)
             .reactive_style(move || {
                 if visible.get() {
                     Styles::new()

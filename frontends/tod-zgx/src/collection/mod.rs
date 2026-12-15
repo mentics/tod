@@ -31,9 +31,9 @@ use zgx_desktop::WindowContext;
 const ROW_HEIGHT: f32 = 30.;
 const PAGE_ROWS: usize = 8;
 const LIST_HEIGHT: f32 = (PAGE_ROWS as f32 + 1.) * ROW_HEIGHT;
-const MUTED: u32 = 0xa3a3a3;
-const CONTROL: u32 = 0x232323;
-const CURSOR: u32 = 0x23426a;
+const MUTED: zgx::theme::ColorToken = zgx::theme::tok::TEXT_SECONDARY;
+const CONTROL: zgx::theme::ColorToken = zgx::theme::tok::BUTTON_BG;
+const CURSOR: zgx::theme::ColorToken = zgx::theme::tok::SELECTION_ITEM;
 pub(super) const ID: &str = "design-work";
 
 #[derive(Clone, PartialEq)]
@@ -470,8 +470,8 @@ fn control(label: impl Into<String>) -> View {
         .h(30.)
         .px(9.)
         .rounded(5.)
-        .bg(rgb(CONTROL))
-        .hover(|style| style.bg(rgb(0x373737)))
+        .bg(CONTROL)
+        .hover(|style| style.bg(zgx::theme::tok::BUTTON_HOVER))
         .child(text(label))
 }
 
@@ -708,9 +708,9 @@ fn editor_view(collection: &Collection, value_start: usize) -> View {
             .h(32.)
             .px(8.)
             .border(1.)
-            .border_color(rgb(0x73aaf1))
+            .border_color(zgx::theme::tok::ACCENT)
             .rounded(5.)
-            .bg(rgb(0x182433))
+            .bg(zgx::theme::tok::SELECTION_ITEM)
             .active_descendant(move || {
                 active
                     .get()
@@ -730,9 +730,9 @@ fn editor_view(collection: &Collection, value_start: usize) -> View {
                 .w(195.)
                 .p(4.)
                 .gap(2.)
-                .bg(rgb(0x1b2029))
+                .bg(zgx::theme::tok::SURFACE_RAISED)
                 .border(1.)
-                .border_color(rgb(0x515965))
+                .border_color(zgx::theme::tok::BORDER_STRONG)
                 .rounded(6.)
                 .child(switch_or_none(
                     move || {
@@ -749,7 +749,7 @@ fn editor_view(collection: &Collection, value_start: usize) -> View {
                                     text(stage.label())
                                         .px(6.)
                                         .text_size(11.)
-                                        .text_color(rgb(MUTED)),
+                                        .text_color(MUTED),
                                 )
                                 .children(choices.into_iter().enumerate().skip(start).take(4).map(
                                     |(index, choice)| {
@@ -762,13 +762,11 @@ fn editor_view(collection: &Collection, value_start: usize) -> View {
                                             .focusable(false)
                                             .focus_on_press(false)
                                             .reactive_style(move || {
-                                                Styles::new().bg(rgb(
-                                                    if selected.get() == Some(index) {
-                                                        CURSOR
-                                                    } else {
-                                                        CONTROL
-                                                    },
-                                                ))
+                                                Styles::new().bg(if selected.get() == Some(index) {
+                                                    CURSOR
+                                                } else {
+                                                    CONTROL
+                                                })
                                             })
                                             .on_click(move || editor.choose(&choice, stage))
                                     },
@@ -797,7 +795,7 @@ fn config_view(collection: Collection) -> View {
         .w_full()
         .p(8.)
         .gap(6.)
-        .bg(rgb(0x141414))
+        .bg(zgx::theme::tok::SURFACE_SUNKEN)
         .rounded(6.)
         .child(switch_or_none(
             move || {
@@ -818,7 +816,7 @@ fn config_view(collection: Collection) -> View {
                     text(message)
                         .id(slot.id("config-error"))
                         .text_size(12.)
-                        .text_color(rgb(0xffb4a5))
+                        .text_color(zgx::theme::tok::DANGER)
                         .text_wrap(true)
                         .w_full()
                         .live(Live::Polite)
@@ -862,7 +860,7 @@ fn config_view(collection: Collection) -> View {
                                                 .focusable(false)
                                                 .focus_on_press(false)
                                                 .reactive_style(move || {
-                                                    Styles::new().bg(rgb(
+                                                    Styles::new().bg(
                                                         if selection
                                                             .with(|panel| panel.chip == index)
                                                         {
@@ -870,7 +868,7 @@ fn config_view(collection: Collection) -> View {
                                                         } else {
                                                             CONTROL
                                                         },
-                                                    ))
+                                                    )
                                                 })
                                                 .on_click(move || {
                                                     select.panel.update(|panel| panel.chip = index);
@@ -927,7 +925,7 @@ fn config_view(collection: Collection) -> View {
                 })
             })
             .text_size(12.)
-            .text_color(rgb(MUTED))
+            .text_color(MUTED)
             .h(18.),
         )
 }
@@ -952,7 +950,7 @@ fn column_cell(column: Column, label: impl Into<String>) -> View {
         .w(width)
         .min_w(width)
         .text_size(12.)
-        .text_color(rgb(MUTED))
+        .text_color(MUTED)
         .text_overflow(TextOverflow::Ellipsis)
 }
 
@@ -969,7 +967,7 @@ fn column_headers(slot: Slot, columns: Vec<Column>) -> View {
                 .min_w(0.)
                 .px(4.)
                 .text_size(12.)
-                .text_color(rgb(MUTED)),
+                .text_color(MUTED),
         )
         .children(columns.into_iter().map(|column| {
             column_cell(column, column.label()).id(slot.id(&format!("column-{}", column.id())))
@@ -1015,15 +1013,15 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
         .pl(8. + item.depth.min(5) as f32 * 14.)
         .gap(5.)
         .reactive_style(move || {
-            Styles::new().bg(rgb(state.with(|panel| {
+            Styles::new().bg(state.with(|panel| {
                 if focused.get() && panel.cursor.as_ref() == Some(&key) {
                     CURSOR
                 } else if panel.marked.contains(&key) {
-                    0x192e48
+                    zgx::theme::tok::SELECTION_ITEM
                 } else {
-                    0x191919
+                    zgx::theme::tok::SURFACE_BASE
                 }
-            })))
+            }))
         })
         .child(disclosure)
         .child(
@@ -1036,7 +1034,7 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
                 .focusable(false)
                 .focus_on_press(false)
                 .bg(rgba(0))
-                .hover(|style| style.bg(rgb(0x353535)))
+                .hover(|style| style.bg(zgx::theme::tok::HOVER))
                 .child(text(item.name).text_overflow(TextOverflow::Ellipsis))
                 .on_click(move || {
                     action.activate(&activate);
@@ -1146,7 +1144,7 @@ fn panel_view(
                     .h(32.)
                     .px(9.)
                     .rounded(5.)
-                    .bg(rgb(CONTROL))
+                    .bg(CONTROL)
                     .accessible_description(format!(
                         "Configure {} collection panel",
                         slot.label().to_lowercase()
@@ -1164,7 +1162,7 @@ fn panel_view(
                     .on_click(move || toggle.toggle_config()),
             )
             .child(div().grow())
-            .child(text(slot.label()).text_size(12.).text_color(rgb(MUTED)))
+            .child(text(slot.label()).text_size(12.).text_color(MUTED))
     } else {
         text_signal(move || config.with(|config| config.name.clone()))
             .id("saved-outline-name")
@@ -1179,9 +1177,9 @@ fn panel_view(
         .h_full()
         .p(10.)
         .gap(7.)
-        .bg(rgb(0x111111))
+        .bg(zgx::theme::tok::SURFACE_SUNKEN)
         .border(1.)
-        .border_color(rgb(0x333333))
+        .border_color(zgx::theme::tok::BORDER)
         .rounded(7.)
         .on_event(move |event| {
             if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::Focus) {
@@ -1200,7 +1198,7 @@ fn panel_view(
                     format!("{total} items  ·  {} marked", panel.marked.len())
                 })
             })
-            .text_color(rgb(MUTED))
+            .text_color(MUTED)
             .text_size(12.)
             .h(18.),
         )
@@ -1222,7 +1220,7 @@ fn panel_view(
                     style
                         .border(1.)
                         .border_over(true)
-                        .border_color(rgb(0x73aaf1))
+                        .border_color(zgx::theme::tok::ACCENT)
                 })
                 .on_mount(move |node| {
                     list_focus.borrow_mut().list = Some(node);
@@ -1296,11 +1294,11 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
     }
     detail_scroll.set(0.);
     let facts = inspector::facts(&item, &collection.items);
-    let t = crate::theme::theme();
+    use zgx::theme::tok;
     let label = |text_: &str| {
         text(text_.to_string())
             .text_size(crate::theme::TEXT_XS)
-            .text_color(rgba(t.text_tertiary))
+            .text_color(tok::TEXT_TERTIARY)
             .mt(6.)
     };
     let mut body = column().w_full().gap(4.);
@@ -1309,7 +1307,7 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
         body = body.child(
             row()
                 .gap(8.)
-                .child(text(name).w(78.).text_size(crate::theme::TEXT_SM).text_color(rgba(t.text_secondary)))
+                .child(text(name).w(78.).text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
                 .child(text(value).grow().min_w(0.).text_wrap(true).text_size(crate::theme::TEXT_SM)),
         );
     }
@@ -1325,7 +1323,7 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
                 row()
                     .gap(8.)
                     .items_center()
-                    .child(text(shown).w(78.).text_size(crate::theme::TEXT_SM).text_color(rgba(t.text_secondary)))
+                    .child(text(shown).w(78.).text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
                     .child(
                         button()
                             .id(slot.id(&format!("link-{}", link.target)))
@@ -1335,8 +1333,8 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
                             .h(crate::theme::CONTROL_HEIGHT_SM)
                             .px(6.)
                             .rounded(crate::theme::RADIUS_SM)
-                            .hover(|style| style.bg(rgba(crate::theme::theme().hover)))
-                            .child(text(link.name).text_size(crate::theme::TEXT_SM).text_color(rgba(t.accent)))
+                            .hover(|style| style.bg(tok::HOVER))
+                            .child(text(link.name).text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT))
                             .on_click(move || {
                                 if let Some(found) = open.items.iter().find(|i| i.id.as_ref() == target).cloned() {
                                     open.saved.shown.set(Some((open.slot, found.clone())));
@@ -1357,13 +1355,13 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
                     .child(
                         row()
                             .gap(6.)
-                            .child(text(obligation.id).text_size(crate::theme::TEXT_SM).text_color(rgba(t.text_secondary)))
+                            .child(text(obligation.id).text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
                             .child(text(obligation.text).grow().min_w(0.).text_wrap(true).text_size(crate::theme::TEXT_SM)),
                     )
                     .child(
                         text(format!("from {}", obligation.sources.join(" · ")))
                             .text_size(crate::theme::TEXT_XS)
-                            .text_color(rgba(t.text_tertiary)),
+                            .text_color(tok::TEXT_TERTIARY),
                     ),
             );
         }
@@ -1593,7 +1591,7 @@ impl Panels {
         ))
         .child(switch_or_none(move || show_help.get(), |show, _| show.then(||
             text("↑ ↓ Browse  ·  ← Parent or collapse  ·  → Expand  ·  Shift+↑ ↓ Mark range  ·  Page Up/Down Page  ·  Enter Inspect  ·  / Config")
-                .text_size(12.).text_wrap(true).p(7.).bg(rgb(CONTROL))
+                .text_size(12.).text_wrap(true).p(7.).bg(CONTROL)
         )))
         .child(row().grow().min_h(0.).w_full().gap(12.).children(panels))
     }

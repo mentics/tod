@@ -108,17 +108,17 @@ impl Panel {
                 .w_full()
                 .p(14.)
                 .gap(12.)
-                .bg(rgb(PANEL))
+                .bg(PANEL)
                 .rounded(6.)
                 .child(text(section.title).text_size(17.));
             if let Some(description) = section.description {
-                group = group.child(text(description).text_color(rgb(MUTED)).text_wrap(true));
+                group = group.child(text(description).text_color(MUTED).text_wrap(true));
             }
             for field in section.fields {
                 let input = inputs.next().expect("one input per settings field");
                 let mut row = column().w_full().gap(4.).child(text(field.label));
                 if let Some(hint) = field.hint {
-                    row = row.child(text(hint).text_color(rgb(MUTED)).text_wrap(true));
+                    row = row.child(text(hint).text_color(MUTED).text_wrap(true));
                 }
                 group = group.child(
                     row.child(
@@ -129,7 +129,7 @@ impl Panel {
                             .px(6.)
                             .rounded(4.)
                             .border(1.)
-                            .border_color(rgb(LINE)),
+                            .border_color(LINE),
                     ),
                 );
             }
@@ -149,7 +149,7 @@ impl Panel {
                             .id("save-self-improvement-settings")
                             .on_click(move || panel.save(&app)),
                     )
-                    .child(text_signal(move || status.get()).text_color(rgb(MUTED))),
+                    .child(text_signal(move || status.get()).text_color(MUTED)),
             )
             .child(
                 scroll(self.offset.clone())

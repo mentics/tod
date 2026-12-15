@@ -41,7 +41,10 @@ directly, a tag such as **Keyboard-first**, or the product item a task exercises
 theme (Dark, Light, Monochrome) and the hover delay in ms (type digits, ↑/↓ step 1,
 Shift 10, Enter commits, bad input is refused with a message). Both are saved next
 to the views file (`zgx-appearance.json`); a file that cannot be read is reported,
-not overwritten. Only the shell chrome follows the theme so far.
+not overwritten. The panels follow it too: their colours are zgx theme tokens (`tok::SURFACE_RAISED`,
+`tok::BORDER`, …) and `theme::register` gives zgx the three themes, so a choice
+restyles every view at once. The lifecycle graph's arrows are drawn on a canvas and
+read the theme when drawn.
 
 Not built yet: the inspector's decision card, history and actions, a collection list that fills its slot, span commands, divider drag, detail targets, new-window and pop-out, rename view,
 Activity panel, and Appearance settings.

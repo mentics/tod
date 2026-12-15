@@ -293,3 +293,54 @@ mod tests {
         }
     }
 }
+
+/// Register the three themes with zgx and select `id`, so every view styled with
+/// zgx tokens (and the vendored chat) follows Settings › Appearance.
+pub fn register(themes: &zgx::theme::Themes, id: ThemeId) {
+    use zgx::theme::{Theme, ThemeKind, tok};
+    for each in [ThemeId::Dark, ThemeId::Light, ThemeId::Mono] {
+        let t = each.tokens();
+        let kind = if each == ThemeId::Light { ThemeKind::Light } else { ThemeKind::Dark };
+        let c = |value: u32| zgx::compose::prelude::rgba(value);
+        let theme = Theme::new(zgx_name(each), kind)
+            .extending(if each == ThemeId::Light { "zgx-light" } else { "zgx-dark" })
+            .with(tok::BACKGROUND, c(t.window))
+            .with(tok::SURFACE_SUNKEN, c(t.surface_sunken))
+            .with(tok::SURFACE_BASE, c(t.surface_base))
+            .with(tok::SURFACE_RAISED, c(t.surface_raised))
+            .with(tok::SURFACE_OVERLAY, c(t.surface_overlay))
+            .with(tok::TEXT_PRIMARY, c(t.text_primary))
+            .with(tok::TEXT_SECONDARY, c(t.text_secondary))
+            .with(tok::TEXT_TERTIARY, c(t.text_tertiary))
+            .with(tok::TEXT_DISABLED, c(t.text_disabled))
+            .with(tok::BORDER, c(t.border))
+            .with(tok::BORDER_SUBTLE, c(t.border_subtle))
+            .with(tok::BORDER_STRONG, c(t.border_strong))
+            .with(tok::ACCENT, c(t.accent))
+            .with(tok::ACCENT_TEXT, c(t.accent_text))
+            .with(tok::DANGER, c(t.danger))
+            .with(tok::WARNING, c(t.warning))
+            .with(tok::SUCCESS, c(t.success))
+            .with(tok::INFO, c(t.info))
+            .with(tok::SELECTION_ITEM, c(t.selected))
+            .with(tok::FOCUS_RING, c(t.focus_ring))
+            .with(tok::HOVER, c(t.hover))
+            .with(tok::PRESSED, c(t.pressed))
+            .with(tok::INPUT_BG, c(t.field))
+            .with(tok::MENU_BG, c(t.menu))
+            .with(tok::POPOVER_BG, c(t.popover))
+            .with(tok::BACKDROP, c(t.backdrop));
+        themes.register(theme);
+    }
+    if let Err(error) = themes.set(zgx_name(id)) {
+        panic!("a registered theme is missing: {error}");
+    }
+}
+
+pub fn zgx_name(id: ThemeId) -> &'static str {
+    match id {
+        ThemeId::Dark => "tod-dark",
+        ThemeId::Light => "tod-light",
+        ThemeId::Mono => "tod-mono",
+    }
+}
