@@ -106,6 +106,23 @@ so both the local runner and the cloud supervisor use it.
   after five rejections in the same stay and shows the latest requested fixes.
   An explicit resume gives the phase another five rounds. A restart preserves
   the count. The runner's session and time budgets also apply.
+
+  **Scope growth** (`tod_store::scope_growth`). In `proposed`, `design` and
+  `planning`, from the second rejection on, a phase whose work (its certified
+  inputs) has more than doubled, and grown by at least 10,000 characters,
+  since the first ready of the set of rounds stops early with
+  `NeedsHuman::ScopeGrowing` (ENG-3193: a data-fix design grew from 31 KB to
+  109 KB over five rounds of new OIDC, Dagster and standby machinery). That
+  stop, and the five-round stop, file one pending request on the node
+  (protocol `scope_growth`, never triaged): **Narrow it to what the task
+  asks** writes a scope constraint in the user's name (`SCOPE_CONSTRAINT`),
+  which no agent may change and the evaluator may not require past; **Keep
+  the larger scope** lets the phase go on. Either answer starts a fresh set
+  of rounds, counted from the answer. Resume instead withdraws the request
+  and keeps going. Both role docs carry the same scope test: a fix or an
+  addition that brings in something the task does not name (a component,
+  role, workflow, scheduled-job or external-system change, durable state) is
+  asked of the user, never sent as a `--fix` or added unasked.
 - **Off:** one phase-agent session does the work, evaluates it against the same
   checklist, fixes whatever it finds, and certifies. No evaluator runs.
 

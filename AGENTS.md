@@ -168,7 +168,12 @@ it stale and the gate fails until the phase runs again. With the
 records the phase `ready` instead, and a fresh evaluator session
 (`ProtocolKind::Evaluate`, which may not edit the node) certifies it or
 rejects it with fixes the phase agent then makes; a second rejection of
-unchanged work stops the run (`NeedsHuman::EvaluationStuck`). There is no
+unchanged work stops the run (`NeedsHuman::EvaluationStuck`). Work that keeps
+growing while it is rejected (more than doubled by the second rejection), or
+five rejections, stops it with one `scope_growth` request
+(`tod_store::scope_growth`): "Narrow" writes a scope constraint in the user's
+name, either answer starts fresh rounds, and both role docs carry the scope
+test (nothing the task does not name is added or required unasked). There is no
 on-entry turn and no gate-check agent: the `GateCheck` and `OnEntry`
 protocol kinds remain only so old conversations load, and run
 `RetiredProtocol`, which refuses further turns. An agent asks the user

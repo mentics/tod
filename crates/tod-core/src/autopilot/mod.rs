@@ -101,6 +101,25 @@ pub const STAY_DURATION: Duration = Duration::from_secs(16 * 60 * 60);
 pub const RUN_DURATION: Duration = Duration::from_secs(4 * 16 * 60 * 60);
 /// Independent rejections allowed in one phase before asking the user to intervene.
 const EVALUATION_ROUND_LIMIT: usize = 5;
+/// Scope growth (`tod_store::scope_growth`): after this many independent
+/// rejections, a phase whose work (its certified inputs) has grown by more
+/// than [`SCOPE_GROWTH_FACTOR`] times, and by at least
+/// [`SCOPE_GROWTH_MIN_CHARS`], since the first ready of the set of rounds
+/// stops for the user's scope decision instead of rounding on. On the live
+/// history this caught 6 of 383 stays, all of them designs that ballooned.
+const SCOPE_GROWTH_MIN_ROUNDS: usize = 2;
+const SCOPE_GROWTH_FACTOR: usize = 2;
+const SCOPE_GROWTH_MIN_CHARS: usize = 10_000;
+
+/// Whether a phase's work grew enough while it was rejected to need the
+/// user's scope decision. Only the phases whose inputs are the work itself
+/// (verification's grow with every verdict).
+fn scope_grew(phase: &str, rounds: usize, from_chars: usize, to_chars: usize) -> bool {
+    matches!(phase, "proposed" | "design" | "planning")
+        && rounds >= SCOPE_GROWTH_MIN_ROUNDS
+        && to_chars > SCOPE_GROWTH_FACTOR * from_chars
+        && to_chars - from_chars >= SCOPE_GROWTH_MIN_CHARS
+}
 
 impl Default for Budget {
     fn default() -> Self {
@@ -408,6 +427,15 @@ pub enum NeedsHuman {
         rounds: usize,
         fixes: Vec<String>,
     },
+    /// The evaluator kept rejecting the phase while its work kept growing
+    /// (`scope_grew`): the scope is the user's to settle.
+    ScopeGrowing {
+        phase: String,
+        rounds: usize,
+        from_chars: usize,
+        to_chars: usize,
+        fixes: Vec<String>,
+    },
     /// The pull request's agent handed back.
     PrBlocked { why: String },
     /// The pull request keeps needing work: a review thread answered as
@@ -505,7 +533,14 @@ impl NeedsHuman {
             ),
             Self::EvaluationNotConverging { phase, rounds, fixes } => format!(
                 "Independent evaluation rejected {phase} {rounds} times. Latest requested fixes: {}. \
-                 Review the findings and adjust the scope or approach, then resume for another set of rounds.",
+                 Answer the node's scope request (narrow it to what the task asks, or keep the larger scope) \
+                 and the phase goes on with a fresh set of rounds.",
+                fixes.join("; ")
+            ),
+            Self::ScopeGrowing { phase, rounds, from_chars, to_chars, fixes } => format!(
+                "Independent evaluation rejected {phase} {rounds} times while its work grew from {from_chars} \
+                 to {to_chars} characters. Latest requested fixes: {}. Answer the node's scope request \
+                 (narrow it to what the task asks, or keep the larger scope) and the phase goes on.",
                 fixes.join("; ")
             ),
             Self::PrBlocked { why } => {
@@ -902,11 +937,26 @@ impl Autopilot {
     /// wakes (a retry timer, a poke, a restart) must not call this, or a
     /// limit would never hold. An explicit resume after exhausting quota
     /// retries also restores the retry allowance.
-    pub fn user_go_on(&mut self) -> Result<()> {
+    /// A resume past an evaluation stop is the user's "keep going": the scope
+    /// request that stop filed is withdrawn, so the run does not wait on it.
+    pub fn user_go_on(&mut self, fleet: &FleetStore) -> Result<()> {
         if matches!(
             &self.state.outcome,
-            Some(Outcome::NeedsHuman { reason: NeedsHuman::EvaluationNotConverging { .. } })
+            Some(Outcome::NeedsHuman {
+                reason: NeedsHuman::EvaluationNotConverging { .. } | NeedsHuman::ScopeGrowing { .. }
+            })
         ) {
+            let open: Vec<Uuid> = fleet.read(|conn| {
+                Ok(DecisionRepo::new(conn)
+                    .list_open_for_node(self.node)?
+                    .into_iter()
+                    .filter(|d| d.protocol.as_deref() == Some(tod_store::scope_growth::PROTOCOL))
+                    .map(|d| d.id)
+                    .collect())
+            })?;
+            for decision_id in open {
+                fleet.interview("autopilot", InterviewCommand::WithdrawDecision { decision_id })?;
+            }
             self.state.restart_stay();
             self.state.loops.evaluation_floor_ms = state::now_ms();
             return self.save();
@@ -2171,24 +2221,65 @@ impl Autopilot {
     }
 
     /// Read the current stay's verdicts so a restart preserves the limit.
+    /// Rounds count from the later of the user's last explicit go-on and the
+    /// last answer to a scope-growth request. Stops at the round limit, or
+    /// earlier when the phase's work keeps growing while it is rejected
+    /// ([`scope_grew`]); either stop files the scope-growth request
+    /// (`tod_store::scope_growth`), whose answer is the way forward.
     fn evaluation_limit_reached(&self, fleet: &FleetStore, phase: &str) -> Result<Option<NeedsHuman>> {
-        fleet.read(|conn| {
+        let found = fleet.read(|conn| {
+            let answered = tod_store::scope_growth::answered_at(conn, self.node)?.unwrap_or(0);
+            let floor = self.state.loops.evaluation_floor_ms.max(answered);
             let events = PhaseRepo::new(conn).events_in_stay(self.node, phase)?;
             let counts_toward_limit = |event: &tod_store::phase::PhaseEvent| {
                 event.kind == tod_store::phase::PHASE_REJECT
                     && event.certifier == tod_store::phase::CERTIFIER_INDEPENDENT
-                    && event.created_at >= self.state.loops.evaluation_floor_ms
+                    && event.created_at >= floor
             };
             let Some(latest) = events.last().filter(|event| counts_toward_limit(event)) else {
                 return Ok(None);
             };
             let rounds = events.iter().filter(|event| counts_toward_limit(event)).count();
-            Ok((rounds >= EVALUATION_ROUND_LIMIT).then(|| NeedsHuman::EvaluationNotConverging {
+            let readies: Vec<usize> = events
+                .iter()
+                .filter(|e| e.kind == tod_store::phase::PHASE_READY && e.created_at >= floor)
+                .map(|e| e.snapshot.to_string().len())
+                .collect();
+            let (from_chars, to_chars) = (readies.first().copied().unwrap_or(0), readies.last().copied().unwrap_or(0));
+            let growth = tod_store::scope_growth::Growth {
                 phase: phase.into(),
                 rounds,
+                from_chars,
+                to_chars,
                 fixes: latest.fixes(),
-            }))
-        })
+            };
+            if rounds >= EVALUATION_ROUND_LIMIT {
+                return Ok(Some((
+                    NeedsHuman::EvaluationNotConverging { phase: phase.into(), rounds, fixes: latest.fixes() },
+                    growth,
+                )));
+            }
+            if scope_grew(phase, rounds, from_chars, to_chars) {
+                return Ok(Some((
+                    NeedsHuman::ScopeGrowing { phase: phase.into(), rounds, from_chars, to_chars, fixes: latest.fixes() },
+                    growth,
+                )));
+            }
+            Ok(None)
+        })?;
+        let Some((reason, growth)) = found else { return Ok(None) };
+        if !fleet.read(|conn| tod_store::scope_growth::is_open(conn, self.node))? {
+            fleet.interview(
+                "autopilot",
+                InterviewCommand::AskDecision {
+                    node_id: self.node,
+                    conversation_id: None,
+                    protocol: Some(tod_store::scope_growth::PROTOCOL.to_string()),
+                    decision: tod_store::scope_growth::new_decision(&growth),
+                },
+            )?;
+        }
+        Ok(Some(reason))
     }
 
     /// Run an independent evaluator on the phase its agent recorded ready:

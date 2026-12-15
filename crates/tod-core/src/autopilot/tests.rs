@@ -49,6 +49,9 @@ struct FakeAgent {
     /// Every phase-agent turn first adds an obligation, so the work the
     /// evaluator judges is new each time.
     phase_churn: bool,
+    /// With `phase_churn`, the obligation each phase-agent turn adds is
+    /// long: the work balloons as the rounds go on.
+    phase_bloat: bool,
     /// Evaluations always reject, naming a different problem each time.
     novel_evaluator_fixes: bool,
     /// Every review turn records a new finding and finishes: a reviewer that
@@ -110,6 +113,7 @@ impl FakeAgent {
             verify_script: None,
             verify_rounds: std::sync::atomic::AtomicUsize::new(0),
             phase_churn: false,
+            phase_bloat: false,
             novel_evaluator_fixes: false,
             review_never_clean: false,
             review_root_cause: None,
@@ -289,7 +293,11 @@ impl FakeAgent {
                                 after_id: None,
                                 before: false,
                                 section: None,
-                                body: format!("Churn {}", Uuid::new_v4()),
+                                body: if self.phase_bloat {
+                                    format!("Churn {} {}", Uuid::new_v4(), "machinery ".repeat(600))
+                                } else {
+                                    format!("Churn {}", Uuid::new_v4())
+                                },
                                 phase: tod_store::interview::PHASE_REQUIREMENTS.into(),
                             },
                         },
@@ -3426,17 +3434,94 @@ fn new_evaluator_findings_reach_the_round_limit_until_explicit_resume() {
     let evaluations = || openings(&fx, ProtocolKind::Evaluate).len();
     assert_eq!(evaluations(), EVALUATION_ROUND_LIMIT);
 
+    // The stop files the scope request; a wake nobody asked for waits on it.
     let mut pilot = autopilot(&fx, Budget::default());
-    assert_eq!(pilot.run(&fx.fleet, &mut agent).unwrap(), outcome);
+    assert!(matches!(pilot.run(&fx.fleet, &mut agent).unwrap(), Outcome::NeedsHuman { reason: NeedsHuman::Decision { .. } }));
     assert_eq!(evaluations(), EVALUATION_ROUND_LIMIT);
-
+    let scope_open = || {
+        fx.fleet
+            .read(|conn| Ok(tod_store::scope_growth::is_open(conn, fx.node)?))
+            .unwrap()
+    };
+    assert!(scope_open());
+    // Resume is the user's "keep going": it needs the stop as the saved outcome.
     let mut pilot = autopilot(&fx, Budget::default());
-    pilot.user_go_on().unwrap();
+    pilot.state.outcome = Some(outcome.clone());
+    pilot.save().unwrap();
+
+    pilot.user_go_on(&fx.fleet).unwrap();
+    assert!(!scope_open(), "Resume withdrew the scope request");
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
     assert!(matches!(outcome, Outcome::NeedsHuman {
         reason: NeedsHuman::EvaluationNotConverging { rounds: EVALUATION_ROUND_LIMIT, .. }
     }), "{outcome:?}");
     assert_eq!(evaluations(), 2 * EVALUATION_ROUND_LIMIT);
+}
+
+#[test]
+fn a_phase_that_grows_while_rejected_asks_for_a_scope_decision_and_narrowing_writes_the_users_constraint() {
+    use tod_store::scope_growth;
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let mut agent = FakeAgent::new(&fx.fleet);
+    agent.phase_churn = true;
+    agent.phase_bloat = true;
+    agent.novel_evaluator_fixes = true;
+    let evaluations = || openings(&fx, ProtocolKind::Evaluate).len();
+    let open_scope = || {
+        fx.fleet
+            .read(|conn| Ok(DecisionRepo::new(conn).list_open_for_node(fx.node)?))
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.protocol.as_deref() == Some(scope_growth::PROTOCOL))
+            .collect::<Vec<_>>()
+    };
+
+    let mut pilot = autopilot(&fx, Budget::default());
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    match &outcome {
+        Outcome::NeedsHuman { reason: NeedsHuman::ScopeGrowing { phase, rounds, from_chars, to_chars, .. } } => {
+            assert_eq!(phase, "proposed");
+            assert!((SCOPE_GROWTH_MIN_ROUNDS..EVALUATION_ROUND_LIMIT).contains(rounds), "{rounds}");
+            assert!(*to_chars > SCOPE_GROWTH_FACTOR * *from_chars, "{from_chars} -> {to_chars}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let first = evaluations();
+    assert!(first < EVALUATION_ROUND_LIMIT, "stopped before the round limit: {first}");
+    let open = open_scope();
+    assert_eq!(open.len(), 1, "one scope request");
+    assert_eq!(open[0].status, "pending", "the app's own request, never triaged");
+
+    // A run that comes back without an answer waits on the request.
+    let mut pilot = autopilot(&fx, Budget::default());
+    assert!(matches!(pilot.run(&fx.fleet, &mut agent).unwrap(), Outcome::NeedsHuman { reason: NeedsHuman::Decision { .. } }));
+    assert_eq!(evaluations(), first);
+
+    // Narrowing writes the constraint in the user's name and gives the phase
+    // a fresh set of rounds.
+    fx.fleet
+        .interview(
+            tod_store::interview::ACTOR_USER,
+            InterviewCommand::AnswerDecision { decision_id: open[0].id, option: Some(1), text: None },
+        )
+        .unwrap();
+    let scope: Vec<_> = fx
+        .fleet
+        .read(|conn| Ok(tod_store::outline::repos::ObligationRepo::new(conn).list_for_node(fx.node)?))
+        .unwrap()
+        .into_iter()
+        .filter(|o| o.body == scope_growth::SCOPE_CONSTRAINT)
+        .collect();
+    assert_eq!(scope.len(), 1);
+    assert_eq!(scope[0].authority, "user");
+    let mut pilot = autopilot(&fx, Budget::default());
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    // Counted from the answer, against the work as it stood then: this agent
+    // keeps adding, so it runs on to the round limit and asks again.
+    assert!(matches!(outcome, Outcome::NeedsHuman { reason: NeedsHuman::EvaluationNotConverging { .. } }), "{outcome:?}");
+    assert!(evaluations() >= first + SCOPE_GROWTH_MIN_ROUNDS, "rounds counted from the answer: {}", evaluations());
+    assert_eq!(open_scope().len(), 1, "a new request for the new growth");
 }
 
 /// Turns on the review steps in `pr_draft` for the fixture's node.
@@ -5173,7 +5258,7 @@ fn a_user_go_on_after_the_review_round_limit_starts_a_fresh_set_of_rounds() {
     // The user says go on (Resume, in a freshly loaded run as the supervisor's
     // wake and the daemon's start build it): the next review runs.
     let mut pilot = autopilot(&fx, Budget::default());
-    pilot.user_go_on().unwrap();
+    pilot.user_go_on(&fx.fleet).unwrap();
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
     match &outcome {
         Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { rounds, .. } } => {
@@ -5185,7 +5270,7 @@ fn a_user_go_on_after_the_review_round_limit_starts_a_fresh_set_of_rounds() {
 
     // And again, after the second limit.
     let mut pilot = autopilot(&fx, Budget::default());
-    pilot.user_go_on().unwrap();
+    pilot.user_go_on(&fx.fleet).unwrap();
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
     assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { .. } }), "{outcome:?}");
     assert_eq!(reviews(&pilot), 3 * REVIEW_ROUND_LIMIT as usize);
@@ -5209,7 +5294,7 @@ fn a_user_go_on_after_the_pr_draft_review_limit_counts_the_rounds_from_then() {
     let before = openings(&fx, ProtocolKind::Review).len();
 
     let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO);
-    pilot.user_go_on().unwrap();
+    pilot.user_go_on(&fx.fleet).unwrap();
     std::thread::sleep(Duration::from_millis(3));
     let _ = pilot.run(&fx.fleet, &mut agent).unwrap();
     assert!(openings(&fx, ProtocolKind::Review).len() > before, "the next review ran after the user went on");

@@ -84,6 +84,29 @@ or makes reachable. Leave independent baseline defects for follow-up.
 If the resolution requires a material choice about scope or behavior, ask
 for that choice with the evidence for each option.
 
+## Keep the scope the task's own
+
+The work is sized by the task's details and requirements, not by every
+hazard that can be traced from it. A fix **expands the scope** when it would
+add something they do not name: a new component, service or job; a new role,
+identity or permission; a new or changed workflow, deploy or CI path; a
+change to a scheduled job or to an external system; or new durable state
+(tables, receipts, leases, markers). Such a fix is never a `--fix`. When a
+risk needs one, ask the user instead, with the proportionate option first:
+an operational control (pause the job, run in a window, a person checks the
+result), or the risk recorded as accepted; then the expansion, with what it
+costs.
+
+Judge what the phase agent added as well as what it left out. A mechanism
+the design brought in that the requirements do not need is itself a finding:
+ask for it to be removed or replaced by the smaller control, not completed.
+For a one-off task a person runs (a data fix, a backfill, a migration run
+once), prefer operational controls and a stated, accepted risk over building
+machinery around it.
+
+A constraint the user wrote (shown `(user)`) that bounds the scope settles
+it: never require what it rules out.
+
 ## In `verifying`: audit the evidence
 
 In `verifying` you judge verification's evidence, not a phase agent's work.

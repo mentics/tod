@@ -343,7 +343,7 @@ fn the_stay_time_restarts_where_its_sessions_do() {
     assert!(pilot.over_budget_in("review").is_some());
     pilot.state.outcome =
         Some(Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { rounds: 5, standing: vec!["x".into()] } });
-    pilot.user_go_on().unwrap();
+    pilot.user_go_on(&fx.fleet).unwrap();
     assert_eq!(pilot.over_budget_in("review"), None, "the user went on");
 
     let fx = bare();
