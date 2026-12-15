@@ -127,7 +127,9 @@ pub struct QuickFix {
     /// What the session did and left undone, for the Fix session on escalation.
     pub notes: String,
     pub turns: i64,
-    /// The commit it made, when it made one.
+    /// The commits it made, space-separated: one per repository it changed
+    /// (the superproject's, a submodule's). Empty when it made none. Read
+    /// them with [`Self::heads`].
     pub head: String,
     pub started_at: i64,
     pub finished_at: Option<i64>,
@@ -158,6 +160,11 @@ impl QuickFix {
 
     pub fn is_open(&self) -> bool {
         self.outcome == OUTCOME_OPEN
+    }
+
+    /// The commits it made, one per repository it changed.
+    pub fn heads(&self) -> impl Iterator<Item = &str> {
+        self.head.split_whitespace()
     }
 
     /// Ends the attempt with `outcome` ([`OUTCOME_SUCCEEDED`] or

@@ -222,5 +222,8 @@ tried once is not tried again until the checks are clear. A check whose
 `skip_quick_fix` is set (`lifecycle_config::Check`) goes straight to Fix.
 The commit gets a small review in every phase (`Autopilot::small_review_and_push`):
 one cheap reviewer reads the diff, looking above all for a check passed without
-doing what it asks; its findings go to the Review/Fix loop. In `pr_draft` a
+doing what it asks; its findings go to the Review/Fix loop. The attempt
+records the commit of each repository it changed (`QuickFix::heads`), a
+submodule's included, and the reviewer is shown those; the superproject's head
+does not move for a fix inside a submodule. In `pr_draft` a
 clean one has tod push the commit (`doc/lifecycle/pr-readiness.md`).

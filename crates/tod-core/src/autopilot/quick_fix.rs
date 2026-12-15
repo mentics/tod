@@ -148,7 +148,7 @@ impl Autopilot {
                 fix.finish(OUTCOME_ESCALATED);
             } else {
                 let seen: Vec<&crate::pr_readiness::LivePr> =
-                    live.iter().filter(|p| p.assessment.head_sha.as_deref() == Some(fix.head.as_str())).collect();
+                    live.iter().filter(|p| p.assessment.head_sha.as_deref().is_some_and(|sha| fix.heads().any(|h| h == sha))).collect();
                 if seen.is_empty() || seen.iter().any(|p| p.assessment.checks_running) {
                     continue;
                 }
@@ -496,7 +496,7 @@ impl Autopilot {
         if why.is_empty() {
             done.finish(tod_store::quick_fixes::OUTCOME_SUCCEEDED);
             crate::conversation::quick_fix::save(fleet, &done)?;
-            let response = format!("Quick fix {}; the small review found nothing", &done.head[..done.head.len().min(8)]);
+            let response = format!("Quick fix {}; the small review found nothing", done.heads().map(|h| &h[..h.len().min(8)]).collect::<Vec<_>>().join(", "));
             for finding in &findings {
                 fleet.interview(
                     "autopilot",

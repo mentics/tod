@@ -398,23 +398,58 @@ impl Protocol for QuickFixProtocol {
                 return Ok(Vec::new());
             }
             let cwd = self.cwd(env)?;
+            let before = repo_commits(&cwd)?;
             let notices = commit_run(env, &cwd, "Quick fix");
-            let head = cwd.git(&["rev-parse", "HEAD"]).context("read the commit the quick fix left")?;
-            // A CI attempt starts from the pull request's head (its
-            // fingerprint): a checkout still on it made no commit, and
-            // recording it would send an old, pushed commit to the small
-            // review and make "made no commit" unreachable.
-            if fix.source != SOURCE_CHECK && head == fix.fingerprint {
-                return Ok(notices);
-            }
-            if fix.head != head {
-                fix.head = head;
+            let after = repo_commits(&cwd)?;
+            // A CI or review attempt starts from a commit (its fingerprint):
+            // one its session committed on top of itself counts too.
+            let start = (fix.source != SOURCE_CHECK).then_some(fix.fingerprint.as_str());
+            let made = commits_made(&before, &after, start)?;
+            // Nothing committed leaves no head: recording the checkout's would
+            // send an old commit to the small review and make "made no
+            // commit" unreachable.
+            if !made.is_empty() {
+                fix.head = made.join(" ");
                 save(env.fleet, &fix)?;
             }
             Ok(notices)
         };
         run().unwrap_or_else(|err| vec![RunNotice::Error(format!("{err:#}"))])
     }
+}
+
+/// Each repository of the checkout, the superproject then every submodule at
+/// any depth, with the commit checked out in it.
+fn repo_commits(cwd: &Workdir) -> Result<Vec<(Workdir, String)>> {
+    let mut dirs = vec![cwd.clone()];
+    dirs.extend(tod_store::fleet::worktree::submodule_dirs(cwd).context("list the submodules the quick fix may have changed")?);
+    dirs.into_iter()
+        .map(|dir| {
+            let head = dir.git(&["rev-parse", "HEAD"]).with_context(|| format!("read the commit the quick fix left in {dir}"))?;
+            Ok((dir, head))
+        })
+        .collect()
+}
+
+/// The commits a quick fix made: the head of each repository that moved
+/// between `before` and `after`, or that is past `start`, the commit the
+/// attempt began from. A fix inside a submodule leaves the superproject where
+/// it was (tod never commits the pointer), so the superproject's head alone
+/// names an old commit that has nothing to do with the fix.
+fn commits_made(before: &[(Workdir, String)], after: &[(Workdir, String)], start: Option<&str>) -> Result<Vec<String>> {
+    let mut made = Vec::new();
+    for (dir, head) in after {
+        let moved = !before.iter().any(|(d, h)| d == dir && h == head);
+        let past_start = match start.filter(|s| !s.is_empty() && s != head) {
+            // Fails too in a repository that does not have `start`: not its commit.
+            Some(start) => dir.git_output(&["merge-base", "--is-ancestor", start, head])?.status.success(),
+            None => false,
+        };
+        if moved || past_start {
+            made.push(head.clone());
+        }
+    }
+    Ok(made)
 }
 
 /// Plays the quick fix for `--agent mock`: it changes nothing, so the check
@@ -438,5 +473,81 @@ mod candidate_path_tests {
              fix flagship/scripts/dev/check_local_postgres.sh:12:3 and compose/paradedb.yml",
         );
         assert_eq!(found, vec!["flagship/scripts/dev/check_local_postgres.sh".to_string(), "compose/paradedb.yml".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod commit_tests {
+    use super::{commits_made, repo_commits};
+    use crate::conversation::implement::commit_worktree;
+    use crate::conversation::small_review::commit_diff;
+    use tod_store::fleet::Workdir;
+    use tod_store::quick_fixes::{QuickFix, SOURCE_CHECK};
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// ENG-3038: the fix was committed in `flagship`, but the superproject's
+    /// head was recorded, so the small review read an unrelated old merge.
+    #[test]
+    fn a_fix_in_a_submodule_is_recorded_and_reviewed_as_the_submodules_commit() {
+        let root = tod_test_util::scratch_dir("tod-quick-fix-sub");
+        let (lib, top) = (root.join("lib"), root.join("top"));
+        for dir in [&lib, &top] {
+            std::fs::create_dir_all(dir).unwrap();
+            git(dir, &["init", "-q", "-b", "main"]);
+            std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+            git(dir, &["add", "."]);
+            git(dir, &["commit", "-q", "-m", "init"]);
+        }
+        git(&top, &["submodule", "add", "-q", lib.to_str().unwrap(), "lib"]);
+        git(&top, &["commit", "-q", "-m", "unrelated old commit"]);
+        git(&top, &["switch", "-q", "-c", "task/x"]);
+        for dir in [top.clone(), top.join("lib")] {
+            git(&dir, &["config", "user.email", "t@example.com"]);
+            git(&dir, &["config", "user.name", "t"]);
+            git(&dir, &["config", "commit.gpgsign", "false"]);
+        }
+        let cwd = Workdir::host(&top);
+        let start = git(&top, &["rev-parse", "HEAD"]);
+
+        // Nothing committed: no commit is recorded, whatever the heads are.
+        let before = repo_commits(&cwd).unwrap();
+        assert!(commits_made(&before, &before, None).unwrap().is_empty());
+        assert!(commits_made(&before, &before, Some(&start)).unwrap().is_empty());
+
+        std::fs::write(top.join("lib/a.txt"), "fixed\n").unwrap();
+        assert!(commit_worktree(&cwd, Some("task/x"), "Quick fix").unwrap());
+        let after = repo_commits(&cwd).unwrap();
+        let sub_head = git(&top.join("lib"), &["rev-parse", "HEAD"]);
+        // A review attempt starts from the superproject's head, which did not move.
+        assert_eq!(commits_made(&before, &after, Some(&start)).unwrap(), [sub_head.clone()]);
+
+        let mut fix = QuickFix::open(uuid::Uuid::new_v4(), SOURCE_CHECK, "review", "c", "k", "c", "", "");
+        fix.head = sub_head;
+        let diff = commit_diff(&cwd, &fix).unwrap();
+        assert!(diff.contains("+++ b/lib/a.txt") && diff.contains("+fixed"), "{diff}");
+        assert!(!diff.contains("unrelated old commit"), "{diff}");
+
+        // Both repositories changed: both commits are recorded and shown.
+        std::fs::write(top.join("a.txt"), "top fixed\n").unwrap();
+        std::fs::write(top.join("lib/a.txt"), "again\n").unwrap();
+        assert!(commit_worktree(&cwd, Some("task/x"), "Quick fix").unwrap());
+        let made = commits_made(&after, &repo_commits(&cwd).unwrap(), None).unwrap();
+        assert_eq!(made.len(), 2, "{made:?}");
+        fix.head = made.join(" ");
+        let diff = commit_diff(&cwd, &fix).unwrap();
+        assert!(diff.contains("+top fixed") && diff.contains("+again"), "{diff}");
+
+        fix.head = "0123456789012345678901234567890123456789".into();
+        assert!(commit_diff(&cwd, &fix).unwrap_err().to_string().contains("no repository"), "a commit nobody has is an error");
     }
 }
