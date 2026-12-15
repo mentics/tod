@@ -348,6 +348,11 @@ impl Slot {
         }
     }
 
+    /// Whether a conversation is open, for the shell to reveal its panel.
+    pub fn visible_signal(&self) -> Signal<bool> {
+        self.visible.clone()
+    }
+
     pub fn view(&self) -> View {
         let slot = self.clone();
         let visible = self.visible.clone();
@@ -356,8 +361,8 @@ impl Slot {
         let message = self.problem.clone();
         column()
             .id("chat-slot")
-            .w(410.)
-            .min_w(310.)
+            .w_full()
+            .min_w(0.)
             .h_full()
             .gap(6.)
             .rounded(7.)

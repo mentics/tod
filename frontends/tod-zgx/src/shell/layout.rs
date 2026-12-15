@@ -1,0 +1,572 @@
+//! The window's slot tree (`doc/ui/shell-redesign.md`): a split arrangement of
+//! slots, each holding one panel or empty. Pure data with no UI, so every rule
+//! (split, remove, directional focus, edge push, undo) is tested here.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub type SlotId = u32;
+
+/// The smallest share of a split either side may have.
+pub const MIN_RATIO: f32 = 0.12;
+/// One arrow press of an edge push.
+pub const PUSH_STEP: f32 = 0.04;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Axis {
+    /// Side by side: the split line is vertical.
+    Horizontal,
+    /// Stacked: the split line is horizontal.
+    Vertical,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Dir {
+    fn axis(self) -> Axis {
+        match self {
+            Dir::Left | Dir::Right => Axis::Horizontal,
+            Dir::Up | Dir::Down => Axis::Vertical,
+        }
+    }
+
+    /// Whether the neighbour lies after (right of, below) the slot.
+    fn forward(self) -> bool {
+        matches!(self, Dir::Right | Dir::Down)
+    }
+}
+
+/// What a slot can hold. `Collection` carries the id of a saved collection config.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Panel {
+    Collection(String),
+    Inspector,
+    Conversation,
+    Tasks,
+    Lifecycle,
+    Workflows,
+    Activity,
+}
+
+impl Panel {
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Panel::Collection(_) => "Collection",
+            Panel::Inspector => "Inspector",
+            Panel::Conversation => "Conversation",
+            Panel::Tasks => "Tasks",
+            Panel::Lifecycle => "Lifecycle",
+            Panel::Workflows => "Workflows",
+            Panel::Activity => "Activity",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Node {
+    Slot(SlotId),
+    Split { axis: Axis, ratio: f32, a: Box<Node>, b: Box<Node> },
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Layout {
+    root: Node,
+    panels: BTreeMap<SlotId, Option<Panel>>,
+    focus: SlotId,
+    next: SlotId,
+}
+
+/// A slot's place in the unit square.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    fn overlap(self, other: Rect, axis: Axis) -> f32 {
+        let (a0, a1, b0, b1) = match axis {
+            Axis::Horizontal => (self.y, self.y + self.h, other.y, other.y + other.h),
+            Axis::Vertical => (self.x, self.x + self.w, other.x, other.x + other.w),
+        };
+        (a1.min(b1) - a0.max(b0)).max(0.)
+    }
+}
+
+const EPS: f32 = 1e-4;
+
+impl Layout {
+    /// One empty slot, focused.
+    pub fn empty() -> Self {
+        Layout {
+            root: Node::Slot(0),
+            panels: BTreeMap::from([(0, None)]),
+            focus: 0,
+            next: 1,
+        }
+    }
+
+    /// A layout from a tree written as `Node`s, with each slot's panel.
+    pub fn from_parts(root: Node, panels: Vec<(SlotId, Option<Panel>)>, focus: SlotId) -> Self {
+        let next = panels.iter().map(|(id, _)| id + 1).max().unwrap_or(0);
+        Layout { root, panels: panels.into_iter().collect(), focus, next }
+    }
+
+    /// The starter view: collection and conversation. The inspector joins them when
+    /// it is a panel of its own (`doc/redesign/workbench.md`).
+    pub fn starter(collection: impl Into<String>) -> Self {
+        let split = |axis, ratio, a, b| Node::Split { axis, ratio, a: Box::new(a), b: Box::new(b) };
+        Layout::from_parts(
+            split(Axis::Horizontal, 0.7, Node::Slot(0), Node::Slot(1)),
+            vec![(0, Some(Panel::Collection(collection.into()))), (1, Some(Panel::Conversation))],
+            0,
+        )
+    }
+
+    /// The workbench's three slots, once the inspector is hosted.
+    pub fn workbench(collection: impl Into<String>) -> Self {
+        let split = |axis, ratio, a, b| Node::Split { axis, ratio, a: Box::new(a), b: Box::new(b) };
+        Layout::from_parts(
+            split(
+                Axis::Horizontal,
+                0.46,
+                Node::Slot(0),
+                split(Axis::Horizontal, 0.52, Node::Slot(1), Node::Slot(2)),
+            ),
+            vec![
+                (0, Some(Panel::Collection(collection.into()))),
+                (1, Some(Panel::Inspector)),
+                (2, Some(Panel::Conversation)),
+            ],
+            0,
+        )
+    }
+
+    pub fn root(&self) -> &Node {
+        &self.root
+    }
+
+    pub fn focus(&self) -> SlotId {
+        self.focus
+    }
+
+    pub fn panel(&self, slot: SlotId) -> Option<&Panel> {
+        self.panels.get(&slot)?.as_ref()
+    }
+
+    pub fn slots(&self) -> impl Iterator<Item = SlotId> + '_ {
+        self.panels.keys().copied()
+    }
+
+    pub fn len(&self) -> usize {
+        self.panels.len()
+    }
+
+    pub fn set_focus(&mut self, slot: SlotId) -> bool {
+        if self.panels.contains_key(&slot) && self.focus != slot {
+            self.focus = slot;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Put `panel` in `slot`. Other slots keep theirs.
+    pub fn set_panel(&mut self, slot: SlotId, panel: Option<Panel>) -> bool {
+        match self.panels.get_mut(&slot) {
+            Some(held) if *held != panel => {
+                *held = panel;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Split the focused slot. The source keeps its panel and the new empty slot
+    /// beside it takes focus. `Axis::Horizontal` puts it on the right.
+    pub fn split(&mut self, axis: Axis) -> SlotId {
+        let new = self.next;
+        self.next += 1;
+        let focus = self.focus;
+        replace_slot(&mut self.root, focus, &mut |node| Node::Split {
+            axis,
+            ratio: 0.5,
+            a: Box::new(node),
+            b: Box::new(Node::Slot(new)),
+        });
+        self.panels.insert(new, None);
+        self.focus = new;
+        new
+    }
+
+    /// Remove the focused slot; its sibling expands and takes focus. The last
+    /// slot cannot be removed.
+    pub fn remove_focused(&mut self) -> bool {
+        if self.panels.len() < 2 {
+            return false;
+        }
+        let gone = self.focus;
+        let sibling = sibling_of(&self.root, gone);
+        remove_slot(&mut self.root, gone);
+        self.panels.remove(&gone);
+        self.focus = sibling.and_then(|node| first_slot(&node)).unwrap_or_else(|| first_slot(&self.root).unwrap());
+        true
+    }
+
+    /// Each slot's rectangle in the unit square.
+    pub fn rects(&self) -> BTreeMap<SlotId, Rect> {
+        let mut out = BTreeMap::new();
+        collect_rects(&self.root, Rect { x: 0., y: 0., w: 1., h: 1. }, &mut out);
+        out
+    }
+
+    /// The slot nearest the focused one in `dir`; at an uneven split the one that
+    /// lines up best (largest shared edge).
+    pub fn neighbour(&self, dir: Dir) -> Option<SlotId> {
+        let rects = self.rects();
+        let from = *rects.get(&self.focus)?;
+        let axis = dir.axis();
+        let edge = match dir {
+            Dir::Left => from.x,
+            Dir::Right => from.x + from.w,
+            Dir::Up => from.y,
+            Dir::Down => from.y + from.h,
+        };
+        rects
+            .iter()
+            .filter(|(id, _)| **id != self.focus)
+            .filter(|(_, r)| {
+                let near = match dir {
+                    Dir::Left => r.x + r.w,
+                    Dir::Right => r.x,
+                    Dir::Up => r.y + r.h,
+                    Dir::Down => r.y,
+                };
+                (near - edge).abs() < EPS
+            })
+            .map(|(id, r)| (*id, r.overlap(from, axis)))
+            .filter(|(_, overlap)| *overlap > EPS)
+            .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
+            .map(|(id, _)| id)
+    }
+
+    pub fn focus_dir(&mut self, dir: Dir) -> bool {
+        match self.neighbour(dir) {
+            Some(slot) => self.set_focus(slot),
+            None => false,
+        }
+    }
+
+    /// Push the focused slot's edge in `dir` by `step` of its parent split. The
+    /// whole shared divider moves; window edges are fixed. False when nothing moved
+    /// (a window edge, or both sides at their minimum).
+    pub fn push_edge(&mut self, dir: Dir, step: f32) -> bool {
+        let focus = self.focus;
+        push(&mut self.root, focus, dir, step).unwrap_or(false)
+    }
+
+    /// Set a split's ratio by dragging its divider. `path` names the split from
+    /// the root (false: `a`, true: `b`).
+    pub fn set_ratio(&mut self, path: &[bool], ratio: f32) -> bool {
+        let mut node = &mut self.root;
+        for &to_b in path {
+            match node {
+                Node::Split { a, b, .. } => node = if to_b { b } else { a },
+                Node::Slot(_) => return false,
+            }
+        }
+        match node {
+            Node::Split { ratio: held, .. } => {
+                let ratio = ratio.clamp(MIN_RATIO, 1. - MIN_RATIO);
+                let changed = (*held - ratio).abs() > EPS;
+                *held = ratio;
+                changed
+            }
+            Node::Slot(_) => false,
+        }
+    }
+}
+
+fn replace_slot(node: &mut Node, slot: SlotId, with: &mut dyn FnMut(Node) -> Node) -> bool {
+    match node {
+        Node::Slot(id) if *id == slot => {
+            let old = std::mem::replace(node, Node::Slot(slot));
+            *node = with(old);
+            true
+        }
+        Node::Slot(_) => false,
+        Node::Split { a, b, .. } => replace_slot(a, slot, with) || replace_slot(b, slot, with),
+    }
+}
+
+fn first_slot(node: &Node) -> Option<SlotId> {
+    match node {
+        Node::Slot(id) => Some(*id),
+        Node::Split { a, .. } => first_slot(a),
+    }
+}
+
+fn contains(node: &Node, slot: SlotId) -> bool {
+    match node {
+        Node::Slot(id) => *id == slot,
+        Node::Split { a, b, .. } => contains(a, slot) || contains(b, slot),
+    }
+}
+
+fn sibling_of(node: &Node, slot: SlotId) -> Option<Node> {
+    match node {
+        Node::Slot(_) => None,
+        Node::Split { a, b, .. } => {
+            if matches!(**a, Node::Slot(id) if id == slot) {
+                Some((**b).clone())
+            } else if matches!(**b, Node::Slot(id) if id == slot) {
+                Some((**a).clone())
+            } else {
+                sibling_of(a, slot).or_else(|| sibling_of(b, slot))
+            }
+        }
+    }
+}
+
+fn remove_slot(node: &mut Node, slot: SlotId) {
+    if let Node::Split { a, b, .. } = node {
+        if matches!(**a, Node::Slot(id) if id == slot) {
+            *node = (**b).clone();
+        } else if matches!(**b, Node::Slot(id) if id == slot) {
+            *node = (**a).clone();
+        } else {
+            remove_slot(a, slot);
+            remove_slot(b, slot);
+        }
+    }
+}
+
+fn collect_rects(node: &Node, rect: Rect, out: &mut BTreeMap<SlotId, Rect>) {
+    match node {
+        Node::Slot(id) => {
+            out.insert(*id, rect);
+        }
+        Node::Split { axis, ratio, a, b } => {
+            let (ra, rb) = match axis {
+                Axis::Horizontal => (
+                    Rect { w: rect.w * ratio, ..rect },
+                    Rect { x: rect.x + rect.w * ratio, w: rect.w * (1. - ratio), ..rect },
+                ),
+                Axis::Vertical => (
+                    Rect { h: rect.h * ratio, ..rect },
+                    Rect { y: rect.y + rect.h * ratio, h: rect.h * (1. - ratio), ..rect },
+                ),
+            };
+            collect_rects(a, ra, out);
+            collect_rects(b, rb, out);
+        }
+    }
+}
+
+/// Moves the nearest enclosing divider of `slot` that lies on `dir`'s side.
+/// `None`: `slot` is not under `node`; `Some(false)`: found but nothing to move.
+fn push(node: &mut Node, slot: SlotId, dir: Dir, step: f32) -> Option<bool> {
+    let Node::Split { axis, ratio, a, b } = node else { return None };
+    let in_a = contains(a, slot);
+    let in_b = !in_a && contains(b, slot);
+    if !in_a && !in_b {
+        return None;
+    }
+    // Deeper dividers are nearer the slot, so try them first.
+    let child = if in_a { a } else { b };
+    if let Some(moved) = push(child, slot, dir, step) {
+        if moved {
+            return Some(true);
+        }
+    }
+    if *axis != dir.axis() || in_a != dir.forward() {
+        return Some(false);
+    }
+    // Pushing toward the far side grows the slot's side of this divider.
+    let target = if in_a { *ratio + step } else { *ratio - step };
+    let target = target.clamp(MIN_RATIO, 1. - MIN_RATIO);
+    if (target - *ratio).abs() < EPS {
+        return Some(false);
+    }
+    *ratio = target;
+    Some(true)
+}
+
+/// Undo and redo over whole layouts: each change is one entry (REQ-UNDO-01).
+#[derive(Clone, Debug, PartialEq)]
+pub struct History {
+    past: Vec<Layout>,
+    future: Vec<Layout>,
+}
+
+impl History {
+    const LIMIT: usize = 200;
+
+    pub fn new() -> Self {
+        History { past: Vec::new(), future: Vec::new() }
+    }
+
+    /// Record `before` as the state a change replaced.
+    pub fn record(&mut self, before: Layout) {
+        self.past.push(before);
+        if self.past.len() > Self::LIMIT {
+            self.past.remove(0);
+        }
+        self.future.clear();
+    }
+
+    pub fn undo(&mut self, current: &Layout) -> Option<Layout> {
+        let previous = self.past.pop()?;
+        self.future.push(current.clone());
+        Some(previous)
+    }
+
+    pub fn redo(&mut self, current: &Layout) -> Option<Layout> {
+        let next = self.future.pop()?;
+        self.past.push(current.clone());
+        Some(next)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.past.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.future.is_empty()
+    }
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_keeps_source_and_focuses_new_empty_neighbour() {
+        let mut layout = Layout::empty();
+        layout.set_panel(0, Some(Panel::Inspector));
+        let new = layout.split(Axis::Horizontal);
+        assert_eq!(layout.focus(), new);
+        assert_eq!(layout.panel(0), Some(&Panel::Inspector));
+        assert_eq!(layout.panel(new), None);
+        let rects = layout.rects();
+        assert_eq!(rects[&0].w, 0.5);
+        assert_eq!(rects[&new].x, 0.5);
+    }
+
+    #[test]
+    fn remove_expands_sibling_and_focuses_it() {
+        let mut layout = Layout::workbench("design");
+        layout.set_focus(2);
+        assert!(layout.remove_focused());
+        assert_eq!(layout.focus(), 1);
+        assert_eq!(layout.len(), 2);
+        assert!((layout.rects()[&1].w - 0.54).abs() < 1e-4);
+    }
+
+    #[test]
+    fn last_slot_stays() {
+        let mut layout = Layout::empty();
+        assert!(!layout.remove_focused());
+    }
+
+    #[test]
+    fn focus_moves_to_neighbours() {
+        let mut layout = Layout::workbench("design");
+        assert!(layout.focus_dir(Dir::Right));
+        assert_eq!(layout.focus(), 1);
+        assert!(layout.focus_dir(Dir::Right));
+        assert_eq!(layout.focus(), 2);
+        assert!(!layout.focus_dir(Dir::Right));
+        assert!(layout.focus_dir(Dir::Left));
+        assert_eq!(layout.focus(), 1);
+    }
+
+    #[test]
+    fn uneven_split_picks_best_aligned_slot() {
+        // Left column is one slot; right column is a tall slot over a short one.
+        let mut layout = Layout::from_parts(
+            Node::Split {
+                axis: Axis::Horizontal,
+                ratio: 0.5,
+                a: Box::new(Node::Slot(0)),
+                b: Box::new(Node::Split {
+                    axis: Axis::Vertical,
+                    ratio: 0.8,
+                    a: Box::new(Node::Slot(1)),
+                    b: Box::new(Node::Slot(2)),
+                }),
+            },
+            vec![(0, None), (1, None), (2, None)],
+            0,
+        );
+        assert_eq!(layout.neighbour(Dir::Right), Some(1));
+        layout.set_focus(2);
+        assert_eq!(layout.neighbour(Dir::Left), Some(0));
+    }
+
+    #[test]
+    fn push_edge_moves_shared_divider_and_stops_at_minimum() {
+        let mut layout = Layout::workbench("design");
+        let before = layout.rects()[&0].w;
+        assert!(layout.push_edge(Dir::Right, PUSH_STEP));
+        assert!(layout.rects()[&0].w > before);
+        // Window edges are fixed.
+        assert!(!layout.push_edge(Dir::Left, PUSH_STEP));
+        while layout.push_edge(Dir::Right, PUSH_STEP) {}
+        let rects = layout.rects();
+        assert!(rects[&1].w / (rects[&1].w + rects[&2].w) > 0.0);
+        assert!(rects[&0].w <= 1. - MIN_RATIO + 1e-3);
+    }
+
+    #[test]
+    fn set_ratio_clamps() {
+        let mut layout = Layout::starter("design");
+        assert!(layout.set_ratio(&[], 0.0));
+        assert!((layout.rects()[&0].w - MIN_RATIO).abs() < 1e-4);
+    }
+
+    #[test]
+    fn set_panel_leaves_other_slots_alone() {
+        let mut layout = Layout::workbench("design");
+        assert!(layout.set_panel(1, Some(Panel::Activity)));
+        assert_eq!(layout.panel(0), Some(&Panel::Collection("design".into())));
+        assert_eq!(layout.panel(2), Some(&Panel::Conversation));
+        assert!(!layout.set_panel(1, Some(Panel::Activity)));
+    }
+
+    #[test]
+    fn history_undoes_and_redoes() {
+        let mut layout = Layout::workbench("design");
+        let mut history = History::new();
+        let before = layout.clone();
+        history.record(layout.clone());
+        layout.split(Axis::Vertical);
+        let undone = history.undo(&layout).unwrap();
+        assert_eq!(undone, before);
+        let redone = history.redo(&undone).unwrap();
+        assert_eq!(redone.len(), 4);
+        assert!(history.undo(&redone).is_some());
+        assert!(!history.can_undo());
+    }
+
+    #[test]
+    fn layout_round_trips_through_json() {
+        let layout = Layout::starter("design");
+        let text = serde_json::to_string(&layout).unwrap();
+        assert_eq!(serde_json::from_str::<Layout>(&text).unwrap(), layout);
+    }
+}

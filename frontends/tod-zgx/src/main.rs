@@ -1,5 +1,7 @@
 mod chat;
 mod collection;
+mod shell;
+mod theme;
 mod lifecycle;
 mod lifecycle_editor;
 #[cfg(feature = "live")]
@@ -20,6 +22,7 @@ use std::{
 };
 use tod_palette::{Context, Effect, Palette, ResultRow};
 use workspace::Workspace;
+use zgx::compose::prelude::rgba;
 use zgx::{
     compose::{NodeHandle, ViewHandle, prelude::*},
     input::{EventContext, EventPhase, InputEvent, Key, Modifiers, PointerButton},
@@ -27,6 +30,7 @@ use zgx::{
 };
 use zgx_desktop::{Application, WindowContext, WindowOptions};
 
+const COLLECTIONS: &str = collection::ID;
 const INK: u32 = 0xe9eef5;
 const MUTED: u32 = 0xa2afc1;
 const BACKGROUND: u32 = 0x111722;
@@ -75,6 +79,7 @@ struct App {
     #[cfg(feature = "live")]
     outline: Option<collection::OutlinePanel>,
     surface: Signal<Surface>,
+    effects: Rc<RefCell<Vec<zgx::reactive::Effect>>>,
     palette: Signal<Option<Palette>>,
     open: Signal<bool>,
     draft: Signal<String>,
@@ -198,6 +203,91 @@ impl App {
             }
         });
         true
+    }
+
+    /// Keep the shell showing what the app's surface and chat ask for.
+    fn attach_shell(&self, shell: &shell::view::Shell, cx: &mut WindowContext) {
+        let surface = self.surface.clone();
+        let follow = shell.clone();
+        let has_collection = self.collections.is_some() || {
+            #[cfg(feature = "live")]
+            {
+                self.outline.is_some() || self.linear_collections.is_some()
+            }
+            #[cfg(not(feature = "live"))]
+            {
+                false
+            }
+        };
+        let first = std::cell::Cell::new(true);
+        let follow = shell.clone();
+        let panel_for = move |surface: Surface| match surface {
+            Surface::Workspace => Some(shell::layout::Panel::Tasks),
+            Surface::Lifecycle => Some(shell::layout::Panel::Lifecycle),
+            Surface::Workflows => Some(shell::layout::Panel::Workflows),
+            Surface::Collections if has_collection => Some(shell::layout::Panel::Collection(COLLECTIONS.into())),
+            #[cfg(feature = "live")]
+            Surface::LinearCollections => Some(shell::layout::Panel::Collection(COLLECTIONS.into())),
+            _ => None,
+        };
+        let surface_effect = {
+            let surface = surface.clone();
+            cx.ui.runtime.effect(move || {
+                let current = surface.get();
+                // The starting surface is set from the saved view, below.
+                if first.replace(false) {
+                    return;
+                }
+                if let Some(panel) = panel_for(current) {
+                    follow.reveal(&panel);
+                }
+            })
+        };
+        // The focused slot's panel decides the surface, so the palette's context and the
+        // old `show_*` commands keep describing what the user is looking at.
+        let focus_shell = shell.clone();
+        let surface_of_focus = self.surface.clone();
+        let last = std::cell::RefCell::new(None::<shell::layout::Panel>);
+        let focus_effect = cx.ui.runtime.effect(move || {
+            let layout = focus_shell.state.with(|state| state.views.layout().clone());
+            let focused = layout.panel(layout.focus()).cloned();
+            if *last.borrow() == focused {
+                return;
+            }
+            last.replace(focused.clone());
+            let wanted = match focused {
+                Some(shell::layout::Panel::Tasks) => Surface::Workspace,
+                Some(shell::layout::Panel::Lifecycle) => Surface::Lifecycle,
+                Some(shell::layout::Panel::Workflows) => Surface::Workflows,
+                Some(shell::layout::Panel::Collection(_)) if has_collection => Surface::Collections,
+                _ => return,
+            };
+            let current = surface_of_focus.with_untracked(|surface| *surface);
+            let matches = panel_for(current) == panel_for(wanted);
+            if !matches {
+                surface_of_focus.set(wanted);
+            }
+        });
+        let visible = self.chat.visible_signal();
+        let follow = shell.clone();
+        let chat_effect = cx.ui.runtime.effect(move || {
+            if visible.get() {
+                follow.reveal(&shell::layout::Panel::Conversation);
+            }
+        });
+        self.effects.borrow_mut().extend([surface_effect, focus_effect, chat_effect]);
+    }
+
+    fn show_settings(&self) {
+        #[cfg(feature = "live")]
+        if self.backend.is_some() {
+            self.surface.set(Surface::Settings);
+            self.improvement_settings.load(self);
+            return;
+        }
+        self.workspace.update(|workspace| {
+            workspace.message = "Settings need a live workspace. Open one with --data-root.".into();
+        });
     }
 
     fn show_workspace(&self) {
@@ -1240,6 +1330,46 @@ fn workspace_view(app: &App) -> View {
             })))
 }
 
+/// Pages that cover the slots (below the title bar) while their surface shows.
+fn pages_layer(pages: View, surface: Signal<Surface>) -> View {
+    column()
+        .absolute()
+        .w_full()
+        .h_full()
+        .pt(theme::TITLEBAR_HEIGHT)
+        .bg(rgba(theme::theme().window))
+        .child(pages)
+        .reactive_style(move || {
+            let page = match surface.get() {
+                Surface::WorkflowRun => true,
+                #[cfg(feature = "live")]
+                Surface::WorkflowActions | Surface::Settings => true,
+                _ => false,
+            };
+            if page { Styles::new() } else { Styles::new().hidden() }
+        })
+}
+
+fn message_bar(message: Signal<Workspace>) -> View {
+    switch_or_none(
+        move || message.with(|workspace| workspace.message.clone()),
+        |message, _| {
+            (!message.is_empty()).then(|| {
+                let t = theme::theme();
+                text(message)
+                    .absolute()
+                    .left(12.)
+                    .bottom(12.)
+                    .p(8.)
+                    .rounded(theme::RADIUS_MD)
+                    .bg(rgba(t.menu))
+                    .text_color(rgba(t.text_secondary))
+                    .text_wrap(true)
+            })
+        },
+    )
+}
+
 fn surface_style(active: &Signal<Surface>, surface: Surface) -> Styles {
     if active.get() == surface {
         Styles::new()
@@ -1286,6 +1416,7 @@ fn mount(
     chat: chat::Slot,
     workspace: Workspace,
     usage_path: Option<PathBuf>,
+    views_path: Option<PathBuf>,
     collection_data: Option<&collection::Data>,
     #[cfg(feature = "live")] backend: Option<live::Backend>,
     #[cfg(feature = "live")] collection_state: Option<PathBuf>,
@@ -1320,6 +1451,7 @@ fn mount(
         #[cfg(feature = "live")]
         outline,
         surface: cx.ui.signal(Surface::Workspace),
+        effects: Default::default(),
         palette: cx.ui.signal(None),
         open: cx.ui.signal(false),
         draft: cx.ui.signal(String::new()),
@@ -1349,63 +1481,48 @@ fn mount(
     let tasks_screen = app.surface.clone();
     let lifecycle_screen = app.surface.clone();
     let lifecycle_tab = app.clone();
-    let mut screens = overlay()
-        .grow()
-        .min_w(0.)
-        .min_h(0.)
-        .child(
-            workspace_view(&app)
-                .reactive_style(move || surface_style(&tasks_screen, Surface::Workspace)),
-        )
-        .child(
-            app.lifecycle
-                .view(&app)
-                .reactive_style(move || surface_style(&lifecycle_screen, Surface::Lifecycle)),
-        )
-        .child(
-            app.workflow_editor
-                .view(move |event| workflow_actions.workflow_event(event))
-                .reactive_style(move || surface_style(&workflow_surface, Surface::Workflows)),
-        )
-        .child(
-            app.workflow_runs
-                .view(&app)
-                .reactive_style(move || surface_style(&run_surface, Surface::WorkflowRun)),
-        );
+    let page_surface = |app: &App, surface: Surface, view: View| {
+        let active = app.surface.clone();
+        view.reactive_style(move || surface_style(&active, surface))
+    };
+    // Panels the shell positions in slots; each is mounted once.
+    let mut hosted: Vec<shell::view::Hosted> = Vec::new();
+    // Full-window pages that cover the slots while their surface is shown.
+    let mut pages = overlay().w_full().grow().min_h(0.);
+    hosted.push(shell::view::Hosted {
+        panel: shell::layout::Panel::Tasks,
+        title: "Tasks".into(),
+        body: workspace_view(&app),
+    });
+    hosted.push(shell::view::Hosted {
+        panel: shell::layout::Panel::Lifecycle,
+        title: "Lifecycle".into(),
+        body: app.lifecycle.view(&app),
+    });
+    hosted.push(shell::view::Hosted {
+        panel: shell::layout::Panel::Workflows,
+        title: "Workflows".into(),
+        body: app.workflow_editor.view(move |event| workflow_actions.workflow_event(event)),
+    });
+    let workflow_run = page_surface(&app, Surface::WorkflowRun, app.workflow_runs.view(&app));
+    pages = pages.child(workflow_run);
+    let _ = (&workflow_surface, &run_surface, &tasks_screen, &lifecycle_screen, &lifecycle_tab, &workflow_tab);
     #[cfg(feature = "live")]
     {
-        if let Some(linear) = &app.linear_collections {
-            let active = app.surface.clone();
-            screens = screens.child(
-                linear
-                    .view(&app)
-                    .reactive_style(move || surface_style(&active, Surface::LinearCollections)),
-            );
-        }
         let actions = app.clone();
         let back = app.clone();
-        let active = app.surface.clone();
-        screens = screens.child(
-            app.workflow_assets
-                .view(
-                    move |action| actions.workflow_assets_command(action),
-                    move || {
-                        back.surface.set(Surface::Workflows);
-                    },
-                )
-                .reactive_style(move || surface_style(&active, Surface::WorkflowActions)),
+        let assets = app.workflow_assets.view(
+            move |action| actions.workflow_assets_command(action),
+            move || {
+                back.surface.set(Surface::Workflows);
+            },
         );
+        pages = pages.child(page_surface(&app, Surface::WorkflowActions, assets));
     }
     #[cfg(feature = "live")]
     if app.backend.is_some() {
-        let active = app.surface.clone();
-        screens = screens.child(app.improvement_settings.view(&app)
-            .reactive_style(move || surface_style(&active, Surface::Settings)));
+        pages = pages.child(page_surface(&app, Surface::Settings, app.improvement_settings.view(&app)));
     }
-    let mut header = row()
-        .items_center()
-        .gap(10.)
-        .child(text("tod").text_size(23.));
     #[cfg(feature = "live")]
     let live_screen = app.outline.as_ref().map(|outline| {
         let focused = outline.clone();
@@ -1428,79 +1545,81 @@ fn mount(
         .as_ref()
         .map(|panels| panels.view(cx))
         .or(live_screen);
+    let mut collection_body = overlay().w_full().h_full();
+    let mut has_collection = false;
     if let Some(collection_screen) = collection_screen {
-        let collections_screen = app.surface.clone();
-        screens = screens.child(
-            collection_screen
-                .reactive_style(move || surface_style(&collections_screen, Surface::Collections)),
-        );
+        has_collection = true;
+        let not_linear = app.surface.clone();
+        collection_body = collection_body.child(collection_screen.reactive_style(move || {
+            #[cfg(feature = "live")]
+            if not_linear.get() == Surface::LinearCollections {
+                return Styles::new().hidden();
+            }
+            let _ = &not_linear;
+            Styles::new()
+        }));
     }
     #[cfg(feature = "live")]
-    let has_collection_screen =
-        app.collections.is_some() || app.outline.is_some() || app.linear_collections.is_some();
-    #[cfg(not(feature = "live"))]
-    let has_collection_screen = app.collections.is_some();
-    if has_collection_screen {
-        header = header.child(surface_tabs(&app));
-    } else {
-        let tasks = app.clone();
-        header = header.child(
-            control("Tasks")
-                .id("show-tasks")
-                .on_click(move || tasks.show_workspace()),
-        );
-    }
-    let active = app.surface.clone();
-    header = header.child(
-        control("Lifecycle")
-            .id("show-lifecycle")
-            .reactive_style(move || {
-                Styles::new().bg(rgb(if active.get() == Surface::Lifecycle {
-                    ACCENT
-                } else {
-                    PANEL
-                }))
-            })
-            .on_click(move || lifecycle_tab.show_lifecycle()),
-    );
-    let active_workflows = app.surface.clone();
-    header = header.child(
-        control("Workflows")
-            .id("show-workflows")
-            .reactive_style(move || {
-                Styles::new().bg(rgb(if active_workflows.get() == Surface::Workflows {
-                    ACCENT
-                } else {
-                    PANEL
-                }))
-            })
-            .on_click(move || workflow_tab.show_workflows()),
-    );
-    #[cfg(feature = "live")]
-    if app.backend.is_some() {
-        let settings = app.clone();
+    if let Some(linear) = &app.linear_collections {
+        has_collection = true;
         let active = app.surface.clone();
-        header = header.child(control("Settings").id("show-settings")
-            .reactive_style(move || Styles::new().bg(rgb(if active.get() == Surface::Settings {
-                ACCENT
-            } else {
-                PANEL
-            })))
-            .on_click(move || {
-                settings.surface.set(Surface::Settings);
-                settings.improvement_settings.load(&settings);
-            }));
+        collection_body = collection_body.child(
+            linear.view(&app).reactive_style(move || surface_style(&active, Surface::LinearCollections)),
+        );
     }
+    if has_collection {
+        hosted.push(shell::view::Hosted {
+            panel: shell::layout::Panel::Collection(COLLECTIONS.into()),
+            title: "Collections".into(),
+            body: collection_body,
+        });
+    }
+    hosted.push(shell::view::Hosted {
+        panel: shell::layout::Panel::Conversation,
+        title: "Conversation".into(),
+        body: app.chat.view(),
+    });
+    let available: Vec<(shell::layout::Panel, String)> =
+        hosted.iter().map(|host| (host.panel.clone(), host.title.clone())).collect();
+    let starter = if has_collection {
+        shell::layout::Layout::starter(COLLECTIONS)
+    } else {
+        shell::layout::Layout::from_parts(
+            shell::layout::Node::Split {
+                axis: shell::layout::Axis::Horizontal,
+                ratio: 0.6,
+                a: Box::new(shell::layout::Node::Slot(0)),
+                b: Box::new(shell::layout::Node::Slot(1)),
+            },
+            vec![
+                (0, Some(shell::layout::Panel::Tasks)),
+                (1, Some(shell::layout::Panel::Conversation)),
+            ],
+            0,
+        )
+    };
+    let views = match &views_path {
+        Some(path) => shell::views::Views::open(path, starter)
+            .unwrap_or_else(|error| {
+                app.error.set(format!("Could not open saved views. {error}"));
+                shell::views::Views::new(shell::layout::Layout::empty())
+            }),
+        None => shell::views::Views::new(starter),
+    };
+    let shell = shell::view::Shell::new(cx, views, available);
+    app.attach_shell(&shell, cx);
+    let open_search = app.clone();
+    let open_settings = app.clone();
+    let shell_view = shell.view(
+        hosted,
+        move || open_search.open(None, false),
+        move || open_settings.show_settings(),
+    );
     let view = cx.render(
-        column()
-            .takes_unfocused_keys()
+        overlay()
             .w_full()
             .h_full()
-            .p(16.)
-            .gap(12.)
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(INK))
-            .text_size(14.)
+            .bg(rgba(theme::theme().window))
             .on_event(move |event| {
                 if event.phase != EventPhase::Bubble
                     && let InputEvent::KeyDown {
@@ -1509,6 +1628,7 @@ fn mount(
                         repeat: false,
                     } = &event.event
                     && modifiers.primary_shortcut()
+                    && !modifiers.alt
                     && key.eq_ignore_ascii_case("k")
                     && !shortcut.open.get()
                 {
@@ -1517,28 +1637,9 @@ fn mount(
                     event.stop_propagation();
                 }
             })
-            .child(
-                header
-                    .child(div().grow())
-                    .child(control("Actions…  ⇧Enter").on_click(move || context.open(None, true)))
-                    .child(
-                        control(if cfg!(target_os = "macos") {
-                            "Search  ⌘K"
-                        } else {
-                            "Search  Ctrl+K"
-                        })
-                        .id("open-palette")
-                        .on_click(move || search.open(None, false)),
-                    ),
-            )
-            .child(row().w_full().grow().min_h(0.).gap(10.).child(screens).child(app.chat.view()))
-            .child(switch_or_none(
-                move || message.with(|workspace| workspace.message.clone()),
-                |message, _| {
-                    (!message.is_empty())
-                        .then(|| text(message).text_wrap(true).text_color(rgb(MUTED)))
-                },
-            ))
+            .child(shell_view)
+            .child(pages_layer(pages, app.surface.clone()))
+            .child(message_bar(message))
             .child(palette_view(&app)),
     );
     (app, view)
@@ -1642,6 +1743,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let chat_state = chat_state.unwrap_or_else(|| {
         data_root.as_ref().map_or_else(|| path.with_extension("chats"), |root| root.join("zgx-chats"))
     });
+    let views_path = data_root
+        .as_ref()
+        .map_or_else(|| path.with_extension("views.json"), |root| root.join("zgx-views.json"));
     let chat_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let chat_handle = chat_runtime.handle().clone();
     let chat_error = Rc::new(RefCell::new(None));
@@ -1670,6 +1774,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 chat,
                 workspace.clone(),
                 (!smoke).then(|| path.clone()),
+                (!smoke).then(|| views_path.clone()),
                 collection_data.as_ref(),
                 #[cfg(feature = "live")]
                 backend.clone(),
@@ -1752,6 +1857,9 @@ fn live_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
 }
 
 fn smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
+    // The starter view shows the collection; the task checks need the task list.
+    app.show_workspace();
+    ui.prepare_frame();
     let primary = Modifiers {
         meta: cfg!(target_os = "macos"),
         control: !cfg!(target_os = "macos"),
@@ -1914,4 +2022,15 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.show_collections();
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_test(ui, view);
+
+    // The shell: view picker, Layout menu, and focus between slots.
+    assert!(view.find("view-picker").is_some());
+    assert!(view.find("layout-menu").is_some());
+    let alt_primary = Modifiers { alt: true, ..primary };
+    press(ui, Key::Character("l".into()), alt_primary);
+    assert!(view.find("layout-split-right").is_some(), "Layout menu opens with Cmd+Option+L");
+    press(ui, Key::Escape, ordinary);
+    assert!(view.find("layout-split-right").is_none(), "Escape closes the menu");
+    press(ui, Key::ArrowRight, alt_primary);
+    assert!(view.find("slot-conversation").is_some());
 }

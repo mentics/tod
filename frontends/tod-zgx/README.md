@@ -18,6 +18,22 @@ and run **Pin tasks**. Right-click a different task to invoke actions on that
 row while retaining the marks and open detail. Command frequency is saved separately from app data.
 Pass `-- --state <file>` to choose the frequency file.
 
+## Shell: slots and views
+
+The window is a saved **view** of **slots** (`doc/ui/shell-redesign.md`), with the
+look of `doc/redesign/visual-language.md` (Zeron tokens in `src/theme.rs`; dark by
+default). The title bar has the view picker (**⌘⌥V**: switch, new copy, delete),
+the **Layout** menu (**⌘⌥L**: split right or below, remove, set the panel,
+undo, redo), **Search tod** (**⌘K**) and Settings. **⌘⌥←→↑↓** focuses a
+neighbouring slot, **⌘⌥⇧ arrows** push its edge, **⌘P** sets the focused slot's
+panel, **⌘Z / ⌘⇧Z** undo and redo layout changes. Every change saves itself to
+`palette-usage.views.json` (`zgx-views.json` in a live data root). Opening Tasks,
+Lifecycle, Workflows, or a chat from anywhere shows it in its slot.
+
+Not built yet: a separate Inspector panel (the collection still embeds it), span
+commands, divider drag, detail targets, new-window and pop-out, rename view,
+Activity panel, and Appearance settings.
+
 ## Collection panels
 
 Open **Collection panels** from the window header or find **Design work** in the
