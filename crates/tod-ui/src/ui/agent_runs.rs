@@ -495,7 +495,9 @@ impl AgentRuns {
     /// is a change of mind — the previous answer, so the agent knows to
     /// review what it did based on it.
     ///
-    /// Delivery resumes the conversation's slot when it is not hosted yet
+    /// Nothing is sent when the node's runner goes on with the answer itself
+    /// (`tod_core::lifecycle::answer::runner_takes_answer`). Otherwise
+    /// delivery resumes the conversation's slot when it is not hosted yet
     /// (`Self::ensure_for_conversation`), so this always reaches the agent
     /// once the decision has a conversation, regardless of what a view has
     /// open. It never blocks the UI thread: recording the answer is a single
@@ -564,24 +566,8 @@ impl AgentRuns {
         .detach();
     }
 
-    /// Whether the conversation's node runs in the cloud: its supervisor
-    /// there owns the agent, and continues by itself once it sees the
-    /// request answered (the answer is in the synced store). Sending the turn
-    /// from this machine would start a second agent on the same session,
-    /// with this machine's sign-in.
-    fn conversation_runs_in_cloud(fleet: &FleetStore, conversation_id: Uuid) -> anyhow::Result<bool> {
-        let Some(conversation) = fleet.read(|conn| ConversationRepo::new(conn).get(conversation_id))? else {
-            return Ok(false);
-        };
-        Ok(conversation
-            .focus
-            .node_id()
-            .and_then(|node| tod_core::cloud_sync::cloud_node(fleet, &node.to_string()))
-            .is_some_and(|cloud| cloud.lost_at.is_none()))
-    }
-
     fn deliver_answer(&mut self, conversation_id: Uuid, message: &str, cx: &mut Context<Self>) -> anyhow::Result<()> {
-        if Self::conversation_runs_in_cloud(&self.fleet, conversation_id)? {
+        if tod_core::lifecycle::answer::runner_takes_answer(&self.fleet, conversation_id)? {
             return Ok(());
         }
         self.ensure_for_conversation(conversation_id)?;
@@ -651,11 +637,11 @@ impl AgentRuns {
                     // has gone out, as in the synchronous path.
                     let sent = this
                         .update(cx, |this, cx| {
-                            if Self::conversation_runs_in_cloud(&this.fleet, conversation_id)? {
-                                // The supervisor there owns the agent; the
+                            if tod_core::lifecycle::answer::runner_takes_answer(&this.fleet, conversation_id)? {
+                                // The node's runner owns the agent; the
                                 // answer is recorded and the step reopened,
                                 // which is what it reads (the decision, the
-                                // step), not a message from this machine.
+                                // step), not a message from the app.
                                 return Ok(());
                             }
                             this.ensure_for_conversation(conversation_id)?;
@@ -1186,6 +1172,99 @@ mod tests {
             registry.read_with(cx, |r, _| r.slot_by_index(0).is_none()),
             "no local agent slot was made for it"
         );
+    }
+
+    /// A node whose run waits on the request goes on by itself once it is
+    /// answered: the asking lifecycle session is sent nothing, or it would
+    /// work beside the runner's own (ENG-3830: two evaluators rejected the
+    /// same work and stopped the run as stuck). A paused run does not go on,
+    /// so there the answer is sent.
+    #[gpui::test]
+    fn an_answer_the_local_runner_goes_on_with_is_not_also_sent(cx: &mut TestAppContext) {
+        for (draft, sent) in [
+            (
+                tod_core::run_state::for_outcome(
+                    &tod_core::autopilot::Outcome::NeedsHuman {
+                        reason: tod_core::autopilot::NeedsHuman::Decision { pending: 1 },
+                    },
+                    tod_core::run_state::Words::local(),
+                ),
+                false,
+            ),
+            (tod_core::run_state::working("running on this machine"), false),
+            (
+                tod_core::run_state::for_outcome(
+                    &tod_core::autopilot::Outcome::Stopped {
+                        reason: tod_core::autopilot::local::PAUSED.to_string(),
+                    },
+                    tod_core::run_state::Words::local(),
+                ),
+                true,
+            ),
+        ] {
+            let fixture = Fixture::new();
+            tod_store::paths::set_data_root(fixture.store.paths().root().to_path_buf());
+            let node = fixture.node_id;
+            let agent: SharedAgent = Arc::new(Mutex::new(Box::new(RecordingAgent::new())));
+            let registry = cx.new(|_| AgentRuns::new(fixture.store.clone(), agent));
+            let conversation_id = Uuid::new_v4();
+            fixture
+                .store
+                .interview(
+                    tod_store::interview::ACTOR_USER,
+                    tod_store::interview::InterviewCommand::CreateConversation {
+                        id: conversation_id,
+                        focus: Focus::Node(node),
+                        protocol: ProtocolKind::Evaluate,
+                        platform: None,
+                        model: None,
+                        effort: None,
+                    },
+                )
+                .unwrap();
+            let asked = fixture
+                .store
+                .interview(
+                    tod_store::interview::ACTOR_USER,
+                    tod_store::interview::InterviewCommand::AskDecision {
+                        node_id: node,
+                        conversation_id: Some(conversation_id),
+                        protocol: Some("evaluate".to_string()),
+                        decision: tod_store::decisions::NewDecision {
+                            question: "Which scope?".to_string(),
+                            options: vec!["narrow".to_string(), "full".to_string()],
+                            ..Default::default()
+                        },
+                    },
+                )
+                .unwrap();
+            let decision_id = Uuid::parse_str(asked["id"].as_str().unwrap()).unwrap();
+            let phase = draft.phase;
+            tod_core::run_state::record(&fixture.store, node, draft, "local").unwrap();
+
+            registry
+                .update(cx, |registry, cx| registry.answer_decision(decision_id, Some(1), None, cx))
+                .unwrap();
+            // Asserted before the send runs: a slot is made only to send.
+            assert_eq!(
+                registry.read_with(cx, |r, _| r.slot_by_index(0).is_some()),
+                sent,
+                "run {phase:?}"
+            );
+            cx.run_until_parked();
+            let answers = fixture
+                .store
+                .read(|conn| tod_store::decisions::DecisionRepo::new(conn).get_with_answers(decision_id))
+                .unwrap()
+                .unwrap()
+                .answers;
+            assert_eq!(answers.len(), 1, "the answer is recorded");
+            let told = fixture
+                .store
+                .read(|conn| Ok(tod_core::node_context::render_recent_answers(conn, node, "").unwrap()))
+                .unwrap();
+            assert!(told.contains("narrow"), "the runner's next session reads it: {told}");
+        }
     }
 
     /// Declining a credential request tells the asking conversation it was
