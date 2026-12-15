@@ -223,7 +223,7 @@ impl Tree {
             return Ok(found.clone());
         }
         let (rel, repo) = &self.repos[index];
-        let base = worktree::new_branch_base(repo).with_context(|| {
+        let base = worktree::new_branch_base(repo)?.with_context(|| {
             format!("no origin/HEAD, origin/main or origin/master in {repo}: cannot tell what this branch changed")
         })?;
         let merge_base = repo.git(&["merge-base", &base, "HEAD"]).with_context(|| format!("find where this branch left {base} in {repo}"))?;

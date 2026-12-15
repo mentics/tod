@@ -403,7 +403,7 @@ const SQL_WORDS: &[&str] = &[
 /// left `origin`'s default branch: commits, uncommitted changes and
 /// untracked files.
 pub fn read_change(cwd: &Workdir) -> Result<Change> {
-    let base = worktree::new_branch_base(cwd).with_context(|| {
+    let base = worktree::new_branch_base(cwd)?.with_context(|| {
         format!("no origin/HEAD, origin/main or origin/master in {cwd}: cannot tell what this branch changed")
     })?;
     let merge_base = cwd

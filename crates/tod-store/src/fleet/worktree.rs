@@ -150,7 +150,7 @@ pub fn checkout_branch(worktree: &Workdir, branch: &str) -> Result<()> {
     if branch.is_empty() {
         return Ok(());
     }
-    let base = new_branch_base(worktree);
+    let base = new_branch_base(worktree)?;
     switch_to_branch(worktree, branch, base.as_deref()).map(|_| ())
 }
 
@@ -199,19 +199,25 @@ pub fn fetch_origin(repo: &Workdir) -> Result<()> {
 
 /// Where a new branch starts: `origin`'s default branch (`origin/HEAD`,
 /// else `origin/main` or `origin/master`) as of the last fetch. `None` for a
-/// repository without one, whose new branches start at HEAD.
-pub fn new_branch_base(repo: &Workdir) -> Option<String> {
-    if let Ok(head) = run_git(
-        repo,
-        &["symbolic-ref", "--quiet", "--short", &format!("refs/remotes/{REMOTE}/HEAD")],
-    ) && !head.is_empty()
-    {
-        return Some(head);
-    }
-    ["main", "master"]
-        .into_iter()
-        .map(|b| format!("{REMOTE}/{b}"))
-        .find(|b| run_git(repo, &["rev-parse", "--verify", "-q", &format!("refs/remotes/{b}")]).is_ok())
+/// repository without one, whose new branches start at HEAD. An error when git
+/// could not be asked (its container is stopped, not a repository), which is
+/// never "there is none".
+pub fn new_branch_base(repo: &Workdir) -> Result<Option<String>> {
+    // `for-each-ref` succeeds when nothing matches, so a failure is always a
+    // real one. `rev-parse --verify` exits 1 for a missing ref, and so does
+    // `docker exec` for a stopped container.
+    let refs = format!("refs/remotes/{REMOTE}");
+    let (head, main, master) = (format!("{refs}/HEAD"), format!("{refs}/main"), format!("{refs}/master"));
+    let listed = run_git(repo, &["for-each-ref", "--format=%(refname) %(symref)", &head, &main, &master])
+        .with_context(|| format!("find {REMOTE}'s default branch in {repo}"))?;
+    let found: Vec<(&str, &str)> = listed.lines().map(|l| l.split_once(' ').unwrap_or((l, ""))).collect();
+    let target = found
+        .iter()
+        .find(|(name, symref)| *name == head && !symref.trim().is_empty())
+        .map(|(_, symref)| symref.trim())
+        // Exact names only: a pattern also matches what is below it (`main/x`).
+        .or_else(|| [&main, &master].into_iter().find(|b| found.iter().any(|(name, _)| name == b)).map(String::as_str));
+    Ok(target.map(|t| t.strip_prefix("refs/remotes/").unwrap_or(t).to_string()))
 }
 
 /// What a repository has of `branch`, from one git call.
@@ -1209,7 +1215,7 @@ fn git_worktree_add(repo: &Workdir, dest: &Workdir, branch: &str) -> Result<Work
                 &["worktree", "add", "--track", "-b", &branch_ref, &dest_str, &tracking],
             )
         })?;
-    } else if let Some(base) = new_branch_base(repo) {
+    } else if let Some(base) = new_branch_base(repo)? {
         retry_after_pruning_stale_worktree(repo, || {
             run_git(
                 repo,
@@ -4343,5 +4349,47 @@ git -c user.name=t -c user.email=t@t commit -q -m 'add sub'"#;
         let err = format!("{:#}", ensure_on_branch(&clone, "task/node").unwrap_err());
         assert!(err.contains("task/node") && err.contains("it is on main"), "{err}");
         assert_eq!(current_branch(&clone).as_deref(), Some("main"));
+    }
+}
+
+#[cfg(test)]
+mod new_branch_base_tests {
+    use super::*;
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn the_base_is_origins_head_then_main_then_master_or_none() {
+        let dir = tod_test_util::scratch_dir("tod-branch-base");
+        let repo = Workdir::host(&dir);
+        let base = || new_branch_base(&repo).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        assert_eq!(base(), None, "a repository without an origin has no base");
+        git(&dir, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+        assert_eq!(base().as_deref(), Some("origin/master"));
+        git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert_eq!(base().as_deref(), Some("origin/main"));
+        git(&dir, &["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        git(&dir, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"]);
+        assert_eq!(base().as_deref(), Some("origin/develop"));
+    }
+
+    /// ENG-3038: with its dev container stopped, the node failed with "no
+    /// origin/HEAD, origin/main or origin/master", which hid the reason.
+    #[test]
+    fn a_git_that_cannot_run_is_an_error_not_a_missing_base() {
+        let dir = tod_test_util::scratch_dir("tod-branch-base-none");
+        assert!(new_branch_base(&Workdir::host(&dir.join("gone"))).is_err());
+        let stopped = Workdir::Container { container: "tod-test-no-such-container".into(), path: "/work".into() };
+        assert!(new_branch_base(&stopped).is_err());
     }
 }

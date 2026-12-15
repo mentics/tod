@@ -139,7 +139,7 @@ pub fn diff_for_files(cwd: &Workdir, files: &[String]) -> Result<String> {
     if files.is_empty() {
         return Ok(String::new());
     }
-    let base = tod_store::fleet::worktree::new_branch_base(cwd)
+    let base = tod_store::fleet::worktree::new_branch_base(cwd)?
         .context("find the branch the change is measured against: no origin/HEAD, origin/main or origin/master")?;
     let merge_base = cwd.git(&["merge-base", &base, "HEAD"]).with_context(|| format!("find where this branch left {base}"))?;
     let mut args: Vec<&str> = vec!["diff", "--no-color", "--no-ext-diff", "-U3", &merge_base, "--"];
