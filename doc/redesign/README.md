@@ -10,6 +10,8 @@ Working requirements for the redesign. The workspace should let a user define th
 | [Lifecycle workflows](lifecycles.md) | Workflow authoring, typed gate conditions, execution, and self-improvement |
 | [Collection panel](collection-panel.md) | Collection config, inline chips, autosave, configurable row display, and collection pane interactions |
 | [Self-improvement](self-improvement.md) | Lessons, analysis, process changes, metrics, and alerts |
+| [Undo, saving, and activity](undo-and-activity.md) | Undo and redo of every action, automatic saving, the activity list, and never blocking the UI |
+| [Visual language](visual-language.md) | Colour, status, type and spacing rules, and shared interaction patterns, as set in the design mockup |
 | [Interactive prototype](prototype.md) | Mock data, keyboard bindings to try, and walkthroughs |
 
 ## Working in these files

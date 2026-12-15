@@ -1,12 +1,14 @@
 # User-defined lifecycle workflows
 
-A lifecycle is a workflow that people can create, test, publish, assign to work, and improve from evidence. The ZGX Lifecycle tab should edit the same definition that TOD executes. Default ships as an ordinary workflow revision that users can duplicate and edit. Agent protocols, checks, and integrations become reusable actions or data providers that a workflow can arrange.
+A lifecycle is a workflow that people can create, test, publish, assign to work, and improve from evidence. Settings should edit the same definition that TOD executes. Default ships as an ordinary workflow revision that users can duplicate and edit. Agent protocols, checks, and integrations become reusable actions or data providers that a workflow can arrange.
 
 Today the ZGX tab displays the built-in lifecycle and edits some agent settings. The built-in graph and parts of its runner still contain fixed phase names and review behavior. The new backend will run saved definitions alongside that implementation during migration. [Current lifecycle](../../crates/tod-core/src/lifecycle/flow.rs)
 
 ## REQ-LIFECYCLE-01 · Define and assign lifecycles
 
 A user can define multiple lifecycles with nodes, transitions, agents, gates, and rules. The user can assign one to a task or selection and see the current node, what blocks progress, and what will move it forward. The current TOD lifecycle is a starter.
+
+**Settings** holds all of this: the list of workflows, the chosen workflow's graph, and the selected step or route. Neither Lifecycle nor Workflows is a tab. A task's run opens from the task.
 
 **Acceptance** — Define two workflows with different gates, assign each to a task, and inspect the transition rationale. Preview a rule revision and see which running tasks and prerequisites would be affected before migrating them.
 
@@ -101,7 +103,7 @@ Run two kinds of comparison. **Replay** evaluates a candidate rule over recorded
 
 ## Implemented in ZGX
 
-**Workflows** opens the flowchart editor. Start with an empty draft, duplicate or import a graph, or choose the Review and Fix example or the operator-driven Default phases. The Default template follows the existing phase order and shows verification rework, review and fix, and redesign as separate routes. Operators report outcomes for manual phases. The graph uses the legacy requirement and plan checks and the workspace readiness rules. The review gate reads the actual task checkout. The merge and release gates use linked pull requests and the repository's release policy. Existing lifecycle automation continues to serve existing tasks while each legacy action and gate is evaluated for migration.
+**Workflows** opens the flowchart editor (a separate tab today, to move into **Settings** with **Lifecycle**). Start with an empty draft, duplicate or import a graph, or choose the Review and Fix example or the operator-driven Default phases. The Default template follows the existing phase order and shows verification rework, review and fix, and redesign as separate routes. Operators report outcomes for manual phases. The graph uses the legacy requirement and plan checks and the workspace readiness rules. The review gate reads the actual task checkout. The merge and release gates use linked pull requests and the repository's release policy. Existing lifecycle automation continues to serve existing tasks while each legacy action and gate is evaluated for migration.
 
 Gate authors can compose typed rules against step output, task records, linked GitHub pull requests, and operator observations. Save and publish work against immutable revisions. The task run view shows live progress, evidence, revision totals, and trace replay against the current draft. It records lessons against a specific node, evaluated route, source field, or pinned agent prompt, skill, or context. A migration preview identifies the source and target revisions and the new entry node. Applying it starts a new run and preserves the source history.
 

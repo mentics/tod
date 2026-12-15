@@ -1,0 +1,77 @@
+# Visual language and interaction patterns
+
+The rules the redesign's look and shared interactions follow. They are set in the [design mockup](https://claude.ai/artifact/KG4HDYccriEoGR13urnodG) ([full screen](https://claude.ai/artifact/KzUzGnQDTNMsfZspe9xkEN)), which takes its values from Zeron (`frontends/tod-zgx/chat/ui/themes/zeron-{dark,light}.json`, `chat/ds/palette.luau`). Change a rule here first, then the mockup.
+
+**Open** — Zeron is assumed to be the direction. The navy constants in `frontends/tod-zgx/src/main.rs` are treated as placeholders.
+
+## CON-VISUAL-01 · Colour never carries information alone
+
+Every piece of information has a shape, word, or position of its own. Colour may reinforce it, for example on a status icon, but is never the only signal. Greyed-out text and controls mean inactive or disabled, and nothing else. The violet accent (`#9277b0` dark, `#7a55c4` light) is reserved for marks, tags, links, and control focus rings; the focused slot uses the brighter, bluer focus colour (`focus-edge`, `focus-wash`). Titles keep the default ink so users can colour them as they like ([collection panel](collection-panel.md)).
+
+**Acceptance** — In the monochrome theme, every state, mark, and focus can still be told apart.
+
+## CON-VISUAL-02 · One way per fact in a row
+
+A row shows each fact once. Type and status are icons in the row's icon area, with their name on hover and in accessible text, and they are not repeated as columns. Fields chosen in the Show chip carry the rest. There are no checkboxes: marking is shown by the mark styling.
+
+| Status | Icon | Colour (reinforces only) |
+|---|---|---|
+| Working | spinner | text ink |
+| Needs decision | question in a circle | indigo |
+| Approval (awaiting the user's approval) | check in a badge | amber |
+| Planning | list | violet |
+| Waiting on others | clock | gray |
+| Done | for a task, its type icon filled with a check (no status icon) | emerald |
+| Failed | cross in a circle | red |
+| Blocked | circle with a slash | red |
+| Limited | hourglass | orange |
+
+A task's type icon is a dashed rounded square, never a checkbox. An item with a conversation shows a bubble: outlined when seen, with a spinner while the agent takes a turn, and filled when the agent has finished a turn the user has not seen.
+
+**Acceptance** — A row with type and status shown has no Status or Type column, and no two of its states share an icon.
+
+## CON-VISUAL-03 · Type, spacing, and size
+
+- **Typefaces:** Geist for the UI and Geist Mono for IDs. Instrument Serif is only for display moments, such as empty states.
+- **Text sizes:** 13px body, 12px secondary, 11px labels.
+- **Spacing:** a 4px grid.
+- **Heights:** 32px controls, 24px controls in rows and cards, 28px rows.
+- **Corners:** 4, 6, 8, or 12px radius.
+- **Themes:** dark (the default), light, and monochrome, chosen in **Settings › Appearance**, not with a title-bar toggle. Monochrome uses no hue anywhere, and greyed out still means inactive or disabled.
+- **Hover information:** appears after a delay set in **Settings › Appearance** (default 500 ms).
+
+## CON-VISUAL-04 · Activity is a spinner
+
+Ongoing work is shown with a spinner: a circle of radial lines, animating. Nothing pulses or blinks.
+
+## CON-VISUAL-05 · Column headers sit over the rows they apply to
+
+A column applies to an item type when that type has the field. When the visible rows are one item type, or groups mix types, the headers sit once at the top, listing only columns that apply to something shown. When each group is a single item type and the collection has several, each group's headers sit on its group row, in the space to its right, and list only that type's columns; rows show only their own columns. Headers are never repeated on groups of the same type.
+
+The collection's chip count and item count belong to the whole collection, so they sit in the slot title bar after the collection name ("4 chips · 16 items"), in tertiary text. The chip count is on trial.
+
+**Acceptance** — No header names a column that no row beneath it has.
+
+## Patterns
+
+- **Cursor and marks.**
+  - The cursor row uses the selected fill, plus a strong ring while its pane has focus.
+  - A marked row uses the accent wash with a 2px accent leading edge.
+  - Moving the cursor never changes the marks ([REQ-COLLECTION-03](collection-panel.md)).
+- **Slot title bars name what is shown.** A slot's title bar (36px) starts with its panel kind as a narrow full-height tab at the left edge, the kind's icon inverted on a filled block (focus colour when focused; the kind's name on hover), then the title of the object it shows: the collection's name, the inspected item's title, the conversation's session name. An inspector's title bar also carries the item's icon strip (type, status, conversation), exactly as its collection row shows it, minus empty slots (rows keep them so titles align down a list). Neither the title nor what the icons say is repeated in the slot body.
+- **Slot focus.** The focused slot has a focus-coloured edge and a washed header (neutral when the window is inactive). Focus colour is its own token, brighter and bluer than the violet accent, so it stands out from marks and tags. ⌘⌥←/→ moves focus between slots. A key acts only in the focused slot.
+- **One decision card.** A decision renders the same way in the inspector, the conversation, and the queue, and answering it in one place answers it everywhere ([REQ-CHAT-01](workbench.md#req-chat-01--converse-and-act-in-the-same-interface)).
+  - Options are numbered buttons, the first one primary, and 1–9 answer from the keyboard.
+- **Suggested and recorded changes.**
+  - A recorded change has a solid outline and **Reverse**.
+  - A suggested change has a dashed outline and **Accept** / **Dismiss**.
+  - A change that widens scope, such as a tag that brings an obligation, is always suggested, never recorded directly.
+- **Arrangement chips.** Criteria chips are solid. Show, Sort, Group, and Nest chips are dashed, appear at most once each, and come after the criteria in that order.
+- **Show the target.** Every contextual command and conversation names its target ("Pause runner · Fix sync retries", "About Exercise the query bar").
+- **Counts are links.** A count in the status bar ("3 need your decision", "2 agents working") opens the collection behind it. **Open** — the agents count should lead to an agents view: each agent's model, session, cost and running time, with navigation to the agent and its items. The mockup only opens the items agents are working on.
+- **Keys reference follows focus.** F1 shows only the keys that would do something where focus is now (rows, chips, chip editor, composer, palette, a number field…), plus a short Anywhere group; never keys for another context. The context is where focus was before the reference opened, so the popup lists no keys for itself; its own close (Esc) is a control in its header. ⇧F1 keeps it open as a Keys slot that updates as focus moves; the slot never takes focus itself.
+- **Key hints never move layout.** A key that works only in the focused slot (1, 2 on a decision) shows as a chip floating over its control's corner, only while it works. Anything that comes and goes with focus is an overlay, so focusing a slot changes no size or wrapping.
+- **The palette opens from a button, not a field.** The title bar shows a Search button with a magnifier and ⌘K. It never looks like a text box, since typing happens in the palette.
+- **Whole numbers use IntegerField.** Every integer setting uses the one control: type digits, with an optional unit and range. ↑/↓ step by 1 (Shift: 10), Enter commits, Escape reverts. Invalid input is refused with a short message beside the field. There are no per-setting steppers or fixed increments.
+- **Graphs use GraphView.** Every node-and-edge display uses the one component: pan, zoom, fit, minimap, arrow-key selection, and automatic layout. It opens at a readable size (100%, with the selection in view) and never shrinks a graph to fit unless asked. **Open** — editing a graph in place.
+- **Transients restore focus.** Escape closes the palette, menus, and the key reference, and puts focus back where it was.
