@@ -38,6 +38,10 @@ pub enum Verdict {
 /// The decision's question for a request titled `title`.
 pub fn question(title: &str) -> String {
     let title = title.trim();
+    if title.is_empty() {
+        // Nobody can judge a blank action; say so rather than ask about ``.
+        return format!("{QUESTION_PREFIX}an action the agent did not describe");
+    }
     // In code marks so a path's backslashes are not read as markdown escapes.
     if title.contains('`') {
         format!("{QUESTION_PREFIX}{title}")
@@ -272,6 +276,12 @@ mod tests {
     fn a_deny_beats_the_cwd_default() {
         let t = "Write .local/x.md";
         assert_eq!(verdict(&[answered(t, 3, 1)], t), Verdict::Deny);
+    }
+
+    #[test]
+    fn a_blank_action_is_never_asked_as_empty_code_marks() {
+        assert!(!question("  ").contains("``"));
+        assert!(question("").contains("did not describe"));
     }
 
     #[test]

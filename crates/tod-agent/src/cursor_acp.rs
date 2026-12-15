@@ -1559,11 +1559,8 @@ impl AcpClient {
                     .cloned()
                     .unwrap_or_default();
                 let option_id = pick_allow_option_id(&options).unwrap_or("allow-once");
-                let tool_title = params
-                    .get("toolCall")
-                    .and_then(|t| t.get("title"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let tool_title_owned = permission_title(params.get("toolCall"));
+                let tool_title = tool_title_owned.as_str();
                 self.set_activity(Some(if tool_title.is_empty() {
                     "Requesting permission…".to_string()
                 } else {
@@ -1884,6 +1881,38 @@ fn acp_write_roots(cwd: &Path, extra: &[PathBuf]) -> Vec<PathBuf> {
         }
     }
     roots
+}
+
+/// What the user is shown for a permission request: the tool call's title, or
+/// when the agent sent none (a blank title once reached the user as "asks
+/// permission to: ``", which nobody can judge), the tool's name and its input.
+/// Never blank: a call that says nothing at all is described as such.
+fn permission_title(tool_call: Option<&Value>) -> String {
+    let field = |name: &str| {
+        tool_call
+            .and_then(|t| t.get(name))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(title) = field("title") {
+        return title.to_string();
+    }
+    let tool_name = tool_call
+        .and_then(|t| t.get("_meta"))
+        .and_then(|m| m.get("claudeCode"))
+        .and_then(|c| c.get("toolName"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+    let name = tool_name.or_else(|| field("kind")).unwrap_or("unknown tool");
+    let input = tool_call
+        .and_then(|t| t.get("rawInput"))
+        .filter(|v| !v.is_null() && v.as_object().map_or(true, |o| !o.is_empty()))
+        .map(Value::to_string);
+    match input {
+        Some(input) => format!("{name} {input}"),
+        None => format!("{name} (the agent gave no title or input)"),
+    }
 }
 
 fn extract_tool_path(tool_title: &str) -> Option<PathBuf> {
@@ -2625,6 +2654,19 @@ fn image_placeholder(image: &PromptImage) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_permission_without_a_title_is_described_by_tool_and_input() {
+        use super::permission_title;
+        use serde_json::json;
+        assert_eq!(permission_title(Some(&json!({"title": " Edit a.rs "}))), "Edit a.rs");
+        let blank = json!({"title": "", "kind": "execute", "rawInput": {"command": "ls"}});
+        assert_eq!(permission_title(Some(&blank)), r#"execute {"command":"ls"}"#);
+        let named = json!({"title": "  ", "_meta": {"claudeCode": {"toolName": "Bash"}}, "rawInput": {"command": "ls"}});
+        assert_eq!(permission_title(Some(&named)), r#"Bash {"command":"ls"}"#);
+        assert!(!permission_title(Some(&json!({"title": ""}))).trim().is_empty());
+        assert!(!permission_title(None).trim().is_empty());
+    }
+
     #[test]
     fn images_go_between_the_context_and_the_message() {
         use super::{PromptImage, prompt_content};
