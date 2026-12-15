@@ -118,15 +118,24 @@ impl Connection {
 /// Why no daemon answered for a data root.
 #[derive(Debug)]
 pub enum Unreachable {
-    NoInfo { path: PathBuf, err: String },
+    NoInfo { path: PathBuf, err: std::io::Error },
     BadInfo { path: PathBuf, err: String },
-    NoListener { path: PathBuf, port: u16, err: String },
+    NoListener { path: PathBuf, port: u16, err: std::io::Error },
     /// Something accepted the connection, but the hello got no usable reply
     /// (a different wire format, or not tod-agentd at all).
     HelloFailed { port: u16, err: String },
     /// The hello was answered with an identity other than the info file's:
     /// the file is stale and the port belongs to another process.
     WrongIdentity { path: PathBuf, port: u16 },
+}
+
+impl Unreachable {
+    /// Whether the process was denied read access to the endpoint file or
+    /// permission to connect to its socket. Starting another writer cannot help.
+    pub fn permission_denied(&self) -> bool {
+        matches!(self, Self::NoInfo { err, .. } | Self::NoListener { err, .. }
+            if err.kind() == std::io::ErrorKind::PermissionDenied)
+    }
 }
 
 impl std::fmt::Display for Unreachable {
@@ -139,7 +148,7 @@ impl std::fmt::Display for Unreachable {
                 path.display()
             ),
             Self::NoListener { path, port, err } => {
-                write!(f, "nothing accepts connections on port {port} named by {} ({err})", path.display())
+                write!(f, "could not connect to port {port} named by {} ({err})", path.display())
             }
             Self::HelloFailed { port, err } => write!(
                 f,
@@ -160,14 +169,14 @@ impl std::fmt::Display for Unreachable {
 /// when none does. A file left by a daemon that died is not an answer.
 pub fn probe(paths: &Paths) -> std::result::Result<Connection, Unreachable> {
     let path = paths.info();
-    let bytes = std::fs::read(&path).map_err(|e| Unreachable::NoInfo { path: path.clone(), err: e.to_string() })?;
+    let bytes = std::fs::read(&path).map_err(|e| Unreachable::NoInfo { path: path.clone(), err: e })?;
     let info: Info =
         serde_json::from_slice(&bytes).map_err(|e| Unreachable::BadInfo { path: path.clone(), err: e.to_string() })?;
     let port = info.port;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let hello_failed = |err: String| Unreachable::HelloFailed { port, err };
     let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(1000))
-        .map_err(|e| Unreachable::NoListener { path: path.clone(), port, err: e.to_string() })?;
+        .map_err(|e| Unreachable::NoListener { path: path.clone(), port, err: e })?;
     stream.set_read_timeout(Some(Duration::from_secs(120))).map_err(|e| hello_failed(e.to_string()))?;
     let _ = stream.set_nodelay(true);
     let writer = stream.try_clone().map_err(|e| hello_failed(e.to_string()))?;

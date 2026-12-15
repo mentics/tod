@@ -46,7 +46,13 @@ pub(super) fn run(inv: &Invocation, args: &Args, record: bool) -> Result<String>
         &CredentialStore::from_data_root(&inv.data_root),
     )
     .context("no Linear API key in this node's environment")?;
-    Ok(serde_json::to_string_pretty(
-        &tod_store::linear::ticket_context(&key, &issue)?,
-    )?)
+    let context = tod_store::linear::ticket_context(&key, &issue).with_context(|| {
+        let message = format!("load Linear ticket context for {issue}");
+        if std::env::var("CODEX_SANDBOX_NETWORK_DISABLED").as_deref() == Ok("1") {
+            format!("{message}. This shell restricts network access. For a connection failure, request permission to retry this exact tod-cli command by itself")
+        } else {
+            message
+        }
+    })?;
+    Ok(serde_json::to_string_pretty(&context)?)
 }

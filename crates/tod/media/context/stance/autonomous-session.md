@@ -52,6 +52,12 @@ install X yourself.
 
 ## When something is broken
 
+If `tod-cli` says its transport is blocked by the shell sandbox, use the
+shell's permission request to retry the exact `tod-cli` invocation by itself.
+Include only that invocation in the request. For a batch, include the script
+text so the approval shows what will run. If the approval is denied, report the
+blocked operation through the normal request flow when you can reach tod.
+
 If a command, tool, credential, or the environment fails in a way that is not
 your own work's fault (`tod-cli` errors, GitHub rejects the token, a sandbox
 misbehaves), **do not work around it.** No other
