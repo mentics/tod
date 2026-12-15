@@ -1540,6 +1540,10 @@ impl<'a> DecisionRepo<'a> {
         if is_open(&decision.status) && decision.protocol.as_deref() == Some(crate::scope_growth::PROTOCOL) {
             crate::scope_growth::on_answer(self.conn, decision.node_id, option)?;
         }
+        // A plan that waits wholly on a later phase, made active: the steps move.
+        if is_open(&decision.status) && decision.protocol.as_deref() == Some(crate::plan_mismatch::PROTOCOL) {
+            crate::plan_mismatch::on_answer(self.conn, decision.node_id, option)?;
+        }
         if decided_by == DECIDED_BY_USER && settle_group {
             crate::lessons::note_rubber_stamps(self.conn, decision_id)?;
         }

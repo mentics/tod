@@ -253,7 +253,7 @@ pub fn for_outcome(outcome: &Outcome, words: Words<'_>) -> Draft {
                 // The legacy `GateNotPassed` (an old saved run) is the same
                 // thing: no decision stands behind it either (gap 164).
                 NeedsHuman::FailingCriteria { .. } | NeedsHuman::GateNotPassed { .. } => draft(Phase::Stopped, kind::GATE_FAILING, text, RESUMABLE_BY_YOU),
-                NeedsHuman::NoPlan => draft(Phase::Stopped, kind::NO_PLAN, text, RESUMABLE_BY_YOU),
+                NeedsHuman::NoPlan | NeedsHuman::PlanInLaterPhase { .. } => draft(Phase::Stopped, kind::NO_PLAN, text, RESUMABLE_BY_YOU),
                 NeedsHuman::EvaluationStuck { .. }
                 | NeedsHuman::EvaluationNotConverging { .. }
                 | NeedsHuman::ScopeGrowing { .. } => {
@@ -831,6 +831,7 @@ mod tests {
         }
         let stops: Vec<(NeedsHuman, &str)> = vec![
             (NeedsHuman::NoPlan, kind::NO_PLAN),
+            (NeedsHuman::PlanInLaterPhase { state: "active".into(), phases: vec!["released".into()] }, kind::NO_PLAN),
             (NeedsHuman::FailingCriteria { criteria: vec!["tests".into()] }, kind::GATE_FAILING),
             // The legacy reason maps the same way, so a saved run cannot flap (gap 164).
             (NeedsHuman::GateNotPassed { result: "fail".into(), summary: "s".into() }, kind::GATE_FAILING),

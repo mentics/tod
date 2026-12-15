@@ -436,6 +436,9 @@ pub enum NeedsHuman {
     BlockedSteps { count: usize },
     /// The node is `active` with no plan to implement.
     NoPlan,
+    /// The node has plan steps, but every one belongs to a phase after the
+    /// node's state; a request names the mismatch.
+    PlanInLaterPhase { state: String, phases: Vec<String> },
     /// The gate check left criteria failing, and nothing earlier is owed
     /// that could fix them.
     FailingCriteria { criteria: Vec<String> },
@@ -548,6 +551,11 @@ impl NeedsHuman {
             Self::NoPlan => "the node is ready to be built but has no plan steps; ask the agent to make a plan \
                  or add the steps yourself"
                 .into(),
+            Self::PlanInLaterPhase { state, phases } => format!(
+                "every plan step belongs to a later phase ({}) than {state}, so there is nothing to implement; \
+                 answer the node's request to make them implementation work, or move the node or edit the steps",
+                phases.join(", ")
+            ),
             Self::FailingCriteria { criteria } => format!(
                 "it cannot move on yet because these checks fail: {}. Fix them, or move the node on yourself with the lifecycle dropdown",
                 criteria.join("; ")
@@ -1434,7 +1442,7 @@ impl Autopilot {
                         count: standing.steps_need_user,
                     }
                 } else {
-                    NeedsHuman::NoPlan
+                    self.no_plan_reason(fleet, &lifecycle)?
                 };
                 return Ok(Outcome::NeedsHuman { reason });
             };
@@ -2322,6 +2330,28 @@ impl Autopilot {
             to_chars,
             fixes: latest.fixes(),
         }))
+    }
+
+    /// Why a node with nothing to implement stops: plain `NoPlan`, or, when
+    /// it does have steps that all belong to a later phase, the mismatch,
+    /// with the request that answers it filed (`tod_store::plan_mismatch`).
+    /// The one place both of the autopilot's `no_plan` stops go through.
+    pub(crate) fn no_plan_reason(&self, fleet: &FleetStore, state: &str) -> Result<NeedsHuman> {
+        let node = self.node;
+        let found = fleet.read(|conn| tod_store::plan_mismatch::mismatch(conn, node, state))?;
+        let Some((phases, decision)) = found else { return Ok(NeedsHuman::NoPlan) };
+        if !fleet.read(|conn| tod_store::plan_mismatch::is_open(conn, node))? {
+            fleet.interview(
+                "autopilot",
+                InterviewCommand::AskDecision {
+                    node_id: node,
+                    conversation_id: None,
+                    protocol: Some(tod_store::plan_mismatch::PROTOCOL.to_string()),
+                    decision,
+                },
+            )?;
+        }
+        Ok(NeedsHuman::PlanInLaterPhase { state: state.to_string(), phases })
     }
 
     /// File the scope-growth request unless one is open: the way forward for

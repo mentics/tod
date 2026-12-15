@@ -199,7 +199,7 @@ impl Autopilot {
                         count: standing.steps_need_user,
                     }
                 } else {
-                    NeedsHuman::NoPlan
+                    self.no_plan_reason(fleet, &phase)?
                 };
                 return Ok(StepResult::Suspended(Outcome::NeedsHuman { reason }));
             };
