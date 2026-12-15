@@ -1,5 +1,6 @@
 mod chat;
 mod collection;
+mod appearance;
 mod shell;
 mod theme;
 mod lifecycle;
@@ -1616,7 +1617,19 @@ fn mount(
             }),
         None => shell::views::Views::new(starter),
     };
-    let shell = shell::view::Shell::new(cx, views, available);
+    let appearance_path = views_path.as_ref().map(|path| path.with_file_name("zgx-appearance.json"));
+    let (appearance, appearance_path) = match appearance_path {
+        Some(path) => match appearance::Appearance::load(&path) {
+            Ok(loaded) => (loaded, Some(path)),
+            // Never overwrite a file that could not be read: run on defaults, unsaved.
+            Err(error) => {
+                app.error.set(format!("Could not read appearance settings. {error}"));
+                (appearance::Appearance::default(), None)
+            }
+        },
+        None => (appearance::Appearance::default(), None),
+    };
+    let shell = shell::view::Shell::new(cx, views, available, appearance, appearance_path);
     app.attach_shell(&shell, cx);
     let open_search = app.clone();
     let open_settings = app.clone();
@@ -2043,4 +2056,12 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     assert!(view.find("layout-split-right").is_none(), "Escape closes the menu");
     press(ui, Key::ArrowRight, alt_primary);
     assert!(view.find("slot-conversation").is_some());
+
+    // Settings › Appearance opens with Cmd+, and closes with Escape.
+    assert!(view.find("theme-light").is_none());
+    press(ui, Key::Character(",".into()), primary);
+    assert!(view.find("theme-light").is_some() && view.find("theme-mono").is_some());
+    assert!(view.find("hover-delay").is_some());
+    press(ui, Key::Escape, ordinary);
+    assert!(view.find("theme-light").is_none(), "Escape closes Settings");
 }

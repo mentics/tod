@@ -2,9 +2,10 @@
 //! taken from the design system's `tokens.json` (Zeron). Colours are `0xRRGGBBAA`
 //! for `zgx::compose::prelude::rgba`. Views read `theme()`; nothing else holds a raw colour.
 
+use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ThemeId {
     Dark,
     Light,

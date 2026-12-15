@@ -4,3 +4,4 @@
 pub mod layout;
 pub mod views;
 pub mod view;
+mod settings;

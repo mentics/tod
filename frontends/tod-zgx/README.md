@@ -37,6 +37,12 @@ The inspector shows an item's fields, relationships you can follow (both
 directions), and its effective obligations once each with every source (owned
 directly, a tag such as **Keyboard-first**, or the product item a task exercises).
 
+**Settings** (⌘, or the title bar's Settings, Esc closes) opens **Appearance**: the
+theme (Dark, Light, Monochrome) and the hover delay in ms (type digits, ↑/↓ step 1,
+Shift 10, Enter commits, bad input is refused with a message). Both are saved next
+to the views file (`zgx-appearance.json`); a file that cannot be read is reported,
+not overwritten. Only the shell chrome follows the theme so far.
+
 Not built yet: the inspector's decision card, history and actions, a collection list that fills its slot, span commands, divider drag, detail targets, new-window and pop-out, rename view,
 Activity panel, and Appearance settings.
 
