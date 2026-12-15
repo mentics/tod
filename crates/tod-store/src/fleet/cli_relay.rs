@@ -352,8 +352,27 @@ impl RelayEndpoint {
     }
 }
 
-/// The `tod-cli` installed next to this executable.
+static PINNED_CLI: OnceLock<PathBuf> = OnceLock::new();
+
+/// Makes [`tod_cli_path`] answer `cli` for the rest of this process. The
+/// daemon pins its own copy of the `tod-cli` of its build at start
+/// (`tod_agentd::pinned_cli`): a rebuild replaces the installed one while the
+/// daemon still runs, and the store refuses a `tod-cli` of another build.
+pub fn pin_tod_cli(cli: PathBuf) {
+    let _ = PINNED_CLI.set(cli);
+}
+
+/// The `tod-cli` this process's agents run: the pinned one ([`pin_tod_cli`]),
+/// else the one installed next to this executable.
 pub fn tod_cli_path() -> PathBuf {
+    if let Some(cli) = PINNED_CLI.get() {
+        return cli.clone();
+    }
+    installed_tod_cli()
+}
+
+/// The `tod-cli` installed next to this executable, which a rebuild replaces.
+pub fn installed_tod_cli() -> PathBuf {
     let name = if cfg!(windows) { "tod-cli.exe" } else { "tod-cli" };
     crate::install::program_dir()
         .map(|dir| dir.join(name))
