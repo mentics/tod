@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use tod_sandbox::git_retry::{CLASS_LOCK_RACE, CLASS_NETWORK, CLASS_OBJECT_READ};
+use tod_sandbox::git_retry::{CLASS_CONFIG_READ, CLASS_LOCK_RACE, CLASS_NETWORK, CLASS_OBJECT_READ};
 use tod_agent::devcontainer::ContainerExec;
 
 /// Put before the arguments of every git tod runs in a dev container: turns
@@ -191,6 +191,12 @@ fn retry_network_git(
         {
             object_retries += 1;
             CLASS_OBJECT_READ
+        } else if read_only
+            && object_retries < OBJECT_READ_RETRIES
+            && tod_sandbox::git_retry::is_transient_config_read_error(&stderr)
+        {
+            object_retries += 1;
+            CLASS_CONFIG_READ
         } else {
             break;
         };
@@ -946,6 +952,23 @@ mod retry_tests {
         assert!(t("error: cannot open /w/.git/objects/pack/pack-1.idx: Permission denied"));
         assert!(!t("fatal: Could not open '/w/file.txt': Permission denied"));
         assert!(!t("fatal: not a git repository"));
+    }
+
+    #[test]
+    fn a_config_read_race_is_retried_for_a_read_only_call_only() {
+        const CONFIG: &str = "fatal: unknown error occurred while reading the configuration files";
+        let mut calls = 0;
+        let got = retry_ref_lock_race(&["rev-parse", "HEAD"], &[Duration::ZERO; 3], || {
+            calls += 1;
+            Ok(if calls == 1 { out(128, CONFIG) } else { out(0, "") })
+        })
+        .unwrap();
+        assert!(got.status.success());
+        assert_eq!(calls, 2);
+        calls = 0;
+        retry_ref_lock_race(&["commit"], &[Duration::ZERO; 3], || { calls += 1; Ok(out(128, CONFIG)) }).unwrap();
+        assert_eq!(calls, 1, "a mutating call is not rerun");
+        assert!(!tod_sandbox::git_retry::is_transient_config_read_error("fatal: bad config line 3 in file .git/config"));
     }
 
     #[test]
