@@ -1,6 +1,6 @@
 # Workbench
 
-Start with a collection panel, an item inspector, and a conversation panel. Add, duplicate, pin, resize, or move panels through commands. A collection panel can have its own config and selection. A detail or chat panel can follow that selection or stay pinned to a task, product item, session, or named collection. A saved layout restores panel bindings as well as their positions. Luau in the planned ZGX direction could use the same commands for layout and rule customization.
+Start with a collection panel, an item inspector, and a conversation panel. Add, duplicate, pin, resize, or move panels through commands. A collection panel can have its own config and selection. A detail or chat panel can follow that selection or stay pinned to a task, product item, session, or named collection. A saved layout, called a **view**, restores panel bindings as well as their positions. [Slots, views, and their controls](../ui/shell-redesign.md). Luau in the planned ZGX direction could use the same commands for layout and rule customization.
 
 | Component | Responsibility |
 |---|---|
