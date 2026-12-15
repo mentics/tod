@@ -1419,6 +1419,12 @@ fn an_evaluator_that_keeps_rejecting_the_same_work_stops_the_run() {
     assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "proposed");
     let steps: Vec<_> = pilot.state().steps.iter().map(|s| s.step.clone()).collect();
     assert_eq!(steps, ["phase", "evaluate", "phase", "evaluate"], "{steps:?}");
+    // The stop leaves the user a request to answer, not a blind resume.
+    let open = fx
+        .fleet
+        .read(|conn| tod_store::scope_growth::is_open(conn, fx.node))
+        .unwrap();
+    assert!(open, "an evaluation stop must file the scope request");
 }
 
 /// In `verifying`, finished verification is audited by an independent
