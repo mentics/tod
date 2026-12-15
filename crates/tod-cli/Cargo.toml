@@ -18,6 +18,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = "0.9"
 tod-core = { path = "../tod-core" }
+tod-agentd-client = { path = "../tod-agentd-client" }
 tod-sandbox = { path = "../tod-sandbox" }
 tod-journey = { path = "../tod-journey" }
 tod-store = { path = "../tod-store" }

@@ -68,6 +68,12 @@ impl Paths {
     pub fn log(&self) -> PathBuf {
         self.dir.join("agentd.log")
     }
+    /// The daemon's own copy of the `tod-cli` of its build, which its agents
+    /// run. One path for every build (a resumed session remembers it); each
+    /// daemon replaces it at start.
+    pub fn cli(&self) -> PathBuf {
+        self.dir.join("cli").join(format!("tod-cli{}", std::env::consts::EXE_SUFFIX))
+    }
     /// The copy of the executable for `stamp` that the daemon runs from.
     pub fn executable(&self, stamp: &str) -> PathBuf {
         let name = format!("tod-agentd-{stamp}{}", std::env::consts::EXE_SUFFIX);
