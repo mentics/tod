@@ -11,6 +11,7 @@
 
 use anyhow::{Context, Result, bail};
 use std::path::Path;
+use tod_store::install::PROGRAM_DIR_FILE;
 
 /// Puts `installed` at `copy`, once it has said it is of build `stamp`.
 /// `Ok(false)` when no `tod-cli` is installed (tests); an error, with nothing
@@ -53,6 +54,10 @@ fn place(installed: &Path, tmp: &Path, copy: &Path, stamp: &str) -> Result<()> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
+    // Where its bundles are, for whoever runs it without `TOD_PROGRAM_DIR`.
+    let from = installed.parent().and_then(Path::to_str).context("the directory of tod-cli is not valid UTF-8")?;
+    let note = copy.with_file_name(PROGRAM_DIR_FILE);
+    std::fs::write(&note, from).with_context(|| format!("write {}", note.display()))?;
     std::fs::rename(tmp, copy).with_context(|| format!("replace {}", copy.display()))
 }
 
@@ -84,6 +89,7 @@ mod tests {
         assert_eq!(says(&copy), "old", "the running daemon's agents keep their build");
         assert!(pin(&installed, &copy, "new").unwrap());
         assert_eq!(says(&copy), "new");
+        assert_eq!(std::fs::read_to_string(copy.with_file_name(PROGRAM_DIR_FILE)).unwrap(), dir.path().to_str().unwrap());
     }
 
     #[test]

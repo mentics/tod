@@ -1323,6 +1323,13 @@ fn open_fleet_store(
     let mut store = tod_agentd_client::remote::open_store(&root, Some(&executable))
         .map_err(|err| (FleetLaunchError::Other(err), root.clone()))?;
     store.set_traffic_log(traffic_log);
+    // The chat drawer's agents run in this process, and the daemon has its
+    // copy of `tod-cli` before it answers. Off this thread: it runs it.
+    std::thread::spawn(move || {
+        if let Err(err) = tod_agentd_client::client::pin_daemons_cli(&root) {
+            tracing::error!("chats run the installed tod-cli, which a rebuild replaces: {err:#}");
+        }
+    });
     Ok(Arc::new(store))
 }
 

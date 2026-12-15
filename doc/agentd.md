@@ -107,7 +107,9 @@ to `<data root>/daemon/tod-agentd-<stamp>` and runs the copy.
 
 The daemon does the same with `tod-cli`: at start it copies the one of its own
 build to `<data root>/daemon/cli/tod-cli` (`tod_agentd::pinned_cli`), and its
-agents run that. A deploy replaces the installed `tod-cli` hours before the
+agents run that; so do the app's own chats, when the app is of the same build
+(`client::pin_daemons_cli`). `program-dir` beside the copy names where it was
+installed, for its bundles. A deploy replaces the installed `tod-cli` hours before the
 daemon may restart, and after a schema change every command of the new one is
 refused by the old daemon, so its agents could otherwise record nothing until then. When the installed one is
 already of another build at start, that is logged and the installed one is used.
