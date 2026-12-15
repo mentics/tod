@@ -235,6 +235,59 @@ pub(crate) fn github_tool_refusal(
     Ok(Some(refusal.text))
 }
 
+/// The error to send an agent whose `broken` request is a hung command
+/// ([`tod_core::hung_command_request`]), if it is, bounded by the notes its
+/// earlier refusals left on the node. Each refusal is noted with the command,
+/// the node's container (or sandbox, or this machine) and the error.
+fn hung_command_refusal(
+    inv: &Invocation,
+    node: Uuid,
+    protocol: Option<&str>,
+    reason: &str,
+    command: &str,
+    error: &str,
+) -> anyhow::Result<Option<String>> {
+    use tod_core::hung_command_request as hcr;
+    if reason != "broken" || !hcr::is_hang(command, error) {
+        return Ok(None);
+    }
+    let refused = inv.client().read(|conn| {
+        Ok(tod_store::node_timeline::TimelineRepo::new(conn)
+            .list(node)?
+            .into_iter()
+            .filter(|e| e.kind == tod_store::node_timeline::KIND_NOTE && e.title == hcr::REFUSAL_NOTE_TITLE)
+            .count())
+    })?;
+    let Some(why) = hcr::refusal(reason, command, error, refused) else {
+        return Ok(None);
+    };
+    let place = inv.client().read(|conn| {
+        Ok(match tod_store::incidents::environment_target(conn, node) {
+            Ok((kind, name)) => format!("{kind} {name}"),
+            Err(unknown) => unknown.name,
+        })
+    })?;
+    let lifecycle = inv
+        .client()
+        .read(|conn| Ok(tod_store::fleet::repos::task::TaskRepo::new(conn).get_node(&node.to_string())?))?
+        .map(|n| n.lifecycle)
+        .unwrap_or_default();
+    let mut entry = tod_store::node_timeline::TimelineEntry::new(
+        node,
+        tod_store::node_timeline::KIND_NOTE,
+        &lifecycle,
+        hcr::REFUSAL_NOTE_TITLE,
+        false,
+        hcr::note_text(protocol, &place, command, error),
+    );
+    entry.at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default();
+    inv.client().interview(InterviewCommand::RecordTimeline { entry })?;
+    Ok(Some(why.to_string()))
+}
+
 /// Whether tod's own GitHub access reads `pr`: the proof that a failure an
 /// agent reports is its tool's. `Err` says why tod could not (no credential,
 /// 404 for tod too, rate limited), and the request then reaches the user.
@@ -474,6 +527,11 @@ fn ask(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
             &brief.command,
             &brief.error,
         ) {
+            anyhow::bail!("{why}");
+        }
+        // A test or lint run that hung (a stuck or contended run in a shared
+        // container) is sent back first; each is noted with its command and place.
+        if let Some(why) = hung_command_refusal(inv, node, protocol.as_deref(), &reason, &brief.command, &brief.error)? {
             anyhow::bail!("{why}");
         }
         // One tool's GitHub read failing (a connector's 404, a rate limit) is
