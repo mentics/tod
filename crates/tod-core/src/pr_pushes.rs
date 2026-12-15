@@ -500,6 +500,39 @@ pub fn held_commits(cwd: &Workdir, pr: &NodePr, head: &str) -> Result<Option<Str
     }
 }
 
+/// Commits in the checkout `cwd` that a linked pull request does not have, as
+/// far as the checkout knows: for each of `prs`, its repository's checkout
+/// ([`crate::pr_draft_review::repo_dir`]) on a branch that `origin` has
+/// (`refs/remotes/origin/<branch>`), with local commits on top of that ref.
+/// No GitHub read and no fetch: a branch `origin` lacks, a detached head, or
+/// a checkout that does not have origin's head says nothing. Each is
+/// `(pull request label, branch, commits)`.
+pub fn not_on_pull_request(cwd: &Workdir, prs: &[NodePr]) -> Result<Vec<(String, String, usize)>> {
+    let mut out = Vec::new();
+    for pr in prs {
+        let dir = crate::pr_draft_review::repo_dir(cwd, &pr.owner, &pr.repo)?;
+        let branch = dir.git(&["rev-parse", "--abbrev-ref", "HEAD"]).with_context(|| format!("reading the branch in {dir}"))?;
+        if branch.is_empty() || branch == "HEAD" {
+            continue;
+        }
+        let remote = format!("refs/remotes/origin/{branch}");
+        let found = dir.git_output(&["rev-parse", "--verify", "--quiet", &remote])?;
+        if !found.status.success() {
+            continue;
+        }
+        let head = String::from_utf8_lossy(&found.stdout).trim().to_string();
+        if held_commits(cwd, pr, &head)?.is_none() {
+            continue;
+        }
+        let count = dir.git(&["rev-list", "--count", &format!("{head}..HEAD")])?;
+        let count: usize = count.trim().parse().with_context(|| format!("git rev-list --count gave `{count}` in {dir}"))?;
+        if count > 0 {
+            out.push((crate::pr_readiness::pr_label(pr), branch, count));
+        }
+    }
+    Ok(out)
+}
+
 /// The local head when the node's checkout holds commits on top of every
 /// linked pull request's head (`live`) that it has; `None` when it holds
 /// none, or the checkout is not made (nothing makes it here).
@@ -599,4 +632,48 @@ pub fn after_conversation(
         wake_run(fleet, node)?;
     }
     Ok(notices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// Commits on top of what `origin` has of the branch are named; once
+    /// pushed, nothing is.
+    #[test]
+    fn local_commits_the_pull_request_lacks_are_counted() {
+        let root = tempfile::tempdir().unwrap();
+        let origin = root.path().join("origin.git");
+        let work = root.path().join("work");
+        std::fs::create_dir_all(&origin).unwrap();
+        git(&origin, &["init", "--bare", "-q"]);
+        std::fs::create_dir_all(&work).unwrap();
+        git(&work, &["init", "-q", "-b", "task/x"]);
+        git(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&work, &["push", "-q", "origin", "task/x"]);
+        let cwd = Workdir::Host(work.clone());
+        let pr = NodePr::new("o", "r", 1);
+        assert!(not_on_pull_request(&cwd, std::slice::from_ref(&pr)).unwrap().is_empty());
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "three"]);
+        assert_eq!(
+            not_on_pull_request(&cwd, std::slice::from_ref(&pr)).unwrap(),
+            [("o/r#1".to_string(), "task/x".to_string(), 2)]
+        );
+        git(&work, &["push", "-q", "origin", "task/x"]);
+        assert!(not_on_pull_request(&cwd, &[pr]).unwrap().is_empty());
+    }
 }

@@ -15,18 +15,23 @@ pub const KIND_CONSTRAINT: &str = "constraint";
 /// high-level obligation that the design phase's own work carries out (through
 /// design obligations that refine it), so no plan step delivers it and
 /// verification does not rule on it directly. `verifying` is for one that
-/// only needs checking, not building; `merged` and `released` are for what
-/// only those phases can deliver.
+/// only needs checking, not building; `pr` is for one only the pull
+/// request's own CI checks on its current head can show true (tod records
+/// its verdict from those checks: `tod_core::ci_obligations`), so nothing
+/// builds it and verification does not rule on it; `merged` and `released`
+/// are for what only those phases can deliver.
 pub const ACTS_IN_DESIGN: &str = "design";
 pub const ACTS_IN_ACTIVE: &str = "active";
 pub const ACTS_IN_VERIFYING: &str = "verifying";
+pub const ACTS_IN_PR: &str = "pr";
 pub const ACTS_IN_MERGED: &str = "merged";
 pub const ACTS_IN_RELEASED: &str = "released";
 /// The values `acts_in` may take, earliest first.
-pub const OBLIGATION_ACTS_IN: [&str; 5] = [
+pub const OBLIGATION_ACTS_IN: [&str; 6] = [
     ACTS_IN_DESIGN,
     ACTS_IN_ACTIVE,
     ACTS_IN_VERIFYING,
+    ACTS_IN_PR,
     ACTS_IN_MERGED,
     ACTS_IN_RELEASED,
 ];
@@ -89,9 +94,10 @@ impl NodeObligation {
 
     /// Whether plan steps deliver this obligation, so the planning trace
     /// gate needs one for it. A `design` obligation is carried out by the
-    /// design work and a `verifying` one only needs checking.
+    /// design work, a `verifying` one only needs checking, and a `pr` one is
+    /// shown by the pull request's CI.
     pub fn needs_plan_step(&self) -> bool {
-        self.acts_in != ACTS_IN_DESIGN && self.acts_in != ACTS_IN_VERIFYING
+        self.acts_in != ACTS_IN_DESIGN && self.acts_in != ACTS_IN_VERIFYING && self.acts_in != ACTS_IN_PR
     }
 }
 
@@ -109,6 +115,88 @@ pub fn add_authority(conn: &Connection) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// The `acts_in` CHECK before `pr` (schema v79 to v157).
+pub(crate) const ACTS_IN_CHECK_V79: &str =
+    "CHECK (acts_in IN ('design', 'active', 'verifying', 'merged', 'released'))";
+/// The `acts_in` CHECK from schema v158.
+pub const ACTS_IN_CHECK: &str =
+    "CHECK (acts_in IN ('design', 'active', 'verifying', 'pr', 'merged', 'released'))";
+
+/// Schema v158 (idempotent): `node_obligations.acts_in` may be `pr`. A table
+/// whose `acts_in` CHECK is neither the old nor the new one is an error
+/// naming it, never left as it is.
+pub fn widen_acts_in(conn: &Connection) -> Result<()> {
+    let Some(sql) = table_sql(conn)? else {
+        return Ok(());
+    };
+    if sql.contains(ACTS_IN_CHECK) || !sql.contains("acts_in") {
+        return Ok(());
+    }
+    if !sql.contains(ACTS_IN_CHECK_V79) {
+        anyhow::bail!(
+            "node_obligations.acts_in has a CHECK tod does not know, so `pr` cannot be added to it: {sql}"
+        );
+    }
+    rebuild_with_check(conn, ACTS_IN_CHECK_V79, ACTS_IN_CHECK)
+        .context("rebuilding node_obligations so acts_in may be `pr`")
+}
+
+fn table_sql(conn: &Connection) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'node_obligations'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Rebuild `node_obligations` with its CHECK `from` replaced by `to`. SQLite
+/// cannot alter a CHECK, so the table is made again from its own definition,
+/// every row copied as it is, and its indexes and triggers (journey, sync,
+/// staleness, references) made again from their own definitions. Foreign keys
+/// are off for the rebuild and `legacy_alter_table` is on for the rename, so
+/// the tables that reference `node_obligations(id)` keep naming it and nothing
+/// cascades.
+pub(crate) fn rebuild_with_check(conn: &Connection, from: &str, to: &str) -> Result<()> {
+    let sql = table_sql(conn)?.context("node_obligations does not exist")?;
+    if !sql.contains(from) {
+        anyhow::bail!("node_obligations has no `{from}` to replace: {sql}");
+    }
+    let rebuilt_sql = sql.replacen(from, to, 1);
+    let mut stmt = conn.prepare(
+        "SELECT sql FROM sqlite_master WHERE tbl_name = 'node_obligations' AND type IN ('index', 'trigger') \
+         AND sql IS NOT NULL ORDER BY type, name",
+    )?;
+    let dependents: Vec<String> = stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+    drop(stmt);
+    let columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('node_obligations') ORDER BY cid")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let columns = columns.join(", ");
+    conn.execute_batch("PRAGMA foreign_keys=OFF;")?;
+    let rebuilt = (|| -> Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch("PRAGMA legacy_alter_table = ON;")?;
+        tx.execute_batch("ALTER TABLE node_obligations RENAME TO node_obligations_rebuilt;")?;
+        tx.execute_batch("PRAGMA legacy_alter_table = OFF;")?;
+        tx.execute_batch(&rebuilt_sql)?;
+        tx.execute_batch(&format!(
+            "INSERT INTO node_obligations ({columns}) SELECT {columns} FROM node_obligations_rebuilt;
+             DROP TABLE node_obligations_rebuilt;"
+        ))?;
+        for definition in &dependents {
+            tx.execute_batch(definition)
+                .with_context(|| format!("making node_obligations' `{definition}` again"))?;
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+    conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+    rebuilt
 }
 
 impl<'a> ObligationRepo<'a> {

@@ -90,7 +90,7 @@ pub const PR_PR_REVIEW_REVIEWER_SLUG: &str = "pr-pr_review.reviewer-assigned";
 /// (`tod_core::pr_draft_review::gate`). Passes when the steps are off.
 pub const PR_PR_REVIEW_OWN_REVIEW_SLUG: &str = "pr-pr_review.own-review";
 
-// The five below gate `pr_review` → `approved`. They kept the slugs they had
+// The five below (and `ci-obligations`) gate `pr_review` → `approved`. They kept the slugs they had
 // when the state was `pr`, so existing waivers and journeys still name them.
 
 /// `pr_review` → `approved`: the PR is mergeable (checks green, reviews satisfied).
@@ -107,6 +107,11 @@ pub const PR_APPROVED_REVIEW_CURRENT_SLUG: &str = "pr-approved.review-current";
 /// `pr_review` → `approved`: each configured review bot's current review scores at
 /// least its threshold. Passes when none is configured.
 pub const PR_APPROVED_REVIEW_SCORE_SLUG: &str = "pr-approved.review-score";
+/// `pr_review` → `approved`: every check on each linked PR's current head
+/// completed and none fails (one tod or the user waived as unrelated does not
+/// count), when the node has obligations of its own that act in `pr`
+/// (`tod_core::ci_obligations`). Passes when it has none.
+pub const PR_APPROVED_CI_OBLIGATIONS_SLUG: &str = "pr-approved.ci-obligations";
 /// `approved` → `merged`: the PR has actually been merged.
 pub const APPROVED_MERGED_PR_MERGED_SLUG: &str = "approved-merged.pr-merged";
 
@@ -170,6 +175,7 @@ pub const DERIVED_CRITERION_SLUGS: &[&str] = &[
     PR_APPROVED_THREADS_RESOLVED_SLUG,
     PR_APPROVED_REVIEW_CURRENT_SLUG,
     PR_APPROVED_REVIEW_SCORE_SLUG,
+    PR_APPROVED_CI_OBLIGATIONS_SLUG,
     APPROVED_MERGED_PR_MERGED_SLUG,
     MERGED_RELEASED_PHASE_CERTIFIED_SLUG,
     MERGED_RELEASED_PLAN_VERIFIED_SLUG,

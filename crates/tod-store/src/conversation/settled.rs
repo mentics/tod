@@ -21,9 +21,10 @@
 //! it is made and sees it in the change set.
 //!
 //! One exception: a verification agent that finds an obligation which only a
-//! later phase can deliver (it needs production, a deploy, or a run only the
-//! release makes) moves it there itself ([`verify_may_retag`]), never asking
-//! the user about a phase mistake.
+//! later phase can deliver (it needs the pull request's CI on a head this
+//! session may not push, production, a deploy, or a run only the release
+//! makes) moves it there itself ([`verify_may_retag`]), never asking the user
+//! about a phase mistake.
 //!
 //! Marking an obligation code-only (or live again) is narrower still, at any
 //! state: only the phase agent of `proposed` or `design` (the phases that
@@ -39,7 +40,7 @@ use crate::outline::OutlineMutation;
 use crate::outline::repos::obligations::AUTHORITY_AGENT;
 use crate::outline::repos::{NodeRepo, ObligationRepo, PlanStepRepo};
 use crate::verification::VerdictRepo;
-use crate::outline::{ACTS_IN_MERGED, ACTS_IN_RELEASED};
+use crate::outline::{ACTS_IN_MERGED, ACTS_IN_PR, ACTS_IN_RELEASED};
 use crate::settings::VALID_LIFECYCLE_STATES;
 use anyhow::{Result, bail};
 use rusqlite::Connection;
@@ -135,9 +136,10 @@ const MIN_REASON_CHARS: usize = 15;
 
 /// Whether `mutation` is the one change a verification agent may make to the
 /// obligations of its own node (`own_node`) in `verifying`: moving an
-/// obligation to act in `merged` or `released`, a later state than where it
-/// acts now, because the obligation can only be shown true there (after the
-/// merge, a deploy, or a run on production). The obligation's text is
+/// obligation to act in `pr`, `merged` or `released`, a later state than where
+/// it acts now, because the obligation can only be shown true there (the pull
+/// request's CI on its head, after the merge, a deploy, or a run on
+/// production). The obligation's text is
 /// untouched and nothing moves earlier, so the user's spec is unchanged; only
 /// who checks it, and when.
 ///
@@ -159,10 +161,10 @@ fn verify_may_retag(
         return Ok(Retag::NotARetag);
     };
     let no = |why: String| Ok(Retag::NotApplicable(why));
-    if acts_in != ACTS_IN_MERGED && acts_in != ACTS_IN_RELEASED {
+    if acts_in != ACTS_IN_PR && acts_in != ACTS_IN_MERGED && acts_in != ACTS_IN_RELEASED {
         return no(format!(
-            "a verification agent may only move an obligation to `{ACTS_IN_MERGED}` or \
-            `{ACTS_IN_RELEASED}`, not `{acts_in}`"
+            "a verification agent may only move an obligation to `{ACTS_IN_PR}`, `{ACTS_IN_MERGED}` \
+            or `{ACTS_IN_RELEASED}`, not `{acts_in}`"
         ));
     }
     let Some(obligation) = ObligationRepo::new(conn).get(*obligation_id)? else {
@@ -1033,6 +1035,32 @@ mod tests {
             .unwrap_err();
             assert!(format!("{err:#}").contains("needs a reason"), "{err:#}");
         }
+        assert_eq!(acts_in(&fx), "active");
+    }
+
+    /// An obligation only the pull request's CI can show true (the branch has
+    /// a pull request this session may not push to) moves to `pr`, and from
+    /// there only later; a failure recorded in this stay still stays one.
+    #[test]
+    fn a_verification_agent_may_move_an_obligation_to_pr() {
+        let fx = setup("verifying");
+        let verify = conversation(&fx, ProtocolKind::Verification);
+        outline(&fx, &verify, retag(&fx, "pr")).unwrap();
+        assert_eq!(acts_in(&fx), "pr");
+        let err = outline(&fx, &verify, retag(&fx, "verifying")).unwrap_err();
+        assert_refused("verifying", err);
+        outline(&fx, &verify, retag(&fx, "merged")).unwrap();
+        assert_eq!(acts_in(&fx), "merged");
+        let err = outline(&fx, &verify, retag(&fx, "pr")).unwrap_err();
+        assert_refused("verifying", err);
+
+        let fx = setup("verifying");
+        let verify = conversation(&fx, ProtocolKind::Verification);
+        VerdictRepo::new(&fx.conn)
+            .record(fx.node, fx.obligation, None, "failed", "No CI run for this head.", &crate::verification::VerdictHow::default())
+            .unwrap();
+        let err = outline(&fx, &verify, retag(&fx, "pr")).unwrap_err();
+        assert!(format!("{err:#}").contains("stays a failure"), "{err:#}");
         assert_eq!(acts_in(&fx), "active");
     }
 

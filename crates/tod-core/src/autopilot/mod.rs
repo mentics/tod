@@ -2518,6 +2518,11 @@ impl Autopilot {
             }
             self.note_fallbacks(fleet, &live, phase_key)?;
             note_draft_skipped(fleet, node, &live, phase_key)?;
+            // An obligation only the pull request's CI can show true is
+            // verified by tod, with no agent, once a head is all green
+            // (`crate::ci_obligations`); the gate's `ci-obligations` reads the
+            // same checks.
+            crate::ci_obligations::record_verdicts(fleet, node, &live, phase_key)?;
             // Nothing reaches the pull request unreviewed (`crate::pr_pushes`):
             // a head pushed outside any turn is recorded, commits on the branch
             // that nobody pushed are reviewed before they are, and a head that

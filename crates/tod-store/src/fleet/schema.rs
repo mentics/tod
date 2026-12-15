@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 157;
+pub const CURRENT_USER_VERSION: i32 = 158;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1235,6 +1235,13 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", 157)?;
         tx.commit()?;
     }
+    if version < 158 {
+        // An obligation may act in `pr`: only the pull request's CI on its
+        // head can show it true (`doc/lifecycle/obligation-acts-in.md`).
+        // SQLite cannot alter the CHECK, so the table is rebuilt.
+        crate::outline::repos::obligations::widen_acts_in(conn)?;
+        conn.pragma_update(None, "user_version", 158)?;
+    }
     // Other branches (the task panel) numbered their own steps 66–67 at the
     // same time as 66–70 above, so a store may be past a version without
     // having these. Every one is idempotent: make sure of them all.
@@ -1314,6 +1321,8 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch(crate::send_back::CREATE_TABLE)?;
     crate::send_back::add_dispute_columns(conn)?;
     crate::outline::repos::obligations::add_authority(conn)?;
+    // Idempotent, so a store that skipped 158 for a branch's own has it.
+    crate::outline::repos::obligations::widen_acts_in(conn)?;
     conn.execute_batch(&crate::journey_changes::send_backs_triggers_sql())?;
     conn.execute_batch(crate::guidance::CREATE_TABLE)?;
     conn.execute_batch(&crate::journey_changes::guidance_triggers_sql())?;
@@ -2470,8 +2479,11 @@ fn ensure_obligation_acts_in(conn: &Connection) -> Result<()> {
     )?;
     if !has {
         conn.execute_batch(
-            "ALTER TABLE node_obligations ADD COLUMN acts_in TEXT NOT NULL DEFAULT 'active'
-                 CHECK (acts_in IN ('design', 'active', 'verifying', 'merged', 'released'));",
+            &format!(
+                "ALTER TABLE node_obligations ADD COLUMN acts_in TEXT NOT NULL DEFAULT 'active'
+                 {};",
+                crate::outline::repos::obligations::ACTS_IN_CHECK
+            ),
         )?;
     }
     conn.execute_batch(
@@ -5001,6 +5013,100 @@ mod tests {
         let path = dir.join("tod.db");
         let conn = open_writer_connection(&path).unwrap();
         (dir, conn)
+    }
+
+    /// v158: a store whose `acts_in` CHECK predates `pr` is rebuilt to allow
+    /// it, keeping every row, the rows that reference an obligation, and every
+    /// index and trigger on the table; running it again changes nothing.
+    #[test]
+    fn obligations_are_rebuilt_so_acts_in_may_be_pr() {
+        use crate::outline::repos::obligations::{ACTS_IN_CHECK, ACTS_IN_CHECK_V79, rebuild_with_check, widen_acts_in};
+        use crate::outline::uuid_blob::uuid_to_blob;
+        let (_dir, conn) = temp_db();
+        let dependents = |conn: &Connection| -> Vec<(String, String)> {
+            conn.prepare(
+                "SELECT type, name FROM sqlite_master WHERE tbl_name = 'node_obligations' \
+                 AND type IN ('index', 'trigger') ORDER BY type, name",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        let before = dependents(&conn);
+        assert!(before.iter().any(|(_, n)| n == "trg_journey_node_obligations_insert"), "{before:?}");
+        assert!(before.iter().any(|(_, n)| n == "idx_obligations_node"), "{before:?}");
+        // The store as v157 left it.
+        rebuild_with_check(&conn, ACTS_IN_CHECK, ACTS_IN_CHECK_V79).unwrap();
+        assert_eq!(dependents(&conn), before);
+        let node = uuid::Uuid::new_v4();
+        let obligation = uuid::Uuid::new_v4();
+        conn.execute(
+            "INSERT INTO nodes (id, slug, title, created_at, updated_at) VALUES (?1, 'n', 'N', 1, 1)",
+            params![uuid_to_blob(node)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO node_obligations (id, node_id, kind, ordinal, body, phase, acts_in, created_at, updated_at, authority)
+             VALUES (?1, ?2, 'requirement', 0, 'CI passes', 'design', 'verifying', 1, 2, 'user')",
+            params![uuid_to_blob(obligation), uuid_to_blob(node)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO obligation_verdicts (node_id, obligation_id, status, evidence, created_at)
+             VALUES (?1, ?2, 'failed', 'No CI run.', 3)",
+            params![uuid_to_blob(node), uuid_to_blob(obligation)],
+        )
+        .unwrap();
+        let set_pr = |conn: &Connection| {
+            conn.execute(
+                "UPDATE node_obligations SET acts_in = 'pr' WHERE id = ?1",
+                params![uuid_to_blob(obligation)],
+            )
+        };
+        assert!(set_pr(&conn).is_err(), "the v157 CHECK refuses `pr`");
+
+        widen_acts_in(&conn).unwrap();
+        widen_acts_in(&conn).unwrap();
+        assert_eq!(dependents(&conn), before);
+        let sql: String = conn
+            .query_row("SELECT sql FROM sqlite_master WHERE name = 'node_obligations'", [], |row| row.get(0))
+            .unwrap();
+        assert!(sql.contains(ACTS_IN_CHECK), "{sql}");
+        let row: (String, String, String, i64, i64) = conn
+            .query_row(
+                "SELECT body, phase, authority, created_at, updated_at FROM node_obligations WHERE id = ?1",
+                params![uuid_to_blob(obligation)],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("CI passes".into(), "design".into(), "user".into(), 1, 2));
+        set_pr(&conn).unwrap();
+        assert!(
+            conn.execute("UPDATE node_obligations SET acts_in = 'nowhere' WHERE id = ?1", params![uuid_to_blob(obligation)])
+                .is_err()
+        );
+        // The verdict still references it, and the reference still holds.
+        let fk: Vec<String> = conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(fk.is_empty(), "{fk:?}");
+        let journaled: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM journey_changes WHERE tbl = 'node_obligations' AND op = 'update'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(journaled >= 1, "the journey trigger fires on the rebuilt table");
+        conn.execute("DELETE FROM node_obligations WHERE id = ?1", params![uuid_to_blob(obligation)]).unwrap();
+        let verdicts: i64 = conn.query_row("SELECT COUNT(*) FROM obligation_verdicts", [], |row| row.get(0)).unwrap();
+        assert_eq!(verdicts, 0, "deleting the obligation still cascades to its verdicts");
     }
 
     #[test]

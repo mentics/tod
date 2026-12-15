@@ -917,7 +917,8 @@ fn gate_criteria_seed_on_migration() {
             PR_APPROVED_UP_TO_DATE_SLUG,
             PR_APPROVED_THREADS_RESOLVED_SLUG,
             PR_APPROVED_REVIEW_CURRENT_SLUG,
-            PR_APPROVED_REVIEW_SCORE_SLUG
+            PR_APPROVED_REVIEW_SCORE_SLUG,
+            PR_APPROVED_CI_OBLIGATIONS_SLUG
         ]
     );
     assert_eq!(slugs("approved", "merged"), [APPROVED_MERGED_PR_MERGED_SLUG]);

@@ -281,11 +281,12 @@ fn finish(
 }
 
 /// Whether an obligation went from acting in `before` to acting in `now`, a
-/// later release state: verification does that for one only that state can
-/// deliver. The work already built and checked is unaffected (the obligation
-/// is now owed by a later state), so it does not send the node back.
+/// later state only the pull request's CI (`pr`) or a release state can show
+/// true: verification does that for one only that state can deliver. The
+/// work already built and checked is unaffected (the obligation is now owed
+/// by a later state), so it does not send the node back.
 fn moved_to_later_phase(before: &str, now: &str) -> bool {
-    (now == "merged" || now == "released") && lifecycle_rank(before) < lifecycle_rank(now)
+    (now == "pr" || now == "merged" || now == "released") && lifecycle_rank(before) < lifecycle_rank(now)
 }
 
 fn capitalized(kind: &str) -> String {
@@ -492,6 +493,8 @@ mod tests {
             .update_status(fx.step, STATUS_VERIFIED, None, None)
             .unwrap();
         let obligations = ObligationRepo::new(&fx.conn);
+        obligations.update_acts_in(fx.obligation, "pr").unwrap();
+        assert_eq!(check(&fx), None, "only the pull request's CI shows it true");
         obligations.update_acts_in(fx.obligation, "released").unwrap();
         assert_eq!(check(&fx), None);
         obligations.update_acts_in(fx.obligation, "verifying").unwrap();

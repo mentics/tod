@@ -99,6 +99,7 @@ pub mod replay;
 pub mod efficiency;
 pub mod bot_silence;
 pub mod check_unrelated;
+pub mod ci_obligations;
 pub mod permission;
 pub mod phase;
 pub mod process;
