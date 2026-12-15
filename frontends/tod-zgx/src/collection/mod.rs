@@ -1,4 +1,5 @@
 mod completion;
+mod inspector;
 #[cfg(feature = "live")]
 pub(super) mod linear;
 mod model;
@@ -1294,6 +1295,82 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
         );
     }
     detail_scroll.set(0.);
+    let facts = inspector::facts(&item, &collection.items);
+    let t = crate::theme::theme();
+    let label = |text_: &str| {
+        text(text_.to_string())
+            .text_size(crate::theme::TEXT_XS)
+            .text_color(rgba(t.text_tertiary))
+            .mt(6.)
+    };
+    let mut body = column().w_full().gap(4.);
+    body = body.child(label("Fields"));
+    for (name, value) in facts.fields {
+        body = body.child(
+            row()
+                .gap(8.)
+                .child(text(name).w(78.).text_size(crate::theme::TEXT_SM).text_color(rgba(t.text_secondary)))
+                .child(text(value).grow().min_w(0.).text_wrap(true).text_size(crate::theme::TEXT_SM)),
+        );
+    }
+    if !facts.links.is_empty() {
+        body = body.child(label("Relationships"));
+        let mut previous = "";
+        for link in facts.links {
+            let shown = if link.label == previous { "" } else { link.label };
+            previous = link.label;
+            let open = collection.clone();
+            let target = link.target.clone();
+            body = body.child(
+                row()
+                    .gap(8.)
+                    .items_center()
+                    .child(text(shown).w(78.).text_size(crate::theme::TEXT_SM).text_color(rgba(t.text_secondary)))
+                    .child(
+                        button()
+                            .id(slot.id(&format!("link-{}", link.target)))
+                            .accessible_label(format!("{} {}", link.label, link.name))
+                            .grow()
+                            .min_w(0.)
+                            .h(crate::theme::CONTROL_HEIGHT_SM)
+                            .px(6.)
+                            .rounded(crate::theme::RADIUS_SM)
+                            .hover(|style| style.bg(rgba(crate::theme::theme().hover)))
+                            .child(text(link.name).text_size(crate::theme::TEXT_SM).text_color(rgba(t.accent)))
+                            .on_click(move || {
+                                if let Some(found) = open.items.iter().find(|i| i.id.as_ref() == target).cloned() {
+                                    open.saved.shown.set(Some((open.slot, found.clone())));
+                                    open.panel.update(|panel| panel.inspected = Some(found));
+                                }
+                            }),
+                    ),
+            );
+        }
+    }
+    if !facts.obligations.is_empty() {
+        body = body.child(label("Obligations"));
+        for obligation in facts.obligations {
+            body = body.child(
+                column()
+                    .w_full()
+                    .gap(1.)
+                    .child(
+                        row()
+                            .gap(6.)
+                            .child(text(obligation.id).text_size(crate::theme::TEXT_SM).text_color(rgba(t.text_secondary)))
+                            .child(text(obligation.text).grow().min_w(0.).text_wrap(true).text_size(crate::theme::TEXT_SM)),
+                    )
+                    .child(
+                        text(format!("from {}", obligation.sources.join(" · ")))
+                            .text_size(crate::theme::TEXT_XS)
+                            .text_color(rgba(t.text_tertiary)),
+                    ),
+            );
+        }
+    }
+    if let Some(detail) = item.detail.as_deref() {
+        body = body.child(label("Description")).child(text(detail).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM));
+    }
     column()
         .grow()
         .min_h(0.)
@@ -1305,14 +1382,7 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
                 .font_bold()
                 .h(22.),
         )
-        .child(
-            scroll(detail_scroll.clone()).w_full().grow().min_h(0.).child(
-                text(item.detail.as_deref().unwrap_or("Mock item in the native collection experiment."))
-                    .w_full()
-                    .text_wrap(true)
-                    .text_size(13.),
-            ),
-        )
+        .child(scroll(detail_scroll.clone()).w_full().grow().min_h(0.).child(body))
 }
 
 pub(super) struct Data {
@@ -1633,8 +1703,9 @@ fn smoke_test(
     assert_eq!(ui.focused_editor().unwrap().selection(), (7, 13));
     assert_eq!(
         labels(collection, Stage::Value),
-        ["Design", "Specification"]
+        ["Design", "Keyboard-first", "Specification"]
     );
+    press(ui, Key::ArrowDown, false);
     press(ui, Key::ArrowDown, false);
     press(ui, Key::ArrowDown, false);
     press(ui, Key::Enter, false);
@@ -1651,7 +1722,7 @@ fn smoke_test(
     assert_eq!(ui.focused_editor().unwrap().selection(), (7, 20));
     assert_eq!(
         labels(collection, Stage::Value),
-        ["Design", "Specification"]
+        ["Design", "Keyboard-first", "Specification"]
     );
     press(ui, Key::ArrowRight, false);
     assert_eq!(labels(collection, Stage::Value), ["Specification"]);

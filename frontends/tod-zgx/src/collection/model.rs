@@ -42,7 +42,7 @@ pub fn items() -> Vec<Item> {
             kind: "Product component",
             status: "Draft",
             phase: "".into(),
-            tags: design,
+            tags: Arc::from(["Design".into(), "Keyboard-first".into()]),
             cost: None,
             parent: None,
             detail: None,

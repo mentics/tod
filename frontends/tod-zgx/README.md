@@ -33,8 +33,11 @@ Lifecycle, Workflows, or a chat from anywhere shows it in its slot.
 The starter view has the collection, the **Inspector** (the item last opened from
 either collection slot) and the conversation.
 
-Not built yet: the inspector's relationships, effective obligations and decision
-card, a collection list that fills its slot, span commands, divider drag, detail targets, new-window and pop-out, rename view,
+The inspector shows an item's fields, relationships you can follow (both
+directions), and its effective obligations once each with every source (owned
+directly, a tag such as **Keyboard-first**, or the product item a task exercises).
+
+Not built yet: the inspector's decision card, history and actions, a collection list that fills its slot, span commands, divider drag, detail targets, new-window and pop-out, rename view,
 Activity panel, and Appearance settings.
 
 ## Collection panels
