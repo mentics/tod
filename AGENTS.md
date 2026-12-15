@@ -584,7 +584,10 @@ It loops until every own obligation and every plan step is `verified` or
 `failed`, every failed obligation has a `failed` step to carry it back to
 implementation, and a test run is recorded; it replaces the old `verifying`
 on-entry turn. The `verifying` → `review` gate app-checks both
-(`obligations-verified`, `plan-steps-verified`). The `learn` phase agent is
+(`obligations-verified`, `plan-steps-verified`). An obligation that acts in
+`pr` (only the pull request's CI on its head can show it) is never
+verification's: tod verifies it from the PR's checks, and
+`pr-approved.ci-obligations` gates on them (`tod_core::ci_obligations`). The `learn` phase agent is
 given the node's work history (`node_context::render_work_history`: failed
 verdicts and steps, review findings, failed gate criteria, conversation
 counts), since the final state alone reads as a clean run. `review.rs` is the code review

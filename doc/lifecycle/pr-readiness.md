@@ -94,6 +94,7 @@ client `pr_mergeable_outcome` uses. All apply to **every linked PR**.
 | `pr-threads-resolved` | Every review thread, human or bot, is resolved or outdated. |
 | `pr-review-current` | For each configured review bot, a review exists **for the current head commit** (so a push makes the old review stale). See Bots. |
 | `pr-review-score` | For each configured bot with a `min_score`, its latest review for the current head has a score at or above it. |
+| `pr-approved.ci-obligations` | The node has no own obligation that acts in `pr`, or every check on the head completed and none fails (a waived one does not count). The babysitter records those obligations `verified` from an all-green head (`tod_core::ci_obligations`, `obligation-acts-in.md`). |
 
 Each fails with a detail line naming the thread, bot, or score, so the
 runner line's Check now result shows why. There is no waiver: the user moves the node on with the task panel's

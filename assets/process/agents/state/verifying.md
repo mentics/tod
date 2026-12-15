@@ -1,6 +1,6 @@
 # State: `verifying`
 
-**Gate:** `verifying` → `review`. The app checks it: every obligation and every `active` and `verifying` plan step is `verified`, and a test run is recorded. An obligation that acts in `merged` or `released`, or that only such a step delivers, is verified in that phase, not here. One that acts in `design` is not ruled on directly: the design obligations that refine it are.
+**Gate:** `verifying` → `review`. The app checks it: every obligation and every `active` and `verifying` plan step is `verified`, and a test run is recorded. An obligation that acts in `merged` or `released`, or that only such a step delivers, is verified in that phase, not here; one that acts in `pr` is verified by tod from the pull request's checks. One that acts in `design` is not ruled on directly: the design obligations that refine it are.
 
 ## First
 
@@ -37,7 +37,7 @@ Re-exercise in **running context** as needed for the full sweep (prefer automate
 
 ### An obligation in the wrong phase
 
-An obligation that acts in `merged`, `released` or `design` is not ruled on here. If one that does not act there is really about production after the release (a measurement after rollout, a query over production data after a cleanup run), move it yourself with `obligations update --acts-in released --reason <why nothing here can show it true>` (or `merged`; only this task's own obligations, never one with a `failed` verdict or a `failed` step; the app lets verification make this one change to an obligation's text-free tag) and give it a plan step of that phase if none satisfies it. It is a phase mistake in the app's data: never a failure of the work, never a verdict on a proxy, never a question to the user.
+An obligation that acts in `pr`, `merged`, `released` or `design` is not ruled on here. If one that does not act there needs CI results on a head you may not push (the branch has a pull request: "the CI jobs pass for the pushed head"), move it yourself with `obligations update --acts-in pr --reason <why>`; it needs no plan step, and "no CI run for this head" is never a `failed` verdict. If it is really about production after the release (a measurement after rollout, a query over production data after a cleanup run), move it with `obligations update --acts-in released --reason <why nothing here can show it true>` (or `merged`) and give it a plan step of that phase if none satisfies it. Either move is for this task's own obligations only, never one with a `failed` verdict or a `failed` step from this stay; the app lets verification make this one change to an obligation's text-free tag. It is a phase mistake in the app's data: never a failure of the work, never a verdict on a proxy, never a question to the user.
 
 ### Test strategy
 
