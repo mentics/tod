@@ -1574,6 +1574,14 @@ fn mount(
             body: collection_body,
         });
     }
+    let has_inspector = app.collections.is_some();
+    if let Some(panels) = &app.collections {
+        hosted.push(shell::view::Hosted {
+            panel: shell::layout::Panel::Inspector,
+            title: "Inspector".into(),
+            body: panels.inspector_view(cx),
+        });
+    }
     hosted.push(shell::view::Hosted {
         panel: shell::layout::Panel::Conversation,
         title: "Conversation".into(),
@@ -1581,7 +1589,9 @@ fn mount(
     });
     let available: Vec<(shell::layout::Panel, String)> =
         hosted.iter().map(|host| (host.panel.clone(), host.title.clone())).collect();
-    let starter = if has_collection {
+    let starter = if has_inspector {
+        shell::layout::Layout::workbench(COLLECTIONS)
+    } else if has_collection {
         shell::layout::Layout::starter(COLLECTIONS)
     } else {
         shell::layout::Layout::from_parts(

@@ -30,8 +30,11 @@ panel, **⌘Z / ⌘⇧Z** undo and redo layout changes. Every change saves itsel
 `palette-usage.views.json` (`zgx-views.json` in a live data root). Opening Tasks,
 Lifecycle, Workflows, or a chat from anywhere shows it in its slot.
 
-Not built yet: a separate Inspector panel (the collection still embeds it), span
-commands, divider drag, detail targets, new-window and pop-out, rename view,
+The starter view has the collection, the **Inspector** (the item last opened from
+either collection slot) and the conversation.
+
+Not built yet: the inspector's relationships, effective obligations and decision
+card, a collection list that fills its slot, span commands, divider drag, detail targets, new-window and pop-out, rename view,
 Activity panel, and Appearance settings.
 
 ## Collection panels

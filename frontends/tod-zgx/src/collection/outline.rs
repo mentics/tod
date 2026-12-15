@@ -72,6 +72,7 @@ impl OutlinePanel {
         let panel = cx.ui.signal(Panel::new(None));
         let rows = cx.ui.signal(Arc::from([]));
         let saved = Rc::new(SavedCollection {
+            shown: cx.ui.signal(None),
             config: cx.ui.signal(Config {
                 name: String::new(),
                 chips: vec![Chip::Show(vec![Column::Kind, Column::Phase, Column::Tags])],

@@ -95,6 +95,8 @@ const CONFIG_CHANGED: &str =
     "The saved config changed in the other panel. Press Escape to review it.";
 
 struct SavedCollection {
+    /// The item the inspector panel shows, and the slot it was opened from.
+    shown: Signal<Option<(Slot, Item)>>,
     config: Signal<Config>,
     path: Option<PathBuf>,
     panels: Vec<Signal<Panel>>,
@@ -365,6 +367,7 @@ impl Collection {
                 panel.range = None;
                 panel.inspected = Some(item.clone());
             });
+            self.saved.shown.set(Some((self.slot, item.clone())));
         } else {
             self.toggle_branch(row);
         }
@@ -1130,9 +1133,6 @@ fn panel_view(
     let read_rows = collection.clone();
     let build_rows = collection.clone();
     let count = collection.clone();
-    let details = collection.panel.clone();
-    let requirement = collection.clone();
-    let detail_scroll = cx.ui.signal(0.);
     let cursor = collection.panel.clone();
     let display = collection.saved.config.clone();
     let editable = collection.saved.path.is_some();
@@ -1264,70 +1264,55 @@ fn panel_view(
                     },
                 )),
         )
-        .child(switch_or_none(
-            move || details.with(|panel| panel.inspected.clone()),
-            move |item, _| {
-                let item = item?;
-                if item.id.as_ref() == specification::REQUIREMENT
-                    && let Some(specs) = &requirement.specs
-                {
-                    let open_task = requirement.clone();
-                    let implementation_label = requirement
-                        .items
-                        .iter()
-                        .find(|work| work.id.as_ref() == specification::IMPLEMENTATION)
-                        .expect("implementation work fixture")
-                        .name
-                        .clone();
-                    return Some(specification::inspect(
-                        slot,
-                        item,
-                        specs.clone(),
-                        move |id| {
-                            if let Some(item) =
-                                open_task.items.iter().find(|item| item.id.as_ref() == id)
-                            {
-                                open_task
-                                    .panel
-                                    .update(|panel| panel.inspected = Some(item.clone()));
-                            }
-                        },
-                        implementation_label,
-                    ));
+}
+
+/// The inspector panel's body for `item`, opened from `collection`'s slot.
+fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>) -> View {
+    let slot = collection.slot;
+    if item.id.as_ref() == specification::REQUIREMENT
+        && let Some(specs) = &collection.specs
+    {
+        let open_task = collection.clone();
+        let implementation_label = collection
+            .items
+            .iter()
+            .find(|work| work.id.as_ref() == specification::IMPLEMENTATION)
+            .expect("implementation work fixture")
+            .name
+            .clone();
+        return specification::inspect(
+            slot,
+            item,
+            specs.clone(),
+            move |id| {
+                if let Some(item) = open_task.items.iter().find(|item| item.id.as_ref() == id) {
+                    open_task.saved.shown.set(Some((open_task.slot, item.clone())));
+                    open_task.panel.update(|panel| panel.inspected = Some(item.clone()));
                 }
-                detail_scroll.set(0.);
-                Some(
-                    column()
-                        .grow()
-                        .min_h(0.)
-                        .gap(5.)
-                        .p(9.)
-                        .bg(rgb(0x171717))
-                        .rounded(6.)
-                        .child(
-                            text(format!("{}  ·  {}", item.id, item.name))
-                                .id(slot.id("inspector-title"))
-                                .font_bold()
-                                .h(22.),
-                        )
-                        .child(
-                            scroll(detail_scroll.clone())
-                                .w_full()
-                                .grow()
-                                .min_h(0.)
-                                .child(
-                                    text(item.detail.as_deref().unwrap_or(
-                                        "Mock item in the native collection experiment.",
-                                    ))
-                                    .w_full()
-                                    .text_wrap(true)
-                                    .text_size(13.)
-                                    .text_color(rgb(0xd4d4d4)),
-                                ),
-                        ),
-                )
             },
-        ))
+            implementation_label,
+        );
+    }
+    detail_scroll.set(0.);
+    column()
+        .grow()
+        .min_h(0.)
+        .gap(5.)
+        .p(9.)
+        .child(
+            text(format!("{}  ·  {}", item.id, item.name))
+                .id(slot.id("inspector-title"))
+                .font_bold()
+                .h(22.),
+        )
+        .child(
+            scroll(detail_scroll.clone()).w_full().grow().min_h(0.).child(
+                text(item.detail.as_deref().unwrap_or("Mock item in the native collection experiment."))
+                    .w_full()
+                    .text_wrap(true)
+                    .text_size(13.),
+            ),
+        )
 }
 
 pub(super) struct Data {
@@ -1392,6 +1377,7 @@ impl Panels {
             .map(|_| cx.ui.signal(Panel::new(cursor.clone())))
             .collect();
         let saved = Rc::new(SavedCollection {
+            shown: cx.ui.signal(None),
             config: cx.ui.signal(data.config.clone()),
             path: Some(data.path.clone()),
             panels,
@@ -1478,6 +1464,7 @@ impl Panels {
             {
                 collection.move_row(&rows, index, index, false);
             }
+            collection.saved.shown.set(Some((collection.slot, item.clone())));
             collection
                 .panel
                 .update(|panel| panel.inspected = Some(item));
@@ -1491,6 +1478,25 @@ impl Panels {
             collection.toggle_config();
         }
         collection.focus(|focus| focus.strip.as_ref());
+    }
+
+    /// The inspector panel: the item last opened from either collection slot.
+    pub fn inspector_view(&self, cx: &mut WindowContext) -> View {
+        let shown = self.collections[0].saved.shown.clone();
+        let collections = self.collections.clone();
+        let scroll = cx.ui.signal(0.);
+        column().w_full().h_full().child(switch(
+            move || shown.get(),
+            move |shown, _| match shown {
+                Some((slot, item)) => inspect_item(&collections[slot as usize], item, &scroll),
+                None => text("Open an item in a collection to inspect it.").p(12.).text_size(12.),
+            },
+        ))
+    }
+
+    /// Whether an item has been opened for the inspector.
+    pub fn inspected(&self) -> Signal<Option<(Slot, Item)>> {
+        self.collections[0].saved.shown.clone()
     }
 
     pub fn view(&self, cx: &mut WindowContext) -> View {
