@@ -3477,7 +3477,7 @@ impl Autopilot {
                     }
                 }
                 self.save()?;
-                let outcome = crate::fixer::run_fix(&dir, &check, &fix.fix)?;
+                let outcome = crate::fixer::run_fix(&dir, &check, &fix.fix, &[])?;
                 let (title, detail, failed) = match &outcome {
                     crate::fixer::FixOutcome::Committed { head: new } => (
                         format!("Fixed \"{check}\" on {label} with its configured fix: committed {} and pushed", new.chars().take(7).collect::<String>()),

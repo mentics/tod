@@ -518,7 +518,8 @@ pub struct Check {
     /// again (`checks::run_stale_notifying`), with no Fix session and no new
     /// review round when it passes. Blank means none. A fix that fails, or
     /// leaves the check failing, hands the failure on as it was, with the
-    /// fixer's own output added.
+    /// fixer's own output added. It gets the check's `TOD_CHANGED_FILES`, and
+    /// one that uses it is not run when the list is empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fix: String,
     /// Skip rung 1 for this check: when it fails and no fix command cured it,

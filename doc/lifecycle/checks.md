@@ -60,6 +60,10 @@ commits what it changed as **its own mechanical commit** (subject
   new head too (`pr_draft_review::record_review_phase_heads`), so the pull
   request's first head is not read as unreviewed; the node's lifecycle state
   is untouched, so `lifecycle_next` does not send it round Review again.
+- The fix gets the check's own `$TOD_CHANGED_FILES`. One that uses it is not
+  run when the list is empty (a check with neither `changed` nor `pattern`,
+  only deletions, or a CI check): a formatter given no files rewrites the whole
+  directory.
 - A fix that fails, changes nothing, or leaves the check failing hands the
   failure on as it was, with what the fixer did added to the output and shown
   in the Activity's "fix for ..." entry: the agent (Fix protocol) takes it from

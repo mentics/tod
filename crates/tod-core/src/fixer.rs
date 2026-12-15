@@ -42,14 +42,25 @@ impl FixOutcome {
 /// in the repository holding `at`, named `name` in the commit's message.
 /// Errors only when git itself fails; a fixer that fails is
 /// [`FixOutcome::Failed`], never hidden.
-pub fn run_fix(at: &Workdir, name: &str, command: &str) -> Result<FixOutcome> {
+///
+/// `files` is the check's own list of changed files, handed to the command as
+/// `$TOD_CHANGED_FILES` as it is to the check. A command that names it is
+/// refused when the list is empty: without file arguments a formatter rewrites
+/// everything below `at`.
+pub fn run_fix(at: &Workdir, name: &str, command: &str, files: &[String]) -> Result<FixOutcome> {
     let command = command.trim();
     anyhow::ensure!(!command.is_empty(), "no fix command to run for {name}");
+    if files.is_empty() && command.contains("TOD_CHANGED_FILES") {
+        return Ok(FixOutcome::Failed(format!(
+            "the fix `{command}` was not run: it uses $TOD_CHANGED_FILES and there is no changed file to give it \
+             (a check lists them only when it sets \"only if changed\" or \"files\"; a CI check has none)"
+        )));
+    }
     let was_clean = at
         .git(&["status", "--porcelain", "--ignore-submodules=all"])
         .context("read the tree before the fix")?
         .is_empty();
-    let (verdict, output) = crate::checks::run_shell(at, command, &[], crate::checks::CHECK_TIMEOUT);
+    let (verdict, output) = crate::checks::run_shell(at, command, files, crate::checks::CHECK_TIMEOUT);
     if verdict != Verdict::Passed {
         return Ok(FixOutcome::Failed(format!(
             "the fix `{command}` {}: {output}",
@@ -107,7 +118,7 @@ pub(crate) mod tests {
     fn a_fix_that_changes_files_is_committed_as_its_own_commit() {
         let dir = repo();
         let at = Workdir::host(dir.path());
-        let out = run_fix(&at, "format", "echo pretty > a.txt").unwrap();
+        let out = run_fix(&at, "format", "echo pretty > a.txt", &[]).unwrap();
         let FixOutcome::Committed { head } = out else { panic!("{out:?}") };
         assert_eq!(at.git(&["rev-parse", "HEAD"]).unwrap(), head);
         assert!(at.git(&["log", "-1", "--format=%s"]).unwrap().starts_with(COMMIT_SUBJECT_PREFIX));
@@ -119,7 +130,7 @@ pub(crate) mod tests {
         let dir = repo();
         let at = Workdir::host(dir.path());
         let before = at.git(&["rev-parse", "HEAD"]).unwrap();
-        assert_eq!(run_fix(&at, "format", "true").unwrap(), FixOutcome::NoChange);
+        assert_eq!(run_fix(&at, "format", "true", &[]).unwrap(), FixOutcome::NoChange);
         assert_eq!(at.git(&["rev-parse", "HEAD"]).unwrap(), before);
     }
 
@@ -127,8 +138,28 @@ pub(crate) mod tests {
     fn a_failing_fix_is_reported_with_its_output() {
         let dir = repo();
         let at = Workdir::host(dir.path());
-        let FixOutcome::Failed(why) = run_fix(&at, "format", "echo boom; exit 3").unwrap() else { panic!() };
+        let FixOutcome::Failed(why) = run_fix(&at, "format", "echo boom; exit 3", &[]).unwrap() else { panic!() };
         assert!(why.contains("boom") && why.contains("failed"), "{why}");
+    }
+
+    #[test]
+    fn a_fix_gets_the_changed_files_and_is_refused_without_any() {
+        let dir = repo();
+        std::fs::write(dir.path().join("other.txt"), "ugly\n").unwrap();
+        let at = Workdir::host(dir.path());
+        at.git(&["add", "-A"]).unwrap();
+        at.git(&["commit", "-q", "-m", "other"]).unwrap();
+        // With no file list this would rewrite every file, as `ruff format` does.
+        let fix = "for f in ${TOD_CHANGED_FILES:-*.txt}; do echo pretty > \"$f\"; done";
+        let before = at.git(&["rev-parse", "HEAD"]).unwrap();
+        let FixOutcome::Failed(why) = run_fix(&at, "format", fix, &[]).unwrap() else { panic!() };
+        assert!(why.contains("was not run") && why.contains("TOD_CHANGED_FILES"), "{why}");
+        assert_eq!(at.git(&["rev-parse", "HEAD"]).unwrap(), before);
+        assert!(at.git(&["status", "--porcelain"]).unwrap().is_empty());
+
+        let out = run_fix(&at, "format", fix, &["a.txt".to_string()]).unwrap();
+        assert!(matches!(out, FixOutcome::Committed { .. }), "{out:?}");
+        assert_eq!(at.git(&["show", "--name-only", "--format=", "HEAD"]).unwrap(), "a.txt");
     }
 
     #[test]
@@ -137,7 +168,7 @@ pub(crate) mod tests {
         std::fs::write(dir.path().join("b.txt"), "mine\n").unwrap();
         let at = Workdir::host(dir.path());
         let before = at.git(&["rev-parse", "HEAD"]).unwrap();
-        assert_eq!(run_fix(&at, "format", "echo pretty > a.txt").unwrap(), FixOutcome::ChangedUncommitted);
+        assert_eq!(run_fix(&at, "format", "echo pretty > a.txt", &[]).unwrap(), FixOutcome::ChangedUncommitted);
         assert_eq!(at.git(&["rev-parse", "HEAD"]).unwrap(), before);
     }
 }

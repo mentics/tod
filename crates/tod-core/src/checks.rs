@@ -1184,7 +1184,7 @@ pub fn run_stale_with(fleet: &FleetStore, node: Uuid, state: &str, rerun_failed:
                 // A configured fixer runs on a failure, then only this check runs again.
                 let (verdict, output) = if verdict == Verdict::Failed && !check.fix.trim().is_empty() && assessment.applicable {
                     let at = cwd.join(&dir);
-                    let (verdict, output, fixed) = fix_and_rerun(&at, check, &cwd, output, &mut ran)?;
+                    let (verdict, output, fixed) = fix_and_rerun(&at, check, &assessment.files, &cwd, output, &mut ran)?;
                     if verdict == Verdict::Failed {
                         // The configured fix did not settle it: the failure goes on to an
                         // agent, which is a lesson about the fix (once per task and check).
@@ -1370,7 +1370,7 @@ fn run_check_now(
     };
     let mut changed = false;
     let (verdict, output) = if with_fix && verdict == Verdict::Failed && assessment.applicable && !check.fix.trim().is_empty() {
-        let (verdict, output, fixed) = fix_and_rerun(&at, check, cwd, output, ran)?;
+        let (verdict, output, fixed) = fix_and_rerun(&at, check, &assessment.files, cwd, output, ran)?;
         if let Some(new_tree) = fixed {
             changed = true;
             assessment = assess(&new_tree, check)?;
@@ -1415,11 +1415,12 @@ fn run_check_now(
 fn fix_and_rerun(
     at: &Workdir,
     check: &Check,
+    files: &[String],
     cwd: &Workdir,
     first_output: String,
     ran: &mut Vec<tod_store::node_timeline::CommandResult>,
 ) -> Result<(Verdict, String, Option<Tree>)> {
-    let outcome = crate::fixer::run_fix(at, &check.display(), &check.fix)?;
+    let outcome = crate::fixer::run_fix(at, &check.display(), &check.fix, files)?;
     let (fix_verdict, fix_output) = match &outcome {
         crate::fixer::FixOutcome::Failed(why) => (Verdict::Failed, why.clone()),
         crate::fixer::FixOutcome::NoChange => (Verdict::Passed, "changed nothing".to_string()),
@@ -1603,7 +1604,7 @@ mod tests {
         let (first, first_out) = run_command(&at, &check, &[]);
         assert_eq!(first, Verdict::Failed);
         let mut ran = Vec::new();
-        let (verdict, output, tree) = fix_and_rerun(&at, &check, &at, first_out, &mut ran).unwrap();
+        let (verdict, output, tree) = fix_and_rerun(&at, &check, &[], &at, first_out, &mut ran).unwrap();
         assert_eq!(verdict, Verdict::Passed, "{output}");
         assert!(output.contains("passed after tod's configured fix"), "{output}");
         assert!(tree.is_some(), "the files changed, so the tree is read again");
@@ -1620,7 +1621,7 @@ mod tests {
         let check = Check { fix: "true".into(), ..format_check() };
         let before = at.git(&["rev-parse", "HEAD"]).unwrap();
         let mut ran = Vec::new();
-        let (verdict, output, tree) = fix_and_rerun(&at, &check, &at, "it failed".into(), &mut ran).unwrap();
+        let (verdict, output, tree) = fix_and_rerun(&at, &check, &[], &at, "it failed".into(), &mut ran).unwrap();
         assert_eq!(verdict, Verdict::Failed);
         assert!(tree.is_none());
         assert!(output.contains("it failed") && output.contains("changed nothing"), "{output}");
@@ -1633,7 +1634,7 @@ mod tests {
         let at = Workdir::host(dir.path());
         let check = Check { fix: "echo other > a.txt".into(), ..format_check() };
         let mut ran = Vec::new();
-        let (verdict, output, tree) = fix_and_rerun(&at, &check, &at, "it failed".into(), &mut ran).unwrap();
+        let (verdict, output, tree) = fix_and_rerun(&at, &check, &[], &at, "it failed".into(), &mut ran).unwrap();
         assert_eq!(verdict, Verdict::Failed);
         assert!(tree.is_some());
         assert!(output.contains("after tod's configured fix"), "{output}");

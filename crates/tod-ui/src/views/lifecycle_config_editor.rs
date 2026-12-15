@@ -926,7 +926,7 @@ impl LifecycleConfigEditor {
                  output goes to the fix agent. The label names it in messages. \"Run in\" is a directory under \
                  the node's files (a submodule, say); \"only if changed\" (default: the same directory) and \
                  \"files\" make the check apply only when a matching file there changed on this branch, \
-                 committed or not, and hand those files to the command as $TOD_CHANGED_FILES, one per line. \
+                 committed or not, and hand those files to the command and its fix as $TOD_CHANGED_FILES, one per line. \
                  With none listed here, the inherited checks apply.",
             ))
             })
