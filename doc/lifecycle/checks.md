@@ -83,7 +83,7 @@ commits what it changed as **its own mechanical commit** (subject
   shortly after as a backstop), the sandbox failing) is *broken*: the run stops for the
   user (`NeedsHuman::CheckBroken`), nothing is sent to an agent.
 - **A timeout is load, not a verdict** (gap 177): every run of a check
-  (`checks::run_command`, so the round, `run_one` for quick fixes, Check now and the
+  (`checks::run_command`, so the round, `run_after_quick_fix` for quick fixes, Check now and the
   gate alike) that times out is run again once after 30 seconds
   (`TIMEOUT_RETRIES`, `TIMEOUT_BACKOFF`). A retry that passes or fails is recorded with a
   note that the first run timed out; a second timeout is broken with "timed out 2
@@ -201,8 +201,18 @@ command, and may not touch obligations, the plan or decisions
 (`settled::check_conversation_agent`, `decisions ask`).
 
 It has `lifecycle.quick_fix_turns` turns (default 3). After each, tod reruns
-only that check (`checks::run_one`): green is success, tod commits the work and
-goes on with no Fix turn and no new review round. A session that changed
+that check and, when it passes, the phase's other checks that were not already
+failing when the quick fix started (`checks::run_after_quick_fix`; a broken one
+with a configured `fix` gets it first, then the target runs again). Green with
+nothing broken is success: tod commits the work and goes on with no Fix turn
+and no new review round. Green by breaking another check is not: the session
+is told what it broke and tries again, and if it runs out, Fix gets the check
+it broke as well as its own, in the same round
+(`Autopilot::quick_fix_checks`), with a note in the quick fix's notes. Checks
+that pull against each other (a line limit and a formatter) once had each
+round's quick fix undo the last until the round limit stopped the run; the
+stop (`NeedsHuman::ChecksNotConverging`) now says what each round did
+(`LoopCounters::check_attempts`). A session that changed
 nothing, or the last turn failing, is an escalation: the check becomes a
 finding for the full Fix protocol, whose opening carries the quick fix's notes
 (`checks::record_findings_with_notes`). Every attempt and outcome
@@ -210,4 +220,7 @@ finding for the full Fix protocol, whose opening carries the quick fix's notes
 (schema v110, `tod_store::quick_fixes`, with per-check failure rates). A check
 tried once is not tried again until the checks are clear. A check whose
 `skip_quick_fix` is set (`lifecycle_config::Check`) goes straight to Fix.
-In `pr_draft` the commit gets a small review (`doc/lifecycle/pr-readiness.md`).
+The commit gets a small review in every phase (`Autopilot::small_review_and_push`):
+one cheap reviewer reads the diff, looking above all for a check passed without
+doing what it asks; its findings go to the Review/Fix loop. In `pr_draft` a
+clean one has tod push the commit (`doc/lifecycle/pr-readiness.md`).

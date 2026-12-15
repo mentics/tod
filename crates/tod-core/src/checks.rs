@@ -1265,46 +1265,132 @@ pub fn run_stale_with(fleet: &FleetStore, node: Uuid, state: &str, rerun_failed:
     Ok(round)
 }
 
-/// Run only the check `command` (run in `dir`) of `state`'s configured
-/// checks again, against the files as they are now, and record its run: what
-/// tod does after a quick fix (`doc/requests/design.md` section 5), so no other
-/// check is run for it. A check that no longer applies to the files is
+/// What tod found when it checked a quick fix's work
+/// ([`run_after_quick_fix`]).
+#[derive(Debug, Clone)]
+pub struct AfterQuickFix {
+    /// The check the quick fix was for, as it is now.
+    pub target: CheckRun,
+    /// The phase's other checks that the quick fix's change made fail: each
+    /// passed (or was skipped, or had not run) when the quick fix started, and
+    /// fails now. Empty when the target still fails (they are not run then).
+    pub broke: Vec<CheckRun>,
+}
+
+impl AfterQuickFix {
+    /// The target passes (or no longer applies) and nothing else was broken.
+    pub fn clean(&self) -> bool {
+        matches!(self.target.verdict, Verdict::Passed | Verdict::Skipped) && self.broke.is_empty()
+    }
+}
+
+/// Run the check `command` (run in `dir`) of `state`'s configured checks again
+/// after a quick fix on it, against the files as they are now, and record its
+/// run (`doc/requests/design.md` section 5). When it passes, the phase's other
+/// checks run too, except those already failing when the quick fix started
+/// (`since`, its start: a check that failed in the round before it is another
+/// quick fix's), so a change that makes one check pass by breaking another
+/// (deleting the blank lines a formatter needs to get under a line limit) is
+/// never taken for a fix. A broken sibling with a configured `fix` gets it
+/// first ([`crate::fixer`], left uncommitted with the quick fix's work), and
+/// the target runs again after any fixer changed files, since the fixer can
+/// undo the quick fix. A check that no longer applies to the files is
 /// `Skipped`. An error when `state` has no such check configured. Git, Docker
 /// or a sandbox may be involved: never call it on the UI thread.
-pub fn run_one(fleet: &FleetStore, node: Uuid, state: &str, dir: &str, command: &str) -> Result<CheckRun> {
+pub fn run_after_quick_fix(fleet: &FleetStore, node: Uuid, state: &str, dir: &str, command: &str, since: i64) -> Result<AfterQuickFix> {
     let key = phase_key(state).with_context(|| format!("the {state} state has no checks"))?;
     let checks = fleet.read(|conn| configured(conn, node, state))?;
     let want = clean_dir(dir);
-    let check = checks
+    let target = checks
         .iter()
         .find(|c| clean_dir(&c.dir) == want && c.command == command)
         .with_context(|| format!("no check `{command}` (in `{want}`) is configured for the {state} state"))?;
     let cwd = tod_store::fleet::provision::resolve_launch_cwd(fleet, &node.to_string())
         .with_context(|| format!("find the files to run the {state} check in"))?;
-    let tree = Tree::new(&cwd)?;
-    let clean_head = tree.clean_head()?;
-    let assessment = assess(&tree, check)?;
     let mut ran: Vec<tod_store::node_timeline::CommandResult> = Vec::new();
+    let mut target_run = run_check_now(fleet, node, key, &cwd, target, false, &mut ran)?.0;
+    let mut broke: Vec<CheckRun> = Vec::new();
+    if matches!(target_run.verdict, Verdict::Passed | Verdict::Skipped) {
+        let mut fixer_changed = false;
+        for sibling in checks.iter().filter(|c| !(clean_dir(&c.dir) == want && c.command == command)) {
+            let sibling_dir = clean_dir(&sibling.dir);
+            let before = fleet.read(|conn| CheckRunRepo::new(conn).latest(node, key, &sibling_dir, &sibling.command))?;
+            if before.is_some_and(|r| r.ran_at < since && matches!(r.verdict, Verdict::Failed | Verdict::Broken)) {
+                continue;
+            }
+            let (run, changed) = run_check_now(fleet, node, key, &cwd, sibling, true, &mut ran)?;
+            fixer_changed |= changed;
+            if run.verdict == Verdict::Failed {
+                broke.push(run);
+            }
+        }
+        if fixer_changed {
+            target_run = run_check_now(fleet, node, key, &cwd, target, false, &mut ran)?.0;
+            if !matches!(target_run.verdict, Verdict::Passed | Verdict::Skipped) {
+                broke.clear();
+            }
+        }
+    }
+    if !ran.is_empty() {
+        let failed = ran.iter().any(|r| r.is_failure());
+        let title = match ran.len() {
+            1 => format!("Ran {} again after a quick fix", ran[0].name),
+            n => format!("Ran {} and {} other commands after a quick fix", run_name(&target_run), n - 1),
+        };
+        let entry = tod_store::node_timeline::TimelineEntry::new(node, tod_store::node_timeline::KIND_CHECKS, state, title, failed, serde_json::to_string(&ran)?);
+        fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(entry)))?;
+        fleet.writer().flush()?;
+    }
+    Ok(AfterQuickFix { target: target_run, broke })
+}
+
+/// Run `check` against the files as they are now and record its run, with its
+/// configured fix on a failure when `with_fix` is set. Returns the run and
+/// whether a fixer changed files. What ran is added to `ran`.
+fn run_check_now(
+    fleet: &FleetStore,
+    node: Uuid,
+    key: &str,
+    cwd: &Workdir,
+    check: &Check,
+    with_fix: bool,
+    ran: &mut Vec<tod_store::node_timeline::CommandResult>,
+) -> Result<(CheckRun, bool)> {
+    let dir = clean_dir(&check.dir);
+    let mut tree = Tree::new(cwd)?;
+    let mut assessment = assess(&tree, check)?;
+    let at = cwd.join(&dir);
     let (verdict, output) = if assessment.applicable {
-        let at = cwd.join(&want);
-        match ensure_setup(fleet, node, key, &want, &at, check)? {
+        match ensure_setup(fleet, node, key, &dir, &at, check)? {
             Some(setup) if setup.verdict != Verdict::Passed => (setup.verdict, setup.output),
             _ => run_command(&at, check, &assessment.files),
         }
     } else {
         (Verdict::Skipped, format!("nothing changed in {}", check.scope()))
     };
+    let mut changed = false;
+    let (verdict, output) = if with_fix && verdict == Verdict::Failed && assessment.applicable && !check.fix.trim().is_empty() {
+        let (verdict, output, fixed) = fix_and_rerun(&at, check, cwd, output, ran)?;
+        if let Some(new_tree) = fixed {
+            changed = true;
+            assessment = assess(&new_tree, check)?;
+            tree = new_tree;
+        }
+        (verdict, output)
+    } else {
+        (verdict, output)
+    };
     let run = CheckRun {
         node_id: node,
         phase: key.to_string(),
-        dir: want,
+        dir,
         command: check.command.clone(),
         label: check.label.clone(),
         fingerprint: assessment.fingerprint,
         verdict,
         output,
         ran_at: tod_store::check_runs::now(),
-        tree_key: clean_head.as_deref().map(|head| tree_key(head, check)).unwrap_or_default(),
+        tree_key: tree.clean_head()?.as_deref().map(|head| tree_key(head, check)).unwrap_or_default(),
     };
     fleet.enqueue(tod_store::fleet::FleetMutation::RecordCheckRun(Box::new(run.clone())))?;
     fleet.writer().flush()?;
@@ -1315,18 +1401,8 @@ pub fn run_one(fleet: &FleetStore, node: Uuid, state: &str, dir: &str, command: 
             verdict: run.verdict.as_str().to_string(),
             output: run.output.clone(),
         });
-        let entry = tod_store::node_timeline::TimelineEntry::new(
-            node,
-            tod_store::node_timeline::KIND_CHECKS,
-            state,
-            format!("Ran {} again after a quick fix", ran[0].name),
-            ran[0].is_failure(),
-            serde_json::to_string(&ran)?,
-        );
-        fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(entry)))?;
-        fleet.writer().flush()?;
     }
-    Ok(run)
+    Ok((run, changed))
 }
 
 /// A check failed and has a configured `fix`: run it (committing what it
