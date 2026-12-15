@@ -534,6 +534,14 @@ pub struct PrStatus {
     /// Some check is still running (a status `pending`, a run not completed),
     /// whatever else failed: `checks` says `failure` first.
     pub checks_running: bool,
+    /// Every check on the head as `(name, result)`, commit statuses first:
+    /// a status's state (`success`, `pending`, `failure`, `error`), a check
+    /// run's conclusion once completed (`success`, `failure`, `skipped`...),
+    /// else its status (`queued`, `in_progress`). A cancelled run that a later
+    /// run of the same check replaced is left out, as [`combine_checks`] does.
+    /// What tod cites as evidence when the checks show an obligation true
+    /// (`tod_core::ci_obligations`).
+    pub check_results: Vec<(String, String)>,
     /// The head commit's SHA.
     pub head_sha: Option<String>,
     /// When the head commit was committed (RFC 3339); filled by
@@ -1516,6 +1524,7 @@ impl Github {
         let mut infra_failures = Vec::new();
         let mut failed_jobs = Vec::new();
         let mut checks_running = false;
+        let mut check_results = Vec::new();
         let checks = match &raw.head {
             Some(head) => {
                 // A failed look is an error, never "no checks": a caller that
@@ -1527,6 +1536,7 @@ impl Github {
                 (failing_signatures, signature_notes, failing_evidence, infra_failures) =
                     self.failing_signatures(owner, repo, &failing_checks, &statuses, &runs)?;
                 checks_running = checks_running_in(Some(&statuses), Some(&runs));
+                check_results = check_results_in(&statuses, &runs);
                 // A cancelled job is hidden from the failing checks while
                 // another check fails or runs, but it is still the
                 // infrastructure's and is rerun whatever else is going on.
@@ -1563,6 +1573,7 @@ impl Github {
             infra_failures,
             failed_jobs,
             checks_running,
+            check_results,
             head_sha: raw.head.as_ref().map(|h| h.sha.clone()),
             head_committed_at: None,
             draft: raw.draft.unwrap_or(false),
@@ -4042,6 +4053,34 @@ fn failed_actions_jobs(runs: &CheckRunsRaw, names: &[String]) -> Vec<FailedJob> 
     out
 }
 
+/// [`PrStatus::check_results`]: every check by name with its result.
+fn check_results_in(statuses: &CombinedStatusRaw, runs: &CheckRunsRaw) -> Vec<(String, String)> {
+    let unnamed = || "(unnamed check)".to_string();
+    let mut out: Vec<(String, String)> =
+        statuses.statuses.iter().map(|s| (s.context.clone().unwrap_or_else(unnamed), s.state.clone())).collect();
+    let all = runs.check_runs.as_slice();
+    for run in all {
+        let replaced = run.conclusion.as_deref() == Some("cancelled")
+            && all.iter().any(|other| {
+                !std::ptr::eq(other, run)
+                    && run.name.is_some()
+                    && other.name == run.name
+                    && run.app.is_some()
+                    && other.app == run.app
+                    && matches!((&run.started_at, &other.started_at), (Some(a), Some(b)) if b > a)
+            });
+        if replaced {
+            continue;
+        }
+        let result = match (run.status.as_str(), run.conclusion.as_deref()) {
+            ("completed", Some(conclusion)) => conclusion.to_string(),
+            (status, _) => status.to_string(),
+        };
+        out.push((run.name.clone().unwrap_or_else(unnamed), result));
+    }
+    out
+}
+
 /// Whether a commit status is `pending` or a check run has not completed.
 fn checks_running_in(statuses: Option<&CombinedStatusRaw>, runs: Option<&CheckRunsRaw>) -> bool {
     statuses.is_some_and(|s| s.statuses.iter().any(|s| s.state == "pending"))
@@ -4849,6 +4888,31 @@ mod tests {
         assert_eq!(combine_checks(Some(&status("success", 2)), Some(&running)).as_deref(), Some("pending"));
         assert_eq!(combine_checks(Some(&status("success", 1)), Some(&failed)).as_deref(), Some("failure"));
         assert_eq!(combine_checks(Some(&status("error", 1)), None).as_deref(), Some("failure"));
+    }
+
+    /// Every check is named with its result, a replaced cancelled run left out.
+    #[test]
+    fn check_results_name_every_check_with_its_result() {
+        use super::{CheckRunsRaw, CombinedStatusRaw, check_results_in};
+        let statuses: CombinedStatusRaw =
+            serde_json::from_str(r#"{"state":"success","total_count":1,"statuses":[{"context":"ci/lint","state":"success"}]}"#)
+                .unwrap();
+        let runs: CheckRunsRaw = serde_json::from_str(
+            r#"{"check_runs":[
+                {"status":"completed","conclusion":"success","name":"build (x86_64)"},
+                {"status":"in_progress","conclusion":null,"name":"build (aarch64)","app":{"id":1,"slug":"a"},"started_at":"2026-12-01T10:05:00Z"},
+                {"status":"completed","conclusion":"cancelled","name":"build (aarch64)","app":{"id":1,"slug":"a"},"started_at":"2026-12-01T10:00:00Z"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            check_results_in(&statuses, &runs),
+            [
+                ("ci/lint".to_string(), "success".to_string()),
+                ("build (x86_64)".to_string(), "success".to_string()),
+                ("build (aarch64)".to_string(), "in_progress".to_string()),
+            ]
+        );
     }
 
     /// Seen live (ENG-3067): a run cancelled by a newer one, with the

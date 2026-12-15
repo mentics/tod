@@ -59,7 +59,9 @@ state it should act in (`released`, or `merged` for what must be in place
 before the deploy); do not certify it, and do not ask the user. A check that
 runs the branch's code against the real system read-only (the live API,
 production data, a query plan) does not need the release: it acts in
-`verifying`, and is right there.
+`verifying`, and is right there. One whose result needs CI run on the pushed head (the CI
+jobs pass, a run per architecture) acts in `pr`, not `verifying`: reject it
+the same way, and one that tells anyone to push.
 
 A checklist item that says something was checked (a ticket's claims, a
 design's assumptions, its failure modes) holds only when the task shows what

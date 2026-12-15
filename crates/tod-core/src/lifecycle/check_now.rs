@@ -310,6 +310,7 @@ mod tests {
                     infra_failures: Vec::new(),
                     failed_jobs: Vec::new(),
                     checks_running: false,
+                    check_results: Vec::new(),
                     head_sha: None,
                     head_committed_at: None,
                     draft: true,

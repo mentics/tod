@@ -74,23 +74,28 @@ Work in this order:
 
 ### An obligation that acts in the wrong phase is yours to fix
 
-An obligation marked `acts_in=design`, `acts_in=merged` or `acts_in=released`
-is not yours to rule on here: leave it with no verdict (the app does not ask
-for one); `merged` and `released` ones are verified in that phase. Do not ask
+An obligation marked `acts_in=design`, `acts_in=pr`, `acts_in=merged` or
+`acts_in=released` is not yours to rule on here: leave it with no verdict (the
+app does not ask for one); the app verifies a `pr` one from the pull request's
+checks, and `merged` and `released` ones are verified in that phase. Do not ask
 the user about it.
 
 While you work you may find an obligation that only a later phase can show
-true, however it is marked (usually `active`, or wrongly `design`): it is
-about production after the release, or about data after a step that runs on
-production ("after rollout, a query over `integration_status` shows...",
-"after the cleanup runs on prod, a query finds zero..."), and nothing in this
-checkout can exercise it. That is a **phase mistake in the app's own data, not a
+true, however it is marked (usually `active` or `verifying`, or wrongly
+`design`): it needs CI results for a head you may not push (the branch has a
+pull request, and only the PR agent pushes to it: "the x86_64 and aarch64 CI
+jobs pass for the pushed head"), or it is about production after the release,
+or about data after a step that runs on production ("after rollout, a query
+over `integration_status` shows...", "after the cleanup runs on prod, a query
+finds zero..."), and nothing in this checkout can exercise it. That is a **phase mistake in the app's own data, not a
 question for the user and not a failure of the work**. Fix it yourself and
 carry on:
 
-1. Move it: `obligations update <id> --acts-in released --reason <TEXT>` (a
-   run or measurement against production data or the live system) or
-   `--acts-in merged` (must be in place before the deploy). The reason is
+1. Move it: `obligations update <id> --acts-in pr --reason <TEXT>` (CI
+   results on a head this session may not push; the app checks them from
+   the pull request), `--acts-in released` (a run or measurement against
+   production data or the live system) or `--acts-in merged` (must be in
+   place before the deploy). The reason is
    required: why nothing in this checkout can show it true. Reading the live
    system or production data with this branch's code is something this
    checkout can do, so an obligation about that is checked here, never moved. The app allows
@@ -103,11 +108,13 @@ carry on:
    stay (the task has been back through implementation since, e.g. it failed
    because the code was missing) does not block the move: move it, and say in
    your notes that you did and why. Never ask the user to approve it.
-2. Give it a plan step of that phase if none satisfies it: `plan add
-   --phase <same phase> --satisfies <id>`, an action the phase takes (run the
-   cleanup asset on production, take the measurement), never a check.
+2. For `merged` or `released`, give it a plan step of that phase if none
+   satisfies it: `plan add
+   --phase <same phase> --satisfies <id>`, an action
+   the phase takes (run the cleanup asset on production, take the
+   measurement), never a check. A `pr` one needs no plan step.
 3. Give it no verdict now and go on with the rest. Never `failed` (the work
-   is not at fault) and never `verified` on a proxy (the code reads right, a
+   is not at fault; "no CI run exists for this head" is not a failure) and never `verified` on a proxy (the code reads right, a
    staging query). Never `decisions ask` for this.
 
 Ask the user only when the choice is a real one: the obligation's own wording

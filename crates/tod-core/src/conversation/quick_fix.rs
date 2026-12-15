@@ -15,9 +15,12 @@
 //! The row records the attempt and its outcome, per check, so how often each
 //! check's quick fixes fail can be measured.
 //!
-//! Nothing in the reply is parsed. After each turn tod runs only that check
-//! again ([`crate::checks::run_one`]): green is success, and the loop stops
-//! after `lifecycle.quick_fix_turns` turns (3 by default) or when nothing
+//! Nothing in the reply is parsed. After each turn tod runs that check again
+//! and, when it passes, the phase's other checks that were not already failing
+//! ([`crate::checks::run_after_quick_fix`]): success is the check green with
+//! none of the others broken. A change that passes the check by breaking
+//! another goes back to the same session with what it broke, and the loop
+//! stops after `lifecycle.quick_fix_turns` turns (3 by default) or when nothing
 //! changed. A failing CI check has no command to run here, so its session
 //! takes one turn and its outcome is read from the pull request afterwards.
 
@@ -225,6 +228,16 @@ pub fn opening_for(fleet: &FleetStore, media: &crate::media::MediaPaths, data_ro
     build_message(media, &QUICK_FIX, None, &ctx, "")
 }
 
+/// The checks a quick fix broke, each with the end of its output.
+pub fn render_broke(broke: &[tod_store::check_runs::CheckRun]) -> String {
+    let mut out = String::new();
+    for run in broke {
+        let dir = if run.dir.is_empty() { String::new() } else { format!(" (in `{}`)", run.dir) };
+        out.push_str(&format!("**{}**: `{}`{dir} now fails. The end of its output:\n\n```\n{}\n```\n\n", crate::checks::run_name(run), run.command, run.output.trim()));
+    }
+    out
+}
+
 impl Protocol for QuickFixProtocol {
     fn kind(&self) -> ProtocolKind {
         ProtocolKind::QuickFix
@@ -315,17 +328,28 @@ impl Protocol for QuickFixProtocol {
         let cwd = self.cwd(env)?;
         let files_now = crate::checks::fingerprint(&cwd)?;
         let mut still = String::new();
+        let mut broke_names: Vec<String> = Vec::new();
         if files_now == fix.fingerprint {
             still.push_str("You changed nothing since the check last failed, so it was not run again.\n\n");
         } else {
             let (dir, command) = dir_and_command(&fix);
-            let run = crate::checks::run_one(env.fleet, fix.node_id, &fix.phase, &dir, &command)?;
+            let after = crate::checks::run_after_quick_fix(env.fleet, fix.node_id, &fix.phase, &dir, &command, fix.started_at)?;
+            let run = after.target.clone();
             fix.fingerprint = files_now;
             match run.verdict {
-                Verdict::Passed | Verdict::Skipped => {
+                Verdict::Passed | Verdict::Skipped if after.clean() => {
                     fix.finish(OUTCOME_SUCCEEDED);
                     save(env.fleet, &fix)?;
                     return Ok(Next::Done(Stop::Complete));
+                }
+                Verdict::Passed | Verdict::Skipped => {
+                    let broke = render_broke(&after.broke);
+                    broke_names = after.broke.iter().map(crate::checks::run_name).collect();
+                    still.push_str(&format!(
+                        "The check passes now, but your change made other checks of this project fail. A fix that \
+                         breaks another check is not a fix: find a change that satisfies all of them, doing what the \
+                         failing check asks rather than getting around it.\n\n{broke}"
+                    ));
                 }
                 Verdict::Broken => {
                     fix.finish(OUTCOME_ESCALATED);
@@ -342,12 +366,23 @@ impl Protocol for QuickFixProtocol {
         }
         if fix.turns >= limit || !turn.progressed {
             fix.finish(OUTCOME_ESCALATED);
+            if !broke_names.is_empty() {
+                // The Fix session is handed both: the check, and what passing it this way broke.
+                fix.notes = format!(
+                    "{}\n\ntod: {} passed with this change, but the change made {} fail, so it is not a fix.",
+                    fix.notes.trim(),
+                    fix.check_name,
+                    broke_names.join(", ")
+                )
+                .trim()
+                .to_string();
+            }
             save(env.fleet, &fix)?;
             return Ok(Next::Done(Stop::HandBack("the quick fix did not make the check pass".to_string())));
         }
         save(env.fleet, &fix)?;
         Ok(Next::Continue {
-            message: format!("{still}Make the next most likely change and run the check again. Edit files and nothing else."),
+            message: format!("{still}Make the next most likely change and run the checks again. Edit files and nothing else."),
             reason: "the check still fails".to_string(),
         })
     }

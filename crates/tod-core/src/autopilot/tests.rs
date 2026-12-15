@@ -2826,6 +2826,7 @@ fn a_pr_draft_wake_leaves_running_checks_to_the_babysitter() {
         infra_failures: Vec::new(),
         failed_jobs: Vec::new(),
         checks_running: false,
+        check_results: Vec::new(),
         head_sha: None,
         head_committed_at: None,
         draft: true,
@@ -2879,6 +2880,7 @@ fn check_now_in_pr_draft_waits_for_the_draft_to_be_ready_and_reviewed() {
         infra_failures: Vec::new(),
         failed_jobs: Vec::new(),
         checks_running: false,
+        check_results: Vec::new(),
         head_sha: None,
         head_committed_at: None,
         draft: true,
@@ -3105,6 +3107,7 @@ fn check_now_in_pr_draft_sends_new_changes_requested_to_the_agent_even_on_a_draf
         infra_failures: Vec::new(),
         failed_jobs: Vec::new(),
         checks_running: false,
+        check_results: Vec::new(),
         head_sha: None,
         head_committed_at: Some("2026-01-01T09:00:00Z".into()),
         draft: true,
@@ -3163,6 +3166,7 @@ fn check_now_in_pr_draft_clears_a_leftover_review_wait_and_ignores_a_bot_reviewe
         infra_failures: Vec::new(),
         failed_jobs: Vec::new(),
         checks_running: false,
+        check_results: Vec::new(),
         head_sha: None,
         head_committed_at: None,
         draft: false,
@@ -4018,6 +4022,82 @@ fn a_quick_fix_that_makes_the_check_pass_needs_no_fix_turn() {
     // The quick fix was given the one failure, not the node's obligations.
     let opening = openings(&fx, ProtocolKind::QuickFix).into_iter().next().expect("a quick fix opening").1;
     assert!(opening.contains("ok.txt is missing"), "{opening}");
+}
+
+#[test]
+fn a_quick_fix_that_passes_its_check_by_breaking_another_is_not_a_fix() {
+    // Two checks that pull against each other, as a line limit and a formatter
+    // do: squeezing a.txt passes `short` and fails `formatted`. The quick fix is
+    // told what it broke, and when it cannot do better, Fix gets both checks in
+    // the same round instead of the next round trading one for the other.
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let workspace = with_check(&fx, "review", "short", "true");
+    let short = "test \"$(cat a.txt)\" != long || { echo 'a.txt is too long'; exit 1; }";
+    let formatted = "test \"$(cat a.txt)\" != squeezed || { echo 'a.txt is not formatted'; exit 1; }";
+    fx.fleet
+        .enqueue_outline(OutlineMutation::SetNodeLifecycleChecks {
+            node_id: fx.node,
+            checks: [(
+                "review".to_string(),
+                vec![
+                    tod_store::lifecycle_config::Check { label: "short".into(), command: short.into(), ..Default::default() },
+                    tod_store::lifecycle_config::Check { label: "formatted".into(), command: formatted.into(), ..Default::default() },
+                ],
+            )]
+            .into(),
+        })
+        .unwrap();
+    fx.fleet.writer().flush().unwrap();
+    std::fs::write(workspace.join("a.txt"), "long").unwrap();
+    let mut agent = FakeAgent::new(&fx.fleet);
+    agent.quick_fix_writes = Some((workspace.join("a.txt"), "squeezed".into()));
+    agent.fix_writes = Some((workspace.join("a.txt"), "split".into()));
+    let mut pilot = autopilot(&fx, Budget::default());
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    assert_eq!(outcome, Outcome::Done, "{:#?}", pilot.state().steps);
+    let rows = quick_fixes_of(&fx);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].outcome, tod_store::quick_fixes::OUTCOME_ESCALATED, "passing `short` by breaking `formatted` is no success");
+    assert!(rows[0].notes.contains("made formatted fail"), "{}", rows[0].notes);
+    // The quick fix was told, in its own session, what its change broke.
+    let quick = fx
+        .fleet
+        .read(|conn| tod_store::conversation::ConversationRepo::new(conn).latest_for_focus_with_protocol(Focus::Node(fx.node), ProtocolKind::QuickFix))
+        .unwrap()
+        .expect("a quick fix session");
+    let turns = fx.fleet.read(|conn| tod_store::conversation::ConversationRepo::new(conn).turns(quick.id)).unwrap();
+    assert!(turns.iter().any(|t| t.body.contains("made other checks of this project fail") && t.body.contains("a.txt is not formatted")), "{turns:#?}");
+    // One Fix round, given both checks.
+    let steps = &pilot.state().steps;
+    assert_eq!(steps.iter().filter(|s| s.step == "fix_checks").count(), 1, "{steps:#?}");
+    let fixes = openings(&fx, ProtocolKind::Fix);
+    assert!(fixes.iter().any(|(_, o)| o.contains("Check `short` fails") && o.contains("Check `formatted` fails")), "{fixes:?}");
+}
+
+#[test]
+fn the_stop_for_checks_that_do_not_converge_says_what_each_round_did() {
+    let failed = tod_store::check_runs::CheckRun {
+        node_id: uuid::Uuid::nil(),
+        phase: "review".into(),
+        dir: String::new(),
+        command: "a".into(),
+        label: "ratchet".into(),
+        fingerprint: String::new(),
+        verdict: tod_store::check_runs::Verdict::Failed,
+        output: String::new(),
+        ran_at: 0,
+        tree_key: String::new(),
+    };
+    let broken = tod_store::check_runs::CheckRun { command: "b".into(), label: "ruff".into(), ..failed.clone() };
+    assert_eq!(describe_check_round(&[&failed], &[]), "a quick fix made ratchet pass");
+    assert_eq!(
+        describe_check_round(&[&failed], &[failed.clone(), broken.clone()]),
+        "the Fix agent was sent ratchet, ruff (broken by a quick fix)"
+    );
+    let text = NeedsHuman::ChecksNotConverging { rounds: 2, failing: vec!["ruff".into()], attempts: vec!["1: a quick fix made ratchet pass".into()] }
+        .describe();
+    assert!(text.contains("What each round did: 1: a quick fix made ratchet pass."), "{text}");
 }
 
 fn review_findings_of(fx: &Fixture) -> Vec<tod_store::review::ReviewFinding> {

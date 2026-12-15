@@ -8,9 +8,14 @@ of its output, the part of the branch's change that touches the files the
 output names, and the commands the project usually runs.
 
 - Make the smallest change in your working directory that makes the check
-  pass. Edit files there and nothing else.
-- Run the check's command yourself to see it pass. Run it from the directory
-  given, and run only it: the app runs it again afterwards, and nothing else.
+  pass by doing what it asks. Edit files there and nothing else. Getting
+  around a check is not a fix: deleting blank lines or comments to get under a
+  size limit, skipping a test, loosening an assertion, silencing a warning.
+  When the check asks for a split or a simplification, make it.
+- Run the check's command yourself to see it pass, from the directory given.
+  Then run the project's other usual commands that cover the files you
+  touched (listed below): the app runs them all afterwards, and a change that
+  passes this check by making another fail is not accepted.
 - You have a few turns. If the first change does not do it, read the output
   again and try the next most likely cause.
 - Do not touch the task's requirements, constraints or plan, do not ask the

@@ -394,6 +394,30 @@ impl AutopilotState {
     }
 }
 
+/// One line on what a check round did, for
+/// [`NeedsHuman::ChecksNotConverging`]: which failing checks a quick fix made
+/// pass, and what went on to the Fix agent (marking the checks that passed
+/// when the round began, which a quick fix broke).
+fn describe_check_round(failed: &[&tod_store::check_runs::CheckRun], still: &[tod_store::check_runs::CheckRun]) -> String {
+    let same = |a: &tod_store::check_runs::CheckRun, b: &tod_store::check_runs::CheckRun| a.dir == b.dir && a.command == b.command;
+    let passed: Vec<String> = failed.iter().filter(|f| !still.iter().any(|s| same(f, s))).map(|f| crate::checks::run_name(f)).collect();
+    let to_fix: Vec<String> = still
+        .iter()
+        .map(|s| {
+            let name = crate::checks::run_name(s);
+            if failed.iter().any(|f| same(f, s)) { name } else { format!("{name} (broken by a quick fix)") }
+        })
+        .collect();
+    let mut parts = Vec::new();
+    if !passed.is_empty() {
+        parts.push(format!("a quick fix made {} pass", passed.join(", ")));
+    }
+    if !to_fix.is_empty() {
+        parts.push(format!("the Fix agent was sent {}", to_fix.join(", ")));
+    }
+    if parts.is_empty() { "nothing was sent".to_string() } else { parts.join(", and ") }
+}
+
 /// What [`Autopilot::checks_round`] decided.
 enum ChecksStep {
     /// Nothing configured, or everything passes: carry on with the phase.
@@ -460,9 +484,15 @@ pub enum NeedsHuman {
     /// A phase's check could not run at all (command or directory missing, a
     /// timeout, the sandbox failing): nothing an agent can fix.
     CheckBroken { check: String, why: String },
-    /// The phase's checks went to the fix agent as many rounds as the review
-    /// round limit allows and still fail.
-    ChecksNotConverging { rounds: u32, failing: Vec<String> },
+    /// The phase's checks went to a quick fix or the fix agent as many rounds
+    /// as the review round limit allows and still fail. `attempts` says what
+    /// each round did.
+    ChecksNotConverging {
+        rounds: u32,
+        failing: Vec<String>,
+        #[serde(default)]
+        attempts: Vec<String>,
+    },
     /// The fix agent was sent the failing checks and left the files as they
     /// were, so sending them again would not help. `said` is the last thing
     /// the fix (or quick fix) agent said, or the error that ended its turn:
@@ -591,11 +621,14 @@ impl NeedsHuman {
                 "the check `{check}` could not run: {why}. Fix the command in the lifecycle config \
                  (or what it needs), then run again"
             ),
-            Self::ChecksNotConverging { rounds, failing } => format!(
-                "the checks went to the fix agent {rounds} times and still fail ({}). Look at their output \
-                 and the fix transcripts, then run again for a fresh set of rounds",
-                failing.join("; ")
-            ),
+            Self::ChecksNotConverging { rounds, failing, attempts } => {
+                let attempts = if attempts.is_empty() { String::new() } else { format!(" What each round did: {}.", attempts.join("; ")) };
+                format!(
+                    "the checks were worked on {rounds} rounds and still fail ({}).{attempts} Look at their output \
+                     and the fix transcripts, then run again for a fresh set of rounds",
+                    failing.join("; ")
+                )
+            }
             Self::ChecksUnfixed { failing, said } => {
                 let said = said.trim();
                 let said = if said.is_empty() {
@@ -987,6 +1020,7 @@ impl Autopilot {
         loops.check_rounds = 0;
         loops.checks_sent = None;
         loops.quick_fix_tried.clear();
+        loops.check_attempts.clear();
         loops.pr_rounds = 0;
         loops.pr_unchanged = 0;
         loops.pr_housekeeping_rounds = 0;
@@ -1640,10 +1674,12 @@ impl Autopilot {
             if self.state.loops.check_rounds != 0
                 || self.state.loops.checks_sent.is_some()
                 || !self.state.loops.quick_fix_tried.is_empty()
+                || !self.state.loops.check_attempts.is_empty()
             {
                 self.state.loops.check_rounds = 0;
                 self.state.loops.checks_sent = None;
                 self.state.loops.quick_fix_tried.clear();
+                self.state.loops.check_attempts.clear();
                 self.save()?;
             }
             return Ok(ChecksStep::Proceed);
@@ -1671,7 +1707,11 @@ impl Autopilot {
             .max(1);
         if self.state.loops.check_rounds >= limit {
             return Ok(ChecksStep::Stop(Outcome::NeedsHuman {
-                reason: NeedsHuman::ChecksNotConverging { rounds: self.state.loops.check_rounds, failing },
+                reason: NeedsHuman::ChecksNotConverging {
+                    rounds: self.state.loops.check_rounds,
+                    failing,
+                    attempts: self.state.loops.check_attempts.clone(),
+                },
             }));
         }
         // A phase agent's state has no fix protocol: its failing gate runs the
@@ -1694,10 +1734,13 @@ impl Autopilot {
         };
         self.state.loops.check_rounds += 1;
         self.state.loops.checks_sent = Some(round.fingerprint.clone());
+        let attempt = describe_check_round(&failed, &quick.still_failing);
+        self.state.loops.check_attempts.push(format!("{}: {attempt}", self.state.loops.check_rounds));
         self.save()?;
         if quick.still_failing.is_empty() {
-            // The quick fix's commit gets one cheap reviewer in `pr_draft`; no
-            // Fix turn and no review round follow.
+            // The quick fix's commit gets one cheap reviewer (pushed by tod when
+            // clean in `pr_draft`); no Fix turn and no review round follow
+            // unless it records a finding.
             if let Some(outcome) = self.small_review_and_push(fleet, agent, hook, lifecycle)? {
                 return Ok(ChecksStep::Stop(outcome));
             }
@@ -2566,6 +2609,11 @@ impl Autopilot {
             }
             self.note_fallbacks(fleet, &live, phase_key)?;
             note_draft_skipped(fleet, node, &live, phase_key)?;
+            // An obligation only the pull request's CI can show true is
+            // verified by tod, with no agent, once a head is all green
+            // (`crate::ci_obligations`); the gate's `ci-obligations` reads the
+            // same checks.
+            crate::ci_obligations::record_verdicts(fleet, node, &live, phase_key)?;
             // Nothing reaches the pull request unreviewed (`crate::pr_pushes`):
             // a head pushed outside any turn is recorded, commits on the branch
             // that nobody pushed are reviewed before they are, and a head that

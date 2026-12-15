@@ -489,6 +489,17 @@ pub const GATE_CRITERIA: &[GateCriterionSeed] = &[
         label: "Review bot scores meet the threshold?",
         sort_order: 5,
     },
+    // pr_review → approved — app-checked: obligations that act in `pr` are
+    // shown by the pull request's CI on its current head
+    // (`tod_core::ci_obligations`).
+    GateCriterionSeed {
+        id_str: "a1000006-0006-4006-8006-00000000000f",
+        from_state: "pr_review",
+        to_state: "approved",
+        slug: crate::outline::repos::gate::PR_APPROVED_CI_OBLIGATIONS_SLUG,
+        label: "Every check green on the current head, for obligations that act in pr?",
+        sort_order: 6,
+    },
     // approved → merged — app-checked: the PR has actually been merged.
     // `tod_core::gate::pr_merged_outcome`.
     GateCriterionSeed {

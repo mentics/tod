@@ -1524,7 +1524,7 @@ fn parse_obligation_acts_in(acts_in: &str) -> Result<&'static str> {
         .find(|a| **a == acts_in)
         .copied()
         .with_context(|| {
-            format!("unknown acts_in `{acts_in}` (expected design|active|verifying|merged|released)")
+            format!("unknown acts_in `{acts_in}` (expected design|active|verifying|pr|merged|released)")
         })
 }
 

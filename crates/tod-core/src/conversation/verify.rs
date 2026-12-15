@@ -135,6 +135,10 @@ impl Protocol for VerificationProtocol {
             message.separator("\n\n");
             message.dynamic("evidence_fixes", &section);
         }
+        if let Some(section) = not_on_pull_request_section(fleet, node_id, &cwd) {
+            message.separator("\n\n");
+            message.dynamic("not_on_pull_request", &section);
+        }
         super::implement::with_sent_back(fleet, node_id, message)
     }
 
@@ -448,6 +452,44 @@ impl Owed<'_> {
 
 /// The evidence evaluator's rejection, for verification to answer: what it
 /// said is missing. `None` when no rejection stands.
+/// When the node's branch has a pull request and the checkout holds commits
+/// it does not have, say so: this session may not push them, so CI cannot
+/// run on this head here, and an obligation that needs CI results for it acts
+/// in `pr`. `None` when there is nothing to say. A failed read is logged and
+/// said, never left out silently.
+fn not_on_pull_request_section(fleet: &FleetStore, node_id: Uuid, cwd: &Workdir) -> Option<String> {
+    let found = fleet
+        .read(|conn| Ok(tod_store::github::NodePrRepo::new(conn).read(node_id)?.prs))
+        .and_then(|prs| if prs.is_empty() { Ok(Vec::new()) } else { crate::pr_pushes::not_on_pull_request(cwd, &prs) });
+    match found {
+        Ok(found) => render_not_on_pull_request(&found),
+        Err(err) => {
+            tracing::error!(%node_id, "could not tell whether the checkout holds commits its pull request lacks: {err:#}");
+            Some(format!(
+                "## Commits not on the pull request\n\n(Could not tell whether this checkout holds commits \
+                 its pull request lacks: {err:#}.)"
+            ))
+        }
+    }
+}
+
+fn render_not_on_pull_request(found: &[(String, String, usize)]) -> Option<String> {
+    if found.is_empty() {
+        return None;
+    }
+    let mut out = String::from("## Commits not on the pull request\n\n");
+    for (pr, branch, n) in found {
+        out.push_str(&format!("- `{branch}` has {} that {pr} does not have.\n", count(*n, "local commit")));
+    }
+    out.push_str(
+        "\nOnly the PR agent pushes a branch that has a pull request; this session may not push \
+         these commits, so CI cannot run on this head here. An obligation that needs CI results \
+         for this head belongs to `pr`, where tod checks it from the pull request's checks: move \
+         it there, and never record it `failed`.",
+    );
+    Some(out)
+}
+
 fn evidence_fixes_section(fixes: &[String]) -> Option<String> {
     if fixes.is_empty() {
         return None;
@@ -922,6 +964,16 @@ mod tests {
     fn a_post_merge_step_is_not_owed_by_verification() {
         use tod_store::outline::repos::plan_steps::due_by;
         assert!(!due_by("merged", VERIFYING));
+        assert!(!due_by("pr", VERIFYING), "an obligation that acts in pr is tod's, from the checks");
         assert!(due_by("verifying", VERIFYING));
     }
+
+    #[test]
+    fn commits_the_pull_request_lacks_are_said_only_when_there_are_some() {
+        assert_eq!(render_not_on_pull_request(&[]), None);
+        let text = render_not_on_pull_request(&[("o/r#1".into(), "task/x".into(), 2)]).unwrap();
+        assert!(text.contains("`task/x` has 2 local commits that o/r#1 does not have"), "{text}");
+        assert!(text.contains("may not push") && text.contains("belongs to `pr`"), "{text}");
+    }
+
 }

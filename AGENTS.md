@@ -241,11 +241,15 @@ configured fixer fails or is absent and before Fix, a failing check of tod's own
 (`Autopilot::quick_fix_checks`) or a failing CI check in `pr_draft`/`pr_review`
 (`run_ci_quick_fixes`) gets one narrow Haiku/low session (lifecycle config key
 `quick_fix`; `lifecycle.quick_fix_turns` turns, default 3) given only that
-failure; tod reruns only that check (`checks::run_one`) and on green there is no
-Fix and no new review round. Otherwise the check goes to Fix with the quick
+failure; tod reruns that check and, when it passes, the phase's other checks
+that were passing (`checks::run_after_quick_fix`): green with nothing broken
+means no Fix and no new review round. Passing by breaking another check is no
+fix: the session is told and tries again, and on escalation Fix gets both
+checks in the same round. Otherwise the check goes to Fix with the quick
 fix's notes. Each attempt is recorded per check; `Check::skip_quick_fix` and
-`pr_readiness.skip_quick_fix` skip it. In `pr_draft` the commit gets a small
-review (`small_review`, Haiku/low, diff only); clean, tod pushes it and records
+`pr_readiness.skip_quick_fix` skip it. In every phase the commit gets a small
+review (`small_review`, Haiku/low, diff only, which looks for a check passed
+without doing what it asks); in `pr_draft`, clean, tod pushes it and records
 it as a mechanical head (`pr_pushes::record_small_reviewed`).
 
 **PR babysitter** (`doc/lifecycle/pr-readiness.md`). In `pr` the PR agent
@@ -585,7 +589,10 @@ It loops until every own obligation and every plan step is `verified` or
 `failed`, every failed obligation has a `failed` step to carry it back to
 implementation, and a test run is recorded; it replaces the old `verifying`
 on-entry turn. The `verifying` → `review` gate app-checks both
-(`obligations-verified`, `plan-steps-verified`). The `learn` phase agent is
+(`obligations-verified`, `plan-steps-verified`). An obligation that acts in
+`pr` (only the pull request's CI on its head can show it) is never
+verification's: tod verifies it from the PR's checks, and
+`pr-approved.ci-obligations` gates on them (`tod_core::ci_obligations`). The `learn` phase agent is
 given the node's work history (`node_context::render_work_history`: failed
 verdicts and steps, review findings, failed gate criteria, conversation
 counts), since the final state alone reads as a clean run. `review.rs` is the code review
