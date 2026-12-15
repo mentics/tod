@@ -63,6 +63,31 @@ impl Autopilot {
                 still.push((*run).clone());
             }
         }
+        if !still.is_empty() {
+            // A quick fix that passed its own check by breaking another left that
+            // one failing (recorded by `checks::run_after_quick_fix`): Fix gets it
+            // too, in this round, with the check it was traded for, rather than a
+            // round later on its own where the next fix trades it back.
+            let key = crate::checks::phase_key(lifecycle).unwrap_or(lifecycle).to_string();
+            let latest = fleet.read(|conn| {
+                let repo = tod_store::check_runs::CheckRunRepo::new(conn);
+                let mut out = Vec::new();
+                for check in &configured {
+                    let dir = check.dir.trim().trim_matches('/');
+                    let dir = if dir == "." { "" } else { dir };
+                    if let Some(run) = repo.latest(node, &key, dir, &check.command)? {
+                        out.push(run);
+                    }
+                }
+                Ok(out)
+            })?;
+            for run in latest {
+                let sent = still.iter().any(|r| r.dir == run.dir && r.command == run.command);
+                if run.verdict == tod_store::check_runs::Verdict::Failed && !sent {
+                    still.push(run);
+                }
+            }
+        }
         Ok(Ok(QuickFixed { still_failing: still, notes }))
     }
 
@@ -123,7 +148,7 @@ impl Autopilot {
                 fix.finish(OUTCOME_ESCALATED);
             } else {
                 let seen: Vec<&crate::pr_readiness::LivePr> =
-                    live.iter().filter(|p| p.assessment.head_sha.as_deref() == Some(fix.head.as_str())).collect();
+                    live.iter().filter(|p| p.assessment.head_sha.as_deref().is_some_and(|sha| fix.heads().any(|h| h == sha))).collect();
                 if seen.is_empty() || seen.iter().any(|p| p.assessment.checks_running) {
                     continue;
                 }
@@ -212,13 +237,16 @@ impl Autopilot {
     }
 
     /// The small-change review (`doc/requests/design.md` 4.2, last paragraph)
-    /// of the commit the latest quick fix made, in `pr_draft` only: one cheap
-    /// reviewer reads the diff. Clean, tod pushes the commit itself and records
-    /// its head as reviewed (`crate::pr_pushes::record_small_reviewed`), so
-    /// no review round is owed. A finding leaves the commit unpushed, where its
-    /// unpushed state hands it to the full review
-    /// (`crate::pr_pushes::held_for`), the findings staying open on the node.
-    /// Outside `pr_draft` nothing is reviewed here and nothing pushed.
+    /// of the commit the latest quick fix made, in every phase: one cheap
+    /// reviewer reads the diff, since a check can be passed without doing what
+    /// it asks (blank lines deleted to get under a line limit) and nothing else
+    /// would read the commit before the next full review. Its findings stay
+    /// open on the node, where the Review/Fix loop takes them. In `pr_draft`
+    /// with a pull request, a clean review has tod push the commit itself and
+    /// record its head as reviewed (`crate::pr_pushes::record_small_reviewed`),
+    /// so no review round is owed; a finding leaves the commit unpushed, where
+    /// its unpushed state hands it to the full review
+    /// (`crate::pr_pushes::held_for`). Outside `pr_draft` nothing is pushed.
     pub(super) fn small_review_and_push<A: AgentAccess + ?Sized, H: StepHook + ?Sized>(
         &mut self,
         fleet: &FleetStore,
@@ -227,9 +255,6 @@ impl Autopilot {
         lifecycle: &str,
     ) -> Result<Option<Outcome>> {
         use crate::conversation::small_review;
-        if lifecycle != crate::pr_draft_review::STATE {
-            return Ok(None);
-        }
         let node = self.node;
         let Some(fix) = small_review::reviewed_fix(fleet, node)? else { return Ok(None) };
         let reviewed = fleet.read(|conn| {
@@ -239,10 +264,6 @@ impl Autopilot {
                 .any(|c| c.protocol == ProtocolKind::SmallReview && c.created_at >= fix.started_at))
         })?;
         if reviewed {
-            return Ok(None);
-        }
-        let prs = fleet.read(|conn| tod_store::github::NodePrRepo::new(conn).read(node))?.prs;
-        if prs.is_empty() {
             return Ok(None);
         }
         hook.working_on("a small review of the quick fix");
@@ -256,10 +277,13 @@ impl Autopilot {
             })?
             .context("the small review left no conversation")?;
         let findings = small_review::findings_of(fleet, node, review.id)?;
-        let title = if findings.is_empty() {
-            "The small review of the quick fix found nothing: tod pushes it".to_string()
-        } else {
-            format!("The small review of the quick fix found {} problem(s): the full review takes the commit", findings.len())
+        let pushes = lifecycle == crate::pr_draft_review::STATE;
+        let prs = if pushes { fleet.read(|conn| tod_store::github::NodePrRepo::new(conn).read(node))?.prs } else { Vec::new() };
+        let title = match (findings.is_empty(), prs.is_empty()) {
+            (true, false) => "The small review of the quick fix found nothing: tod pushes it".to_string(),
+            (true, true) => "The small review of the quick fix found nothing".to_string(),
+            (false, false) => format!("The small review of the quick fix found {} problem(s): the full review takes the commit", findings.len()),
+            (false, true) => format!("The small review of the quick fix found {} problem(s): they go to Fix", findings.len()),
         };
         let entry = tod_store::node_timeline::TimelineEntry::new(
             node,
@@ -271,7 +295,7 @@ impl Autopilot {
         );
         fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(entry)))?;
         fleet.writer().flush()?;
-        if !findings.is_empty() {
+        if !findings.is_empty() || prs.is_empty() {
             return Ok(None);
         }
         let cwd = tod_store::fleet::provision::resolve_launch_cwd(fleet, &node.to_string())
@@ -472,7 +496,7 @@ impl Autopilot {
         if why.is_empty() {
             done.finish(tod_store::quick_fixes::OUTCOME_SUCCEEDED);
             crate::conversation::quick_fix::save(fleet, &done)?;
-            let response = format!("Quick fix {}; the small review found nothing", &done.head[..done.head.len().min(8)]);
+            let response = format!("Quick fix {}; the small review found nothing", done.heads().map(|h| &h[..h.len().min(8)]).collect::<Vec<_>>().join(", "));
             for finding in &findings {
                 fleet.interview(
                     "autopilot",

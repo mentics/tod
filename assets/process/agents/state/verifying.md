@@ -1,6 +1,6 @@
 # State: `verifying`
 
-**Gate:** `verifying` → `review`. The app checks it: every obligation and every `active` and `verifying` plan step is `verified`, and a test run is recorded. An obligation that acts in `merged` or `released`, or that only such a step delivers, is verified in that phase, not here. One that acts in `design` is not ruled on directly: the design obligations that refine it are.
+**Gate:** `verifying` → `review`. The app checks it: every obligation and every `active` and `verifying` plan step is `verified`, and a test run is recorded. An obligation that acts in `merged` or `released`, or that only such a step delivers, is verified in that phase, not here; one that acts in `pr` is verified by tod from the pull request's checks. One that acts in `design` is not ruled on directly: the design obligations that refine it are.
 
 ## First
 
@@ -11,8 +11,8 @@ This runs as the task's verification conversation, which the runner starts.
 3. **Verify every obligation and record the verdict on the obligation itself**, through the `verdicts` noun, with the evidence. The plan exists to satisfy the obligations, so they — not the steps — are what verification rules on: a plan whose every step checks out can still add up to work that does not run.
    - Exercise each obligation (success criteria when present, otherwise the measurable statement) end to end in the running work, the way its user would meet it. Code reading and unit tests are not evidence that a requirement holds.
    - **Against the real system.** An obligation about an external API is shown against the real API; one about production data the change reads, against production, read-only; one about data the change writes, against a local database seeded with crafted data covering each case plus a read-only dry run on production; a query on a large table, with EXPLAIN on production. A change to how existing work is done is replayed on a sample of real items that succeed today and that fail, old code against new: one that worked before and fails after is a `failed` verdict.
-   - **Missing access is a request, never a skip.** A credential or access you lack is asked of the user (`access` reason) and holds that verdict. It is never a reason to move a check to `merged` or `released`, and never a `verified` on the strength of the code.
-   - Holds: `verified`, with what you ran and saw. Does not hold, or could not be exercised: `failed`, with the same.
+   - **Missing access is a request, never a skip.** A credential, data or access you lack is recorded `blocked` (`verdicts record --status blocked --needs ...`), which files the one `access` request and holds that obligation; it is never `failed`. It is never a reason to move a check to `merged` or `released`, and never a `verified` on the strength of the code.
+   - Holds: `verified`, with what you ran and saw. Does not hold: `failed`, with the same. Could not be exercised here for want of access, data or a live system: `blocked`, never `failed`.
    - Do the same for each inherited constraint that applies to this work.
 4. **Then verify every plan step and record the verdict on the step itself**, through the `plan` noun — this is how verification's findings get back to implementation, so a finding that is only in your reply is lost:
    - Check each step that is not already `verified` against what it says and every obligation it `--satisfies`, by running it. A step whose obligation failed because of it is `failed`.
@@ -37,7 +37,7 @@ Re-exercise in **running context** as needed for the full sweep (prefer automate
 
 ### An obligation in the wrong phase
 
-An obligation that acts in `merged`, `released` or `design` is not ruled on here. If one that does not act there is really about production after the release (a measurement after rollout, a query over production data after a cleanup run), move it yourself with `obligations update --acts-in released --reason <why nothing here can show it true>` (or `merged`; only this task's own obligations, never one with a `failed` verdict or a `failed` step; the app lets verification make this one change to an obligation's text-free tag) and give it a plan step of that phase if none satisfies it. It is a phase mistake in the app's data: never a failure of the work, never a verdict on a proxy, never a question to the user.
+An obligation that acts in `pr`, `merged`, `released` or `design` is not ruled on here. If one that does not act there needs CI results on a head you may not push (the branch has a pull request: "the CI jobs pass for the pushed head"), move it yourself with `obligations update --acts-in pr --reason <why>`; it needs no plan step, and "no CI run for this head" is never a `failed` verdict. If it is really about production after the release (a measurement after rollout, a query over production data after a cleanup run), move it with `obligations update --acts-in released --reason <why nothing here can show it true>` (or `merged`) and give it a plan step of that phase if none satisfies it. Either move is for this task's own obligations only, never one with a `failed` verdict or a `failed` step from this stay; the app lets verification make this one change to an obligation's text-free tag. It is a phase mistake in the app's data: never a failure of the work, never a verdict on a proxy, never a question to the user.
 
 ### Test strategy
 

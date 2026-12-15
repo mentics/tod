@@ -7,6 +7,7 @@ requirement you checked but gave no verdict counts as unchecked.
 ```
 tod-cli --data-root <DATA_ROOT> verdicts list    [--node <NODE_UUID>] [--unchecked]
 tod-cli --data-root <DATA_ROOT> verdicts record  <OBLIGATION_ID> [--node <NODE_UUID>] --status verified|failed --evidence <TEXT> [--method live|local-data|static|unit] [--ran <TEXT>]
+tod-cli --data-root <DATA_ROOT> verdicts record  <OBLIGATION_ID> [--node <NODE_UUID>] --status blocked --needs <TEXT> --evidence <TEXT> [--command <TEXT>] [--after <TEXT>]
 tod-cli --data-root <DATA_ROOT> verdicts history [--node <NODE_UUID>]
 ```
 
@@ -35,6 +36,16 @@ seeded with crafted data), `static` (reading the code, a type check), or
 or query. The gate accepts `static` and `unit` only for an obligation marked
 code-only; a live one needs `live` or `local-data`. `list` and `history` show
 each verdict's method and what ran.
+
+`--status blocked` is for an obligation you cannot exercise in your
+environment: it needs access, data, a credential or a live system you do not
+have. It is not a verdict, and it is never `failed` (a failure sends the node
+back to implementation, which cannot supply what you lack). `--needs` says
+exactly what the user must supply, `--evidence` what you tried and the error
+you got, `--command` the exact command that would supply it, `--after` what
+you will check once it is there. The app files ONE `access` request for the node;
+obligations blocked on the same need share it. The obligation is held, not
+failed, until the user answers; verify everything else and end your turn.
 
 `history` lists every verdict the node's obligations have been given, oldest
 first — what failed along the way, and what it took to pass.

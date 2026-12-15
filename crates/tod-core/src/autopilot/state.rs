@@ -381,6 +381,12 @@ pub struct LoopCounters {
     /// (`doc/requests/design.md` section 5).
     #[serde(default)]
     pub quick_fix_tried: Vec<String>,
+    /// What each check round since the checks last all passed did, one line a
+    /// round (which quick fixes made which check pass, what went to the Fix
+    /// agent and which of it a quick fix broke), for the
+    /// [`crate::autopilot::NeedsHuman::ChecksNotConverging`] stop.
+    #[serde(default)]
+    pub check_attempts: Vec<String>,
     /// The untracked files the checkout held when the review round in
     /// progress started (`crate::review_leftovers`): what it holds beyond
     /// them when the round is done is what the round left. `None` outside a

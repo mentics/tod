@@ -22,7 +22,7 @@ Turn whatever the task says it is for into requirements-phase obligations: the c
 - **Code-only is set when you write it.** An obligation that no running work can exercise (the evidence is a record or a non-change: "recorded in the task details", "function X is not changed"; a pure function; a rename) is written with its code-only reason; otherwise verification will want live evidence it cannot have and will come back with a question. A dispute that asks whether an obligation of yours may be code-only is settled by marking it, or upheld with a note.
 - **Inherit, do not duplicate.** Record only task-specific requirements and exceptions. Never copy or paraphrase inherited obligations here.
 - Obligations are in effect as soon as they are written; never ask the user to confirm them.
-- Every obligation you write here is introduced in the requirements phase (`--phase requirements`). Leave where it acts as `active`, unless nothing has to be built for it: one that only needs checking acts in `verifying`, and one only the release can deliver acts in `merged` or `released`.
+- Every obligation you write here is introduced in the requirements phase (`--phase requirements`). Leave where it acts as `active`, unless nothing has to be built for it: one that only needs checking acts in `verifying`, one only the pull request's CI on its pushed head can show acts in `pr`, and one only the release can deliver acts in `merged` or `released`.
 - Anything about *how* it gets built stays a requirement as the user said it; design refines it.
 - Never invent product intent. A task with no stated purpose gets a question, not guessed requirements.
 

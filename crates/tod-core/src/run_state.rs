@@ -254,7 +254,9 @@ pub fn for_outcome(outcome: &Outcome, words: Words<'_>) -> Draft {
                 // thing: no decision stands behind it either (gap 164).
                 NeedsHuman::FailingCriteria { .. } | NeedsHuman::GateNotPassed { .. } => draft(Phase::Stopped, kind::GATE_FAILING, text, RESUMABLE_BY_YOU),
                 NeedsHuman::NoPlan => draft(Phase::Stopped, kind::NO_PLAN, text, RESUMABLE_BY_YOU),
-                NeedsHuman::EvaluationStuck { .. } | NeedsHuman::EvaluationNotConverging { .. } => {
+                NeedsHuman::EvaluationStuck { .. }
+                | NeedsHuman::EvaluationNotConverging { .. }
+                | NeedsHuman::ScopeGrowing { .. } => {
                     draft(Phase::Stopped, kind::EVALUATION_STUCK, text, RESUMABLE_BY_YOU)
                 }
                 NeedsHuman::PrBlocked { .. } => draft(Phase::Stopped, kind::PR_BLOCKED, text, RESUMABLE_BY_YOU),
@@ -428,6 +430,61 @@ pub fn failing_gate_nodes(fleet: &FleetStore) -> Result<Vec<Uuid>> {
             .filter(|r| r.reason_kind == kind::GATE_FAILING && r.writer == "local")
             .map(|r| r.node_id)
             .collect())
+    })
+}
+
+/// The nodes whose local run the user stopped or paused ([`kind::PAUSED`],
+/// [`kind::STOPPED_NOW`]) while they are in a state that waits on a pull
+/// request (`pr_draft`, `pr_review`, `approved`): the daemon looks at whether
+/// the pull request was merged outside tod, a fact it records with no agent
+/// (gap 212, `crate::lifecycle::settle_merged_prs`).
+pub fn paused_pr_nodes(fleet: &FleetStore) -> Result<Vec<Uuid>> {
+    fleet.read(|conn| {
+        let mut found = Vec::new();
+        for row in tod_store::run_state::list_stopped(conn)? {
+            if !matches!(row.reason_kind.as_str(), kind::PAUSED | kind::STOPPED_NOW) || row.writer != "local" {
+                continue;
+            }
+            let state = tod_store::phase::PhaseRepo::new(conn).current_state(row.node_id)?;
+            if matches!(state.as_deref(), Some("pr_draft" | "pr_review" | "approved")) {
+                found.push(row.node_id);
+            }
+        }
+        Ok(found)
+    })
+}
+
+/// How long a run's "waiting outside" row may stand with no pending wait under
+/// it before [`unserved_github_waits`] reports it: past the daemon's tick and
+/// the write that records a wait just after the row.
+pub const UNSERVED_WAIT_GRACE_MS: i64 = 10 * 60 * 1000;
+
+/// Nodes in a state that waits on GitHub (`pr_draft`, `pr_review`, `approved`,
+/// `merged`) whose run row says "waiting outside" and that have **no pending
+/// wait at all** (gap 197): the wait that would wake them was expired
+/// (`tod_store::waits::expire_overdue`), swept, pruned or never recorded, so a
+/// webhook that was missed, or a deadline nobody served, leaves the row
+/// standing forever (ENG-3418 sat in `pr_draft` for weeks after its pull
+/// request left draft). Each is for `github_wait::reconcile_unserved`, which
+/// reads GitHub and either records a wait again or says the node can go on.
+/// `now - since` of the oldest is the statistic that shows the fault sooner:
+/// it should be about zero.
+pub fn unserved_github_waits(fleet: &FleetStore, now: i64) -> Result<Vec<(Uuid, i64)>> {
+    fleet.read(|conn| {
+        let mut found = Vec::new();
+        for row in tod_store::run_state::list_waiting(conn)? {
+            if row.reason_kind != kind::WAITING_OUTSIDE || now - row.since < UNSERVED_WAIT_GRACE_MS {
+                continue;
+            }
+            let state = tod_store::phase::PhaseRepo::new(conn).current_state(row.node_id)?;
+            if !matches!(state.as_deref(), Some("pr_draft" | "pr_review" | "approved" | "merged")) {
+                continue;
+            }
+            if tod_store::waits::WaitRepo::new(conn).list_pending_for_node(row.node_id)?.is_empty() {
+                found.push((row.node_id, now - row.since));
+            }
+        }
+        Ok(found)
     })
 }
 
@@ -789,7 +846,7 @@ mod tests {
             ),
             (NeedsHuman::CheckBroken { check: "lint".into(), why: "not found".into() }, kind::CHECK_BROKEN),
             (
-                NeedsHuman::ChecksNotConverging { rounds: 5, failing: vec!["lint".into()] },
+                NeedsHuman::ChecksNotConverging { rounds: 5, failing: vec!["lint".into()], attempts: Vec::new() },
                 kind::CHECKS_NOT_CONVERGING,
             ),
             (NeedsHuman::ChecksUnfixed { failing: vec!["lint".into()], said: String::new() }, kind::CHECKS_UNFIXED),

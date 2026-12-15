@@ -352,8 +352,28 @@ impl RelayEndpoint {
     }
 }
 
-/// The `tod-cli` installed next to this executable.
+static PINNED_CLI: OnceLock<PathBuf> = OnceLock::new();
+
+/// Makes [`tod_cli_path`] answer `cli` for the rest of this process. The
+/// daemon pins its own copy of the `tod-cli` of its build at start
+/// (`tod_agentd::pinned_cli`), and the app pins that same copy
+/// (`tod_agentd_client::client::pin_daemons_cli`): a rebuild replaces the installed one while the
+/// daemon still runs, and the store refuses a `tod-cli` of another build.
+pub fn pin_tod_cli(cli: PathBuf) {
+    let _ = PINNED_CLI.set(cli);
+}
+
+/// The `tod-cli` this process's agents run: the pinned one ([`pin_tod_cli`]),
+/// else the one installed next to this executable.
 pub fn tod_cli_path() -> PathBuf {
+    if let Some(cli) = PINNED_CLI.get() {
+        return cli.clone();
+    }
+    installed_tod_cli()
+}
+
+/// The `tod-cli` installed next to this executable, which a rebuild replaces.
+pub fn installed_tod_cli() -> PathBuf {
     let name = if cfg!(windows) { "tod-cli.exe" } else { "tod-cli" };
     crate::install::program_dir()
         .map(|dir| dir.join(name))
@@ -370,13 +390,19 @@ pub fn ensure_started(data_root: &Path) -> Result<RelayEndpoint> {
     if let Some(endpoint) = guard.as_ref() {
         return Ok(endpoint.clone());
     }
-    let endpoint = start(data_root.to_path_buf(), tod_cli_path())?;
+    let endpoint = start_with(data_root.to_path_buf(), tod_cli_path)?;
     *guard = Some(endpoint.clone());
     Ok(endpoint)
 }
 
 /// Start a relay running `cli` against `data_root`. Lives for the process.
 pub fn start(data_root: PathBuf, cli: PathBuf) -> Result<RelayEndpoint> {
+    start_with(data_root, move || cli.clone())
+}
+
+/// [`start`], asking for the `tod-cli` at each call: the app may pin its one
+/// after the relay started.
+fn start_with(data_root: PathBuf, cli: impl Fn() -> PathBuf + Send + 'static) -> Result<RelayEndpoint> {
     let listener = TcpListener::bind("127.0.0.1:0").context("bind the tod-cli relay")?;
     let port = listener.local_addr()?.port();
     let token = format!(
@@ -392,7 +418,7 @@ pub fn start(data_root: PathBuf, cli: PathBuf) -> Result<RelayEndpoint> {
         .name("tod-cli-relay".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
-                let (data_root, cli, token) = (data_root.clone(), cli.clone(), token.clone());
+                let (data_root, cli, token) = (data_root.clone(), cli(), token.clone());
                 let _ = std::thread::Builder::new()
                     .name("tod-cli-relay-client".into())
                     .spawn(move || {

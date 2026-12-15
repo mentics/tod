@@ -54,6 +54,8 @@ pub struct FleetStore {
     migration: Option<StorageMigration>,
     traffic_log: Option<SharedAgentTrafficLog>,
     background_shutdown: Arc<AtomicBool>,
+    /// Maintenance the open skipped (a vacuum refused for lack of disk), each with its full message.
+    maintenance_refusals: Vec<String>,
 }
 
 impl Drop for FleetStore {
@@ -149,6 +151,16 @@ impl FleetStore {
     }
 
     fn open_inner(root: impl AsRef<Path>, reload: bool, backup: UpgradeBackup) -> Result<Self, FleetLaunchError> {
+        Self::open_inner_with(root, reload, backup, &|p| fs2::available_space(p))
+    }
+
+    /// [`Self::open_inner`] with the free-space reading given (tests simulate a short disk).
+    fn open_inner_with(
+        root: impl AsRef<Path>,
+        reload: bool,
+        backup: UpgradeBackup,
+        available: &dyn Fn(&Path) -> std::io::Result<u64>,
+    ) -> Result<Self, FleetLaunchError> {
         let paths = FleetPaths::new(root)?;
         // The lock comes first: recovery and migrations write, and only the
         // one store that owns the database may.
@@ -157,8 +169,24 @@ impl FleetStore {
         FleetLaunch::prepare_with(&paths, backup)?;
         // Rows deleted earlier (a pruned sync outbox) left the file large;
         // this owner has the database to itself until the writer opens it.
-        crate::fleet::schema::reclaim_free_space(paths.db(), crate::fleet::schema::RECLAIM_THRESHOLD_BYTES)
-            .map_err(FleetLaunchError::Other)?;
+        // A disk with no room for the vacuum's copy skips it: the store must
+        // still open on a low disk. The refusal is logged in full and kept
+        // (`maintenance_refusals`); a vacuum that ran and failed still fails the open.
+        let mut maintenance_refusals = Vec::new();
+        match crate::fleet::schema::reclaim_free_space_with(
+            paths.db(),
+            crate::fleet::schema::RECLAIM_THRESHOLD_BYTES,
+            available,
+        ) {
+            Ok(_) => {}
+            Err(err) => match err.downcast_ref::<crate::fleet::schema::VacuumRefused>() {
+                Some(refused) => {
+                    tracing::error!("{refused}");
+                    maintenance_refusals.push(refused.to_string());
+                }
+                None => return Err(FleetLaunchError::Other(err)),
+            },
+        }
         // One app per data root: its cloud sandboxes are this root's.
         crate::fleet::sandbox::set_data_root(paths.root());
         let command_log = CommandLog::shared();
@@ -193,7 +221,14 @@ impl FleetStore {
             migration: None,
             traffic_log: None,
             background_shutdown,
+            maintenance_refusals,
         })
+    }
+
+    /// Maintenance this open skipped, each with its full message (a vacuum
+    /// refused for lack of disk). Empty when nothing was skipped.
+    pub fn maintenance_refusals(&self) -> &[String] {
+        &self.maintenance_refusals
     }
 
     /// Open the store as a client of the daemon that owns it: reads come from
@@ -230,6 +265,7 @@ impl FleetStore {
             migration: None,
             traffic_log: None,
             background_shutdown,
+            maintenance_refusals: Vec::new(),
         })
     }
 
@@ -1103,6 +1139,30 @@ mod tests {
     use crate::fleet::writer::FleetWriterError;
     use std::fs;
     use std::time::Duration;
+
+    #[test]
+    fn open_on_a_short_disk_skips_the_vacuum_and_records_the_refusal() {
+        let root = tod_test_util::scratch_dir(format!("tod-fleet-short-disk-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        drop(FleetStore::open(&root).unwrap());
+        // Leave more free pages than the vacuum threshold.
+        let db = root.join("tod.db");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE junk (id INTEGER PRIMARY KEY, v BLOB);").unwrap();
+        for _ in 0..70 {
+            conn.execute("INSERT INTO junk (v) VALUES (zeroblob(1000000))", []).unwrap();
+        }
+        conn.execute_batch("DROP TABLE junk;").unwrap();
+        drop(conn);
+        let before = fs::metadata(&db).unwrap().len();
+        let store = FleetStore::open_inner_with(&root, false, UpgradeBackup::Required, &|_| Ok(1000)).unwrap();
+        let refusals = store.maintenance_refusals();
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        assert!(refusals[0].contains("1000 bytes free") && refusals[0].contains("bytes needed"), "{}", refusals[0]);
+        drop(store);
+        assert!(fs::metadata(&db).unwrap().len() >= before, "must not have vacuumed");
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn flush_on_quit_commits_debounced_writes() {

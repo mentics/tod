@@ -15,9 +15,12 @@
 //! The row records the attempt and its outcome, per check, so how often each
 //! check's quick fixes fail can be measured.
 //!
-//! Nothing in the reply is parsed. After each turn tod runs only that check
-//! again ([`crate::checks::run_one`]): green is success, and the loop stops
-//! after `lifecycle.quick_fix_turns` turns (3 by default) or when nothing
+//! Nothing in the reply is parsed. After each turn tod runs that check again
+//! and, when it passes, the phase's other checks that were not already failing
+//! ([`crate::checks::run_after_quick_fix`]): success is the check green with
+//! none of the others broken. A change that passes the check by breaking
+//! another goes back to the same session with what it broke, and the loop
+//! stops after `lifecycle.quick_fix_turns` turns (3 by default) or when nothing
 //! changed. A failing CI check has no command to run here, so its session
 //! takes one turn and its outcome is read from the pull request afterwards.
 
@@ -136,7 +139,7 @@ pub fn diff_for_files(cwd: &Workdir, files: &[String]) -> Result<String> {
     if files.is_empty() {
         return Ok(String::new());
     }
-    let base = tod_store::fleet::worktree::new_branch_base(cwd)
+    let base = tod_store::fleet::worktree::new_branch_base(cwd)?
         .context("find the branch the change is measured against: no origin/HEAD, origin/main or origin/master")?;
     let merge_base = cwd.git(&["merge-base", &base, "HEAD"]).with_context(|| format!("find where this branch left {base}"))?;
     let mut args: Vec<&str> = vec!["diff", "--no-color", "--no-ext-diff", "-U3", &merge_base, "--"];
@@ -223,6 +226,16 @@ pub fn opening_for(fleet: &FleetStore, media: &crate::media::MediaPaths, data_ro
     // Nothing of the node is in the context: only where the work is and the failure.
     let ctx = DynamicContext { data_root: Some(data_root), working_dir: Some(&working_dir), quick_fix: &target, ..Default::default() };
     build_message(media, &QUICK_FIX, None, &ctx, "")
+}
+
+/// The checks a quick fix broke, each with the end of its output.
+pub fn render_broke(broke: &[tod_store::check_runs::CheckRun]) -> String {
+    let mut out = String::new();
+    for run in broke {
+        let dir = if run.dir.is_empty() { String::new() } else { format!(" (in `{}`)", run.dir) };
+        out.push_str(&format!("**{}**: `{}`{dir} now fails. The end of its output:\n\n```\n{}\n```\n\n", crate::checks::run_name(run), run.command, run.output.trim()));
+    }
+    out
 }
 
 impl Protocol for QuickFixProtocol {
@@ -315,17 +328,28 @@ impl Protocol for QuickFixProtocol {
         let cwd = self.cwd(env)?;
         let files_now = crate::checks::fingerprint(&cwd)?;
         let mut still = String::new();
+        let mut broke_names: Vec<String> = Vec::new();
         if files_now == fix.fingerprint {
             still.push_str("You changed nothing since the check last failed, so it was not run again.\n\n");
         } else {
             let (dir, command) = dir_and_command(&fix);
-            let run = crate::checks::run_one(env.fleet, fix.node_id, &fix.phase, &dir, &command)?;
+            let after = crate::checks::run_after_quick_fix(env.fleet, fix.node_id, &fix.phase, &dir, &command, fix.started_at)?;
+            let run = after.target.clone();
             fix.fingerprint = files_now;
             match run.verdict {
-                Verdict::Passed | Verdict::Skipped => {
+                Verdict::Passed | Verdict::Skipped if after.clean() => {
                     fix.finish(OUTCOME_SUCCEEDED);
                     save(env.fleet, &fix)?;
                     return Ok(Next::Done(Stop::Complete));
+                }
+                Verdict::Passed | Verdict::Skipped => {
+                    let broke = render_broke(&after.broke);
+                    broke_names = after.broke.iter().map(crate::checks::run_name).collect();
+                    still.push_str(&format!(
+                        "The check passes now, but your change made other checks of this project fail. A fix that \
+                         breaks another check is not a fix: find a change that satisfies all of them, doing what the \
+                         failing check asks rather than getting around it.\n\n{broke}"
+                    ));
                 }
                 Verdict::Broken => {
                     fix.finish(OUTCOME_ESCALATED);
@@ -342,12 +366,23 @@ impl Protocol for QuickFixProtocol {
         }
         if fix.turns >= limit || !turn.progressed {
             fix.finish(OUTCOME_ESCALATED);
+            if !broke_names.is_empty() {
+                // The Fix session is handed both: the check, and what passing it this way broke.
+                fix.notes = format!(
+                    "{}\n\ntod: {} passed with this change, but the change made {} fail, so it is not a fix.",
+                    fix.notes.trim(),
+                    fix.check_name,
+                    broke_names.join(", ")
+                )
+                .trim()
+                .to_string();
+            }
             save(env.fleet, &fix)?;
             return Ok(Next::Done(Stop::HandBack("the quick fix did not make the check pass".to_string())));
         }
         save(env.fleet, &fix)?;
         Ok(Next::Continue {
-            message: format!("{still}Make the next most likely change and run the check again. Edit files and nothing else."),
+            message: format!("{still}Make the next most likely change and run the checks again. Edit files and nothing else."),
             reason: "the check still fails".to_string(),
         })
     }
@@ -363,23 +398,58 @@ impl Protocol for QuickFixProtocol {
                 return Ok(Vec::new());
             }
             let cwd = self.cwd(env)?;
+            let before = repo_commits(&cwd)?;
             let notices = commit_run(env, &cwd, "Quick fix");
-            let head = cwd.git(&["rev-parse", "HEAD"]).context("read the commit the quick fix left")?;
-            // A CI attempt starts from the pull request's head (its
-            // fingerprint): a checkout still on it made no commit, and
-            // recording it would send an old, pushed commit to the small
-            // review and make "made no commit" unreachable.
-            if fix.source != SOURCE_CHECK && head == fix.fingerprint {
-                return Ok(notices);
-            }
-            if fix.head != head {
-                fix.head = head;
+            let after = repo_commits(&cwd)?;
+            // A CI or review attempt starts from a commit (its fingerprint):
+            // one its session committed on top of itself counts too.
+            let start = (fix.source != SOURCE_CHECK).then_some(fix.fingerprint.as_str());
+            let made = commits_made(&before, &after, start)?;
+            // Nothing committed leaves no head: recording the checkout's would
+            // send an old commit to the small review and make "made no
+            // commit" unreachable.
+            if !made.is_empty() {
+                fix.head = made.join(" ");
                 save(env.fleet, &fix)?;
             }
             Ok(notices)
         };
         run().unwrap_or_else(|err| vec![RunNotice::Error(format!("{err:#}"))])
     }
+}
+
+/// Each repository of the checkout, the superproject then every submodule at
+/// any depth, with the commit checked out in it.
+fn repo_commits(cwd: &Workdir) -> Result<Vec<(Workdir, String)>> {
+    let mut dirs = vec![cwd.clone()];
+    dirs.extend(tod_store::fleet::worktree::submodule_dirs(cwd).context("list the submodules the quick fix may have changed")?);
+    dirs.into_iter()
+        .map(|dir| {
+            let head = dir.git(&["rev-parse", "HEAD"]).with_context(|| format!("read the commit the quick fix left in {dir}"))?;
+            Ok((dir, head))
+        })
+        .collect()
+}
+
+/// The commits a quick fix made: the head of each repository that moved
+/// between `before` and `after`, or that is past `start`, the commit the
+/// attempt began from. A fix inside a submodule leaves the superproject where
+/// it was (tod never commits the pointer), so the superproject's head alone
+/// names an old commit that has nothing to do with the fix.
+fn commits_made(before: &[(Workdir, String)], after: &[(Workdir, String)], start: Option<&str>) -> Result<Vec<String>> {
+    let mut made = Vec::new();
+    for (dir, head) in after {
+        let moved = !before.iter().any(|(d, h)| d == dir && h == head);
+        let past_start = match start.filter(|s| !s.is_empty() && s != head) {
+            // Fails too in a repository that does not have `start`: not its commit.
+            Some(start) => dir.git_output(&["merge-base", "--is-ancestor", start, head])?.status.success(),
+            None => false,
+        };
+        if moved || past_start {
+            made.push(head.clone());
+        }
+    }
+    Ok(made)
 }
 
 /// Plays the quick fix for `--agent mock`: it changes nothing, so the check
@@ -403,5 +473,81 @@ mod candidate_path_tests {
              fix flagship/scripts/dev/check_local_postgres.sh:12:3 and compose/paradedb.yml",
         );
         assert_eq!(found, vec!["flagship/scripts/dev/check_local_postgres.sh".to_string(), "compose/paradedb.yml".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod commit_tests {
+    use super::{commits_made, repo_commits};
+    use crate::conversation::implement::commit_worktree;
+    use crate::conversation::small_review::commit_diff;
+    use tod_store::fleet::Workdir;
+    use tod_store::quick_fixes::{QuickFix, SOURCE_CHECK};
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// ENG-3038: the fix was committed in `flagship`, but the superproject's
+    /// head was recorded, so the small review read an unrelated old merge.
+    #[test]
+    fn a_fix_in_a_submodule_is_recorded_and_reviewed_as_the_submodules_commit() {
+        let root = tod_test_util::scratch_dir("tod-quick-fix-sub");
+        let (lib, top) = (root.join("lib"), root.join("top"));
+        for dir in [&lib, &top] {
+            std::fs::create_dir_all(dir).unwrap();
+            git(dir, &["init", "-q", "-b", "main"]);
+            std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+            git(dir, &["add", "."]);
+            git(dir, &["commit", "-q", "-m", "init"]);
+        }
+        git(&top, &["submodule", "add", "-q", lib.to_str().unwrap(), "lib"]);
+        git(&top, &["commit", "-q", "-m", "unrelated old commit"]);
+        git(&top, &["switch", "-q", "-c", "task/x"]);
+        for dir in [top.clone(), top.join("lib")] {
+            git(&dir, &["config", "user.email", "t@example.com"]);
+            git(&dir, &["config", "user.name", "t"]);
+            git(&dir, &["config", "commit.gpgsign", "false"]);
+        }
+        let cwd = Workdir::host(&top);
+        let start = git(&top, &["rev-parse", "HEAD"]);
+
+        // Nothing committed: no commit is recorded, whatever the heads are.
+        let before = repo_commits(&cwd).unwrap();
+        assert!(commits_made(&before, &before, None).unwrap().is_empty());
+        assert!(commits_made(&before, &before, Some(&start)).unwrap().is_empty());
+
+        std::fs::write(top.join("lib/a.txt"), "fixed\n").unwrap();
+        assert!(commit_worktree(&cwd, Some("task/x"), "Quick fix").unwrap());
+        let after = repo_commits(&cwd).unwrap();
+        let sub_head = git(&top.join("lib"), &["rev-parse", "HEAD"]);
+        // A review attempt starts from the superproject's head, which did not move.
+        assert_eq!(commits_made(&before, &after, Some(&start)).unwrap(), [sub_head.clone()]);
+
+        let mut fix = QuickFix::open(uuid::Uuid::new_v4(), SOURCE_CHECK, "review", "c", "k", "c", "", "");
+        fix.head = sub_head;
+        let diff = commit_diff(&cwd, &fix).unwrap();
+        assert!(diff.contains("+++ b/lib/a.txt") && diff.contains("+fixed"), "{diff}");
+        assert!(!diff.contains("unrelated old commit"), "{diff}");
+
+        // Both repositories changed: both commits are recorded and shown.
+        std::fs::write(top.join("a.txt"), "top fixed\n").unwrap();
+        std::fs::write(top.join("lib/a.txt"), "again\n").unwrap();
+        assert!(commit_worktree(&cwd, Some("task/x"), "Quick fix").unwrap());
+        let made = commits_made(&after, &repo_commits(&cwd).unwrap(), None).unwrap();
+        assert_eq!(made.len(), 2, "{made:?}");
+        fix.head = made.join(" ");
+        let diff = commit_diff(&cwd, &fix).unwrap();
+        assert!(diff.contains("+top fixed") && diff.contains("+again"), "{diff}");
+
+        fix.head = "0123456789012345678901234567890123456789".into();
+        assert!(commit_diff(&cwd, &fix).unwrap_err().to_string().contains("no repository"), "a commit nobody has is an error");
     }
 }

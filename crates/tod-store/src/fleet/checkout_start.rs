@@ -38,7 +38,7 @@ fn birth(repo: &Workdir, branch: &str, pinned: Option<&str>) -> Result<Option<St
         return Ok(None);
     };
     let mut candidates: Vec<String> = pinned.map(str::to_string).into_iter().collect();
-    if let Some(base) = new_branch_base(repo)
+    if let Some(base) = new_branch_base(repo)?
         && let Some(base_tip) = rev(repo, &format!("{base}^{{commit}}"))?
     {
         candidates.push(base_tip);

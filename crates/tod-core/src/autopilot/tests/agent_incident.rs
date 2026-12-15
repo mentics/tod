@@ -263,7 +263,7 @@ fn quota_retries_survive_restart_and_stop_at_each_windows_own_limit() {
     let failure = restored.agent_failed(&fx.fleet, BARE_FIVE_HOUR_QUOTA.into()).unwrap();
     assert!(matches!(failure, Outcome::NeedsHuman { reason: NeedsHuman::AgentFailed { .. } }));
     restored.finish(failure).unwrap();
-    restored.user_go_on().unwrap();
+    restored.user_go_on(&fx.fleet).unwrap();
     assert!(restored.agent_failed(&fx.fleet, BARE_FIVE_HOUR_QUOTA.into()).unwrap().acp_quota_due_at().is_some());
 }
 

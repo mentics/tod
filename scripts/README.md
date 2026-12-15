@@ -60,6 +60,24 @@ Flags: `--data-root DIR` and `--no-sandbox` (skip 2 to 4).
 Existing node sandboxes keep the binaries they were made with; `tod` uploads
 the new ones when it makes or replaces a sandbox.
 
+## Watching: `check-everything.sh`
+
+`scripts/check-everything.sh` runs every check in `scripts/checks/`, each on
+its own interval, until Ctrl+C or the terminal closes. OK results go to stdout.
+A failure goes to stderr with the check's output, and it posts a macOS
+notification when a check starts failing or its message changes. `--once` runs
+every check once, `--list` lists them, and naming checks runs only those
+(`scripts/check-everything.sh db-query-prod-kb`).
+
+To add a check, put an executable `scripts/checks/<name>.sh` there. It runs
+once, exits 0 when everything is fine and nonzero when not, and prints why. A
+`# interval: <seconds>` line sets how often it runs (default 300).
+
+| Check | Every | Looks at |
+|---|---|---|
+| `blaxel-sandboxes` | 2 min | one orchestrator and one of each golden; no stale `tod-*` node sandboxes (`bl`) |
+| `db-query-prod-kb` | 15 min | `db-query prod-kb "SELECT 1"` in `~/dev/git/workspace` through its direnv environment |
+
 ## Helpers (called by the above; rarely run directly)
 
 - `build-sandbox-binaries.sh`: builds the Linux sandbox binaries.

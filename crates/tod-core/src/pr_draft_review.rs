@@ -357,6 +357,14 @@ pub fn owed(conn: &Connection, node: Uuid, live: &[LivePr], feed: &dyn PrFeed) -
     if !enabled(conn, node)? {
         return Ok(Owed::Clear);
     }
+    // A merged pull request owes no review (gap 212): its change is on the
+    // base branch already, and a finding on it can no longer be fixed before
+    // the push. Only the pull requests still open are looked at.
+    let open_prs: Vec<LivePr> = live.iter().filter(|p| !p.assessment.merged).cloned().collect();
+    if open_prs.is_empty() && !live.is_empty() {
+        return Ok(Owed::Clear);
+    }
+    let live = &open_prs[..];
     let findings = own_findings(conn, node)?;
     let unposted: Vec<ReviewFinding> =
         findings.iter().filter(|f| f.is_open() && f.pr_posted_at.is_none()).cloned().collect();
@@ -379,7 +387,11 @@ pub fn owed(conn: &Connection, node: Uuid, live: &[LivePr], feed: &dyn PrFeed) -
         return Ok(Owed::Review);
     };
     let current = current_heads(live);
-    match heads_reviewed(conn, &latest, live)? {
+    match heads_reviewed(conn, &latest, live)?.map(|mut reviewed| {
+        // A pull request merged since the review is no longer asked about.
+        reviewed.retain(|label, _| current.contains_key(label));
+        reviewed
+    }) {
         None => return Ok(Owed::Review),
         Some(reviewed) if reviewed != current => {
             // A head that only merges the base in is the change already
@@ -431,6 +443,11 @@ pub fn owed(conn: &Connection, node: Uuid, live: &[LivePr], feed: &dyn PrFeed) -
 /// this the review would be called clear here and the gate would then refuse
 /// it as "not reviewed the current head", with no review ever started.
 pub fn carry_heads(fleet: &FleetStore, node: Uuid, live: &[LivePr]) -> Result<()> {
+    let open_prs: Vec<LivePr> = live.iter().filter(|p| !p.assessment.merged).cloned().collect();
+    if open_prs.is_empty() {
+        return Ok(());
+    }
+    let live = &open_prs[..];
     let current = current_heads(live);
     let carried = fleet.read(|conn| {
         let Some(latest) = latest_review(conn, node)? else { return Ok(None) };
@@ -624,7 +641,13 @@ pub fn change_standing(conn: &Connection, node: Uuid, since_ms: i64) -> Result<V
 /// branch's own lines as they were (a merge of the base) is cleared too.
 pub fn cleared(conn: &Connection, node: Uuid, heads: &BTreeMap<String, String>) -> Result<Option<Conversation>> {
     let Some(latest) = latest_review(conn, node)? else { return Ok(None) };
-    if reviewed_heads(conn, latest.id)?.is_none_or(|reviewed| &reviewed != heads) {
+    // `heads` holds the pull requests still open; one merged since the review
+    // is not asked about (gap 212).
+    let reviewed = reviewed_heads(conn, latest.id)?.map(|mut reviewed| {
+        reviewed.retain(|label, _| heads.contains_key(label));
+        reviewed
+    });
+    if reviewed.is_none_or(|reviewed| &reviewed != heads) {
         return Ok(None);
     }
     let findings = own_findings(conn, node)?;

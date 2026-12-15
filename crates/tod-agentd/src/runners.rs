@@ -141,6 +141,11 @@ struct Inner {
     last_github_probe_failures: Mutex<Vec<String>>,
     /// When each gate-failing stop's gate is next re-checked (gap 164).
     gate_rechecks: Mutex<tod_core::run_state::GateRecheckSchedule>,
+    /// The looks at runs that wait on GitHub with no wait recorded (gap 197).
+    unserved_rechecks: Mutex<tod_core::run_state::GateRecheckSchedule>,
+    /// Retries of runs stopped on an unusable checkout (gap 208).
+    checkout_retries: Mutex<tod_core::checkout_retry::RetrySchedule>,
+    checkout_pass_running: std::sync::atomic::AtomicBool,
     /// One attribution background pass at a time, independent of run slots.
     attributing: std::sync::atomic::AtomicBool,
     efficiency_running: std::sync::atomic::AtomicBool,
@@ -349,6 +354,9 @@ impl Runners {
                 wake_cooldown: Mutex::new(Default::default()),
                 last_github_probe_failures: Mutex::new(Vec::new()),
                 gate_rechecks: Mutex::new(Default::default()),
+                unserved_rechecks: Mutex::new(Default::default()),
+                checkout_retries: Mutex::new(Default::default()),
+                checkout_pass_running: std::sync::atomic::AtomicBool::new(false),
                 attributing: std::sync::atomic::AtomicBool::new(false),
                 efficiency_running: std::sync::atomic::AtomicBool::new(false),
                 mining: std::sync::atomic::AtomicBool::new(false),
@@ -955,6 +963,8 @@ impl Runners {
         self.recheck_requests();
         self.recheck_github_requests();
         self.recheck_failing_gates();
+        self.recheck_unserved_github_waits();
+        self.retry_checkout_failures();
     }
 
     fn mining_pass(&self) {
@@ -1115,12 +1125,29 @@ impl Runners {
                 return;
             }
         };
-        let due = self.inner.gate_rechecks.lock().expect("gate rechecks").take_due(&failing, now_ms());
+        // A paused or stopped node in a pull request state is looked at on the
+        // same gaps for a merge made outside tod (gap 212): recorded with no
+        // agent, and the run is never continued.
+        let paused = match tod_core::run_state::paused_pr_nodes(&self.inner.store) {
+            Ok(paused) => paused,
+            Err(err) => {
+                tracing::error!("could not look for paused nodes waiting on a pull request: {err:#}");
+                Vec::new()
+            }
+        };
+        let mut watched = failing.clone();
+        watched.extend(paused.iter().copied().filter(|n| !failing.contains(n)));
+        let due = self.inner.gate_rechecks.lock().expect("gate rechecks").take_due(&watched, now_ms());
         for node in due {
+            let only_paused = !failing.contains(&node);
             let idle = {
                 let slots = self.inner.slots.lock().expect("runner slots");
                 slots.get(&node).is_none_or(|slot| {
-                    slot.run.is_none() && !slot.starting && !matches!(slot.desired, Desired::Pause | Desired::Stop)
+                    // A paused node's slot says Pause for as long as it is paused:
+                    // only a node whose run could continue is held back by it.
+                    slot.run.is_none()
+                        && !slot.starting
+                        && (only_paused || !matches!(slot.desired, Desired::Pause | Desired::Stop))
                 })
             };
             let local = match RunnerPlace::of(&self.inner.store, node) {
@@ -1140,6 +1167,17 @@ impl Runners {
                 // ends, by a panic too (gap 166).
                 let mut slot = GateRecheckSlot::new(&this.inner.gate_rechecks, node);
                 let root = this.inner.store.paths().root().to_path_buf();
+                if only_paused {
+                    match tod_core::lifecycle::settle_merged_prs(&this.inner.store, node, &root) {
+                        Ok(entered) if !entered.is_empty() => {
+                            tracing::info!(%node, ?entered, "the pull request was merged outside tod; the paused node was moved on");
+                        }
+                        Ok(_) => {}
+                        Err(err) => tracing::warn!(%node, "could not check whether a paused node's pull request was merged: {err:#}"),
+                    }
+                    slot.release();
+                    return;
+                }
                 let found = tod_core::lifecycle::recheck_failing_gate(&this.inner.store, node, &root);
                 match found {
                     Ok(found) if found.cleared() => {
@@ -1160,6 +1198,107 @@ impl Runners {
             if let Err(err) = spawned {
                 tracing::error!(%node, "could not start a gate re-check: {err}");
                 self.inner.gate_rechecks.lock().expect("gate rechecks").checked(node, now_ms());
+            }
+        }
+    }
+
+    /// Gap 208: a local run stopped `failed` on an unusable checkout is
+    /// started again once the checkout is healthy (`tod_core::checkout_retry`),
+    /// a bounded number of times. On a thread: it runs git.
+    fn retry_checkout_failures(&self) {
+        use std::sync::atomic::Ordering::{AcqRel, Release};
+        match tod_core::checkout_retry::checkout_failed(&self.inner.store) {
+            Ok(found) if found.is_empty() => return,
+            Ok(_) => {}
+            Err(err) => {
+                tracing::error!("could not look for runs stopped on their checkout: {err:#}");
+                return;
+            }
+        }
+        if self.inner.checkout_pass_running.swap(true, AcqRel) {
+            return;
+        }
+        let this = self.clone();
+        let spawned = std::thread::Builder::new().name("tod-agentd-checkout-retry".into()).spawn(move || {
+            let store = this.inner.store.clone();
+            let healthy = |node: Uuid| tod_core::checkout_retry::checkout_healthy(&store, node);
+            let mut resume = |node: Uuid| this.start_auto(node);
+            let mut schedule = this.inner.checkout_retries.lock().expect("checkout retries");
+            match tod_core::checkout_retry::pass(&store, &mut schedule, now_ms(), &healthy, &mut resume) {
+                Ok(resumed) => {
+                    for node in resumed {
+                        tracing::info!(%node, "resumed a run that stopped on its checkout, which is healthy again");
+                    }
+                }
+                Err(err) => tracing::error!("retrying runs stopped on their checkout failed: {err:#}"),
+            }
+            drop(schedule);
+            this.inner.checkout_pass_running.store(false, Release);
+        });
+        if let Err(err) = spawned {
+            self.inner.checkout_pass_running.store(false, Release);
+            tracing::error!("could not start the checkout retry pass: {err}");
+        }
+    }
+
+    /// A run that waits on GitHub with no wait recorded (gap 197) is looked at
+    /// on a growing gap, like a failing gate: the webhook that should have
+    /// woken it was missed and its wait expired, so nothing else would ever
+    /// move it. A local node is simply started (its autopilot reads GitHub); a
+    /// supervised one gets the wake gate's look here, which records its wait
+    /// again, or wakes its sandbox when it can go on.
+    fn recheck_unserved_github_waits(&self) {
+        let now = now_ms();
+        let unserved = match tod_core::run_state::unserved_github_waits(&self.inner.store, now) {
+            Ok(found) => found,
+            Err(err) => {
+                tracing::error!("could not look for runs waiting on GitHub with no wait recorded: {err:#}");
+                return;
+            }
+        };
+        let nodes: Vec<Uuid> = unserved.iter().map(|(n, _)| *n).collect();
+        let due = self.inner.unserved_rechecks.lock().expect("unserved rechecks").take_due(&nodes, now);
+        for node in due {
+            let owed_ms = unserved.iter().find(|(n, _)| *n == node).map_or(0, |(_, ms)| *ms);
+            let idle = self.inner.slots.lock().expect("runner slots").get(&node).is_none_or(|slot| {
+                slot.run.is_none() && !slot.starting && !matches!(slot.desired, Desired::Pause | Desired::Stop)
+            });
+            if !idle {
+                self.inner.unserved_rechecks.lock().expect("unserved rechecks").checked(node, now_ms());
+                continue;
+            }
+            // The statistic: how long a run has waited with no wait under it.
+            tracing::warn!(%node, owed_ms, "a run waits on GitHub with no wait recorded; looking at the pull request");
+            let this = self.clone();
+            let spawned = std::thread::Builder::new().name("tod-agentd-unserved-wait".into()).spawn(move || {
+                let store = this.inner.store.clone();
+                let root = store.paths().root().to_path_buf();
+                match RunnerPlace::of(&store, node) {
+                    Ok(RunnerPlace::Local) => {
+                        if let Err(err) = this.start_auto(node) {
+                            tracing::error!(%node, "could not check the unserved wait again: {err:#}");
+                        }
+                    }
+                    Ok(RunnerPlace::Supervisor) => match tod_core::autopilot::reconcile_unserved(&store, node, &root) {
+                        Ok(tod_core::autopilot::Reconciled::GoOn { what }) => {
+                            tracing::info!(%node, %what, "an unserved GitHub wait is over; waking its supervisor");
+                            let id = node.to_string();
+                            if let Err(err) = tod_core::cloud_sync::wake_node_requesting(
+                                &store, &root, &id, tod_core::cloud_sync::REQUEST_CHECK_NOW,
+                            ) {
+                                tracing::error!(%node, "could not wake the supervisor of an unserved wait: {err:#}");
+                            }
+                        }
+                        Ok(other) => tracing::info!(%node, ?other, "looked at an unserved GitHub wait"),
+                        Err(err) => tracing::error!(%node, "could not look at an unserved GitHub wait: {err:#}"),
+                    },
+                    Err(err) => tracing::error!(%node, "could not tell where an unserved wait belongs: {err:#}"),
+                }
+                this.inner.unserved_rechecks.lock().expect("unserved rechecks").checked(node, now_ms());
+            });
+            if let Err(err) = spawned {
+                tracing::error!(%node, "could not start the look at an unserved wait: {err}");
+                self.inner.unserved_rechecks.lock().expect("unserved rechecks").checked(node, now_ms());
             }
         }
     }

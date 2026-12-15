@@ -420,4 +420,74 @@ mod tests {
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// Gap 204: an obligation the verifier cannot check in its environment is
+    /// recorded `blocked`, not `failed`. One access request covers every
+    /// obligation blocked on the same need; no plan step reopens, nothing goes
+    /// back to implementation (`FixFailed`), and the failed count the loop
+    /// guard reads stays zero.
+    #[test]
+    fn a_blocked_obligation_files_one_access_request_and_never_fails() {
+        let dir = tod_test_util::scratch_dir(format!("tod-lifecycle-next-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = schema::open_writer_connection(&dir.join("tod.db")).unwrap();
+        let node = Uuid::new_v4();
+        NodeRepo::new(&conn).create_with_id(node, "blk", "Blocked").unwrap();
+        let obligations: Vec<Uuid> = ["one", "two"]
+            .iter()
+            .map(|body| {
+                let id = Uuid::new_v4();
+                ObligationRepo::new(&conn)
+                    .insert_at(id, node, "requirement", usize::MAX, None, body, "requirements")
+                    .unwrap();
+                id
+            })
+            .collect();
+        let steps = PlanStepRepo::new(&conn);
+        let step = Uuid::new_v4();
+        steps.insert_at(step, node, 0, "Build it").unwrap();
+        steps.update_status(step, STATUS_VERIFIED, None, None).unwrap();
+        let verdicts = VerdictRepo::new(&conn);
+        // A stale failure from an earlier round must not survive the block.
+        verdicts
+            .record(node, obligations[0], None, "failed", "No prod copy here.", &tod_store::verification::VerdictHow::default())
+            .unwrap();
+
+        let need = "A read-only prod-identity DB copy and a DigiKey API key";
+        let (first, filed) = verdicts
+            .block(node, obligations[0], None, need, "", "Tried psql: no host", "")
+            .unwrap();
+        assert!(filed);
+        assert_eq!(first.reason, "access");
+        // The same obligation again, and a second one on the same need
+        // (different spacing and case), join the one request.
+        let (again, filed) = verdicts.block(node, obligations[0], None, need, "", "Again", "").unwrap();
+        assert!(!filed && again.id == first.id);
+        let (joined, filed) = verdicts
+            .block(node, obligations[1], None, &need.to_uppercase().replace(' ', "  "), "", "Same", "")
+            .unwrap();
+        assert!(!filed && joined.id == first.id);
+        let open = tod_store::decisions::DecisionRepo::new(&conn).list_open_for_node(node).unwrap();
+        assert_eq!(open.len(), 1, "exactly one access request");
+        assert_eq!(open[0].evidence.len(), 2);
+
+        let standing = Standing::load(&conn, node, "verifying").unwrap();
+        assert_eq!(standing.obligations_failed, 0);
+        assert_eq!(standing.obligations_unchecked, 0, "held by the request, not owed to Verify");
+        assert_eq!(standing.steps_failed, 0);
+        assert_eq!(standing.steps_unchecked, 0, "no plan step reopened");
+        assert!(!standing.verification_due());
+        assert_ne!(next_step(&standing), Some(NextStep::FixFailed));
+        assert_ne!(next_step(&standing), Some(NextStep::Verify));
+        let latest = verdicts.latest_for_node(node).unwrap();
+        assert!(!latest[&obligations[0]].is_failed());
+
+        // The user answers: the obligation is owed a verdict again.
+        tod_store::decisions::DecisionRepo::new(&conn).answer(first.id, Some(1), None, "user").unwrap();
+        let standing = Standing::load(&conn, node, "verifying").unwrap();
+        assert_eq!(standing.obligations_unchecked, 2);
+        assert_eq!(next_step(&standing), Some(NextStep::Verify));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

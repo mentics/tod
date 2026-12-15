@@ -439,8 +439,17 @@ impl UnifiedView {
                 }) else {
                     break;
                 };
-                if rx.recv().await.is_err() {
-                    break;
+                // Wait for a change by polling on a timer, as the panels do:
+                // awaiting the receiver here would let the store's reloader
+                // thread wake this task from another thread, which GPUI's
+                // test scheduler rejects ("Your test is not deterministic").
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                    match rx.try_recv() {
+                        Ok(()) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => break,
+                        Err(tokio::sync::broadcast::error::TryRecvError::Empty) => {}
+                        Err(tokio::sync::broadcast::error::TryRecvError::Closed) => return,
+                    }
                 }
                 // Coalesce any further changes that arrived while computing.
                 while rx.try_recv().is_ok() {}

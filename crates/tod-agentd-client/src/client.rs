@@ -118,15 +118,24 @@ impl Connection {
 /// Why no daemon answered for a data root.
 #[derive(Debug)]
 pub enum Unreachable {
-    NoInfo { path: PathBuf, err: String },
+    NoInfo { path: PathBuf, err: std::io::Error },
     BadInfo { path: PathBuf, err: String },
-    NoListener { path: PathBuf, port: u16, err: String },
+    NoListener { path: PathBuf, port: u16, err: std::io::Error },
     /// Something accepted the connection, but the hello got no usable reply
     /// (a different wire format, or not tod-agentd at all).
     HelloFailed { port: u16, err: String },
     /// The hello was answered with an identity other than the info file's:
     /// the file is stale and the port belongs to another process.
     WrongIdentity { path: PathBuf, port: u16 },
+}
+
+impl Unreachable {
+    /// Whether the process was denied read access to the endpoint file or
+    /// permission to connect to its socket. Starting another writer cannot help.
+    pub fn permission_denied(&self) -> bool {
+        matches!(self, Self::NoInfo { err, .. } | Self::NoListener { err, .. }
+            if err.kind() == std::io::ErrorKind::PermissionDenied)
+    }
 }
 
 impl std::fmt::Display for Unreachable {
@@ -139,7 +148,7 @@ impl std::fmt::Display for Unreachable {
                 path.display()
             ),
             Self::NoListener { path, port, err } => {
-                write!(f, "nothing accepts connections on port {port} named by {} ({err})", path.display())
+                write!(f, "could not connect to port {port} named by {} ({err})", path.display())
             }
             Self::HelloFailed { port, err } => write!(
                 f,
@@ -160,14 +169,14 @@ impl std::fmt::Display for Unreachable {
 /// when none does. A file left by a daemon that died is not an answer.
 pub fn probe(paths: &Paths) -> std::result::Result<Connection, Unreachable> {
     let path = paths.info();
-    let bytes = std::fs::read(&path).map_err(|e| Unreachable::NoInfo { path: path.clone(), err: e.to_string() })?;
+    let bytes = std::fs::read(&path).map_err(|e| Unreachable::NoInfo { path: path.clone(), err: e })?;
     let info: Info =
         serde_json::from_slice(&bytes).map_err(|e| Unreachable::BadInfo { path: path.clone(), err: e.to_string() })?;
     let port = info.port;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let hello_failed = |err: String| Unreachable::HelloFailed { port, err };
     let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(1000))
-        .map_err(|e| Unreachable::NoListener { path: path.clone(), port, err: e.to_string() })?;
+        .map_err(|e| Unreachable::NoListener { path: path.clone(), port, err: e })?;
     stream.set_read_timeout(Some(Duration::from_secs(120))).map_err(|e| hello_failed(e.to_string()))?;
     let _ = stream.set_nodelay(true);
     let writer = stream.try_clone().map_err(|e| hello_failed(e.to_string()))?;
@@ -241,15 +250,39 @@ impl std::fmt::Display for DaemonNewer {
 
 impl std::error::Error for DaemonNewer {}
 
-/// The `tod-agentd` executable beside the running program. Only there: a
+/// Gives this process's agents the daemon's copy of `tod-cli`
+/// ([`Paths::cli`]), so a rebuild does not replace it under them either: the
+/// app's chats run in the app. Only a copy of this program's own build is
+/// used; otherwise an error says why, and agents keep the installed one.
+pub fn pin_daemons_cli(data_root: &Path) -> Result<()> {
+    let cli = Paths::new(data_root).cli();
+    check_cli(&cli, &Identity::this().stamp)?;
+    tod_store::fleet::cli_relay::pin_tod_cli(cli);
+    Ok(())
+}
+
+fn check_cli(cli: &Path, stamp: &str) -> Result<()> {
+    let out = std::process::Command::new(cli)
+        .arg("--daemon-stamp")
+        .output()
+        .with_context(|| format!("run {}", cli.display()))?;
+    let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || said != stamp {
+        bail!("{} is of a different build than this program ({stamp}): it said {said:?}", cli.display());
+    }
+    Ok(())
+}
+
+/// The `tod-agentd` executable installed beside the running program (beside
+/// the original, for the daemon's copy of `tod-cli`). Only there: a
 /// test binary (in `deps/`) must not find, and start, a daemon of its own.
 pub fn locate_executable() -> Result<PathBuf> {
-    let me = std::env::current_exe()?;
-    let name = format!("tod-agentd{}", std::env::consts::EXE_SUFFIX);
-    me.parent()
-        .map(|dir| dir.join(&name))
-        .filter(|path| path.is_file())
-        .ok_or_else(|| anyhow!("{name} was not found beside {}", me.display()))
+    let dir = tod_store::install::executable_dir().ok_or_else(|| anyhow!("this program's directory is unknown"))?;
+    let path = dir.join(format!("tod-agentd{}", std::env::consts::EXE_SUFFIX));
+    if !path.is_file() {
+        bail!("{} was not found", path.display());
+    }
+    Ok(path)
 }
 
 /// Make sure a daemon of this build serves `data_root`: use the one running,
@@ -534,6 +567,20 @@ mod log_tests {
 mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::ExitStatus;
+
+    #[test]
+    fn only_a_cli_of_this_build_is_pinned() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tod_test_util::scratch_dir(format!("pin-cli-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cli = dir.join("tod-cli");
+        assert!(super::check_cli(&cli, "mine").is_err(), "none there");
+        std::fs::write(&cli, "#!/bin/sh\necho mine\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::check_cli(&cli, "mine").unwrap();
+        let err = super::check_cli(&cli, "other").unwrap_err().to_string();
+        assert!(err.contains("different build"), "{err}");
+    }
 
     #[test]
     fn only_sigkill_counts_as_killed_at_start() {

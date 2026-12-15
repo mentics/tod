@@ -1042,14 +1042,30 @@ fn render_chain(conn: &Connection, sent: &SendBack, text: &mut String) -> Result
 /// The section a phase's opening starts with when a send-back brought the
 /// node there: what was wrong, the evidence, the state it came from, and
 /// which kind of session sent it. For a dispute, the chain it came up
-/// through and what the phase is to do with it. Otherwise, when the node
+/// through and what the phase is to do with it, or, once it is settled in this
+/// stay, how it was settled. Otherwise, when the node
 /// comes forward into a phase that had disputed an obligation and it was
 /// settled meanwhile, that dispute and how it was settled. Empty when none.
 pub fn render_for_opening(conn: &Connection, node: Uuid) -> Result<String> {
     let Some(sent) = SendBackRepo::new(conn).latest_into_stay(node)? else {
         return render_settled_dispute(conn, node);
     };
-    let mut text = if sent.is_dispute() {
+    let mut text = if sent.is_dispute() && sent.resolved_at.is_some() {
+        // The stay goes on after the dispute is settled: a session opened then
+        // (the evaluator, a rerun of the phase agent) must not take it for open.
+        let mut text = format!(
+            "## Dispute settled\n\nThe {} sent this task back from `{}` to `{}` to dispute the obligations below. This \
+             phase has settled the dispute and recorded it, so it is not open: do not settle it or ask for it to be \
+             settled again. It was {}:\n\n{}\n",
+            sent.sender(),
+            sent.from_state,
+            sent.to_state,
+            settled_how(&sent),
+            sent.resolution,
+        );
+        render_chain(conn, &sent, &mut text)?;
+        text
+    } else if sent.is_dispute() {
         let mut text = format!(
             "## Dispute\n\nThe {} sent this task back from `{}` to `{}` to dispute the obligations below, which this \
              phase wrote. Settle it before you certify the phase: fix the obligation (change or remove it), or \
@@ -1091,6 +1107,15 @@ pub fn render_for_opening(conn: &Connection, node: Uuid) -> Result<String> {
     Ok(text)
 }
 
+/// How a settled dispute was settled, in words.
+fn settled_how(sent: &SendBack) -> &'static str {
+    match sent.resolution_kind.as_str() {
+        RESOLUTION_FIXED => "fixed: the obligation was changed or removed",
+        RESOLUTION_UPHELD => "upheld: the obligation stands",
+        _ => "passed up and settled",
+    }
+}
+
 /// The dispute the node's current state raised, once its phase settled it and
 /// the node came forward: the dispute, how it was settled and the note, so
 /// the agent sees why the obligation reads as it does. The latest such
@@ -1118,11 +1143,7 @@ fn render_settled_dispute(conn: &Connection, node: Uuid) -> Result<String> {
     let Some(_resolved_at) = sent.resolved_at.filter(|at| *at <= since) else {
         return Ok(String::new());
     };
-    let how = match sent.resolution_kind.as_str() {
-        RESOLUTION_FIXED => "fixed: the obligation was changed or removed",
-        RESOLUTION_UPHELD => "upheld: the obligation stands",
-        _ => "passed up and settled",
-    };
+    let how = settled_how(&sent);
     let mut text = format!(
         "## Dispute settled\n\nYou sent this task back from `{}` to dispute the obligations below. It was {how}:\n\n{}\n\nWhat you disputed:\n\n{}\n",
         sent.from_state, sent.resolution, sent.reason

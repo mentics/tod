@@ -271,7 +271,23 @@ pub fn load_runner(fleet: &tod_store::fleet::FleetStore, node_id: Uuid) -> Runne
         }
     }
     match crate::node_problems::for_node(fleet, node_id) {
-        Ok(problems) => facts.problems = problems,
+        Ok(problems) => {
+            // An adoption notice about a node whose Files are not a cloud
+            // sandbox is stale (a dev container has no sandbox to adopt).
+            let applies = if problems.iter().any(|p| p.kind == tod_store::node_problems::KIND_ADOPT) {
+                crate::cloud_sync::adopt::notice_applies(fleet, &node_id.to_string()).unwrap_or_else(|err| {
+                    tracing::error!("could not read where node {node_id} runs: {err:#}");
+                    facts.error = Some(format!("Could not read where this node runs: {err:#}"));
+                    true
+                })
+            } else {
+                true
+            };
+            facts.problems = problems
+                .into_iter()
+                .filter(|p| applies || p.kind != tod_store::node_problems::KIND_ADOPT)
+                .collect();
+        }
         Err(err) => {
             tracing::error!("could not read the problems of node {node_id}: {err:#}");
             facts.error = Some(format!("Could not read this node's problems: {err:#}"));

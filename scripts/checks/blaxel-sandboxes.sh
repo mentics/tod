@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Watches the Blaxel workspace's sandboxes, forever, waking every 2 minutes
-# (override with INTERVAL=seconds). Read-only. Each round reports:
+# interval: 120
+# Checks the Blaxel workspace's sandboxes, once (scripts/check-everything.sh
+# repeats it). Read-only. Exits 1 and reports:
 #   - anything but exactly one orchestrator (tod-orchestrator),
 #     one workspace golden (wsx-golden-*) and one tod golden (tod-golden-*)
 #   - every other tod-* sandbox created more than 10 minutes ago
@@ -8,17 +9,14 @@
 #   - the sandboxes unrelated to tod, when there are more than 2 (MAX_OTHER)
 #
 # Uses the `bl` CLI, so it needs `bl login` (or the workspace from the
-# environment). Prints "OK" when a round finds nothing to report.
+# environment). Prints "OK" when it finds nothing to report.
 set -uo pipefail
 
-INTERVAL=${INTERVAL:-120}
 MAX_AGE_MIN=${MAX_AGE_MIN:-10}
 MAX_OTHER=${MAX_OTHER:-2}
 
-check() {
-  local json
-  json=$(bl get sandboxes -o json) || { echo "ERROR: bl get sandboxes failed" >&2; return 1; }
-  JSON=$json MAX_AGE_MIN=$MAX_AGE_MIN MAX_OTHER=$MAX_OTHER python3 -I - <<'PY'
+json=$(bl get sandboxes -o json 2>&1) || { echo "bl get sandboxes failed: $json"; exit 1; }
+JSON=$json MAX_AGE_MIN=$MAX_AGE_MIN MAX_OTHER=$MAX_OTHER python3 -I - <<'PY'
 import json, os
 from datetime import datetime, timezone
 
@@ -58,17 +56,10 @@ for n, a in sorted(nodes, key=lambda x: -x[1]):
 if len(other) > max_other:
     problems.append(f"{len(other)} sandboxes unrelated to tod: " + ", ".join(sorted(other)))
 
-stamp = now.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
 if problems:
-    print(f"[{stamp}] PROBLEMS")
     for p in problems:
-        print("  - " + p)
+        print(p)
+    raise SystemExit(1)
 else:
-    print(f"[{stamp}] OK ({len(orch)} orchestrator, {len(wsx)} wsx golden, {len(golden)} tod golden, {len(nodes)} node, {len(other)} other)")
+    print(f"OK ({len(orch)} orchestrator, {len(wsx)} wsx golden, {len(golden)} tod golden, {len(nodes)} node, {len(other)} other)")
 PY
-}
-
-while true; do
-  check
-  sleep "$INTERVAL"
-done

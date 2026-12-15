@@ -148,11 +148,10 @@ wrong for a formatting fix:
 - A commit produced only by a configured fix command is exempt from review.
   It is the tool's own output, recorded as such (a new `pr_pushes` kind for a
   mechanical change).
-- A quick fix never starts a new review round by itself. Its change is covered
-  by the next round that happens anyway. In `pr_draft`, where nothing reaches
-  the pull request unreviewed, it gets a **small-change review**: one
-  reviewer, a cheap model, the diff only. It does not get the two-reviewer
-  round.
+- A quick fix never starts a new review round by itself. Its commit gets a
+  **small-change review** in every phase: one reviewer, a cheap model, the
+  diff only, whose findings go to the Review/Fix loop. It does not get the
+  two-reviewer round. In `pr_draft`, a clean small review lets tod push it.
 
 ### 4.3 Cross-node incidents
 
@@ -219,10 +218,18 @@ lifecycle config key `quick_fix`.
 - **Gets:** one failing thing (a check's name, command and output tail), the
   part of the diff that touches the files in the output, and the repository's
   usual commands. Nothing else: no obligations, no plan, no design.
-- **May:** edit files in the node's checkout and run that one check's command.
-  It may not touch obligations, the plan, or decisions.
+- **May:** edit files in the node's checkout and run the repository's usual
+  commands. It may not touch obligations, the plan, or decisions.
 - **Limit:** 3 turns by default. Success means the check passes when tod
-  reruns it.
+  reruns it **and none of the phase's other checks that were passing now
+  fails** (`checks::run_after_quick_fix`). Checks can pull against each other
+  (a line limit and a formatter): a change that passes one by breaking another
+  is sent back to the same session with what it broke, and on escalation Fix
+  gets the broken check too, in the same round. Without this, each round's
+  quick fix undid the last until the round limit stopped the run (ENG-3038).
+- **Is reviewed:** its commit gets the small-change review in every phase,
+  since a check can be passed without doing what it asks (blank lines deleted
+  to get under a line limit).
 - **Escalates** to the full Fix protocol (rung 2) on failure, passing its notes
   along so the Fix session does not start from nothing. Each escalation is
   recorded, so how often each check's quick fixes fail can be measured. A
@@ -678,7 +685,7 @@ Each step stands alone and is worth having without the next.
 3. **Obligation authority.** Authority (10.1), the phase rule (10.2), disputes
    as send-backs with resolutions (10.3), and suspended certificates (10.4).
 4. **Suggestions** (section 9).
-5. **Quick fix** (section 5) and the small-change review in `pr_draft`.
+5. **Quick fix** (section 5) and the small-change review.
 6. **Incidents** (4.3), local and cloud (done).
 7. **Triage**: the protocol, the `triage` status, answers with `decided_by`
    and session links, Discuss in the chat drawer with the request-session

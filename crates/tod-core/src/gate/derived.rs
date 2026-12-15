@@ -32,7 +32,7 @@ pub use tod_store::outline::{
     PR_PR_DRAFT_PR_OPEN_SLUG, PR_PR_REVIEW_OWN_REVIEW_SLUG, PR_PR_REVIEW_READY_SLUG, PR_PR_REVIEW_REVIEWER_SLUG,
 };
 use tod_store::outline::{
-    PR_APPROVED_REVIEW_CURRENT_SLUG, PR_APPROVED_REVIEW_SCORE_SLUG, PR_APPROVED_THREADS_RESOLVED_SLUG,
+    PR_APPROVED_CI_OBLIGATIONS_SLUG, PR_APPROVED_REVIEW_CURRENT_SLUG, PR_APPROVED_REVIEW_SCORE_SLUG, PR_APPROVED_THREADS_RESOLVED_SLUG,
     PR_APPROVED_UP_TO_DATE_SLUG,
 };
 use tod_store::outline::{
@@ -115,6 +115,7 @@ pub fn evaluate_derived_criterion(
             pr_readiness_outcome(conn, node_id, Readiness::ReviewCurrent).map(Some)
         }
         PR_APPROVED_REVIEW_SCORE_SLUG => pr_readiness_outcome(conn, node_id, Readiness::ReviewScore).map(Some),
+        PR_APPROVED_CI_OBLIGATIONS_SLUG => ci_obligations_outcome(conn, node_id).map(Some),
         PROPOSED_DESIGN_HAS_REQUIREMENTS_SLUG => has_requirements_outcome(conn, node_id).map(Some),
         PROPOSED_DESIGN_PHASE_CERTIFIED_SLUG => {
             phase_certified_outcome(conn, node_id, "proposed").map(Some)
@@ -469,7 +470,10 @@ fn obligations_verified_outcome(conn: &Connection, node_id: Uuid) -> Result<Deri
     let unchecked: Vec<String> = standings
         .iter()
         .filter(|s| s.is_unchecked())
-        .map(line)
+        .map(|s| match &s.blocked_on {
+            Some(need) => format!("{} (waiting on your access request: {need})", line(s)),
+            None => line(s),
+        })
         .collect();
     let not_live: Vec<String> = standings
         .iter()
@@ -640,14 +644,26 @@ fn own_review_outcome(conn: &Connection, node_id: Uuid) -> Result<DerivedOutcome
         Err(outcome) => return Ok(outcome),
     };
     let mut heads = std::collections::BTreeMap::new();
+    let mut merged = Vec::new();
     for pr in &prs {
         let snapshot = match github.snapshot(pr) {
             Ok(snapshot) => snapshot,
             Err(err) => return Ok(fail(format!("Could not read {}: {err}", pr.url))),
         };
+        // A merged pull request owes no review (gap 212).
+        if snapshot.status.merged {
+            merged.push(pr.url.clone());
+            continue;
+        }
         if let Some(sha) = snapshot.status.head_sha {
             heads.insert(crate::pr_readiness::pr_label(pr), sha);
         }
+    }
+    if merged.len() == prs.len() {
+        return Ok(DerivedOutcome {
+            outcome: OUTCOME_PASS,
+            detail: format!("{} already merged: tod's review has nothing left to cover.", merged.join(", ")),
+        });
     }
     Ok(match crate::pr_draft_review::gate(conn, node_id, &heads)? {
         Ok(detail) => DerivedOutcome { outcome: OUTCOME_PASS, detail },
@@ -933,14 +949,28 @@ fn readiness_settings(conn: &Connection) -> std::result::Result<tod_store::PrRea
 
 /// One readiness criterion over every linked PR.
 fn pr_readiness_outcome(conn: &Connection, node_id: Uuid, which: Readiness) -> Result<DerivedOutcome> {
+    Ok(match assessed_prs(conn, node_id, true)? {
+        Ok(assessed) => readiness_outcome(which, &assessed),
+        Err(outcome) => outcome,
+    })
+}
+
+/// Every linked PR read and assessed (`(url, assessment)`), or the failed
+/// outcome that says why not. With `own_review_head`, a head that tod's own
+/// review cannot be tied to fails it ([`crate::pr_readiness::own_review_head_missing`]).
+fn assessed_prs(
+    conn: &Connection,
+    node_id: Uuid,
+    own_review_head: bool,
+) -> Result<std::result::Result<Vec<(String, crate::pr_readiness::Assessment)>, DerivedOutcome>> {
     let (prs, github) = match linked_prs(conn, node_id)? {
         Ok(found) => found,
-        Err(outcome) => return Ok(outcome),
+        Err(outcome) => return Ok(Err(outcome)),
     };
     // A bot the user said to go on without is not required.
     let configured = match readiness_settings(conn) {
         Ok(settings) => settings,
-        Err(err) => return Ok(fail(err)),
+        Err(err) => return Ok(Err(fail(err))),
     };
     let settings = crate::bot_silence::settings_for_node(conn, node_id, configured)?;
     let now = chrono::Utc::now();
@@ -948,18 +978,43 @@ fn pr_readiness_outcome(conn: &Connection, node_id: Uuid, which: Readiness) -> R
     for pr in &prs {
         let snapshot = match github.snapshot(pr) {
             Ok(snapshot) => snapshot,
-            Err(err) => return Ok(fail(format!("Could not read {}: {err}", pr.url))),
+            Err(err) => return Ok(Err(fail(format!("Could not read {}: {err}", pr.url)))),
         };
-        if let Some(why) = crate::pr_readiness::own_review_head_missing(&snapshot, &settings) {
-            return Ok(fail(format!("{}: {why}", pr.url)));
+        if own_review_head && let Some(why) = crate::pr_readiness::own_review_head_missing(&snapshot, &settings) {
+            return Ok(Err(fail(format!("{}: {why}", pr.url))));
         }
         let assessment = match crate::pr_readiness::assess(github.as_ref(), pr, &snapshot, &settings, now) {
             Ok(assessment) => assessment,
-            Err(err) => return Ok(fail(format!("Could not compare the bot's review with the head: {err}"))),
+            Err(err) => return Ok(Err(fail(format!("Could not compare the bot's review with the head: {err}")))),
         };
         assessed.push((pr.url.clone(), assessment));
     }
-    Ok(readiness_outcome(which, &assessed))
+    Ok(Ok(assessed))
+}
+
+/// The node's own obligations that act in `pr` are shown by the pull
+/// requests' checks on their current heads: every check completed and none
+/// fails (a waived one does not count). Passes, reading nothing, when the
+/// node has none (`crate::ci_obligations`).
+fn ci_obligations_outcome(conn: &Connection, node_id: Uuid) -> Result<DerivedOutcome> {
+    let obligations = crate::ci_obligations::pr_obligations(conn, node_id)?;
+    if obligations.is_empty() {
+        return Ok(pass("No obligation of this node acts in pr."));
+    }
+    let assessed = match assessed_prs(conn, node_id, false)? {
+        Ok(assessed) => assessed,
+        Err(outcome) => {
+            return Ok(fail(format!(
+                "{} Obligations that act in pr wait on it: {}.",
+                outcome.detail,
+                crate::ci_obligations::list(&obligations)
+            )));
+        }
+    };
+    Ok(match crate::ci_obligations::judge(&obligations, &assessed) {
+        Ok(detail) => pass(detail),
+        Err(detail) => fail(detail),
+    })
 }
 
 /// What the up-to-date criterion says of a pull request that is only behind
@@ -1306,6 +1361,15 @@ mod tests {
         let outcome = evaluate(&store, node, verified).unwrap();
         assert_eq!(outcome.outcome, OUTCOME_FAIL, "the verifying one is owed");
         assert!(outcome.detail.contains("1 not verified yet"), "{}", outcome.detail);
+
+        // One that acts in `pr` needs no step and is not verification's: the
+        // pull request's checks show it (`crate::ci_obligations`).
+        add("The aarch64 job passes on the head", "pr");
+        let outcome = evaluate(&store, node, trace).unwrap();
+        assert_eq!(outcome.outcome, OUTCOME_PASS, "{}", outcome.detail);
+        let outcome = evaluate(&store, node, verified).unwrap();
+        assert!(outcome.detail.contains("1 not verified yet"), "only the verifying one: {}", outcome.detail);
+        assert!(!outcome.detail.contains("aarch64"), "{}", outcome.detail);
 
         // One that acts in `released` waits for the release, and needs a step.
         let released = add("Backfill ran in prod", "released");
@@ -1999,6 +2063,7 @@ mod readiness_tests {
             infra_failures: Vec::new(),
             failed_jobs: Vec::new(),
             checks_running: false,
+            check_results: Vec::new(),
             head_sha: None,
             head_committed_at: None,
             draft,

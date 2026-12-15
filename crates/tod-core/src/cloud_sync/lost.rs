@@ -2290,6 +2290,7 @@ mod tests {
             infra_failures: infra,
             failed_jobs: Vec::new(),
             checks_running: false,
+            check_results: Vec::new(),
             head_sha: Some("abc1234".into()),
             head_committed_at: None,
             draft: true,

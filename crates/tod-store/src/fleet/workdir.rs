@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use tod_sandbox::git_retry::{CLASS_LOCK_RACE, CLASS_NETWORK};
+use tod_sandbox::git_retry::{CLASS_CONFIG_READ, CLASS_LOCK_RACE, CLASS_NETWORK, CLASS_OBJECT_READ};
 use tod_agent::devcontainer::ContainerExec;
 
 /// Put before the arguments of every git tod runs in a dev container: turns
@@ -16,13 +16,24 @@ use tod_agent::devcontainer::ContainerExec;
 /// Desktop's bind mounts can briefly report a new directory (a worktree, a
 /// submodule) as owned by root, so git refuses a directory tod itself chose.
 /// The user's own git, here or in the container, keeps the check.
-pub const CONTAINER_GIT_CONFIG: [&str; 2] = ["-c", "safe.directory=*"];
+///
+/// It also turns off git's automatic gc and maintenance for tod's own calls
+/// (`gc.auto=0`, `maintenance.auto=false`): tod's repositories are shared by
+/// many concurrent git processes, and an auto-gc one of them started could
+/// replace an object or pack another was reading (gap 211, "unable to open
+/// loose object ... Permission denied"). Only the command line is changed,
+/// never the repository's own config.
+pub const CONTAINER_GIT_CONFIG: [&str; 6] =
+    ["-c", "safe.directory=*", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
+/// [`CONTAINER_GIT_CONFIG`]'s automatic-maintenance half, for git run on this machine.
+pub const NO_AUTO_MAINTENANCE: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
 
 /// The same for every git a program tod starts in a dev container runs
 /// itself (Treehouse): `sh -c` with this script, then the program and its
 /// arguments. It adds `safe.directory=*` to git's environment config after
 /// any `GIT_CONFIG_COUNT` entries the container already sets.
-pub const CONTAINER_GIT_CONFIG_ENV: &str = r#"n=${GIT_CONFIG_COUNT:-0}; export "GIT_CONFIG_KEY_$n=safe.directory" "GIT_CONFIG_VALUE_$n=*" "GIT_CONFIG_COUNT=$((n + 1))"; exec "$@""#;
+pub const CONTAINER_GIT_CONFIG_ENV: &str = r#"n=${GIT_CONFIG_COUNT:-0}; export "GIT_CONFIG_KEY_$n=safe.directory" "GIT_CONFIG_VALUE_$n=*" "GIT_CONFIG_KEY_$((n + 1))=gc.auto" "GIT_CONFIG_VALUE_$((n + 1))=0" "GIT_CONFIG_KEY_$((n + 2))=maintenance.auto" "GIT_CONFIG_VALUE_$((n + 2))=false" "GIT_CONFIG_COUNT=$((n + 3))"; exec "$@""#;
 
 /// Waits between the attempts of a `git fetch` that lost a race for a ref
 /// lock (so up to `len + 1` attempts).
@@ -83,6 +94,28 @@ fn is_network_git(args: &[&str]) -> bool {
     }
 }
 
+/// Whether `args` only reads the repository, so a rerun after a failed read
+/// is safe: it changed nothing the first time. Mutating commands (commit,
+/// checkout, merge, rebase, reset, add, branch with arguments, worktree add,
+/// gc, push...) are never here: one that failed halfway may have applied part
+/// of its change, and a retry could compound it. `branch`, `config`, `remote`,
+/// `worktree`, `stash` and `submodule` are left out (they write when given the
+/// wrong arguments).
+fn is_read_only_git(args: &[&str]) -> bool {
+    matches!(
+        git_subcommand(args),
+        Some(
+            "status" | "diff" | "diff-index" | "diff-tree" | "diff-files" | "log" | "show" | "rev-parse" | "rev-list"
+                | "cat-file" | "ls-files" | "ls-tree" | "for-each-ref" | "merge-base" | "describe" | "name-rev"
+                | "show-ref" | "grep" | "blame" | "shortlog" | "count-objects" | "check-ignore" | "ls-remote"
+        )
+    )
+}
+
+/// How many times an object-store read is tried again (a race ends in
+/// milliseconds; a longer failure is real and surfaces).
+const OBJECT_READ_RETRIES: usize = 3;
+
 fn is_overlay_git(args: &[&str]) -> bool {
     matches!(git_subcommand(args), Some("merge" | "rebase" | "pull"))
 }
@@ -134,18 +167,41 @@ fn retry_network_git(
     mut before_retry: impl FnMut(),
 ) -> Result<Output> {
     let mut out = run()?;
-    if !is_network_git(args) {
+    let network = is_network_git(args);
+    let read_only = is_read_only_git(args);
+    if !network && !read_only {
         return Ok(out);
     }
     let mut retries = 0u32;
     let mut class = "";
+    // Object-store read races get a few short waits, whatever `backoff` is.
+    let mut object_retries = 0usize;
     for wait in backoff {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        if out.status.success() || !is_transient_fetch_failure(&stderr) {
+        if out.status.success() {
             break;
         }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let this_class = if network && is_ref_lock_race(&stderr) {
+            CLASS_LOCK_RACE
+        } else if network && is_transient_network_error(&stderr) {
+            CLASS_NETWORK
+        } else if read_only
+            && object_retries < OBJECT_READ_RETRIES
+            && tod_sandbox::git_retry::is_transient_object_read_error(&stderr)
+        {
+            object_retries += 1;
+            CLASS_OBJECT_READ
+        } else if read_only
+            && object_retries < OBJECT_READ_RETRIES
+            && tod_sandbox::git_retry::is_transient_config_read_error(&stderr)
+        {
+            object_retries += 1;
+            CLASS_CONFIG_READ
+        } else {
+            break;
+        };
         if retries == 0 {
-            class = if is_ref_lock_race(&stderr) { CLASS_LOCK_RACE } else { CLASS_NETWORK };
+            class = this_class;
         }
         retries += 1;
         std::thread::sleep(*wait);
@@ -430,8 +486,10 @@ impl Workdir {
         }
         match self {
             Self::Sandbox { sandbox, path } => {
-                let args: Vec<&str> = CONTAINER_GIT_CONFIG.iter().chain(args).copied().collect();
-                SandboxExec::new(sandbox).output_within(limit, path, "git", &args)
+                let full: Vec<&str> = CONTAINER_GIT_CONFIG.iter().chain(args).copied().collect();
+                retry_network_git(&self.to_string(), args, FETCH_RETRY_BACKOFF, || {
+                    SandboxExec::new(sandbox).output_within(limit, path, "git", &full)
+                }, || {})
             }
             _ => self.git_output(args),
         }
@@ -489,6 +547,7 @@ impl Workdir {
             Self::Host(path) => {
                 let path = strip_verbatim(path);
                 Ok(Command::new("git")
+                    .args(NO_AUTO_MAINTENANCE)
                     .arg("-C")
                     .arg(&path)
                     .args(args)
@@ -844,5 +903,78 @@ mod retry_tests {
             retry_ref_lock_race(&["fetch", "origin"], &[Duration::ZERO; 5], || { calls += 1; Ok(out(128, stderr)) }).unwrap();
             assert_eq!(calls, 1, "{stderr}");
         }
+    }
+
+    const LOOSE: &str = "error: unable to open loose object 7f98322544372d8940ccc1d7e5b92533d9ce4f4f: Permission denied\nfatal: loose object 7f98322544372d8940ccc1d7e5b92533d9ce4f4f (stored in .git/objects/7f/98) is corrupt";
+
+    #[test]
+    fn a_read_that_raced_a_gc_succeeds_on_rerun() {
+        let mut calls = 0;
+        let r = retry_ref_lock_race(&["status", "--porcelain"], &[Duration::ZERO; 3], || {
+            calls += 1;
+            Ok(if calls == 1 { out(128, LOOSE) } else { out(0, "") })
+        })
+        .unwrap();
+        assert!(r.status.success());
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn an_object_read_error_that_persists_surfaces_after_bounded_tries() {
+        let mut calls = 0;
+        let r = retry_ref_lock_race(&["status"], &[Duration::ZERO; 10], || {
+            calls += 1;
+            Ok(out(128, LOOSE))
+        })
+        .unwrap();
+        assert!(!r.status.success());
+        assert!(String::from_utf8_lossy(&r.stderr).contains("unable to open loose object"));
+        assert_eq!(calls, 1 + OBJECT_READ_RETRIES);
+    }
+
+    #[test]
+    fn a_non_transient_error_or_a_mutating_command_is_not_retried_for_objects() {
+        let mut calls = 0;
+        retry_ref_lock_race(&["status"], &[Duration::ZERO; 3], || { calls += 1; Ok(out(128, "fatal: not a git repository")) }).unwrap();
+        assert_eq!(calls, 1);
+        for mutating in ["commit", "checkout", "merge", "reset", "add", "branch"] {
+            calls = 0;
+            retry_ref_lock_race(&[mutating], &[Duration::ZERO; 3], || { calls += 1; Ok(out(128, LOOSE)) }).unwrap();
+            assert_eq!(calls, 1, "{mutating} must not be rerun");
+        }
+    }
+
+    #[test]
+    fn object_read_markers() {
+        use tod_sandbox::git_retry::is_transient_object_read_error as t;
+        assert!(t(LOOSE));
+        assert!(t("error: packfile /w/.git/objects/pack/pack-1.pack cannot be accessed"));
+        assert!(t("error: cannot open /w/.git/objects/pack/pack-1.idx: Permission denied"));
+        assert!(!t("fatal: Could not open '/w/file.txt': Permission denied"));
+        assert!(!t("fatal: not a git repository"));
+    }
+
+    #[test]
+    fn a_config_read_race_is_retried_for_a_read_only_call_only() {
+        const CONFIG: &str = "fatal: unknown error occurred while reading the configuration files";
+        let mut calls = 0;
+        let got = retry_ref_lock_race(&["rev-parse", "HEAD"], &[Duration::ZERO; 3], || {
+            calls += 1;
+            Ok(if calls == 1 { out(128, CONFIG) } else { out(0, "") })
+        })
+        .unwrap();
+        assert!(got.status.success());
+        assert_eq!(calls, 2);
+        calls = 0;
+        retry_ref_lock_race(&["commit"], &[Duration::ZERO; 3], || { calls += 1; Ok(out(128, CONFIG)) }).unwrap();
+        assert_eq!(calls, 1, "a mutating call is not rerun");
+        assert!(!tod_sandbox::git_retry::is_transient_config_read_error("fatal: bad config line 3 in file .git/config"));
+    }
+
+    #[test]
+    fn tods_own_git_turns_auto_maintenance_off() {
+        let joined = CONTAINER_GIT_CONFIG.join(" ");
+        assert!(joined.contains("gc.auto=0") && joined.contains("maintenance.auto=false"));
+        assert!(CONTAINER_GIT_CONFIG_ENV.contains("gc.auto") && CONTAINER_GIT_CONFIG_ENV.contains("maintenance.auto"));
     }
 }

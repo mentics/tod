@@ -93,6 +93,10 @@ fn repo_fingerprint(repo: &Workdir, overlay: &[String]) -> Result<String> {
         anyhow::ensure!(kinds.len() > chunk.len(), "classifying untracked files in {repo} answered {} lines for {} paths", kinds.len().saturating_sub(1), chunk.len());
         let mut regular: Vec<&str> = Vec::new();
         for (name, kind) in chunk.iter().zip(&kinds) {
+            anyhow::ensure!(
+                !kind.is_empty(),
+                "classifying untracked files in {repo} answered an empty line for {name} (a symlink target containing a newline?)"
+            );
             match kind.split_at(1) {
                 ("F", _) => regular.push(name),
                 ("L", target) => hasher.update(format!("{name} link {target}\n")),
@@ -219,7 +223,7 @@ impl Tree {
             return Ok(found.clone());
         }
         let (rel, repo) = &self.repos[index];
-        let base = worktree::new_branch_base(repo).with_context(|| {
+        let base = worktree::new_branch_base(repo)?.with_context(|| {
             format!("no origin/HEAD, origin/main or origin/master in {repo}: cannot tell what this branch changed")
         })?;
         let merge_base = repo.git(&["merge-base", &base, "HEAD"]).with_context(|| format!("find where this branch left {base} in {repo}"))?;
@@ -435,6 +439,17 @@ fn place_name(cwd: &Workdir) -> String {
 /// the machine at that moment, so the next look runs the check again.
 pub fn reusable(run: &CheckRun) -> bool {
     run.verdict != Verdict::Broken
+}
+
+/// [`reusable`], and not a failure when `rerun_failed`: the one place that
+/// decides whether a stored run may be served for unchanged files. The
+/// fingerprint ignores gitignored files (too costly to read), so a failure
+/// caused by them (gap 213: eleven ignored files another node left behind) is
+/// never seen to have healed by comparing fingerprints. Whoever asks outright
+/// (Check now) or resumes a run that stopped on a failed check passes
+/// `rerun_failed`, and the command runs again.
+pub fn may_serve(run: &CheckRun, rerun_failed: bool) -> bool {
+    reusable(run) && !(rerun_failed && run.verdict == Verdict::Failed)
 }
 
 /// When a run finished, as a person reads it.
@@ -1020,11 +1035,11 @@ fn current_without_files(fleet: &FleetStore, node: Uuid, key: &str, checks: &[Ch
 /// `assessment`, when `clean_head` is the head if they are exactly a commit:
 /// the same files (fingerprint), or the same commit and check ([`tree_key`]; a
 /// worktree made again elsewhere has other paths, so another fingerprint).
-fn current_run(latest: Option<CheckRun>, check: &Check, assessment: &Assessment, clean_head: Option<&str>) -> Option<CheckRun> {
+fn current_run(latest: Option<CheckRun>, check: &Check, assessment: &Assessment, clean_head: Option<&str>, rerun_failed: bool) -> Option<CheckRun> {
     let run = latest?;
     let key_now = clean_head.map(|head| tree_key(head, check));
     let same = run.fingerprint == assessment.fingerprint || key_now.as_deref().is_some_and(|k| run.tree_key == k);
-    (run.label == check.label && reusable(&run) && same).then_some(run)
+    (run.label == check.label && may_serve(&run, rerun_failed) && same).then_some(run)
 }
 
 /// The round for a node whose worktree is made, answered by looking at the
@@ -1032,7 +1047,7 @@ fn current_run(latest: Option<CheckRun>, check: &Check, assessment: &Assessment,
 /// review, woken every few minutes to find nothing changed, does not keep its
 /// lease from being given back (`worktree_release`). `None` when any check has
 /// to run: the caller then resolves the files as a use.
-fn current_in_made_files(fleet: &FleetStore, node: Uuid, key: &str, checks: &[Check]) -> Result<Option<Round>> {
+fn current_in_made_files(fleet: &FleetStore, node: Uuid, key: &str, checks: &[Check], rerun_failed: bool) -> Result<Option<Round>> {
     let looked = tod_store::fleet::provision::read_made_files(fleet, &node.to_string(), |cwd| {
         let tree = Tree::new(cwd)?;
         let clean_head = tree.clean_head()?;
@@ -1041,7 +1056,7 @@ fn current_in_made_files(fleet: &FleetStore, node: Uuid, key: &str, checks: &[Ch
             let dir = clean_dir(&check.dir);
             let assessment = assess(&tree, check)?;
             let latest = fleet.read(|conn| CheckRunRepo::new(conn).latest(node, key, &dir, &check.command))?;
-            let Some(run) = current_run(latest, check, &assessment, clean_head.as_deref()) else { return Ok(None) };
+            let Some(run) = current_run(latest, check, &assessment, clean_head.as_deref(), rerun_failed) else { return Ok(None) };
             let run = match clean_head.as_deref().map(|head| tree_key(head, check)) {
                 // Remember which commit it answers for, so a later look needs no files.
                 Some(k) if run.tree_key != k => {
@@ -1073,6 +1088,13 @@ pub fn run_stale(fleet: &FleetStore, node: Uuid, state: &str) -> Result<Round> {
 /// "waiting" through a cheap re-check can say "working" exactly when the
 /// minutes begin (gap 80).
 pub fn run_stale_notifying(fleet: &FleetStore, node: Uuid, state: &str, on_work: &mut dyn FnMut(&str)) -> Result<Round> {
+    run_stale_with(fleet, node, state, false, on_work)
+}
+
+/// [`run_stale_notifying`], and with `rerun_failed` a check whose latest run
+/// failed is run again even on unchanged files ([`may_serve`]; gap 213).
+/// Passed and skipped runs are still served from the stored answer.
+pub fn run_stale_with(fleet: &FleetStore, node: Uuid, state: &str, rerun_failed: bool, on_work: &mut dyn FnMut(&str)) -> Result<Round> {
     let Some(key) = phase_key(state) else { return Ok(Round::default()) };
     let checks = fleet.read(|conn| configured(conn, node, state))?;
     if checks.is_empty() {
@@ -1082,7 +1104,7 @@ pub fn run_stale_notifying(fleet: &FleetStore, node: Uuid, state: &str, on_work:
     let current = tod_store::resume_activity::measure("Check whether earlier command results still apply", || {
         match current_without_files(fleet, node, key, &checks)? {
             current @ Some(_) => Ok(current),
-            None => current_in_made_files(fleet, node, key, &checks),
+            None => current_in_made_files(fleet, node, key, &checks, rerun_failed),
         }
     })?;
     if let Some(round) = current {
@@ -1113,7 +1135,7 @@ pub fn run_stale_notifying(fleet: &FleetStore, node: Uuid, state: &str, on_work:
             // again elsewhere has other paths, so another fingerprint).
             Some(run)
                 if run.label == check.label
-                    && reusable(&run)
+                    && may_serve(&run, rerun_failed)
                     && (run.fingerprint == assessment.fingerprint || key_now.as_deref().is_some_and(|k| run.tree_key == k)) =>
             {
                 match key_now {
@@ -1243,46 +1265,132 @@ pub fn run_stale_notifying(fleet: &FleetStore, node: Uuid, state: &str, on_work:
     Ok(round)
 }
 
-/// Run only the check `command` (run in `dir`) of `state`'s configured
-/// checks again, against the files as they are now, and record its run: what
-/// tod does after a quick fix (`doc/requests/design.md` section 5), so no other
-/// check is run for it. A check that no longer applies to the files is
+/// What tod found when it checked a quick fix's work
+/// ([`run_after_quick_fix`]).
+#[derive(Debug, Clone)]
+pub struct AfterQuickFix {
+    /// The check the quick fix was for, as it is now.
+    pub target: CheckRun,
+    /// The phase's other checks that the quick fix's change made fail: each
+    /// passed (or was skipped, or had not run) when the quick fix started, and
+    /// fails now. Empty when the target still fails (they are not run then).
+    pub broke: Vec<CheckRun>,
+}
+
+impl AfterQuickFix {
+    /// The target passes (or no longer applies) and nothing else was broken.
+    pub fn clean(&self) -> bool {
+        matches!(self.target.verdict, Verdict::Passed | Verdict::Skipped) && self.broke.is_empty()
+    }
+}
+
+/// Run the check `command` (run in `dir`) of `state`'s configured checks again
+/// after a quick fix on it, against the files as they are now, and record its
+/// run (`doc/requests/design.md` section 5). When it passes, the phase's other
+/// checks run too, except those already failing when the quick fix started
+/// (`since`, its start: a check that failed in the round before it is another
+/// quick fix's), so a change that makes one check pass by breaking another
+/// (deleting the blank lines a formatter needs to get under a line limit) is
+/// never taken for a fix. A broken sibling with a configured `fix` gets it
+/// first ([`crate::fixer`], left uncommitted with the quick fix's work), and
+/// the target runs again after any fixer changed files, since the fixer can
+/// undo the quick fix. A check that no longer applies to the files is
 /// `Skipped`. An error when `state` has no such check configured. Git, Docker
 /// or a sandbox may be involved: never call it on the UI thread.
-pub fn run_one(fleet: &FleetStore, node: Uuid, state: &str, dir: &str, command: &str) -> Result<CheckRun> {
+pub fn run_after_quick_fix(fleet: &FleetStore, node: Uuid, state: &str, dir: &str, command: &str, since: i64) -> Result<AfterQuickFix> {
     let key = phase_key(state).with_context(|| format!("the {state} state has no checks"))?;
     let checks = fleet.read(|conn| configured(conn, node, state))?;
     let want = clean_dir(dir);
-    let check = checks
+    let target = checks
         .iter()
         .find(|c| clean_dir(&c.dir) == want && c.command == command)
         .with_context(|| format!("no check `{command}` (in `{want}`) is configured for the {state} state"))?;
     let cwd = tod_store::fleet::provision::resolve_launch_cwd(fleet, &node.to_string())
         .with_context(|| format!("find the files to run the {state} check in"))?;
-    let tree = Tree::new(&cwd)?;
-    let clean_head = tree.clean_head()?;
-    let assessment = assess(&tree, check)?;
     let mut ran: Vec<tod_store::node_timeline::CommandResult> = Vec::new();
+    let mut target_run = run_check_now(fleet, node, key, &cwd, target, false, &mut ran)?.0;
+    let mut broke: Vec<CheckRun> = Vec::new();
+    if matches!(target_run.verdict, Verdict::Passed | Verdict::Skipped) {
+        let mut fixer_changed = false;
+        for sibling in checks.iter().filter(|c| !(clean_dir(&c.dir) == want && c.command == command)) {
+            let sibling_dir = clean_dir(&sibling.dir);
+            let before = fleet.read(|conn| CheckRunRepo::new(conn).latest(node, key, &sibling_dir, &sibling.command))?;
+            if before.is_some_and(|r| r.ran_at < since && matches!(r.verdict, Verdict::Failed | Verdict::Broken)) {
+                continue;
+            }
+            let (run, changed) = run_check_now(fleet, node, key, &cwd, sibling, true, &mut ran)?;
+            fixer_changed |= changed;
+            if run.verdict == Verdict::Failed {
+                broke.push(run);
+            }
+        }
+        if fixer_changed {
+            target_run = run_check_now(fleet, node, key, &cwd, target, false, &mut ran)?.0;
+            if !matches!(target_run.verdict, Verdict::Passed | Verdict::Skipped) {
+                broke.clear();
+            }
+        }
+    }
+    if !ran.is_empty() {
+        let failed = ran.iter().any(|r| r.is_failure());
+        let title = match ran.len() {
+            1 => format!("Ran {} again after a quick fix", ran[0].name),
+            n => format!("Ran {} and {} other commands after a quick fix", run_name(&target_run), n - 1),
+        };
+        let entry = tod_store::node_timeline::TimelineEntry::new(node, tod_store::node_timeline::KIND_CHECKS, state, title, failed, serde_json::to_string(&ran)?);
+        fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(entry)))?;
+        fleet.writer().flush()?;
+    }
+    Ok(AfterQuickFix { target: target_run, broke })
+}
+
+/// Run `check` against the files as they are now and record its run, with its
+/// configured fix on a failure when `with_fix` is set. Returns the run and
+/// whether a fixer changed files. What ran is added to `ran`.
+fn run_check_now(
+    fleet: &FleetStore,
+    node: Uuid,
+    key: &str,
+    cwd: &Workdir,
+    check: &Check,
+    with_fix: bool,
+    ran: &mut Vec<tod_store::node_timeline::CommandResult>,
+) -> Result<(CheckRun, bool)> {
+    let dir = clean_dir(&check.dir);
+    let mut tree = Tree::new(cwd)?;
+    let mut assessment = assess(&tree, check)?;
+    let at = cwd.join(&dir);
     let (verdict, output) = if assessment.applicable {
-        let at = cwd.join(&want);
-        match ensure_setup(fleet, node, key, &want, &at, check)? {
+        match ensure_setup(fleet, node, key, &dir, &at, check)? {
             Some(setup) if setup.verdict != Verdict::Passed => (setup.verdict, setup.output),
             _ => run_command(&at, check, &assessment.files),
         }
     } else {
         (Verdict::Skipped, format!("nothing changed in {}", check.scope()))
     };
+    let mut changed = false;
+    let (verdict, output) = if with_fix && verdict == Verdict::Failed && assessment.applicable && !check.fix.trim().is_empty() {
+        let (verdict, output, fixed) = fix_and_rerun(&at, check, cwd, output, ran)?;
+        if let Some(new_tree) = fixed {
+            changed = true;
+            assessment = assess(&new_tree, check)?;
+            tree = new_tree;
+        }
+        (verdict, output)
+    } else {
+        (verdict, output)
+    };
     let run = CheckRun {
         node_id: node,
         phase: key.to_string(),
-        dir: want,
+        dir,
         command: check.command.clone(),
         label: check.label.clone(),
         fingerprint: assessment.fingerprint,
         verdict,
         output,
         ran_at: tod_store::check_runs::now(),
-        tree_key: clean_head.as_deref().map(|head| tree_key(head, check)).unwrap_or_default(),
+        tree_key: tree.clean_head()?.as_deref().map(|head| tree_key(head, check)).unwrap_or_default(),
     };
     fleet.enqueue(tod_store::fleet::FleetMutation::RecordCheckRun(Box::new(run.clone())))?;
     fleet.writer().flush()?;
@@ -1293,18 +1401,8 @@ pub fn run_one(fleet: &FleetStore, node: Uuid, state: &str, dir: &str, command: 
             verdict: run.verdict.as_str().to_string(),
             output: run.output.clone(),
         });
-        let entry = tod_store::node_timeline::TimelineEntry::new(
-            node,
-            tod_store::node_timeline::KIND_CHECKS,
-            state,
-            format!("Ran {} again after a quick fix", ran[0].name),
-            ran[0].is_failure(),
-            serde_json::to_string(&ran)?,
-        );
-        fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(entry)))?;
-        fleet.writer().flush()?;
     }
-    Ok(run)
+    Ok((run, changed))
 }
 
 /// A check failed and has a configured `fix`: run it (committing what it
@@ -1972,6 +2070,41 @@ mod tests {
         assert_ne!(before, retargeted, "a symlink's target counts");
         std::fs::write(rootfs.join("usr/bin/tool"), "two").unwrap();
         assert_ne!(retargeted, repo_fingerprint(&sub_at, &[]).unwrap(), "a regular file under it still counts");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_target_with_blank_lines_is_an_error_naming_the_file_not_a_panic() {
+        // Gap 187: the classifier answers one line per path; a target holding
+        // an empty line gave `kind.split_at(1)` an empty string.
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = Workdir::host(dir.path());
+        cwd.git(&["init", "-q", "-b", "main"]).unwrap();
+        cwd.git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "first"]).unwrap();
+        std::os::unix::fs::symlink("x\n\ny", dir.path().join("a-link")).unwrap();
+        std::fs::write(dir.path().join("z.txt"), "z").unwrap();
+        let err = repo_fingerprint(&cwd, &[]).unwrap_err().to_string();
+        assert!(err.contains("z.txt") || err.contains("a-link"), "{err}");
+    }
+
+    #[test]
+    fn a_failed_run_is_served_unless_the_caller_asks_for_it_again() {
+        let run = |verdict| CheckRun {
+            node_id: Uuid::nil(),
+            phase: "review".into(),
+            dir: String::new(),
+            command: "x".into(),
+            label: String::new(),
+            fingerprint: String::new(),
+            verdict,
+            output: String::new(),
+            ran_at: 0,
+            tree_key: String::new(),
+        };
+        assert!(may_serve(&run(Verdict::Failed), false));
+        assert!(!may_serve(&run(Verdict::Failed), true));
+        assert!(may_serve(&run(Verdict::Passed), true));
+        assert!(!may_serve(&run(Verdict::Broken), false));
     }
 
     fn commit(cwd: &Workdir, message: &str) {

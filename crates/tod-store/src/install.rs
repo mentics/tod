@@ -60,12 +60,30 @@ fn adapter_dir(name: &str) -> Option<PathBuf> {
 pub const TOD_PROGRAM_DIR_ENV: &str = "TOD_PROGRAM_DIR";
 
 /// The directory the tod programs are installed in (`tod-cli`, `process/`,
-/// `media/`, the Zed shim): `TOD_PROGRAM_DIR`, else the running executable's.
+/// `media/`, the Zed shim): `TOD_PROGRAM_DIR`, else [`executable_dir`].
 pub fn program_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os(TOD_PROGRAM_DIR_ENV).filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from))
+    executable_dir()
+}
+
+/// The directory the running executable was installed in: the one it was
+/// copied from when [`PROGRAM_DIR_FILE`] beside it names one, else its own.
+pub fn executable_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(installed_dir))
+}
+
+/// The file beside a copied program that names the directory it was copied
+/// from. The daemon's copy of `tod-cli` (`tod_agentd::pinned_cli`) is also run
+/// by the app's agents and from terminals, which set no `TOD_PROGRAM_DIR`.
+pub const PROGRAM_DIR_FILE: &str = "program-dir";
+
+fn installed_dir(dir: &Path) -> PathBuf {
+    match std::fs::read_to_string(dir.join(PROGRAM_DIR_FILE)) {
+        Ok(source) => PathBuf::from(source),
+        Err(_) => dir.to_path_buf(),
+    }
 }
 
 /// Suggested default data root on first launch (same directory as `install.toml`).
@@ -124,6 +142,15 @@ mod tests {
 
     fn env_lock() -> MutexGuard<'static, ()> {
         ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn a_copied_program_knows_where_it_was_installed() {
+        let dir = tod_test_util::scratch_dir(format!("tod-install-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(installed_dir(&dir), dir);
+        std::fs::write(dir.join(PROGRAM_DIR_FILE), "/opt/my tod/bin").unwrap();
+        assert_eq!(installed_dir(&dir), PathBuf::from("/opt/my tod/bin"));
     }
 
     #[test]

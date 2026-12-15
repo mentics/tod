@@ -597,7 +597,17 @@ fn automated_default_stops_like_legacy_when_obligation_verification_cannot_conve
     assert!(matches!(&legacy, Outcome::NeedsHuman {
         reason: NeedsHuman::Looping { what, times }
     } if what.contains("It works.") && *times == CYCLE_LIMIT));
-    assert_eq!(workflow, legacy);
+    // The loop names the obligation by its short id, which differs between the
+    // two runs' databases (random ids); compare everything but that id.
+    let without_id = |outcome: &Outcome| match outcome {
+        Outcome::NeedsHuman { reason: NeedsHuman::Looping { what, times } } => {
+            let what = what.split_once("] ").map_or(what.as_str(), |(_, rest)| rest);
+            Some((what.to_owned(), *times))
+        }
+        _ => None,
+    };
+    assert!(without_id(&legacy).is_some());
+    assert_eq!(without_id(&workflow), without_id(&legacy));
     assert_eq!(pair.legacy_phase(), "verifying");
     assert_eq!(pair.graph_run().node, "verifying");
     for agent in [&pair.legacy_agent, &pair.workflow_agent] {

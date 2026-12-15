@@ -94,6 +94,7 @@ client `pr_mergeable_outcome` uses. All apply to **every linked PR**.
 | `pr-threads-resolved` | Every review thread, human or bot, is resolved or outdated. |
 | `pr-review-current` | For each configured review bot, a review exists **for the current head commit** (so a push makes the old review stale). See Bots. |
 | `pr-review-score` | For each configured bot with a `min_score`, its latest review for the current head has a score at or above it. |
+| `pr-approved.ci-obligations` | The node has no own obligation that acts in `pr`, or every check on the head completed and none fails (a waived one does not count). The babysitter records those obligations `verified` from an all-green head (`tod_core::ci_obligations`, `obligation-acts-in.md`). |
 
 Each fails with a detail line naming the thread, bot, or score, so the
 runner line's Check now result shows why. There is no waiver: the user moves the node on with the task panel's
@@ -702,7 +703,11 @@ tod handles them before any agent turn (`Autopilot::rerun_infra_failures`,
   out, or lost its runner ("The runner has received a shutdown signal", "lost
   communication with the server", "runner ... offline"), or whose failing
   step's log (or annotations) shows a transient download or network error
-  rather than a verdict (git-lfs "Error downloading object" / "smudge filter
+  rather than a verdict, or a container image that could not be pulled
+  ("manifest for ... not found", `manifest unknown`, `pull access denied`; kind
+  `image pull failed`, gap 159: the prerequisite PR that mirrors the image had
+  not merged yet; its reruns are spaced ten minutes apart, `infra_settle_ms`,
+  so a mirror can publish) (git-lfs "Error downloading object" / "smudge filter
   lfs failed", "Could not resolve host", "Connection reset by peer", "RPC
   failed; curl", "The requested URL returned error: 5xx"; kind `download
   failed`, gap 124: "Fetch the live tip of the base branch" failed twice on

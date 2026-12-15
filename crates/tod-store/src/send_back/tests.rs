@@ -428,6 +428,11 @@ fn the_phase_must_settle_a_dispute_before_it_certifies() {
     let out = resolve_as(&fx, ACTOR_AGENT, resolution(phase, "fixed", "now names the part number")).unwrap();
     assert_eq!(out["outcome"], RESOLUTION_FIXED, "{out}");
     assert!(open_dispute_into(&fx.conn, fx.node, "design").unwrap().is_none());
+    // A session opened later in the same stay (the evaluator) reads it as settled.
+    let opening = render_for_opening(&fx.conn, fx.node).unwrap();
+    assert!(opening.contains("## Dispute settled") && opening.contains("now names the part number"), "{opening}");
+    assert!(opening.contains("Use the supplier part number"), "{opening}");
+    assert!(!opening.contains("Settle it before you certify"), "{opening}");
     let row = SendBackRepo::new(&fx.conn).list_for_node(fx.node).unwrap().remove(0);
     assert_eq!((row.resolution_kind.as_str(), row.resolution.as_str()), ("fixed", "now names the part number"));
     // Nothing left to settle: a second resolution is refused.

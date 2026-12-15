@@ -49,6 +49,9 @@ struct FakeAgent {
     /// Every phase-agent turn first adds an obligation, so the work the
     /// evaluator judges is new each time.
     phase_churn: bool,
+    /// With `phase_churn`, the obligation each phase-agent turn adds is
+    /// long: the work balloons as the rounds go on.
+    phase_bloat: bool,
     /// Evaluations always reject, naming a different problem each time.
     novel_evaluator_fixes: bool,
     /// Every review turn records a new finding and finishes: a reviewer that
@@ -110,6 +113,7 @@ impl FakeAgent {
             verify_script: None,
             verify_rounds: std::sync::atomic::AtomicUsize::new(0),
             phase_churn: false,
+            phase_bloat: false,
             novel_evaluator_fixes: false,
             review_never_clean: false,
             review_root_cause: None,
@@ -289,7 +293,11 @@ impl FakeAgent {
                                 after_id: None,
                                 before: false,
                                 section: None,
-                                body: format!("Churn {}", Uuid::new_v4()),
+                                body: if self.phase_bloat {
+                                    format!("Churn {} {}", Uuid::new_v4(), "machinery ".repeat(600))
+                                } else {
+                                    format!("Churn {}", Uuid::new_v4())
+                                },
                                 phase: tod_store::interview::PHASE_REQUIREMENTS.into(),
                             },
                         },
@@ -2818,6 +2826,7 @@ fn a_pr_draft_wake_leaves_running_checks_to_the_babysitter() {
         infra_failures: Vec::new(),
         failed_jobs: Vec::new(),
         checks_running: false,
+        check_results: Vec::new(),
         head_sha: None,
         head_committed_at: None,
         draft: true,
@@ -2871,6 +2880,7 @@ fn check_now_in_pr_draft_waits_for_the_draft_to_be_ready_and_reviewed() {
         infra_failures: Vec::new(),
         failed_jobs: Vec::new(),
         checks_running: false,
+        check_results: Vec::new(),
         head_sha: None,
         head_committed_at: None,
         draft: true,
@@ -2909,6 +2919,95 @@ fn check_now_in_pr_draft_waits_for_the_draft_to_be_ready_and_reviewed() {
     });
     assert_eq!(super::check_now(&fx.fleet, fx.node, &fx.root).unwrap(), super::GithubCheck::Clear);
     assert!(pending_specs(&fx).is_empty());
+}
+
+/// Gap 197 (ENG-3418): a run waited on `github:pr:N:ready_for_review`, the
+/// webhook was missed and the wait row expired, and the node sat in `pr_draft`
+/// for weeks after its pull request left draft. A wait registered after the
+/// pull request left draft is never waited on, and a run row that waits with no
+/// wait under it is found and reconciled against GitHub as it is now.
+#[test]
+fn a_missed_ready_for_review_event_is_found_and_reconciled_against_github() {
+    use tod_store::github::{PrReview, PrSnapshot, PrStatus};
+    struct Feed(std::sync::Mutex<PrSnapshot>);
+    impl crate::pr_readiness::PrFeed for Feed {
+        fn viewer_login(&self) -> Result<String, String> {
+            Ok("tod-test-user".to_string())
+        }
+        fn snapshot(&self, _: &tod_store::github::NodePr) -> Result<PrSnapshot, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+    let fx = bare();
+    retire_outside_criteria(&fx);
+    let status = PrStatus {
+        mergeable: Some(true),
+        mergeable_state: Some("draft".into()),
+        behind_by: Some(0),
+        draft: true,
+        open: true,
+        ..Default::default()
+    };
+    let feed = Arc::new(Feed(std::sync::Mutex::new(PrSnapshot { status, threads: vec![], comments: vec![], reviews: vec![] })));
+    crate::pr_readiness::set_feed_override(Some(feed.clone()));
+    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
+
+    // The run waits for the draft to be marked ready, a wait row under it.
+    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(matches!(found, super::GithubCheck::Waiting { .. }), "{found:?}");
+    let long_ago = state::now_ms() - 3 * 60 * 60 * 1000;
+    {
+        let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
+        tod_store::run_state::set(
+            &conn,
+            fx.node,
+            &crate::run_state::waiting_outside("event github:pr:42:ready_for_review"),
+            "supervisor",
+            long_ago,
+        )
+        .unwrap();
+    }
+    fx.fleet.reload_if_stale().ok();
+    let unserved = || crate::run_state::unserved_github_waits(&fx.fleet, state::now_ms()).unwrap();
+    assert!(unserved().is_empty(), "a wait row is under the run");
+
+    // The webhook is missed and the wait row is gone: the run waits on nothing.
+    for wait in fx.fleet.read(|conn| tod_store::waits::WaitRepo::new(conn).list_pending_for_node(fx.node)).unwrap() {
+        fx.fleet
+            .interview("test", tod_store::interview::InterviewCommand::SetWaitState { wait_id: wait.id, state: "expired".into() })
+            .unwrap();
+    }
+    assert_eq!(unserved().iter().map(|(n, _)| *n).collect::<Vec<_>>(), vec![fx.node]);
+
+    // Still a draft: the look records the wait again, and the run is served.
+    let found = super::reconcile_unserved(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(matches!(found, super::Reconciled::StillWaiting { .. }), "{found:?}");
+    assert_eq!(pending_specs(&fx), ["github:pr:42:ready_for_review"]);
+    assert!(unserved().is_empty());
+
+    // The pull request left draft while the wait row was gone: the poll sees it.
+    for wait in fx.fleet.read(|conn| tod_store::waits::WaitRepo::new(conn).list_pending_for_node(fx.node)).unwrap() {
+        fx.fleet
+            .interview("test", tod_store::interview::InterviewCommand::SetWaitState { wait_id: wait.id, state: "expired".into() })
+            .unwrap();
+    }
+    {
+        let mut snap = feed.0.lock().unwrap();
+        snap.status.draft = false;
+        snap.status.mergeable_state = Some("blocked".into());
+        snap.reviews.push(PrReview {
+            id: None,
+            author_kind: None,
+            author: Some("alice".into()),
+            submitted_at: "2026-01-01T10:00:00Z".into(),
+            state: "COMMENTED".into(),
+            body: String::new(),
+        });
+    }
+    let found = super::reconcile_unserved(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(matches!(found, super::Reconciled::GoOn { .. }), "{found:?}");
+    assert!(pending_specs(&fx).is_empty(), "nothing is waited for once the condition holds");
+    crate::pr_readiness::set_feed_override(None);
 }
 
 /// A draft waiting for a person to mark it ready, then main moves: being
@@ -3008,6 +3107,7 @@ fn check_now_in_pr_draft_sends_new_changes_requested_to_the_agent_even_on_a_draf
         infra_failures: Vec::new(),
         failed_jobs: Vec::new(),
         checks_running: false,
+        check_results: Vec::new(),
         head_sha: None,
         head_committed_at: Some("2026-01-01T09:00:00Z".into()),
         draft: true,
@@ -3066,6 +3166,7 @@ fn check_now_in_pr_draft_clears_a_leftover_review_wait_and_ignores_a_bot_reviewe
         infra_failures: Vec::new(),
         failed_jobs: Vec::new(),
         checks_running: false,
+        check_results: Vec::new(),
         head_sha: None,
         head_committed_at: None,
         draft: false,
@@ -3132,7 +3233,7 @@ fn a_verify_fix_verify_ping_pong_stops_at_the_limit() {
     }
     assert_eq!(
         cycle_stop(&mut loops, "verifying", &failing(&["a"])),
-        Some(NeedsHuman::Looping { what: "obligation a".into(), times: CYCLE_LIMIT })
+        Some(NeedsHuman::Looping { what: "[a] obligation a".into(), times: CYCLE_LIMIT })
     );
 }
 
@@ -3148,6 +3249,22 @@ fn a_run_that_makes_progress_never_hits_the_cycle_limit() {
     for state in ["verifying", "review", "verifying", "review"] {
         assert_eq!(cycle_stop(&mut loops, state, &failing(&["a"])), None);
     }
+}
+
+/// Gap 202: a stop line pasted a ~3000-character obligation whole.
+#[test]
+fn a_looping_stop_names_a_long_obligation_by_short_id_and_first_words() {
+    let body = "Before merge, replay branch code read-only against a bounded sample ".repeat(60);
+    let id = "3a94eaa3-1111-4222-8333-444455556666".to_string();
+    let mut loops = LoopCounters::default();
+    let mut stop = None;
+    for _ in 0..CYCLE_LIMIT {
+        stop = cycle_stop(&mut loops, "verifying", &[(id.clone(), body.clone())]);
+    }
+    let text = stop.expect("looped").describe();
+    assert!(text.contains("[3a94eaa3] Before merge, replay"), "{text}");
+    assert!(text.chars().count() < 400, "{} chars", text.chars().count());
+    assert!(text.contains('\u{2026}'));
 }
 
 #[test]
@@ -3321,17 +3438,94 @@ fn new_evaluator_findings_reach_the_round_limit_until_explicit_resume() {
     let evaluations = || openings(&fx, ProtocolKind::Evaluate).len();
     assert_eq!(evaluations(), EVALUATION_ROUND_LIMIT);
 
+    // The stop files the scope request; a wake nobody asked for waits on it.
     let mut pilot = autopilot(&fx, Budget::default());
-    assert_eq!(pilot.run(&fx.fleet, &mut agent).unwrap(), outcome);
+    assert!(matches!(pilot.run(&fx.fleet, &mut agent).unwrap(), Outcome::NeedsHuman { reason: NeedsHuman::Decision { .. } }));
     assert_eq!(evaluations(), EVALUATION_ROUND_LIMIT);
-
+    let scope_open = || {
+        fx.fleet
+            .read(|conn| Ok(tod_store::scope_growth::is_open(conn, fx.node)?))
+            .unwrap()
+    };
+    assert!(scope_open());
+    // Resume is the user's "keep going": it needs the stop as the saved outcome.
     let mut pilot = autopilot(&fx, Budget::default());
-    pilot.user_go_on().unwrap();
+    pilot.state.outcome = Some(outcome.clone());
+    pilot.save().unwrap();
+
+    pilot.user_go_on(&fx.fleet).unwrap();
+    assert!(!scope_open(), "Resume withdrew the scope request");
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
     assert!(matches!(outcome, Outcome::NeedsHuman {
         reason: NeedsHuman::EvaluationNotConverging { rounds: EVALUATION_ROUND_LIMIT, .. }
     }), "{outcome:?}");
     assert_eq!(evaluations(), 2 * EVALUATION_ROUND_LIMIT);
+}
+
+#[test]
+fn a_phase_that_grows_while_rejected_asks_for_a_scope_decision_and_narrowing_writes_the_users_constraint() {
+    use tod_store::scope_growth;
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let mut agent = FakeAgent::new(&fx.fleet);
+    agent.phase_churn = true;
+    agent.phase_bloat = true;
+    agent.novel_evaluator_fixes = true;
+    let evaluations = || openings(&fx, ProtocolKind::Evaluate).len();
+    let open_scope = || {
+        fx.fleet
+            .read(|conn| Ok(DecisionRepo::new(conn).list_open_for_node(fx.node)?))
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.protocol.as_deref() == Some(scope_growth::PROTOCOL))
+            .collect::<Vec<_>>()
+    };
+
+    let mut pilot = autopilot(&fx, Budget::default());
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    match &outcome {
+        Outcome::NeedsHuman { reason: NeedsHuman::ScopeGrowing { phase, rounds, from_chars, to_chars, .. } } => {
+            assert_eq!(phase, "proposed");
+            assert!((SCOPE_GROWTH_MIN_ROUNDS..EVALUATION_ROUND_LIMIT).contains(rounds), "{rounds}");
+            assert!(*to_chars > SCOPE_GROWTH_FACTOR * *from_chars, "{from_chars} -> {to_chars}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let first = evaluations();
+    assert!(first < EVALUATION_ROUND_LIMIT, "stopped before the round limit: {first}");
+    let open = open_scope();
+    assert_eq!(open.len(), 1, "one scope request");
+    assert_eq!(open[0].status, "pending", "the app's own request, never triaged");
+
+    // A run that comes back without an answer waits on the request.
+    let mut pilot = autopilot(&fx, Budget::default());
+    assert!(matches!(pilot.run(&fx.fleet, &mut agent).unwrap(), Outcome::NeedsHuman { reason: NeedsHuman::Decision { .. } }));
+    assert_eq!(evaluations(), first);
+
+    // Narrowing writes the constraint in the user's name and gives the phase
+    // a fresh set of rounds.
+    fx.fleet
+        .interview(
+            tod_store::interview::ACTOR_USER,
+            InterviewCommand::AnswerDecision { decision_id: open[0].id, option: Some(1), text: None },
+        )
+        .unwrap();
+    let scope: Vec<_> = fx
+        .fleet
+        .read(|conn| Ok(tod_store::outline::repos::ObligationRepo::new(conn).list_for_node(fx.node)?))
+        .unwrap()
+        .into_iter()
+        .filter(|o| o.body == scope_growth::SCOPE_CONSTRAINT)
+        .collect();
+    assert_eq!(scope.len(), 1);
+    assert_eq!(scope[0].authority, "user");
+    let mut pilot = autopilot(&fx, Budget::default());
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    // Counted from the answer, against the work as it stood then: this agent
+    // keeps adding, so it runs on to the round limit and asks again.
+    assert!(matches!(outcome, Outcome::NeedsHuman { reason: NeedsHuman::EvaluationNotConverging { .. } }), "{outcome:?}");
+    assert!(evaluations() >= first + SCOPE_GROWTH_MIN_ROUNDS, "rounds counted from the answer: {}", evaluations());
+    assert_eq!(open_scope().len(), 1, "a new request for the new growth");
 }
 
 /// Turns on the review steps in `pr_draft` for the fixture's node.
@@ -3830,6 +4024,82 @@ fn a_quick_fix_that_makes_the_check_pass_needs_no_fix_turn() {
     assert!(opening.contains("ok.txt is missing"), "{opening}");
 }
 
+#[test]
+fn a_quick_fix_that_passes_its_check_by_breaking_another_is_not_a_fix() {
+    // Two checks that pull against each other, as a line limit and a formatter
+    // do: squeezing a.txt passes `short` and fails `formatted`. The quick fix is
+    // told what it broke, and when it cannot do better, Fix gets both checks in
+    // the same round instead of the next round trading one for the other.
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let workspace = with_check(&fx, "review", "short", "true");
+    let short = "test \"$(cat a.txt)\" != long || { echo 'a.txt is too long'; exit 1; }";
+    let formatted = "test \"$(cat a.txt)\" != squeezed || { echo 'a.txt is not formatted'; exit 1; }";
+    fx.fleet
+        .enqueue_outline(OutlineMutation::SetNodeLifecycleChecks {
+            node_id: fx.node,
+            checks: [(
+                "review".to_string(),
+                vec![
+                    tod_store::lifecycle_config::Check { label: "short".into(), command: short.into(), ..Default::default() },
+                    tod_store::lifecycle_config::Check { label: "formatted".into(), command: formatted.into(), ..Default::default() },
+                ],
+            )]
+            .into(),
+        })
+        .unwrap();
+    fx.fleet.writer().flush().unwrap();
+    std::fs::write(workspace.join("a.txt"), "long").unwrap();
+    let mut agent = FakeAgent::new(&fx.fleet);
+    agent.quick_fix_writes = Some((workspace.join("a.txt"), "squeezed".into()));
+    agent.fix_writes = Some((workspace.join("a.txt"), "split".into()));
+    let mut pilot = autopilot(&fx, Budget::default());
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    assert_eq!(outcome, Outcome::Done, "{:#?}", pilot.state().steps);
+    let rows = quick_fixes_of(&fx);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].outcome, tod_store::quick_fixes::OUTCOME_ESCALATED, "passing `short` by breaking `formatted` is no success");
+    assert!(rows[0].notes.contains("made formatted fail"), "{}", rows[0].notes);
+    // The quick fix was told, in its own session, what its change broke.
+    let quick = fx
+        .fleet
+        .read(|conn| tod_store::conversation::ConversationRepo::new(conn).latest_for_focus_with_protocol(Focus::Node(fx.node), ProtocolKind::QuickFix))
+        .unwrap()
+        .expect("a quick fix session");
+    let turns = fx.fleet.read(|conn| tod_store::conversation::ConversationRepo::new(conn).turns(quick.id)).unwrap();
+    assert!(turns.iter().any(|t| t.body.contains("made other checks of this project fail") && t.body.contains("a.txt is not formatted")), "{turns:#?}");
+    // One Fix round, given both checks.
+    let steps = &pilot.state().steps;
+    assert_eq!(steps.iter().filter(|s| s.step == "fix_checks").count(), 1, "{steps:#?}");
+    let fixes = openings(&fx, ProtocolKind::Fix);
+    assert!(fixes.iter().any(|(_, o)| o.contains("Check `short` fails") && o.contains("Check `formatted` fails")), "{fixes:?}");
+}
+
+#[test]
+fn the_stop_for_checks_that_do_not_converge_says_what_each_round_did() {
+    let failed = tod_store::check_runs::CheckRun {
+        node_id: uuid::Uuid::nil(),
+        phase: "review".into(),
+        dir: String::new(),
+        command: "a".into(),
+        label: "ratchet".into(),
+        fingerprint: String::new(),
+        verdict: tod_store::check_runs::Verdict::Failed,
+        output: String::new(),
+        ran_at: 0,
+        tree_key: String::new(),
+    };
+    let broken = tod_store::check_runs::CheckRun { command: "b".into(), label: "ruff".into(), ..failed.clone() };
+    assert_eq!(describe_check_round(&[&failed], &[]), "a quick fix made ratchet pass");
+    assert_eq!(
+        describe_check_round(&[&failed], &[failed.clone(), broken.clone()]),
+        "the Fix agent was sent ratchet, ruff (broken by a quick fix)"
+    );
+    let text = NeedsHuman::ChecksNotConverging { rounds: 2, failing: vec!["ruff".into()], attempts: vec!["1: a quick fix made ratchet pass".into()] }
+        .describe();
+    assert!(text.contains("What each round did: 1: a quick fix made ratchet pass."), "{text}");
+}
+
 fn review_findings_of(fx: &Fixture) -> Vec<tod_store::review::ReviewFinding> {
     fx.fleet.read(|conn| tod_store::review::ReviewRepo::new(conn).list_for_node(fx.node)).unwrap()
 }
@@ -3984,6 +4254,62 @@ fn a_fix_that_changes_nothing_stops_the_run_instead_of_going_round() {
     }
     assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "review");
     assert!(outcome_words(&outcome).contains("changed nothing"));
+}
+
+/// A check that reads a file outside the tracked tree (as an ignored file or
+/// the environment is), so the repair never changes the files' fingerprint.
+fn env_check(fx: &Fixture) -> PathBuf {
+    let flag = fx.root.join("env-flag");
+    with_check(fx, "review", "env", &format!("test -f '{}' || {{ echo 'env flag is missing'; exit 1; }}", flag.display()));
+    flag
+}
+
+#[test]
+fn a_fix_that_changed_no_tracked_file_but_cured_the_check_is_progress() {
+    // Gap 213: the Fix agent repaired the environment (nothing tracked
+    // changed), so the failing check's fingerprint was the same and the round
+    // stopped as "changed nothing" without running the check again.
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let flag = env_check(&fx);
+    let mut agent = FakeAgent::new(&fx.fleet);
+    agent.fix_writes = Some((flag, "ok".into()));
+    let mut pilot = autopilot(&fx, Budget::default());
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    assert_eq!(outcome, Outcome::Done, "{outcome:?} {:#?}", pilot.state().steps);
+}
+
+#[test]
+fn a_run_resumed_after_checks_unfixed_runs_the_failed_check_again() {
+    // Gap 213: the files the check failed on went away on their own; the
+    // resume served the stored failure (same fingerprint) and stopped again.
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let flag = env_check(&fx);
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let first = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
+    assert!(matches!(first, Outcome::NeedsHuman { reason: NeedsHuman::ChecksUnfixed { .. } }), "{first:?}");
+    std::fs::write(&flag, "ok").unwrap();
+    let mut pilot = autopilot(&fx, Budget::default());
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    assert_eq!(outcome, Outcome::Done, "{outcome:?} {:#?}", pilot.state().steps);
+}
+
+#[test]
+fn check_now_runs_a_failed_check_again_instead_of_serving_its_stored_failure() {
+    // Gap 213: Check now returned the old failed output twice, byte for byte.
+    let fx = setup();
+    retire_outside_criteria(&fx);
+    let flag = env_check(&fx);
+    crate::lifecycle::set_lifecycle(&fx.fleet, fx.node, "review").unwrap();
+    let first = crate::lifecycle::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    let outcome = |found: &crate::lifecycle::CheckNow| {
+        found.gate.criteria.iter().find(|c| c.criterion.slug == "check.env").map(|c| c.outcome.to_string()).unwrap()
+    };
+    assert_eq!(outcome(&first), "fail", "{first:?}");
+    std::fs::write(&flag, "ok").unwrap();
+    let second = crate::lifecycle::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert_eq!(outcome(&second), "pass", "{second:?}");
 }
 
 #[test]
@@ -5012,7 +5338,7 @@ fn a_user_go_on_after_the_review_round_limit_starts_a_fresh_set_of_rounds() {
     // The user says go on (Resume, in a freshly loaded run as the supervisor's
     // wake and the daemon's start build it): the next review runs.
     let mut pilot = autopilot(&fx, Budget::default());
-    pilot.user_go_on().unwrap();
+    pilot.user_go_on(&fx.fleet).unwrap();
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
     match &outcome {
         Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { rounds, .. } } => {
@@ -5024,7 +5350,7 @@ fn a_user_go_on_after_the_review_round_limit_starts_a_fresh_set_of_rounds() {
 
     // And again, after the second limit.
     let mut pilot = autopilot(&fx, Budget::default());
-    pilot.user_go_on().unwrap();
+    pilot.user_go_on(&fx.fleet).unwrap();
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
     assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { .. } }), "{outcome:?}");
     assert_eq!(reviews(&pilot), 3 * REVIEW_ROUND_LIMIT as usize);
@@ -5048,7 +5374,7 @@ fn a_user_go_on_after_the_pr_draft_review_limit_counts_the_rounds_from_then() {
     let before = openings(&fx, ProtocolKind::Review).len();
 
     let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO);
-    pilot.user_go_on().unwrap();
+    pilot.user_go_on(&fx.fleet).unwrap();
     std::thread::sleep(Duration::from_millis(3));
     let _ = pilot.run(&fx.fleet, &mut agent).unwrap();
     assert!(openings(&fx, ProtocolKind::Review).len() > before, "the next review ran after the user went on");
@@ -6387,6 +6713,25 @@ fn a_failed_download_is_rerun_by_tod_with_no_agent_turn() {
     assert_eq!(agent.turns, 0);
     assert_eq!(*feed.reruns.lock().unwrap(), vec![999]);
     assert!(pending_requests(&fx).is_empty());
+}
+
+/// Gap 159: a missing mirrored container image is the registry's state, so tod
+/// reruns the job with no agent turn and files no request; its rerun settles
+/// for longer than a lost job's so the mirror can publish.
+#[test]
+fn a_missing_container_image_is_rerun_by_tod_with_no_agent_turn_and_no_request() {
+    let (fx, feed, mut agent, _) = failing_check_node(false);
+    *feed.infra.lock().unwrap() = Some(tod_store::github::InfraFailure {
+        check: "terraform".into(),
+        job_id: 4242,
+        kind: tod_store::github::IMAGE_PULL_KIND.into(),
+    });
+    *feed.rerun_result.lock().unwrap() = Some(true);
+    run_babysitter(&fx, &mut agent);
+    assert_eq!(agent.turns, 0);
+    assert_eq!(*feed.reruns.lock().unwrap(), vec![4242]);
+    assert!(pending_requests(&fx).is_empty());
+    assert!(unrelated_decisions(&fx).is_empty());
 }
 
 /// Design 4.2.1: a cancelled job is rerun whatever else is failing, bounded by

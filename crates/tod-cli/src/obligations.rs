@@ -24,8 +24,8 @@ required) and names each row's node as `on <slug>`.
 COMMANDS:
     list       [--node <UUID>] [--search <TEXT>] [--kind requirement|constraint] [--inherited]
     show       <ID>
-    add        --node <UUID> --kind requirement|constraint --body <TEXT> --phase requirements|design [--acts-in design|active|verifying|merged|released] [--code-only <REASON>] [--section <NAME>] [--after <ID>] [--before]
-    update     <ID> [--body <TEXT>] [--section <NAME>] [--phase requirements|design|unknown] [--acts-in design|active|verifying|merged|released] [--code-only <REASON> | --live] [--reason <TEXT>]      (--section \"\" clears it)
+    add        --node <UUID> --kind requirement|constraint --body <TEXT> --phase requirements|design [--acts-in design|active|verifying|pr|merged|released] [--code-only <REASON>] [--section <NAME>] [--after <ID>] [--before]
+    update     <ID> [--body <TEXT>] [--section <NAME>] [--phase requirements|design|unknown] [--acts-in design|active|verifying|pr|merged|released] [--code-only <REASON> | --live] [--reason <TEXT>]      (--section \"\" clears it)
     move       <ID> --node <UUID>
     delete     <ID>
     deleted    --node <UUID> [--by user|agent|<SESSION>]      deleted obligations that can still be restored, newest first
@@ -108,7 +108,7 @@ fn normalize_acts_in(raw: &str) -> anyhow::Result<&'static str> {
         .copied()
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "unknown acts-in `{raw}` (expected design|active|verifying|merged|released)"
+                "unknown acts-in `{raw}` (expected design|active|verifying|pr|merged|released)"
             )
         })
 }

@@ -34,7 +34,7 @@ mod triage;
 mod workflow;
 pub use api_work::{ApiAction, Classification, classify};
 pub use github_wait::{
-    GithubCheck, Look as GithubLook, check_github_as, PUSH_WAIT_SPEC, PushRetrier, branch_push_failed, push_retry_delay_ms, branch_push_ok, check_github, check_now, github_look_failed, look_failed_next_look, read_wait_spec,
+    GithubCheck, Look as GithubLook, check_github_as, reconcile_unserved, Reconciled, PUSH_WAIT_SPEC, PushRetrier, branch_push_failed, push_retry_delay_ms, branch_push_ok, check_github, check_now, github_look_failed, look_failed_next_look, read_wait_spec,
     retry_delay_ms,
 };
 pub mod local;
@@ -101,6 +101,25 @@ pub const STAY_DURATION: Duration = Duration::from_secs(16 * 60 * 60);
 pub const RUN_DURATION: Duration = Duration::from_secs(4 * 16 * 60 * 60);
 /// Independent rejections allowed in one phase before asking the user to intervene.
 const EVALUATION_ROUND_LIMIT: usize = 5;
+/// Scope growth (`tod_store::scope_growth`): after this many independent
+/// rejections, a phase whose work (its certified inputs) has grown by more
+/// than [`SCOPE_GROWTH_FACTOR`] times, and by at least
+/// [`SCOPE_GROWTH_MIN_CHARS`], since the first ready of the set of rounds
+/// stops for the user's scope decision instead of rounding on. On the live
+/// history this caught 6 of 383 stays, all of them designs that ballooned.
+const SCOPE_GROWTH_MIN_ROUNDS: usize = 2;
+const SCOPE_GROWTH_FACTOR: usize = 2;
+const SCOPE_GROWTH_MIN_CHARS: usize = 10_000;
+
+/// Whether a phase's work grew enough while it was rejected to need the
+/// user's scope decision. Only the phases whose inputs are the work itself
+/// (verification's grow with every verdict).
+fn scope_grew(phase: &str, rounds: usize, from_chars: usize, to_chars: usize) -> bool {
+    matches!(phase, "proposed" | "design" | "planning")
+        && rounds >= SCOPE_GROWTH_MIN_ROUNDS
+        && to_chars > SCOPE_GROWTH_FACTOR * from_chars
+        && to_chars - from_chars >= SCOPE_GROWTH_MIN_CHARS
+}
 
 impl Default for Budget {
     fn default() -> Self {
@@ -375,6 +394,30 @@ impl AutopilotState {
     }
 }
 
+/// One line on what a check round did, for
+/// [`NeedsHuman::ChecksNotConverging`]: which failing checks a quick fix made
+/// pass, and what went on to the Fix agent (marking the checks that passed
+/// when the round began, which a quick fix broke).
+fn describe_check_round(failed: &[&tod_store::check_runs::CheckRun], still: &[tod_store::check_runs::CheckRun]) -> String {
+    let same = |a: &tod_store::check_runs::CheckRun, b: &tod_store::check_runs::CheckRun| a.dir == b.dir && a.command == b.command;
+    let passed: Vec<String> = failed.iter().filter(|f| !still.iter().any(|s| same(f, s))).map(|f| crate::checks::run_name(f)).collect();
+    let to_fix: Vec<String> = still
+        .iter()
+        .map(|s| {
+            let name = crate::checks::run_name(s);
+            if failed.iter().any(|f| same(f, s)) { name } else { format!("{name} (broken by a quick fix)") }
+        })
+        .collect();
+    let mut parts = Vec::new();
+    if !passed.is_empty() {
+        parts.push(format!("a quick fix made {} pass", passed.join(", ")));
+    }
+    if !to_fix.is_empty() {
+        parts.push(format!("the Fix agent was sent {}", to_fix.join(", ")));
+    }
+    if parts.is_empty() { "nothing was sent".to_string() } else { parts.join(", and ") }
+}
+
 /// What [`Autopilot::checks_round`] decided.
 enum ChecksStep {
     /// Nothing configured, or everything passes: carry on with the phase.
@@ -408,6 +451,15 @@ pub enum NeedsHuman {
         rounds: usize,
         fixes: Vec<String>,
     },
+    /// The evaluator kept rejecting the phase while its work kept growing
+    /// (`scope_grew`): the scope is the user's to settle.
+    ScopeGrowing {
+        phase: String,
+        rounds: usize,
+        from_chars: usize,
+        to_chars: usize,
+        fixes: Vec<String>,
+    },
     /// The pull request's agent handed back.
     PrBlocked { why: String },
     /// The pull request keeps needing work: a review thread answered as
@@ -432,9 +484,15 @@ pub enum NeedsHuman {
     /// A phase's check could not run at all (command or directory missing, a
     /// timeout, the sandbox failing): nothing an agent can fix.
     CheckBroken { check: String, why: String },
-    /// The phase's checks went to the fix agent as many rounds as the review
-    /// round limit allows and still fail.
-    ChecksNotConverging { rounds: u32, failing: Vec<String> },
+    /// The phase's checks went to a quick fix or the fix agent as many rounds
+    /// as the review round limit allows and still fail. `attempts` says what
+    /// each round did.
+    ChecksNotConverging {
+        rounds: u32,
+        failing: Vec<String>,
+        #[serde(default)]
+        attempts: Vec<String>,
+    },
     /// The fix agent was sent the failing checks and left the files as they
     /// were, so sending them again would not help. `said` is the last thing
     /// the fix (or quick fix) agent said, or the error that ended its turn:
@@ -505,7 +563,14 @@ impl NeedsHuman {
             ),
             Self::EvaluationNotConverging { phase, rounds, fixes } => format!(
                 "Independent evaluation rejected {phase} {rounds} times. Latest requested fixes: {}. \
-                 Review the findings and adjust the scope or approach, then resume for another set of rounds.",
+                 Answer the node's scope request (narrow it to what the task asks, or keep the larger scope) \
+                 and the phase goes on with a fresh set of rounds.",
+                fixes.join("; ")
+            ),
+            Self::ScopeGrowing { phase, rounds, from_chars, to_chars, fixes } => format!(
+                "Independent evaluation rejected {phase} {rounds} times while its work grew from {from_chars} \
+                 to {to_chars} characters. Latest requested fixes: {}. Answer the node's scope request \
+                 (narrow it to what the task asks, or keep the larger scope) and the phase goes on.",
                 fixes.join("; ")
             ),
             Self::PrBlocked { why } => {
@@ -556,11 +621,14 @@ impl NeedsHuman {
                 "the check `{check}` could not run: {why}. Fix the command in the lifecycle config \
                  (or what it needs), then run again"
             ),
-            Self::ChecksNotConverging { rounds, failing } => format!(
-                "the checks went to the fix agent {rounds} times and still fail ({}). Look at their output \
-                 and the fix transcripts, then run again for a fresh set of rounds",
-                failing.join("; ")
-            ),
+            Self::ChecksNotConverging { rounds, failing, attempts } => {
+                let attempts = if attempts.is_empty() { String::new() } else { format!(" What each round did: {}.", attempts.join("; ")) };
+                format!(
+                    "the checks were worked on {rounds} rounds and still fail ({}).{attempts} Look at their output \
+                     and the fix transcripts, then run again for a fresh set of rounds",
+                    failing.join("; ")
+                )
+            }
             Self::ChecksUnfixed { failing, said } => {
                 let said = said.trim();
                 let said = if said.is_empty() {
@@ -599,14 +667,46 @@ impl NeedsHuman {
 fn cycle_stop(loops: &mut LoopCounters, state: &str, failing: &[(String, String)]) -> Option<NeedsHuman> {
     let ids: Vec<String> = failing.iter().map(|(id, _)| id.clone()).collect();
     loops.keep_only(state, &ids);
-    let mut worst: Option<(&str, u32)> = None;
+    let mut worst: Option<(&str, &str, u32)> = None;
     for (id, what) in failing {
         let times = loops.note(state, id);
-        if times >= CYCLE_LIMIT && worst.is_none_or(|(_, t)| times > t) {
-            worst = Some((what.as_str(), times));
+        if times >= CYCLE_LIMIT && worst.is_none_or(|(_, _, t)| times > t) {
+            worst = Some((id.as_str(), what.as_str(), times));
         }
     }
-    worst.map(|(what, times)| NeedsHuman::Looping { what: what.trim().to_string(), times })
+    worst.map(|(id, what, times)| NeedsHuman::Looping { what: brief_problem(id, what), times })
+}
+
+/// Longest a problem's own words run in a stop line.
+const BRIEF_PROBLEM_CHARS: usize = 120;
+
+/// A problem named for a status line: its short id (when the key is an id
+/// rather than the words themselves) and its first words, never the whole
+/// text (an obligation can run to thousands of characters). The full text
+/// stays on the obligation.
+fn brief_problem(id: &str, what: &str) -> String {
+    let what = what.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut shown = String::new();
+    for word in what.split(' ') {
+        let next = if shown.is_empty() { word.len() } else { shown.len() + 1 + word.len() };
+        if next > BRIEF_PROBLEM_CHARS && !shown.is_empty() {
+            shown.push('\u{2026}');
+            break;
+        }
+        if !shown.is_empty() {
+            shown.push(' ');
+        }
+        shown.push_str(word);
+    }
+    if shown.chars().count() > BRIEF_PROBLEM_CHARS + 1 {
+        shown = shown.chars().take(BRIEF_PROBLEM_CHARS).collect::<String>() + "\u{2026}";
+    }
+    if id != what && !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        let short: String = id.chars().take(8).collect();
+        format!("[{short}] {shown}")
+    } else {
+        shown
+    }
 }
 
 /// A step's recorded name ([`step_name`], or a protocol's) in words for the user.
@@ -681,6 +781,11 @@ pub struct Autopilot {
     /// The state [`crate::lost_work`] last looked in for this run, so the
     /// checkout is read once per state, not at every step in it.
     lost_checked: Option<String>,
+    /// Whether this run (an `Autopilot` lives for one run, so a resume starts
+    /// with it false) has looked at its checks yet. The first look reruns a
+    /// failed check instead of serving its stored failure: the files it
+    /// failed on may be ignored ones that changed since (gap 213).
+    checks_looked: bool,
     /// An agent sent the node back during the step that just ended
     /// ([`Self::sent_back_during`]): the step's outcome only unwinds it, and
     /// the run goes on in the new state.
@@ -779,6 +884,7 @@ impl Autopilot {
             state,
             fresh_session,
             lost_checked: None,
+            checks_looked: false,
             sent_back: false,
             first_message: None,
         };
@@ -864,11 +970,26 @@ impl Autopilot {
     /// wakes (a retry timer, a poke, a restart) must not call this, or a
     /// limit would never hold. An explicit resume after exhausting quota
     /// retries also restores the retry allowance.
-    pub fn user_go_on(&mut self) -> Result<()> {
+    /// A resume past an evaluation stop is the user's "keep going": the scope
+    /// request that stop filed is withdrawn, so the run does not wait on it.
+    pub fn user_go_on(&mut self, fleet: &FleetStore) -> Result<()> {
         if matches!(
             &self.state.outcome,
-            Some(Outcome::NeedsHuman { reason: NeedsHuman::EvaluationNotConverging { .. } })
+            Some(Outcome::NeedsHuman {
+                reason: NeedsHuman::EvaluationNotConverging { .. } | NeedsHuman::ScopeGrowing { .. }
+            })
         ) {
+            let open: Vec<Uuid> = fleet.read(|conn| {
+                Ok(DecisionRepo::new(conn)
+                    .list_open_for_node(self.node)?
+                    .into_iter()
+                    .filter(|d| d.protocol.as_deref() == Some(tod_store::scope_growth::PROTOCOL))
+                    .map(|d| d.id)
+                    .collect())
+            })?;
+            for decision_id in open {
+                fleet.interview("autopilot", InterviewCommand::WithdrawDecision { decision_id })?;
+            }
             self.state.restart_stay();
             self.state.loops.evaluation_floor_ms = state::now_ms();
             return self.save();
@@ -899,6 +1020,7 @@ impl Autopilot {
         loops.check_rounds = 0;
         loops.checks_sent = None;
         loops.quick_fix_tried.clear();
+        loops.check_attempts.clear();
         loops.pr_rounds = 0;
         loops.pr_unchanged = 0;
         loops.pr_housekeeping_rounds = 0;
@@ -1522,7 +1644,8 @@ impl Autopilot {
         lifecycle: &str,
     ) -> Result<ChecksStep> {
         let node = self.node;
-        let round = crate::checks::run_stale_notifying(fleet, node, lifecycle, &mut |what| hook.working_on(what))?;
+        let first_look = !std::mem::replace(&mut self.checks_looked, true);
+        let mut round = crate::checks::run_stale_with(fleet, node, lifecycle, first_look, &mut |what| hook.working_on(what))?;
         if round.runs.is_empty() {
             return Ok(ChecksStep::Proceed);
         }
@@ -1531,14 +1654,32 @@ impl Autopilot {
                 reason: NeedsHuman::CheckBroken { check: crate::checks::run_name(run).to_string(), why: crate::checks::broken_why(run) },
             }));
         }
+        if !round.clear()
+            && !first_look
+            && self.state.loops.checks_sent.as_deref() == Some(round.fingerprint.as_str())
+            && self.fix_ran_to_end(fleet)?
+        {
+            // The fix changed no tracked file, which reads as "no progress"; but
+            // it may have repaired what the check reads outside them (ignored
+            // files, the environment). Run the failures again before saying so
+            // (gap 213).
+            round = crate::checks::run_stale_with(fleet, node, lifecycle, true, &mut |what| hook.working_on(what))?;
+            if let Some(run) = round.broken().next() {
+                return Ok(ChecksStep::Stop(Outcome::NeedsHuman {
+                    reason: NeedsHuman::CheckBroken { check: crate::checks::run_name(run).to_string(), why: crate::checks::broken_why(run) },
+                }));
+            }
+        }
         if round.clear() {
             if self.state.loops.check_rounds != 0
                 || self.state.loops.checks_sent.is_some()
                 || !self.state.loops.quick_fix_tried.is_empty()
+                || !self.state.loops.check_attempts.is_empty()
             {
                 self.state.loops.check_rounds = 0;
                 self.state.loops.checks_sent = None;
                 self.state.loops.quick_fix_tried.clear();
+                self.state.loops.check_attempts.clear();
                 self.save()?;
             }
             return Ok(ChecksStep::Proceed);
@@ -1566,7 +1707,11 @@ impl Autopilot {
             .max(1);
         if self.state.loops.check_rounds >= limit {
             return Ok(ChecksStep::Stop(Outcome::NeedsHuman {
-                reason: NeedsHuman::ChecksNotConverging { rounds: self.state.loops.check_rounds, failing },
+                reason: NeedsHuman::ChecksNotConverging {
+                    rounds: self.state.loops.check_rounds,
+                    failing,
+                    attempts: self.state.loops.check_attempts.clone(),
+                },
             }));
         }
         // A phase agent's state has no fix protocol: its failing gate runs the
@@ -1589,10 +1734,13 @@ impl Autopilot {
         };
         self.state.loops.check_rounds += 1;
         self.state.loops.checks_sent = Some(round.fingerprint.clone());
+        let attempt = describe_check_round(&failed, &quick.still_failing);
+        self.state.loops.check_attempts.push(format!("{}: {attempt}", self.state.loops.check_rounds));
         self.save()?;
         if quick.still_failing.is_empty() {
-            // The quick fix's commit gets one cheap reviewer in `pr_draft`; no
-            // Fix turn and no review round follow.
+            // The quick fix's commit gets one cheap reviewer (pushed by tod when
+            // clean in `pr_draft`); no Fix turn and no review round follow
+            // unless it records a finding.
             if let Some(outcome) = self.small_review_and_push(fleet, agent, hook, lifecycle)? {
                 return Ok(ChecksStep::Stop(outcome));
             }
@@ -2116,24 +2264,65 @@ impl Autopilot {
     }
 
     /// Read the current stay's verdicts so a restart preserves the limit.
+    /// Rounds count from the later of the user's last explicit go-on and the
+    /// last answer to a scope-growth request. Stops at the round limit, or
+    /// earlier when the phase's work keeps growing while it is rejected
+    /// ([`scope_grew`]); either stop files the scope-growth request
+    /// (`tod_store::scope_growth`), whose answer is the way forward.
     fn evaluation_limit_reached(&self, fleet: &FleetStore, phase: &str) -> Result<Option<NeedsHuman>> {
-        fleet.read(|conn| {
+        let found = fleet.read(|conn| {
+            let answered = tod_store::scope_growth::answered_at(conn, self.node)?.unwrap_or(0);
+            let floor = self.state.loops.evaluation_floor_ms.max(answered);
             let events = PhaseRepo::new(conn).events_in_stay(self.node, phase)?;
             let counts_toward_limit = |event: &tod_store::phase::PhaseEvent| {
                 event.kind == tod_store::phase::PHASE_REJECT
                     && event.certifier == tod_store::phase::CERTIFIER_INDEPENDENT
-                    && event.created_at >= self.state.loops.evaluation_floor_ms
+                    && event.created_at >= floor
             };
             let Some(latest) = events.last().filter(|event| counts_toward_limit(event)) else {
                 return Ok(None);
             };
             let rounds = events.iter().filter(|event| counts_toward_limit(event)).count();
-            Ok((rounds >= EVALUATION_ROUND_LIMIT).then(|| NeedsHuman::EvaluationNotConverging {
+            let readies: Vec<usize> = events
+                .iter()
+                .filter(|e| e.kind == tod_store::phase::PHASE_READY && e.created_at >= floor)
+                .map(|e| e.snapshot.to_string().len())
+                .collect();
+            let (from_chars, to_chars) = (readies.first().copied().unwrap_or(0), readies.last().copied().unwrap_or(0));
+            let growth = tod_store::scope_growth::Growth {
                 phase: phase.into(),
                 rounds,
+                from_chars,
+                to_chars,
                 fixes: latest.fixes(),
-            }))
-        })
+            };
+            if rounds >= EVALUATION_ROUND_LIMIT {
+                return Ok(Some((
+                    NeedsHuman::EvaluationNotConverging { phase: phase.into(), rounds, fixes: latest.fixes() },
+                    growth,
+                )));
+            }
+            if scope_grew(phase, rounds, from_chars, to_chars) {
+                return Ok(Some((
+                    NeedsHuman::ScopeGrowing { phase: phase.into(), rounds, from_chars, to_chars, fixes: latest.fixes() },
+                    growth,
+                )));
+            }
+            Ok(None)
+        })?;
+        let Some((reason, growth)) = found else { return Ok(None) };
+        if !fleet.read(|conn| tod_store::scope_growth::is_open(conn, self.node))? {
+            fleet.interview(
+                "autopilot",
+                InterviewCommand::AskDecision {
+                    node_id: self.node,
+                    conversation_id: None,
+                    protocol: Some(tod_store::scope_growth::PROTOCOL.to_string()),
+                    decision: tod_store::scope_growth::new_decision(&growth),
+                },
+            )?;
+        }
+        Ok(Some(reason))
     }
 
     /// Run an independent evaluator on the phase its agent recorded ready:
@@ -2420,6 +2609,11 @@ impl Autopilot {
             }
             self.note_fallbacks(fleet, &live, phase_key)?;
             note_draft_skipped(fleet, node, &live, phase_key)?;
+            // An obligation only the pull request's CI can show true is
+            // verified by tod, with no agent, once a head is all green
+            // (`crate::ci_obligations`); the gate's `ci-obligations` reads the
+            // same checks.
+            crate::ci_obligations::record_verdicts(fleet, node, &live, phase_key)?;
             // Nothing reaches the pull request unreviewed (`crate::pr_pushes`):
             // a head pushed outside any turn is recorded, commits on the branch
             // that nobody pushed are reviewed before they are, and a head that

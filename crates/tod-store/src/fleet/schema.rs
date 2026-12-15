@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 157;
+pub const CURRENT_USER_VERSION: i32 = 158;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -121,6 +121,86 @@ fn remove_legacy_interviews(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Margin kept free on top of a database-sized copy.
+const COPY_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Bytes a copy of the database at `db` needs (a backup, or VACUUM's
+/// temporary copy): the file, its write-ahead log, and a margin.
+pub(crate) fn database_copy_space_needed(db: &Path) -> u64 {
+    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let wal = db.with_file_name(format!("{}-wal", db.file_name().and_then(|n| n.to_str()).unwrap_or("tod.db")));
+    len(db) + len(&wal) + COPY_MARGIN_BYTES
+}
+
+/// Fails, naming the path, the free bytes and the needed bytes, when `dir`'s
+/// volume has less than `needed` free. `available` reads the free bytes
+/// (`fs2::available_space`; tests inject a short disk). A reading that fails is
+/// an error too, never a pass.
+pub(crate) fn require_free_space(
+    dir: &Path,
+    needed: u64,
+    what: &str,
+    available: &dyn Fn(&Path) -> std::io::Result<u64>,
+) -> std::result::Result<(), String> {
+    match available(dir) {
+        Ok(free) if free < needed => Err(format!(
+            "only {} MB free on {} ({free} bytes free, {needed} bytes needed), {} MB needed to {what}",
+            free / (1024 * 1024),
+            dir.display(),
+            needed.div_ceil(1024 * 1024)
+        )),
+        Ok(_) => Ok(()),
+        Err(err) => Err(format!("could not read the free space of {}: {err}", dir.display())),
+    }
+}
+
+/// VACUUM was not run because the disk has no room for its copy (or could not
+/// be measured). Distinct from a VACUUM that ran and failed, so a caller can
+/// carry on without vacuuming while still reporting it.
+#[derive(Debug)]
+pub struct VacuumRefused {
+    pub db: std::path::PathBuf,
+    pub reason: String,
+}
+
+impl std::fmt::Display for VacuumRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "not vacuuming {}: {}", self.db.display(), self.reason)
+    }
+}
+
+impl std::error::Error for VacuumRefused {}
+
+/// Checks there is room for VACUUM's temporary copy of `db`: on the volume
+/// holding it and on the one SQLite puts temporary files on.
+pub(crate) fn require_vacuum_space(
+    db: &Path,
+    available: &dyn Fn(&Path) -> std::io::Result<u64>,
+) -> Result<()> {
+    let needed = database_copy_space_needed(db);
+    let dir = db.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let tmp = std::env::var_os("SQLITE_TMPDIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    for d in [dir, tmp.as_path()] {
+        require_free_space(d, needed, "vacuum the database", available)
+            .map_err(|reason| VacuumRefused { db: db.to_path_buf(), reason })?;
+    }
+    Ok(())
+}
+
+/// Runs `VACUUM` on `conn` (the database at `db`) after checking the disk.
+pub(crate) fn vacuum_checked(conn: &Connection, db: &Path) -> Result<()> {
+    vacuum_checked_with(conn, db, &|p| fs2::available_space(p))
+}
+
+pub(crate) fn vacuum_checked_with(
+    conn: &Connection,
+    db: &Path,
+    available: &dyn Fn(&Path) -> std::io::Result<u64>,
+) -> Result<()> {
+    require_vacuum_space(db, available)?;
+    conn.execute_batch("VACUUM;").with_context(|| format!("failed to vacuum {}", db.display()))
+}
+
 /// Free space in the database file (pages on the freelist) that is worth
 /// giving back: deleting rows never shrinks a SQLite file.
 pub const RECLAIM_THRESHOLD_BYTES: u64 = 64 * 1024 * 1024;
@@ -132,6 +212,15 @@ pub const RECLAIM_THRESHOLD_BYTES: u64 = 64 * 1024 * 1024;
 /// under its lock, before any other connection exists) and only when the
 /// threshold is met, never on every start. A failure is an error.
 pub fn reclaim_free_space(db: &Path, min_free_bytes: u64) -> Result<Option<u64>> {
+    reclaim_free_space_with(db, min_free_bytes, &|p| fs2::available_space(p))
+}
+
+/// [`reclaim_free_space`] with the free-space reading given.
+pub(crate) fn reclaim_free_space_with(
+    db: &Path,
+    min_free_bytes: u64,
+    available: &dyn Fn(&Path) -> std::io::Result<u64>,
+) -> Result<Option<u64>> {
     let conn = Connection::open(db).with_context(|| format!("failed to open {}", db.display()))?;
     conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS as u64))?;
     let page_size: u64 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
@@ -145,7 +234,7 @@ pub fn reclaim_free_space(db: &Path, min_free_bytes: u64) -> Result<Option<u64>>
     };
     let before = size(&conn)?;
     let started = std::time::Instant::now();
-    conn.execute_batch("VACUUM;").with_context(|| format!("failed to vacuum {}", db.display()))?;
+    vacuum_checked_with(&conn, db, available)?;
     let after = size(&conn)?;
     let reclaimed = before.saturating_sub(after);
     tracing::info!(
@@ -1146,6 +1235,13 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", 157)?;
         tx.commit()?;
     }
+    if version < 158 {
+        // An obligation may act in `pr`: only the pull request's CI on its
+        // head can show it true (`doc/lifecycle/obligation-acts-in.md`).
+        // SQLite cannot alter the CHECK, so the table is rebuilt.
+        crate::outline::repos::obligations::widen_acts_in(conn)?;
+        conn.pragma_update(None, "user_version", 158)?;
+    }
     // Other branches (the task panel) numbered their own steps 66–67 at the
     // same time as 66–70 above, so a store may be past a version without
     // having these. Every one is idempotent: make sure of them all.
@@ -1225,6 +1321,8 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch(crate::send_back::CREATE_TABLE)?;
     crate::send_back::add_dispute_columns(conn)?;
     crate::outline::repos::obligations::add_authority(conn)?;
+    // Idempotent, so a store that skipped 158 for a branch's own has it.
+    crate::outline::repos::obligations::widen_acts_in(conn)?;
     conn.execute_batch(&crate::journey_changes::send_backs_triggers_sql())?;
     conn.execute_batch(crate::guidance::CREATE_TABLE)?;
     conn.execute_batch(&crate::journey_changes::guidance_triggers_sql())?;
@@ -2381,8 +2479,11 @@ fn ensure_obligation_acts_in(conn: &Connection) -> Result<()> {
     )?;
     if !has {
         conn.execute_batch(
-            "ALTER TABLE node_obligations ADD COLUMN acts_in TEXT NOT NULL DEFAULT 'active'
-                 CHECK (acts_in IN ('design', 'active', 'verifying', 'merged', 'released'));",
+            &format!(
+                "ALTER TABLE node_obligations ADD COLUMN acts_in TEXT NOT NULL DEFAULT 'active'
+                 {};",
+                crate::outline::repos::obligations::ACTS_IN_CHECK
+            ),
         )?;
     }
     conn.execute_batch(
@@ -4914,6 +5015,100 @@ mod tests {
         (dir, conn)
     }
 
+    /// v158: a store whose `acts_in` CHECK predates `pr` is rebuilt to allow
+    /// it, keeping every row, the rows that reference an obligation, and every
+    /// index and trigger on the table; running it again changes nothing.
+    #[test]
+    fn obligations_are_rebuilt_so_acts_in_may_be_pr() {
+        use crate::outline::repos::obligations::{ACTS_IN_CHECK, ACTS_IN_CHECK_V79, rebuild_with_check, widen_acts_in};
+        use crate::outline::uuid_blob::uuid_to_blob;
+        let (_dir, conn) = temp_db();
+        let dependents = |conn: &Connection| -> Vec<(String, String)> {
+            conn.prepare(
+                "SELECT type, name FROM sqlite_master WHERE tbl_name = 'node_obligations' \
+                 AND type IN ('index', 'trigger') ORDER BY type, name",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        let before = dependents(&conn);
+        assert!(before.iter().any(|(_, n)| n == "trg_journey_node_obligations_insert"), "{before:?}");
+        assert!(before.iter().any(|(_, n)| n == "idx_obligations_node"), "{before:?}");
+        // The store as v157 left it.
+        rebuild_with_check(&conn, ACTS_IN_CHECK, ACTS_IN_CHECK_V79).unwrap();
+        assert_eq!(dependents(&conn), before);
+        let node = uuid::Uuid::new_v4();
+        let obligation = uuid::Uuid::new_v4();
+        conn.execute(
+            "INSERT INTO nodes (id, slug, title, created_at, updated_at) VALUES (?1, 'n', 'N', 1, 1)",
+            params![uuid_to_blob(node)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO node_obligations (id, node_id, kind, ordinal, body, phase, acts_in, created_at, updated_at, authority)
+             VALUES (?1, ?2, 'requirement', 0, 'CI passes', 'design', 'verifying', 1, 2, 'user')",
+            params![uuid_to_blob(obligation), uuid_to_blob(node)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO obligation_verdicts (node_id, obligation_id, status, evidence, created_at)
+             VALUES (?1, ?2, 'failed', 'No CI run.', 3)",
+            params![uuid_to_blob(node), uuid_to_blob(obligation)],
+        )
+        .unwrap();
+        let set_pr = |conn: &Connection| {
+            conn.execute(
+                "UPDATE node_obligations SET acts_in = 'pr' WHERE id = ?1",
+                params![uuid_to_blob(obligation)],
+            )
+        };
+        assert!(set_pr(&conn).is_err(), "the v157 CHECK refuses `pr`");
+
+        widen_acts_in(&conn).unwrap();
+        widen_acts_in(&conn).unwrap();
+        assert_eq!(dependents(&conn), before);
+        let sql: String = conn
+            .query_row("SELECT sql FROM sqlite_master WHERE name = 'node_obligations'", [], |row| row.get(0))
+            .unwrap();
+        assert!(sql.contains(ACTS_IN_CHECK), "{sql}");
+        let row: (String, String, String, i64, i64) = conn
+            .query_row(
+                "SELECT body, phase, authority, created_at, updated_at FROM node_obligations WHERE id = ?1",
+                params![uuid_to_blob(obligation)],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("CI passes".into(), "design".into(), "user".into(), 1, 2));
+        set_pr(&conn).unwrap();
+        assert!(
+            conn.execute("UPDATE node_obligations SET acts_in = 'nowhere' WHERE id = ?1", params![uuid_to_blob(obligation)])
+                .is_err()
+        );
+        // The verdict still references it, and the reference still holds.
+        let fk: Vec<String> = conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(fk.is_empty(), "{fk:?}");
+        let journaled: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM journey_changes WHERE tbl = 'node_obligations' AND op = 'update'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(journaled >= 1, "the journey trigger fires on the rebuilt table");
+        conn.execute("DELETE FROM node_obligations WHERE id = ?1", params![uuid_to_blob(obligation)]).unwrap();
+        let verdicts: i64 = conn.query_row("SELECT COUNT(*) FROM obligation_verdicts", [], |row| row.get(0)).unwrap();
+        assert_eq!(verdicts, 0, "deleting the obligation still cascades to its verdicts");
+    }
+
     #[test]
     fn current_main_store_can_add_the_linear_collection_cache() {
         let (dir, conn) = temp_db();
@@ -6743,6 +6938,29 @@ mod reclaim_tests {
         assert!(size(&db) < before / 2);
         // Nothing left to give back.
         assert_eq!(reclaim_free_space(&db, 1_000_000).unwrap(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn vacuum_on_a_short_disk_is_refused_naming_path_free_and_needed() {
+        let dir = tod_test_util::scratch_dir(format!("tod-reclaim-short-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, v BLOB);").unwrap();
+        for _ in 0..40 {
+            conn.execute("INSERT INTO t (v) VALUES (zeroblob(100000))", []).unwrap();
+        }
+        conn.execute("DELETE FROM t", []).unwrap();
+        drop(conn);
+        let before = std::fs::metadata(&db).unwrap().len();
+        let err = reclaim_free_space_with(&db, 1_000_000, &|_| Ok(1234)).unwrap_err().to_string();
+        assert!(err.contains(&db.display().to_string()), "{err}");
+        assert!(err.contains("1234 bytes free") && err.contains("bytes needed"), "{err}");
+        assert_eq!(std::fs::metadata(&db).unwrap().len(), before, "must not vacuum");
+        // A reading that fails is an error, not a pass.
+        let err = reclaim_free_space_with(&db, 1_000_000, &|_| Err(std::io::Error::other("boom"))).unwrap_err();
+        assert!(err.to_string().contains("could not read the free space"), "{err:#}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

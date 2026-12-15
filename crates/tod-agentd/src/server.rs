@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use crate::lifetime;
+use crate::pinned_cli;
 use crate::runners::Runners;
 use tod_agent::AgentBackend;
 use tod_core::autopilot::local::RunnerState;
@@ -79,6 +80,16 @@ pub fn run(data_root: &Path) -> Result<bool> {
         FleetStore::open(data_root)
             .map_err(|err| anyhow::anyhow!("open the store at {}: {err}", data_root.display()))?,
     );
+
+    // Before anything can start an agent. Only the holder of the daemon lock
+    // gets here, so nobody else replaces the copy.
+    match pinned_cli::pin(&tod_store::fleet::cli_relay::installed_tod_cli(), &paths.cli(), BUILD_STAMP) {
+        Ok(true) => tod_store::fleet::cli_relay::pin_tod_cli(paths.cli()),
+        Ok(false) => {}
+        // Agents run the installed one, which refuses with what to rebuild
+        // while it is of another build, and works once it is rebuilt.
+        Err(err) => tracing::error!("tod-agentd: could not keep a tod-cli of this build for its agents: {err:#}"),
+    }
 
     // Everything that finds the data root on its own (the runs' settings, the
     // sandbox helpers) finds this one.

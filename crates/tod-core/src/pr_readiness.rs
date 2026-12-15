@@ -324,6 +324,8 @@ pub struct Assessment {
     pub failed_jobs: Vec<tod_store::github::FailedJob>,
     /// A check is still running, whatever else failed.
     pub checks_running: bool,
+    /// Every check on the head with its result ([`PrStatus::check_results`]).
+    pub check_results: Vec<(String, String)>,
     /// The head commit this was read at; a standing for a failing check
     /// holds for one head only.
     pub head_sha: Option<String>,
@@ -590,6 +592,7 @@ impl Assessment {
             infra_failures: snapshot.status.infra_failures.clone(),
             failed_jobs: snapshot.status.failed_jobs.clone(),
             checks_running: snapshot.status.checks_running,
+            check_results: snapshot.status.check_results.clone(),
             head_sha: snapshot.status.head_sha.clone(),
             check_standings: Vec::new(),
             open_threads: snapshot.threads.iter().filter(|t| wants_answer(t)).map(open_thread).collect(),

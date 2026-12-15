@@ -47,6 +47,36 @@ pub fn is_ref_lock_race(stderr: &str) -> bool {
         || (stderr.contains("Unable to create") && stderr.contains(".lock"))
 }
 
+/// Whether git's stderr says a read of the repository's object store hit a
+/// transient failure: another git process's gc/repack/auto-maintenance was
+/// replacing the object or pack as it was read, which on a shared repository
+/// over a bind mount shows as a permission error, a vanished pack or a
+/// half-written object (gap 211). Reading again a moment later succeeds.
+/// "Permission denied" counts only when git names an object or pack path.
+pub fn is_transient_object_read_error(stderr: &str) -> bool {
+    stderr.contains("unable to open loose object")
+        || stderr.contains("unable to read loose object")
+        || (stderr.contains("packfile") && stderr.contains("cannot be accessed"))
+        || stderr.contains("unable to read ")
+            && (stderr.contains("object") || stderr.contains("fatal: bad object"))
+        || stderr.contains("inflate: data stream error")
+        || stderr.contains("unable to unpack")
+        || stderr.lines().any(|l| {
+            l.contains("Permission denied") && (l.contains("/objects/") || l.contains(".git/objects") || l.contains(".pack") || l.contains(".idx"))
+        })
+}
+
+/// Whether git's stderr says it could not read its configuration files for
+/// an I/O reason, not a syntax one: another git was rewriting a shared
+/// config (`.git/modules/<sub>/config`, by lock and rename) as it was read,
+/// which over a dev container's bind mount fails the open (ENOENT/ESTALE
+/// mid-rename) and git reports only as this. Reading again a moment later
+/// succeeds (ENG-3765: `rev-parse HEAD` in a submodule stopped a run). A
+/// malformed config says "bad config line" instead, which is not here.
+pub fn is_transient_config_read_error(stderr: &str) -> bool {
+    stderr.contains("unknown error occurred while reading the configuration files")
+}
+
 pub fn is_transient_network_error(stderr: &str) -> bool {
     NETWORK_MARKERS.iter().any(|m| stderr.contains(m))
 }
@@ -86,6 +116,10 @@ pub const FETCH_RETRY_SH: &str = r#"tod_fetch_retry() {
 /// Retry classes besides the two the markers above name.
 pub const CLASS_LOCK_RACE: &str = "lock_race";
 pub const CLASS_NETWORK: &str = "network";
+/// A read of the object store that raced another git's gc/repack (gap 211).
+pub const CLASS_OBJECT_READ: &str = "object_read";
+/// A read of a config file that raced another git rewriting it (ENG-3765).
+pub const CLASS_CONFIG_READ: &str = "config_read";
 /// A checkout refused for want of credentials the proxy had not yet supplied.
 pub const CLASS_AUTH: &str = "auth";
 /// `git worktree add` refused for a stale registration, pruned and tried again.

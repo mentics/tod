@@ -1536,6 +1536,10 @@ impl<'a> DecisionRepo<'a> {
             self.reopen_blocked_steps(&decision)?;
         }
         let id = self.conn.last_insert_rowid();
+        // A scope-growth request narrowed is a constraint in the user's name.
+        if is_open(&decision.status) && decision.protocol.as_deref() == Some(crate::scope_growth::PROTOCOL) {
+            crate::scope_growth::on_answer(self.conn, decision.node_id, option)?;
+        }
         if decided_by == DECIDED_BY_USER && settle_group {
             crate::lessons::note_rubber_stamps(self.conn, decision_id)?;
         }

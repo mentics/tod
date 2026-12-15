@@ -153,10 +153,10 @@ enum Rerun {
     Spent,
 }
 
-fn rerun_standing(c: &Ctx<'_>, label: &str, head: &str, check: &str) -> Rerun {
+fn rerun_standing(c: &Ctx<'_>, label: &str, head: &str, check: &str, kind: &str) -> Rerun {
     let asked = c.infra_reruns.iter().find(|r| !r.probe && r.pr == label && r.head == head && r.check == check);
     let (count, at) = asked.map_or((0, 0), |r| (r.count, r.at_ms));
-    if count > 0 && c.now_ms - at < INFRA_RERUN_SETTLE_MS {
+    if count > 0 && c.now_ms - at < tod_store::github::infra_settle_ms(kind) {
         Rerun::Settling
     } else if count >= c.settings.max_infra_reruns {
         Rerun::Spent
@@ -186,7 +186,7 @@ pub fn classify(live: &[LivePr], c: &Ctx<'_>) -> Classification {
         let mut handled: Vec<&str> = Vec::new();
         if !head.is_empty() {
             for f in &a.infra_failures {
-                match rerun_standing(c, &label, &head, &f.check) {
+                match rerun_standing(c, &label, &head, &f.check, &f.kind) {
                     Rerun::Due => {
                         handled.push(&f.check);
                         if a.checks_running {
@@ -573,7 +573,7 @@ pub(super) fn rerun_infra_failures(
                 }
             };
             let (count, last) = (ledger[at].count, ledger[at].at_ms);
-            if count > 0 && now - last < INFRA_RERUN_SETTLE_MS {
+            if count > 0 && now - last < tod_store::github::infra_settle_ms(&found.kind) {
                 // GitHub has not shown the rerun yet: not a failure to hand on.
                 acted |= !others_to_fix;
                 continue;

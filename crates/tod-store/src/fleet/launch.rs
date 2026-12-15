@@ -45,8 +45,6 @@ pub enum UpgradeBackup {
     Replica,
 }
 
-/// Free space kept beyond the database's own size when copying it.
-const BACKUP_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Launch-time bootstrap, corruption gates, and format upgrade orchestration.
 pub struct FleetLaunch;
@@ -242,7 +240,7 @@ fn run_format_upgrade(paths: &FleetPaths, policy: UpgradeBackup) -> Result<(), F
 }
 
 fn create_pre_upgrade_backup(paths: &FleetPaths) -> Result<(), FleetLaunchError> {
-    create_pre_upgrade_backup_needing(paths, backup_space_needed(paths.db()))
+    create_pre_upgrade_backup_needing(paths, schema::database_copy_space_needed(paths.db()))
 }
 
 /// [`create_pre_upgrade_backup`] with the space it requires given (tests ask
@@ -254,18 +252,8 @@ fn create_pre_upgrade_backup_needing(paths: &FleetPaths, needed: u64) -> Result<
     cleanup_backup_tmp(paths);
     // The copy is as big as the database: say so before starting rather than
     // fill the disk (the orchestrator's did, and every write failed after).
-    match fs2::available_space(paths.root()) {
-        Ok(free) if free < needed => {
-            return Err(fail(format!(
-                "only {} MB free on {}, {} MB needed to copy the database",
-                free / (1024 * 1024),
-                paths.root().display(),
-                needed.div_ceil(1024 * 1024)
-            )));
-        }
-        Ok(_) => {}
-        Err(err) => return Err(fail(format!("could not read the free space of {}: {err}", paths.root().display()))),
-    }
+    schema::require_free_space(paths.root(), needed, "copy the database", &|p| fs2::available_space(p))
+        .map_err(fail)?;
     // Nothing else is running yet and the app waits on this, so copy in one
     // step: the throttled `backup_database` takes ~200 KB/s, so a few hundred
     // MB outlasted the app's 60s wait for the daemon.
@@ -277,14 +265,6 @@ fn create_pre_upgrade_backup_needing(paths: &FleetPaths, needed: u64) -> Result<
         cleanup_backup_tmp(paths);
     }
     copied
-}
-
-/// Bytes a copy of the database at `db` needs: the file, its write-ahead log,
-/// and a margin.
-fn backup_space_needed(db: &Path) -> u64 {
-    let len = |p: &Path| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-    let wal = db.with_file_name(format!("{}-wal", db.file_name().and_then(|n| n.to_str()).unwrap_or("tod.db")));
-    len(db) + len(&wal) + BACKUP_MARGIN_BYTES
 }
 
 fn map_corrupt_store(paths: &FleetPaths) -> impl FnOnce(anyhow::Error) -> FleetLaunchError + '_ {

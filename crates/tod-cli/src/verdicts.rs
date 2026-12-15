@@ -11,7 +11,7 @@ use tod_core::conversation::implement::{IMPLEMENT_CONVERSATION_ENV, IMPLEMENT_NO
 use tod_store::interview::{InterviewCommand, InterviewRepo, short_id};
 use tod_store::review::normalize;
 use tod_store::verification::{
-    AGENT_VERDICTS, ObligationStanding, ObligationVerdict, VERDICT_VERIFIED, VerdictRepo,
+    AGENT_VERDICTS, ObligationStanding, VERDICT_BLOCKED, ObligationVerdict, VERDICT_VERIFIED, VerdictRepo,
     parse_method,
 };
 use uuid::Uuid;
@@ -26,6 +26,8 @@ COMMANDS:
     list      [--node <UUID>] [--unchecked]
     record    <OBLIGATION_ID> [--node <UUID>] --status verified|failed --evidence <TEXT>
               [--method live|local-data|static|unit] [--ran <TEXT>]
+    record    <OBLIGATION_ID> [--node <UUID>] --status blocked --needs <TEXT> --evidence <TEXT>
+              [--command <TEXT>] [--after <TEXT>]
     history   [--node <UUID>]
 
 `list` shows the node's own obligations with where each stands: unchecked,
@@ -37,6 +39,12 @@ for anything long), and is required for verified as much as for failed.
 running work against the real system), local-data (a local database seeded
 with crafted data), static (reading the code, a type check), or unit (tests
 with mocks). --ran names what you ran: the command, request, or query.
+`--status blocked` is for an obligation you cannot exercise in your environment
+(it needs access, data, a credential or a live system you do not have). It is
+not a verdict and never `failed`: --needs says exactly what the user must
+supply, --evidence what you tried and the error, and tod files ONE `access`
+request (obligations blocked on the same need share it) and holds the
+obligation until the user answers; nothing goes back to implementation.
 `history` lists every verdict the node's obligations have been given, oldest
 first.
 ";
@@ -152,8 +160,30 @@ fn record(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
     let obligation = inv
         .client()
         .read(|conn| InterviewRepo::new(conn).resolve_obligation_id(raw))?;
-    let status = normalize(args.require("--status")?, &AGENT_VERDICTS, "status")?;
     let evidence = args.require("--evidence")?.trim();
+    if args.require("--status")?.trim().eq_ignore_ascii_case(VERDICT_BLOCKED) {
+        let result = inv.client().interview(InterviewCommand::BlockObligation {
+            node_id: node,
+            obligation_id: obligation,
+            conversation_id: env_uuid(IMPLEMENT_CONVERSATION_ENV)?,
+            need: args.require("--needs")?.to_string(),
+            command: args.get("--command").unwrap_or("").to_string(),
+            evidence: evidence.to_string(),
+            after: args.get("--after").unwrap_or("").to_string(),
+        })?;
+        if inv.json {
+            return Ok(serde_json::to_string(&result)?);
+        }
+        let id = result.get("id").and_then(|v| v.as_str()).and_then(|r| Uuid::parse_str(r).ok());
+        let filed = result.get("filed").and_then(|v| v.as_bool()).unwrap_or(false);
+        return Ok(format!(
+            "ok {} blocked: {} request {}; no verdict recorded, verify the rest and end your turn",
+            short_id(obligation),
+            if filed { "filed" } else { "already filed, covers it:" },
+            id.map(short_id).unwrap_or_default()
+        ));
+    }
+    let status = normalize(args.require("--status")?, &AGENT_VERDICTS, "status")?;
     anyhow::ensure!(
         !evidence.is_empty(),
         "--evidence says what you ran and what you saw; it cannot be empty"

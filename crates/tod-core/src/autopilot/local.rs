@@ -201,7 +201,7 @@ impl LocalRun {
                     if renew_budget {
                         pilot.renew_budget()?;
                     } else if user_go_on {
-                        pilot.user_go_on()?;
+                        pilot.user_go_on(&fleet)?;
                     }
                     let quota = pilot.state().quota_after_push.as_ref().filter(|wait| {
                         !user_go_on && !renew_budget && wait.acp_quota_due_at().is_some_and(|at| at > super::state::now_ms())

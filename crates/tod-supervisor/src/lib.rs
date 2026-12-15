@@ -566,6 +566,7 @@ pub fn stop_reason(outcome: &Outcome, budget: &Budget) -> Option<String> {
             | NeedsHuman::NoPlan
             | NeedsHuman::EvaluationStuck { .. }
             | NeedsHuman::EvaluationNotConverging { .. }
+            | NeedsHuman::ScopeGrowing { .. }
             | NeedsHuman::PrBlocked { .. }
             | NeedsHuman::PrStuck { .. }
             | NeedsHuman::Permission { .. }
@@ -885,7 +886,7 @@ pub fn wake(config: Config) -> Result<Woke> {
             // a round limit starts a fresh set of rounds. A wake nobody asked
             // for leaves the limit in force.
             if run_requested {
-                pilot.user_go_on()?;
+                pilot.user_go_on(&store)?;
             }
             Ok(pilot)
         })

@@ -346,6 +346,8 @@ fn run_with(args: &[String], env: operator::Env) -> anyhow::Result<String> {
     match rest[0].as_str() {
         "help" => return Ok(help::run(&rest[1..], &top, operator)),
         "--build-stamp" => return Ok(tod_core::CLI_BUILD_STAMP.to_string()),
+        // The build the daemon compares this program with (`direct_store::through_daemon`).
+        "--daemon-stamp" => return Ok(tod_agentd_client::BUILD_STAMP.to_string()),
         _ => {}
     }
 

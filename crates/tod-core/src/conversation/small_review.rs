@@ -30,22 +30,43 @@ const DIFF_BYTES: usize = 24 * 1024;
 
 pub struct SmallReviewProtocol;
 
-/// The quick fix whose commit is being reviewed: the node's latest attempt
-/// that left one.
+/// The quick fix whose commit is being reviewed: the node's latest attempt,
+/// when it left one. An earlier attempt's commit is not this one's to review.
 pub fn reviewed_fix(fleet: &FleetStore, node: Uuid) -> Result<Option<QuickFix>> {
     fleet.read(|conn| {
         Ok(quick_fixes::list_for_node(conn, node)?
             .into_iter()
-            .filter(|f| !f.head.is_empty())
-            .max_by_key(|f| f.started_at))
+            .max_by_key(|f| f.started_at)
+            .filter(|f| !f.head.is_empty()))
     })
 }
 
-/// The commit's message and diff, for the reviewer.
-pub fn commit_diff(cwd: &Workdir, head: &str) -> Result<String> {
-    let mut diff = cwd
-        .git(&["show", "--no-color", "--no-ext-diff", "-U3", "--format=Commit %h: %s", head])
-        .with_context(|| format!("read the commit {head} the quick fix made"))?;
+/// The message and diff of each commit the quick fix made, for the reviewer,
+/// read from the repository that has it: the superproject or a submodule,
+/// whose paths are shown from the checkout's root.
+pub fn commit_diff(cwd: &Workdir, fix: &QuickFix) -> Result<String> {
+    let mut repos = vec![(String::new(), cwd.clone())];
+    for path in tod_store::fleet::worktree::submodule_paths(cwd).context("list the submodules the quick fix may have changed")? {
+        let dir = cwd.join(&path);
+        repos.push((format!("{path}/"), dir));
+    }
+    let mut diffs = Vec::new();
+    for head in fix.heads() {
+        let mut found = None;
+        for (prefix, dir) in &repos {
+            if dir.git_output(&["cat-file", "-e", &format!("{head}^{{commit}}")])?.status.success() {
+                found = Some((prefix, dir));
+                break;
+            }
+        }
+        let (prefix, dir) = found.with_context(|| format!("no repository of {cwd} has the commit {head} the quick fix made"))?;
+        let (from, to) = (format!("--src-prefix=a/{prefix}"), format!("--dst-prefix=b/{prefix}"));
+        diffs.push(
+            dir.git(&["show", "--no-color", "--no-ext-diff", "-U3", &from, &to, "--format=Commit %h: %s", head])
+                .with_context(|| format!("read the commit {head} the quick fix made in {dir}"))?,
+        );
+    }
+    let mut diff = diffs.join("\n\n");
     if diff.len() > DIFF_BYTES {
         let mut cut = DIFF_BYTES;
         while !diff.is_char_boundary(cut) {
@@ -99,7 +120,7 @@ impl Protocol for SmallReviewProtocol {
         let node = node_id(env)?;
         let fix = reviewed_fix(env.fleet, node)?.with_context(|| format!("node {node} has no quick fix commit to review"))?;
         let cwd = self.cwd(env)?;
-        let diff = commit_diff(&cwd, &fix.head)?;
+        let diff = commit_diff(&cwd, &fix)?;
         let working_dir = PathBuf::from(cwd.path_text());
         let ctx = DynamicContext {
             data_root: Some(env.data_root),
