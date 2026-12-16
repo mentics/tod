@@ -102,6 +102,9 @@ fn is_network_git(args: &[&str]) -> bool {
 /// `worktree`, `stash` and `submodule` are left out (they write when given the
 /// wrong arguments).
 fn is_read_only_git(args: &[&str]) -> bool {
+    if is_read_only_listing(args) {
+        return true;
+    }
     matches!(
         git_subcommand(args),
         Some(
@@ -112,9 +115,34 @@ fn is_read_only_git(args: &[&str]) -> bool {
     )
 }
 
+/// The listing forms of the subcommands [`is_read_only_git`] leaves out
+/// because they write when given other arguments: `worktree list`,
+/// `stash list`, `submodule status`, `config --get/--list`, `remote get-url`,
+/// `branch --list/--show-current` (ENG-3830: `worktree list --porcelain`
+/// stopped a run on a config-read race).
+fn is_read_only_listing(args: &[&str]) -> bool {
+    let Some(sub) = git_subcommand(args) else { return false };
+    let pos = args.iter().position(|a| *a == sub).unwrap_or(0);
+    let rest = &args[pos + 1..];
+    let first = rest.iter().find(|a| !a.starts_with('-')).copied();
+    match sub {
+        "worktree" | "stash" => first == Some("list"),
+        "submodule" => first == Some("status"),
+        "remote" => first == Some("get-url") || (first.is_none() && rest.iter().all(|a| *a == "-v")),
+        "config" => rest.iter().any(|a| matches!(*a, "--get" | "--get-all" | "--get-regexp" | "--list" | "-l")),
+        "branch" => rest.iter().any(|a| matches!(*a, "--list" | "-l" | "--show-current" | "--contains" | "--merged" | "--no-merged")),
+        _ => false,
+    }
+}
+
 /// How many times an object-store read is tried again (a race ends in
 /// milliseconds; a longer failure is real and surfaces).
 const OBJECT_READ_RETRIES: usize = 3;
+
+/// How many times a config read that raced a rewrite is tried again: the
+/// rewrite is as short as an object race, but with several nodes' gits on one
+/// shared dev container the race recurs, so it gets the whole backoff.
+const CONFIG_READ_RETRIES: usize = 5;
 
 fn is_overlay_git(args: &[&str]) -> bool {
     matches!(git_subcommand(args), Some("merge" | "rebase" | "pull"))
@@ -176,6 +204,7 @@ fn retry_network_git(
     let mut class = "";
     // Object-store read races get a few short waits, whatever `backoff` is.
     let mut object_retries = 0usize;
+    let mut config_retries = 0usize;
     for wait in backoff {
         if out.status.success() {
             break;
@@ -192,10 +221,10 @@ fn retry_network_git(
             object_retries += 1;
             CLASS_OBJECT_READ
         } else if read_only
-            && object_retries < OBJECT_READ_RETRIES
+            && config_retries < CONFIG_READ_RETRIES
             && tod_sandbox::git_retry::is_transient_config_read_error(&stderr)
         {
-            object_retries += 1;
+            config_retries += 1;
             CLASS_CONFIG_READ
         } else {
             break;
@@ -969,6 +998,31 @@ mod retry_tests {
         retry_ref_lock_race(&["commit"], &[Duration::ZERO; 3], || { calls += 1; Ok(out(128, CONFIG)) }).unwrap();
         assert_eq!(calls, 1, "a mutating call is not rerun");
         assert!(!tod_sandbox::git_retry::is_transient_config_read_error("fatal: bad config line 3 in file .git/config"));
+    }
+
+    #[test]
+    fn worktree_list_in_a_container_survives_two_config_read_races() {
+        const CONFIG: &str = "fatal: unknown error occurred while reading the configuration files";
+        // The fake git fails twice, then answers.
+        let mut calls = 0;
+        let got = retry_ref_lock_race(&["worktree", "list", "--porcelain"], &[Duration::ZERO; 5], || {
+            calls += 1;
+            Ok(if calls <= 2 { out(128, CONFIG) } else { out(0, "worktree /w\n") })
+        })
+        .unwrap();
+        assert!(got.status.success());
+        assert_eq!(calls, 3);
+        // Writing forms of the same subcommands are never rerun.
+        for args in [&["worktree", "add", "p"][..], &["worktree", "remove", "p"][..], &["stash", "push"][..], &["branch", "-D", "b"][..], &["config", "k", "v"][..]] {
+            calls = 0;
+            retry_ref_lock_race(args, &[Duration::ZERO; 5], || { calls += 1; Ok(out(128, CONFIG)) }).unwrap();
+            assert_eq!(calls, 1, "{args:?}");
+        }
+        // A persistent one is returned, named, after the bounded tries.
+        calls = 0;
+        let got = retry_ref_lock_race(&["worktree", "list"], &[Duration::ZERO; 5], || { calls += 1; Ok(out(128, CONFIG)) }).unwrap();
+        assert!(!got.status.success());
+        assert_eq!(calls, 6);
     }
 
     #[test]
