@@ -106,13 +106,6 @@ impl Workspace {
             message: String::new(),
             frequency,
         };
-        workspace.commands.push(Command {
-            id: "new-linear-collection",
-            label: "New collection",
-            plural: None,
-            aliases: "create Linear",
-            target: Target::Global,
-        });
         if let Some(task) = workspace.visible_tasks().first() {
             workspace.cursor = task.item.id.clone();
             workspace.detail = task.item.id.clone();
@@ -169,41 +162,6 @@ impl Workspace {
 
     pub fn is_live(&self) -> bool {
         self.live
-    }
-
-    #[cfg(feature = "live")]
-    pub fn register_linear_task(&mut self, id: &str, identifier: String, title: String) {
-        if self
-            .record(id)
-            .is_some_and(|record| record.item.scope.as_ref() == Some(&identifier))
-        {
-            return;
-        }
-        let mut records = self.records.to_vec();
-        if let Some(record) = records.iter_mut().find(|record| record.item.id == id) {
-            record.item.scope = Some(identifier);
-        } else {
-            records.push(Record {
-                item: Item {
-                    id: id.into(),
-                    title,
-                    kind: Kind::Task,
-                    scope: Some(identifier),
-                },
-                outline: None,
-                description: String::new(),
-                status: String::new(),
-            });
-        }
-        self.records = records.into();
-    }
-
-    #[cfg(feature = "live")]
-    pub fn open_linear_task(&mut self, id: String) {
-        self.collection.clear();
-        self.selected.clear();
-        self.cursor = id.clone();
-        self.detail = id;
     }
 
     pub fn show_all_tasks(&mut self) {

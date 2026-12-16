@@ -2,7 +2,6 @@ mod completion;
 pub(super) mod decision;
 mod inspector;
 #[cfg(feature = "live")]
-pub(super) mod linear;
 mod model;
 #[cfg(feature = "live")]
 mod outline;

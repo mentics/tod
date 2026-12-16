@@ -26,7 +26,7 @@ or closes if it is gone. A failed reload is shown in the panel. The palette's it
 marks stay, and ones on deleted items are dropped). The lifecycle panel shows its open node's new
 state in place (selection and scroll stay; nothing changes while a save runs or a field
 is being edited). An open workflow run follows on the same notices, as it did every
-3 seconds before, and only while it has no form open. Linear does not follow yet. Without a daemon the
+3 seconds before, and only while it has no form open. Without a daemon the
 open store holds the data root's lock, so `tod-cli` waits for the app to close. `--smoke-test` with no data root runs on fixed
 fixture data and touches no data root.
 
@@ -130,21 +130,12 @@ cargo build --release --locked -p tod-cli -p tod-supervisor
 TOD_PROGRAM_DIR="$PWD/target/release" cargo run --release --locked --manifest-path frontends/tod-zgx/Cargo.toml --features live -- --data-root /path/to/tod/data
 ```
 
-### Assigned Linear tickets
+### Linear tickets
 
-In a live workspace, open **Collection panels**, choose **New collection**,
-name it, select **Linear · Assigned to me**, then choose **Save collection**.
-TOD uses the workspace's configured Linear API key. The collection opens from
-the last fetched data while it checks Linear for updates. Use **Refresh tickets**
-to check sooner.
-
-Filter by ticket ID or title, open the issue, and choose **Accept ticket**.
-Acceptance creates or links a local TOD task. You can find it again in
-**Tasks**. The cached issue description appears in agent context alongside
-the task's own details.
-Use **Open workflow** on the accepted ticket to configure its checkout and agent,
-assign a published workflow revision, and start the runner. Select the Linear
-ticket ID in the workflow panel to read the cached description.
+The Linear ticket collection panel (assigned-to-me, Accept ticket) was removed:
+a ticket list is a collection source for the collection panel, not a panel of its
+own, and none is built yet. A task already linked to a Linear issue still shows it in
+its workflow run, and `tod://` links and the palette still find it by ticket ID.
 
 ## Agent chat
 

@@ -56,8 +56,6 @@ const RESULTS_HEIGHT: f32 = 319.;
 enum Surface {
     Workspace,
     Collections,
-    #[cfg(feature = "live")]
-    LinearCollections,
     Lifecycle,
     Workflows,
     WorkflowRun,
@@ -73,8 +71,6 @@ struct App {
     #[cfg(feature = "live")]
     chat_request: Rc<std::cell::Cell<u64>>,
     collections: Option<collection::Panels>,
-    #[cfg(feature = "live")]
-    linear_collections: Option<collection::linear::Panel>,
     lifecycle: lifecycle::Panel,
     workflow_editor: lifecycle_editor::Editor,
     workflow_runs: workflow_runs::Panel,
@@ -115,12 +111,6 @@ impl App {
             .collections
             .as_ref()
             .map_or_else(Vec::new, |panels| panels.search_items().collect());
-        #[cfg(feature = "live")]
-        let extra = if let Some(panel) = &self.linear_collections {
-            extra.into_iter().chain(panel.search_items()).collect()
-        } else {
-            extra
-        };
         let context = if self.surface.get() == Surface::Collections {
             self.collections.as_ref().map(|_| Context {
                 focused: Some(collection::ID.into()),
@@ -161,15 +151,6 @@ impl App {
     }
 
     fn show_collections(&self) {
-        #[cfg(feature = "live")]
-        if let Some(panel) = &self.linear_collections {
-            let entering = self.surface.get() != Surface::LinearCollections;
-            self.surface.set(Surface::LinearCollections);
-            if entering {
-                panel.show(self);
-            }
-            return;
-        }
         if let Some(panels) = &self.collections {
             self.surface.set(Surface::Collections);
             panels.focus();
@@ -223,7 +204,7 @@ impl App {
         let has_collection = self.collections.is_some() || {
             #[cfg(feature = "live")]
             {
-                self.outline.is_some() || self.linear_collections.is_some()
+                self.outline.is_some()
             }
             #[cfg(not(feature = "live"))]
             {
@@ -237,8 +218,6 @@ impl App {
             Surface::Lifecycle => Some(shell::layout::Panel::Lifecycle),
             Surface::Workflows => Some(shell::layout::Panel::Workflows),
             Surface::Collections if has_collection => Some(shell::layout::Panel::Collection(COLLECTIONS.into())),
-            #[cfg(feature = "live")]
-            Surface::LinearCollections => Some(shell::layout::Panel::Collection(COLLECTIONS.into())),
             _ => None,
         };
         let surface_effect = {
@@ -756,26 +735,6 @@ impl App {
                     self.open.set(false);
                     self.surface.set(Surface::Collections);
                     panels.open_config();
-                    return;
-                }
-                _ => {}
-            }
-        }
-        #[cfg(feature = "live")]
-        if let Some(panel) = &self.linear_collections {
-            match &effect {
-                Effect::Open(id) if panel.open_saved(id, self) => return,
-                Effect::Run {
-                    command: "new-linear-collection",
-                    ..
-                } => {
-                    let mut workspace = self.workspace.get();
-                    workspace.record_use("new-linear-collection");
-                    self.save_frequency(&mut workspace);
-                    self.workspace.set(workspace);
-                    self.open.set(false);
-                    self.show_collections();
-                    panel.start_new();
                     return;
                 }
                 _ => {}
@@ -1487,8 +1446,6 @@ fn surface_tabs(app: &App) -> View {
                 .reactive_style(move || {
                     let active = active_collections.get();
                     let selected = active == Surface::Collections;
-                    #[cfg(feature = "live")]
-                    let selected = selected || active == Surface::LinearCollections;
                     Styles::new().bg(if selected { ACCENT } else { PANEL })
                 })
                 .on_click(move || collections.show_collections()),
@@ -1503,24 +1460,16 @@ fn mount(
     views_path: Option<PathBuf>,
     collection_data: Option<&collection::Data>,
     #[cfg(feature = "live")] backend: Option<live::Backend>,
-    #[cfg(feature = "live")] collection_state: Option<PathBuf>,
 ) -> (App, ViewHandle) {
     #[cfg(feature = "live")]
     let outline = (backend.is_some() && workspace.collections().next().is_some())
         .then(|| collection::OutlinePanel::new(cx));
-    #[cfg(feature = "live")]
-    let linear_collections = backend.as_ref().map(|backend| {
-        let path = collection_state.unwrap_or_else(|| backend.linear_collection_path());
-        collection::linear::Panel::new(cx, path)
-    });
     let app = App {
         chat,
         #[cfg(feature = "live")]
         chat_request: Default::default(),
         workspace: cx.ui.signal(workspace),
         collections: collection_data.map(|data| collection::Panels::new(cx, data)),
-        #[cfg(feature = "live")]
-        linear_collections,
         lifecycle: lifecycle::Panel::new(cx),
         workflow_editor: lifecycle_editor::Editor::new(cx),
         workflow_runs: workflow_runs::Panel::new(cx),
@@ -1648,23 +1597,7 @@ fn mount(
     let mut has_collection = false;
     if let Some(collection_screen) = collection_screen {
         has_collection = true;
-        let not_linear = app.surface.clone();
-        collection_body = collection_body.child(collection_screen.reactive_style(move || {
-            #[cfg(feature = "live")]
-            if not_linear.get() == Surface::LinearCollections {
-                return Styles::new().hidden();
-            }
-            let _ = &not_linear;
-            Styles::new()
-        }));
-    }
-    #[cfg(feature = "live")]
-    if let Some(linear) = &app.linear_collections {
-        has_collection = true;
-        let active = app.surface.clone();
-        collection_body = collection_body.child(
-            linear.view(&app).reactive_style(move || surface_style(&active, Surface::LinearCollections)),
-        );
+        collection_body = collection_body.child(collection_screen);
     }
     if has_collection {
         hosted.push(shell::view::Hosted {
@@ -1933,8 +1866,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 collection_data.as_ref(),
                 #[cfg(feature = "live")]
                 backend.clone(),
-                #[cfg(feature = "live")]
-                collection_state.clone(),
             );
             if !smoke {
                 let app = app.clone();

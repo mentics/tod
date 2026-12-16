@@ -42,56 +42,6 @@ struct StoreAccess {
     session: Mutex<Option<Arc<Session>>>,
 }
 
-impl Backend {
-    pub(crate) fn linear_collection_path(&self) -> PathBuf {
-        self.access.root.join("zgx-linear-collections.json")
-    }
-
-    pub(crate) fn linear_assigned(
-        &self,
-        refresh: bool,
-    ) -> tokio::task::JoinHandle<Result<tod_core::linear_collection::Collection, String>> {
-        self.linear_operation(move |fleet| {
-            if refresh {
-                tod_core::linear_collection::refresh_assigned(fleet)
-            } else {
-                tod_core::linear_collection::load_assigned(fleet)
-            }
-            .map_err(|error| format!("{error:#}"))
-        })
-    }
-
-    pub(crate) fn linear_refresh_issue(
-        &self,
-        id: String,
-    ) -> tokio::task::JoinHandle<Result<tod_core::linear_collection::Issue, String>> {
-        self.linear_operation(move |fleet| {
-            tod_core::linear_collection::refresh_issue(fleet, &id)
-                .map_err(|error| format!("{error:#}"))
-        })
-    }
-
-    pub(crate) fn linear_accept(
-        &self,
-        id: String,
-    ) -> tokio::task::JoinHandle<Result<uuid::Uuid, String>> {
-        self.linear_operation(move |fleet| {
-            tod_core::linear_collection::accept(fleet, &id).map_err(|error| format!("{error:#}"))
-        })
-    }
-
-    fn linear_operation<T: Send + 'static>(
-        &self,
-        operation: impl FnOnce(&FleetStore) -> Result<T, String> + Send + 'static,
-    ) -> tokio::task::JoinHandle<Result<T, String>> {
-        let access = self.access.clone();
-        self.runtime.spawn_blocking(move || {
-            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
-            operation(&session.fleet)
-        })
-    }
-}
-
 impl StoreAccess {
     /// The store, with the operations on it taken one at a time.
     fn open(&self) -> Result<(MutexGuard<'_, ()>, Arc<Session>), Box<dyn std::error::Error>> {
