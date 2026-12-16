@@ -18,6 +18,14 @@ and run **Pin tasks**. Right-click a different task to invoke actions on that
 row while retaining the marks and open detail. Command frequency is saved separately from app data.
 Pass `-- --state <file>` to choose the frequency file.
 
+## Links
+
+`tod://node/<id, slug or Linear ID>` opens that item in this app, from any
+document, chat or ticket. The OS needs the app bundle's `Info.plist` to claim
+the scheme: `scripts/zgx-app.sh` builds `tod-zgx.app` that does and registers
+it. Test with `open tod://node/retry-policy` against the demo. Windows and
+Linux deliver the link to a new process (no single-instance forwarding yet).
+
 ## Collection panels
 
 Open **Collection panels** from the window header or find **Design work** in the

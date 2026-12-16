@@ -1,6 +1,7 @@
 mod chat;
 mod collection;
 mod lifecycle;
+mod link;
 mod lifecycle_editor;
 #[cfg(feature = "live")]
 mod improvement_settings;
@@ -16,6 +17,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tod_palette::{Context, Effect, Palette, ResultRow};
@@ -25,7 +27,7 @@ use zgx::{
     input::{EventContext, EventPhase, InputEvent, Key, Modifiers, PointerButton},
     reactive::Signal,
 };
-use zgx_desktop::{Application, WindowContext, WindowOptions};
+use zgx_desktop::{Application, ApplicationEvent, WindowContext, WindowOptions};
 
 const INK: u32 = 0xe9eef5;
 const MUTED: u32 = 0xa2afc1;
@@ -854,6 +856,25 @@ impl App {
         });
     }
 
+    /// Show what a `tod://` link names. A link only navigates.
+    fn open_link(&self, url: &str) {
+        let target = link::Link::parse(url).and_then(|link| match link {
+            link::Link::Node(key) => self
+                .workspace
+                .with(|workspace| workspace.resolve_link(&key))
+                .ok_or_else(|| format!("No item matches {url}.")),
+        });
+        match target {
+            Ok(id) => self.open_item(id),
+            Err(error) => {
+                let mut workspace = self.workspace.get();
+                workspace.message = error;
+                self.workspace.set(workspace);
+                self.show_workspace();
+            }
+        }
+    }
+
     fn open_item(&self, id: String) {
         #[cfg(feature = "live")]
         if self.open_saved_outline(&id) {
@@ -1587,6 +1608,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut data_root: Option<PathBuf> = None;
     let mut collection_state = None;
     let mut chat_state = None;
+    // Links waiting to be shown: from the operating system's open-URL event
+    // (which can arrive before the window exists) or from the command line.
+    let links: Arc<Mutex<Vec<String>>> = Default::default();
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--smoke-test" {
@@ -1599,6 +1623,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             chat_state = Some(PathBuf::from(args.next().ok_or("--chat-state needs a directory")?));
         } else if arg == "--collection-state" {
             collection_state = Some(args.next().ok_or("--collection-state needs a file")?.into());
+        } else if arg.to_string_lossy().starts_with(&format!("{}:", link::SCHEME)) {
+            // A link the operating system passed on the command line.
+            links.lock().unwrap().push(arg.to_string_lossy().into_owned());
         } else {
             return Err(format!("Unknown argument {}", arg.to_string_lossy()).into());
         }
@@ -1648,7 +1675,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let capture_chat_error = chat_error.clone();
     let smoke_result = Rc::new(std::cell::Cell::new(false));
     let result = smoke_result.clone();
+    let event_links = links.clone();
+    let window_links = links.clone();
     chat::with_fonts(Application::new())?
+        .application_id("com.cofactr.tod.zgx")?
+        .on_application_event(move |event, _| {
+            if let ApplicationEvent::OpenUrls(urls) = event {
+                event_links.lock().unwrap().extend(urls);
+            }
+        })
         .window(WindowOptions {
             title: "tod · ZGX".into(),
             width: if demo { 1160. } else { 930. },
@@ -1676,6 +1711,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(feature = "live")]
                 collection_state.clone(),
             );
+            if !smoke {
+                let app = app.clone();
+                let links = window_links.clone();
+                let window = cx.window.clone();
+                cx.tasks.spawn(async move {
+                    loop {
+                        let waiting = std::mem::take(&mut *links.lock().unwrap());
+                        for url in &waiting {
+                            app.open_link(url);
+                        }
+                        if !waiting.is_empty() {
+                            window.set_minimized(false);
+                            window.request_focus();
+                        }
+                        zgx::timer::sleep(Duration::from_millis(100)).await;
+                    }
+                });
+            }
             #[cfg(feature = "agent-socket")]
             if socket && let Err(error) = start_socket(cx, view.clone()) {
                 socket_result.replace(Some(error));
