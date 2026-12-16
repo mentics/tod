@@ -114,6 +114,20 @@ impl Panel {
             .set((position(phase.id).1 - 140.).max(0.));
     }
 
+    /// The data changed: show the node's new state in place. The selection and
+    /// scroll stay; nothing changes while a save is running or a field is
+    /// being edited (the next change shows it), or when nothing differs.
+    #[cfg(feature = "live")]
+    pub fn refresh(&self, data: Data) {
+        if self.busy.get() || self.editing.get().is_some() {
+            return;
+        }
+        if self.data.with(|current| current.node != data.node || *current == data) {
+            return;
+        }
+        self.data.set(data);
+    }
+
     fn select(&self, selection: Selection) {
         self.selection.set(selection);
         self.details_offset.set(0.);

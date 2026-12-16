@@ -306,6 +306,7 @@ impl App {
             return;
         };
         let workspace = self.workspace.clone();
+        let lifecycle = self.lifecycle.clone();
         let mut changes = backend.changes();
         self.tasks.spawn(async move {
             const FAILED: &str = "Could not refresh from the data. ";
@@ -317,6 +318,22 @@ impl App {
                         .unwrap_or_else(|error| Err(format!("The reload worker failed. {error}"))),
                     Err(error) => Err(error),
                 };
+                // The lifecycle panel's node, if one is open.
+                if let Some(node) = lifecycle.data.with(|data| data.node.clone())
+                    && result.is_ok()
+                {
+                    match backend.load_lifecycle(node).await {
+                        Ok(Ok(data)) => lifecycle.refresh(data),
+                        Ok(Err(error)) => {
+                            lifecycle.notice.set(error);
+                        }
+                        Err(error) => {
+                            lifecycle
+                                .notice
+                                .set(format!("Could not refresh lifecycle details. {error}"));
+                        }
+                    }
+                }
                 workspace.update(|workspace| match result {
                     Ok(records) => {
                         workspace.replace_records(records);
@@ -592,9 +609,13 @@ impl App {
         let Some(backend) = self.backend.clone() else { return };
         let surface = self.surface.clone();
         let panel = self.workflow_runs.clone();
+        let mut changes = backend.changes();
         self.tasks.spawn(async move {
-            loop {
-                zgx::timer::sleep(Duration::from_secs(3)).await;
+            while let Some(event) = changes.recv().await {
+                if let Err(error) = event {
+                    panel.notice.set(format!("Could not follow the run. {error}"));
+                    continue;
+                }
                 if surface.get() != Surface::WorkflowRun || !panel.follows_progress() {
                     continue;
                 }
@@ -2020,4 +2041,24 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_decision(ui, view);
     app.collections.as_ref().unwrap().smoke_reload("check-focus");
+
+    // The lifecycle panel follows its node's data, and only its node's.
+    #[cfg(feature = "live")]
+    {
+        let data = |node: &str, title: &str| lifecycle::Data {
+            node: Some(node.into()),
+            title: title.into(),
+            ..Default::default()
+        };
+        app.lifecycle.open(data("node-a", "Before"));
+        app.lifecycle.refresh(data("node-a", "After"));
+        assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "After", "the open node shows its new state");
+        app.lifecycle.refresh(data("node-b", "Other"));
+        assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "After", "another node's data is not shown");
+        app.lifecycle.busy.set(true);
+        app.lifecycle.refresh(data("node-a", "While busy"));
+        assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "After", "nothing changes during a save");
+        app.lifecycle.busy.set(false);
+        app.lifecycle.open(lifecycle::Data::default());
+    }
 }
