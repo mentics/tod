@@ -1,0 +1,359 @@
+# Settings
+
+Every setting the redesign needs, from the [existing app](../../crates/tod-store/src/settings.rs) and these documents. The [design mockup](README.md#keep-the-mockup-and-the-app-in-step) shows all of them. The wording here is the wording in the interface.
+
+## REQ-SETTINGS-01 · Find and change any setting quickly
+
+- **Five groups, fourteen pages.** You, Agents, Workspaces, Process, Data. Workflows sits among the pages and opens its own editor.
+- **Find a setting** (press `/`) searches names, descriptions, and choices, and shows live controls. The command palette opens any setting too.
+- **Common settings first.** Rarely changed ones are in folded sections, marked *advanced* below, which say how many have been changed.
+- **Changed from default** lists every setting that has been moved. Each has a button that puts its default back.
+- **Changes save at once and can be undone** ([REQ-SAVE-01](undo-and-activity.md#req-save-01--save-every-action-automatically)). Invalid input is refused beside the field, and the saved value stays.
+- **Secrets** can be added, replaced, or removed, never read back. They are recorded in Activity without their value and can't be undone, so removing one asks first.
+- **A setting that can't apply** stays visible, greyed out, and says what to turn on first.
+- **Checks and other slow actions** run in the background and show their result beside the button ([CON-RESPONSIVE-01](undo-and-activity.md#con-responsive-01--never-block-the-ui)).
+- **One description each.** Pages are drawn from a list of settings (name, description, value, control), so adding one adds it to search, the palette, and Activity.
+
+**Acceptance** — Press `/`, type "idle", and change how long a terminal stays connected without knowing its page. Undo it from anywhere. Do the same with the keyboard alone.
+
+## REQ-NOTIFY-01 · Hear about what needs me, and nothing else
+
+- Each kind of event is off, shown in tod, or sent to the desktop.
+- A notification names the task and what is wanted. Clicking it opens that item.
+- One event sends one notification. It clears by itself when the matter is settled anywhere.
+- Turning a kind off never hides the work: it still counts in the status bar and the attention queue.
+
+**Acceptance** — With tod behind another app, a decision arrives on the desktop. Click it and answer. Ten tasks held up by one outage send one notification.
+
+**Open** — Muting one task. Sending notifications to a phone or Slack.
+
+## REQ-KEYS-01 · Change any shortcut
+
+- Every shortcut that works across the window can be changed or removed. Some commands that have none can be given one.
+- Keys inside a panel (arrows, Space, Enter, Escape, `/`) are fixed.
+- A combination already in use says by what, and asks before taking it. Combinations the system owns are refused.
+- Every hint, tooltip, menu, and the key reference shows the shortcut in use.
+
+**Acceptance** — Set Search tod to ⌘J. The search button shows ⌘J, ⌘K does nothing, and undo puts it back.
+
+**Open** — Giving a shortcut to any palette command, from the palette.
+
+## Controls
+
+| Control | For | Keys |
+|---|---|---|
+| Switch | On or off, always with the word | Enter or Space |
+| Segmented choice | Two to four short choices | ← → |
+| Menu | More choices | Enter, then ↑ ↓ |
+| Integer field | Whole numbers, with unit and range | Enter to edit; ↑ ↓ step by 1, Shift by 10 |
+| Text field | Text, checked as it is saved | Enter to edit and save, Escape to put back |
+| Secret field | Add, Replace, Remove | Enter |
+| Toggle tags | Any number from a fixed set | Click (**Open**: keys) |
+| Ordered list | A priority order | Shift ↑ ↓ to move, Delete to remove |
+| List editor | Entries with several fields, opened in place | → opens, ← closes, Delete to remove |
+| Shortcut field | One key combination | Enter, then press the keys; Escape keeps the old one, Delete removes it |
+| Button with status | Something to run, with its last result | Enter |
+
+## You
+
+### Appearance
+
+How tod looks.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| Theme | Monochrome uses no colour; greyed out still means inactive. | Dark / Light / Monochrome; Dark | Segmented choice |
+| Hover delay | How long to hover before information appears. | 0–5,000 ms; 500 | Integer field |
+
+### General
+
+The window, and the apps tod hands things to.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| **Window** |  | | |
+| Keep tod above other windows | Windows only. | On or off; off | Switch |
+| **Opens with** |  | | |
+| Terminal | Where shells and handed-off agent sessions open. | A program or folder; The system’s terminal | Text field with **Choose…** |
+| Design browser | Browser for the visual design window. | A program or folder; Find Chrome | Text field with **Choose…** |
+| Open tod:// links in this app | Links to items in documents, chats and tickets. | Nothing to set | Button with status |
+
+### Notifications
+
+What tod tells you about, and how. A notification names the task, and clicking it opens it.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| **Tell me when** | *In tod shows a short message in the window. Desktop also reaches you in other apps.* | | |
+| A decision needs me | A task can’t go on without your answer. | Off / In tod / Desktop; Desktop | Segmented choice |
+| Work failed or stopped | tod has run out of things to try. | Off / In tod / Desktop; Desktop | Segmented choice |
+| A service or sign-in is down | Once for the problem, not once for each task it holds up. | Off / In tod / Desktop; Desktop | Segmented choice |
+| A chat reply is ready | Only for a conversation you are not looking at. | Off / In tod / Desktop; Desktop | Segmented choice |
+| A pull request is ready for a person | Everything tod can do on it is done. | Off / In tod / Desktop; In tod | Segmented choice |
+| A task is done | It finished its workflow. | Off / In tod / Desktop; In tod | Segmented choice |
+| A metric passes its alert | The limit is set on the metric’s view. | Off / In tod / Desktop; In tod | Segmented choice |
+| tod suggests something | Follow-up work, or a change to its own guidance. | Off / In tod / Desktop; Off | Segmented choice |
+| **Desktop notifications** |  | | |
+| Permission | macOS decides whether tod may show them. | Nothing to set | Button with status |
+| Only when tod isn’t in front | In front, they show in tod instead. | On or off; on | Switch |
+| Play a sound | The system’s notification sound. | On or off; off | Switch |
+| Count on the app icon | How many decisions are waiting. | On or off; on | Switch |
+| Wait to group | Several within this time arrive as one. 0 sends each at once. | 0–600 s; 10 | Integer field |
+| **Quiet hours** |  | | |
+| Use quiet hours | Desktop notifications wait, then arrive as one summary. | On or off; off | Switch |
+| From | When they start. | An hour; 22:00 | Menu |
+| Until | When they end. | An hour; 08:00 | Menu |
+
+### Keyboard shortcuts
+
+Shortcuts that work anywhere in the window. Keys inside a panel, such as arrows, Space and Esc, are fixed; F1 shows them.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| **Anywhere** |  | | |
+| Search tod | Items, collections, commands and settings. | A key combination; ⌘K | Shortcut field |
+| Open or close Settings | Same as the gear in the title bar. | A key combination; ⌘, | Shortcut field |
+| Undo | In a text field, undoes typing. | A key combination; ⌘Z | Shortcut field |
+| Redo | Puts back what you undid. | A key combination; ⌘⇧Z | Shortcut field |
+| Show the keys that work here | They change with what has focus. | A key combination; F1 | Shortcut field |
+| Keep keys open in a slot | Stays open and follows focus. | A key combination; ⇧F1 | Shortcut field |
+| **Views and slots** |  | | |
+| Switch view | Also creates, renames and deletes views. | A key combination; ⌘⌥V | Shortcut field |
+| Layout menu | Split, span, resize or remove the slot. | A key combination; ⌘⌥L | Shortcut field |
+| Choose this slot’s panel | A collection, the inspector, a conversation and more. | A key combination; ⌘P | Shortcut field |
+| Move between slots | With any arrow. | Keys held with an arrow; ⌘⌥ arrows | Shortcut field |
+| Resize the slot | With any arrow. | Keys held with an arrow; ⌘⌥⇧ arrows | Shortcut field |
+| Split right | Adds a slot beside this one. | A key combination; none | Shortcut field |
+| Split below | Adds a slot under this one. | A key combination; none | Shortcut field |
+| Remove the slot | Its space goes to the slots around it. | A key combination; none | Shortcut field |
+| New view | Starts from the current one, or empty. | A key combination; none | Shortcut field |
+| **Panels** |  | | |
+| Show Activity | What you did, to undo or redo. | A key combination; none | Shortcut field |
+| New collection | In a collection panel. | A key combination; none | Shortcut field |
+| Send the message | While writing to an agent. | A key combination; ⌘↵ | Shortcut field |
+| All shortcuts | Puts every shortcut back to its default. You can undo this. | Nothing to set | Button with status |
+
+## Agents
+
+### Agents
+
+Which agents do the work, and how many at once. A task or a workflow step can override the agent.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| **Providers** | *tod uses the first one that has usage left.* | | |
+| Provider order | Remove a provider to keep tod from using it. | Ordered list of providers; Claude | Ordered list |
+| **Defaults** |  | | |
+| Coding agent | For work started from a task. | Provider, model, effort; Claude, Default, Auto | Three menus |
+| Chat agent | For conversations you start. | Provider, model, effort; Claude, Default, Auto | Three menus |
+| **Limits** |  | | |
+| Sessions at once | Most agent sessions a batch job runs together. | 1–16; 4 | Integer field |
+| Context budget | A conversation starts a fresh session once it passes this. | 1,000 or more tokens; 100,000 | Integer field |
+| **Adapters** · advanced | *The programs tod talks to each agent through.* | | |
+| Claude adapter | Installed for tod only, or found on PATH. | Nothing to set | Button with status |
+| Codex adapter | Installed for tod only, or found on PATH. | Nothing to set | Button with status |
+
+### Accounts
+
+Every sign-in and key in one place. Secrets are kept in the system keychain, can be replaced or removed, and are never shown again.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| **Work tracking and code** |  | | |
+| Linear | API key for tickets and Linear collections. A task’s environment can use another. | Secret | Secret field |
+| GitHub | A token for each repository or owner. The most specific match is used. | Repository, token | List editor |
+| **Agents in the cloud** | *Agents on this computer use their own sign-in.* | | |
+| Claude subscription | The token from claude setup-token. | Secret | Secret field |
+| Use this computer’s Codex sign-in | Copies the current ChatGPT sign-in to each new sandbox. | On or off; off | Switch |
+| Codex subscription | Access token from your ChatGPT workspace. Used before the API key. | Secret | Secret field |
+| Codex API key | Bills the OpenAI API project. | Secret | Secret field |
+| **Sites behind Cloudflare Access** |  | | |
+| Sites | Agents in the cloud can open these as you. | Address | List editor |
+| **Storage** · advanced |  | | |
+| Keep secrets in encrypted files | Instead of the system keychain. | On or off; off | Switch |
+
+## Workspaces
+
+### Locations
+
+Where a task’s files come from. A task picks one, and everything under it inherits the choice.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| Locations | Each has a name and says where a task’s files are made. | Name, runs in, repository, container, repository is on this computer, starts from, a worktree for each task, treehouse in the container | List editor |
+| **Branches and worktrees** |  | | |
+| Branch name | For a task with no branch yet. Uses {slug}, {title}, {ticket}, {ticket_lower} and {id}; [ ] is left out when empty. | Text; `task/{slug}` | Text field |
+| Make worktrees with | Treehouse keeps a pool ready; Git makes one each time. | Treehouse, else Git / Treehouse / Git; Treehouse, else Git | Segmented choice |
+| **Treehouse** · advanced |  | | |
+| Program | Where Treehouse is. | A program or folder; treehouse, on PATH | Text field with **Choose…** |
+| Worktrees folder | Where the pools live. | A program or folder; Inside the data folder | Text field with **Choose…** |
+
+### Cloud sandboxes
+
+Sandboxes that run tasks in the cloud. Each task gets its own.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| **Workspace** |  | | |
+| Blaxel workspace | Your team shares one. Empty turns cloud sandboxes off. | Text; off | Text field |
+| Sign in with | How this computer signs in to the workspace. | Blaxel CLI / API key; Blaxel CLI | Segmented choice |
+| Blaxel API key | Used when signing in with a key. Shown when Sign in with is API key. | Secret | Secret field |
+| Connection | Tests the sign-in. | Nothing to set | Button with status |
+| **New sandboxes** |  | | |
+| Default image | Used when a location names none. | Text; tod’s image | Text field |
+| Commit as | Author name on commits made in a sandbox. | Text; This computer’s Git name | Text field |
+| Commit email | Author email on those commits. | Text; This computer’s Git email | Text field |
+| Replaced commands | An agent that runs the first is told to run the second. | Command, run instead | List editor |
+| Golden sandboxes | New sandboxes are copies of their repository’s golden. Remake them to apply changes made here. | Nothing to set | Button with status |
+| **When idle** | *An open connection keeps a sandbox awake and billed. Reconnecting takes under a second.* | | |
+| Disconnect a terminal after | A running command keeps it open. 0 never disconnects. | 0–86,400 s; 3 | Integer field |
+| Disconnect Zed after | 0 never disconnects. | 0–86,400 s; 10 | Integer field |
+| Disconnect an agent after | Counts from the end of its turn. | 0–86,400 s; 3 | Integer field |
+| **Machine and orchestrator** · advanced |  | | |
+| Region | Where sandboxes run. | A Blaxel region; us-was-1 | Menu |
+| Memory | For each new sandbox. | 1,024–32,768 MB; 4,096 | Integer field |
+| Owner label | Shows whose sandbox is whose in a shared workspace. | Text; None | Text field |
+| Wake sandboxes with | What resumes a task that is waiting. | Orchestrator / Blaxel; Orchestrator | Segmented choice |
+| Orchestrator | The sandbox that coordinates the others. | Text; `tod-orchestrator` | Text field |
+| Orchestrator volume | Keeps its data if the sandbox is remade. | Text; None: its own disk | Text field |
+| Give Claude its token by | The proxy keeps it out of the sandbox. | Proxy / Environment; Proxy | Segmented choice |
+
+### Databases and services
+
+What agents in the cloud can reach through this computer. Nothing here is stored in a sandbox.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| **Databases** | *Agents sign in with a short-lived AWS login.* | | |
+| Databases | The databases an agent can ask for by name. | Name, host, port, user, database, AWS region, AWS profile, port in the sandbox | List editor |
+| **Services** | *Read-only.* | | |
+| Services | Hatchet, Redis or a web API, read-only. | Name, kind, address, tenant, user, database number, paths agents may read, token header, token | List editor |
+
+### Environment presets
+
+Ready-made services to add to a task’s environment. The secret itself is entered on the task.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| Presets | One for each service. | Service, variable, hosts, sent as, header, user name, test address | List editor |
+
+## Process
+
+### Workflows
+
+The list of lifecycle workflows. Each opens its graph and the selected step, as in [Lifecycle workflows](lifecycles.md).
+
+### Reviews and requests
+
+How work is judged, and what reaches you. Checks, skills and agents belong to each workflow step.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| **Judging work** |  | | |
+| Judge each phase with a fresh agent | It can’t edit; it sends fixes back. Off: the agent that did the work decides. | On or off; on | Switch |
+| Review rounds | Review-and-fix rounds before the run stops and asks you. | 1–50; 2 | Integer field |
+| Rounds that fix minor findings | After these, only major findings and blockers hold work up. 0 never holds for minor ones. | 0–50; 2 | Integer field |
+| Quick fix turns | Tries a small agent gets at a failing check before a full fix. | 1–20; 3 | Integer field |
+| **Requests** |  | | |
+| Check requests before they reach you | A small agent answers what it can and writes a short brief for the rest. | On or off; on | Switch |
+
+### Pull requests
+
+What makes a pull request ready, and how long tod keeps working on it.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| **Review bots** | *A pull request waits for each of these.* | | |
+| Review bots | Who must review, and what to do if they stay silent. | Bot, lowest passing score, reviews drafts, ask for a review with, wait before asking, ask again after, times to ask, if it never answers, out of reviews when it says | List editor |
+| **Limits** |  | | |
+| Feedback rounds | Rounds in a row before tod stops and asks you. | 1–50; 4 | Integer field |
+| Rounds on one thread | Before tod hands that thread to you. | 1–50; 3 | Integer field |
+| Reruns of a broken CI job | When the job was cancelled, timed out or lost its machine. | 0–10; 2 | Integer field |
+| **CI checks** |  | | |
+| Commands that fix a check | tod runs the command and commits the result, with no agent. | Check, command | List editor |
+| Skip the quick fix for | Checks that go straight to a full fix. | Check names; None | Text field |
+| **Shipping** |  | | |
+| How repositories ship | When a merged change counts as released. Others wait for a GitHub release. | Repository, released by | List editor |
+| **While waiting for a reviewer** · advanced |  | | |
+| Working day starts | Reviewers’ first hour. | An hour; 08:00 | Menu |
+| Working day ends | Reviewers’ last hour. | An hour; 19:00 | Menu |
+| Weekdays only | Weekends count as off hours. | On or off; on | Switch |
+| Reviewers’ time zone | Whose working day it is. | A time zone; This computer’s | Menu |
+| Look again every | During the working day. | 1–1,440 min; 5 | Integer field |
+| Otherwise every | Outside the working day. | 1–1,440 min; 240 | Integer field |
+
+### Self-improvement
+
+How tod turns lessons into changes to its own guidance.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| **Process reviews** |  | | |
+| Put reviews under | Each review makes a task here. Empty turns reviews off. | A task; Off | Text field |
+| Project lessons under | A separate place for lessons about a project’s own files. | A task; Same place | Text field |
+| Review every | Runs only when there are new lessons. | 1–8,760 hours; 24 | Integer field |
+| Patterns per review | The strongest ones are taken first. | 1–100; 4 | Integer field |
+| **Transcript analysis** |  | | |
+| Daily budget | Spent reading past sessions for waste. 0 turns it off. | 0–1,000 US$; 5 | Integer field |
+| Ordinary sessions read | A random share, for comparison. | 0–100 %; 5 | Integer field |
+| Always read sessions costing | Above the usual cost for that kind of work. | 1–10,000 % more; 100 | Integer field |
+| **What counts as a pattern** · advanced |  | | |
+| Seen in at least | A lesson repeated less often is left alone. | 1–1,000 tasks; 3 | Integer field |
+| Within | Older lessons don’t count. | 1–3,650 days; 90 | Integer field |
+| Or costing at least | A costly problem counts even if it is rare. | 1 or more tokens; 10,000 | Integer field |
+| Repeated lookup: seen in | The same thing looked up again and again. | 2–1,000 tasks; 3 | Integer field |
+| Repeated lookup: within | Older lookups don’t count. | 1–3,650 days; 30 | Integer field |
+| Findings traced per session | How many findings one agent traces to a cause. | 1–1,000; 10 | Integer field |
+| **Guidance size** · advanced | *Keeps what agents must read from growing without limit.* | | |
+| Most growth per change | Compared with the guidance it changes. | 0–100 %; 5 | Integer field |
+| Most rules | Across all guidance. | 1–10,000; 150 | Integer field |
+| Design | Guidance a design agent reads. | 1 or more tokens; 12,000 | Integer field |
+| Implementation | Guidance an implementing agent reads. | 1 or more tokens; 8,000 | Integer field |
+| Review | Guidance a reviewer reads. | 1 or more tokens; 16,000 | Integer field |
+| Fix | Guidance a fixing agent reads. | 1 or more tokens; 12,000 | Integer field |
+| **Checking that a change helped** · advanced |  | | |
+| Compare over | Similar tasks before and after. | 1–1,000 tasks; 10 | Integer field |
+| Smallest difference that counts | Anything smaller is treated as noise. | 1–100 %; 20 | Integer field |
+| Check project guidance every | Looks for changes to a project’s own guidance. | 1–8,760 hours; 24 | Integer field |
+| Suggest sharing upstream every | Offers a project change that works to its source. | 1–3,650 days; 30 | Integer field |
+| Only when it helped by | Smaller gains stay in the project. | 1–100 %; 30 | Integer field |
+| Replay image | Container that reruns a past case with a proposed change. | Text; tod’s image | Text field |
+| Replay checkouts | Local copies that hold the original commits. | Repository, folder | List editor |
+
+## Data
+
+### Data and privacy
+
+What tod keeps on this computer, and what leaves it.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| **Journeys** | *A record of what you, tod and agents did on each task, used to review problems.* | | |
+| Record journeys | Kept on this computer. | On or off; on | Switch |
+| Relay code | Names who can read what you send. Ask them for it. | A relay code | Text field |
+| Send journeys to development | Encrypted, but they leave this computer. On a work computer, check that your employer allows it. | On or off; off | Switch |
+| Include transcripts | These can hold code and data from your work. | On or off; off | Switch |
+| Test sending | Sends a small bundle to the relay. | Nothing to set | Button with status |
+| **Journey details** · advanced |  | | |
+| Journey storage | The oldest are removed first. | 1 or more MB; 1,024 | Integer field |
+| Milestones | Entering one of these phases closes a chapter of the journey. | Any lifecycle phases; Active, Verifying, Review, Approved, Done | Toggle tags |
+| **Files** |  | | |
+| Data folder | Tasks, settings and history. Chosen when tod starts. | Path | Read-only, with a button |
+| Log folder | Diagnostic logs. | Path | Read-only, with a button |
+| Log detail | More detail helps with a problem, and fills the space sooner. | Errors / Normal / Debug / Everything; Normal | Menu |
+| Log storage | The oldest are removed first. | 1 or more MB; 50 | Integer field |
+
+## Set somewhere else
+
+| Where | What |
+|---|---|
+| A task, inherited by tasks under it | Agent, location, branch, environment and its secrets, ticket, obligations |
+| A workflow step ([Lifecycle workflows](lifecycles.md)) | Prompt, skills and their groups, agent, checks (command, folder, which files, setup, fix), whether to review a draft pull request, whether to delete the sandbox when done |
+| A collection | Criteria, shown fields, sorting, grouping, and (planned) scheduled analysis, metrics, and alerts |
+| Remembered without asking | Window position, the open view, layout |
+
+## Left out
+
+- **Fleet storage folder:** everything is in the data folder.
+- **Interview, Cursor-only, and lifecycle-panel settings:** their features are not in the redesign.
+- **Golden sandbox names and port forwards:** tod manages these. Databases and services replace hand-written forwards.

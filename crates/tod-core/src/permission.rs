@@ -38,6 +38,10 @@ pub enum Verdict {
 /// The decision's question for a request titled `title`.
 pub fn question(title: &str) -> String {
     let title = title.trim();
+    if title.is_empty() {
+        // Nobody can judge a blank action; say so rather than ask about ``.
+        return format!("{QUESTION_PREFIX}an action the agent did not describe");
+    }
     // In code marks so a path's backslashes are not read as markdown escapes.
     if title.contains('`') {
         format!("{QUESTION_PREFIX}{title}")
@@ -133,7 +137,28 @@ pub fn verdict(answered: &[DecisionWithAnswers], title: &str) -> Verdict {
         .into_iter()
         .max_by_key(|(at, _)| *at)
         .map(|(_, v)| v)
-        .unwrap_or(Verdict::Ask)
+        .unwrap_or_else(|| if writes_inside_cwd(title) { Verdict::Allow } else { Verdict::Ask })
+}
+
+/// A `Write`/`Edit` of a path relative to the agent's own working directory
+/// that stays inside it (no `..`, no absolute or home path). The agent needs
+/// these for its own notes (`.local/agent/scratchpad/`, a design phase's
+/// scratch file); asking would stop an unattended run for hours. An answered
+/// deny still wins: this is only the default when nothing answered covers it.
+/// Every unattended decider goes through [`verdict`], so this is the one guard.
+fn writes_inside_cwd(title: &str) -> bool {
+    let title = title.trim();
+    if !(title.starts_with("Write ") || title.starts_with("Edit ")) {
+        return false;
+    }
+    let Some(path) = file_action(title) else {
+        return false;
+    };
+    let normal = path.replace('\\', "/");
+    let absolute = normal.starts_with('/')
+        || normal.starts_with('~')
+        || normal.as_bytes().get(1) == Some(&b':');
+    !absolute && !normal.split('/').any(|part| part == "..")
 }
 
 /// The node's permission decisions with their answers.
@@ -222,6 +247,41 @@ mod tests {
                 rationale: None,
             }],
         }
+    }
+
+    #[test]
+    fn a_write_inside_the_cwd_is_allowed_without_a_request() {
+        assert_eq!(verdict(&[], "Write .local/design-1ffa6356.md"), Verdict::Allow);
+        assert_eq!(verdict(&[], "Edit .local/agent/scratchpad/n.md"), Verdict::Allow);
+        assert_eq!(verdict(&[], "Write notes.md"), Verdict::Allow);
+    }
+
+    #[test]
+    fn writes_outside_the_cwd_still_ask() {
+        for title in [
+            "Write ../x.md",
+            "Write .local/../../x.md",
+            "Write /etc/x",
+            "Write ~/x",
+            "Write C:\\x\\y",
+            "Delete .local/x.md",
+            "Read .local/x.md",
+            "Run `rm -rf .local`",
+        ] {
+            assert_eq!(verdict(&[], title), Verdict::Ask, "{title}");
+        }
+    }
+
+    #[test]
+    fn a_deny_beats_the_cwd_default() {
+        let t = "Write .local/x.md";
+        assert_eq!(verdict(&[answered(t, 3, 1)], t), Verdict::Deny);
+    }
+
+    #[test]
+    fn a_blank_action_is_never_asked_as_empty_code_marks() {
+        assert!(!question("  ").contains("``"));
+        assert!(question("").contains("did not describe"));
     }
 
     #[test]

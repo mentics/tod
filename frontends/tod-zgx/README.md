@@ -77,6 +77,23 @@ read the theme when drawn.
 Not built yet: the inspector's decision card, history and actions, a collection list that fills its slot, span commands, divider drag, detail targets, new-window and pop-out, rename view,
 Activity panel, and Appearance settings.
 
+## Links
+
+`tod://node/<id, slug or Linear ID>` opens that item in this app, from any
+document, chat or ticket. The OS needs the app bundle's `Info.plist` to claim
+the scheme: `scripts/zgx-app.sh` builds `tod-zgx.app` that does and registers
+it. Test with `open tod://node/retry-policy` against the demo.
+
+**Settings → Links** shows which app opens `tod://` links and has a button that
+makes the running app the one (`--register-links` does the same from a script).
+macOS keeps the choice by bundle identifier, so a second registered copy of the
+app (another worktree's build) keeps the links; the button then names it and
+the `lsregister -u` command that removes it. macOS ignores bundles under
+`/tmp`, and only bundles can take links, so a plain `cargo run` is refused with
+an error that says so. Windows (current-user registry) and Linux (`.desktop`
+file plus `xdg-mime`) are written but untested; they deliver the link to a new
+process (no single-instance forwarding yet).
+
 ## Collection panels
 
 Open **Collection panels** from the window header or find **Design work** in the

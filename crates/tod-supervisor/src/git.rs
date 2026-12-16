@@ -494,11 +494,16 @@ mod tests {
         let have = Command::new("git").arg("-C").arg(work.join("kb")).args(["cat-file", "-e", &bumped]).output().unwrap();
         assert!(!have.status.success(), "precondition: the pinned commit is not fetched");
         commit_in_kb(&work);
-        // The submodule's own commit and the merged bump are diverged: reported
-        // by the sync (a person merges them), after the pushes went through.
-        let err = format!("{:#}", push_branch(&work).unwrap_err());
-        assert!(err.contains("neither contains the other"), "{err}");
-        assert!(run(&sub_remote, &["branch", "--list", "task/x"]).contains("task/x"));
+        let own = run(&work.join("kb"), &["rev-parse", "HEAD"]);
+        // The submodule's own commit and the merged bump are diverged (ENG-3055):
+        // the node's commit is pushed, then the sync merges the bump into the
+        // node's submodule branch (the merge goes out with the next push).
+        push_branch(&work).unwrap();
+        assert_eq!(run(&sub_remote, &["rev-parse", "task/x"]), own);
+        let head = run(&work.join("kb"), &["rev-parse", "HEAD"]);
+        run(&work.join("kb"), &["merge-base", "--is-ancestor", &bumped, &head]);
+        push_branch(&work).unwrap();
+        assert_eq!(run(&sub_remote, &["rev-parse", "task/x"]), head);
     }
 
     /// The live failure: a submodule sitting on an upstream commit (what the

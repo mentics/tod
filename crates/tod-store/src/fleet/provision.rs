@@ -3092,16 +3092,65 @@ pub fn sync_submodules_to_recorded(repo: &Workdir) -> Result<()> {
                     );
                 }
             } else {
-                bail!(
-                    "submodule {path} in {repo} is at {head}, and the merged branch records {recorded}; neither contains the other, \
-                     so tod cannot put the submodule on the recorded commit without losing one of them. In {sub}: `git merge {recorded}` \
-                     (or `git log --oneline --left-right {head}...{recorded}` to look), then resume the node"
-                );
+                // Diverged: the node's own commits in the submodule, and a
+                // recorded commit that came with origin's merge (the base's pin
+                // or someone's push). Neither is lost by merging the recorded
+                // commit into the node's submodule branch, which is what tod does
+                // for the superproject (`bring_in_origin`); the push then sends
+                // the merge. Only a branch can take a merge, and only a clean one
+                // is made: a conflict is aborted and left to the agent, as work.
+                merge_recorded_into_submodule(repo, path, &sub, head, recorded)?;
             }
         }
         sync_submodules_to_recorded(&sub)?;
     }
     Ok(())
+}
+
+/// Merges `recorded` (the commit the superproject's merged HEAD records for the
+/// submodule at `path`) into the submodule's checked-out branch, whose HEAD
+/// (`head`) and `recorded` each hold commits the other lacks (shepherd gap 223,
+/// ENG-3055: the push failed on "neither contains the other" with a clean merge
+/// one command away). A conflict, a detached HEAD or uncommitted files git will
+/// not merge over is an error that says so and what the agent does; a failed
+/// merge is aborted so the checkout is as it was.
+fn merge_recorded_into_submodule(repo: &Workdir, path: &str, sub: &Workdir, head: &str, recorded: &str) -> Result<()> {
+    let by_hand = format!(
+        "In {sub}: `git merge {recorded}` (or `git log --oneline --left-right {head}...{recorded}` to look), resolve it, commit, then resume the node"
+    );
+    let Some(branch) = worktree::current_branch(sub) else {
+        bail!(
+            "submodule {path} in {repo} is at {head} on a detached HEAD, and the merged branch records {recorded}; neither contains the other, \
+             so tod cannot put the submodule on the recorded commit without losing one of them. {by_hand}"
+        );
+    };
+    let out = sub.git_output(&["merge", "--no-edit", "--quiet", recorded])?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let why = format!("{} {}", String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr).trim());
+    let dirty = dirty_files(sub).unwrap_or_default();
+    let lower = why.to_lowercase();
+    let blocked = lower.contains("would be overwritten") || lower.contains("local changes") || lower.contains("uncommitted changes");
+    let abort_note = match sub.git_output(&["merge", "--abort"]) {
+        Ok(a) if a.status.success() => String::new(),
+        Ok(a) if String::from_utf8_lossy(&a.stderr).contains("MERGE_HEAD missing") => String::new(),
+        Ok(a) => format!(" `git merge --abort` also failed: {}.", String::from_utf8_lossy(&a.stderr).trim()),
+        Err(err) => format!(" `git merge --abort` also failed: {err:#}."),
+    };
+    if blocked && !dirty.is_empty() {
+        bail!(
+            "submodule {path} in {repo} (branch {branch}) is at {head} and the merged branch records {recorded}; neither contains the other, \
+             and merging is {UNCOMMITTED_MARKER}: {}. In {sub}: commit them or discard them (`git restore --staged --worktree -- <file>`), \
+             then resume the node; tod never stashes or discards work itself",
+            dirty.join(", ")
+        );
+    }
+    bail!(
+        "submodule {path} in {repo} (branch {branch}) is at {head} and the merged branch records {recorded}; neither contains the other, \
+         and merging {recorded} in conflicts ({}).{abort_note} The agent resolves it: {by_hand}",
+        why.trim()
+    )
 }
 
 /// The error for a branch that has diverged from the remote's: never forced,
@@ -4564,6 +4613,46 @@ mod tests {
         git(&work, &["commit", "-q", "--allow-empty", "-m", "next"]);
         assert!(git(&work, &["ls-tree", "HEAD", "ui"]).contains(&head), "the superproject records the merged commit");
         assert!(git(&work, &["status", "--porcelain"]).is_empty());
+    }
+
+    /// ENG-3055: the node's submodule has a commit of its own and the merged
+    /// superproject records another commit (origin's bump), neither containing
+    /// the other. The sync merges the recorded commit into the node's submodule
+    /// branch instead of stopping the run, and the push then goes through.
+    #[test]
+    fn a_diverged_submodule_gets_the_recorded_commit_merged_in() {
+        let (_tmp, _remote, work, ui, bumped) = bumped_submodule_fixture();
+        commit_file(&ui, "mine", "m", "ui ours");
+        git(&work, &["fetch", "-q", "--no-recurse-submodules", "origin"]);
+        git(&work, &["merge", "-q", "--no-edit", "origin/task/x"]);
+        assert_eq!(git(&work, &["rev-parse", "HEAD:ui"]), bumped);
+        let ours = git(&ui, &["rev-parse", "HEAD"]);
+        let out = Command::new("git").arg("-C").arg(&ui).args(["merge-base", "--is-ancestor", &bumped, &ours]).status().unwrap();
+        assert!(!out.success(), "precondition: neither contains the other");
+        sync_submodules_to_recorded(&Workdir::host(&work)).unwrap();
+        let head = git(&ui, &["rev-parse", "HEAD"]);
+        for ancestor in [&bumped, &ours] {
+            let ok = Command::new("git").arg("-C").arg(&ui).args(["merge-base", "--is-ancestor", ancestor, &head]).status().unwrap();
+            assert!(ok.success(), "{ancestor} is in the merged submodule branch");
+        }
+        push_branches(&Workdir::host(&work)).unwrap();
+        assert_eq!(git(&ui, &["rev-parse", "origin/task/x"]), head, "the merge was pushed");
+    }
+
+    /// The same divergence with a conflict: nothing is lost or left half-merged,
+    /// and the error says the agent resolves it.
+    #[test]
+    fn a_diverged_submodule_that_conflicts_is_aborted_and_named_as_agent_work() {
+        let (_tmp, _remote, work, ui, bumped) = bumped_submodule_fixture();
+        commit_file(&ui, "f2", "different", "ui ours");
+        git(&work, &["fetch", "-q", "--no-recurse-submodules", "origin"]);
+        git(&work, &["merge", "-q", "--no-edit", "origin/task/x"]);
+        assert_eq!(git(&work, &["rev-parse", "HEAD:ui"]), bumped);
+        let ours = git(&ui, &["rev-parse", "HEAD"]);
+        let err = format!("{:#}", sync_submodules_to_recorded(&Workdir::host(&work)).unwrap_err());
+        assert!(err.contains("conflicts") && err.contains("The agent resolves it"), "{err}");
+        assert_eq!(git(&ui, &["rev-parse", "HEAD"]), ours);
+        assert!(git(&ui, &["status", "--porcelain"]).is_empty(), "the merge was aborted");
     }
 
     /// Gap 71: a submodule with no `origin` at all, at the commit the

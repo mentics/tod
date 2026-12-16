@@ -4,6 +4,9 @@ mod appearance;
 mod shell;
 mod theme;
 mod lifecycle;
+mod link;
+mod link_handler;
+mod link_settings;
 mod lifecycle_editor;
 #[cfg(feature = "live")]
 mod improvement_settings;
@@ -19,6 +22,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tod_palette::{Context, Effect, Palette, ResultRow};
@@ -29,7 +33,7 @@ use zgx::{
     input::{EventContext, EventPhase, InputEvent, Key, Modifiers, PointerButton},
     reactive::Signal,
 };
-use zgx_desktop::{Application, WindowContext, WindowOptions};
+use zgx_desktop::{Application, ApplicationEvent, WindowContext, WindowOptions};
 
 const COLLECTIONS: &str = collection::ID;
 use zgx::theme::{ColorToken, tok};
@@ -59,7 +63,6 @@ enum Surface {
     WorkflowRun,
     #[cfg(feature = "live")]
     WorkflowActions,
-    #[cfg(feature = "live")]
     Settings,
 }
 
@@ -77,6 +80,7 @@ struct App {
     workflow_runs: workflow_runs::Panel,
     #[cfg(feature = "live")]
     workflow_assets: workflow_assets::Panel,
+    link_settings: link_settings::Panel,
     #[cfg(feature = "live")]
     improvement_settings: improvement_settings::Panel,
     #[cfg(feature = "live")]
@@ -289,6 +293,7 @@ impl App {
         #[cfg(feature = "live")]
         if self.backend.is_some() {
             self.surface.set(Surface::Settings);
+            self.link_settings.refresh();
             self.improvement_settings.load(self);
             return;
         }
@@ -1005,6 +1010,25 @@ impl App {
         });
     }
 
+    /// Show what a `tod://` link names. A link only navigates.
+    fn open_link(&self, url: &str) {
+        let target = link::Link::parse(url).and_then(|link| match link {
+            link::Link::Node(key) => self
+                .workspace
+                .with(|workspace| workspace.resolve_link(&key))
+                .ok_or_else(|| format!("No item matches {url}.")),
+        });
+        match target {
+            Ok(id) => self.open_item(id),
+            Err(error) => {
+                let mut workspace = self.workspace.get();
+                workspace.message = error;
+                self.workspace.set(workspace);
+                self.show_workspace();
+            }
+        }
+    }
+
     fn open_item(&self, id: String) {
         #[cfg(feature = "live")]
         if self.open_saved_outline(&id) {
@@ -1502,6 +1526,7 @@ fn mount(
         workflow_runs: workflow_runs::Panel::new(cx),
         #[cfg(feature = "live")]
         workflow_assets: workflow_assets::Panel::new(cx),
+        link_settings: link_settings::Panel::new(cx),
         #[cfg(feature = "live")]
         improvement_settings: improvement_settings::Panel::new(cx),
         #[cfg(feature = "live")]
@@ -1581,9 +1606,21 @@ fn mount(
         );
         pages = pages.child(page_surface(&app, Surface::WorkflowActions, assets));
     }
-    #[cfg(feature = "live")]
-    if app.backend.is_some() {
-        pages = pages.child(page_surface(&app, Surface::Settings, app.improvement_settings.view(&app)));
+    {
+        let mut settings = column()
+            .id("settings")
+            .w_full()
+            .h_full()
+            .p(12.)
+            .gap(12.)
+            .child(app.link_settings.view());
+        #[cfg(feature = "live")]
+        if app.backend.is_some() {
+            settings = settings.child(
+                column().w_full().grow().min_h(0.).child(app.improvement_settings.view(&app)),
+            );
+        }
+        pages = pages.child(page_surface(&app, Surface::Settings, settings.into()));
     }
     #[cfg(feature = "live")]
     let live_screen = app.outline.as_ref().map(|outline| {
@@ -1772,10 +1809,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut data_root: Option<PathBuf> = None;
     let mut collection_state = None;
     let mut chat_state = None;
+    // Links waiting to be shown: from the operating system's open-URL event
+    // (which can arrive before the window exists) or from the command line.
+    let links: Arc<Mutex<Vec<String>>> = Default::default();
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--smoke-test" {
             smoke = true;
+        } else if arg == "--register-links" {
+            // The Settings button's action, for installers and scripts.
+            link_handler::register().map_err(|error| format!("Could not register {}:// links. {error}", link::SCHEME))?;
+            println!("{}", link_handler::status()?.describe());
+            return Ok(());
         } else if arg == "--data-root" {
             data_root = Some(args.next().ok_or("--data-root needs a directory")?.into());
         } else if arg == "--state" {
@@ -1784,6 +1829,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             chat_state = Some(PathBuf::from(args.next().ok_or("--chat-state needs a directory")?));
         } else if arg == "--collection-state" {
             collection_state = Some(args.next().ok_or("--collection-state needs a file")?.into());
+        } else if arg.to_string_lossy().starts_with(&format!("{}:", link::SCHEME)) {
+            // A link the operating system passed on the command line.
+            links.lock().unwrap().push(arg.to_string_lossy().into_owned());
         } else {
             return Err(format!("Unknown argument {}", arg.to_string_lossy()).into());
         }
@@ -1851,7 +1899,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let capture_chat_error = chat_error.clone();
     let smoke_result = Rc::new(std::cell::Cell::new(false));
     let result = smoke_result.clone();
+    let event_links = links.clone();
+    let window_links = links.clone();
     chat::with_fonts(Application::new())?
+        .application_id(link::APP_ID)?
+        .on_application_event(move |event, _| {
+            if let ApplicationEvent::OpenUrls(urls) = event {
+                event_links.lock().unwrap().extend(urls);
+            }
+        })
         .window(WindowOptions {
             title: "tod · ZGX".into(),
             width: 1160.,
@@ -1880,6 +1936,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(feature = "live")]
                 collection_state.clone(),
             );
+            if !smoke {
+                let app = app.clone();
+                let links = window_links.clone();
+                let window = cx.window.clone();
+                cx.tasks.spawn(async move {
+                    loop {
+                        let waiting = std::mem::take(&mut *links.lock().unwrap());
+                        for url in &waiting {
+                            app.open_link(url);
+                        }
+                        if !waiting.is_empty() {
+                            window.set_minimized(false);
+                            window.request_focus();
+                        }
+                        zgx::timer::sleep(Duration::from_millis(100)).await;
+                    }
+                });
+            }
             #[cfg(feature = "agent-socket")]
             if socket && let Err(error) = start_socket(cx, view.clone()) {
                 socket_result.replace(Some(error));
@@ -1965,6 +2039,12 @@ fn press(ui: &mut zgx::widgets::Ui, key: Key, modifiers: Modifiers) {
 }
 
 fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
+    // Settings offers the tod:// link button.
+    app.surface.set(Surface::Settings);
+    ui.prepare_frame();
+    assert!(view.find("register-link-handler").is_some(), "Settings offers the tod:// link button");
+    app.surface.set(Surface::Workspace);
+    ui.prepare_frame();
     let primary = Modifiers {
         meta: cfg!(target_os = "macos"),
         control: !cfg!(target_os = "macos"),

@@ -436,6 +436,9 @@ pub enum NeedsHuman {
     BlockedSteps { count: usize },
     /// The node is `active` with no plan to implement.
     NoPlan,
+    /// The node has plan steps, but every one belongs to a phase after the
+    /// node's state; a request names the mismatch.
+    PlanInLaterPhase { state: String, phases: Vec<String> },
     /// The gate check left criteria failing, and nothing earlier is owed
     /// that could fix them.
     FailingCriteria { criteria: Vec<String> },
@@ -548,6 +551,11 @@ impl NeedsHuman {
             Self::NoPlan => "the node is ready to be built but has no plan steps; ask the agent to make a plan \
                  or add the steps yourself"
                 .into(),
+            Self::PlanInLaterPhase { state, phases } => format!(
+                "every plan step belongs to a later phase ({}) than {state}, so there is nothing to implement; \
+                 answer the node's request to make them implementation work, or move the node or edit the steps",
+                phases.join(", ")
+            ),
             Self::FailingCriteria { criteria } => format!(
                 "it cannot move on yet because these checks fail: {}. Fix them, or move the node on yourself with the lifecycle dropdown",
                 criteria.join("; ")
@@ -558,7 +566,8 @@ impl NeedsHuman {
             ),
             Self::EvaluationStuck { fixes } => format!(
                 "the reviewer sent the same work back twice and the agent changed nothing in between. \
-                 Still asked for: {}. Tell the agent what to do differently, or do it yourself",
+                 Still asked for: {}. Answer the node's scope request (narrow it to what the task asks, or keep \
+                 the larger scope), or tell the agent what to do differently, or do it yourself",
                 fixes.join("; ")
             ),
             Self::EvaluationNotConverging { phase, rounds, fixes } => format!(
@@ -1433,7 +1442,7 @@ impl Autopilot {
                         count: standing.steps_need_user,
                     }
                 } else {
-                    NeedsHuman::NoPlan
+                    self.no_plan_reason(fleet, &lifecycle)?
                 };
                 return Ok(Outcome::NeedsHuman { reason });
             };
@@ -2270,47 +2279,84 @@ impl Autopilot {
     /// ([`scope_grew`]); either stop files the scope-growth request
     /// (`tod_store::scope_growth`), whose answer is the way forward.
     fn evaluation_limit_reached(&self, fleet: &FleetStore, phase: &str) -> Result<Option<NeedsHuman>> {
-        let found = fleet.read(|conn| {
-            let answered = tod_store::scope_growth::answered_at(conn, self.node)?.unwrap_or(0);
-            let floor = self.state.loops.evaluation_floor_ms.max(answered);
-            let events = PhaseRepo::new(conn).events_in_stay(self.node, phase)?;
-            let counts_toward_limit = |event: &tod_store::phase::PhaseEvent| {
-                event.kind == tod_store::phase::PHASE_REJECT
-                    && event.certifier == tod_store::phase::CERTIFIER_INDEPENDENT
-                    && event.created_at >= floor
-            };
-            let Some(latest) = events.last().filter(|event| counts_toward_limit(event)) else {
-                return Ok(None);
-            };
-            let rounds = events.iter().filter(|event| counts_toward_limit(event)).count();
-            let readies: Vec<usize> = events
-                .iter()
-                .filter(|e| e.kind == tod_store::phase::PHASE_READY && e.created_at >= floor)
-                .map(|e| e.snapshot.to_string().len())
-                .collect();
-            let (from_chars, to_chars) = (readies.first().copied().unwrap_or(0), readies.last().copied().unwrap_or(0));
-            let growth = tod_store::scope_growth::Growth {
+        let Some(growth) = fleet.read(|conn| self.evaluation_growth(conn, phase))? else { return Ok(None) };
+        let reason = if growth.rounds >= EVALUATION_ROUND_LIMIT {
+            NeedsHuman::EvaluationNotConverging {
                 phase: phase.into(),
-                rounds,
-                from_chars,
-                to_chars,
-                fixes: latest.fixes(),
-            };
-            if rounds >= EVALUATION_ROUND_LIMIT {
-                return Ok(Some((
-                    NeedsHuman::EvaluationNotConverging { phase: phase.into(), rounds, fixes: latest.fixes() },
-                    growth,
-                )));
+                rounds: growth.rounds,
+                fixes: growth.fixes.clone(),
             }
-            if scope_grew(phase, rounds, from_chars, to_chars) {
-                return Ok(Some((
-                    NeedsHuman::ScopeGrowing { phase: phase.into(), rounds, from_chars, to_chars, fixes: latest.fixes() },
-                    growth,
-                )));
+        } else if scope_grew(phase, growth.rounds, growth.from_chars, growth.to_chars) {
+            NeedsHuman::ScopeGrowing {
+                phase: phase.into(),
+                rounds: growth.rounds,
+                from_chars: growth.from_chars,
+                to_chars: growth.to_chars,
+                fixes: growth.fixes.clone(),
             }
-            Ok(None)
-        })?;
-        let Some((reason, growth)) = found else { return Ok(None) };
+        } else {
+            return Ok(None);
+        };
+        self.file_scope_request(fleet, &growth)?;
+        Ok(Some(reason))
+    }
+
+    /// What the phase's independent rejections in this set of rounds look
+    /// like (rounds counted from the later of the user's last go-on and the
+    /// last scope-growth answer). `None` while the latest event is not one.
+    fn evaluation_growth(&self, conn: &rusqlite::Connection, phase: &str) -> Result<Option<tod_store::scope_growth::Growth>> {
+        let answered = tod_store::scope_growth::answered_at(conn, self.node)?.unwrap_or(0);
+        let floor = self.state.loops.evaluation_floor_ms.max(answered);
+        let events = PhaseRepo::new(conn).events_in_stay(self.node, phase)?;
+        let counts_toward_limit = |event: &tod_store::phase::PhaseEvent| {
+            event.kind == tod_store::phase::PHASE_REJECT
+                && event.certifier == tod_store::phase::CERTIFIER_INDEPENDENT
+                && event.created_at >= floor
+        };
+        let Some(latest) = events.last().filter(|event| counts_toward_limit(event)) else {
+            return Ok(None);
+        };
+        let rounds = events.iter().filter(|event| counts_toward_limit(event)).count();
+        let readies: Vec<usize> = events
+            .iter()
+            .filter(|e| e.kind == tod_store::phase::PHASE_READY && e.created_at >= floor)
+            .map(|e| e.snapshot.to_string().len())
+            .collect();
+        let (from_chars, to_chars) = (readies.first().copied().unwrap_or(0), readies.last().copied().unwrap_or(0));
+        Ok(Some(tod_store::scope_growth::Growth {
+            phase: phase.into(),
+            rounds,
+            from_chars,
+            to_chars,
+            fixes: latest.fixes(),
+        }))
+    }
+
+    /// Why a node with nothing to implement stops: plain `NoPlan`, or, when
+    /// it does have steps that all belong to a later phase, the mismatch,
+    /// with the request that answers it filed (`tod_store::plan_mismatch`).
+    /// The one place both of the autopilot's `no_plan` stops go through.
+    pub(crate) fn no_plan_reason(&self, fleet: &FleetStore, state: &str) -> Result<NeedsHuman> {
+        let node = self.node;
+        let found = fleet.read(|conn| tod_store::plan_mismatch::mismatch(conn, node, state))?;
+        let Some((phases, decision)) = found else { return Ok(NeedsHuman::NoPlan) };
+        if !fleet.read(|conn| tod_store::plan_mismatch::is_open(conn, node))? {
+            fleet.interview(
+                "autopilot",
+                InterviewCommand::AskDecision {
+                    node_id: node,
+                    conversation_id: None,
+                    protocol: Some(tod_store::plan_mismatch::PROTOCOL.to_string()),
+                    decision,
+                },
+            )?;
+        }
+        Ok(NeedsHuman::PlanInLaterPhase { state: state.to_string(), phases })
+    }
+
+    /// File the scope-growth request unless one is open: the way forward for
+    /// every stop that comes from the evaluator not being satisfied.
+    fn file_scope_request(&self, fleet: &FleetStore, growth: &tod_store::scope_growth::Growth) -> Result<()> {
         if !fleet.read(|conn| tod_store::scope_growth::is_open(conn, self.node))? {
             fleet.interview(
                 "autopilot",
@@ -2318,11 +2364,11 @@ impl Autopilot {
                     node_id: self.node,
                     conversation_id: None,
                     protocol: Some(tod_store::scope_growth::PROTOCOL.to_string()),
-                    decision: tod_store::scope_growth::new_decision(&growth),
+                    decision: tod_store::scope_growth::new_decision(growth),
                 },
             )?;
         }
-        Ok(Some(reason))
+        Ok(())
     }
 
     /// Run an independent evaluator on the phase its agent recorded ready:
@@ -2366,6 +2412,23 @@ impl Autopilot {
                     .map(|e| e.fixes())
                     .unwrap_or_default())
             })?;
+            // A stop with nothing to answer leaves a shepherd resuming blind
+            // into another round set, each adding required analysis: file the
+            // scope request (narrow it, or keep the larger scope) as well.
+            let growth = match fleet.read(|conn| self.evaluation_growth(conn, state))? {
+                Some(mut growth) => {
+                    growth.fixes = fixes.clone();
+                    growth
+                }
+                None => tod_store::scope_growth::Growth {
+                    phase: state.into(),
+                    rounds: rejections as usize,
+                    from_chars: 0,
+                    to_chars: 0,
+                    fixes: fixes.clone(),
+                },
+            };
+            self.file_scope_request(fleet, &growth)?;
             return Ok(Some(Outcome::NeedsHuman {
                 reason: NeedsHuman::EvaluationStuck { fixes },
             }));

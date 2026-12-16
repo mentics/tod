@@ -935,6 +935,45 @@ fn stops_for_a_blocked_step() {
     assert_eq!(agent.turns, 0);
 }
 
+/// ENG-2506: a node in `active` whose plan steps all belong to a later phase
+/// stopped `no_plan` with nothing to answer. It stops naming the mismatch and
+/// files a request whose first option makes the steps implementation work.
+#[test]
+fn a_plan_wholly_in_a_later_phase_files_a_request_instead_of_a_bare_no_plan() {
+    let fx = setup();
+    lifecycle::set_lifecycle(&fx.fleet, fx.node, "active").unwrap();
+    {
+        let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
+        conn.execute("UPDATE node_plan_steps SET phase = 'released'", []).unwrap();
+    }
+    fx.fleet.reload_if_stale().ok();
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
+    assert_eq!(
+        outcome,
+        Outcome::NeedsHuman {
+            reason: NeedsHuman::PlanInLaterPhase { state: "active".into(), phases: vec!["released".into()] }
+        }
+    );
+    assert_eq!(agent.turns, 0);
+    let open = fx
+        .fleet
+        .read(|conn| Ok(tod_store::decisions::DecisionRepo::new(conn).list_open_for_node(fx.node)?))
+        .unwrap();
+    let ours: Vec<_> = open
+        .iter()
+        .filter(|d| d.protocol.as_deref() == Some(tod_store::plan_mismatch::PROTOCOL))
+        .collect();
+    assert_eq!(ours.len(), 1, "one request names the mismatch");
+    // A second stop files no second request.
+    autopilot(&fx, Budget::default()).run(&fx.fleet, &mut FakeAgent::new(&fx.fleet)).unwrap();
+    let again = fx
+        .fleet
+        .read(|conn| Ok(tod_store::decisions::DecisionRepo::new(conn).list_open_for_node(fx.node)?))
+        .unwrap();
+    assert_eq!(again.iter().filter(|d| d.protocol.as_deref() == Some(tod_store::plan_mismatch::PROTOCOL)).count(), 1);
+}
+
 #[test]
 fn stops_for_a_pending_decision() {
     let fx = setup();
@@ -1419,6 +1458,12 @@ fn an_evaluator_that_keeps_rejecting_the_same_work_stops_the_run() {
     assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "proposed");
     let steps: Vec<_> = pilot.state().steps.iter().map(|s| s.step.clone()).collect();
     assert_eq!(steps, ["phase", "evaluate", "phase", "evaluate"], "{steps:?}");
+    // The stop leaves the user a request to answer, not a blind resume.
+    let open = fx
+        .fleet
+        .read(|conn| tod_store::scope_growth::is_open(conn, fx.node))
+        .unwrap();
+    assert!(open, "an evaluation stop must file the scope request");
 }
 
 /// In `verifying`, finished verification is audited by an independent
