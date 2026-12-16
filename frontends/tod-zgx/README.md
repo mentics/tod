@@ -36,6 +36,11 @@ either collection slot) and the conversation.
 The inspector shows an item's fields, relationships you can follow (both
 directions), and its effective obligations once each with every source (owned
 directly, a tag such as **Keyboard-first**, or the product item a task exercises).
+A decision about the item shows as a card at the top: numbered options (click, or
+press 1-9 while focus is in the inspector), the answer once given, and **Change**
+to reopen it. The decision list is shared state (`collection/decision.rs`); the
+chat and the attention queue do not read it yet, and the demo has one fixture
+decision on "Check focus after cancelling a chip edit".
 
 **Settings** (⌘, or the title bar's Settings, Esc closes) opens **Appearance**: the
 theme (Dark, Light, Monochrome) and the hover delay in ms (type digits, ↑/↓ step 1,

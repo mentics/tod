@@ -1,0 +1,111 @@
+//! Decisions an agent asks of the user (`REQ-CHAT-01`). One list is shared by
+//! every place that shows a decision, so answering it in one answers it in all.
+
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decision {
+    pub id: Arc<str>,
+    /// The item the decision is about.
+    pub item: Arc<str>,
+    pub question: Arc<str>,
+    pub options: Vec<Arc<str>>,
+    /// Index into `options` once answered.
+    pub answer: Option<usize>,
+}
+
+impl Decision {
+    pub fn answered_option(&self) -> Option<&str> {
+        self.answer.and_then(|index| self.options.get(index)).map(|option| option.as_ref())
+    }
+}
+
+pub fn fixtures() -> Vec<Decision> {
+    vec![Decision {
+        id: "esc-closes-strip".into(),
+        item: "check-focus".into(),
+        question: "Escape in a chip edit: cancel the edit, or close the whole strip?".into(),
+        options: vec![
+            "Cancel the edit and keep the strip open".into(),
+            "Cancel the edit and close the strip".into(),
+        ],
+        answer: None,
+    }]
+}
+
+/// Decisions about one item, unanswered first.
+pub fn for_item<'a>(decisions: &'a [Decision], item: &str) -> Vec<&'a Decision> {
+    let mut found: Vec<&Decision> = decisions.iter().filter(|d| d.item.as_ref() == item).collect();
+    found.sort_by_key(|decision| decision.answer.is_some());
+    found
+}
+
+/// Number of decisions still waiting for an answer.
+pub fn pending(decisions: &[Decision]) -> usize {
+    decisions.iter().filter(|d| d.answer.is_none()).count()
+}
+
+/// Record an answer (or reopen with `None`). An option that does not exist is
+/// refused, never clamped.
+pub fn set_answer(decisions: &mut [Decision], id: &str, answer: Option<usize>) -> Result<(), String> {
+    let decision = decisions
+        .iter_mut()
+        .find(|decision| decision.id.as_ref() == id)
+        .ok_or_else(|| format!("no decision {id}"))?;
+    if let Some(index) = answer
+        && index >= decision.options.len()
+    {
+        return Err(format!("decision {id} has no option {}", index + 1));
+    }
+    decision.answer = answer;
+    Ok(())
+}
+
+/// The option a number key picks: `1`–`9`.
+pub fn option_for_key(key: &str, options: usize) -> Option<usize> {
+    let number: usize = key.parse().ok()?;
+    (1..=options.min(9)).contains(&number).then(|| number - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answer_and_reopen() {
+        let mut list = fixtures();
+        assert_eq!(pending(&list), 1);
+        set_answer(&mut list, "esc-closes-strip", Some(1)).unwrap();
+        assert_eq!(pending(&list), 0);
+        assert_eq!(list[0].answered_option(), Some("Cancel the edit and close the strip"));
+        set_answer(&mut list, "esc-closes-strip", None).unwrap();
+        assert_eq!(pending(&list), 1);
+    }
+
+    #[test]
+    fn bad_option_or_id_is_an_error() {
+        let mut list = fixtures();
+        assert!(set_answer(&mut list, "esc-closes-strip", Some(2)).is_err());
+        assert!(set_answer(&mut list, "nope", Some(0)).is_err());
+        assert_eq!(list[0].answer, None);
+    }
+
+    #[test]
+    fn number_keys_pick_options() {
+        assert_eq!(option_for_key("1", 2), Some(0));
+        assert_eq!(option_for_key("2", 2), Some(1));
+        assert_eq!(option_for_key("3", 2), None);
+        assert_eq!(option_for_key("0", 2), None);
+        assert_eq!(option_for_key("a", 2), None);
+    }
+
+    #[test]
+    fn unanswered_come_first_per_item() {
+        let mut list = fixtures();
+        list.push(Decision { id: "b".into(), answer: Some(0), ..list[0].clone() });
+        list.push(Decision { id: "c".into(), ..list[0].clone() });
+        let ids: Vec<_> = for_item(&list, "check-focus").iter().map(|d| d.id.to_string()).collect();
+        assert_eq!(ids, ["esc-closes-strip", "c", "b"]);
+        assert!(for_item(&list, "other").is_empty());
+    }
+}

@@ -1,4 +1,5 @@
 mod completion;
+mod decision;
 mod inspector;
 #[cfg(feature = "live")]
 pub(super) mod linear;
@@ -98,6 +99,8 @@ const CONFIG_CHANGED: &str =
 struct SavedCollection {
     /// The item the inspector panel shows, and the slot it was opened from.
     shown: Signal<Option<(Slot, Item)>>,
+    /// Every decision, shared by each place that shows one.
+    decisions: Signal<Vec<decision::Decision>>,
     config: Signal<Config>,
     path: Option<PathBuf>,
     panels: Vec<Signal<Panel>>,
@@ -1266,6 +1269,114 @@ fn panel_view(
 }
 
 /// The inspector panel's body for `item`, opened from `collection`'s slot.
+/// The decision card: the question, numbered options, and the answer once given.
+/// Answering here answers it everywhere the decision is shown.
+fn decision_card(collection: &Collection, item_id: &str) -> Option<View> {
+    use zgx::theme::tok;
+    let slot = collection.slot;
+    let decisions = collection.saved.decisions.clone();
+    let list = decisions.get();
+    let mine: Vec<decision::Decision> =
+        decision::for_item(&list, item_id).into_iter().cloned().collect();
+    if mine.is_empty() {
+        return None;
+    }
+    let mut card = column().w_full().gap(6.);
+    for found in mine {
+        let id = found.id.to_string();
+        let mut one = column()
+            .id(slot.id(&format!("decision-{id}-card-1")))
+            .focusable(true)
+            .w_full()
+            .gap(4.)
+            .p(8.)
+            .rounded(crate::theme::RADIUS_SM)
+            .bg(tok::SURFACE_RAISED)
+            .child(
+                text(found.question.to_string())
+                    .id(slot.id(&format!("decision-{id}-question")))
+                    .w_full()
+                    .text_wrap(true)
+                    .text_size(crate::theme::TEXT_SM),
+            );
+        match found.answered_option() {
+            Some(chosen) => {
+                let reopen = decisions.clone();
+                let reopen_id = id.clone();
+                one = one.child(
+                    row()
+                        .gap(8.)
+                        .items_center()
+                        .child(
+                            text(format!("Answered: {chosen}"))
+                                .id(slot.id(&format!("decision-{id}-answer")))
+                                .grow()
+                                .min_w(0.)
+                                .text_wrap(true)
+                                .text_size(crate::theme::TEXT_SM)
+                                .text_color(tok::SUCCESS),
+                        )
+                        .child(
+                            button()
+                                .id(slot.id(&format!("decision-{id}-reopen")))
+                                .accessible_label("Change the answer")
+                                .h(crate::theme::CONTROL_HEIGHT_SM)
+                                .px(6.)
+                                .rounded(crate::theme::RADIUS_SM)
+                                .hover(|style| style.bg(tok::HOVER))
+                                .child(text("Change").text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT))
+                                .on_click(move || {
+                                    reopen.update(|all| {
+                                        decision::set_answer(all, &reopen_id, None).expect("reopen decision");
+                                    });
+                                }),
+                        ),
+                );
+            }
+            None => {
+                for (index, option) in found.options.iter().enumerate() {
+                    let answer = decisions.clone();
+                    let answer_id = id.clone();
+                    one = one.child(
+                        button()
+                            .id(slot.id(&format!("decision-{id}-option-{}", index + 1)))
+                            .accessible_label(format!("{} {}", index + 1, option))
+                            .w_full()
+                            .min_h(crate::theme::CONTROL_HEIGHT_SM)
+                            .px(6.)
+                            .rounded(crate::theme::RADIUS_SM)
+                            .bg(tok::BUTTON_BG)
+                            .hover(|style| style.bg(tok::BUTTON_HOVER))
+                            .child(
+                                row()
+                                    .gap(8.)
+                                    .child(
+                                        text((index + 1).to_string())
+                                            .text_size(crate::theme::TEXT_SM)
+                                            .text_color(tok::TEXT_TERTIARY),
+                                    )
+                                    .child(
+                                        text(option.to_string())
+                                            .grow()
+                                            .min_w(0.)
+                                            .text_wrap(true)
+                                            .text_size(crate::theme::TEXT_SM),
+                                    ),
+                            )
+                            .on_click(move || {
+                                answer.update(|all| {
+                                    decision::set_answer(all, &answer_id, Some(index)).expect("answer decision");
+                                });
+                            }),
+                    );
+                }
+            }
+        }
+        card = card.child(one);
+    }
+    Some(card)
+}
+
 fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>) -> View {
     let slot = collection.slot;
     if item.id.as_ref() == specification::REQUIREMENT
@@ -1302,6 +1413,9 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
             .mt(6.)
     };
     let mut body = column().w_full().gap(4.);
+    if let Some(card) = decision_card(collection, &item.id) {
+        body = body.child(label("Decision")).child(card);
+    }
     body = body.child(label("Fields"));
     for (name, value) in facts.fields {
         body = body.child(
@@ -1446,6 +1560,7 @@ impl Panels {
             .collect();
         let saved = Rc::new(SavedCollection {
             shown: cx.ui.signal(None),
+            decisions: cx.ui.signal(decision::fixtures()),
             config: cx.ui.signal(data.config.clone()),
             path: Some(data.path.clone()),
             panels,
@@ -1551,20 +1666,88 @@ impl Panels {
     /// The inspector panel: the item last opened from either collection slot.
     pub fn inspector_view(&self, cx: &mut WindowContext) -> View {
         let shown = self.collections[0].saved.shown.clone();
+        let decisions = self.collections[0].saved.decisions.clone();
+        let key_shown = shown.clone();
+        let key_decisions = decisions.clone();
         let collections = self.collections.clone();
         let scroll = cx.ui.signal(0.);
-        column().w_full().h_full().child(switch(
-            move || shown.get(),
-            move |shown, _| match shown {
-                Some((slot, item)) => inspect_item(&collections[slot as usize], item, &scroll),
-                None => text("Open an item in a collection to inspect it.").p(12.).text_size(12.),
-            },
-        ))
+        column()
+            .w_full()
+            .h_full()
+            .on_event(move |event| {
+                // Number keys answer the open decision, only while focus is in this slot.
+                if event.phase == EventPhase::Bubble {
+                    return;
+                }
+                let InputEvent::KeyDown { key: Key::Character(value), modifiers, .. } = &event.event else {
+                    return;
+                };
+                if modifiers.meta || modifiers.control || modifiers.alt {
+                    return;
+                }
+                let Some((_, item)) = key_shown.get() else { return };
+                let all = key_decisions.get();
+                let Some(open) = decision::for_item(&all, &item.id).into_iter().find(|d| d.answer.is_none()) else {
+                    return;
+                };
+                if let Some(index) = decision::option_for_key(value, open.options.len()) {
+                    let id = open.id.clone();
+                    key_decisions.update(|all| {
+                        decision::set_answer(all, &id, Some(index)).expect("answer decision");
+                    });
+                    event.prevent_default();
+                }
+            })
+            .child(switch(
+                move || (shown.get(), decisions.get()),
+                move |(shown, _), _| match shown {
+                    Some((slot, item)) => inspect_item(&collections[slot as usize], item, &scroll),
+                    None => text("Open an item in a collection to inspect it.").p(12.).text_size(12.),
+                },
+            ))
     }
 
     /// Whether an item has been opened for the inspector.
     pub fn inspected(&self) -> Signal<Option<(Slot, Item)>> {
         self.collections[0].saved.shown.clone()
+    }
+
+    /// Smoke check for the inspector's decision card. The item must already be open.
+    pub fn smoke_decision(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle) {
+        let slot = self.collections[0].saved.shown.get().expect("an item is open").0;
+        let id = |name: &str| slot.id(&format!("decision-esc-closes-strip-{name}"));
+        let all = self.collections[0].saved.decisions.clone();
+        let answer = || all.get()[0].answer;
+        let click = |ui: &mut zgx::widgets::Ui, name: &str| {
+            ui.prepare_frame();
+            let node = view.find(&id(name)).unwrap_or_else(|| panic!("missing {name}"));
+            let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{name} is hidden"));
+            let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+            let button = PointerButton::Primary;
+            ui.dispatch(InputEvent::PointerDown { x, y, button });
+            ui.dispatch(InputEvent::PointerUp { x, y, button });
+            ui.prepare_frame();
+        };
+        ui.prepare_frame();
+        assert!(view.find(&id("question")).is_some(), "the card shows the question");
+        assert!(view.find(&id("option-2")).is_some() && view.find(&id("option-3")).is_none());
+        assert_eq!(answer(), None);
+        click(ui, "option-2");
+        assert_eq!(answer(), Some(1), "clicking an option answers it");
+        assert!(view.find(&id("answer")).is_some() && view.find(&id("option-1")).is_none());
+        click(ui, "reopen");
+        assert_eq!(answer(), None, "Change reopens it");
+        assert!(view.find(&id("option-1")).is_some());
+        // A number key answers while focus is in the inspector.
+        click(ui, "question");
+        assert_eq!(answer(), None, "focusing the card does not answer it");
+        let key = Key::Character("1".into());
+        ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers: Modifiers::default(), repeat: false });
+        ui.dispatch(InputEvent::KeyUp { key, modifiers: Modifiers::default() });
+        ui.prepare_frame();
+        assert_eq!(answer(), Some(0), "number key answers the open decision");
+        // Leave it open for the next run of the demo.
+        all.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
     }
 
     pub fn view(&self, cx: &mut WindowContext) -> View {

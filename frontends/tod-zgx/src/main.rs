@@ -2088,4 +2088,9 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     assert_eq!(raised(ui), dark);
     press(ui, Key::Escape, ordinary);
     assert!(view.find("theme-light").is_none(), "Escape closes Settings");
+
+    // A decision card in the inspector: answered by click or by number key, and reopened.
+    app.collections.as_ref().expect("collections").open_item("check-focus");
+    ui.prepare_frame();
+    app.collections.as_ref().unwrap().smoke_decision(ui, view);
 }
