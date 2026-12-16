@@ -11,17 +11,9 @@ pub struct Record {
     pub status: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Membership {
-    All,
-    Status(&'static str),
-    Pinned,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workspace {
     records: std::sync::Arc<[Record]>,
-    demo_collections: BTreeMap<&'static str, Membership>,
     commands: Vec<Command>,
     live: bool,
     pub cursor: String,
@@ -79,132 +71,16 @@ const COMMANDS: &[Command] = &[
 ];
 
 impl Workspace {
-    pub fn demo(frequency: BTreeMap<String, u32>) -> Self {
-        use Kind::*;
-        let records: std::sync::Arc<[Record]> = [
-            (
-                "sync-retries",
-                "Fix sync retries",
-                Task,
-                Some("Sync"),
-                "Retry transient failures without creating duplicate jobs.",
-                "Running",
-            ),
-            (
-                "retry-policy",
-                "Review retry policy",
-                Task,
-                Some("Sync"),
-                "Decide which failure types can be retried automatically.",
-                "Needs a decision",
-            ),
-            (
-                "webhooks",
-                "Trace failed webhooks",
-                Task,
-                Some("Sync"),
-                "Find out why delivery stopped after reconnecting.",
-                "Error",
-            ),
-            (
-                "imports",
-                "Validate catalog imports",
-                Task,
-                Some("Catalog"),
-                "Check imported records before publishing them.",
-                "Running",
-            ),
-            (
-                "search-index",
-                "Rebuild search index",
-                Task,
-                Some("Catalog"),
-                "Recover records missing from the search index.",
-                "Error",
-            ),
-            (
-                "offline-contract",
-                "Offline sync contract",
-                ProductDefinition,
-                Some("Sync"),
-                "Define changes users can make while offline and how to reconcile them.",
-                "",
-            ),
-            (
-                "retry-worker",
-                "Retry worker",
-                AgentRun,
-                Some("Sync"),
-                "Agent run for Fix sync retries.",
-                "Active",
-            ),
-            (
-                "recurring-failures",
-                "Review recurring failures",
-                ProcessImprovement,
-                Some("Catalog"),
-                "Review which failures could be prevented by a shared check.",
-                "",
-            ),
-            (
-                "all-tasks",
-                "All tasks",
-                Collection,
-                None,
-                "All tasks, grouped by project.",
-                "",
-            ),
-            (
-                "needs-my-decision",
-                "Needs my decision",
-                Collection,
-                None,
-                "Tasks where the agent has requested a decision.",
-                "",
-            ),
-            (
-                "errors",
-                "Errors",
-                Collection,
-                None,
-                "Tasks whose last run ended with an error.",
-                "",
-            ),
-            (
-                "pinned",
-                "Pinned tasks",
-                Collection,
-                None,
-                "Tasks manually pinned from anywhere in the workspace.",
-                "",
-            ),
-        ]
-        .into_iter()
-        .map(|(id, title, kind, scope, description, status)| Record {
-            item: Item {
-                id: id.into(),
-                title: title.into(),
-                kind,
-                scope: scope.map(str::to_owned),
-            },
-            outline: None,
-            description: description.into(),
-            status: status.into(),
-        })
-        .collect();
+    /// A workspace with no data root: the palette's commands, and no records.
+    /// Collections come from the collection panels, not from here.
+    pub fn local(frequency: BTreeMap<String, u32>) -> Self {
         Self {
-            records,
-            demo_collections: BTreeMap::from([
-                ("all-tasks", Membership::All),
-                ("needs-my-decision", Membership::Status("Needs a decision")),
-                ("errors", Membership::Status("Error")),
-                ("pinned", Membership::Pinned),
-            ]),
+            records: Vec::new().into(),
             commands: COMMANDS.to_vec(),
             live: false,
-            cursor: "sync-retries".into(),
-            detail: "sync-retries".into(),
-            collection: "all-tasks".into(),
+            cursor: String::new(),
+            detail: String::new(),
+            collection: String::new(),
             selected: BTreeSet::new(),
             pinned: BTreeSet::new(),
             message: String::new(),
@@ -216,7 +92,6 @@ impl Workspace {
     pub fn live(records: Vec<Record>, frequency: BTreeMap<String, u32>) -> Self {
         let mut workspace = Self {
             records: records.into(),
-            demo_collections: BTreeMap::new(),
             commands: COMMANDS
                 .iter()
                 .filter(|command| matches!(command.id, "shortcuts" | "pause" | "resume" | "conversation"))
@@ -246,11 +121,7 @@ impl Workspace {
     }
 
     pub fn label(&self) -> &'static str {
-        if self.live {
-            "Command palette"
-        } else {
-            "Command palette demo"
-        }
+        "Command palette"
     }
 
     pub fn record(&self, id: &str) -> Option<&Record> {
@@ -330,12 +201,7 @@ impl Workspace {
                         record.outline.as_deref() == Some(self.collection.as_str())
                     }
                 } else {
-                    match self.demo_collections.get(self.collection.as_str()) {
-                        Some(Membership::All) => true,
-                        Some(Membership::Status(status)) => record.status == *status,
-                        Some(Membership::Pinned) => self.pinned.contains(&record.item.id),
-                        None => false,
-                    }
+                    false
                 }
             })
             .cloned()

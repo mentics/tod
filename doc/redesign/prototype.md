@@ -1,10 +1,10 @@
 # Interactive prototype
 
-The native ZGX frontend exercises a first slice of the collection panel spec alongside the command palette, including browsing the panel's own requirements as items. The walkthroughs below cover the broader workbench. [Native frontend](../../frontends/tod-zgx/README.md#collection-panels) · [Collection panel spec](collection-panel.md)
+The native ZGX frontend exercises a first slice of the collection panel spec alongside the command palette, including browsing the panel's own requirements as items. The walkthroughs below cover the wider design. [Native frontend](../../frontends/tod-zgx/README.md#collection-panels) · [Collection panel spec](collection-panel.md)
 
 ## WORK-QUERY-PROTOTYPE · Exercise the query bar
 
-Create a runnable desktop-style prototype with mock data. This work item exercises [REQ-QUERY-01](workbench.md#req-query-01--compose-and-reuse-a-query) and [CON-KEYBOARD-01](product-definitions.md#con-keyboard-01--operate-every-component-by-keyboard). It also covers a product item linked to its implementation work and the source of an applied constraint.
+Create a runnable desktop-style prototype with mock data. This work item exercises [REQ-QUERY-01](collection-panel.md#req-query-01--compose-and-reuse-a-query) and [CON-KEYBOARD-01](product-definitions.md#con-keyboard-01--operate-every-component-by-keyboard). It also covers a product item linked to its implementation work and the source of an applied constraint.
 
 The prototype uses local fixture data and a scripted agent turn. Searches, changes to criteria, selection, navigation, saving a view, defining a relationship, and answering a decision should update the demo state. Include a reset command so the same walkthrough can be repeated.
 

@@ -1596,9 +1596,9 @@ fn mount(
     let available: Vec<(shell::layout::Panel, String)> =
         hosted.iter().map(|host| (host.panel.clone(), host.title.clone())).collect();
     let starter = if has_inspector {
-        shell::layout::Layout::workbench(COLLECTIONS)
-    } else if has_collection {
         shell::layout::Layout::starter(COLLECTIONS)
+    } else if has_collection {
+        shell::layout::Layout::pair(COLLECTIONS)
     } else {
         shell::layout::Layout::from_parts(
             shell::layout::Node::Split {
@@ -1742,7 +1742,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "live")]
     let workspace = match &backend {
         Some(backend) => backend.load(frequency)?,
-        None => Workspace::demo(frequency),
+        None => Workspace::local(frequency),
     };
     #[cfg(not(feature = "live"))]
     let workspace = if let Some(root) = &data_root {
@@ -1752,9 +1752,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .into());
     } else {
-        Workspace::demo(frequency)
+        Workspace::local(frequency)
     };
-    let demo = workspace.label() == "Command palette demo";
+    let demo = !workspace.is_live();
     let collection_data = demo
         .then(|| collection::Data::load(collection_state.clone(), smoke))
         .transpose()?;
@@ -1824,7 +1824,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let ui = &mut ui.upgrade().expect("native ZGX window");
                         if demo {
-                            smoke_test(ui, &app, &view);
                             combined_smoke_test(ui, &app, &view);
                         } else {
                             live_smoke_test(ui, &app, &view);
@@ -1881,129 +1880,6 @@ fn live_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
     assert_eq!(
         app.workspace.with(|workspace| workspace.detail.clone()),
         item.id
-    );
-}
-
-fn smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
-    // The starter view shows the collection; the task checks need the task list.
-    app.show_workspace();
-    ui.prepare_frame();
-    let primary = Modifiers {
-        meta: cfg!(target_os = "macos"),
-        control: !cfg!(target_os = "macos"),
-        ..Default::default()
-    };
-    press(ui, Key::Character("k".into()), primary);
-    assert!(app.open.get());
-    assert_eq!(ui.input.focused(), view.find("palette-query"));
-    let first = app.current().unwrap();
-    assert_eq!(first.sections()[0].heading, "Fix sync retries");
-    press(
-        ui,
-        Key::ArrowDown,
-        Modifiers {
-            alt: true,
-            ..Default::default()
-        },
-    );
-    assert_eq!(
-        app.current().unwrap().active(),
-        Some(first.sections()[1].start)
-    );
-    ui.dispatch(InputEvent::Text("p rn".into()));
-    ui.prepare_frame();
-    let query = app.current().unwrap();
-    let row = &query.rows()[query.active().unwrap()];
-    assert_eq!(row.title, "Pause runner");
-    assert_eq!(row.detail, "Fix sync retries");
-    press(ui, Key::Enter, Modifiers::default());
-    assert!(!app.open.get());
-    assert_eq!(
-        app.workspace
-            .with(|workspace| workspace.record("sync-retries").unwrap().status.clone()),
-        "Paused"
-    );
-
-    app.focus_list();
-    press(ui, Key::Character("k".into()), primary);
-    ui.dispatch(InputEvent::Text("nmd".into()));
-    ui.prepare_frame();
-    press(
-        ui,
-        Key::Enter,
-        Modifiers {
-            shift: true,
-            ..Default::default()
-        },
-    );
-    assert_eq!(
-        app.current().unwrap().title(),
-        "Actions for Needs my decision"
-    );
-    press(ui, Key::Escape, Modifiers::default());
-    assert_eq!(app.current().unwrap().query(), "nmd");
-    assert_eq!(app.current().unwrap().rows()[0].title, "Needs my decision");
-    press(ui, Key::Escape, Modifiers::default());
-    assert!(!app.open.get());
-    assert_eq!(ui.input.focused(), view.find("task-list"));
-
-    press(ui, Key::Character("k".into()), primary);
-    ui.dispatch(InputEvent::Text("keyboard shortcuts".into()));
-    ui.prepare_frame();
-    assert_eq!(app.current().unwrap().sections()[0].heading, "Everywhere");
-    press(ui, Key::Escape, Modifiers::default());
-
-    app.focus_list();
-    press(ui, Key::Space, Modifiers::default());
-    press(ui, Key::ArrowDown, Modifiers::default());
-    press(ui, Key::Space, Modifiers::default());
-    press(
-        ui,
-        Key::Enter,
-        Modifiers {
-            shift: true,
-            ..Default::default()
-        },
-    );
-    assert_eq!(
-        app.current().unwrap().title(),
-        "Actions for 2 selected tasks"
-    );
-    ui.dispatch(InputEvent::Text("pause runner".into()));
-    press(ui, Key::Enter, Modifiers::default());
-    let chooser = app.current().unwrap();
-    assert_eq!(chooser.title(), "Choose a target · Pause runner");
-    assert_eq!(chooser.rows().len(), 2);
-    press(ui, Key::Escape, Modifiers::default());
-    assert_eq!(app.current().unwrap().query(), "pause runner");
-    press(ui, Key::Escape, Modifiers::default());
-
-    let right_click = view.find("open-webhooks").expect("visible unmarked task");
-    let bounds = ui.scene.borrow().visible_bounds(right_click).unwrap();
-    ui.dispatch(InputEvent::PointerDown {
-        x: bounds.x + 8.,
-        y: bounds.y + 5.,
-        button: PointerButton::Secondary,
-    });
-    ui.prepare_frame();
-    assert_eq!(
-        app.current().unwrap().title(),
-        "Actions for Trace failed webhooks"
-    );
-    assert_eq!(
-        app.workspace.with(|workspace| workspace.detail.clone()),
-        "sync-retries"
-    );
-    assert_eq!(app.workspace.with(|workspace| workspace.selected.len()), 2);
-    press(ui, Key::Escape, Modifiers::default());
-    press(ui, Key::Character("k".into()), primary);
-    ui.dispatch(InputEvent::Text("pin tasks".into()));
-    press(ui, Key::Enter, Modifiers::default());
-    assert_eq!(app.workspace.with(|workspace| workspace.pinned.len()), 2);
-    assert_eq!(
-        app.workspace
-            .with(|workspace| workspace.frequency.get("pin").copied()),
-        Some(1)
     );
 }
 

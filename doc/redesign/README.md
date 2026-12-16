@@ -6,7 +6,9 @@ Working requirements for the redesign. The workspace should let a user define th
 |---|---|
 | [Product definitions](product-definitions.md) | Durable descriptions of the product, requirements, constraints, and work that implements them |
 | [Tags and relationships](tags-and-relationships.md) | Reusable obligations, custom relationships, and how their effects are explained |
-| [Workbench](workbench.md) | Shared panels, queries, keyboard behavior, and chat |
+| [Panel types](panel-types.md) | The panel types a slot can hold, and what lives inside Settings |
+| [Command palette](command-palette.md) | Finding items and running commands from one place |
+| [Conversation panel](conversation.md) | Chatting with an agent and answering its decisions |
 | [Lifecycle workflows](lifecycles.md) | Workflow authoring, typed gate conditions, execution, and self-improvement |
 | [Collection panel](collection-panel.md) | Collection config, inline chips, autosave, configurable row display, and collection pane interactions |
 | [Self-improvement](self-improvement.md) | Lessons, analysis, process changes, metrics, and alerts |

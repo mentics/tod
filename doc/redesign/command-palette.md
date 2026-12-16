@@ -1,0 +1,16 @@
+# Command palette
+
+One overlay, opened with ⌘K from the title bar's Search button, for finding things and running commands without leaving the keyboard. It is a button in the title bar, never a text field ([visual language](visual-language.md)).
+
+## REQ-PALETTE-01 · Find items and run commands from one place
+
+The palette finds items, saved collections, and commands. A command applies to the focused panel or to the selected items, and shows the exact scope before it runs. A command behaves the same from the palette, a menu, or a shortcut, and shows its shortcut wherever it is offered.
+
+- **Set Panel** puts a collection or another [panel type](panel-types.md) into the focused slot ([slots and views](../ui/shell-redesign.md)).
+- **New collection** and **Open collection** are palette commands as well as panel menu entries ([collection panel](collection-panel.md#req-collection-02--save-and-manage-configs)).
+- Layout commands (split, resize, span, remove) run from the palette as well as the Layout menu.
+- Escape closes it and returns focus to where it was.
+
+**Acceptance** — Press ⌘K, type part of a collection's name, set it as the focused slot's panel, and see focus return to that slot. Run a command that acts on marked rows and see its scope first.
+
+**Open** — How results are ranked, whether recent use influences them, and the full command list.

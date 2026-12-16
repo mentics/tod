@@ -151,7 +151,7 @@ mod tests {
     use super::*;
 
     fn store() -> Views {
-        Views::new(Layout::workbench("design"))
+        Views::new(Layout::starter("design"))
     }
 
     #[test]
@@ -185,7 +185,7 @@ mod tests {
     fn saves_itself_and_reloads() {
         let dir = tod_scratch();
         let path = dir.join("views.json");
-        let mut views = Views::open(&path, Layout::starter("design")).unwrap();
+        let mut views = Views::open(&path, Layout::pair("design")).unwrap();
         let mut layout = views.layout().clone();
         layout.split(super::super::layout::Axis::Vertical);
         views.update(layout.clone()).unwrap();

@@ -13,10 +13,9 @@ Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.
 **Option/Alt+↑/↓** jumps between sections. **Shift+Enter** opens actions.
 **Escape** returns to the previous palette page or workspace focus.
 
-The default demo uses an in-memory workspace. Mark two tasks with **Space**
-and run **Pin tasks**. Right-click a different task to invoke actions on that
-row while retaining the marks and open detail. Command frequency is saved separately from app data.
-Pass `-- --state <file>` to choose the frequency file.
+Without a data root the app has no tasks of its own: the collection panels show
+sample product items, and the palette has only its commands. Command frequency is
+saved separately from app data. Pass `-- --state <file>` to choose the frequency file.
 
 ## Shell: slots and views
 
@@ -39,8 +38,9 @@ directly, a tag such as **Keyboard-first**, or the product item a task exercises
 A decision about the item shows as a card at the top: numbered options (click, or
 press 1-9 while focus is in the inspector), the answer once given, and **Change**
 to reopen it. The decision list is shared state (`collection/decision.rs`); the
-chat and the attention queue do not read it yet, and the demo has one fixture
-decision on "Check focus after cancelling a chip edit".
+chat does not read it yet. A collection of items waiting on the user is saved
+config, not code. The demo has one fixture decision on "Check focus after
+cancelling a chip edit".
 
 **Settings** (⌘, or the title bar's Settings, Esc closes) opens **Appearance**: the
 theme (Dark, Light, Monochrome) and the hover delay in ms (type digits, ↑/↓ step 1,
@@ -188,7 +188,7 @@ return to the decision card to record your answer.
 
 - [tod-palette](../../crates/tod-palette/src/lib.rs) owns targets, ranking,
   grouping, result navigation, and transitions between palette pages.
-- [workspace.rs](src/workspace.rs) supplies a catalog and applies demo
+- [workspace.rs](src/workspace.rs) supplies the palette's commands and applies their
   effects. [live.rs](src/live.rs) connects the existing TOD APIs.
 - [main.rs](src/main.rs) renders the model with ZGX and translates native
   input into model calls. The framework is absent from the model crate.

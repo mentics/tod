@@ -1,4 +1,4 @@
-//! A workbench slot for Zeron's session view and composer, backed by local ACP.
+//! A slot panel for Zeron's session view and composer, backed by local ACP.
 
 mod acp;
 mod bridge;

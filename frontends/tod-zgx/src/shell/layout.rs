@@ -120,9 +120,8 @@ impl Layout {
         Layout { root, panels: panels.into_iter().collect(), focus, next }
     }
 
-    /// The starter view: collection and conversation. The inspector joins them when
-    /// it is a panel of its own (`doc/redesign/workbench.md`).
-    pub fn starter(collection: impl Into<String>) -> Self {
+    /// A two-slot layout: collection and conversation.
+    pub fn pair(collection: impl Into<String>) -> Self {
         let split = |axis, ratio, a, b| Node::Split { axis, ratio, a: Box::new(a), b: Box::new(b) };
         Layout::from_parts(
             split(Axis::Horizontal, 0.7, Node::Slot(0), Node::Slot(1)),
@@ -131,8 +130,8 @@ impl Layout {
         )
     }
 
-    /// The workbench's three slots, once the inspector is hosted.
-    pub fn workbench(collection: impl Into<String>) -> Self {
+    /// The starter view: collection, inspector and conversation.
+    pub fn starter(collection: impl Into<String>) -> Self {
         let split = |axis, ratio, a, b| Node::Split { axis, ratio, a: Box::new(a), b: Box::new(b) };
         Layout::from_parts(
             split(
@@ -469,7 +468,7 @@ mod tests {
 
     #[test]
     fn remove_expands_sibling_and_focuses_it() {
-        let mut layout = Layout::workbench("design");
+        let mut layout = Layout::starter("design");
         layout.set_focus(2);
         assert!(layout.remove_focused());
         assert_eq!(layout.focus(), 1);
@@ -485,7 +484,7 @@ mod tests {
 
     #[test]
     fn focus_moves_to_neighbours() {
-        let mut layout = Layout::workbench("design");
+        let mut layout = Layout::starter("design");
         assert!(layout.focus_dir(Dir::Right));
         assert_eq!(layout.focus(), 1);
         assert!(layout.focus_dir(Dir::Right));
@@ -520,7 +519,7 @@ mod tests {
 
     #[test]
     fn push_edge_moves_shared_divider_and_stops_at_minimum() {
-        let mut layout = Layout::workbench("design");
+        let mut layout = Layout::starter("design");
         let before = layout.rects()[&0].w;
         assert!(layout.push_edge(Dir::Right, PUSH_STEP));
         assert!(layout.rects()[&0].w > before);
@@ -534,14 +533,14 @@ mod tests {
 
     #[test]
     fn set_ratio_clamps() {
-        let mut layout = Layout::starter("design");
+        let mut layout = Layout::pair("design");
         assert!(layout.set_ratio(&[], 0.0));
         assert!((layout.rects()[&0].w - MIN_RATIO).abs() < 1e-4);
     }
 
     #[test]
     fn set_panel_leaves_other_slots_alone() {
-        let mut layout = Layout::workbench("design");
+        let mut layout = Layout::starter("design");
         assert!(layout.set_panel(1, Some(Panel::Activity)));
         assert_eq!(layout.panel(0), Some(&Panel::Collection("design".into())));
         assert_eq!(layout.panel(2), Some(&Panel::Conversation));
@@ -550,7 +549,7 @@ mod tests {
 
     #[test]
     fn history_undoes_and_redoes() {
-        let mut layout = Layout::workbench("design");
+        let mut layout = Layout::starter("design");
         let mut history = History::new();
         let before = layout.clone();
         history.record(layout.clone());
@@ -565,7 +564,7 @@ mod tests {
 
     #[test]
     fn layout_round_trips_through_json() {
-        let layout = Layout::starter("design");
+        let layout = Layout::pair("design");
         let text = serde_json::to_string(&layout).unwrap();
         assert_eq!(serde_json::from_str::<Layout>(&text).unwrap(), layout);
     }
