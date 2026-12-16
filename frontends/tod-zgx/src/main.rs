@@ -2,6 +2,8 @@ mod chat;
 mod collection;
 mod lifecycle;
 mod link;
+mod link_handler;
+mod link_settings;
 mod lifecycle_editor;
 #[cfg(feature = "live")]
 mod improvement_settings;
@@ -50,7 +52,6 @@ enum Surface {
     WorkflowRun,
     #[cfg(feature = "live")]
     WorkflowActions,
-    #[cfg(feature = "live")]
     Settings,
 }
 
@@ -68,6 +69,7 @@ struct App {
     workflow_runs: workflow_runs::Panel,
     #[cfg(feature = "live")]
     workflow_assets: workflow_assets::Panel,
+    link_settings: link_settings::Panel,
     #[cfg(feature = "live")]
     improvement_settings: improvement_settings::Panel,
     #[cfg(feature = "live")]
@@ -1332,6 +1334,7 @@ fn mount(
         workflow_runs: workflow_runs::Panel::new(cx),
         #[cfg(feature = "live")]
         workflow_assets: workflow_assets::Panel::new(cx),
+        link_settings: link_settings::Panel::new(cx),
         #[cfg(feature = "live")]
         improvement_settings: improvement_settings::Panel::new(cx),
         #[cfg(feature = "live")]
@@ -1417,11 +1420,23 @@ fn mount(
                 .reactive_style(move || surface_style(&active, Surface::WorkflowActions)),
         );
     }
-    #[cfg(feature = "live")]
-    if app.backend.is_some() {
+    {
         let active = app.surface.clone();
-        screens = screens.child(app.improvement_settings.view(&app)
-            .reactive_style(move || surface_style(&active, Surface::Settings)));
+        #[cfg_attr(not(feature = "live"), allow(unused_mut))]
+        let mut settings = column()
+            .id("settings")
+            .w_full()
+            .h_full()
+            .p(12.)
+            .gap(12.)
+            .child(app.link_settings.view());
+        #[cfg(feature = "live")]
+        if app.backend.is_some() {
+            settings = settings.child(
+                column().w_full().grow().min_h(0.).child(app.improvement_settings.view(&app)),
+            );
+        }
+        screens = screens.child(settings.reactive_style(move || surface_style(&active, Surface::Settings)));
     }
     let mut header = row()
         .items_center()
@@ -1497,8 +1512,7 @@ fn mount(
             })
             .on_click(move || workflow_tab.show_workflows()),
     );
-    #[cfg(feature = "live")]
-    if app.backend.is_some() {
+    {
         let settings = app.clone();
         let active = app.surface.clone();
         header = header.child(control("Settings").id("show-settings")
@@ -1509,6 +1523,8 @@ fn mount(
             })))
             .on_click(move || {
                 settings.surface.set(Surface::Settings);
+                settings.link_settings.refresh();
+                #[cfg(feature = "live")]
                 settings.improvement_settings.load(&settings);
             }));
     }
@@ -1615,6 +1631,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(arg) = args.next() {
         if arg == "--smoke-test" {
             smoke = true;
+        } else if arg == "--register-links" {
+            // The Settings button's action, for installers and scripts.
+            link_handler::register().map_err(|error| format!("Could not register {}:// links. {error}", link::SCHEME))?;
+            println!("{}", link_handler::status()?.describe());
+            return Ok(());
         } else if arg == "--data-root" {
             data_root = Some(args.next().ok_or("--data-root needs a directory")?.into());
         } else if arg == "--state" {
@@ -1678,7 +1699,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let event_links = links.clone();
     let window_links = links.clone();
     chat::with_fonts(Application::new())?
-        .application_id("com.cofactr.tod.zgx")?
+        .application_id(link::APP_ID)?
         .on_application_event(move |event, _| {
             if let ApplicationEvent::OpenUrls(urls) = event {
                 event_links.lock().unwrap().extend(urls);
@@ -1805,6 +1826,11 @@ fn live_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
 }
 
 fn smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
+    app.surface.set(Surface::Settings);
+    ui.prepare_frame();
+    assert!(view.find("register-link-handler").is_some(), "Settings offers the tod:// link button");
+    app.show_workspace();
+    ui.prepare_frame();
     let primary = Modifiers {
         meta: cfg!(target_os = "macos"),
         control: !cfg!(target_os = "macos"),

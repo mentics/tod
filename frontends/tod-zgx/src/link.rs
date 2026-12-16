@@ -7,6 +7,9 @@
 /// The URL scheme the app registers with the operating system.
 pub const SCHEME: &str = "tod";
 
+/// The application ID, which is also the macOS bundle identifier.
+pub const APP_ID: &str = "com.cofactr.tod.zgx";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Link {
     /// Open the item whose id, slug or Linear identifier is the key.
@@ -29,6 +32,8 @@ impl Link {
         }
     }
 
+    /// The link that names an item, for whatever writes one (`tod-cli link`, later).
+    #[allow(dead_code)]
     pub fn node(key: &str) -> String {
         let mut out = format!("{SCHEME}://node/");
         for byte in key.bytes() {
