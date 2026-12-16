@@ -130,6 +130,31 @@ impl Backend {
         })
     }
 
+    /// Every outline and node in the data root, as collection items. Read only.
+    pub fn load_items(&self) -> Result<Vec<crate::collection::Item>, Box<dyn std::error::Error>> {
+        let _entered = self.runtime.enter();
+        let (_opening, session) = self.access.open()?;
+        let items = session.fleet.read(|conn| {
+            let mut items = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            for list in ListRepo::new(conn).list_all()? {
+                let list_id: std::sync::Arc<str> = list.id.to_string().into();
+                items.push(crate::collection::outline_item(&list_id, &list.title, &list.slug));
+                for row in TreeLoader::new(conn).flatten_all(list.id)? {
+                    if !seen.insert(row.node.id) {
+                        continue;
+                    }
+                    let task = row.capabilities.contains(&Capability::Lifecycle)
+                        && tod_store::fleet::node_actions::is_task_node(conn, row.node.id)?;
+                    let kind = row_kind(task, row.capabilities.contains(&Capability::Spec));
+                    items.push(crate::collection::item_of(&row, kind, Some(&list_id)));
+                }
+            }
+            Ok(items)
+        })?;
+        Ok(items)
+    }
+
     pub fn load(
         &self,
         frequency: BTreeMap<String, u32>,

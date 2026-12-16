@@ -22,32 +22,54 @@ impl OutlineData {
     }
 
     pub fn push(&mut self, row: FlatNodeRow, kind: Kind) {
-        let id: Arc<str> = row.node.id.to_string().into();
-        let key = RowKey::item(id.clone());
+        let item = item_of(&row, kind, None);
+        let id = item.id.clone();
+        let key = RowKey::item(id);
         if row.collapsed && row.has_children {
             self.collapsed.insert(key.clone());
         }
-        let detail = match row.ticket_id {
-            Some(ticket) => format!("Node {} · {ticket}", row.node.slug),
-            None => format!("Node {}", row.node.slug),
-        };
         self.rows.push(Row {
             key,
             name: row.node.title.clone(),
-            item: Some(Item {
-                id,
-                name: row.node.title.into(),
-                kind: kind.label(),
-                status: "",
-                phase: row.lifecycle.unwrap_or_default().into(),
-                tags: row.tags.into(),
-                cost: None,
-                parent: row.parent_id.map(|id| id.to_string().into()),
-                detail: Some(detail.into()),
-            }),
+            item: Some(item),
             depth: row.depth,
             expandable: row.has_children,
         });
+    }
+}
+
+/// The collection item for one outline node. A node with no parent of its own
+/// sits under `root`, the saved outline it was placed in.
+pub(crate) fn item_of(row: &FlatNodeRow, kind: Kind, root: Option<&Arc<str>>) -> Item {
+    let detail = match &row.ticket_id {
+        Some(ticket) => format!("Node {} · {ticket}", row.node.slug),
+        None => format!("Node {}", row.node.slug),
+    };
+    Item {
+        id: row.node.id.to_string().into(),
+        name: row.node.title.clone().into(),
+        kind: kind.label(),
+        status: "",
+        phase: row.lifecycle.clone().unwrap_or_default().into(),
+        tags: row.tags.clone().into(),
+        cost: None,
+        parent: row.parent_id.map(|id| id.to_string().into()).or_else(|| root.cloned()),
+        detail: Some(detail.into()),
+    }
+}
+
+/// The collection item for a saved outline itself.
+pub(crate) fn outline_item(id: &str, title: &str, slug: &str) -> Item {
+    Item {
+        id: id.into(),
+        name: title.into(),
+        kind: "Outline",
+        status: "",
+        phase: "".into(),
+        tags: Arc::from([]),
+        cost: None,
+        parent: None,
+        detail: Some(format!("Saved outline · {slug}").into()),
     }
 }
 

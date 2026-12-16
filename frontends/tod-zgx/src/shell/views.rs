@@ -39,9 +39,9 @@ impl std::fmt::Display for NameError {
 }
 
 impl Views {
-    /// A store holding only `starter`, named "Workbench".
+    /// A store holding only `starter`, named "Default".
     pub fn new(starter: Layout) -> Self {
-        Views { views: vec![SavedView { name: "Workbench".into(), layout: starter }], current: 0, path: None }
+        Views { views: vec![SavedView { name: "Default".into(), layout: starter }], current: 0, path: None }
     }
 
     /// Load `path` or, when it does not exist yet, start from `starter`. A file that
@@ -168,8 +168,8 @@ mod tests {
     fn names_are_unique_and_non_empty() {
         let mut views = store();
         assert_eq!(views.create("  ", None).unwrap_err(), NameError::Empty);
-        assert_eq!(views.create("workbench", None).unwrap_err(), NameError::Taken);
-        assert_eq!(views.rename("Workbench").map(|_| ()), Ok(()));
+        assert_eq!(views.create("default", None).unwrap_err(), NameError::Taken);
+        assert_eq!(views.rename("Default").map(|_| ()), Ok(()));
     }
 
     #[test]
@@ -178,7 +178,7 @@ mod tests {
         assert!(!views.delete().unwrap());
         views.create("Two", None).unwrap().unwrap();
         assert!(views.delete().unwrap());
-        assert_eq!(views.current_name(), "Workbench");
+        assert_eq!(views.current_name(), "Default");
     }
 
     #[test]

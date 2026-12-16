@@ -35,7 +35,10 @@ pub struct Facts {
 }
 
 pub fn facts(item: &Item, items: &[Item]) -> Facts {
-    let mut fields = vec![("Kind", item.kind.to_string()), ("Status", item.status.to_string())];
+    let mut fields = vec![("Kind", item.kind.to_string())];
+    if !item.status.is_empty() {
+        fields.push(("Status", item.status.to_string()));
+    }
     if !item.phase.is_empty() {
         fields.push(("Phase", item.phase.to_string()));
     }

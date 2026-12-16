@@ -1737,27 +1737,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         load_usage(&path)?
     };
-    #[cfg(feature = "live")]
+    // The smoke test runs on fixed data unless it is given a data root to check.
+    let fixture = smoke && data_root.is_none();
+    if !fixture && data_root.is_none() {
+        // The same order as the app and `tod-cli`: --data-root, TOD_DATA_ROOT, install.toml.
+        // This only reads install.toml; it never writes it.
+        data_root = tod_store::paths::resolve_startup_data_root(None);
+        if data_root.is_none() {
+            return Err("No data root. Pass --data-root <dir>, set TOD_DATA_ROOT, or choose one in tod.".into());
+        }
+    }
     let backend = data_root.as_deref().map(live::Backend::open).transpose()?;
-    #[cfg(feature = "live")]
     let workspace = match &backend {
         Some(backend) => backend.load(frequency)?,
         None => Workspace::local(frequency),
     };
-    #[cfg(not(feature = "live"))]
-    let workspace = if let Some(root) = &data_root {
-        return Err(format!(
-            "Opening {} requires building with --features live",
-            root.display()
-        )
-        .into());
-    } else {
-        Workspace::local(frequency)
+    let collection_data = match (&backend, &data_root) {
+        (Some(backend), Some(root)) => Some(collection::Data::from_items(
+            backend.load_items()?,
+            collection_state.clone().unwrap_or_else(|| root.join("zgx-collections.json")),
+        )?),
+        _ => Some(collection::Data::fixture()?),
     };
-    let demo = !workspace.is_live();
-    let collection_data = demo
-        .then(|| collection::Data::load(collection_state.clone(), smoke))
-        .transpose()?;
+    let demo = fixture;
     #[cfg(feature = "agent-socket")]
     let socket = zgx_script::inspect::asked();
     #[cfg(feature = "agent-socket")]
@@ -1783,9 +1785,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     chat::with_fonts(Application::new())?
         .window(WindowOptions {
             title: "tod · ZGX".into(),
-            width: if demo { 1160. } else { 930. },
-            height: if demo { 750. } else { 640. },
-            min_size: Some((if demo { 960. } else { 690. }, 550.)),
+            width: 1160.,
+            height: 750.,
+            min_size: Some((960., 550.)),
             ..Default::default()
         })
         .run(move |cx| {

@@ -9,9 +9,10 @@ mod outline;
 mod specification;
 
 use completion::{Choice, Completion, Draft, Edit, Stage};
-use model::{Chip, Column, Config, Item, Row, RowKey};
+use model::{Chip, Column, Config, Row, RowKey};
+pub(super) use model::Item;
 #[cfg(feature = "live")]
-pub(super) use outline::{OutlineData, OutlinePanel};
+pub(super) use outline::{OutlineData, OutlinePanel, item_of, outline_item};
 use specification::{SpecStore, Specification};
 use std::{
     cell::{Cell, RefCell},
@@ -1501,24 +1502,29 @@ pub(super) struct Data {
     config: Config,
     path: PathBuf,
     items: Rc<[Item]>,
-    spec: Specification,
-    initial_body: Arc<str>,
+    /// The requirement editor's text and history. Only the fixture has one.
+    spec: Option<(Specification, Arc<str>)>,
+    decisions: Vec<decision::Decision>,
 }
 
 impl Data {
-    pub fn load(path: Option<PathBuf>, smoke: bool) -> io::Result<Self> {
+    /// The items of a data root, with the saved collection config at `path`.
+    pub fn from_items(items: Vec<Item>, path: PathBuf) -> io::Result<Self> {
+        let config = Config::load_or(&path, Config::all_items())?;
+        Ok(Self {
+            config,
+            path,
+            items: items.into(),
+            spec: None,
+            decisions: Vec::new(),
+        })
+    }
+
+    /// Fixed data for the smoke test only. The app never shows it.
+    pub fn fixture() -> io::Result<Self> {
         let default = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/agent/scratchpad/zgx-collection/config.json");
-        let path = if smoke {
-            default.with_file_name(format!("smoke-{}.json", std::process::id()))
-        } else {
-            path.unwrap_or(default)
-        };
-        let config = if smoke {
-            Config::default()
-        } else {
-            Config::load(&path)?
-        };
+        let path = default.with_file_name(format!("smoke-{}.json", std::process::id()));
         let items: Rc<[Item]> = model::items().into();
         let initial_body = items
             .iter()
@@ -1527,11 +1533,11 @@ impl Data {
             .expect("collection requirement fixture");
         let spec = Specification::load(&Specification::path(&path), &initial_body)?;
         Ok(Self {
-            config,
+            config: Config::default(),
             path,
             items,
-            spec,
-            initial_body,
+            spec: Some((spec, initial_body)),
+            decisions: decision::fixtures(),
         })
     }
 }
@@ -1545,12 +1551,14 @@ pub(super) struct Panels {
 
 impl Panels {
     pub fn new(cx: &mut WindowContext, data: &Data) -> Self {
-        let specs = SpecStore::new(
-            &cx.ui,
-            data.spec.clone(),
-            Specification::path(&data.path),
-            data.initial_body.clone(),
-        );
+        let specs = data.spec.as_ref().map(|(spec, initial_body)| {
+            SpecStore::new(
+                &cx.ui,
+                spec.clone(),
+                Specification::path(&data.path),
+                initial_body.clone(),
+            )
+        });
         let cursor = model::rows(&data.items, &data.config, &BTreeSet::new())
             .first()
             .map(|row| row.key.clone());
@@ -1560,7 +1568,7 @@ impl Panels {
             .collect();
         let saved = Rc::new(SavedCollection {
             shown: cx.ui.signal(None),
-            decisions: cx.ui.signal(decision::fixtures()),
+            decisions: cx.ui.signal(data.decisions.clone()),
             config: cx.ui.signal(data.config.clone()),
             path: Some(data.path.clone()),
             panels,
@@ -1577,7 +1585,7 @@ impl Panels {
             list_focused: cx.ui.signal(false),
             focus: Default::default(),
             items: data.items.clone(),
-            specs: Some(specs.clone()),
+            specs: specs.clone(),
             outline: None,
         });
         Self {
@@ -2088,7 +2096,7 @@ fn smoke_test(
     assert!(scene.transformed_bounds(phase).x < scene.transformed_bounds(cost).x);
     drop(scene);
     assert_eq!(
-        Config::load(collection.saved.path.as_ref().unwrap())
+        Config::load_or(collection.saved.path.as_ref().unwrap(), Config::default())
             .unwrap()
             .columns(),
         [Column::Kind, Column::Phase, Column::Cost]

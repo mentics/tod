@@ -461,10 +461,25 @@ impl Config {
             .unwrap_or(&Column::DEFAULT)
     }
 
-    pub fn load(path: &Path) -> io::Result<Self> {
+    /// What a data root starts with: every item, by name, grouped by kind.
+    pub fn all_items() -> Self {
+        Self {
+            name: "All items".into(),
+            chips: vec![
+                Chip::Sort {
+                    field: SortField::Name,
+                    descending: false,
+                },
+                Chip::Group(GroupField::Kind),
+            ],
+        }
+    }
+
+    /// The saved config, or `initial` when none has been saved yet.
+    pub fn load_or(path: &Path, initial: Self) -> io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(initial),
             Err(error) => Err(error),
         }
     }
