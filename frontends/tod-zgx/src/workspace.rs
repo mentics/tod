@@ -263,6 +263,17 @@ impl Workspace {
             .filter(|record| record.item.kind == Kind::Collection)
     }
 
+    /// The id of the item a link's key names: its id, its Linear identifier
+    /// or its slug (the last word of a live item's description).
+    pub fn resolve_link(&self, key: &str) -> Option<String> {
+        let by = |matches: &dyn Fn(&Record) -> bool| {
+            self.records.iter().find(|record| matches(record)).map(|record| record.item.id.clone())
+        };
+        by(&|record| record.item.id == key)
+            .or_else(|| by(&|record| record.item.scope.as_deref().is_some_and(|scope| scope.eq_ignore_ascii_case(key))))
+            .or_else(|| by(&|record| record.description.rsplit(" · ").next() == Some(key)))
+    }
+
     pub fn is_live(&self) -> bool {
         self.live
     }
@@ -480,5 +491,17 @@ impl Workspace {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn a_link_key_finds_the_item_by_id() {
+        let workspace = Workspace::demo(Default::default());
+        assert_eq!(workspace.resolve_link("sync-retries").as_deref(), Some("sync-retries"));
+        assert_eq!(workspace.resolve_link("no-such-thing"), None);
     }
 }
