@@ -11,6 +11,7 @@ Working requirements for the redesign. The workspace should let a user define th
 | [Collection panel](collection-panel.md) | Collection config, inline chips, autosave, configurable row display, and collection pane interactions |
 | [Self-improvement](self-improvement.md) | Lessons, analysis, process changes, metrics, and alerts |
 | [Undo, saving, and activity](undo-and-activity.md) | Undo and redo of every action, automatic saving, the activity list, and never blocking the UI |
+| [Settings](settings.md) | Every setting, how they are grouped, and the control each one uses |
 | [Visual language](visual-language.md) | Colour, status, type and spacing rules, and shared interaction patterns, as set in the design mockup |
 | [Interactive prototype](prototype.md) | Mock data, keyboard bindings to try, and walkthroughs |
 
@@ -24,3 +25,11 @@ Working requirements for the redesign. The workspace should let a user define th
 The [current architecture](../architecture.md) and [unified view](../ui/unified-view.md) describe the existing application. This folder describes the intended redesign.
 
 The [native ZGX frontend](../../frontends/tod-zgx/README.md#collection-panels) opens selected requirements from this directory as items. The Markdown files supply the initial requirement text.
+
+## Keep the mockup and the app in step
+
+The [design mockup](https://claude.ai/artifact/KzUzGnQDTNMsfZspe9xkEN) and the [ZGX app](../../frontends/tod-zgx/README.md) show one design. These documents decide when the two differ.
+
+- Design changes normally start in the mockup. A change that starts in the app is brought back to the mockup in the same piece of work.
+- Either way, update the document that owns the behavior, and use the same names, wording, keys, and defaults in both.
+- A difference kept on purpose is written down as **Open**, with which side has what.
