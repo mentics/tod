@@ -96,6 +96,9 @@ impl OutlinePanel {
         let saved = Rc::new(SavedCollection {
             shown: cx.ui.signal(None),
             decisions: cx.ui.signal(Vec::new()),
+            answerer: None,
+            decision_error: cx.ui.signal(String::new()),
+            tasks: cx.tasks.clone(),
             config: cx.ui.signal(Config {
                 name: String::new(),
                 chips: vec![Chip::Show(vec![Column::Kind, Column::Phase, Column::Tags])],

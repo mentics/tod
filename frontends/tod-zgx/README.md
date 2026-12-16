@@ -16,7 +16,9 @@ data**: the app reads the outlines and nodes there as collection items, and star
 `tod-agentd` for the root if it is not running, as `tod` does. For experiments, point
 `--data-root` at a copy (`sqlite3 'file:<root>/tod.db?mode=ro' ".backup <copy>/tod.db"`).
 It also keeps its own files in the root (`zgx-views.json`, `zgx-appearance.json`,
-`zgx-collections.json`, `zgx-chats/`). `--smoke-test` with no data root runs on fixed
+`zgx-collections.json`, `zgx-chats/`). A node's status is the app's "who is next" answer (Working, Needs a decision, Failed,
+Stopped, Paused, Not started, Waiting, Done). Items load once at start; they do not
+refresh while it runs. `--smoke-test` with no data root runs on fixed
 fixture data and touches no data root.
 
 Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.
@@ -49,8 +51,10 @@ A decision about the item shows as a card at the top: numbered options (click, o
 press 1-9 while focus is in the inspector), the answer once given, and **Change**
 to reopen it. The decision list is shared state (`collection/decision.rs`); the
 chat does not read it yet. A collection of items waiting on the user is saved
-config, not code. Decisions are not read from the data root yet, so the card
-shows only in the smoke test's fixture data.
+config, not code. Against a data root the card shows the requests waiting
+on the user, and an answer is recorded in the root through the daemon (shown
+only once recorded; a refusal shows under the card). An answered request cannot
+be reopened.
 
 **Settings** (⌘, or the title bar's Settings, Esc closes) opens **Appearance**: the
 theme (Dark, Light, Monochrome) and the hover delay in ms (type digits, ↑/↓ step 1,

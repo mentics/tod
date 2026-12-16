@@ -19,7 +19,7 @@ use tod_store::outline::{
 use tod_store::{fleet::FleetStore, lifecycle_config};
 
 use crate::{
-    collection::OutlineData,
+    collection::{OutlineData, decision::Decision},
     lifecycle::{Agent, Criterion, Data},
     workspace::{Record, Workspace},
 };
@@ -130,11 +130,15 @@ impl Backend {
         })
     }
 
-    /// Every outline and node in the data root, as collection items. Read only.
-    pub fn load_items(&self) -> Result<Vec<crate::collection::Item>, Box<dyn std::error::Error>> {
+    /// Every outline and node in the data root as collection items, with each
+    /// node's status, and the decisions waiting on the user. Read only.
+    pub fn load_collection(
+        &self,
+    ) -> Result<(Vec<crate::collection::Item>, Vec<Decision>), Box<dyn std::error::Error>> {
         let _entered = self.runtime.enter();
         let (_opening, session) = self.access.open()?;
-        let items = session.fleet.read(|conn| {
+        let standings = tod_core::next_actor::compute(&session.fleet, &self.access.root)?;
+        let loaded = session.fleet.read(|conn| {
             let mut items = Vec::new();
             let mut seen = std::collections::BTreeSet::new();
             for list in ListRepo::new(conn).list_all()? {
@@ -147,12 +151,50 @@ impl Backend {
                     let task = row.capabilities.contains(&Capability::Lifecycle)
                         && tod_store::fleet::node_actions::is_task_node(conn, row.node.id)?;
                     let kind = row_kind(task, row.capabilities.contains(&Capability::Spec));
-                    items.push(crate::collection::item_of(&row, kind, Some(&list_id)));
+                    let mut item = crate::collection::item_of(&row, kind, Some(&list_id));
+                    if let Some(standing) = standings.get(&row.node.id) {
+                        item.status = status_of(&standing.actor);
+                    }
+                    items.push(item);
                 }
             }
-            Ok(items)
+            let decisions = tod_store::decisions::DecisionRepo::new(conn)
+                .list_pending()?
+                .into_iter()
+                .filter(|decision| decision.status == tod_store::decisions::DECISION_PENDING)
+                .map(|decision| Decision {
+                    id: decision.id.to_string().into(),
+                    item: decision.node_id.to_string().into(),
+                    question: tod_core::request_brief::of(&decision)
+                        .map_or(decision.question, |brief| brief.markdown())
+                        .into(),
+                    options: decision.options.into_iter().map(Into::into).collect(),
+                    answer: None,
+                })
+                .collect();
+            Ok((items, decisions))
         })?;
-        Ok(items)
+        Ok(loaded)
+    }
+
+    /// Record the user's answer to a decision (`option` is 1-based, as the store has it).
+    /// Goes through the daemon when one runs. Off the UI thread.
+    pub fn answer_decision(&self, id: String, option: usize) -> tokio::task::JoinHandle<Result<(), String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let record = || -> Result<(), Box<dyn std::error::Error>> {
+                let id: uuid::Uuid = id.parse()?;
+                let (_opening, session) = access.open()?;
+                let fleet = &session.fleet;
+                let pending = fleet.read(|conn| tod_store::decisions::DecisionRepo::new(conn).get(id))?;
+                if !pending.is_some_and(|d| d.status == tod_store::decisions::DECISION_PENDING) {
+                    return Err("This request is no longer waiting for an answer.".into());
+                }
+                tod_core::lifecycle::answer::record_decision_answer(fleet, id, Some(option), None)?;
+                Ok(())
+            };
+            record().map_err(|error| format!("Could not record the answer. {error}"))
+        })
     }
 
     pub fn load(
@@ -647,6 +689,23 @@ fn load_records(
         Ok(records)
     })?;
     Ok(records)
+}
+
+/// What the user is told about a node's standing.
+fn status_of(actor: &tod_core::next_actor::NextActor) -> &'static str {
+    use tod_core::next_actor::{NextActor, YouReason};
+    match actor {
+        NextActor::Working { .. } => "Working",
+        NextActor::You { why, .. } => match why {
+            YouReason::Request { .. } | YouReason::Permission { .. } => "Needs a decision",
+            YouReason::Failed { .. } => "Failed",
+            YouReason::Stopped { .. } => "Stopped",
+            YouReason::Paused => "Paused",
+            YouReason::NotStarted => "Not started",
+        },
+        NextActor::Others { .. } => "Waiting",
+        NextActor::Done => "Done",
+    }
 }
 
 fn row_kind(task: bool, specification: bool) -> Kind {

@@ -1753,10 +1753,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => Workspace::local(frequency),
     };
     let collection_data = match (&backend, &data_root) {
-        (Some(backend), Some(root)) => Some(collection::Data::from_items(
-            backend.load_items()?,
-            collection_state.clone().unwrap_or_else(|| root.join("zgx-collections.json")),
-        )?),
+        (Some(backend), Some(root)) => {
+            let (items, decisions) = backend.load_collection()?;
+            let answers = backend.clone();
+            Some(collection::Data::from_store(
+                items,
+                decisions,
+                Rc::new(move |id, option| answers.answer_decision(id, option)),
+                collection_state.clone().unwrap_or_else(|| root.join("zgx-collections.json")),
+            )?)
+        }
         _ => Some(collection::Data::fixture()?),
     };
     let demo = fixture;

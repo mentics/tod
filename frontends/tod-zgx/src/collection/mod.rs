@@ -1,5 +1,5 @@
 mod completion;
-mod decision;
+pub(super) mod decision;
 mod inspector;
 #[cfg(feature = "live")]
 pub(super) mod linear;
@@ -97,15 +97,56 @@ impl Slot {
 const CONFIG_CHANGED: &str =
     "The saved config changed in the other panel. Press Escape to review it.";
 
+/// Records a decision's answer in the data root, off the UI thread.
+pub(super) type Answerer =
+    Rc<dyn Fn(String, usize) -> tokio::task::JoinHandle<Result<(), String>>>;
+
 struct SavedCollection {
     /// The item the inspector panel shows, and the slot it was opened from.
     shown: Signal<Option<(Slot, Item)>>,
     /// Every decision, shared by each place that shows one.
     decisions: Signal<Vec<decision::Decision>>,
+    /// Records an answer in the data root (decision id, 1-based option). None in the fixture.
+    answerer: Option<Answerer>,
+    /// Why the last answer was not recorded.
+    decision_error: Signal<String>,
+    tasks: zgx_desktop::TaskSpawner,
     config: Signal<Config>,
     path: Option<PathBuf>,
     panels: Vec<Signal<Panel>>,
     runtime: Runtime,
+}
+
+impl SavedCollection {
+    /// Answer a decision with option `index` (0-based). Against a data root the answer
+    /// is recorded first and shown only once recorded; a refusal is shown, not hidden.
+    fn answer(self: &Rc<Self>, id: &str, index: usize) {
+        let Some(answerer) = &self.answerer else {
+            self.decisions.update(|all| {
+                decision::set_answer(all, id, Some(index)).expect("answer decision");
+            });
+            return;
+        };
+        self.decision_error.set(String::new());
+        let handle = answerer(id.to_string(), index + 1);
+        let saved = self.clone();
+        let id = id.to_string();
+        self.tasks.spawn(async move {
+            let result = handle
+                .await
+                .unwrap_or_else(|error| Err(format!("The answer worker failed. {error}")));
+            match result {
+                Ok(()) => {
+                    saved.decisions.update(|all| {
+                        let _ = decision::set_answer(all, &id, Some(index));
+                    });
+                }
+                Err(error) => {
+                    saved.decision_error.set(error);
+                }
+            }
+        });
+    }
 }
 
 #[derive(Default)]
@@ -942,6 +983,9 @@ fn row_node_id(slot: Slot, key: &RowKey) -> String {
     slot.id(&key)
 }
 
+/// The least width a row's title keeps, however narrow the panel.
+const TITLE_MIN_WIDTH: f32 = 90.;
+
 fn column_cell(column: Column, label: impl Into<String>) -> View {
     let width = match column {
         Column::Kind => 116.,
@@ -950,9 +994,10 @@ fn column_cell(column: Column, label: impl Into<String>) -> View {
         Column::Cost => 65.,
         Column::Tags => 95.,
     };
+    // A column gives way before the title does when the panel is narrow.
     text(label)
         .w(width)
-        .min_w(width)
+        .min_w(0.)
         .text_size(12.)
         .text_color(MUTED)
         .text_overflow(TextOverflow::Ellipsis)
@@ -968,7 +1013,7 @@ fn column_headers(slot: Slot, columns: Vec<Column>) -> View {
         .child(
             text("Title")
                 .grow()
-                .min_w(0.)
+                .min_w(TITLE_MIN_WIDTH)
                 .px(4.)
                 .text_size(12.)
                 .text_color(MUTED),
@@ -1032,7 +1077,7 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
             button()
                 .id(id)
                 .grow()
-                .min_w(0.)
+                .min_w(TITLE_MIN_WIDTH)
                 .h(ROW_HEIGHT)
                 .px(4.)
                 .focusable(false)
@@ -1317,7 +1362,7 @@ fn decision_card(collection: &Collection, item_id: &str) -> Option<View> {
                                 .text_size(crate::theme::TEXT_SM)
                                 .text_color(tok::SUCCESS),
                         )
-                        .child(
+                        .children(collection.saved.answerer.is_none().then(|| {
                             button()
                                 .id(slot.id(&format!("decision-{id}-reopen")))
                                 .accessible_label("Change the answer")
@@ -1330,13 +1375,13 @@ fn decision_card(collection: &Collection, item_id: &str) -> Option<View> {
                                     reopen.update(|all| {
                                         decision::set_answer(all, &reopen_id, None).expect("reopen decision");
                                     });
-                                }),
-                        ),
+                                })
+                        })),
                 );
             }
             None => {
                 for (index, option) in found.options.iter().enumerate() {
-                    let answer = decisions.clone();
+                    let answer = collection.saved.clone();
                     let answer_id = id.clone();
                     one = one.child(
                         button()
@@ -1364,17 +1409,24 @@ fn decision_card(collection: &Collection, item_id: &str) -> Option<View> {
                                             .text_size(crate::theme::TEXT_SM),
                                     ),
                             )
-                            .on_click(move || {
-                                answer.update(|all| {
-                                    decision::set_answer(all, &answer_id, Some(index)).expect("answer decision");
-                                });
-                            }),
+                            .on_click(move || answer.answer(&answer_id, index)),
                     );
                 }
             }
         }
         card = card.child(one);
     }
+    let failure = collection.saved.decision_error.clone();
+    card = card.child(switch_or_none(move || failure.get(), move |error, _| {
+        (!error.is_empty()).then(|| {
+            text(error)
+                .id(slot.id("decision-error"))
+                .w_full()
+                .text_wrap(true)
+                .text_size(crate::theme::TEXT_SM)
+                .text_color(tok::DANGER)
+        })
+    }));
     Some(card)
 }
 
@@ -1505,18 +1557,26 @@ pub(super) struct Data {
     /// The requirement editor's text and history. Only the fixture has one.
     spec: Option<(Specification, Arc<str>)>,
     decisions: Vec<decision::Decision>,
+    answerer: Option<Answerer>,
 }
 
 impl Data {
-    /// The items of a data root, with the saved collection config at `path`.
-    pub fn from_items(items: Vec<Item>, path: PathBuf) -> io::Result<Self> {
+    /// The items and waiting decisions of a data root, with the saved collection
+    /// config at `path`. Answers go to the data root through `answerer`.
+    pub fn from_store(
+        items: Vec<Item>,
+        decisions: Vec<decision::Decision>,
+        answerer: Answerer,
+        path: PathBuf,
+    ) -> io::Result<Self> {
         let config = Config::load_or(&path, Config::all_items())?;
         Ok(Self {
             config,
             path,
             items: items.into(),
             spec: None,
-            decisions: Vec::new(),
+            decisions,
+            answerer: Some(answerer),
         })
     }
 
@@ -1538,6 +1598,7 @@ impl Data {
             items,
             spec: Some((spec, initial_body)),
             decisions: decision::fixtures(),
+            answerer: None,
         })
     }
 }
@@ -1569,6 +1630,9 @@ impl Panels {
         let saved = Rc::new(SavedCollection {
             shown: cx.ui.signal(None),
             decisions: cx.ui.signal(data.decisions.clone()),
+            answerer: data.answerer.clone(),
+            decision_error: cx.ui.signal(String::new()),
+            tasks: cx.tasks.clone(),
             config: cx.ui.signal(data.config.clone()),
             path: Some(data.path.clone()),
             panels,
@@ -1677,6 +1741,7 @@ impl Panels {
         let decisions = self.collections[0].saved.decisions.clone();
         let key_shown = shown.clone();
         let key_decisions = decisions.clone();
+        let key_saved = self.collections[0].saved.clone();
         let collections = self.collections.clone();
         let scroll = cx.ui.signal(0.);
         column()
@@ -1699,10 +1764,8 @@ impl Panels {
                     return;
                 };
                 if let Some(index) = decision::option_for_key(value, open.options.len()) {
-                    let id = open.id.clone();
-                    key_decisions.update(|all| {
-                        decision::set_answer(all, &id, Some(index)).expect("answer decision");
-                    });
+                    let id = open.id.to_string();
+                    key_saved.answer(&id, index);
                     event.prevent_default();
                 }
             })
