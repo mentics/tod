@@ -124,6 +124,28 @@ impl Workspace {
         "Command palette"
     }
 
+    /// The data changed: take its records, and keep what the user has set up.
+    /// The cursor and detail stay where they are unless that item is gone, in
+    /// which case they move to the first visible task; marks and pins on items
+    /// that are gone are dropped.
+    #[cfg(feature = "live")]
+    pub fn replace_records(&mut self, records: Vec<Record>) {
+        self.records = records.into();
+        let exists = |id: &String| self.records.iter().any(|record| &record.item.id == id);
+        self.selected.retain(|id| exists(id));
+        self.pinned.retain(|id| exists(id));
+        let gone = |id: &String| !id.is_empty() && !exists(id);
+        if gone(&self.cursor) || gone(&self.detail) {
+            let first = self.visible_tasks().first().map(|task| task.item.id.clone());
+            if gone(&self.cursor) {
+                self.cursor = first.clone().unwrap_or_default();
+            }
+            if gone(&self.detail) {
+                self.detail = first.unwrap_or_default();
+            }
+        }
+    }
+
     pub fn record(&self, id: &str) -> Option<&Record> {
         self.records.iter().find(|record| record.item.id == id)
     }
@@ -346,5 +368,39 @@ impl Workspace {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "live"))]
+mod follow_tests {
+    use super::*;
+
+    fn task(id: &str) -> Record {
+        Record {
+            item: Item { id: id.into(), title: id.into(), kind: Kind::Task, scope: None },
+            outline: None,
+            description: String::new(),
+            status: String::new(),
+        }
+    }
+
+    #[test]
+    fn new_records_keep_the_users_place_and_drop_what_is_gone() {
+        let mut workspace = Workspace::live(vec![task("a"), task("b"), task("c")], BTreeMap::new());
+        workspace.cursor = "b".into();
+        workspace.detail = "b".into();
+        workspace.selected.insert("b".into());
+        workspace.pinned.insert("c".into());
+
+        workspace.replace_records(vec![task("a"), task("b"), task("d")]);
+        assert_eq!(workspace.cursor, "b", "the cursor stays where it was");
+        assert!(workspace.selected.contains("b"));
+        assert!(workspace.pinned.is_empty(), "a pin on a deleted item is dropped");
+        assert!(workspace.record("d").is_some(), "a new item appears");
+
+        workspace.replace_records(vec![task("a")]);
+        assert_eq!(workspace.cursor, "a", "a deleted cursor moves to the first task");
+        assert_eq!(workspace.detail, "a");
+        assert!(workspace.selected.is_empty());
     }
 }

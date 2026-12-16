@@ -22,8 +22,9 @@ cards follow the data: the app holds one store, as `tod` does, and reloads items
 statuses and waiting decisions on each of its change notices (`FleetStore::subscribe_changes`,
 which also covers commits from the daemon and `tod-cli`), once a burst of writes
 settles. Open items, cursors and folds stay put; an open item shows its new state,
-or closes if it is gone. A failed reload is shown in the panel. Other panels (the old
-Tasks panel, lifecycle, workflow runs, Linear) do not follow yet. Without a daemon the
+or closes if it is gone. A failed reload is shown in the panel. The palette's items and the old Tasks panel follow it too (the cursor and
+marks stay, and ones on deleted items are dropped). Other panels (lifecycle, workflow
+runs, Linear) do not follow yet. Without a daemon the
 open store holds the data root's lock, so `tod-cli` waits for the app to close. `--smoke-test` with no data root runs on fixed
 fixture data and touches no data root.
 

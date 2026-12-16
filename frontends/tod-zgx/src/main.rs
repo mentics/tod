@@ -297,6 +297,39 @@ impl App {
         });
     }
 
+    /// Keep the palette's items and the Tasks panel current as the data root
+    /// changes: reload the records on each change notice. A failure is shown
+    /// in the Tasks panel's message line, never dropped.
+    #[cfg(feature = "live")]
+    fn follow_data(&self) {
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+        let workspace = self.workspace.clone();
+        let mut changes = backend.changes();
+        self.tasks.spawn(async move {
+            const FAILED: &str = "Could not refresh from the data. ";
+            while let Some(event) = changes.recv().await {
+                let result = match event {
+                    Ok(()) => backend
+                        .reload_records()
+                        .await
+                        .unwrap_or_else(|error| Err(format!("The reload worker failed. {error}"))),
+                    Err(error) => Err(error),
+                };
+                workspace.update(|workspace| match result {
+                    Ok(records) => {
+                        workspace.replace_records(records);
+                        if workspace.message.starts_with(FAILED) {
+                            workspace.message.clear();
+                        }
+                    }
+                    Err(error) => workspace.message = format!("{FAILED}{error}"),
+                });
+            }
+        });
+    }
+
     fn show_workspace(&self) {
         self.surface.set(Surface::Workspace);
         self.focus_list();
@@ -1472,6 +1505,8 @@ fn mount(
         #[cfg(feature = "live")]
         tasks: cx.tasks.clone(),
     };
+    #[cfg(feature = "live")]
+    app.follow_data();
     #[cfg(feature = "live")]
     app.follow_workflow_run();
     app.workflow_editor

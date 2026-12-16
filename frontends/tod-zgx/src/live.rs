@@ -259,6 +259,15 @@ impl Backend {
         rx
     }
 
+    /// The palette's and the Tasks panel's records again, off the UI thread.
+    pub fn reload_records(&self) -> tokio::task::JoinHandle<Result<Vec<Record>, String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            load_records(&session.fleet).map_err(|error| format!("{error:#}"))
+        })
+    }
+
     /// Record the user's answer to a decision (`option` is 1-based, as the store has it).
     /// Goes through the daemon when one runs. Off the UI thread.
     pub fn answer_decision(&self, id: String, option: usize) -> tokio::task::JoinHandle<Result<(), String>> {
