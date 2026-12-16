@@ -35,6 +35,11 @@ pub struct Backend {
 struct StoreAccess {
     root: PathBuf,
     opening: Mutex<()>,
+    /// The one store this window holds, opened on first use and kept, as `tod`
+    /// does: its change notices (`FleetStore::subscribe_changes`) are how the
+    /// views learn the data changed, and a store opened per operation would
+    /// itself be a commit that announces a change.
+    session: Mutex<Option<Arc<Session>>>,
 }
 
 impl Backend {
@@ -88,13 +93,26 @@ impl Backend {
 }
 
 impl StoreAccess {
-    fn open(&self) -> Result<(MutexGuard<'_, ()>, Session), Box<dyn std::error::Error>> {
+    /// The store, with the operations on it taken one at a time.
+    fn open(&self) -> Result<(MutexGuard<'_, ()>, Arc<Session>), Box<dyn std::error::Error>> {
         let opening = self
             .opening
             .lock()
             .map_err(|_| "The workspace store lock was poisoned.")?;
-        let session = Session::open(&self.root)?;
-        Ok((opening, session))
+        Ok((opening, self.shared()?))
+    }
+
+    fn shared(&self) -> Result<Arc<Session>, Box<dyn std::error::Error>> {
+        let mut held = self
+            .session
+            .lock()
+            .map_err(|_| "The workspace store lock was poisoned.")?;
+        if let Some(session) = held.as_ref() {
+            return Ok(session.clone());
+        }
+        let session = Arc::new(Session::open(&self.root)?);
+        *held = Some(session.clone());
+        Ok(session)
     }
 }
 
@@ -125,6 +143,7 @@ impl Backend {
             access: Arc::new(StoreAccess {
                 root,
                 opening: Mutex::new(()),
+                session: Mutex::new(None),
             }),
             runtime: Arc::new(runtime),
         })
@@ -175,6 +194,69 @@ impl Backend {
             Ok((items, decisions))
         })?;
         Ok(loaded)
+    }
+
+    /// Items and decisions again, off the UI thread (after the data changed).
+    pub fn reload_collection(
+        &self,
+    ) -> tokio::task::JoinHandle<Result<(Vec<crate::collection::Item>, Vec<Decision>), String>> {
+        let backend = self.clone();
+        self.runtime.spawn_blocking(move || {
+            backend.load_collection().map_err(|error| format!("{error:#}"))
+        })
+    }
+
+    /// One message for every change to the data root, whoever made it (this
+    /// app, the daemon, `tod-cli`): the store's own change notices
+    /// (`FleetStore::subscribe_changes`), which also cover commits made on
+    /// other connections. A burst of commits is one message, sent once the
+    /// writes settle. A message that is an error says why changes can no
+    /// longer be followed; nothing is dropped silently.
+    pub fn changes(&self) -> tokio::sync::mpsc::UnboundedReceiver<Result<(), String>> {
+        use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+        const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let access = self.access.clone();
+        std::thread::spawn(move || {
+            let mut changes = match access.shared() {
+                Ok(session) => session.fleet.subscribe_changes(),
+                Err(error) => {
+                    let _ = tx.send(Err(format!("Cannot follow changes to the data. {error}")));
+                    return;
+                }
+            };
+            loop {
+                match changes.blocking_recv() {
+                    Ok(()) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => {
+                        let _ = tx.send(Err("Stopped following changes to the data: the store closed.".into()));
+                        return;
+                    }
+                }
+                // Let the writes settle, then announce once.
+                loop {
+                    std::thread::sleep(SETTLE);
+                    let mut more = false;
+                    loop {
+                        match changes.try_recv() {
+                            Ok(()) | Err(TryRecvError::Lagged(_)) => more = true,
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Closed) => {
+                                let _ = tx.send(Err("Stopped following changes to the data: the store closed.".into()));
+                                return;
+                            }
+                        }
+                    }
+                    if !more {
+                        break;
+                    }
+                }
+                if tx.send(Ok(())).is_err() {
+                    return;
+                }
+            }
+        });
+        rx
     }
 
     /// Record the user's answer to a decision (`option` is 1-based, as the store has it).

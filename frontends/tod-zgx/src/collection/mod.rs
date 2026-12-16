@@ -106,6 +106,8 @@ struct SavedCollection {
     shown: Signal<Option<(Slot, Item)>>,
     /// Every decision, shared by each place that shows one.
     decisions: Signal<Vec<decision::Decision>>,
+    /// Every item, shared by both collection slots. Replaced when the data changes.
+    items: Signal<Rc<[Item]>>,
     /// Records an answer in the data root (decision id, 1-based option). None in the fixture.
     answerer: Option<Answerer>,
     /// Why the last answer was not recorded.
@@ -117,7 +119,81 @@ struct SavedCollection {
     runtime: Runtime,
 }
 
+/// What the data root said, once it changed: every item and the decisions
+/// waiting on the user.
+pub(super) type Loaded = (Vec<Item>, Vec<decision::Decision>);
+
+/// Follows the data root: a message on `events` for each change, then `load`
+/// reads everything again off the UI thread.
+pub(super) struct Refresh {
+    pub events: tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
+    pub load: Rc<dyn Fn() -> tokio::task::JoinHandle<Result<Loaded, String>>>,
+}
+
+const REFRESH_FAILED: &str = "Could not refresh from the data. ";
+
 impl SavedCollection {
+    /// Show what the data root holds now. Open items, cursors and folds stay
+    /// where they are; an open item is replaced by its new state, or closed
+    /// if it is gone. A decision answered here stays shown as answered.
+    fn reload(&self, items: Vec<Item>, mut decisions: Vec<decision::Decision>) {
+        let items: Rc<[Item]> = items.into();
+        let find = |id: &str| items.iter().find(|item| item.id.as_ref() == id).cloned();
+        self.shown.update(|shown| {
+            *shown = shown.take().and_then(|(slot, item)| find(&item.id).map(|new| (slot, new)));
+        });
+        for panel in &self.panels {
+            panel.update(|panel| {
+                panel.inspected = panel.inspected.take().and_then(|item| find(&item.id));
+                if let Some(RowKey::Item(id)) = &panel.cursor
+                    && find(id).is_none()
+                {
+                    panel.cursor = None;
+                }
+            });
+        }
+        self.decisions.update(|current| {
+            for kept in current.drain(..) {
+                if kept.answer.is_some() && !decisions.iter().any(|d| d.id == kept.id) {
+                    decisions.push(kept);
+                }
+            }
+            *current = decisions;
+        });
+        self.items.update(|current| *current = items.clone());
+    }
+
+    fn refresh_error(&self, message: Option<String>) {
+        for panel in &self.panels {
+            panel.update(|panel| match &message {
+                Some(message) => panel.error = format!("{REFRESH_FAILED}{message}"),
+                None if panel.error.starts_with(REFRESH_FAILED) => panel.error.clear(),
+                None => {}
+            });
+        }
+    }
+
+    /// Reload on every change announced until the events stop.
+    fn follow(self: &Rc<Self>, mut refresh: Refresh) {
+        let saved = self.clone();
+        self.tasks.spawn(async move {
+            while let Some(event) = refresh.events.recv().await {
+                if let Err(error) = event {
+                    saved.refresh_error(Some(error));
+                    continue;
+                }
+                match (refresh.load)().await {
+                    Ok(Ok((items, decisions))) => {
+                        saved.reload(items, decisions);
+                        saved.refresh_error(None);
+                    }
+                    Ok(Err(error)) => saved.refresh_error(Some(error)),
+                    Err(error) => saved.refresh_error(Some(format!("The reload worker failed. {error}"))),
+                }
+            }
+        });
+    }
+
     /// Answer a decision with option `index` (0-based). Against a data root the answer
     /// is recorded first and shown only once recorded; a refusal is shown, not hidden.
     fn answer(self: &Rc<Self>, id: &str, index: usize) {
@@ -167,12 +243,15 @@ struct Collection {
     offset: Signal<f32>,
     list_focused: Signal<bool>,
     focus: Rc<RefCell<Focus>>,
-    items: Rc<[Item]>,
     specs: Option<SpecStore>,
     outline: Option<Signal<Arc<[Row]>>>,
 }
 
 impl Collection {
+    fn items(&self) -> Rc<[Item]> {
+        self.saved.items.get()
+    }
+
     fn rows(&self) -> Vec<Row> {
         if let Some(outline) = &self.outline {
             return outline.with(|rows| {
@@ -182,7 +261,7 @@ impl Collection {
         }
         self.saved.config.with(|config| {
             self.panel
-                .with(|panel| model::rows(&self.items, config, &panel.collapsed))
+                .with(|panel| model::rows(&self.items(), config, &panel.collapsed))
         })
     }
 
@@ -190,7 +269,7 @@ impl Collection {
         match &self.outline {
             Some(outline) => outline.with(|rows| rows.len()),
             None => self.saved.config.with(|config| {
-                model::rows(&self.items, config, &BTreeSet::new())
+                model::rows(&self.items(), config, &BTreeSet::new())
                     .iter()
                     .filter(|row| row.item.is_some())
                     .count()
@@ -278,7 +357,7 @@ impl Collection {
             return false;
         }
         let previous = self.saved.config.get();
-        let visible: BTreeSet<_> = model::rows(&self.items, &config, &BTreeSet::new())
+        let visible: BTreeSet<_> = model::rows(&self.items(), &config, &BTreeSet::new())
             .into_iter()
             .map(|row| row.key)
             .collect();
@@ -293,8 +372,8 @@ impl Collection {
                         panel.chip = remap_chip(panel.chip, &previous, &config);
                     }
                     panel.marked.retain(|key| visible.contains(key));
-                    let old_rows = model::rows(&self.items, &previous, &panel.collapsed);
-                    let rows = model::rows(&self.items, &config, &panel.collapsed);
+                    let old_rows = model::rows(&self.items(), &previous, &panel.collapsed);
+                    let rows = model::rows(&self.items(), &config, &panel.collapsed);
                     if old_rows != rows {
                         panel.range = None;
                     }
@@ -534,7 +613,7 @@ impl InlineEditor {
         let selection = self.node.borrow().as_ref()?.selection()?;
         let draft = self.collection.draft.get();
         let options =
-            Draft::parse(&draft).complete(selection, self.existing, &self.collection.items);
+            Draft::parse(&draft).complete(selection, self.existing, &self.collection.items());
         if self.collection.completion.set(Some(options.clone())) {
             self.collection.choice.set(None);
         }
@@ -666,7 +745,7 @@ impl InlineEditor {
                     let options = draft.complete(
                         (raw.len(), raw.len()),
                         self.existing,
-                        &self.collection.items,
+                        &self.collection.items(),
                     );
                     if let Some(choice) = options.preferred() {
                         self.choose(choice, options.stage);
@@ -1437,7 +1516,7 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
     {
         let open_task = collection.clone();
         let implementation_label = collection
-            .items
+            .items()
             .iter()
             .find(|work| work.id.as_ref() == specification::IMPLEMENTATION)
             .expect("implementation work fixture")
@@ -1448,7 +1527,7 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
             item,
             specs.clone(),
             move |id| {
-                if let Some(item) = open_task.items.iter().find(|item| item.id.as_ref() == id) {
+                if let Some(item) = open_task.items().iter().find(|item| item.id.as_ref() == id) {
                     open_task.saved.shown.set(Some((open_task.slot, item.clone())));
                     open_task.panel.update(|panel| panel.inspected = Some(item.clone()));
                 }
@@ -1457,7 +1536,7 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
         );
     }
     detail_scroll.set(0.);
-    let facts = inspector::facts(&item, &collection.items);
+    let facts = inspector::facts(&item, &collection.items());
     use zgx::theme::tok;
     let label = |text_: &str| {
         text(text_.to_string())
@@ -1503,7 +1582,7 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
                             .hover(|style| style.bg(tok::HOVER))
                             .child(text(link.name).text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT))
                             .on_click(move || {
-                                if let Some(found) = open.items.iter().find(|i| i.id.as_ref() == target).cloned() {
+                                if let Some(found) = open.items().iter().find(|i| i.id.as_ref() == target).cloned() {
                                     open.saved.shown.set(Some((open.slot, found.clone())));
                                     open.panel.update(|panel| panel.inspected = Some(found));
                                 }
@@ -1558,6 +1637,7 @@ pub(super) struct Data {
     spec: Option<(Specification, Arc<str>)>,
     decisions: Vec<decision::Decision>,
     answerer: Option<Answerer>,
+    refresh: RefCell<Option<Refresh>>,
 }
 
 impl Data {
@@ -1577,7 +1657,14 @@ impl Data {
             spec: None,
             decisions,
             answerer: Some(answerer),
+            refresh: RefCell::new(None),
         })
+    }
+
+    /// Keep the collection current as the data root changes.
+    pub fn following(self, refresh: Refresh) -> Self {
+        *self.refresh.borrow_mut() = Some(refresh);
+        self
     }
 
     /// Fixed data for the smoke test only. The app never shows it.
@@ -1599,6 +1686,7 @@ impl Data {
             spec: Some((spec, initial_body)),
             decisions: decision::fixtures(),
             answerer: None,
+            refresh: RefCell::new(None),
         })
     }
 }
@@ -1630,6 +1718,7 @@ impl Panels {
         let saved = Rc::new(SavedCollection {
             shown: cx.ui.signal(None),
             decisions: cx.ui.signal(data.decisions.clone()),
+            items: cx.ui.signal(data.items.clone()),
             answerer: data.answerer.clone(),
             decision_error: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
@@ -1638,6 +1727,9 @@ impl Panels {
             panels,
             runtime: cx.ui.runtime.clone(),
         });
+        if let Some(refresh) = data.refresh.borrow_mut().take() {
+            saved.follow(refresh);
+        }
         let collections = Slot::ALL.map(|slot| Collection {
             slot,
             panel: saved.panels[slot as usize].clone(),
@@ -1648,7 +1740,6 @@ impl Panels {
             offset: cx.ui.signal(0.),
             list_focused: cx.ui.signal(false),
             focus: Default::default(),
-            items: data.items.clone(),
             specs: specs.clone(),
             outline: None,
         });
@@ -1676,7 +1767,7 @@ impl Panels {
         })
         .chain(
             self.collections[0]
-                .items
+                .items()
                 .iter()
                 .filter(|item| item.kind != "Task")
                 .map(|item| Item {
@@ -1684,14 +1775,15 @@ impl Panels {
                     title: item.name.to_string(),
                     kind: Kind::ProductDefinition,
                     scope: Some(self.name()),
-                }),
+                })
+                .collect::<Vec<_>>(),
         )
     }
 
     pub fn contains(&self, id: &str) -> bool {
         id == ID
             || self.collections[0]
-                .items
+                .items()
                 .iter()
                 .any(|item| item.id.as_ref() == id && item.kind != "Task")
     }
@@ -1707,7 +1799,7 @@ impl Panels {
     pub fn open_item(&self, id: &str) {
         let collection = self.active();
         if let Some(item) = collection
-            .items
+            .items()
             .iter()
             .find(|item| item.id.as_ref() == id)
             .cloned()
@@ -1781,6 +1873,29 @@ impl Panels {
     /// Whether an item has been opened for the inspector.
     pub fn inspected(&self) -> Signal<Option<(Slot, Item)>> {
         self.collections[0].saved.shown.clone()
+    }
+
+    /// Smoke check for following the data: a reload replaces the items, keeps the
+    /// open item current (or closes it when it is gone), and keeps a decision
+    /// answered here shown as answered. The fixture's open item must be `id`.
+    pub fn smoke_reload(&self, id: &str) {
+        let saved = &self.collections[0].saved;
+        let mut items: Vec<Item> = saved.items.get().iter().cloned().collect();
+        let before = items.len();
+        items.iter_mut().filter(|item| item.id.as_ref() == id).for_each(|item| item.status = "Changed outside");
+        saved.decisions.update(|all| {
+            let first = all[0].id.to_string();
+            decision::set_answer(all, &first, Some(0)).expect("answer");
+        });
+        saved.reload(items.clone(), Vec::new());
+        assert_eq!(saved.items.get().len(), before, "a reload keeps the items");
+        let shown = saved.shown.get().expect("the open item stays open").1;
+        assert_eq!(shown.status, "Changed outside", "the open item shows its new state");
+        assert_eq!(saved.decisions.get().len(), 1, "an answered decision stays shown");
+        items.retain(|item| item.id.as_ref() != id);
+        saved.reload(items, Vec::new());
+        assert!(saved.shown.get().is_none(), "an open item that is gone is closed");
+        assert!(saved.items.get().iter().all(|item| item.id.as_ref() != id));
     }
 
     /// Smoke check for the inspector's decision card. The item must already be open.

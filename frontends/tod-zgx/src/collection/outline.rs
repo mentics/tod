@@ -96,6 +96,7 @@ impl OutlinePanel {
         let saved = Rc::new(SavedCollection {
             shown: cx.ui.signal(None),
             decisions: cx.ui.signal(Vec::new()),
+            items: cx.ui.signal(Rc::from([])),
             answerer: None,
             decision_error: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
@@ -118,7 +119,6 @@ impl OutlinePanel {
                 offset: cx.ui.signal(0.),
                 list_focused: cx.ui.signal(false),
                 focus: Default::default(),
-                items: Rc::from([]),
                 specs: None,
                 outline: Some(rows.clone()),
             },

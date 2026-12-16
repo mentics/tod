@@ -17,8 +17,14 @@ data**: the app reads the outlines and nodes there as collection items, and star
 `--data-root` at a copy (`sqlite3 'file:<root>/tod.db?mode=ro' ".backup <copy>/tod.db"`).
 It also keeps its own files in the root (`zgx-views.json`, `zgx-appearance.json`,
 `zgx-collections.json`, `zgx-chats/`). A node's status is the app's "who is next" answer (Working, Needs a decision, Failed,
-Stopped, Paused, Not started, Waiting, Done). Items load once at start; they do not
-refresh while it runs. `--smoke-test` with no data root runs on fixed
+Stopped, Paused, Not started, Waiting, Done). The collection panels, inspector and decision
+cards follow the data: the app holds one store, as `tod` does, and reloads items,
+statuses and waiting decisions on each of its change notices (`FleetStore::subscribe_changes`,
+which also covers commits from the daemon and `tod-cli`), once a burst of writes
+settles. Open items, cursors and folds stay put; an open item shows its new state,
+or closes if it is gone. A failed reload is shown in the panel. Other panels (the old
+Tasks panel, lifecycle, workflow runs, Linear) do not follow yet. Without a daemon the
+open store holds the data root's lock, so `tod-cli` waits for the app to close. `--smoke-test` with no data root runs on fixed
 fixture data and touches no data root.
 
 Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.

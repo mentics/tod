@@ -1761,7 +1761,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 decisions,
                 Rc::new(move |id, option| answers.answer_decision(id, option)),
                 collection_state.clone().unwrap_or_else(|| root.join("zgx-collections.json")),
-            )?)
+            )?
+            .following(collection::Refresh {
+                events: backend.changes(),
+                load: {
+                    let backend = backend.clone();
+                    Rc::new(move || backend.reload_collection())
+                },
+            }))
         }
         _ => Some(collection::Data::fixture()?),
     };
@@ -1977,4 +1984,5 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.collections.as_ref().expect("collections").open_item("check-focus");
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_decision(ui, view);
+    app.collections.as_ref().unwrap().smoke_reload("check-focus");
 }
