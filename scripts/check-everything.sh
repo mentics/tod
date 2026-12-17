@@ -8,7 +8,7 @@
 # check, drop a new script there; nothing else to change.
 #
 # OK results go to stdout; a problem goes to stderr with the check's output,
-# and posts a macOS notification when the check starts failing or its message
+# and posts a macOS notification plus an alert dialog that stays until dismissed when the check starts failing or its message
 # changes (numbers ignored, so a growing age does not re-notify). Recovery is
 # reported on stdout.
 #
@@ -52,9 +52,18 @@ name_of() { basename "$1" .sh; }
 stamp() { date '+%Y-%m-%d %H:%M:%S'; }
 
 notify() { # TITLE MESSAGE; passed as arguments so quotes cannot break the AppleScript
+  # A banner (display notification) disappears on its own, and whether it stays
+  # is the user's per-app setting, which a script cannot change. So also raise
+  # an alert dialog, which stays until it is dismissed. It blocks osascript, so
+  # it runs in the background and never holds up the check loop.
   osascript - "$1" "$2" <<'EOF' >/dev/null 2>&1
 on run argv
   display notification (item 2 of argv) with title (item 1 of argv) sound name "Basso"
+end run
+EOF
+  ( osascript - "$1" "$2" <<'EOF' >/dev/null 2>&1 & )
+on run argv
+  display alert (item 1 of argv) message (item 2 of argv) as critical buttons {"Dismiss"} default button "Dismiss"
 end run
 EOF
 }

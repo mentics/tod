@@ -25,6 +25,7 @@ A row shows each fact once. Type and status are icons in the row's icon area, wi
 | Failed | cross in a circle | red |
 | Blocked | circle with a slash | red |
 | Limited | hourglass | orange |
+| Stalled (an agent could go on, and none is) | exclamation in a broken circle | amber |
 
 A task's type icon is a dashed rounded square, never a checkbox. An item with a conversation shows a bubble: outlined when seen, with a spinner while the agent takes a turn, and filled when the agent has finished a turn the user has not seen.
 
@@ -58,7 +59,7 @@ The collection's chip count and item count belong to the whole collection, so th
   - The cursor row uses the selected fill, plus a strong ring while its pane has focus.
   - A marked row uses the accent wash with a 2px accent leading edge.
   - Moving the cursor never changes the marks ([REQ-COLLECTION-03](collection-panel.md)).
-- **Slot title bars name what is shown.** A slot's title bar (36px) starts with its panel kind as a narrow full-height tab at the left edge, the kind's icon inverted on a filled block (focus colour when focused; the kind's name on hover), then the title of the object it shows: the collection's name, the inspected item's title, the conversation's session name. An inspector's title bar also carries the item's icon strip (type, status, conversation), exactly as its collection row shows it, minus empty slots (rows keep them so titles align down a list). Neither the title nor what the icons say is repeated in the slot body.
+- **Slot title bars name what is shown.** A slot's title bar (36px) starts with its panel kind as a narrow full-height tab at the left edge, the kind's icon inverted on a filled block (focus colour when focused; the kind's name on hover), then the title of the object it shows: the collection's name, the inspected item's title, the conversation's session name. An inspector's title bar also carries the item's icon strip (type, status, conversation), exactly as its collection row shows it, minus empty slots (rows keep them so titles align down a list). Neither the title nor what the icons say is repeated in the slot body. Controls for the whole panel go at the right of the title bar, never in the body: an inspector or conversation has its [pin](../ui/shell-redesign.md#req-follow-01--choose-what-a-panel-follows) there.
 - **Slot focus.** The focused slot has a focus-coloured edge and a washed header (neutral when the window is inactive). Focus colour is its own token, brighter and bluer than the violet accent, so it stands out from marks and tags. ⌘⌥←/→ moves focus between slots. A key acts only in the focused slot.
 - **One decision card.** A decision renders the same way in the inspector, the conversation, and any collection that shows it, and answering it in one place answers it everywhere ([REQ-CHAT-01](conversation.md#req-chat-01--converse-and-act-in-the-same-interface)).
   - Options are numbered buttons, the first one primary, and 1–9 answer from the keyboard.
@@ -68,7 +69,7 @@ The collection's chip count and item count belong to the whole collection, so th
   - A change that widens scope, such as a tag that brings an obligation, is always suggested, never recorded directly.
 - **Arrangement chips.** Criteria chips are solid. Show, Sort, Group, and Nest chips are dashed, appear at most once each, and come after the criteria in that order.
 - **Show the target.** Every contextual command and conversation names its target ("Pause runner · Fix sync retries", "About Exercise the query bar").
-- **Counts are links.** A count in the status bar ("3 need your decision", "2 agents working") opens the collection behind it. **Open** — the agents count should lead to an agents view: each agent's model, session, cost and running time, with navigation to the agent and its items. The mockup only opens the items agents are working on.
+- **Counts are links.** A count in the status bar ("3 tasks need you", "2 agents working") opens the panel or collection behind it. **Open** — the agents count should lead to an agents view: each agent's model, session, cost and running time, with navigation to the agent and its items. The mockup only opens the items agents are working on.
 - **Keys reference follows focus.** F1 shows only the keys that would do something where focus is now (rows, chips, chip editor, composer, palette, a number field…), plus a short Anywhere group; never keys for another context. The context is where focus was before the reference opened, so the popup lists no keys for itself; its own close (Esc) is a control in its header. ⇧F1 keeps it open as a Keys slot that updates as focus moves; the slot never takes focus itself.
 - **Key hints never move layout.** A key that works only in the focused slot (1, 2 on a decision) shows as a chip floating over its control's corner, only while it works. Anything that comes and goes with focus is an overlay, so focusing a slot changes no size or wrapping.
 - **The palette opens from a button, not a field.** The title bar shows a Search button with a magnifier and ⌘K. It never looks like a text box, since typing happens in the palette.

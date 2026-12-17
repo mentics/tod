@@ -119,6 +119,7 @@ Shortcuts that work anywhere in the window. Keys inside a panel, such as arrows,
 | Keep keys open in a slot | Stays open and follows focus. | A key combination; ⇧F1 | Shortcut field |
 | **Views and slots** |  | | |
 | Switch view | Also creates, renames and deletes views. | A key combination; ⌘⌥V | Shortcut field |
+| What a panel follows | For an inspector or a conversation. | A key combination; ⌘⌥P | Shortcut field |
 | Layout menu | Split, span, resize or remove the slot. | A key combination; ⌘⌥L | Shortcut field |
 | Choose this slot’s panel | A collection, the inspector, a conversation and more. | A key combination; ⌘P | Shortcut field |
 | Move between slots | With any arrow. | Keys held with an arrow; ⌘⌥ arrows | Shortcut field |
@@ -281,6 +282,20 @@ What makes a pull request ready, and how long tod keeps working on it.
 | Reviewers’ time zone | Whose working day it is. | A time zone; This computer’s | Menu |
 | Look again every | During the working day. | 1–1,440 min; 5 | Integer field |
 | Otherwise every | Outside the working day. | 1–1,440 min; 240 | Integer field |
+
+### Shepherding
+
+How tod gets stalled tasks moving, and what it clears before asking you. [The panels](supervision.md)
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| **Shepherd** |  | | |
+| Tasks at once | Most tasks shepherded at the same time. Each one uses agents. | 1–12; 3 | Integer field |
+| Set aside a task over | What it spent in the last day. It comes to you instead of running on. | 1–1,000 dollars; 40 | Integer field |
+| Fix tod when tod is the cause | An agent writes the fix, and a second one checks it. | On or off; off | Switch |
+| Restart tod with the fixes | The shepherd pauses first, and carries on after. | By itself / Ask me; Ask me | Segmented choice |
+| **Blockers** |  | | |
+| Let an agent try first | A blocker reaches you only if an agent can’t clear it. | On or off; on | Switch |
 
 ### Self-improvement
 

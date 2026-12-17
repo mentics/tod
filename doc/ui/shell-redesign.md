@@ -6,7 +6,7 @@ Tod opens into a window of user-configured slots. The shell owns layout, keyboar
 
 - A **slot** is a region of the window. It holds one panel or offers a panel picker when empty.
 - A **panel** shows content such as a named collection configuration, agent activity, or notes. A configuration can appear in several slots or windows, with independent selection, scroll position, and other local interaction state.
-- A **view** is a named layout for one window. It stores the split arrangement, sizes, panel assignments, and detail targets. Each window can load any saved view. Every change to it saves automatically ([REQ-SAVE-01](../redesign/undo-and-activity.md#req-save-01--save-every-action-automatically)).
+- A **view** is a named layout for one window. It stores the split arrangement, sizes, panel assignments, and [what each panel follows](#req-follow-01--choose-what-a-panel-follows). Each window can load any saved view. Every change to it saves automatically ([REQ-SAVE-01](../redesign/undo-and-activity.md#req-save-01--save-every-action-automatically)).
 
 The starter view in the mockup is an example configuration. Every slot follows the same rules.
 
@@ -24,15 +24,31 @@ A slot can span columns or rows. **Span Right** (or Left, Up, Down) extends the 
 
 Use Command-Option-Shift and an arrow to push the focused slot's edge in that direction. The whole shared divider moves and highlights, while focus stays in the slot. Hold the arrow to repeat until the adjacent slots reach their minimum size. Window edges stay fixed. One hold counts as one undoable change. To push the divider back, focus a slot on the other side or use **Resize Slot…** to shrink from the current slot.
 
-## Where details open
+## REQ-FOLLOW-01 · Choose what a panel follows
 
-A panel requests a presentation through the shell. The request identifies the panel to show and carries its instance data, such as the selected collection item. The shell supplies the originating slot and resolves the destination within its window.
+An inspector or a conversation shows one item. The panel that shows the item chooses where it comes from, so each has exactly one source. The setting is the **pin** in the slot's title bar. It opens a menu:
 
-Use **Set Detail Target…** from the Layout menu or command palette on a source slot to pick another slot or choose **Floating Panel**. The picker outlines the candidate slot as you browse. The route belongs to the source slot and applies to the panels assigned there. Removing either slot clears the route. Undo restores the previous routes.
+| Choice | The panel shows | Title bar |
+|---|---|---|
+| **Any panel** (default) | The last item selected in any panel | Pin outline |
+| **A panel in this view**, listed by name | The last item selected in that panel | Pin outline and the panel's name |
+| **Only this item** | The item it shows now, until changed | Filled pin |
 
-A detail opens in the target slot when one is configured. It temporarily covers the assigned panel, which returns when the detail closes. A subsequent request to the same target replaces the current detail. Without a target, the shell opens a dismissible floating panel in the same window. Opening a detail moves keyboard focus to it. Closing it from there returns focus to the source. Open details are transient and views keep only the routing.
+- **Selecting** is a click, or Enter on a collection row. Moving the cursor in a collection selects nothing. In the [Shepherd and Resolve blockers](../redesign/supervision.md) panels, the task under the cursor is the selected one.
+- **Where the pin appears:** only on panels that show one item from elsewhere, which today are the inspector and the conversation. A collection has none.
+- **What can be followed:** a collection, the Shepherd, Resolve blockers, or an inspector. Choices that would form a loop are left out. Panels with the same name are numbered.
+- **Keyboard:** Command-Option-P opens the menu for the focused slot. **Follow…** is also in the Layout menu and the palette.
+- As the menu highlights a panel, that slot is outlined. Pointing at the panel's name in the title bar outlines it too. In a narrow slot the name is left out and shows on hover.
+- A link belongs to the slot, so it stays when the followed collection is swapped for another.
+- If the followed slot is removed, or no longer holds a panel that can be followed, the panel goes back to **Any panel** and a toast says so.
+- Links are saved with the view, and a copied view links to its own copies. Each change is one undo step, and undoing a removed slot restores the links to it.
+- A conversation with an unsent message stays on its item. It moves at the next selection after the message is sent or cleared.
 
-In the mockup, use arrow keys to select a collection row and Return to view details, or click **View Details** after selecting a row. Escape closes the detail.
+**Links inside an inspector** open in that inspector. One that follows a panel goes back to it at that panel's next selection. One pinned to an item leaves the link to another inspector.
+
+**When no inspector shows the item**, Enter on it, or a link from a pinned inspector, opens a floating inspector in the same window. Escape closes it and returns focus to where it was.
+
+**Acceptance** — Put two collections and two inspectors in a view and pair them. Select in each collection and see only its own inspector change. Remove one collection: its inspector says it now follows any panel. Undo, and the pair is back. Do all of it from the keyboard.
 
 ## Windows and overlays
 
@@ -41,6 +57,8 @@ In the mockup, use arrow keys to select a collection row and Return to view deta
 The palette, pickers, and confirmations return focus predictably when dismissed. Toasts briefly acknowledge completed actions without taking keyboard focus. Errors that require a response stay visible until acted on or dismissed.
 
 ## Interactive mockup
+
+The [ZGX design mockup](https://claude.ai/artifact/KzUzGnQDTNMsfZspe9xkEN) shows the current design. The prototype below is older: it still has **Set Detail Target…**, which REQ-FOLLOW-01 replaces.
 
 The standalone macOS prototype uses mock data and its own local preferences. It remembers saved views and the main window's latest applied arrangement. Other windows can save their own views. The production shell can be developed alongside Tod's existing UI and connected to shared services when the interaction model is ready.
 

@@ -6,16 +6,20 @@ Working requirements for the redesign. The workspace should let a user define th
 |---|---|
 | [Product definitions](product-definitions.md) | Durable descriptions of the product, requirements, constraints, and work that implements them |
 | [Tags and relationships](tags-and-relationships.md) | Reusable obligations, custom relationships, and how their effects are explained |
+| [Slots and views](../ui/shell-redesign.md) | Window layout, saved views, and what each panel follows |
 | [Panel types](panel-types.md) | The panel types a slot can hold, and what lives inside Settings |
 | [Command palette](command-palette.md) | Finding items and running commands from one place |
 | [Conversation panel](conversation.md) | Chatting with an agent and answering its decisions |
 | [Lifecycle workflows](lifecycles.md) | Workflow authoring, typed gate conditions, execution, and self-improvement |
 | [Collection panel](collection-panel.md) | Collection config, inline chips, autosave, configurable row display, and collection pane interactions |
+| [Supervising many tasks](supervision.md) | The Shepherd and Resolve blockers panels, and when a draft is ready for the user |
 | [Self-improvement](self-improvement.md) | Lessons, analysis, process changes, metrics, and alerts |
 | [Undo, saving, and activity](undo-and-activity.md) | Undo and redo of every action, automatic saving, the activity list, and never blocking the UI |
 | [Settings](settings.md) | Every setting, how they are grouped, and the control each one uses |
 | [Visual language](visual-language.md) | Colour, status, type and spacing rules, and shared interaction patterns, as set in the design mockup |
 | [Interactive prototype](prototype.md) | Mock data, keyboard bindings to try, and walkthroughs |
+
+[Handoff: follow links, Shepherd, and Resolve blockers](handoff-panels.md) lists what to build next, and is deleted once built.
 
 ## Working in these files
 
