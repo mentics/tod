@@ -1,6 +1,6 @@
 # Workbench
 
-Start with a collection panel, an item inspector, and a conversation panel. Add, duplicate, pin, resize, or move panels through commands. A collection panel can have its own config and selection. A detail or chat panel can follow that selection or stay pinned to a task, product item, session, or named collection. A saved layout, called a **view**, restores panel bindings as well as their positions. [Slots, views, and their controls](../ui/shell-redesign.md). Luau in the planned ZGX direction could use the same commands for layout and rule customization.
+Start with a collection panel, an item inspector, and a conversation panel. Add, duplicate, pin, resize, or move panels through commands. A collection panel can have its own config and selection. An inspector or conversation [follows any panel, follows one panel, or stays on one item](../ui/shell-redesign.md#req-follow-01--choose-what-a-panel-follows), chosen with the pin in its title bar. A saved layout, called a **view**, restores those links as well as the positions. [Slots, views, and their controls](../ui/shell-redesign.md). Luau in the planned ZGX direction could use the same commands for layout and rule customization.
 
 | Component | Responsibility |
 |---|---|
@@ -14,7 +14,7 @@ Start with a collection panel, an item inspector, and a conversation panel. Add,
 | Attention queue | Move through failed or blocked work and metric alerts |
 | Activity and changes | Trace agent and user actions, inspect evidence, and reverse eligible changes |
 
-Every component follows [CON-KEYBOARD-01](product-definitions.md#con-keyboard-01--operate-every-component-by-keyboard). A command behaves consistently whether invoked from the palette, a menu, or a shortcut. Marked rows and the cursor are distinct. A chat draft stays on its original target while the user browses elsewhere.
+Every component follows [CON-KEYBOARD-01](product-definitions.md#con-keyboard-01--operate-every-component-by-keyboard). A command behaves consistently whether invoked from the palette, a menu, or a shortcut. Marked rows and the cursor are distinct. An unsent message stays on its original target while the user browses elsewhere.
 
 ## REQ-QUERY-01 · Compose and reuse a query
 

@@ -74,7 +74,7 @@ A queue on the left, one brief on the right. In a narrow slot the queue moves to
 - An agent writes each brief when the task arrives. The user can act before it is finished.
 - If an agent may be able to clear the blocker, it tries first. The task shows under **An agent is trying first** and reaches the user only if that fails.
 - A draft appears as **Look it over** in the inspector and in conversations, which opens its brief. Any other decision can be answered wherever it appears.
-- **Discuss** opens a conversation about the task.
+- **Discuss** opens the conversation on the task.
 - Answers and skips can be undone. Marking a draft ready can't, because the reviewer has been asked.
 
 **Acceptance** — From the keyboard, answer a decision, skip one, send a draft back with a note, and mark another ready with a reviewer, without opening GitHub or the task.
@@ -88,5 +88,7 @@ A queue on the left, one brief on the right. In a narrow slot the queue moves to
 | Resolve blockers, any | N skips, D discusses, Space scrolls the brief |
 | Resolve blockers, a decision | 1–9 answer, Enter writes an answer |
 | Resolve blockers, a draft | 1 marks ready, 2 sends back, R reviewer, P priority, ←→ choose a part of the diagram |
+
+An inspector or conversation can [follow](../ui/shell-redesign.md#req-follow-01--choose-what-a-panel-follows) either panel.
 
 The status bar's counts ("3 tasks need you", "3 being shepherded") open the two panels.

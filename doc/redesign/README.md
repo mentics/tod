@@ -6,6 +6,7 @@ Working requirements for the redesign. The workspace should let a user define th
 |---|---|
 | [Product definitions](product-definitions.md) | Durable descriptions of the product, requirements, constraints, and work that implements them |
 | [Tags and relationships](tags-and-relationships.md) | Reusable obligations, custom relationships, and how their effects are explained |
+| [Slots and views](../ui/shell-redesign.md) | Window layout, saved views, and what each panel follows |
 | [Workbench](workbench.md) | Shared panels, queries, keyboard behavior, and chat |
 | [Lifecycle workflows](lifecycles.md) | Workflow authoring, typed gate conditions, execution, and self-improvement |
 | [Collection panel](collection-panel.md) | Collection config, inline chips, autosave, configurable row display, and collection pane interactions |
@@ -15,6 +16,8 @@ Working requirements for the redesign. The workspace should let a user define th
 | [Settings](settings.md) | Every setting, how they are grouped, and the control each one uses |
 | [Visual language](visual-language.md) | Colour, status, type and spacing rules, and shared interaction patterns, as set in the design mockup |
 | [Interactive prototype](prototype.md) | Mock data, keyboard bindings to try, and walkthroughs |
+
+[Handoff: follow links, Shepherd, and Resolve blockers](handoff-panels.md) lists what to build next, and is deleted once built.
 
 ## Working in these files
 

@@ -119,6 +119,7 @@ Shortcuts that work anywhere in the window. Keys inside a panel, such as arrows,
 | Keep keys open in a slot | Stays open and follows focus. | A key combination; ⇧F1 | Shortcut field |
 | **Views and slots** |  | | |
 | Switch view | Also creates, renames and deletes views. | A key combination; ⌘⌥V | Shortcut field |
+| What a panel follows | For an inspector or a conversation. | A key combination; ⌘⌥P | Shortcut field |
 | Layout menu | Split, span, resize or remove the slot. | A key combination; ⌘⌥L | Shortcut field |
 | Choose this slot’s panel | A collection, the inspector, a conversation and more. | A key combination; ⌘P | Shortcut field |
 | Move between slots | With any arrow. | Keys held with an arrow; ⌘⌥ arrows | Shortcut field |

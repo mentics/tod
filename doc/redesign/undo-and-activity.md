@@ -8,7 +8,7 @@ One record of actions drives undo, redo, and the activity trail. Everything is s
 
 | Kind | Examples |
 |---|---|
-| Undoable | Splitting, resizing, spanning, or removing a slot; setting its panel; creating, renaming, or deleting a view; collection criteria; marks; item edits, tags, links, and decisions; workflows; settings |
+| Undoable | Splitting, resizing, spanning, or removing a slot; setting its panel or what it follows; creating, renaming, or deleting a view; collection criteria; marks; item edits, tags, links, and decisions; workflows; settings |
 | Recorded, not undoable | Effects that have left tod, such as a message sent to an agent, a comment posted, or a pull request merged. Activity says so, and offers a compensating action where one exists |
 | Navigation | Cursor, focus, scroll, and which view is open. Kept across restarts, never a step in undo |
 
