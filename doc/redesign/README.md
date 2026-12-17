@@ -9,6 +9,7 @@ Working requirements for the redesign. The workspace should let a user define th
 | [Workbench](workbench.md) | Shared panels, queries, keyboard behavior, and chat |
 | [Lifecycle workflows](lifecycles.md) | Workflow authoring, typed gate conditions, execution, and self-improvement |
 | [Collection panel](collection-panel.md) | Collection config, inline chips, autosave, configurable row display, and collection pane interactions |
+| [Supervising many tasks](supervision.md) | The Shepherd and Resolve blockers panels, and when a draft is ready for the user |
 | [Self-improvement](self-improvement.md) | Lessons, analysis, process changes, metrics, and alerts |
 | [Undo, saving, and activity](undo-and-activity.md) | Undo and redo of every action, automatic saving, the activity list, and never blocking the UI |
 | [Settings](settings.md) | Every setting, how they are grouped, and the control each one uses |

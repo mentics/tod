@@ -25,6 +25,7 @@ A row shows each fact once. Type and status are icons in the row's icon area, wi
 | Failed | cross in a circle | red |
 | Blocked | circle with a slash | red |
 | Limited | hourglass | orange |
+| Stalled (an agent could go on, and none is) | exclamation in a broken circle | amber |
 
 A task's type icon is a dashed rounded square, never a checkbox. An item with a conversation shows a bubble: outlined when seen, with a spinner while the agent takes a turn, and filled when the agent has finished a turn the user has not seen.
 
@@ -68,7 +69,7 @@ The collection's chip count and item count belong to the whole collection, so th
   - A change that widens scope, such as a tag that brings an obligation, is always suggested, never recorded directly.
 - **Arrangement chips.** Criteria chips are solid. Show, Sort, Group, and Nest chips are dashed, appear at most once each, and come after the criteria in that order.
 - **Show the target.** Every contextual command and conversation names its target ("Pause runner · Fix sync retries", "About Exercise the query bar").
-- **Counts are links.** A count in the status bar ("3 need your decision", "2 agents working") opens the collection behind it. **Open** — the agents count should lead to an agents view: each agent's model, session, cost and running time, with navigation to the agent and its items. The mockup only opens the items agents are working on.
+- **Counts are links.** A count in the status bar ("3 tasks need you", "2 agents working") opens the panel or collection behind it. **Open** — the agents count should lead to an agents view: each agent's model, session, cost and running time, with navigation to the agent and its items. The mockup only opens the items agents are working on.
 - **Keys reference follows focus.** F1 shows only the keys that would do something where focus is now (rows, chips, chip editor, composer, palette, a number field…), plus a short Anywhere group; never keys for another context. The context is where focus was before the reference opened, so the popup lists no keys for itself; its own close (Esc) is a control in its header. ⇧F1 keeps it open as a Keys slot that updates as focus moves; the slot never takes focus itself.
 - **Key hints never move layout.** A key that works only in the focused slot (1, 2 on a decision) shows as a chip floating over its control's corner, only while it works. Anything that comes and goes with focus is an overlay, so focusing a slot changes no size or wrapping.
 - **The palette opens from a button, not a field.** The title bar shows a Search button with a magnifier and ⌘K. It never looks like a text box, since typing happens in the palette.

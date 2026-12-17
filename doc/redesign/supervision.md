@@ -1,0 +1,92 @@
+# Supervising many tasks
+
+Two panels for running many tasks at once. The **Shepherd** gets stalled tasks moving again. **Resolve blockers** takes the user through what only they can do. They replace running the [`shepherd-manager`](../../.agents/skills/shepherd-manager/SKILL.md) and [`resolve-blockers`](../../.agents/skills/resolve-blockers/SKILL.md) skills by hand.
+
+Each takes its tasks from a [collection](collection-panel.md), chosen in its title bar. The collection sets the scope; the panel then takes only the tasks that qualify.
+
+**Open** — They are panels of their own for now. Once collections and conversations can show the same things, they may become saved views of those.
+
+## CON-SUPERVISE-01 · A task waits in one place
+
+| Situation | Where |
+|---|---|
+| An agent could do the next step, and nothing is working on it: **Stalled** | Shepherd |
+| Only the user can do the next step | Resolve blockers |
+| An agent is working, or someone else's turn (a reviewer, a merge, a release) | Neither |
+
+**Stalled** is a task status, so any collection can filter on it. It is worked out from who is next and whether anything is working now, never set by hand.
+
+**Acceptance** — No task is stalled and waiting for the user at once. A task leaves one panel in the same moment it enters the other.
+
+## CON-DRAFT-READY-01 · A draft reaches the user only when it is ready
+
+A pull request draft is ready when all of these hold. Until then it is agent work, and stalled if no agent is on it.
+
+- All required checks pass.
+- No review comment is open, from a bot or a person.
+- Each review bot's score for the latest commit is at least the [lowest passing score](settings.md#pull-requests).
+- tod's own review of the latest commit has nothing left to fix, where that review is on.
+- The branch is up to date with its base.
+- Every task it depends on is released.
+
+tod's draft phase decides this, not either panel, so every view agrees. A new commit, comment, or failed check makes the draft not ready again. The inspector lists each condition with its current value.
+
+**Acceptance** — Break any one condition on a ready draft. It leaves Resolve blockers, and the inspector names what is missing.
+
+## REQ-SHEPHERD-01 · See and steer the shepherd
+
+**Start** runs the shepherd on the stalled tasks. It picks up new ones as they appear, until **Pause** or **Stop**. Pausing lets each task finish its current step.
+
+| Group | Tasks in it | Each row adds |
+|---|---|---|
+| Being shepherded | A shepherd has it | What is happening now, which shepherd, how long |
+| Up next | Waiting for a free place, in order | Why it stalled, how long ago |
+| Moving again | Working or waiting normally | What it is doing, when the shepherd looks again |
+| Waiting for a fix to tod | tod itself is the cause | |
+| Handed to you | Now in Resolve blockers | What is needed |
+| Left to you | The user told the shepherd to leave it alone | |
+| Finished | Done during this run | |
+| Fixes to tod | Causes in tod, each with the tasks it holds up | Being fixed, being checked, goes in at the next restart, in use |
+
+- A task stays with the shepherd until it finishes, is handed over, or is left to the user, even after it stops matching the collection.
+- Each row has one status icon. Selecting a row shows the task in the inspector: why it stalled, every step so far with its time, and what comes next.
+- The user can do a task next, leave one to themself, or give it back. These, and Start, Pause, and Stop, can be [undone](undo-and-activity.md).
+- The panel also shows how long the run has lasted, how many tasks got moving, and what they spent. [Limits are in Settings](settings.md#shepherding).
+
+**Acceptance** — Start with three stalled tasks and watch each go from Up next to Being shepherded to its result without touching the panel. At any moment, name what each shepherd is doing.
+
+**WORK-SHEPHERD-STEPS** — The skill's ledger knows which shepherd has which task, why, and the result, but not the step it is on. Shepherds need to record each step as they start it, for the rows and the inspector.
+
+**Open** — The skill covers every unfinished task in its scope, not only stalled ones, so it can catch a task before it stalls. The panel starts from stalled tasks.
+
+## REQ-BLOCKERS-01 · Clear what waits for me, one task at a time
+
+A queue on the left, one brief on the right. In a narrow slot the queue moves to the top. Resolving one goes on to the next. **Skip** changes nothing and moves it to **Skipped for now**.
+
+**A decision** shows, in this order:
+
+1. The question and its numbered options. Each says what it changes and what follows. One is recommended, with the reason. The user can also answer in their own words.
+2. A diagram of what is behind the question, with real values and the failing part marked.
+3. The requirements it touches, what was found, and what else it affects.
+
+**A draft** shows what changed, then any warnings, then a diagram of changed, affected, and unchanged parts. Selecting a part shows why it matters and its code. Below is why the draft is ready. The user either chooses a reviewer and a priority and marks it ready, or sends it back with a note.
+
+- An agent writes each brief when the task arrives. The user can act before it is finished.
+- If an agent may be able to clear the blocker, it tries first. The task shows under **An agent is trying first** and reaches the user only if that fails.
+- A draft appears as **Look it over** in the inspector and in conversations, which opens its brief. Any other decision can be answered wherever it appears.
+- **Discuss** opens a conversation about the task.
+- Answers and skips can be undone. Marking a draft ready can't, because the reviewer has been asked.
+
+**Acceptance** — From the keyboard, answer a decision, skip one, send a draft back with a note, and mark another ready with a reviewer, without opening GitHub or the task.
+
+## Keys
+
+| Panel | Keys |
+|---|---|
+| Both | ↑↓ move |
+| Shepherd | Enter opens the inspector, P starts, pauses, or resumes, F does the task next, L leaves it to me or gives it back, ←→ close or open a group |
+| Resolve blockers, any | N skips, D discusses, Space scrolls the brief |
+| Resolve blockers, a decision | 1–9 answer, Enter writes an answer |
+| Resolve blockers, a draft | 1 marks ready, 2 sends back, R reviewer, P priority, ←→ choose a part of the diagram |
+
+The status bar's counts ("3 tasks need you", "3 being shepherded") open the two panels.

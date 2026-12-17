@@ -9,7 +9,9 @@ Start with a collection panel, an item inspector, and a conversation panel. Add,
 | Collection pane | Browse and mark items. Show the scope of a bulk action before it runs |
 | Inspector | Show the selected item's relevant fields, relationships, effective obligations, history, and actions |
 | Conversation panel | Talk to an agent with a visible target and render structured results alongside a short reply |
-| Attention queue | Move through human decisions, failed or blocked work, and metric alerts |
+| [Shepherd](supervision.md#req-shepherd-01--see-and-steer-the-shepherd) | Get stalled tasks moving again, and show it live |
+| [Resolve blockers](supervision.md#req-blockers-01--clear-what-waits-for-me-one-task-at-a-time) | Move through decisions and ready drafts, one brief at a time |
+| Attention queue | Move through failed or blocked work and metric alerts |
 | Activity and changes | Trace agent and user actions, inspect evidence, and reverse eligible changes |
 
 Every component follows [CON-KEYBOARD-01](product-definitions.md#con-keyboard-01--operate-every-component-by-keyboard). A command behaves consistently whether invoked from the palette, a menu, or a shortcut. Marked rows and the cursor are distinct. A chat draft stays on its original target while the user browses elsewhere.
