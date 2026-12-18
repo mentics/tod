@@ -13,7 +13,7 @@ tod-cli --data-root <DATA_ROOT> shepherd disable
 tod-cli --data-root <DATA_ROOT> shepherd pause
 tod-cli --data-root <DATA_ROOT> shepherd resume
 tod-cli --data-root <DATA_ROOT> shepherd limits [--slots <N>] [--day-limit <DOLLARS>]
-tod-cli --data-root <DATA_ROOT> shepherd source <COLLECTION> | --every
+tod-cli --data-root <DATA_ROOT> shepherd source <COLLECTION> | --all
 tod-cli --data-root <DATA_ROOT> shepherd next <NODE>
 tod-cli --data-root <DATA_ROOT> shepherd not-next <NODE>
 tod-cli --data-root <DATA_ROOT> shepherd leave <NODE>
@@ -26,7 +26,7 @@ tod-cli --data-root <DATA_ROOT> shepherd diagnosis <NODE> --cause <TEXT> [--sugg
 - `limits`: how many tasks it moves at once (1-12) and what a task may spend
   in a day (1-1000 dollars) before it comes to the user.
 - `source`: take tasks only from one of the user's saved collections, by id,
-  or from every stalled task (`--every`).
+  or from every stalled task (`--all`).
 - `show`: one task's group, why it stalled, and every step so far.
 - `next` puts a task Up next first and `not-next` undoes it; `leave` leaves it to the user; `give-back`
   returns a left task to the Shepherd.

@@ -20,7 +20,7 @@ COMMANDS:
     pause
     resume
     limits     [--slots <N>] [--day-limit <DOLLARS>]
-    source     <COLLECTION> | --every
+    source     <COLLECTION> | --all
     next       <NODE>
     not-next   <NODE>
     leave      <NODE>
@@ -34,7 +34,7 @@ task's steps. `limits` sets how many tasks it moves at once (1-12, default 3)
 and what a task may spend in a day before it comes to you (1-1000 dollars,
 default 40). `source` takes tasks only from a saved collection (by id: the
 app's collections, listed when none is given), or from every stalled task
-with `--every`. `next` moves a task Up next to the front and `not-next` undoes it,
+with `--all`. `next` moves a task Up next to the front and `not-next` undoes it,
 `leave` leaves a task to you (the Shepherd never touches it), and `give-back`
 returns it. `diagnosis` is the Shepherd's diagnosis session's: why the task
 stalled again, before it is handed to you. Every other command but `status` and
@@ -106,14 +106,14 @@ pub fn run(inv: Invocation, env: Env) -> anyhow::Result<String> {
                         at: now,
                     }
                 }
-                "source" => match (args.positional.first(), args.has("--every")) {
+                "source" => match (args.positional.first(), args.has("--all")) {
                     (Some(id), false) => Op::Source { collection: Some(id.clone()), at: now },
                     (None, true) => Op::Source { collection: None, at: now },
                     _ => {
                         let saved = inv.client().read(|conn| tod_store::saved_views::collections(conn))?;
                         let ids: Vec<String> = saved.iter().map(|c| format!("{} ({})", c.id, c.name)).collect();
                         anyhow::bail!(
-                            "usage: tod-cli shepherd source <COLLECTION> | --every\nsaved collections: {}",
+                            "usage: tod-cli shepherd source <COLLECTION> | --all\nsaved collections: {}",
                             if ids.is_empty() { "none".to_string() } else { ids.join(", ") }
                         );
                     }
