@@ -8,6 +8,20 @@ Tod opens into a window of user-configured slots. The shell owns layout, keyboar
 - A **panel** shows content such as a named collection configuration, agent activity, or notes. A configuration can appear in several slots or windows, with independent selection, scroll position, and other local interaction state.
 - A **view** is a named layout for one window. It stores the split arrangement, sizes, panel assignments, and [what each panel follows](#req-follow-01--choose-what-a-panel-follows). Each window can load any saved view. Every change to it saves automatically ([REQ-SAVE-01](../redesign/undo-and-activity.md#req-save-01--save-every-action-automatically)).
 
+What each level holds:
+
+| Level | Holds | Saved in |
+|---|---|---|
+| **Data root** | Every view and saved collection. Every window on the same data root reads and writes the same ones, so a change in one window shows in the others | `tod.db` |
+| **View** | A name and a layout: the slots | The data root |
+| **Slot** | Its place and size in the split arrangement, and one panel: the panel's type and that panel's configuration | The view |
+| **Panel configuration** | What this panel shows and how, for this slot only: for a collection panel, which saved collection and its column widths; for an inspector or a conversation, what it follows; for Resolve blockers, its source collection | The slot |
+| **Saved collection** | The query only: criteria, the fields shown and their order, sort and group. No layout | The data root |
+
+So layout (sizes, column widths, what a panel follows) is never stored in a saved collection, and two slots that show the same saved collection keep their own widths, selection and scroll.
+
+A window shows one view at a time and can switch to any. A window's local interaction state (focus, selection, scroll, an unsent message) is not saved.
+
 The starter view in the mockup is an example configuration. Every slot follows the same rules.
 
 The title bar starts with the view picker (Command-Option-V). It names the open view and lists them all, with **New View…**, **Rename View…**, and **Delete View**. **New View…** takes a name and starts empty or as a copy of any existing view. There are no screen tabs. A gear opens Settings (Command-comma), which covers the view until closed and holds the lifecycle workflows.
@@ -52,7 +66,7 @@ An inspector or a conversation shows one item. The panel that shows the item cho
 
 ## Windows and overlays
 
-**New Window** starts with one empty slot. **Pop Out Panel** opens a window with the source panel's configuration, leaving the source assignment intact. The new window can be split, edited, and saved like any other window. Window switching follows platform conventions. Today a window other than the first keeps its arrangement only while open (saved views are one set for the app); a toast says so. Whole-session restoration is a separate decision.
+**New Window** starts with one empty slot. **Pop Out Panel** opens a window with the source panel's configuration, leaving the source assignment intact. The new window can be split, edited, and saved like any other window: it shows a view, and every window on the data root saves into the same views. Window switching follows platform conventions. Whole-session restoration (which windows were open) is a separate decision.
 
 The palette, pickers, and confirmations return focus predictably when dismissed. Toasts briefly acknowledge completed actions without taking keyboard focus. Errors that require a response stay visible until acted on or dismissed.
 
