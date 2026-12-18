@@ -139,6 +139,12 @@ pub enum YouReason {
     Stopped { reason: String },
     /// The user paused the runner.
     Paused,
+    /// A pull request draft meets every ready criterion: nothing is left for
+    /// an agent, every check is clear, every bot is satisfied and every
+    /// prerequisite is released. What `pr_draft` records once its automatic
+    /// work is done (`autopilot::github_wait::check_ready_for_review`): only
+    /// the user marks it ready and asks a reviewer. `detail` is the wait's.
+    DraftReady { detail: Option<String> },
     /// Work remains and nothing is running, asked, or waited on.
     NotStarted,
 }
@@ -150,7 +156,7 @@ impl YouReason {
         match self {
             YouReason::Failed { .. } | YouReason::Stopped { .. } => true,
             YouReason::Request { ended, .. } | YouReason::Permission { ended, .. } => ended.is_some(),
-            YouReason::Paused | YouReason::NotStarted => false,
+            YouReason::Paused | YouReason::NotStarted | YouReason::DraftReady { .. } => false,
         }
     }
 }
@@ -238,6 +244,14 @@ pub fn review_spec_reviewers(spec: &str) -> Option<&str> {
     spec.split_once(":review:").map(|(_, who)| who).filter(|who| !who.is_empty())
 }
 
+/// The wait `pr_draft` records once only the user is left: mark the draft
+/// ready, or put a reviewer on the pull request
+/// (`autopilot::github_wait::check_ready_for_review`).
+pub fn is_draft_ready_spec(spec: &str) -> bool {
+    let spec = tod_store::waits::normalize_spec(spec);
+    spec.starts_with("github:pr:") && (spec.ends_with(":ready_for_review") || spec.ends_with(":review_requested"))
+}
+
 impl WaitKind {
     /// The kind of an `event` wait from its `match_spec`
     /// (`autopilot::github_wait`, `autopilot::babysit`).
@@ -248,6 +262,10 @@ impl WaitKind {
             Self::Release
         } else if spec.starts_with("github:pr:") && (spec.contains(":bot-review:") || spec.ends_with(":bot-review")) {
             Self::BotReview
+        } else if is_draft_ready_spec(spec) {
+            // The user's turn ([`YouReason::DraftReady`]), shown this way only
+            // while a prerequisite holds it back.
+            Self::Other
         } else if is_review_spec(spec) {
             // Before checks and merge: a reviewer's name ends the spec.
             Self::HumanReview
@@ -1041,6 +1059,21 @@ fn actor_for(facts: &Facts<'_>) -> (NextActor, i64) {
             wait.due_at,
         );
     }
+    // A draft that meets every ready criterion is the user's turn, unless a
+    // prerequisite still holds it back, or a failing look at GitHub means its
+    // readiness is not known now.
+    if let Some(wait) = waits.iter().copied().find(|w| is_draft_ready_spec(&w.match_spec))
+        && waits.iter().all(|w| w.last_error.is_none())
+        && crate::node_block::pending_detail(facts.blocked).is_none()
+    {
+        return (
+            NextActor::You {
+                why: YouReason::DraftReady { detail: wait.detail.clone().filter(|d| !d.trim().is_empty()) },
+                since: wait.created_at,
+            },
+            wait.created_at,
+        );
+    }
     // A failing look shows before the waits that are fine: it is the news.
     if let Some(wait) = waits.iter().copied().find(|w| w.last_error.is_some()).or(waits.first().copied()) {
         return (NextActor::Others { wait: external_wait(wait) }, 0);
@@ -1539,6 +1572,17 @@ mod tests {
         c.run_state = Some(waiting_row());
         c.waits[0].last_error = Some("https://github.com/o/r/pull/1: pull request not found".into());
         assert!(matches!(standing(&c).actor, NextActor::You { why: YouReason::Failed { .. }, .. }));
+    }
+
+    #[test]
+    fn a_ready_draft_is_the_users_turn() {
+        let mut c = case("pr_draft");
+        c.waits = vec![wait("github:pr:1:ready_for_review", NOW + 600_000, NOW - 1_000)];
+        c.run_state = Some(waiting_row());
+        assert!(matches!(standing(&c).actor, NextActor::You { why: YouReason::DraftReady { .. }, .. }));
+        // So is an open pull request waiting for a reviewer.
+        c.waits = vec![wait("github:pr:1:review_requested", NOW + 600_000, NOW - 1_000)];
+        assert!(matches!(standing(&c).actor, NextActor::You { why: YouReason::DraftReady { .. }, .. }));
     }
 
     #[test]

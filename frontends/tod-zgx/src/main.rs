@@ -1,5 +1,9 @@
 mod chat;
+mod icons;
 mod collection;
+mod appearance;
+mod shell;
+mod theme;
 mod lifecycle;
 mod link;
 mod link_handler;
@@ -24,6 +28,7 @@ use std::{
 };
 use tod_palette::{Context, Effect, Palette, ResultRow};
 use workspace::Workspace;
+use zgx::text_layout::TextOverflow;
 use zgx::{
     compose::{NodeHandle, ViewHandle, prelude::*},
     input::{EventContext, EventPhase, InputEvent, Key, Modifiers, PointerButton},
@@ -31,13 +36,20 @@ use zgx::{
 };
 use zgx_desktop::{Application, ApplicationEvent, WindowContext, WindowOptions};
 
-const INK: u32 = 0xe9eef5;
-const MUTED: u32 = 0xa2afc1;
-const BACKGROUND: u32 = 0x111722;
-const PANEL: u32 = 0x1a2231;
-const LINE: u32 = 0x344257;
-const ACCENT: u32 = 0x284a6e;
-const ROW_HEIGHT: f32 = 44.;
+const COLLECTIONS: &str = collection::ID;
+use zgx::theme::{ColorToken, tok};
+
+// Panel colours are zgx theme tokens, so Settings › Appearance restyles them live.
+const INK: ColorToken = tok::TEXT_PRIMARY;
+const MUTED: ColorToken = tok::TEXT_SECONDARY;
+/// An inset field or card inside a panel.
+const BACKGROUND: ColorToken = tok::INPUT_BG;
+const PANEL: ColorToken = tok::SURFACE_RAISED;
+const LINE: ColorToken = tok::BORDER;
+/// The selected or active row.
+const ACCENT: ColorToken = tok::SELECTION_ITEM;
+const BLUE: ColorToken = tok::INFO;
+const ROW_HEIGHT: f32 = 40.;
 const HEADING_HEIGHT: f32 = 26.;
 const RESULTS_HEIGHT: f32 = 319.;
 
@@ -45,8 +57,6 @@ const RESULTS_HEIGHT: f32 = 319.;
 enum Surface {
     Workspace,
     Collections,
-    #[cfg(feature = "live")]
-    LinearCollections,
     Lifecycle,
     Workflows,
     WorkflowRun,
@@ -62,8 +72,6 @@ struct App {
     #[cfg(feature = "live")]
     chat_request: Rc<std::cell::Cell<u64>>,
     collections: Option<collection::Panels>,
-    #[cfg(feature = "live")]
-    linear_collections: Option<collection::linear::Panel>,
     lifecycle: lifecycle::Panel,
     workflow_editor: lifecycle_editor::Editor,
     workflow_runs: workflow_runs::Panel,
@@ -79,6 +87,9 @@ struct App {
     #[cfg(feature = "live")]
     outline: Option<collection::OutlinePanel>,
     surface: Signal<Surface>,
+    effects: Rc<RefCell<Vec<zgx::reactive::Effect>>>,
+    /// The window's shell, once mounted.
+    shell: Rc<RefCell<Option<shell::view::Shell>>>,
     palette: Signal<Option<Palette>>,
     open: Signal<bool>,
     draft: Signal<String>,
@@ -103,12 +114,6 @@ impl App {
             .collections
             .as_ref()
             .map_or_else(Vec::new, |panels| panels.search_items().collect());
-        #[cfg(feature = "live")]
-        let extra = if let Some(panel) = &self.linear_collections {
-            extra.into_iter().chain(panel.search_items()).collect()
-        } else {
-            extra
-        };
         let context = if self.surface.get() == Surface::Collections {
             self.collections.as_ref().map(|_| Context {
                 focused: Some(collection::ID.into()),
@@ -149,15 +154,6 @@ impl App {
     }
 
     fn show_collections(&self) {
-        #[cfg(feature = "live")]
-        if let Some(panel) = &self.linear_collections {
-            let entering = self.surface.get() != Surface::LinearCollections;
-            self.surface.set(Surface::LinearCollections);
-            if entering {
-                panel.show(self);
-            }
-            return;
-        }
         if let Some(panels) = &self.collections {
             self.surface.set(Surface::Collections);
             panels.focus();
@@ -202,6 +198,141 @@ impl App {
             }
         });
         true
+    }
+
+    /// Keep the shell showing what the app's surface and chat ask for.
+    fn attach_shell(&self, shell: &shell::view::Shell, cx: &mut WindowContext) {
+        *self.shell.borrow_mut() = Some(shell.clone());
+        let surface = self.surface.clone();
+        let follow = shell.clone();
+        let has_collection = self.collections.is_some() || {
+            #[cfg(feature = "live")]
+            {
+                self.outline.is_some()
+            }
+            #[cfg(not(feature = "live"))]
+            {
+                false
+            }
+        };
+        let first = std::cell::Cell::new(true);
+        let follow = shell.clone();
+        let panel_for = move |surface: Surface| match surface {
+            Surface::Workspace => Some(shell::layout::Panel::Tasks),
+            Surface::Lifecycle => Some(shell::layout::Panel::Lifecycle),
+            Surface::Workflows => Some(shell::layout::Panel::Workflows),
+            Surface::Collections if has_collection => Some(shell::layout::Panel::Collection(COLLECTIONS.into())),
+            _ => None,
+        };
+        let surface_effect = {
+            let surface = surface.clone();
+            cx.ui.runtime.effect(move || {
+                let current = surface.get();
+                // The starting surface is set from the saved view, below.
+                if first.replace(false) {
+                    return;
+                }
+                if let Some(panel) = panel_for(current) {
+                    follow.reveal(&panel);
+                }
+            })
+        };
+        // The focused slot's panel decides the surface, so the palette's context and the
+        // old `show_*` commands keep describing what the user is looking at.
+        let focus_shell = shell.clone();
+        let surface_of_focus = self.surface.clone();
+        let last = std::cell::RefCell::new(None::<shell::layout::Panel>);
+        let focus_effect = cx.ui.runtime.effect(move || {
+            let layout = focus_shell.state.with(|state| state.views.layout().clone());
+            let focused = layout.panel(layout.focus()).cloned();
+            if *last.borrow() == focused {
+                return;
+            }
+            last.replace(focused.clone());
+            let wanted = match focused {
+                Some(shell::layout::Panel::Tasks) => Surface::Workspace,
+                Some(shell::layout::Panel::Lifecycle) => Surface::Lifecycle,
+                Some(shell::layout::Panel::Workflows) => Surface::Workflows,
+                Some(shell::layout::Panel::Collection(_)) if has_collection => Surface::Collections,
+                _ => return,
+            };
+            let current = surface_of_focus.with_untracked(|surface| *surface);
+            let matches = panel_for(current) == panel_for(wanted);
+            if !matches {
+                surface_of_focus.set(wanted);
+            }
+        });
+        let visible = self.chat.visible_signal();
+        let follow = shell.clone();
+        let chat_effect = cx.ui.runtime.effect(move || {
+            if visible.get() {
+                follow.reveal(&shell::layout::Panel::Conversation);
+            }
+        });
+        self.effects.borrow_mut().extend([surface_effect, focus_effect, chat_effect]);
+    }
+
+    fn show_settings(&self) {
+        #[cfg(feature = "live")]
+        if self.backend.is_some() {
+            self.surface.set(Surface::Settings);
+            self.link_settings.refresh();
+            self.improvement_settings.load(self);
+            return;
+        }
+        self.workspace.update(|workspace| {
+            workspace.message = "Settings need a live workspace. Open one with --data-root.".into();
+        });
+    }
+
+    /// Keep the palette's items and the Tasks panel current as the data root
+    /// changes: reload the records on each change notice. A failure is shown
+    /// in the Tasks panel's message line, never dropped.
+    #[cfg(feature = "live")]
+    fn follow_data(&self) {
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+        let workspace = self.workspace.clone();
+        let lifecycle = self.lifecycle.clone();
+        let mut changes = backend.changes();
+        self.tasks.spawn(async move {
+            const FAILED: &str = "Could not refresh from the data. ";
+            while let Some(event) = changes.recv().await {
+                let result = match event {
+                    Ok(()) => backend
+                        .reload_records()
+                        .await
+                        .unwrap_or_else(|error| Err(format!("The reload worker failed. {error}"))),
+                    Err(error) => Err(error),
+                };
+                // The lifecycle panel's node, if one is open.
+                if let Some(node) = lifecycle.data.with(|data| data.node.clone())
+                    && result.is_ok()
+                {
+                    match backend.load_lifecycle(node).await {
+                        Ok(Ok(data)) => lifecycle.refresh(data),
+                        Ok(Err(error)) => {
+                            lifecycle.notice.set(error);
+                        }
+                        Err(error) => {
+                            lifecycle
+                                .notice
+                                .set(format!("Could not refresh lifecycle details. {error}"));
+                        }
+                    }
+                }
+                workspace.update(|workspace| match result {
+                    Ok(records) => {
+                        workspace.replace_records(records);
+                        if workspace.message.starts_with(FAILED) {
+                            workspace.message.clear();
+                        }
+                    }
+                    Err(error) => workspace.message = format!("{FAILED}{error}"),
+                });
+            }
+        });
     }
 
     fn show_workspace(&self) {
@@ -466,9 +597,13 @@ impl App {
         let Some(backend) = self.backend.clone() else { return };
         let surface = self.surface.clone();
         let panel = self.workflow_runs.clone();
+        let mut changes = backend.changes();
         self.tasks.spawn(async move {
-            loop {
-                zgx::timer::sleep(Duration::from_secs(3)).await;
+            while let Some(event) = changes.recv().await {
+                if let Err(error) = event {
+                    panel.notice.set(format!("Could not follow the run. {error}"));
+                    continue;
+                }
                 if surface.get() != Surface::WorkflowRun || !panel.follows_progress() {
                     continue;
                 }
@@ -604,26 +739,6 @@ impl App {
                     self.open.set(false);
                     self.surface.set(Surface::Collections);
                     panels.open_config();
-                    return;
-                }
-                _ => {}
-            }
-        }
-        #[cfg(feature = "live")]
-        if let Some(panel) = &self.linear_collections {
-            match &effect {
-                Effect::Open(id) if panel.open_saved(id, self) => return,
-                Effect::Run {
-                    command: "new-linear-collection",
-                    ..
-                } => {
-                    let mut workspace = self.workspace.get();
-                    workspace.record_use("new-linear-collection");
-                    self.save_frequency(&mut workspace);
-                    self.workspace.set(workspace);
-                    self.open.set(false);
-                    self.show_collections();
-                    panel.start_new();
                     return;
                 }
                 _ => {}
@@ -896,8 +1011,8 @@ fn control(label: impl Into<String>) -> View {
         .h(30.)
         .px(10.)
         .rounded(5.)
-        .bg(rgb(PANEL))
-        .hover(|style| style.bg(rgb(ACCENT)))
+        .bg(PANEL)
+        .hover(|style| style.bg(ACCENT))
         .child(text(label.into()))
 }
 
@@ -909,9 +1024,9 @@ fn result(app: &App, index: usize, row: ResultRow, active: bool) -> View {
         .h(ROW_HEIGHT)
         .w_full()
         .px(9.)
-        .rounded(5.)
-        .bg(rgb(if active { ACCENT } else { PANEL }))
-        .hover(|style| style.bg(rgb(ACCENT)))
+        .rounded(6.)
+        .reactive_style(move || if active { Styles::new().bg(ACCENT) } else { Styles::new() })
+        .hover(|style| style.bg(tok::HOVER))
         .child(
             zgx::compose::row()
                 .w_full()
@@ -921,10 +1036,10 @@ fn result(app: &App, index: usize, row: ResultRow, active: bool) -> View {
                     column()
                         .grow()
                         .min_w(0.)
-                        .child(text(row.title))
-                        .child(text(row.detail).text_size(11.).text_color(rgb(MUTED))),
+                        .child(text(row.title).text_size(13.).text_overflow(TextOverflow::Ellipsis))
+                        .child(text(row.detail).text_size(11.).text_color(MUTED).text_overflow(TextOverflow::Ellipsis)),
                 )
-                .child(text(row.kind).text_size(11.).text_color(rgb(MUTED))),
+                .child(text(row.kind).text_size(11.).text_color(MUTED)),
         )
         .on_click(move || {
             if let Some(palette) = click.current() {
@@ -952,7 +1067,7 @@ fn results(app: App) -> View {
                                 .h(HEADING_HEIGHT)
                                 .px(8.)
                                 .text_size(12.)
-                                .text_color(rgb(MUTED)),
+                                .text_color(MUTED),
                         );
                     } else {
                         list = list.child(div().h(HEADING_HEIGHT));
@@ -971,11 +1086,27 @@ fn results(app: App) -> View {
                     }
                 }
                 if palette.rows().is_empty() {
-                    list = list.child(text("No matches").p(10.).text_color(rgb(MUTED)));
+                    let empty = if palette.title().starts_with("Actions for") { "No actions for this item" } else { "No matches" };
+                    list = list.child(text(empty).p(10.).text_color(MUTED));
                 }
                 Some(list)
             },
         ))
+}
+
+/// Search tod opens over a dimmed window (`CommandPalette`).
+fn palette_backdrop(app: &App) -> View {
+    let open = app.open.clone();
+    div()
+        .id("palette-backdrop")
+        .absolute()
+        .top(0.)
+        .left(0.)
+        .right(0.)
+        .bottom(0.)
+        .bg(tok::BACKDROP)
+        .pointer_events(false)
+        .reactive_style(move || if open.get() { Styles::new() } else { Styles::new().hidden() })
 }
 
 fn palette_view(app: &App) -> View {
@@ -993,11 +1124,12 @@ fn palette_view(app: &App) -> View {
         .w(600.)
         .p(16.)
         .gap(8.)
-        .rounded(10.)
-        .bg(rgb(PANEL))
+        .rounded(12.)
+        .bg(tok::MENU_BG)
         .border(1.)
-        .border_color(rgb(LINE))
-        .text_color(rgb(INK))
+        .border_color(tok::BORDER_STRONG)
+        .text_color(INK)
+        .font_family("Geist")
         .dismiss_on_backdrop(false)
         .on_event(move |event| keys.palette_key(event))
         .child(
@@ -1027,9 +1159,9 @@ fn palette_view(app: &App) -> View {
                 .h(36.)
                 .px(8.)
                 .rounded(5.)
-                .bg(rgb(BACKGROUND))
+                .bg(BACKGROUND)
                 .border(1.)
-                .border_color(rgb(LINE))
+                .border_color(LINE)
                 .placeholder("Search commands, items, and collections")
                 .active_descendant(move || {
                     active
@@ -1058,7 +1190,7 @@ fn palette_view(app: &App) -> View {
         .child(
             text_signal(move || error.get())
                 .text_size(12.)
-                .text_color(rgb(0xffb3a5)),
+                .text_color(zgx::theme::tok::DANGER),
         )
         .child(
             row()
@@ -1068,7 +1200,7 @@ fn palette_view(app: &App) -> View {
                     text("↑ ↓ Move   ·   Option/Alt ↑ ↓ Section   ·   Enter Open or run")
                         .grow()
                         .text_size(12.)
-                        .text_color(rgb(MUTED)),
+                        .text_color(MUTED),
                 )
                 .child(switch_or_none(
                     move || {
@@ -1133,7 +1265,7 @@ fn task_list(app: &App) -> View {
                                         text(group.clone())
                                             .p(5.)
                                             .text_size(12.)
-                                            .text_color(rgb(MUTED)),
+                                            .text_color(MUTED),
                                     );
                                 }
                                 last_group = record.item.scope;
@@ -1153,7 +1285,7 @@ fn task_list(app: &App) -> View {
                                 .w_full()
                                 .items_center()
                                 .rounded(5.)
-                                .bg(rgb(if active { ACCENT } else { PANEL }))
+                                .bg(if active { ACCENT } else { PANEL })
                                 .on_event(move |event| {
                                     if event.phase != EventPhase::Bubble
                                         && matches!(
@@ -1191,7 +1323,7 @@ fn task_list(app: &App) -> View {
                                         .child(text(record.item.title))
                                         .on_click(move || open.open_item(open_id.clone())),
                                 )
-                                .child(text(record.status).text_size(12.).text_color(rgb(MUTED)));
+                                .child(text(record.status).text_size(12.).text_color(MUTED));
                             if active && workspace.is_live() {
                                 row = row.on_mount(|node| {
                                     let later = node.clone();
@@ -1223,7 +1355,7 @@ fn workspace_view(app: &App) -> View {
                 return chips.child(
                     control("All tasks")
                         .id("all-live-tasks")
-                        .bg(rgb(if workspace.collection.is_empty() { ACCENT } else { PANEL }))
+                        .bg(if workspace.collection.is_empty() { ACCENT } else { PANEL })
                         .on_click(move || {
                             app.workspace.update(Workspace::show_all_tasks);
                             app.focus_list();
@@ -1233,7 +1365,7 @@ fn workspace_view(app: &App) -> View {
             chips.children(workspace.collections().map(|record| {
                 let id = record.item.id.clone();
                 let app = chip_app.clone();
-                control(record.item.title.clone()).bg(rgb(if workspace.collection == id { ACCENT } else { PANEL }))
+                control(record.item.title.clone()).bg(if workspace.collection == id { ACCENT } else { PANEL })
                     .on_click(move || app.open_item(id.clone()))
             }))
         }))
@@ -1247,9 +1379,9 @@ fn workspace_view(app: &App) -> View {
                         (record.item.title.clone(), record.description.clone())
                     })
                 };
-                let mut detail = column().w(290.).p(14.).gap(8.).rounded(7.).bg(rgb(PANEL))
+                let mut detail = column().w(290.).p(14.).gap(8.).rounded(7.).bg(PANEL)
                     .child(text(title).text_size(20.).text_wrap(true))
-                    .child(text(body).text_wrap(true).text_color(rgb(MUTED)));
+                    .child(text(body).text_wrap(true).text_color(MUTED));
                 if let Some(record) = workspace.record(&workspace.detail)
                     && matches!(record.item.kind, tod_palette::Kind::Task | tod_palette::Kind::Node | tod_palette::Kind::ProductDefinition)
                 {
@@ -1261,6 +1393,45 @@ fn workspace_view(app: &App) -> View {
                 }
                 detail
             })))
+}
+
+/// Pages that cover the slots (below the title bar) while their surface shows.
+fn pages_layer(pages: View, surface: Signal<Surface>) -> View {
+    column()
+        .absolute()
+        .w_full()
+        .h_full()
+        .pt(theme::TITLEBAR_HEIGHT)
+        .bg(tok::BACKGROUND)
+        .child(pages)
+        .reactive_style(move || {
+            let page = match surface.get() {
+                Surface::WorkflowRun => true,
+                #[cfg(feature = "live")]
+                Surface::WorkflowActions | Surface::Settings => true,
+                _ => false,
+            };
+            if page { Styles::new() } else { Styles::new().hidden() }
+        })
+}
+
+fn message_bar(message: Signal<Workspace>) -> View {
+    switch_or_none(
+        move || message.with(|workspace| workspace.message.clone()),
+        |message, _| {
+            (!message.is_empty()).then(|| {
+                text(message)
+                    .absolute()
+                    .left(12.)
+                    .bottom(12.)
+                    .p(8.)
+                    .rounded(theme::RADIUS_MD)
+                    .bg(tok::MENU_BG)
+                    .text_color(tok::TEXT_SECONDARY)
+                    .text_wrap(true)
+            })
+        },
+    )
 }
 
 fn surface_style(active: &Signal<Surface>, surface: Surface) -> Styles {
@@ -1282,11 +1453,11 @@ fn surface_tabs(app: &App) -> View {
             control("Tasks")
                 .id("show-tasks")
                 .reactive_style(move || {
-                    Styles::new().bg(rgb(if active_tasks.get() == Surface::Workspace {
+                    Styles::new().bg(if active_tasks.get() == Surface::Workspace {
                         ACCENT
                     } else {
                         PANEL
-                    }))
+                    })
                 })
                 .on_click(move || tasks.show_workspace()),
         )
@@ -1296,9 +1467,7 @@ fn surface_tabs(app: &App) -> View {
                 .reactive_style(move || {
                     let active = active_collections.get();
                     let selected = active == Surface::Collections;
-                    #[cfg(feature = "live")]
-                    let selected = selected || active == Surface::LinearCollections;
-                    Styles::new().bg(rgb(if selected { ACCENT } else { PANEL }))
+                    Styles::new().bg(if selected { ACCENT } else { PANEL })
                 })
                 .on_click(move || collections.show_collections()),
         )
@@ -1309,26 +1478,19 @@ fn mount(
     chat: chat::Slot,
     workspace: Workspace,
     usage_path: Option<PathBuf>,
+    views_path: Option<PathBuf>,
     collection_data: Option<&collection::Data>,
     #[cfg(feature = "live")] backend: Option<live::Backend>,
-    #[cfg(feature = "live")] collection_state: Option<PathBuf>,
 ) -> (App, ViewHandle) {
     #[cfg(feature = "live")]
     let outline = (backend.is_some() && workspace.collections().next().is_some())
         .then(|| collection::OutlinePanel::new(cx));
-    #[cfg(feature = "live")]
-    let linear_collections = backend.as_ref().map(|backend| {
-        let path = collection_state.unwrap_or_else(|| backend.linear_collection_path());
-        collection::linear::Panel::new(cx, path)
-    });
     let app = App {
         chat,
         #[cfg(feature = "live")]
         chat_request: Default::default(),
         workspace: cx.ui.signal(workspace),
         collections: collection_data.map(|data| collection::Panels::new(cx, data)),
-        #[cfg(feature = "live")]
-        linear_collections,
         lifecycle: lifecycle::Panel::new(cx),
         workflow_editor: lifecycle_editor::Editor::new(cx),
         workflow_runs: workflow_runs::Panel::new(cx),
@@ -1344,6 +1506,8 @@ fn mount(
         #[cfg(feature = "live")]
         outline,
         surface: cx.ui.signal(Surface::Workspace),
+        effects: Default::default(),
+        shell: Default::default(),
         palette: cx.ui.signal(None),
         open: cx.ui.signal(false),
         draft: cx.ui.signal(String::new()),
@@ -1359,6 +1523,8 @@ fn mount(
         tasks: cx.tasks.clone(),
     };
     #[cfg(feature = "live")]
+    app.follow_data();
+    #[cfg(feature = "live")]
     app.follow_workflow_run();
     app.workflow_editor
         .set_starter(tod_core::lifecycle::workflow::builtin::review_workflow());
@@ -1373,56 +1539,45 @@ fn mount(
     let tasks_screen = app.surface.clone();
     let lifecycle_screen = app.surface.clone();
     let lifecycle_tab = app.clone();
-    let mut screens = overlay()
-        .grow()
-        .min_w(0.)
-        .min_h(0.)
-        .child(
-            workspace_view(&app)
-                .reactive_style(move || surface_style(&tasks_screen, Surface::Workspace)),
-        )
-        .child(
-            app.lifecycle
-                .view(&app)
-                .reactive_style(move || surface_style(&lifecycle_screen, Surface::Lifecycle)),
-        )
-        .child(
-            app.workflow_editor
-                .view(move |event| workflow_actions.workflow_event(event))
-                .reactive_style(move || surface_style(&workflow_surface, Surface::Workflows)),
-        )
-        .child(
-            app.workflow_runs
-                .view(&app)
-                .reactive_style(move || surface_style(&run_surface, Surface::WorkflowRun)),
-        );
+    let page_surface = |app: &App, surface: Surface, view: View| {
+        let active = app.surface.clone();
+        view.reactive_style(move || surface_style(&active, surface))
+    };
+    // Panels the shell positions in slots; each is mounted once.
+    let mut hosted: Vec<shell::view::Hosted> = Vec::new();
+    // Full-window pages that cover the slots while their surface is shown.
+    let mut pages = overlay().w_full().grow().min_h(0.);
+    hosted.push(shell::view::Hosted {
+        panel: shell::layout::Panel::Tasks,
+        title: "Tasks".into(),
+        body: shell::view::Body::Once(workspace_view(&app)),
+    });
+    hosted.push(shell::view::Hosted {
+        panel: shell::layout::Panel::Lifecycle,
+        title: "Lifecycle".into(),
+        body: shell::view::Body::Once(app.lifecycle.view(&app)),
+    });
+    hosted.push(shell::view::Hosted {
+        panel: shell::layout::Panel::Workflows,
+        title: "Workflows".into(),
+        body: shell::view::Body::Once(app.workflow_editor.view(move |event| workflow_actions.workflow_event(event))),
+    });
+    let workflow_run = page_surface(&app, Surface::WorkflowRun, app.workflow_runs.view(&app));
+    pages = pages.child(workflow_run);
+    let _ = (&workflow_surface, &run_surface, &tasks_screen, &lifecycle_screen, &lifecycle_tab, &workflow_tab);
     #[cfg(feature = "live")]
     {
-        if let Some(linear) = &app.linear_collections {
-            let active = app.surface.clone();
-            screens = screens.child(
-                linear
-                    .view(&app)
-                    .reactive_style(move || surface_style(&active, Surface::LinearCollections)),
-            );
-        }
         let actions = app.clone();
         let back = app.clone();
-        let active = app.surface.clone();
-        screens = screens.child(
-            app.workflow_assets
-                .view(
-                    move |action| actions.workflow_assets_command(action),
-                    move || {
-                        back.surface.set(Surface::Workflows);
-                    },
-                )
-                .reactive_style(move || surface_style(&active, Surface::WorkflowActions)),
+        let assets = app.workflow_assets.view(
+            move |action| actions.workflow_assets_command(action),
+            move || {
+                back.surface.set(Surface::Workflows);
+            },
         );
+        pages = pages.child(page_surface(&app, Surface::WorkflowActions, assets));
     }
     {
-        let active = app.surface.clone();
-        #[cfg_attr(not(feature = "live"), allow(unused_mut))]
         let mut settings = column()
             .id("settings")
             .w_full()
@@ -1436,12 +1591,8 @@ fn mount(
                 column().w_full().grow().min_h(0.).child(app.improvement_settings.view(&app)),
             );
         }
-        screens = screens.child(settings.reactive_style(move || surface_style(&active, Surface::Settings)));
+        pages = pages.child(page_surface(&app, Surface::Settings, settings.into()));
     }
-    let mut header = row()
-        .items_center()
-        .gap(10.)
-        .child(text("tod").text_size(23.));
     #[cfg(feature = "live")]
     let live_screen = app.outline.as_ref().map(|outline| {
         let focused = outline.clone();
@@ -1459,85 +1610,159 @@ fn mount(
     });
     #[cfg(not(feature = "live"))]
     let live_screen: Option<View> = None;
-    let collection_screen = app
-        .collections
-        .as_ref()
-        .map(|panels| panels.view(cx))
-        .or(live_screen);
-    if let Some(collection_screen) = collection_screen {
-        let collections_screen = app.surface.clone();
-        screens = screens.child(
-            collection_screen
-                .reactive_style(move || surface_style(&collections_screen, Surface::Collections)),
-        );
+    // Collections and inspectors have their own state in each slot (REQ-FOLLOW-01).
+    let has_collection = app.collections.is_some() || live_screen.is_some();
+    if let Some(panels) = &app.collections {
+        let panes = panels.clone();
+        hosted.push(shell::view::Hosted {
+            panel: shell::layout::Panel::Collection(COLLECTIONS.into()),
+            title: "Collection".into(),
+            body: shell::view::Body::PerSlot(Rc::new(move |slot| panes.pane_view(slot))),
+        });
+        let inspectors = panels.clone();
+        hosted.push(shell::view::Hosted {
+            panel: shell::layout::Panel::Inspector,
+            title: "Inspector".into(),
+            body: shell::view::Body::PerSlot(Rc::new(move |slot| inspectors.inspector_view(slot))),
+        });
+        let discuss = app.clone();
+        panels.set_discuss(Rc::new(move |id| discuss.open_chat(id)));
+        match app.backend.clone() {
+            Some(backend) => {
+                let (load, ready, back) = (backend.clone(), backend.clone(), backend);
+                panels.set_drafts(collection::draft::Drafts {
+                    load: Rc::new(move |task| collection::draft::joined(load.load_draft(task))),
+                    mark_ready: Rc::new(move |task, reviewer, priority| {
+                        collection::draft::joined(ready.mark_draft_ready(task, reviewer, priority))
+                    }),
+                    send_back: Rc::new(move |task, note| collection::draft::joined(back.send_draft_back(task, note))),
+                });
+            }
+            None => panels.use_fixture_drafts(),
+        }
+        match app.backend.clone() {
+            Some(backend) => {
+                let (load, act) = (backend.clone(), backend);
+                panels.set_shepherd(collection::shepherd::ShepherdOps {
+                    load: Rc::new(move || collection::draft::joined(load.load_shepherd())),
+                    act: Rc::new(move |op| collection::draft::joined(act.shepherd_act(op))),
+                });
+            }
+            None => panels.use_fixture_shepherd(),
+        }
+        let shepherds = panels.clone();
+        hosted.push(shell::view::Hosted {
+            panel: shell::layout::Panel::Shepherd,
+            title: "Shepherd".into(),
+            body: shell::view::Body::PerSlot(Rc::new(move |slot| shepherds.shepherd_view(slot))),
+        });
+        let blockers = panels.clone();
+        hosted.push(shell::view::Hosted {
+            panel: shell::layout::Panel::Blockers,
+            title: "Resolve blockers".into(),
+            body: shell::view::Body::PerSlot(Rc::new(move |slot| blockers.blockers_view(slot))),
+        });
+    } else if let Some(live_screen) = live_screen {
+        hosted.push(shell::view::Hosted {
+            panel: shell::layout::Panel::Collection(COLLECTIONS.into()),
+            title: "Collections".into(),
+            body: shell::view::Body::Once(overlay().w_full().h_full().child(live_screen)),
+        });
     }
-    #[cfg(feature = "live")]
-    let has_collection_screen =
-        app.collections.is_some() || app.outline.is_some() || app.linear_collections.is_some();
-    #[cfg(not(feature = "live"))]
-    let has_collection_screen = app.collections.is_some();
-    if has_collection_screen {
-        header = header.child(surface_tabs(&app));
+    let has_inspector = app.collections.is_some();
+    hosted.push(shell::view::Hosted {
+        panel: shell::layout::Panel::Conversation,
+        title: "Conversation".into(),
+        body: shell::view::Body::Once(app.chat.view()),
+    });
+    let available: Vec<(shell::layout::Panel, String)> =
+        hosted.iter().map(|host| (host.panel.clone(), host.title.clone())).collect();
+    // Without a views file (the smoke test) the view holds two pairs to check.
+    let smoke_layout = views_path.is_none();
+    let starter = if smoke_layout && has_inspector {
+        smoke_starter()
+    } else if has_inspector {
+        shell::layout::Layout::starter(COLLECTIONS)
+    } else if has_collection {
+        shell::layout::Layout::pair(COLLECTIONS)
     } else {
-        let tasks = app.clone();
-        header = header.child(
-            control("Tasks")
-                .id("show-tasks")
-                .on_click(move || tasks.show_workspace()),
-        );
+        shell::layout::Layout::from_parts(
+            shell::layout::Node::Split {
+                axis: shell::layout::Axis::Horizontal,
+                ratio: 0.6,
+                a: Box::new(shell::layout::Node::Slot(0)),
+                b: Box::new(shell::layout::Node::Slot(1)),
+            },
+            vec![
+                (0, Some(shell::layout::Panel::Tasks)),
+                (1, Some(shell::layout::Panel::Conversation)),
+            ],
+            0,
+        )
+    };
+    let mut views = match &views_path {
+        Some(path) => shell::views::Views::open(path, starter)
+            .unwrap_or_else(|error| {
+                app.error.set(format!("Could not open saved views. {error}"));
+                shell::views::Views::new(shell::layout::Layout::empty())
+            }),
+        None => shell::views::Views::new(starter),
+    };
+    // The two supervision views (`doc/redesign/supervision.md`), each offered once.
+    if views_path.is_some() && has_inspector {
+        let followed = |name: &str, panel| shell::views::SavedView {
+            name: name.into(),
+            layout: shell::layout::Layout::followed(panel),
+        };
+        if let Err(error) = views.offer(vec![
+            followed("Resolve blockers", shell::layout::Panel::Blockers),
+            followed("Shepherding", shell::layout::Panel::Shepherd),
+        ]) {
+            app.error.set(format!("Could not save the starter views. {error}"));
+        }
     }
-    let active = app.surface.clone();
-    header = header.child(
-        control("Lifecycle")
-            .id("show-lifecycle")
-            .reactive_style(move || {
-                Styles::new().bg(rgb(if active.get() == Surface::Lifecycle {
-                    ACCENT
-                } else {
-                    PANEL
-                }))
-            })
-            .on_click(move || lifecycle_tab.show_lifecycle()),
-    );
-    let active_workflows = app.surface.clone();
-    header = header.child(
-        control("Workflows")
-            .id("show-workflows")
-            .reactive_style(move || {
-                Styles::new().bg(rgb(if active_workflows.get() == Surface::Workflows {
-                    ACCENT
-                } else {
-                    PANEL
-                }))
-            })
-            .on_click(move || workflow_tab.show_workflows()),
-    );
-    {
-        let settings = app.clone();
-        let active = app.surface.clone();
-        header = header.child(control("Settings").id("show-settings")
-            .reactive_style(move || Styles::new().bg(rgb(if active.get() == Surface::Settings {
-                ACCENT
-            } else {
-                PANEL
-            })))
-            .on_click(move || {
-                settings.surface.set(Surface::Settings);
-                settings.link_settings.refresh();
-                #[cfg(feature = "live")]
-                settings.improvement_settings.load(&settings);
-            }));
+    let appearance_path = views_path.as_ref().map(|path| path.with_file_name("zgx-appearance.json"));
+    let (appearance, appearance_path) = match appearance_path {
+        Some(path) => match appearance::Appearance::load(&path) {
+            Ok(loaded) => (loaded, Some(path)),
+            // Never overwrite a file that could not be read: run on defaults, unsaved.
+            Err(error) => {
+                app.error.set(format!("Could not read appearance settings. {error}"));
+                (appearance::Appearance::default(), None)
+            }
+        },
+        None => (appearance::Appearance::default(), None),
+    };
+    let shown_of: Option<shell::view::ShownOf> = app.collections.clone().map(|panels| {
+        Rc::new(move |layout: &shell::layout::Layout, slot| panels.shown(layout, slot)) as shell::view::ShownOf
+    });
+    let shell = shell::view::Shell::new(cx, views, available, appearance, appearance_path, shown_of);
+    if let Some(panels) = &app.collections {
+        let state = shell.state.clone();
+        let effect = panels.attach_layout(Rc::new(move || state.with(|s| s.views.layout().clone())));
+        app.effects.borrow_mut().push(effect);
+        let settings = panels.clone();
+        shell.add_settings_section(Rc::new(move || settings.shepherd_settings()));
+        let record = shell.clone();
+        panels.set_recorder(Rc::new(move |action| record.record_action(action)));
+        let counts = panels.clone();
+        shell.set_status(Rc::new(move || counts.status_counts()));
+        let inspect = shell.clone();
+        panels.set_inspect(Rc::new(move |slot| inspect.focus_follower(slot)));
     }
+    app.attach_shell(&shell, cx);
+    let open_search = app.clone();
+    let open_settings = app.clone();
+    let shell_view = shell.view(
+        hosted,
+        move || open_search.open(None, false),
+        move || open_settings.show_settings(),
+    );
     let view = cx.render(
-        column()
-            .takes_unfocused_keys()
+        overlay()
             .w_full()
             .h_full()
-            .p(16.)
-            .gap(12.)
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(INK))
-            .text_size(14.)
+            .bg(tok::BACKGROUND)
             .on_event(move |event| {
                 if event.phase != EventPhase::Bubble
                     && let InputEvent::KeyDown {
@@ -1546,6 +1771,7 @@ fn mount(
                         repeat: false,
                     } = &event.event
                     && modifiers.primary_shortcut()
+                    && !modifiers.alt
                     && key.eq_ignore_ascii_case("k")
                     && !shortcut.open.get()
                 {
@@ -1554,28 +1780,11 @@ fn mount(
                     event.stop_propagation();
                 }
             })
-            .child(
-                header
-                    .child(div().grow())
-                    .child(control("Actions…  ⇧Enter").on_click(move || context.open(None, true)))
-                    .child(
-                        control(if cfg!(target_os = "macos") {
-                            "Search  ⌘K"
-                        } else {
-                            "Search  Ctrl+K"
-                        })
-                        .id("open-palette")
-                        .on_click(move || search.open(None, false)),
-                    ),
-            )
-            .child(row().w_full().grow().min_h(0.).gap(10.).child(screens).child(app.chat.view()))
-            .child(switch_or_none(
-                move || message.with(|workspace| workspace.message.clone()),
-                |message, _| {
-                    (!message.is_empty())
-                        .then(|| text(message).text_wrap(true).text_color(rgb(MUTED)))
-                },
-            ))
+            .font_family("Geist")
+            .child(shell_view)
+            .child(pages_layer(pages, app.surface.clone()))
+            .child(message_bar(message))
+            .child(palette_backdrop(&app))
             .child(palette_view(&app)),
     );
     (app, view)
@@ -1656,27 +1865,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         load_usage(&path)?
     };
-    #[cfg(feature = "live")]
+    // The smoke test runs on fixed data unless it is given a data root to check.
+    let fixture = smoke && data_root.is_none();
+    if !fixture && data_root.is_none() {
+        // The same order as the app and `tod-cli`: --data-root, TOD_DATA_ROOT, install.toml.
+        // This only reads install.toml; it never writes it.
+        data_root = tod_store::paths::resolve_startup_data_root(None);
+        if data_root.is_none() {
+            return Err("No data root. Pass --data-root <dir>, set TOD_DATA_ROOT, or choose one in tod.".into());
+        }
+    }
     let backend = data_root.as_deref().map(live::Backend::open).transpose()?;
-    #[cfg(feature = "live")]
     let workspace = match &backend {
         Some(backend) => backend.load(frequency)?,
-        None => Workspace::demo(frequency),
+        None => Workspace::local(frequency),
     };
-    #[cfg(not(feature = "live"))]
-    let workspace = if let Some(root) = &data_root {
-        return Err(format!(
-            "Opening {} requires building with --features live",
-            root.display()
-        )
-        .into());
-    } else {
-        Workspace::demo(frequency)
+    let collection_data = match (&backend, &data_root) {
+        (Some(backend), Some(root)) => {
+            let (items, decisions) = backend.load_collection()?;
+            let answers = backend.clone();
+            Some(collection::Data::from_store(
+                items,
+                decisions,
+                Rc::new(move |id, option| answers.answer_decision(id, option)),
+                collection_state.clone().unwrap_or_else(|| root.join("zgx-collections.json")),
+            )?
+            .following(collection::Refresh {
+                events: backend.changes(),
+                load: {
+                    let backend = backend.clone();
+                    Rc::new(move || backend.reload_collection())
+                },
+            }))
+        }
+        _ => Some(collection::Data::fixture()?),
     };
-    let demo = workspace.label() == "Command palette demo";
-    let collection_data = demo
-        .then(|| collection::Data::load(collection_state.clone(), smoke))
-        .transpose()?;
+    let demo = fixture;
     #[cfg(feature = "agent-socket")]
     let socket = zgx_script::inspect::asked();
     #[cfg(feature = "agent-socket")]
@@ -1690,6 +1914,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let chat_state = chat_state.unwrap_or_else(|| {
         data_root.as_ref().map_or_else(|| path.with_extension("chats"), |root| root.join("zgx-chats"))
     });
+    let views_path = data_root
+        .as_ref()
+        .map_or_else(|| path.with_extension("views.json"), |root| root.join("zgx-views.json"));
     let chat_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let chat_handle = chat_runtime.handle().clone();
     let chat_error = Rc::new(RefCell::new(None));
@@ -1707,9 +1934,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .window(WindowOptions {
             title: "tod · ZGX".into(),
-            width: if demo { 1160. } else { 930. },
-            height: if demo { 750. } else { 640. },
-            min_size: Some((if demo { 960. } else { 690. }, 550.)),
+            width: 1160.,
+            height: 750.,
+            min_size: Some((960., 550.)),
             ..Default::default()
         })
         .run(move |cx| {
@@ -1726,11 +1953,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 chat,
                 workspace.clone(),
                 (!smoke).then(|| path.clone()),
+                (!smoke).then(|| views_path.clone()),
                 collection_data.as_ref(),
                 #[cfg(feature = "live")]
                 backend.clone(),
-                #[cfg(feature = "live")]
-                collection_state.clone(),
             );
             if !smoke {
                 let app = app.clone();
@@ -1765,7 +1991,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let ui = &mut ui.upgrade().expect("native ZGX window");
                         if demo {
-                            smoke_test(ui, &app, &view);
                             combined_smoke_test(ui, &app, &view);
                         } else {
                             live_smoke_test(ui, &app, &view);
@@ -1800,6 +2025,92 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// REQ-FOLLOW-01's acceptance: two pairs, each inspector changing only with its
+/// own collection; removing a collection sends its inspector back to any panel
+/// with a toast; undo brings the pair back. Links are made with the keyboard.
+fn follow_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, primary: Modifiers) {
+    use shell::layout::Follow;
+    let shell = app.shell.borrow().clone().expect("shell attached");
+    let panels = app.collections.clone().expect("collections");
+    let follow_key = Modifiers { alt: true, ..primary };
+    let link = |ui: &mut zgx::widgets::Ui, inspector: u32, collection: u32| {
+        shell.focus(inspector);
+        ui.prepare_frame();
+        press(ui, Key::Character("p".into()), follow_key);
+        ui.prepare_frame();
+        assert!(view.find("follow-0").is_some(), "Command-Option-P opens the Follow menu");
+        let layout = shell.layout();
+        let index = shell
+            .follow_entries(&layout, inspector)
+            .iter()
+            .position(|(_, follow)| *follow == Follow::Slot(collection))
+            .expect("the collection can be followed");
+        press(ui, Key::Character((index + 1).to_string()), Modifiers::default());
+        ui.prepare_frame();
+        assert!(view.find("follow-0").is_none(), "picking closes the menu");
+        assert_eq!(shell.layout().follow(inspector), Follow::Slot(collection));
+    };
+    link(ui, 1, 0);
+    link(ui, 4, 3);
+    let select = |ui: &mut zgx::widgets::Ui, slot: u32, id: &str| {
+        shell.focus(slot);
+        ui.prepare_frame();
+        panels.open_item(id);
+        ui.prepare_frame();
+    };
+    select(ui, 0, "check-focus");
+    select(ui, 3, "REQ-COLLECTION-01");
+    let shown = |slot| panels.shown(&shell.layout(), slot);
+    assert_eq!(shown(1).as_deref(), Some("check-focus"));
+    assert_eq!(shown(4).as_deref(), Some("REQ-COLLECTION-01"), "each inspector shows its own collection's item");
+    select(ui, 0, "verify-keyboard");
+    assert_eq!(shown(1).as_deref(), Some("verify-keyboard"));
+    assert_eq!(shown(4).as_deref(), Some("REQ-COLLECTION-01"), "the other pair is untouched");
+    assert!(view.find("s1-inspector-title").is_some() && view.find("s4-inspector-title").is_some());
+    // Remove the second collection: its inspector goes back to any panel, with a toast.
+    shell.focus(3);
+    shell.change(|layout| layout.remove_focused());
+    ui.prepare_frame();
+    assert_eq!(shell.layout().follow(4), Follow::Any);
+    assert!(view.find("toast").is_some());
+    assert_eq!(
+        shell.state.with_untracked(|state| state.toast.clone()),
+        "Inspector 2 now follows any panel."
+    );
+    press(ui, Key::Character("z".into()), primary);
+    ui.prepare_frame();
+    assert_eq!(shell.layout().follow(4), Follow::Slot(3), "undo brings the pair back");
+    assert_eq!(shell.layout().follow(1), Follow::Slot(0));
+}
+
+/// Smoke test layout: collections in slots 0 and 3, an inspector for each in
+/// slots 1 and 4, and the conversation in slot 2.
+fn smoke_starter() -> shell::layout::Layout {
+    use shell::layout::{Axis, Layout, Node, Panel};
+    let split = |axis, ratio, a, b| Node::Split { axis, ratio, a: Box::new(a), b: Box::new(b) };
+    Layout::from_parts(
+        split(
+            Axis::Horizontal,
+            0.75,
+            split(
+                Axis::Horizontal,
+                0.66,
+                split(Axis::Horizontal, 0.5, Node::Slot(0), Node::Slot(3)),
+                split(Axis::Vertical, 0.5, Node::Slot(1), Node::Slot(4)),
+            ),
+            Node::Slot(2),
+        ),
+        vec![
+            (0, Some(Panel::Collection(COLLECTIONS.into()))),
+            (1, Some(Panel::Inspector)),
+            (2, Some(Panel::Conversation)),
+            (3, Some(Panel::Collection(COLLECTIONS.into()))),
+            (4, Some(Panel::Inspector)),
+        ],
+        0,
+    )
+}
+
 fn live_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
     let item = app.workspace.with(|workspace| {
         workspace
@@ -1825,131 +2136,6 @@ fn live_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
     );
 }
 
-fn smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
-    app.surface.set(Surface::Settings);
-    ui.prepare_frame();
-    assert!(view.find("register-link-handler").is_some(), "Settings offers the tod:// link button");
-    app.show_workspace();
-    ui.prepare_frame();
-    let primary = Modifiers {
-        meta: cfg!(target_os = "macos"),
-        control: !cfg!(target_os = "macos"),
-        ..Default::default()
-    };
-    press(ui, Key::Character("k".into()), primary);
-    assert!(app.open.get());
-    assert_eq!(ui.input.focused(), view.find("palette-query"));
-    let first = app.current().unwrap();
-    assert_eq!(first.sections()[0].heading, "Fix sync retries");
-    press(
-        ui,
-        Key::ArrowDown,
-        Modifiers {
-            alt: true,
-            ..Default::default()
-        },
-    );
-    assert_eq!(
-        app.current().unwrap().active(),
-        Some(first.sections()[1].start)
-    );
-    ui.dispatch(InputEvent::Text("p rn".into()));
-    ui.prepare_frame();
-    let query = app.current().unwrap();
-    let row = &query.rows()[query.active().unwrap()];
-    assert_eq!(row.title, "Pause runner");
-    assert_eq!(row.detail, "Fix sync retries");
-    press(ui, Key::Enter, Modifiers::default());
-    assert!(!app.open.get());
-    assert_eq!(
-        app.workspace
-            .with(|workspace| workspace.record("sync-retries").unwrap().status.clone()),
-        "Paused"
-    );
-
-    app.focus_list();
-    press(ui, Key::Character("k".into()), primary);
-    ui.dispatch(InputEvent::Text("nmd".into()));
-    ui.prepare_frame();
-    press(
-        ui,
-        Key::Enter,
-        Modifiers {
-            shift: true,
-            ..Default::default()
-        },
-    );
-    assert_eq!(
-        app.current().unwrap().title(),
-        "Actions for Needs my decision"
-    );
-    press(ui, Key::Escape, Modifiers::default());
-    assert_eq!(app.current().unwrap().query(), "nmd");
-    assert_eq!(app.current().unwrap().rows()[0].title, "Needs my decision");
-    press(ui, Key::Escape, Modifiers::default());
-    assert!(!app.open.get());
-    assert_eq!(ui.input.focused(), view.find("task-list"));
-
-    press(ui, Key::Character("k".into()), primary);
-    ui.dispatch(InputEvent::Text("keyboard shortcuts".into()));
-    ui.prepare_frame();
-    assert_eq!(app.current().unwrap().sections()[0].heading, "Everywhere");
-    press(ui, Key::Escape, Modifiers::default());
-
-    app.focus_list();
-    press(ui, Key::Space, Modifiers::default());
-    press(ui, Key::ArrowDown, Modifiers::default());
-    press(ui, Key::Space, Modifiers::default());
-    press(
-        ui,
-        Key::Enter,
-        Modifiers {
-            shift: true,
-            ..Default::default()
-        },
-    );
-    assert_eq!(
-        app.current().unwrap().title(),
-        "Actions for 2 selected tasks"
-    );
-    ui.dispatch(InputEvent::Text("pause runner".into()));
-    press(ui, Key::Enter, Modifiers::default());
-    let chooser = app.current().unwrap();
-    assert_eq!(chooser.title(), "Choose a target · Pause runner");
-    assert_eq!(chooser.rows().len(), 2);
-    press(ui, Key::Escape, Modifiers::default());
-    assert_eq!(app.current().unwrap().query(), "pause runner");
-    press(ui, Key::Escape, Modifiers::default());
-
-    let right_click = view.find("open-webhooks").expect("visible unmarked task");
-    let bounds = ui.scene.borrow().visible_bounds(right_click).unwrap();
-    ui.dispatch(InputEvent::PointerDown {
-        x: bounds.x + 8.,
-        y: bounds.y + 5.,
-        button: PointerButton::Secondary,
-    });
-    ui.prepare_frame();
-    assert_eq!(
-        app.current().unwrap().title(),
-        "Actions for Trace failed webhooks"
-    );
-    assert_eq!(
-        app.workspace.with(|workspace| workspace.detail.clone()),
-        "sync-retries"
-    );
-    assert_eq!(app.workspace.with(|workspace| workspace.selected.len()), 2);
-    press(ui, Key::Escape, Modifiers::default());
-    press(ui, Key::Character("k".into()), primary);
-    ui.dispatch(InputEvent::Text("pin tasks".into()));
-    press(ui, Key::Enter, Modifiers::default());
-    assert_eq!(app.workspace.with(|workspace| workspace.pinned.len()), 2);
-    assert_eq!(
-        app.workspace
-            .with(|workspace| workspace.frequency.get("pin").copied()),
-        Some(1)
-    );
-}
-
 fn press(ui: &mut zgx::widgets::Ui, key: Key, modifiers: Modifiers) {
     ui.dispatch(InputEvent::KeyDown {
         key: key.clone(),
@@ -1961,6 +2147,13 @@ fn press(ui: &mut zgx::widgets::Ui, key: Key, modifiers: Modifiers) {
 }
 
 fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
+    // Settings offers the tod:// link button.
+    let before = app.surface.get();
+    app.surface.set(Surface::Settings);
+    ui.prepare_frame();
+    assert!(view.find("register-link-handler").is_some(), "Settings offers the tod:// link button");
+    app.surface.set(before);
+    ui.prepare_frame();
     let primary = Modifiers {
         meta: cfg!(target_os = "macos"),
         control: !cfg!(target_os = "macos"),
@@ -1975,7 +2168,8 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         Effect::Open(collection::ID.into())
     );
     press(ui, Key::Enter, ordinary);
-    assert_eq!(ui.input.focused(), view.find("Left-collection-pane"));
+    ui.prepare_frame();
+    assert_eq!(ui.input.focused(), view.find("s0-collection-pane"));
 
     press(ui, Key::Character("k".into()), primary);
     ui.dispatch(InputEvent::Text("edit collection".into()));
@@ -1988,9 +2182,112 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         }
     );
     press(ui, Key::Enter, ordinary);
-    assert_eq!(ui.input.focused(), view.find("Left-chip-strip"));
+    assert_eq!(ui.input.focused(), view.find("s0-chip-strip"));
     press(ui, Key::Escape, ordinary);
     app.show_collections();
     ui.prepare_frame();
-    app.collections.as_ref().unwrap().smoke_test(ui, view);
+    app.collections.as_ref().unwrap().smoke_test(ui, view, 0, 3);
+
+    // The shell: view picker, Layout menu, and focus between slots.
+    assert!(view.find("view-picker").is_some());
+    assert!(view.find("layout-menu").is_some());
+    let alt_primary = Modifiers { alt: true, ..primary };
+    press(ui, Key::Character("l".into()), alt_primary);
+    assert!(view.find("layout-split-right").is_some(), "Layout menu opens with Cmd+Option+L");
+    press(ui, Key::Escape, ordinary);
+    assert!(view.find("layout-split-right").is_none(), "Escape closes the menu");
+    press(ui, Key::ArrowRight, alt_primary);
+    assert!(view.find("slot-conversation").is_some());
+
+    // Settings › Appearance opens with Cmd+, and closes with Escape.
+    assert!(view.find("theme-light").is_none());
+    press(ui, Key::Character(",".into()), primary);
+    assert!(view.find("theme-light").is_some() && view.find("theme-mono").is_some());
+    assert!(view.find("hover-delay").is_some());
+    // Choosing a theme restyles views that use zgx tokens (the panels and the chat).
+    let raised = |ui: &zgx::widgets::Ui| ui.theme().color(zgx::theme::tok::SURFACE_RAISED);
+    let dark = raised(ui);
+    let node = view.find("theme-light").unwrap();
+    let bounds = ui.scene.borrow().visible_bounds(node).unwrap();
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+    let button = zgx::input::PointerButton::Primary;
+    ui.dispatch(InputEvent::PointerDown { x, y, button });
+    ui.dispatch(InputEvent::PointerUp { x, y, button });
+    ui.prepare_frame();
+    assert_eq!(&*ui.theme().current(), "tod-light");
+    assert_ne!(raised(ui), dark, "the panels' colours follow the theme");
+    let node = view.find("theme-dark").unwrap();
+    let bounds = ui.scene.borrow().visible_bounds(node).unwrap();
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+    ui.dispatch(InputEvent::PointerDown { x, y, button });
+    ui.dispatch(InputEvent::PointerUp { x, y, button });
+    ui.prepare_frame();
+    assert_eq!(raised(ui), dark);
+    {
+        // Settings › What a panel follows: Change, then the new keys.
+        let shell = app.shell.borrow().clone().expect("shell attached");
+        let alt = Modifiers { alt: true, ..primary };
+        shell.start_recording();
+        ui.prepare_frame();
+        press(ui, Key::Character("l".into()), alt);
+        assert!(view.find("follow-key-error").is_some(), "a shortcut the window already uses is refused");
+        press(ui, Key::Character("f".into()), alt);
+        assert_eq!(shell.state.with_untracked(|s| s.appearance.follow_key.key), 'f');
+        shell.start_recording();
+        press(ui, Key::Character("p".into()), alt);
+        assert_eq!(shell.state.with_untracked(|s| s.appearance.follow_key.key), 'p', "set back to ⌘⌥P");
+    }
+    press(ui, Key::Escape, ordinary);
+    assert!(view.find("theme-light").is_none(), "Escape closes Settings");
+
+    // A decision card in the inspector: answered by click or by number key, and reopened.
+    app.collections.as_ref().expect("collections").open_item("check-focus");
+    ui.prepare_frame();
+    app.collections.as_ref().unwrap().smoke_decision(ui, view, 1);
+    {
+        // Resolve blockers in the second inspector's slot, then back.
+        let shell = app.shell.borrow().clone().expect("shell attached");
+        use shell::layout::Panel;
+        shell.change(|layout| layout.set_panel(4, Some(Panel::Blockers)));
+        ui.prepare_frame();
+        app.collections.as_ref().unwrap().smoke_blockers(ui, view, 4);
+        shell.change(|layout| layout.set_panel(4, Some(Panel::Shepherd)));
+        ui.prepare_frame();
+        app.collections.as_ref().unwrap().smoke_shepherd(ui, view, 4);
+        shell.change(|layout| layout.set_panel(4, Some(Panel::Inspector)));
+        ui.prepare_frame();
+        // The status bar's count opens Resolve blockers.
+        let count = view.find("status-count-0").expect("the status bar counts what needs you");
+        let bounds = ui.scene.borrow().visible_bounds(count).expect("the count is on screen");
+        let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+        ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+        ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+        ui.prepare_frame();
+        let layout = shell.layout();
+        assert_eq!(layout.panel(layout.focus()), Some(&Panel::Blockers), "the count opens Resolve blockers");
+        shell.undo();
+        ui.prepare_frame();
+    }
+    follow_smoke_test(ui, app, view, primary);
+    app.collections.as_ref().unwrap().smoke_reload("verify-keyboard", 1);
+
+    // The lifecycle panel follows its node's data, and only its node's.
+    #[cfg(feature = "live")]
+    {
+        let data = |node: &str, title: &str| lifecycle::Data {
+            node: Some(node.into()),
+            title: title.into(),
+            ..Default::default()
+        };
+        app.lifecycle.open(data("node-a", "Before"));
+        app.lifecycle.refresh(data("node-a", "After"));
+        assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "After", "the open node shows its new state");
+        app.lifecycle.refresh(data("node-b", "Other"));
+        assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "After", "another node's data is not shown");
+        app.lifecycle.busy.set(true);
+        app.lifecycle.refresh(data("node-a", "While busy"));
+        assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "After", "nothing changes during a save");
+        app.lifecycle.busy.set(false);
+        app.lifecycle.open(lifecycle::Data::default());
+    }
 }

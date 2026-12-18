@@ -45,6 +45,7 @@ cause; the cause is a sub-state (`why`), not another actor.
 | `Stopped { reason }` | `NeedsHuman::{NoPlan, NoProgress, EvaluationStuck, PrStuck, PrBlocked}`, budget spent |
 | `Paused` | the user paused the runner |
 | `NotStarted` | work remains, nothing running and nothing asked: the node needs someone to start it |
+| `DraftReady { detail }` | the draft meets every ready criterion: nothing left for an agent, every check clear, every bot satisfied, every prerequisite released, and no look at GitHub failing. `pr_draft` records the wait `github:pr:<n>:ready_for_review` (or `:review_requested` once open, for a reviewer); `next_actor::is_draft_ready_spec` reads it. Only the user marks it ready and asks a reviewer |
 
 `Failed`, `Stopped`, `Paused` and `NotStarted` are all "the user has to take
 an action to move it", so they are `You`, and they count everywhere `Request`
@@ -215,6 +216,7 @@ them:
 | active | blocked or partial steps, no plan, budget | |
 | verifying, review | failures to answer, stuck run | |
 | pr | PR not ready; the agent handed back | |
+| pr_draft | automatic until the ready criteria pass (checks, bots, fixes); then `DraftReady`, the user's turn | checks, bot reviews, while they run |
 | pr_review | `PrStuck`/`PrBlocked`, a permission, a thread the agent may not answer | human review, bot review, checks |
 | approved, merged, released | failed run, auth broken | merge, release, deploy |
 | learn | requests | |

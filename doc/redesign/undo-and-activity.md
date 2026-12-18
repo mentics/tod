@@ -16,7 +16,7 @@ One record of actions drives undo, redo, and the activity trail. Everything is s
 - Undo goes to where the action happened, opening its view if another is showing.
 - One gesture is one step: a whole drag, one hold of a resize key, or a run of marks.
 - In a text field, ⌘Z belongs to the text until the edit is applied.
-- Only the user's own actions are on this stack. An agent's changes are reversed from its change set ([REQ-CHAT-01](workbench.md#req-chat-01--converse-and-act-in-the-same-interface)).
+- Only the user's own actions are on this stack. An agent's changes are reversed from its change set ([REQ-CHAT-01](conversation.md#req-chat-01--converse-and-act-in-the-same-interface)).
 - If something else has changed the same thing since, undo shows the conflict and asks. It never overwrites silently.
 - The stack survives a restart.
 
@@ -33,6 +33,8 @@ Views, collections, settings, and items save on each change. Nothing is marked e
 ## REQ-ACTIVITY-01 · See what was done
 
 An **Activity** panel lists the user's actions, newest first, including undone ones. Choose one to undo it and everything after it, or to redo up to it. The list stays open even when that undoes opening it. The same actions feed the journey record ([journeys](../journeys/spec.md)), which is append-only: an undo is recorded as an action of its own and erases nothing.
+
+**Open** — Whether Activity is its own panel or a collection of action items with the search and filtering a collection gives. Mock it against the real action data and see whether a collection config can do what it needs ([panel types](panel-types.md#what-is-not-a-panel-type)).
 
 **Acceptance** — Make five changes, choose the third in Activity, and return to that point in one step. Redo to the latest.
 

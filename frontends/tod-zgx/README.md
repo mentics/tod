@@ -3,20 +3,135 @@
 This standalone native frontend brings together the redesigned command palette,
 collection panels, and agent chat. It uses its own Cargo workspace.
 
-Run the demo from the repository root.
+Run it from the repository root.
 
 ```sh
 cargo run --release --locked --manifest-path frontends/tod-zgx/Cargo.toml
 ```
 
+It opens a tod data root, the one the app and `tod-cli` use. The root is
+`--data-root <dir>`, else `TOD_DATA_ROOT`, else the one `install.toml` names (read,
+never written). With none of those it stops and says so. **That default is the real
+data**: the app reads the outlines and nodes there as collection items, and starts
+`tod-agentd` for the root if it is not running, as `tod` does, replacing one of an older build. Run from the checkout, where nothing builds a `tod-agentd` beside it, it uses the checkout's `target/dev-fast/tod-agentd`, first building it and `tod-cli` (`cargo build --profile dev-fast -p tod -p tod-cli`) when it is missing or from other source. For experiments, point
+`--data-root` at a copy (`sqlite3 'file:<root>/tod.db?mode=ro' ".backup <copy>/tod.db"`).
+It also keeps its own files in the root (`zgx-views.json`, `zgx-appearance.json`,
+`zgx-collections.json`, `zgx-chats/`). A node's status is the app's "who is next" answer (Working, Needs a decision, Failed,
+Stopped, Paused, Not started, Waiting, Done). The collection panels, inspector and decision
+cards follow the data: the app holds one store, as `tod` does, and reloads items,
+statuses and waiting decisions on each of its change notices (`FleetStore::subscribe_changes`,
+which also covers commits from the daemon and `tod-cli`), once a burst of writes
+settles. Open items, cursors and folds stay put; an open item shows its new state,
+or closes if it is gone. A failed reload is shown in the panel. The palette's items and the old Tasks panel follow it too (the cursor and
+marks stay, and ones on deleted items are dropped). The lifecycle panel shows its open node's new
+state in place (selection and scroll stay; nothing changes while a save runs or a field
+is being edited). An open workflow run follows on the same notices, as it did every
+3 seconds before, and only while it has no form open. Without a daemon the
+open store holds the data root's lock, so `tod-cli` waits for the app to close. `--smoke-test` with no data root runs on fixed
+fixture data and touches no data root.
+
 Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.
 **Option/Alt+↑/↓** jumps between sections. **Shift+Enter** opens actions.
 **Escape** returns to the previous palette page or workspace focus.
 
-The default demo uses an in-memory workspace. Mark two tasks with **Space**
-and run **Pin tasks**. Right-click a different task to invoke actions on that
-row while retaining the marks and open detail. Command frequency is saved separately from app data.
-Pass `-- --state <file>` to choose the frequency file.
+Without a data root the app has no tasks of its own: the collection panels show
+sample product items, and the palette has only its commands. Command frequency is
+saved separately from app data. Pass `-- --state <file>` to choose the frequency file.
+
+## Shell: slots and views
+
+The window is a saved **view** of **slots** (`doc/ui/shell-redesign.md`), with the
+look of `doc/redesign/visual-language.md` (Zeron tokens in `src/theme.rs`; dark by
+default). The title bar has the view picker (**⌘⌥V**: switch, new copy, delete),
+the **Layout** menu (**⌘⌥L**: split right or below, remove, set the panel,
+undo, redo), **Search tod** (**⌘K**) and Settings. **⌘⌥←→↑↓** focuses a
+neighbouring slot, **⌘⌥⇧ arrows** push its edge, **⌘P** sets the focused slot's
+panel, **⌘Z / ⌘⇧Z** undo and redo layout changes. Every change saves itself to
+`palette-usage.views.json` (`zgx-views.json` in a live data root). Opening Tasks,
+Lifecycle, Workflows, or a chat from anywhere shows it in its slot.
+
+The starter view has the collection, the **Inspector** and the conversation.
+Collections and inspectors have their own state in each slot, so a view can hold
+several (`Body::PerSlot` in `shell/view.rs`, one instance per slot through zgx
+`keyed`). Selecting is a click or Enter on a row; moving the cursor selects
+nothing. Each inspector shows what its **pin** says (REQ-FOLLOW-01): **Any panel**
+(the last selection anywhere), a panel in this view (**Collection 2**, numbered
+when kinds repeat), or **Only this item**. **⌘⌥P**, the pin, or Layout › Follow…
+opens the menu for the focused slot: ↑/↓ highlight (the followed slot is
+outlined), Enter or 1-9 picks. A link stays when the followed collection is
+swapped for another; if the followed slot is removed or no longer holds a panel
+that can be followed, the inspector goes back to any panel and a toast says so.
+Links are saved with the view and undone with it. The rules are plain data with
+tests in `shell/layout.rs` (`Follow`, loops, repair) and `shell/selection.rs`
+(what each slot shows). The conversation's pin is not built: it does not follow
+panels yet, and ⌘⌥P there says so. Neither is the floating inspector for an item
+no inspector shows.
+
+**Shepherd** (Set Panel › Shepherd; REQ-SHEPHERD-01, `collection/shepherd.rs`)
+shows what `tod-agentd`'s Shepherd (`tod_core::shepherd`) holds, by group, read
+from `tod_store::shepherd` on every data change. **P** turns it on, then pauses
+and resumes it; **F** puts a task Up next first; **L** leaves a task to you or
+gives a left one back; ←/→ close or open a group; Enter focuses the inspector
+that follows the panel (or adds one); ↑/↓ move, and the task under the cursor is
+the selected one. It shows the run's totals and **Fixes to tod**. ⌘Z undoes the
+user's actions. Settings › Shepherding turns it on and off and sets its limits
+and **Let an agent try first** (tod's `lifecycle.triage`).
+
+**Resolve blockers** (Set Panel › Resolve blockers; REQ-BLOCKERS-01,
+`collection/blockers.rs`) queues the collection's tasks that wait on the user:
+an unanswered decision, or the status **Ready for you** (a ready draft, from
+`tod_core::supervision`). The task under the cursor is the selected one, so an
+inspector can follow the panel. ↑/↓ move, 1-9 answer the decision (the task
+then leaves the queue and the next one is under the cursor), **N** skips it to
+**Skipped for now**, **D** opens the conversation on it. The collection **Status**
+shows **Stalled** (failed, stopped, or never started) and **Ready for you**, by
+the same rule. On a ready draft (`collection/draft.rs`, read off the UI thread through
+`tod_core::pr_actions`), **R** and **P** step through the reviewers (GitHub's
+suggestions first) and the repository's priority labels, **1** marks it ready
+(`pr_actions::update`: opens it, asks the reviewer, sets the label; noted in
+Activity; can't be undone), and **2** writes a note that Enter sends back to
+implementation as the user's own move. Enter on a decision writes an answer in
+the user's own words. Requests triage still handles show under **An agent is
+trying first**. The brief (`tod_core::blocker_brief`, no model) shows who asked,
+what each option changes and the one recommended, what was found and the
+requirements; a draft's says why it is ready and any warnings. ⌘Z undoes a skip.
+A request's diagram (triage's) and a draft's "what changed" with its diagram
+(the pull request agent's) are shown; ←→ chooses a part. An answer can't be
+undone (it has reached the agent); **Correct it** sends the agent what it
+should know now. Not built yet: choosing the source collection in the title
+bar (the one saved collection is used).
+
+**Shell extras.** A new views file gets the **Resolve blockers** and
+**Shepherding** starter views, each with an inspector following the panel; a
+file that exists gets each once. The status bar counts tasks that need you and
+tasks being shepherded; each count opens its panel. F1 shows the keys of the
+focused panel plus the Anywhere keys (Esc closes it; ⇧F1's slot is not built).
+Settings has the ⌘⌥P shortcut (**What a panel follows**): Change, then press the
+new keys. Rows show a status icon beside the status word; **Stalled** is ◌!.
+
+The inspector shows an item's fields, relationships you can follow (both
+directions), and its effective obligations once each with every source (owned
+directly, a tag such as **Keyboard-first**, or the product item a task exercises).
+A decision about the item shows as a card at the top: numbered options (click, or
+press 1-9 while focus is in the inspector), the answer once given, and **Change**
+to reopen it. The decision list is shared state (`collection/decision.rs`); the
+chat does not read it yet. A collection of items waiting on the user is saved
+config, not code. Against a data root the card shows the requests waiting
+on the user, and an answer is recorded in the root through the daemon (shown
+only once recorded; a refusal shows under the card). An answered request cannot
+be reopened.
+
+**Settings** (⌘, or the title bar's Settings, Esc closes) opens **Appearance**: the
+theme (Dark, Light, Monochrome) and the hover delay in ms (type digits, ↑/↓ step 1,
+Shift 10, Enter commits, bad input is refused with a message). Both are saved next
+to the views file (`zgx-appearance.json`); a file that cannot be read is reported,
+not overwritten. The panels follow it too: their colours are zgx theme tokens (`tok::SURFACE_RAISED`,
+`tok::BORDER`, …) and `theme::register` gives zgx the three themes, so a choice
+restyles every view at once. The lifecycle graph's arrows are drawn on a canvas and
+read the theme when drawn.
+
+Not built yet: the inspector's decision card, history and actions, a collection list that fills its slot, span commands, divider drag, detail targets, new-window and pop-out, rename view,
+Activity panel, and Appearance settings.
 
 ## Links
 
@@ -71,21 +186,12 @@ cargo build --release --locked -p tod-cli -p tod-supervisor
 TOD_PROGRAM_DIR="$PWD/target/release" cargo run --release --locked --manifest-path frontends/tod-zgx/Cargo.toml --features live -- --data-root /path/to/tod/data
 ```
 
-### Assigned Linear tickets
+### Linear tickets
 
-In a live workspace, open **Collection panels**, choose **New collection**,
-name it, select **Linear · Assigned to me**, then choose **Save collection**.
-TOD uses the workspace's configured Linear API key. The collection opens from
-the last fetched data while it checks Linear for updates. Use **Refresh tickets**
-to check sooner.
-
-Filter by ticket ID or title, open the issue, and choose **Accept ticket**.
-Acceptance creates or links a local TOD task. You can find it again in
-**Tasks**. The cached issue description appears in agent context alongside
-the task's own details.
-Use **Open workflow** on the accepted ticket to configure its checkout and agent,
-assign a published workflow revision, and start the runner. Select the Linear
-ticket ID in the workflow panel to read the cached description.
+The Linear ticket collection panel (assigned-to-me, Accept ticket) was removed:
+a ticket list is a collection source for the collection panel, not a panel of its
+own, and none is built yet. A task already linked to a Linear issue still shows it in
+its workflow run, and `tod://` links and the palette still find it by ticket ID.
 
 ## Agent chat
 
@@ -169,7 +275,7 @@ return to the decision card to record your answer.
 
 - [tod-palette](../../crates/tod-palette/src/lib.rs) owns targets, ranking,
   grouping, result navigation, and transitions between palette pages.
-- [workspace.rs](src/workspace.rs) supplies a catalog and applies demo
+- [workspace.rs](src/workspace.rs) supplies the palette's commands and applies their
   effects. [live.rs](src/live.rs) connects the existing TOD APIs.
 - [main.rs](src/main.rs) renders the model with ZGX and translates native
   input into model calls. The framework is absent from the model crate.

@@ -85,6 +85,16 @@ Preview row display changes in the pane. The collection retains the same members
 
 **Open** — Check whether editing the field order inline is efficient with a long list. Revisit which row controls can come from item capabilities after the capability and tag model is settled.
 
+## REQ-QUERY-01 · Compose and reuse a query
+
+A user can combine text, item type, tags, typed dates and numbers, and relationship criteria. The same query controls support tasks and product items. Criteria have explicit meanings, such as **Completed last month**, **Every Wednesday**, and **Agent cost > $10**. A named collection config preserves query and arrangement, and results update as data changes. [Collection panel details](collection-panel.md)
+
+**Acceptance** — From the keyboard, find design tasks completed last month that cost more than $10 and mention export. Edit the threshold, group by lifecycle, save the config, and reopen it from the command palette. Select one row, a group, or all matches and see the exact scope before applying a tag.
+
+## Example configs
+
+Sets of work are saved configs, not special panels or code. Examples: items waiting on the user (status is **Needs a decision**), failed or blocked work, items over an agent-cost threshold. They are saved in the data root like any other config.
+
 ## Design walkthrough
 
 In the prototype, open **Design work** beside **Component breakdown**. **Design work** groups the design-tagged items by type and sorts peers by name. **Component breakdown** uses the same items, nests them by **Part of**, and sorts siblings by agent cost. The collection panel component appears above the tasks and requirements linked to it. Change **Group by**, **Nest by**, or **Sort by** in either panel to see how the settings combine.

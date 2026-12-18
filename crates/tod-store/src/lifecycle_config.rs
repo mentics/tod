@@ -86,11 +86,12 @@ pub fn add_delete_sandbox(conn: &Connection) -> Result<()> {
 /// the two cheap sessions of the escalation ladder (`doc/requests/design.md`
 /// sections 5 and 4.2): the quick fix of one failing check (`quick_fix`) and
 /// the small-change review of its commit in `pr_draft` (`small_review`).
-pub const PHASES: [&str; 23] = [
+pub const PHASES: [&str; 24] = [
     "proposed",
     "design",
     "guidance",
     "incident",
+    DIAGNOSIS,
     "triage",
     "process_review",
     ATTRIBUTION,
@@ -161,6 +162,12 @@ pub const SMALL_REVIEW: &str = "small_review";
 /// configured; it runs on the cheap tier unless its key says otherwise.
 pub const INCIDENT: &str = "incident";
 
+/// The Shepherd's diagnosis (`tod_core::conversation::diagnose`): one
+/// read-only session about why a task stalled again, before it is handed to
+/// the user. Only its model and effort are configured; unset, it runs as
+/// triage does: a judgment worth more than the cheap tier.
+pub const DIAGNOSIS: &str = "diagnosis";
+
 /// Triage (`tod_core::conversation::triage`, `doc/lifecycle/triage.md`): one
 /// session per request an agent files, which answers it, escalates it or
 /// converts it. Only its model and effort are configured; unset, it runs on
@@ -191,7 +198,7 @@ pub const QUICK_FIX_DEFAULT_EFFORT: &str = CHEAP_DEFAULT_EFFORT;
 /// only a model and effort: the guidance selector, the quick fix and the
 /// small-change review.
 pub fn agent_only(phase: &str) -> bool {
-    phase == GUIDANCE || phase == QUICK_FIX || phase == SMALL_REVIEW || phase == INCIDENT || phase == TRIAGE || phase == PROCESS_REVIEW || phase == ATTRIBUTION || phase == EFFICIENCY
+    phase == GUIDANCE || phase == QUICK_FIX || phase == SMALL_REVIEW || phase == INCIDENT || phase == DIAGNOSIS || phase == TRIAGE || phase == PROCESS_REVIEW || phase == ATTRIBUTION || phase == EFFICIENCY
 }
 
 /// The model and effort a phase's session runs on when no node sets them:
@@ -201,7 +208,7 @@ pub fn default_agent(phase: &str) -> Option<(&'static str, &'static str)> {
     if phase == PROCESS_REVIEW {
         return Some((PROCESS_REVIEW_DEFAULT_MODEL, PROCESS_REVIEW_DEFAULT_EFFORT));
     }
-    if phase == TRIAGE {
+    if phase == TRIAGE || phase == DIAGNOSIS {
         return Some((TRIAGE_DEFAULT_MODEL, TRIAGE_DEFAULT_EFFORT));
     }
     agent_only(phase).then_some((CHEAP_DEFAULT_MODEL, CHEAP_DEFAULT_EFFORT))

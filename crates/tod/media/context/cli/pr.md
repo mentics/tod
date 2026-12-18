@@ -18,6 +18,7 @@ tod-cli --data-root <DATA_ROOT> pr checks unrelated <CHECK>          --reason <T
 tod-cli --data-root <DATA_ROOT> pr mergeable                         [--note <TEXT>]
 tod-cli --data-root <DATA_ROOT> pr merged                            [--note <TEXT>]
 tod-cli --data-root <DATA_ROOT> pr blocked                           --why <TEXT>
+tod-cli --data-root <DATA_ROOT> pr brief                             --head <SHA> --summary <TEXT> [--diagram <JSON>]
 ```
 
 - `open` always opens a draft PR for `--head`, or links the open one that branch already has. A node may link several PRs in one repository: open one for every branch you pushed.
@@ -30,6 +31,13 @@ tod-cli --data-root <DATA_ROOT> pr blocked                           --why <TEXT
   so the reply can name the commit. `--rejected`: you changed nothing.
 - `checks` lists each linked PR's failing checks by name, with where the user's decision stands for any you called unrelated. `checks unrelated` says a failing check is not caused by this change; `--reason` is your evidence (the file or log line, and where else it fails: the base branch, other branches). The app checks the claim itself by comparing the check with the base branch's latest run: when the same failure is there, the app waives the check for this PR by itself (nobody is asked) and takes it off your list, so end your turn after it. When the comparison cannot confirm the claim it is refused as an error and the failure is your work: fix it. It also refuses a check that is not failing, and one the user decided to fix in this PR.
 - `blocked --why` hands back to the user when you cannot proceed.
+- `brief` tells the user, who marks the draft ready, what changed at `--head`
+  (the pull request's head commit): `--summary` in a few plain sentences, what
+  it does and what a reviewer should look at first; `--diagram` the parts it
+  touches, as JSON `{"parts": [{"id", "label", "state", "value"?, "why"?,
+  "code"?}], "links": [{"from", "to", "label"?}]}`, two to 16 parts, `state`
+  one of `changed`, `affected`, `unchanged` (and `failing` when something
+  still is), `code` as `path:line`.
 - `mergeable` and `merged` only record; the gates are the app's own checks.
 
 No token is needed: `pr`, `gh` and `git push` already act as the user.

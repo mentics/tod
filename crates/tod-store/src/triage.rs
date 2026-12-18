@@ -60,6 +60,12 @@ pub enum Op {
         #[serde(default)]
         recommended: Option<i64>,
     },
+    /// The brief's diagram, written before the escalation it goes with.
+    Diagram {
+        decision: Uuid,
+        conversation: Uuid,
+        diagram: crate::brief_diagram::Diagram,
+    },
     ConvertSuggestion {
         decision: Uuid,
         conversation: Uuid,
@@ -167,6 +173,15 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<Value> {
         Op::Escalate { decision, conversation, brief, options, recommended } => {
             check_session(conn, actor, *conversation)?;
             decisions.escalate(*decision, *conversation, brief, options.as_deref(), *recommended)?;
+            Ok(json!({ "decision": decision.to_string() }))
+        }
+        Op::Diagram { decision, conversation, diagram } => {
+            check_session(conn, actor, *conversation)?;
+            let found = decisions.get(*decision)?.ok_or_else(|| anyhow::anyhow!("decision {decision} not found"))?;
+            if found.triage_conversation_id != Some(*conversation) || !found.in_triage() {
+                bail!("a diagram goes with the request this triage session reads, before it is escalated");
+            }
+            crate::brief_diagram::set(conn, *decision, diagram)?;
             Ok(json!({ "decision": decision.to_string() }))
         }
         Op::ConvertSuggestion { decision, conversation, title, body, rationale } => {

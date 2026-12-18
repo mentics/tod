@@ -1,4 +1,4 @@
-//! A workbench slot for Zeron's session view and composer, backed by local ACP.
+//! A slot panel for Zeron's session view and composer, backed by local ACP.
 
 mod acp;
 mod bridge;
@@ -348,20 +348,26 @@ impl Slot {
         }
     }
 
+    /// Whether a conversation is open, for the shell to reveal its panel.
+    pub fn visible_signal(&self) -> Signal<bool> {
+        self.visible.clone()
+    }
+
     pub fn view(&self) -> View {
         let slot = self.clone();
         let visible = self.visible.clone();
         let placement = self.placement.clone();
         let body = self.clone();
         let message = self.problem.clone();
-        column()
+        let empty = self.visible.clone();
+        let chat = column()
             .id("chat-slot")
-            .w(410.)
-            .min_w(310.)
+            .w_full()
+            .min_w(0.)
             .h_full()
             .gap(6.)
             .rounded(7.)
-            .bg(rgb(PANEL))
+            .bg(PANEL)
             .reactive_style(move || {
                 if visible.get() {
                     Styles::new()
@@ -383,7 +389,31 @@ impl Slot {
                     }
                 },
             ))
-            .child(overlay().w_full().grow().min_h(0.).child(body.host.view()))
+            .child(overlay().w_full().grow().min_h(0.).child(body.host.view()));
+        // Until a conversation is opened the slot says how to start one.
+        overlay()
+            .w_full()
+            .h_full()
+            .child(
+                column()
+                    .id("chat-empty")
+                    .w_full()
+                    .h_full()
+                    .p(16.)
+                    .gap(6.)
+                    .items_center()
+                    .justify_center()
+                    .reactive_style(move || if empty.get() { Styles::new().hidden() } else { Styles::new() })
+                    .child(text("No conversation open").font_family("Instrument Serif").text_size(22.))
+                    .child(
+                        text("Choose Chat with an agent about this in a task's actions (⇧Enter in Search), or Discuss (D) on a blocker.")
+                            .text_size(12.)
+                            .text_wrap(true)
+                            .text_align(zgx::text_layout::TextAlign::Center)
+                            .text_color(zgx::theme::tok::TEXT_SECONDARY),
+                    ),
+            )
+            .child(chat)
     }
 
     fn header(&self, placement: Placement) -> View {

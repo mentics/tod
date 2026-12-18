@@ -96,14 +96,14 @@ impl Panel {
             .w_full()
             .p(14.)
             .gap(10.)
-            .bg(rgb(PANEL))
+            .bg(PANEL)
             .rounded(6.)
             .child(text("Links").text_size(17.))
             .child(
                 text(format!(
                     "{SCHEME}://node/<id or slug> opens an item here, from a document, a chat or a ticket."
                 ))
-                .text_color(rgb(MUTED))
+                .text_color(MUTED)
                 .text_wrap(true),
             )
             .child(text_signal(move || status.get()).text_wrap(true))
@@ -114,6 +114,6 @@ impl Panel {
                         .on_click(move || panel.register()),
                 ),
             )
-            .child(text_signal(move || notice.get()).text_color(rgb(MUTED)).text_wrap(true))
+            .child(text_signal(move || notice.get()).text_color(MUTED).text_wrap(true))
     }
 }

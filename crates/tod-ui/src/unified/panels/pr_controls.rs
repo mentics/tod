@@ -692,6 +692,7 @@ mod tests {
             requested_reviewers: requested.iter().map(|s| s.to_string()).collect(),
             outstanding: Vec::new(),
             dependency_hold: None,
+            head: None,
         }
     }
 

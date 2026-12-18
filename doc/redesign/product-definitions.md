@@ -6,7 +6,7 @@ A **product item** describes something about the product that should persist acr
 
 A **work item** describes a change someone can carry out. It can be imported or created locally, assigned to a person or agent, run through a lifecycle, and completed. Multiple work items can implement or verify one product item over time. The product definition preserves its own history and remains available for future work.
 
-Both kinds of item can be found, tagged, grouped, inspected, and discussed through the same workbench. Their inspectors show the actions and fields appropriate to each kind.
+Both kinds of item can be found, tagged, grouped, inspected, and discussed through the same panels. Their inspectors show the actions and fields appropriate to each kind.
 
 ## REQ-PRODUCT-01 · Trace a product definition to the work
 
@@ -38,4 +38,4 @@ The native ZGX frontend uses the existing Markdown as the starting text for `REQ
 
 ## Applying this to the redesign today
 
-The [Query bar](workbench.md#req-query-01--compose-and-reuse-a-query) is a product component. It owns `REQ-QUERY-01`. It carries the **Keyboard-first** tag, which applies [CON-KEYBOARD-01](#con-keyboard-01--operate-every-component-by-keyboard). [WORK-QUERY-PROTOTYPE](prototype.md#work-query-prototype--exercise-the-query-bar) exercises the requirement. This is an example of the same product, obligation, tag, and task links we can maintain in Markdown and eventually manage through tod.
+The [Query bar](collection-panel.md#req-query-01--compose-and-reuse-a-query) is a product component. It owns `REQ-QUERY-01`. It carries the **Keyboard-first** tag, which applies [CON-KEYBOARD-01](#con-keyboard-01--operate-every-component-by-keyboard). [WORK-QUERY-PROTOTYPE](prototype.md#work-query-prototype--exercise-the-query-bar) exercises the requirement. This is an example of the same product, obligation, tag, and task links we can maintain in Markdown and eventually manage through tod.

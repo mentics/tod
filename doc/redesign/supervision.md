@@ -16,6 +16,21 @@ Each takes its tasks from a [collection](collection-panel.md), chosen in its tit
 
 **Stalled** is a task status, so any collection can filter on it. It is worked out from who is next and whether anything is working now, never set by hand.
 
+`tod_core::supervision` works it out from "who is next" ([next-actor.md](../lifecycle/next-actor.md)), case by case:
+
+| Who is next | Where |
+|---|---|
+| Working (a live lease), or done | Neither |
+| The user: a request or a permission, even when the run also ended | Resolve blockers |
+| The user: the run failed, stopped, or was never started | Stalled |
+| The user: a draft ready to be marked ready (`DraftReady`) | Resolve blockers (status **Ready for you**) |
+| The user deferred it, until the deferral ends | Neither |
+| Others: anything else (a person's review, a bot, checks, a merge, a release, a prerequisite) | Neither |
+
+The Shepherd takes only work that should be moving and isn't. A draft waiting for the user isn't that, so the Shepherd never takes it.
+
+Tasks are **deferred** for a while, never paused for good: a deferred task comes back by itself when the deferral ends, and is then in one panel or the other. (The old app's runner Pause is still a "who is next" state; it is in neither panel until it is replaced by a deferral.)
+
 **Acceptance** — No task is stalled and waiting for the user at once. A task leaves one panel in the same moment it enters the other.
 
 ## CON-DRAFT-READY-01 · A draft reaches the user only when it is ready
@@ -29,7 +44,7 @@ A pull request draft is ready when all of these hold. Until then it is agent wor
 - The branch is up to date with its base.
 - Every task it depends on is released.
 
-tod's draft phase decides this, not either panel, so every view agrees. A new commit, comment, or failed check makes the draft not ready again. The inspector lists each condition with its current value.
+tod's draft phase decides this, not either panel, so every view agrees: once nothing is left for an agent or to wait for, it records the one wait only a person can end, and `tod_core::next_actor` answers that as the user's turn (`YouReason::DraftReady`), the one place in code the criteria meet. A new commit, comment, or failed check makes the draft not ready again. The inspector lists each condition with its current value.
 
 **Acceptance** — Break any one condition on a ready draft. It leaves Resolve blockers, and the inspector names what is missing.
 
@@ -55,7 +70,11 @@ tod's draft phase decides this, not either panel, so every view agrees. A new co
 
 **Acceptance** — Start with three stalled tasks and watch each go from Up next to Being shepherded to its result without touching the panel. At any moment, name what each shepherd is doing.
 
-**WORK-SHEPHERD-STEPS** — The skill's ledger knows which shepherd has which task, why, and the result, but not the step it is on. Shepherds need to record each step as they start it, for the rows and the inspector.
+**Built** — `tod-agentd` runs the Shepherd (`tod_core::shepherd`), off until the user turns it on (the panel's **P**, Settings › Shepherding, or `tod-cli shepherd enable`); then it stays on until paused or turned off. Its state, the tasks it holds and each step are in `tod.db`, machine-local (`tod_store::shepherd`), readable and steerable with `tod-cli shepherd`. No model runs to decide: it starts a task never started and resumes a failed or stopped one through the runner menu's own actions, one try per hold. A task that stalls again, a spent budget, or a refused action is handed to the user as one request (Resolve blockers) and one self-improvement lesson (`lessons`, source `shepherd`); it never changes tod's code itself. Answering the request gives the task back or leaves it to the user.
+
+It moves at most **Tasks at once** (default 3) and hands over a task that spent more than **Set aside a task over** in the last day (default $40); both are in Settings › Shepherding and `tod-cli shepherd limits`. A handed-over task can **Wait for a fix to tod**: it comes back Up next once one of its lessons is applied, and to the user if they are all declined. The panel shows the run's totals (tasks moved, spend) and **Fixes to tod**: each cause, where its fix stands, and the tasks it holds. ⌘Z undoes the user's actions in the panel.
+
+A task that stalls again after the Shepherd moved it is diagnosed before it is handed over: the daemon owes a diagnosis and starts the task's run, whose first step is one read-only session (`ProtocolKind::Diagnose`, lifecycle config key `diagnosis`) that records the cause and a suggestion with `tod-cli shepherd diagnosis`; the run then ends. The request and the lesson carry it. A session that records nothing, or takes over 30 minutes, does not hold the hand-over up. The diagnosis runs only where the task's run can see the Shepherd's machine-local state: a task run in a cloud sandbox is handed over without one.
 
 **Open** — The skill covers every unfinished task in its scope, not only stalled ones, so it can catch a task before it stalls. The panel starts from stalled tasks.
 
@@ -71,11 +90,19 @@ A queue on the left, one brief on the right. In a narrow slot the queue moves to
 
 **A draft** shows what changed, then any warnings, then a diagram of changed, affected, and unchanged parts. Selecting a part shows why it matters and its code. Below is why the draft is ready. The user either chooses a reviewer and a priority and marks it ready, or sends it back with a note.
 
-- An agent writes each brief when the task arrives. The user can act before it is finished.
-- If an agent may be able to clear the blocker, it tries first. The task shows under **An agent is trying first** and reaches the user only if that fails.
+A priority is one of the repository's priority labels: one that names "priority", or `P0` to `P4`. Marking ready opens the pull request, asks the reviewer and sets the label, and notes it in Activity. Sending back is the user's own move to implementation (`active`), with the note as its reason.
+
+- The brief is built from what is stored, so it is there when the task arrives. Its diagram is triage's, drawn when it escalates the request; a draft's "what changed" is the pull request agent's, written once per head when only marking it ready is left.
+- If an agent may be able to clear the blocker, it tries first. The task shows under **An agent is trying first** and reaches the user only if that fails. These are the requests [triage](../lifecycle/triage.md) is still handling (decision status `triage`).
 - A draft appears as **Look it over** in the inspector and in conversations, which opens its brief. Any other decision can be answered wherever it appears.
 - **Discuss** opens the conversation on the task.
-- Answers and skips can be undone. Marking a draft ready can't, because the reviewer has been asked.
+- Skips can be undone. An answer can't, but it can be corrected. Marking a draft ready can't, because the reviewer has been asked.
+
+**Built** — The brief is built from what is stored, with no model (`tod_core::blocker_brief`): the question (triage's brief when it escalated), what each option changes and the one recommended, who asked, what was found (the evidence cited), and the task's requirements. A draft's brief says why it is ready and what still argues against it. Free-text answers, **An agent is trying first**, skips (undoable with ⌘Z), and the draft actions are built.
+
+A request's diagram (`decisions.brief_diagram`) shows each part with a real value and its state, the failing part marked; ←→ chooses a part to see why it matters and its code. A draft shows what changed (`draft_briefs`, `tod-cli pr brief`), then the warnings, then its diagram of changed, affected and unchanged parts, then why it is ready, and says when the draft has commits the brief does not cover.
+
+An answer reaches the agent as soon as it is given, so it cannot be undone. **Correct it**, on an answered decision, takes what the agent should know now; it is recorded as a later answer on the same request, and the agent reads it with the option first picked.
 
 **Acceptance** — From the keyboard, answer a decision, skip one, send a draft back with a note, and mark another ready with a reviewer, without opening GitHub or the task.
 

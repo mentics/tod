@@ -371,6 +371,7 @@ pub fn you_reason_label(why: &YouReason) -> String {
         YouReason::Stopped { reason } => format!("stopped: {reason}"),
         YouReason::Paused => "paused".to_string(),
         YouReason::NotStarted => "not started".to_string(),
+        YouReason::DraftReady { .. } => "the draft is ready: mark it ready for review and choose a reviewer".to_string(),
     }
 }
 

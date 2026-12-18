@@ -7,6 +7,7 @@ edition = "2024"
 publish = false
 
 [features]
+default = ["live"]
 live = ["dep:tod-agentd-client", "dep:tod-store"]
 agent-socket = ["zgx-script/inspect"]
 

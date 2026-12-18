@@ -15,7 +15,7 @@ tod-cli triage — answer, escalate or convert the one request this session read
 
 COMMANDS:
     answer              <DECISION> [--option <N>] [--text <TEXT>] --rationale <TEXT>
-    escalate            <DECISION> --brief <TEXT> [--option <TEXT> (repeatable)] [--recommend <N>]
+    escalate            <DECISION> --brief <TEXT> [--option <TEXT> (repeatable)] [--recommend <N>] [--diagram <JSON>]
     convert-suggestion  <DECISION> --title <TEXT> --body <TEXT> --rationale <TEXT>
     convert-dispute     <DECISION> --to <STATE> --reason <TEXT> --obligation <ID> (repeatable) [--evidence <KIND>:<ID> (repeatable)]
     settle              <DECISION> [--option <N>] [--text <TEXT>] [--rationale <TEXT>]
@@ -88,6 +88,10 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
                     "not escalated: {why}\n\nAnswer the request yourself with `triage answer` (or convert it), telling the \
                      asking session to read it another way."
                 );
+            }
+            if let Some(json) = args.get("--diagram") {
+                let diagram = tod_store::brief_diagram::Diagram::parse(json)?;
+                inv.client().interview(InterviewCommand::Triage(Op::Diagram { decision, conversation, diagram }))?;
             }
             Op::Escalate {
                 decision,

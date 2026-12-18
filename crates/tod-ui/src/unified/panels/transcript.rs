@@ -171,6 +171,7 @@ fn run_label_base(c: &Conversation) -> String {
         ProtocolKind::QuickFix => "Quick fix",
         ProtocolKind::SmallReview => "Small review",
         ProtocolKind::Incident => "Investigate incident",
+        ProtocolKind::Diagnose => "Diagnose a stall",
         ProtocolKind::Triage => "Triage a request",
         ProtocolKind::ProcessReview => "Review the process lessons",
         ProtocolKind::Attribution => "Attribute the review findings",

@@ -241,7 +241,7 @@ impl Panel {
                 },
                 |message, _| {
                     (!message.is_empty())
-                        .then(|| text(message).text_wrap(true).text_color(rgb(MUTED)))
+                        .then(|| text(message).text_wrap(true).text_color(MUTED))
                 },
             ))
             .child(
@@ -381,7 +381,7 @@ impl Panel {
                                 section()
                                     .id("workflow-linear-issue-details")
                                     .child(
-                                        text(source.clone()).text_wrap(true).text_color(rgb(MUTED)),
+                                        text(source.clone()).text_wrap(true).text_color(MUTED),
                                     )
                                     .child(
                                         text(description.clone().unwrap_or_else(|| {
@@ -414,7 +414,7 @@ impl Panel {
                 let mut files = section().child(heading);
                 if let Some(recipe) = &state.files_recipe {
                     files =
-                        files.child(text(recipe.clone()).text_wrap(true).text_color(rgb(MUTED)));
+                        files.child(text(recipe.clone()).text_wrap(true).text_color(MUTED));
                 }
                 if let Some(path) = &state.files_worktree_path {
                     files = files.child(
@@ -481,7 +481,7 @@ impl Panel {
                 }
                 if state.agent_provider.is_none() {
                     providers = providers
-                        .child(text("Using the workspace defaults.").text_color(rgb(MUTED)));
+                        .child(text("Using the workspace defaults.").text_color(MUTED));
                 }
                 body = body.child(providers.child(choices));
             }
@@ -547,7 +547,7 @@ impl Panel {
                 choices = choices.child(
                     text("Publish a revision from Workflows to assign it here.")
                         .text_wrap(true)
-                        .text_color(rgb(MUTED)),
+                        .text_color(MUTED),
                 );
             }
             for (title, revision) in state.choices.iter().cloned() {
@@ -748,7 +748,7 @@ impl Panel {
                             entry.missing_fields.join(", ")
                         ))
                         .text_wrap(true)
-                        .text_color(rgb(MUTED)),
+                        .text_color(MUTED),
                     );
                 }
             }
@@ -803,7 +803,7 @@ impl Panel {
                     detail = detail.child(
                         text(format!("{} · revision {}", revision.id, revision.number))
                             .text_wrap(true)
-                            .text_color(rgb(MUTED)),
+                            .text_color(MUTED),
                     );
                 }
                 let metrics = &output.metrics;
@@ -821,7 +821,7 @@ impl Panel {
                             metrics.duration_ms, metrics.input_tokens, metrics.output_tokens
                         ))
                         .text_wrap(true)
-                        .text_color(rgb(MUTED)),
+                        .text_color(MUTED),
                     );
                 }
             }
@@ -833,7 +833,7 @@ impl Panel {
                 detail = detail.child(
                     text(format!("{} · {}", route.route, result))
                         .text_wrap(true)
-                        .text_color(rgb(MUTED)),
+                        .text_color(MUTED),
                 );
             }
             for (field, observation) in entry.trace.observations {
@@ -978,7 +978,7 @@ impl Panel {
             .child(input_with_id("Workspace repository path", repository, "workflow-files-repository"))
             .child(input_with_id("Docker container (optional)", container, "workflow-files-container"))
             .child(checkbox("A worktree for each task", use_worktree).id("workflow-files-use-worktree"))
-            .child(text("Enter the existing workspace repository. With a worktree selected, TOD prepares the task's checkout and its submodules.").text_wrap(true).text_color(rgb(MUTED)))
+            .child(text("Enter the existing workspace repository. With a worktree selected, TOD prepares the task's checkout and its submodules.").text_wrap(true).text_color(MUTED))
             .child(switch_or_none(
                 move || !container_options.with(|value| value.trim().is_empty()),
                 move |in_container, _| in_container.then(|| {
@@ -1125,9 +1125,9 @@ fn section() -> View {
         .p(12.)
         .gap(8.)
         .rounded(7.)
-        .bg(rgb(PANEL))
+        .bg(PANEL)
         .border(1.)
-        .border_color(rgb(LINE))
+        .border_color(LINE)
 }
 
 fn input(label: &str, value: Signal<String>) -> View {
@@ -1137,15 +1137,15 @@ fn input(label: &str, value: Signal<String>) -> View {
 fn input_with_id(label: &str, value: Signal<String>, id: impl Into<String>) -> View {
     column()
         .gap(3.)
-        .child(text(label.to_owned()).text_size(12.).text_color(rgb(MUTED)))
+        .child(text(label.to_owned()).text_size(12.).text_color(MUTED))
         .child(
             text_input(label.to_owned(), value)
                 .id(id.into())
                 .h(32.)
                 .px(8.)
-                .bg(rgb(BACKGROUND))
+                .bg(BACKGROUND)
                 .border(1.)
-                .border_color(rgb(LINE)),
+                .border_color(LINE),
         )
 }
 
@@ -1333,7 +1333,7 @@ fn activity(state: &Snapshot, run: &Run) -> View {
     section()
         .id("workflow-activity")
         .child(text("Activity").text_size(17.))
-        .child(text("Newest first").text_size(12.).text_color(rgb(MUTED)))
+        .child(text("Newest first").text_size(12.).text_color(MUTED))
         .children(entries.into_iter().map(|(at, message)| {
             let time = chrono::DateTime::from_timestamp_millis(at).map(|time| {
                 time.with_timezone(&chrono::Local)
@@ -1344,7 +1344,7 @@ fn activity(state: &Snapshot, run: &Run) -> View {
                 .gap(3.)
                 .py(4.)
                 .child(text(message).text_wrap(true))
-                .children(time.map(|time| text(time).text_size(12.).text_color(rgb(MUTED))))
+                .children(time.map(|time| text(time).text_size(12.).text_color(MUTED)))
         }))
 }
 

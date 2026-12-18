@@ -30,6 +30,7 @@ mod lost_work;
 mod push_failure;
 mod person_only_gate;
 mod quiet_resume;
+mod diagnosis;
 mod process_review;
 mod triage;
 mod unrecorded_push;

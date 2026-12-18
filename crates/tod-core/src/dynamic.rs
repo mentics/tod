@@ -159,6 +159,9 @@ pub enum DynamicBlock {
     /// The incident an investigation is about (pre-rendered by
     /// `crate::incident`): its signature, summary and samples.
     IncidentSamples,
+    /// The stalled task a Shepherd diagnosis is about (pre-rendered by
+    /// `crate::conversation::diagnose`).
+    ShepherdStall,
     /// The one request a triage session reads (pre-rendered by
     /// `crate::conversation::triage`): the request, the asking session's last
     /// turns, the task's state, obligations, design and answered requests.
@@ -209,6 +212,7 @@ impl DynamicBlock {
             Self::QuickFixTarget => "quick_fix_target",
             Self::SmallReviewDiff => "small_review_diff",
             Self::IncidentSamples => "incident_samples",
+            Self::ShepherdStall => "shepherd_stall",
             Self::TriageRequest => "triage_request",
             Self::ProcessReviewLessons => "process_review_lessons",
             Self::AttributionEvidence => "attribution_evidence",
@@ -251,6 +255,8 @@ pub struct DynamicContext<'a> {
     pub change_diff: &'a str,
     /// What the incident investigation is about (pre-rendered).
     pub incident: &'a str,
+    /// What a Shepherd diagnosis is about (pre-rendered).
+    pub stall: &'a str,
     /// What a triage session reads (pre-rendered).
     pub triage: &'a str,
     /// What a process-review session reads (pre-rendered).
@@ -623,6 +629,11 @@ pub(crate) fn render_block(block: DynamicBlock, ctx: &DynamicContext<'_>, out: &
         DynamicBlock::IncidentSamples => {
             out.push_str("\n## The incident\n\n");
             out.push_str(ctx.incident.trim());
+            out.push('\n');
+        }
+        DynamicBlock::ShepherdStall => {
+            out.push_str("\n## The stalled task\n\n");
+            out.push_str(ctx.stall.trim());
             out.push('\n');
         }
         DynamicBlock::TriageRequest => {

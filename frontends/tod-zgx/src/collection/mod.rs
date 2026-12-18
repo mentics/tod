@@ -1,19 +1,24 @@
+mod blockers;
+pub(crate) mod shepherd;
 mod completion;
+pub(crate) mod draft;
+pub(super) mod decision;
+mod inspector;
 #[cfg(feature = "live")]
-pub(super) mod linear;
 mod model;
 #[cfg(feature = "live")]
 mod outline;
 mod specification;
 
 use completion::{Choice, Completion, Draft, Edit, Stage};
-use model::{Chip, Column, Config, Item, Row, RowKey};
+use model::{Chip, Column, Config, Row, RowKey};
+pub(super) use model::Item;
 #[cfg(feature = "live")]
-pub(super) use outline::{OutlineData, OutlinePanel};
+pub(super) use outline::{OutlineData, OutlinePanel, item_of, outline_item};
 use specification::{SpecStore, Specification};
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::PathBuf,
     rc::Rc,
@@ -25,14 +30,15 @@ use zgx::{
     reactive::{Runtime, Signal},
     semantics::Live,
 };
+use crate::shell::{layout::Layout, selection::Selections};
 use zgx_desktop::WindowContext;
 
 const ROW_HEIGHT: f32 = 30.;
 const PAGE_ROWS: usize = 8;
 const LIST_HEIGHT: f32 = (PAGE_ROWS as f32 + 1.) * ROW_HEIGHT;
-const MUTED: u32 = 0xa3a3a3;
-const CONTROL: u32 = 0x232323;
-const CURSOR: u32 = 0x23426a;
+const MUTED: zgx::theme::ColorToken = zgx::theme::tok::TEXT_SECONDARY;
+const CONTROL: zgx::theme::ColorToken = zgx::theme::tok::BUTTON_BG;
+const CURSOR: zgx::theme::ColorToken = zgx::theme::tok::SELECTION_ITEM;
 pub(super) const ID: &str = "design-work";
 
 #[derive(Clone, PartialEq)]
@@ -44,7 +50,6 @@ struct Panel {
     range: Option<(usize, BTreeSet<RowKey>)>,
     marked: BTreeSet<RowKey>,
     collapsed: BTreeSet<RowKey>,
-    inspected: Option<Item>,
     error: String,
 }
 
@@ -58,7 +63,6 @@ impl Panel {
             range: None,
             marked: BTreeSet::new(),
             collapsed: BTreeSet::new(),
-            inspected: None,
             error: String::new(),
         }
     }
@@ -70,35 +74,175 @@ struct ChipEdit {
     base: Config,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Slot {
-    Left,
-    Right,
-}
+/// The shell slot a pane or inspector is in: names its elements.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct Slot(pub crate::shell::layout::SlotId);
 
 impl Slot {
-    const ALL: [Self; 2] = [Self::Left, Self::Right];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Left => "Left",
-            Self::Right => "Right",
-        }
-    }
-
     fn id(self, name: &str) -> String {
-        format!("{}-{name}", self.label())
+        format!("s{}-{name}", self.0)
     }
 }
 
 const CONFIG_CHANGED: &str =
     "The saved config changed in the other panel. Press Escape to review it.";
 
+/// Records a decision's answer in the data root, off the UI thread.
+pub(super) type Answerer =
+    Rc<dyn Fn(String, decision::Given) -> tokio::task::JoinHandle<Result<(), String>>>;
+
 struct SavedCollection {
+    /// What each slot selected; inspectors show items from it by their links.
+    selections: Signal<Selections>,
+    /// Every decision, shared by each place that shows one.
+    decisions: Signal<Vec<decision::Decision>>,
+    /// Every item, shared by both collection slots. Replaced when the data changes.
+    items: Signal<Rc<[Item]>>,
+    /// Records an answer in the data root (decision id, 1-based option). None in the fixture.
+    answerer: Option<Answerer>,
+    /// Why the last answer was not recorded.
+    decision_error: Signal<String>,
+    /// The answered decision whose correction is being written, and the words.
+    correcting: Signal<Option<String>>,
+    correction_text: Signal<String>,
+    tasks: zgx_desktop::TaskSpawner,
     config: Signal<Config>,
     path: Option<PathBuf>,
-    panels: Vec<Signal<Panel>>,
+    /// Each pane's state, by slot; panes are made when a slot first shows one.
+    panels: RefCell<BTreeMap<Slot, Signal<Panel>>>,
     runtime: Runtime,
+}
+
+/// What the data root said, once it changed: every item and the decisions
+/// waiting on the user.
+pub(super) type Loaded = (Vec<Item>, Vec<decision::Decision>);
+
+/// Follows the data root: a message on `events` for each change, then `load`
+/// reads everything again off the UI thread.
+pub(super) struct Refresh {
+    pub events: tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
+    pub load: Rc<dyn Fn() -> tokio::task::JoinHandle<Result<Loaded, String>>>,
+}
+
+const REFRESH_FAILED: &str = "Could not refresh from the data. ";
+
+impl SavedCollection {
+    /// Show what the data root holds now. Open items, cursors and folds stay
+    /// where they are; an open item is replaced by its new state, or closed
+    /// if it is gone. A decision answered here stays shown as answered.
+    fn reload(&self, items: Vec<Item>, mut decisions: Vec<decision::Decision>) {
+        let items: Rc<[Item]> = items.into();
+        let find = |id: &str| items.iter().find(|item| item.id.as_ref() == id).cloned();
+        for panel in self.panes() {
+            panel.update(|panel| {
+                if let Some(RowKey::Item(id)) = &panel.cursor
+                    && find(id).is_none()
+                {
+                    panel.cursor = None;
+                }
+            });
+        }
+        self.decisions.update(|current| {
+            for kept in current.drain(..) {
+                if (kept.answer.is_some() || kept.text.is_some()) && !decisions.iter().any(|d| d.id == kept.id) {
+                    decisions.push(kept);
+                }
+            }
+            *current = decisions;
+        });
+        self.items.update(|current| *current = items.clone());
+    }
+
+    fn panes(&self) -> Vec<Signal<Panel>> {
+        self.panels.borrow().values().cloned().collect()
+    }
+
+    fn select(&self, slot: Slot, id: &str) {
+        self.selections.update(|selections| selections.select(slot.0, id));
+    }
+
+    fn refresh_error(&self, message: Option<String>) {
+        for panel in self.panes() {
+            panel.update(|panel| match &message {
+                Some(message) => panel.error = format!("{REFRESH_FAILED}{message}"),
+                None if panel.error.starts_with(REFRESH_FAILED) => panel.error.clear(),
+                None => {}
+            });
+        }
+    }
+
+    /// Reload on every change announced until the events stop.
+    fn follow(self: &Rc<Self>, mut refresh: Refresh) {
+        let saved = self.clone();
+        self.tasks.spawn(async move {
+            while let Some(event) = refresh.events.recv().await {
+                if let Err(error) = event {
+                    saved.refresh_error(Some(error));
+                    continue;
+                }
+                match (refresh.load)().await {
+                    Ok(Ok((items, decisions))) => {
+                        saved.reload(items, decisions);
+                        saved.refresh_error(None);
+                    }
+                    Ok(Err(error)) => saved.refresh_error(Some(error)),
+                    Err(error) => saved.refresh_error(Some(format!("The reload worker failed. {error}"))),
+                }
+            }
+        });
+    }
+
+    /// Answer a decision with option `index` (0-based). Against a data root the answer
+    /// is recorded first and shown only once recorded; a refusal is shown, not hidden.
+    fn answer(self: &Rc<Self>, id: &str, index: usize) {
+        self.give(id, decision::Given::Option(index));
+    }
+
+    /// Answer a decision with an option or the user's own words. Against a data
+    /// root the answer is recorded first and shown only once recorded.
+    fn give(self: &Rc<Self>, id: &str, given: decision::Given) {
+        let apply = |all: &mut Vec<decision::Decision>, id: &str, given: &decision::Given| match given {
+            decision::Given::Option(index) => decision::set_answer(all, id, Some(*index)),
+            decision::Given::Text(text) => decision::set_text(all, id, Some(text)),
+            decision::Given::Correction(text) => decision::add_correction(all, id, text),
+        };
+        match &given {
+            decision::Given::Text(text) if text.trim().is_empty() => {
+                self.decision_error.set("Write an answer first.".into());
+                return;
+            }
+            decision::Given::Correction(text) if text.trim().is_empty() => {
+                self.decision_error.set("Write what the agent should know first.".into());
+                return;
+            }
+            _ => {}
+        }
+        let Some(answerer) = &self.answerer else {
+            self.decisions.update(|all| {
+                apply(all, id, &given).expect("answer decision");
+            });
+            return;
+        };
+        self.decision_error.set(String::new());
+        let handle = answerer(id.to_string(), given.clone());
+        let saved = self.clone();
+        let id = id.to_string();
+        self.tasks.spawn(async move {
+            let result = handle
+                .await
+                .unwrap_or_else(|error| Err(format!("The answer worker failed. {error}")));
+            match result {
+                Ok(()) => {
+                    saved.decisions.update(|all| {
+                        let _ = apply(all, &id, &given);
+                    });
+                }
+                Err(error) => {
+                    saved.decision_error.set(error);
+                }
+            }
+        });
+    }
 }
 
 #[derive(Default)]
@@ -119,12 +263,14 @@ struct Collection {
     offset: Signal<f32>,
     list_focused: Signal<bool>,
     focus: Rc<RefCell<Focus>>,
-    items: Rc<[Item]>,
-    specs: Option<SpecStore>,
     outline: Option<Signal<Arc<[Row]>>>,
 }
 
 impl Collection {
+    fn items(&self) -> Rc<[Item]> {
+        self.saved.items.get()
+    }
+
     fn rows(&self) -> Vec<Row> {
         if let Some(outline) = &self.outline {
             return outline.with(|rows| {
@@ -134,7 +280,7 @@ impl Collection {
         }
         self.saved.config.with(|config| {
             self.panel
-                .with(|panel| model::rows(&self.items, config, &panel.collapsed))
+                .with(|panel| model::rows(&self.items(), config, &panel.collapsed))
         })
     }
 
@@ -142,7 +288,7 @@ impl Collection {
         match &self.outline {
             Some(outline) => outline.with(|rows| rows.len()),
             None => self.saved.config.with(|config| {
-                model::rows(&self.items, config, &BTreeSet::new())
+                model::rows(&self.items(), config, &BTreeSet::new())
                     .iter()
                     .filter(|row| row.item.is_some())
                     .count()
@@ -230,12 +376,14 @@ impl Collection {
             return false;
         }
         let previous = self.saved.config.get();
-        let visible: BTreeSet<_> = model::rows(&self.items, &config, &BTreeSet::new())
+        let visible: BTreeSet<_> = model::rows(&self.items(), &config, &BTreeSet::new())
             .into_iter()
             .map(|row| row.key)
             .collect();
         self.saved.runtime.batch(|| {
-            for (slot, panel) in Slot::ALL.into_iter().zip(&self.saved.panels) {
+            let panes: Vec<(Slot, Signal<Panel>)> =
+                self.saved.panels.borrow().iter().map(|(slot, panel)| (*slot, panel.clone())).collect();
+            for (slot, panel) in panes {
                 panel.update(|panel| {
                     if slot == self.slot {
                         panel.chip = chip;
@@ -245,8 +393,8 @@ impl Collection {
                         panel.chip = remap_chip(panel.chip, &previous, &config);
                     }
                     panel.marked.retain(|key| visible.contains(key));
-                    let old_rows = model::rows(&self.items, &previous, &panel.collapsed);
-                    let rows = model::rows(&self.items, &config, &panel.collapsed);
+                    let old_rows = model::rows(&self.items(), &previous, &panel.collapsed);
+                    let rows = model::rows(&self.items(), &config, &panel.collapsed);
                     if old_rows != rows {
                         panel.range = None;
                     }
@@ -363,8 +511,8 @@ impl Collection {
             self.panel.update(|panel| {
                 panel.cursor = Some(row.key.clone());
                 panel.range = None;
-                panel.inspected = Some(item.clone());
             });
+            self.saved.select(self.slot, &item.id);
         } else {
             self.toggle_branch(row);
         }
@@ -466,8 +614,8 @@ fn control(label: impl Into<String>) -> View {
         .h(30.)
         .px(9.)
         .rounded(5.)
-        .bg(rgb(CONTROL))
-        .hover(|style| style.bg(rgb(0x373737)))
+        .bg(CONTROL)
+        .hover(|style| style.bg(zgx::theme::tok::BUTTON_HOVER))
         .child(text(label))
 }
 
@@ -485,7 +633,7 @@ impl InlineEditor {
         let selection = self.node.borrow().as_ref()?.selection()?;
         let draft = self.collection.draft.get();
         let options =
-            Draft::parse(&draft).complete(selection, self.existing, &self.collection.items);
+            Draft::parse(&draft).complete(selection, self.existing, &self.collection.items());
         if self.collection.completion.set(Some(options.clone())) {
             self.collection.choice.set(None);
         }
@@ -617,7 +765,7 @@ impl InlineEditor {
                     let options = draft.complete(
                         (raw.len(), raw.len()),
                         self.existing,
-                        &self.collection.items,
+                        &self.collection.items(),
                     );
                     if let Some(choice) = options.preferred() {
                         self.choose(choice, options.stage);
@@ -704,9 +852,9 @@ fn editor_view(collection: &Collection, value_start: usize) -> View {
             .h(32.)
             .px(8.)
             .border(1.)
-            .border_color(rgb(0x73aaf1))
+            .border_color(zgx::theme::tok::ACCENT)
             .rounded(5.)
-            .bg(rgb(0x182433))
+            .bg(zgx::theme::tok::SELECTION_ITEM)
             .active_descendant(move || {
                 active
                     .get()
@@ -726,9 +874,9 @@ fn editor_view(collection: &Collection, value_start: usize) -> View {
                 .w(195.)
                 .p(4.)
                 .gap(2.)
-                .bg(rgb(0x1b2029))
+                .bg(zgx::theme::tok::SURFACE_RAISED)
                 .border(1.)
-                .border_color(rgb(0x515965))
+                .border_color(zgx::theme::tok::BORDER_STRONG)
                 .rounded(6.)
                 .child(switch_or_none(
                     move || {
@@ -745,7 +893,7 @@ fn editor_view(collection: &Collection, value_start: usize) -> View {
                                     text(stage.label())
                                         .px(6.)
                                         .text_size(11.)
-                                        .text_color(rgb(MUTED)),
+                                        .text_color(MUTED),
                                 )
                                 .children(choices.into_iter().enumerate().skip(start).take(4).map(
                                     |(index, choice)| {
@@ -758,13 +906,11 @@ fn editor_view(collection: &Collection, value_start: usize) -> View {
                                             .focusable(false)
                                             .focus_on_press(false)
                                             .reactive_style(move || {
-                                                Styles::new().bg(rgb(
-                                                    if selected.get() == Some(index) {
-                                                        CURSOR
-                                                    } else {
-                                                        CONTROL
-                                                    },
-                                                ))
+                                                Styles::new().bg(if selected.get() == Some(index) {
+                                                    CURSOR
+                                                } else {
+                                                    CONTROL
+                                                })
                                             })
                                             .on_click(move || editor.choose(&choice, stage))
                                     },
@@ -793,7 +939,7 @@ fn config_view(collection: Collection) -> View {
         .w_full()
         .p(8.)
         .gap(6.)
-        .bg(rgb(0x141414))
+        .bg(zgx::theme::tok::SURFACE_SUNKEN)
         .rounded(6.)
         .child(switch_or_none(
             move || {
@@ -814,7 +960,7 @@ fn config_view(collection: Collection) -> View {
                     text(message)
                         .id(slot.id("config-error"))
                         .text_size(12.)
-                        .text_color(rgb(0xffb4a5))
+                        .text_color(zgx::theme::tok::DANGER)
                         .text_wrap(true)
                         .w_full()
                         .live(Live::Polite)
@@ -858,7 +1004,7 @@ fn config_view(collection: Collection) -> View {
                                                 .focusable(false)
                                                 .focus_on_press(false)
                                                 .reactive_style(move || {
-                                                    Styles::new().bg(rgb(
+                                                    Styles::new().bg(
                                                         if selection
                                                             .with(|panel| panel.chip == index)
                                                         {
@@ -866,7 +1012,7 @@ fn config_view(collection: Collection) -> View {
                                                         } else {
                                                             CONTROL
                                                         },
-                                                    ))
+                                                    )
                                                 })
                                                 .on_click(move || {
                                                     select.panel.update(|panel| panel.chip = index);
@@ -923,7 +1069,7 @@ fn config_view(collection: Collection) -> View {
                 })
             })
             .text_size(12.)
-            .text_color(rgb(MUTED))
+            .text_color(MUTED)
             .h(18.),
         )
 }
@@ -936,20 +1082,46 @@ fn row_node_id(slot: Slot, key: &RowKey) -> String {
     slot.id(&key)
 }
 
+/// The least width a row's title keeps, however narrow the panel.
+const TITLE_MIN_WIDTH: f32 = 90.;
+
 fn column_cell(column: Column, label: impl Into<String>) -> View {
     let width = match column {
         Column::Kind => 116.,
-        Column::Status => 65.,
+        Column::Status => 110.,
         Column::Phase => 100.,
         Column::Cost => 65.,
         Column::Tags => 95.,
     };
+    // A column gives way before the title does when the panel is narrow.
     text(label)
         .w(width)
-        .min_w(width)
+        .min_w(0.)
         .text_size(12.)
-        .text_color(rgb(MUTED))
+        .text_color(MUTED)
         .text_overflow(TextOverflow::Ellipsis)
+}
+
+/// A row's icon area (`CollectionRow`): its type, then its status, each an
+/// icon with its name for a screen reader and on hover.
+const ICON_AREA_WIDTH: f32 = 40.;
+
+fn icon_area(item: Option<&model::Item>) -> View {
+    let Some(item) = item else { return div().w(ICON_AREA_WIDTH).shrink_0() };
+    let mut area = row().w(ICON_AREA_WIDTH).shrink_0().gap(4.).items_center();
+    area = area.child(
+        crate::icons::icon(model::kind_glyph(item.kind), 14.)
+            .accessible_label(item.kind)
+            .text_color(zgx::theme::tok::TEXT_TERTIARY),
+    );
+    if let Some((glyph, color)) = model::status_glyph(item.status) {
+        area = area.child(
+            crate::icons::icon(glyph, 14.)
+                .accessible_label(item.status)
+                .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme())))),
+        );
+    }
+    area
 }
 
 fn column_headers(slot: Slot, columns: Vec<Column>) -> View {
@@ -958,14 +1130,17 @@ fn column_headers(slot: Slot, columns: Vec<Column>) -> View {
         .h(22.)
         .pl(8.)
         .gap(5.)
-        .child(div().w(24.))
+        .items_center()
+        .child(div().w(24.).shrink_0())
+        .child(div().w(ICON_AREA_WIDTH).shrink_0())
         .child(
             text("Title")
+                .w(0.)
                 .grow()
-                .min_w(0.)
+                .min_w(TITLE_MIN_WIDTH)
                 .px(4.)
                 .text_size(12.)
-                .text_color(rgb(MUTED)),
+                .text_color(MUTED),
         )
         .children(columns.into_iter().map(|column| {
             column_cell(column, column.label()).id(slot.id(&format!("column-{}", column.id())))
@@ -989,13 +1164,14 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
             .focusable(false)
             .focus_on_press(false)
             .accessible_label(format!("Toggle {name}"))
-            .child(text_signal(move || {
-                if state.with(|panel| panel.collapsed.contains(&key)) {
-                    "›".into()
-                } else {
-                    "⌄".into()
-                }
-            }))
+            .bg(rgba(0))
+            .items_center()
+            .justify_center()
+            .text_color(MUTED)
+            .child(zgx::compose::switch(
+                move || state.with(|panel| panel.collapsed.contains(&key)),
+                |collapsed, _| crate::icons::icon(if collapsed { "alt-arrow-right" } else { "alt-arrow-down" }, 14.),
+            ))
             .on_click(move || {
                 action.toggle_branch(&branch);
                 action.focus(|focus| focus.list.as_ref());
@@ -1010,29 +1186,34 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
         .h(ROW_HEIGHT)
         .pl(8. + item.depth.min(5) as f32 * 14.)
         .gap(5.)
+        .items_center()
+        .hover(|style| style.bg(zgx::theme::tok::HOVER))
         .reactive_style(move || {
-            Styles::new().bg(rgb(state.with(|panel| {
+            Styles::new().bg(state.with(|panel| {
                 if focused.get() && panel.cursor.as_ref() == Some(&key) {
                     CURSOR
                 } else if panel.marked.contains(&key) {
-                    0x192e48
+                    zgx::theme::tok::SELECTION_ITEM
                 } else {
-                    0x191919
+                    zgx::theme::tok::SURFACE_BASE
                 }
-            })))
+            }))
         })
-        .child(disclosure)
+        .child(disclosure.shrink_0())
+        .child(icon_area(item.item.as_ref()))
         .child(
             button()
                 .id(id)
+                .w(0.)
                 .grow()
-                .min_w(0.)
+                .min_w(TITLE_MIN_WIDTH)
                 .h(ROW_HEIGHT)
                 .px(4.)
+                .items_center()
                 .focusable(false)
                 .focus_on_press(false)
                 .bg(rgba(0))
-                .hover(|style| style.bg(rgb(0x353535)))
+                .hover(|style| style.bg(rgba(0)))
                 .child(text(item.name).text_overflow(TextOverflow::Ellipsis))
                 .on_click(move || {
                     action.activate(&activate);
@@ -1050,25 +1231,11 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
 }
 
 fn window_keys(
-    collections: &[Collection; 2],
-    active: Option<Slot>,
-    help: &Signal<bool>,
+    collection: &Collection,
     escape_down: &Cell<bool>,
     event: &mut EventContext,
 ) {
     if event.phase == EventPhase::Bubble {
-        return;
-    }
-    if matches!(
-        event.event,
-        InputEvent::KeyDown {
-            key: Key::Function(1),
-            repeat: false,
-            ..
-        }
-    ) {
-        help.update(|shown| *shown = !*shown);
-        event.prevent_default();
         return;
     }
     let (pressed, key, modifiers, repeat) = match &event.event {
@@ -1094,10 +1261,7 @@ fn window_keys(
     } else {
         escape_down.replace(false)
     };
-    let editing = collections.iter().find(|collection| {
-        active.is_none_or(|slot| collection.slot == slot)
-            && collection.panel.with(|panel| panel.edit.is_some())
-    });
+    let editing = collection.panel.with(|panel| panel.edit.is_some()).then_some(collection);
     if editing.is_some() || handled {
         if pressed {
             escape_down.set(true);
@@ -1114,7 +1278,6 @@ fn window_keys(
 }
 
 fn panel_view(
-    cx: &mut WindowContext,
     collection: Collection,
     active: Rc<Cell<Option<Slot>>>,
 ) -> View {
@@ -1130,58 +1293,70 @@ fn panel_view(
     let read_rows = collection.clone();
     let build_rows = collection.clone();
     let count = collection.clone();
-    let details = collection.panel.clone();
-    let requirement = collection.clone();
-    let detail_scroll = cx.ui.signal(0.);
     let cursor = collection.panel.clone();
     let display = collection.saved.config.clone();
     let editable = collection.saved.path.is_some();
     let heading = if editable {
         row()
             .gap(8.)
+            .items_center()
             .child(
                 button()
                     .id(slot.id("config-name"))
-                    .h(32.)
-                    .px(9.)
-                    .rounded(5.)
-                    .bg(rgb(CONTROL))
-                    .accessible_description(format!(
-                        "Configure {} collection panel",
-                        slot.label().to_lowercase()
+                    .h(28.)
+                    .px(6.)
+                    .gap(4.)
+                    .rounded(6.)
+                    .items_center()
+                    .bg(rgba(0))
+                    .hover(|style| style.bg(zgx::theme::tok::HOVER))
+                    .accessible_description("Configure the collection panel")
+                    .child(zgx::compose::switch(
+                        move || headers.with(|panel| panel.open),
+                        |open, _| crate::icons::icon(if open { "alt-arrow-down" } else { "alt-arrow-right" }, 14.).text_color(MUTED),
                     ))
-                    .child(text_signal(move || {
-                        headers.with(|panel| {
-                            config.with(|config| {
-                                format!("{}  {}", config.name, if panel.open { "⌃" } else { "⌄" })
-                            })
-                        })
-                    }))
+                    .child(text_signal(move || config.with(|config| config.name.clone())).font_weight(600))
                     .on_mount(move |node| {
                         header_focus.borrow_mut().header = Some(node);
                     })
                     .on_click(move || toggle.toggle_config()),
             )
+            .child(
+                text_signal(move || {
+                    count.panel.with(|panel| {
+                        let total = count.total();
+                        match panel.marked.len() {
+                            0 => format!("{total} items"),
+                            marked => format!("{total} items  ·  {marked} marked"),
+                        }
+                    })
+                })
+                .id(slot.id("collection-count"))
+                .text_color(MUTED)
+                .text_size(12.),
+            )
             .child(div().grow())
-            .child(text(slot.label()).text_size(12.).text_color(rgb(MUTED)))
     } else {
-        text_signal(move || config.with(|config| config.name.clone()))
-            .id("saved-outline-name")
-            .font_bold()
-            .text_size(18.)
-            .h(32.)
+        row()
+            .gap(8.)
+            .items_center()
+            .child(
+                text_signal(move || config.with(|config| config.name.clone()))
+                    .id("saved-outline-name")
+                    .font_bold()
+                    .text_size(15.)
+                    .h(28.),
+            )
+            .child(text_signal(move || format!("{} items", count.total())).text_color(MUTED).text_size(12.))
     };
     column()
         .grow()
         .flex_basis(0.)
         .min_w(0.)
         .h_full()
-        .p(10.)
-        .gap(7.)
-        .bg(rgb(0x111111))
-        .border(1.)
-        .border_color(rgb(0x333333))
-        .rounded(7.)
+        .px(6.)
+        .py(4.)
+        .gap(4.)
         .on_event(move |event| {
             if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::Focus) {
                 active.set(Some(slot));
@@ -1192,17 +1367,7 @@ fn panel_view(
             move || show_config.with(|panel| panel.open),
             move |open, _| open.then(|| config_view(config_builder.clone())),
         ))
-        .child(
-            text_signal(move || {
-                count.panel.with(|panel| {
-                    let total = count.total();
-                    format!("{total} items  ·  {} marked", panel.marked.len())
-                })
-            })
-            .text_color(rgb(MUTED))
-            .text_size(12.)
-            .h(18.),
-        )
+
         .child(switch(
             move || display.with(|config| config.columns().to_vec()),
             move |columns, _| column_headers(slot, columns),
@@ -1213,7 +1378,7 @@ fn panel_view(
                 .h(LIST_HEIGHT)
                 .w_full()
                 .focusable(true)
-                .accessible_label(format!("{} collection rows", slot.label()))
+                .accessible_label("Collection rows")
                 .active_descendant(move || {
                     cursor.with(|panel| panel.cursor.as_ref().map(|key| row_node_id(slot, key)))
                 })
@@ -1221,7 +1386,7 @@ fn panel_view(
                     style
                         .border(1.)
                         .border_over(true)
-                        .border_color(rgb(0x73aaf1))
+                        .border_color(zgx::theme::tok::ACCENT)
                 })
                 .on_mount(move |node| {
                     list_focus.borrow_mut().list = Some(node);
@@ -1264,94 +1429,374 @@ fn panel_view(
                     },
                 )),
         )
-        .child(switch_or_none(
-            move || details.with(|panel| panel.inspected.clone()),
-            move |item, _| {
-                let item = item?;
-                if item.id.as_ref() == specification::REQUIREMENT
-                    && let Some(specs) = &requirement.specs
-                {
-                    let open_task = requirement.clone();
-                    let implementation_label = requirement
-                        .items
-                        .iter()
-                        .find(|work| work.id.as_ref() == specification::IMPLEMENTATION)
-                        .expect("implementation work fixture")
-                        .name
-                        .clone();
-                    return Some(specification::inspect(
-                        slot,
-                        item,
-                        specs.clone(),
-                        move |id| {
-                            if let Some(item) =
-                                open_task.items.iter().find(|item| item.id.as_ref() == id)
-                            {
-                                open_task
-                                    .panel
-                                    .update(|panel| panel.inspected = Some(item.clone()));
-                            }
-                        },
-                        implementation_label,
-                    ));
-                }
-                detail_scroll.set(0.);
-                Some(
-                    column()
-                        .grow()
-                        .min_h(0.)
-                        .gap(5.)
-                        .p(9.)
-                        .bg(rgb(0x171717))
-                        .rounded(6.)
+}
+
+/// The inspector panel's body for `item`, opened from `collection`'s slot.
+/// The decision card: the question, numbered options, and the answer once given.
+/// Answering here answers it everywhere the decision is shown.
+fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str) -> Option<View> {
+    use zgx::theme::tok;
+    let decisions = saved.decisions.clone();
+    let list = decisions.get();
+    let mine: Vec<decision::Decision> =
+        decision::for_item(&list, item_id).into_iter().cloned().collect();
+    if mine.is_empty() {
+        return None;
+    }
+    let mut card = column().w_full().gap(6.);
+    for found in mine {
+        let id = found.id.to_string();
+        let mut one = column()
+            .id(slot.id(&format!("decision-{id}-card-1")))
+            .focusable(true)
+            .w_full()
+            .gap(4.)
+            .p(8.)
+            .rounded(crate::theme::RADIUS_SM)
+            .bg(tok::SURFACE_RAISED)
+            .child(
+                text(found.question.to_string())
+                    .id(slot.id(&format!("decision-{id}-question")))
+                    .w_full()
+                    .text_wrap(true)
+                    .text_size(crate::theme::TEXT_SM),
+            );
+        match found.answered_option() {
+            Some(chosen) => {
+                let reopen = decisions.clone();
+                let reopen_id = id.clone();
+                one = one.child(
+                    row()
+                        .gap(8.)
+                        .items_center()
                         .child(
-                            text(format!("{}  ·  {}", item.id, item.name))
-                                .id(slot.id("inspector-title"))
-                                .font_bold()
-                                .h(22.),
-                        )
-                        .child(
-                            scroll(detail_scroll.clone())
-                                .w_full()
+                            text(format!("Answered: {chosen}"))
+                                .id(slot.id(&format!("decision-{id}-answer")))
                                 .grow()
-                                .min_h(0.)
-                                .child(
-                                    text(item.detail.as_deref().unwrap_or(
-                                        "Mock item in the native collection experiment.",
-                                    ))
-                                    .w_full()
-                                    .text_wrap(true)
-                                    .text_size(13.)
-                                    .text_color(rgb(0xd4d4d4)),
-                                ),
-                        ),
-                )
-            },
-        ))
+                                .min_w(0.)
+                                .text_wrap(true)
+                                .text_size(crate::theme::TEXT_SM)
+                                .text_color(tok::SUCCESS),
+                        )
+                        .children(saved.answerer.is_some().then(|| {
+                            let start = saved.clone();
+                            let start_id = id.clone();
+                            button()
+                                .id(slot.id(&format!("decision-{id}-correct")))
+                                .accessible_label("Correct the answer: tell the agent what it should know now")
+                                .h(crate::theme::CONTROL_HEIGHT_SM)
+                                .px(6.)
+                                .rounded(crate::theme::RADIUS_SM)
+                                .hover(|style| style.bg(tok::HOVER))
+                                .child(text("Correct it").text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT))
+                                .on_click(move || {
+                                    start.correction_text.set(String::new());
+                                    start.correcting.set(Some(start_id.clone()));
+                                })
+                        }))
+                        .children(saved.answerer.is_none().then(|| {
+                            button()
+                                .id(slot.id(&format!("decision-{id}-reopen")))
+                                .accessible_label("Change the answer")
+                                .h(crate::theme::CONTROL_HEIGHT_SM)
+                                .px(6.)
+                                .rounded(crate::theme::RADIUS_SM)
+                                .hover(|style| style.bg(tok::HOVER))
+                                .child(text("Change").text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT))
+                                .on_click(move || {
+                                    reopen.update(|all| {
+                                        decision::set_answer(all, &reopen_id, None).expect("reopen decision");
+                                    });
+                                })
+                        })),
+                );
+                for correction in &found.corrections {
+                    one = one.child(
+                        text(format!("You added: {correction}"))
+                            .id(slot.id(&format!("decision-{id}-correction")))
+                            .w_full()
+                            .text_wrap(true)
+                            .text_size(crate::theme::TEXT_SM)
+                            .text_color(tok::TEXT_SECONDARY),
+                    );
+                }
+                if saved.correcting.get().as_deref() == Some(id.as_str()) {
+                    let send = saved.clone();
+                    let send_id = id.clone();
+                    let cancel = saved.clone();
+                    one = one.child(
+                        text("An answer can't be taken back. Tell the agent what it should know now; it reads this with the answer.")
+                            .w_full()
+                            .text_wrap(true)
+                            .text_size(crate::theme::TEXT_XS)
+                            .text_color(tok::TEXT_TERTIARY),
+                    )
+                    .child(
+                        zgx::compose::prelude::text_input("Correction", saved.correction_text.clone())
+                            .id(slot.id(&format!("decision-{id}-correction-input")))
+                            .w_full()
+                            .h(30.)
+                            .px(8.)
+                            .border(1.)
+                            .border_color(tok::BORDER)
+                            .rounded(5.),
+                    )
+                    .child(
+                        row()
+                            .gap(6.)
+                            .child(control("Send to the agent").id(slot.id(&format!("decision-{id}-correction-send"))).on_click(
+                                move || {
+                                    let words = send.correction_text.get();
+                                    send.give(&send_id, decision::Given::Correction(words.clone()));
+                                    if !words.trim().is_empty() {
+                                        send.correcting.set(None);
+                                    }
+                                },
+                            ))
+                            .child(control("Cancel").on_click(move || { cancel.correcting.set(None); })),
+                    );
+                }
+            }
+            None => {
+                for (index, option) in found.options.iter().enumerate() {
+                    let answer = saved.clone();
+                    let answer_id = id.clone();
+                    let recommended = found.brief.recommended == Some(index);
+                    let label = if recommended { format!("{option}  · Recommended") } else { option.to_string() };
+                    let effect = found.brief.effects.get(index).cloned().flatten();
+                    let option = label;
+                    one = one.child(
+                        button()
+                            .id(slot.id(&format!("decision-{id}-option-{}", index + 1)))
+                            .accessible_label(format!("{} {}", index + 1, option))
+                            .w_full()
+                            .min_h(crate::theme::CONTROL_HEIGHT_SM)
+                            .px(6.)
+                            .rounded(crate::theme::RADIUS_SM)
+                            .bg(tok::BUTTON_BG)
+                            .hover(|style| style.bg(tok::BUTTON_HOVER))
+                            .child(
+                                row()
+                                    .gap(8.)
+                                    .child(
+                                        text((index + 1).to_string())
+                                            .text_size(crate::theme::TEXT_SM)
+                                            .text_color(tok::TEXT_TERTIARY),
+                                    )
+                                    .child(
+                                        column()
+                                            .grow()
+                                            .min_w(0.)
+                                            .child(
+                                                text(option.to_string())
+                                                    .w_full()
+                                                    .text_wrap(true)
+                                                    .text_size(crate::theme::TEXT_SM),
+                                            )
+                                            .children(effect.map(|effect| {
+                                                text(effect.to_string())
+                                                    .id(slot.id(&format!("decision-{id}-effect-{}", index + 1)))
+                                                    .w_full()
+                                                    .text_wrap(true)
+                                                    .text_size(crate::theme::TEXT_XS)
+                                                    .text_color(tok::TEXT_SECONDARY)
+                                            })),
+                                    ),
+                            )
+                            .on_click(move || answer.answer(&answer_id, index)),
+                    );
+                }
+            }
+        }
+        card = card.child(one);
+    }
+    let failure = saved.decision_error.clone();
+    card = card.child(switch_or_none(move || failure.get(), move |error, _| {
+        (!error.is_empty()).then(|| {
+            text(error)
+                .id(slot.id("decision-error"))
+                .w_full()
+                .text_wrap(true)
+                .text_size(crate::theme::TEXT_SM)
+                .text_color(tok::DANGER)
+        })
+    }));
+    Some(card)
+}
+
+fn inspect_item(
+    slot: Slot,
+    saved: &Rc<SavedCollection>,
+    specs: &Option<SpecStore>,
+    item: Item,
+    detail_scroll: &Signal<f32>,
+) -> View {
+    if item.id.as_ref() == specification::REQUIREMENT
+        && let Some(specs) = specs
+    {
+        let open_task = saved.clone();
+        let implementation_label = saved
+            .items
+            .get()
+            .iter()
+            .find(|work| work.id.as_ref() == specification::IMPLEMENTATION)
+            .expect("implementation work fixture")
+            .name
+            .clone();
+        return specification::inspect(
+            slot,
+            item,
+            specs.clone(),
+            move |id| open_task.select(slot, id),
+            implementation_label,
+        );
+    }
+    detail_scroll.set(0.);
+    let facts = inspector::facts(&item, &saved.items.get());
+    use zgx::theme::tok;
+    let label = |text_: &str| {
+        text(text_.to_string())
+            .text_size(crate::theme::TEXT_XS)
+            .text_color(tok::TEXT_TERTIARY)
+            .mt(6.)
+    };
+    let mut body = column().w_full().gap(4.);
+    if let Some(card) = decision_card(slot, saved, &item.id) {
+        body = body.child(label("Decision")).child(card);
+    }
+    body = body.child(label("Fields"));
+    for (name, value) in facts.fields {
+        body = body.child(
+            row()
+                .gap(8.)
+                .child(text(name).w(78.).text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
+                .child(text(value).grow().min_w(0.).text_wrap(true).text_size(crate::theme::TEXT_SM)),
+        );
+    }
+    if !facts.links.is_empty() {
+        body = body.child(label("Relationships"));
+        let mut previous = "";
+        for link in facts.links {
+            let shown = if link.label == previous { "" } else { link.label };
+            previous = link.label;
+            let open = saved.clone();
+            let target = link.target.clone();
+            body = body.child(
+                row()
+                    .gap(8.)
+                    .items_center()
+                    .child(text(shown).w(78.).text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
+                    .child(
+                        button()
+                            .id(slot.id(&format!("link-{}", link.target)))
+                            .accessible_label(format!("{} {}", link.label, link.name))
+                            .grow()
+                            .min_w(0.)
+                            .h(crate::theme::CONTROL_HEIGHT_SM)
+                            .px(6.)
+                            .rounded(crate::theme::RADIUS_SM)
+                            .hover(|style| style.bg(tok::HOVER))
+                            .child(text(link.name).text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT))
+                            .on_click(move || open.select(slot, &target)),
+                    ),
+            );
+        }
+    }
+    if !facts.obligations.is_empty() {
+        body = body.child(label("Obligations"));
+        for obligation in facts.obligations {
+            body = body.child(
+                column()
+                    .w_full()
+                    .gap(1.)
+                    .child(
+                        row()
+                            .gap(6.)
+                            .child(text(obligation.id).text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
+                            .child(text(obligation.text).grow().min_w(0.).text_wrap(true).text_size(crate::theme::TEXT_SM)),
+                    )
+                    .child(
+                        text(format!("from {}", obligation.sources.join(" · ")))
+                            .text_size(crate::theme::TEXT_XS)
+                            .text_color(tok::TEXT_TERTIARY),
+                    ),
+            );
+        }
+    }
+    // An outline node's detail is its slug (and ticket): the reference under its
+    // title. Anything else shows its id there, and its detail as a description.
+    let reference_only = matches!(item.kind, "Node" | "Outline");
+    let reference = if reference_only { item.detail.clone().unwrap_or_else(|| item.id.clone()) } else { item.id.clone() };
+    if !reference_only && let Some(detail) = item.detail.as_deref() {
+        body = body.child(label("Description")).child(text(detail).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM));
+    }
+    column()
+        .grow()
+        .min_h(0.)
+        .gap(2.)
+        .p(12.)
+        .child(
+            text(item.name.to_string())
+                .id(slot.id("inspector-title"))
+                .accessible_description(item.id.to_string())
+                .font_weight(600)
+                .text_size(15.)
+                .text_wrap(true),
+        )
+        .child(
+            text(reference.to_string())
+                .id(slot.id("inspector-reference"))
+                .font_family("Geist Mono")
+                .text_size(crate::theme::TEXT_XS)
+                .text_color(tok::TEXT_TERTIARY)
+                .mb(6.),
+        )
+        .child(scroll(detail_scroll.clone()).w_full().grow().min_h(0.).child(body))
 }
 
 pub(super) struct Data {
     config: Config,
     path: PathBuf,
     items: Rc<[Item]>,
-    spec: Specification,
-    initial_body: Arc<str>,
+    /// The requirement editor's text and history. Only the fixture has one.
+    spec: Option<(Specification, Arc<str>)>,
+    decisions: Vec<decision::Decision>,
+    answerer: Option<Answerer>,
+    refresh: RefCell<Option<Refresh>>,
 }
 
 impl Data {
-    pub fn load(path: Option<PathBuf>, smoke: bool) -> io::Result<Self> {
+    /// The items and waiting decisions of a data root, with the saved collection
+    /// config at `path`. Answers go to the data root through `answerer`.
+    pub fn from_store(
+        items: Vec<Item>,
+        decisions: Vec<decision::Decision>,
+        answerer: Answerer,
+        path: PathBuf,
+    ) -> io::Result<Self> {
+        let config = Config::load_or(&path, Config::all_items())?;
+        Ok(Self {
+            config,
+            path,
+            items: items.into(),
+            spec: None,
+            decisions,
+            answerer: Some(answerer),
+            refresh: RefCell::new(None),
+        })
+    }
+
+    /// Keep the collection current as the data root changes.
+    pub fn following(self, refresh: Refresh) -> Self {
+        *self.refresh.borrow_mut() = Some(refresh);
+        self
+    }
+
+    /// Fixed data for the smoke test only. The app never shows it.
+    pub fn fixture() -> io::Result<Self> {
         let default = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/agent/scratchpad/zgx-collection/config.json");
-        let path = if smoke {
-            default.with_file_name(format!("smoke-{}.json", std::process::id()))
-        } else {
-            path.unwrap_or(default)
-        };
-        let config = if smoke {
-            Config::default()
-        } else {
-            Config::load(&path)?
-        };
+        let path = default.with_file_name(format!("smoke-{}.json", std::process::id()));
         let items: Rc<[Item]> = model::items().into();
         let initial_body = items
             .iter()
@@ -1360,69 +1805,473 @@ impl Data {
             .expect("collection requirement fixture");
         let spec = Specification::load(&Specification::path(&path), &initial_body)?;
         Ok(Self {
-            config,
+            config: Config::default(),
             path,
             items,
-            spec,
-            initial_body,
+            spec: Some((spec, initial_body)),
+            decisions: decision::fixtures(),
+            answerer: None,
+            refresh: RefCell::new(None),
         })
     }
 }
 
+/// What the layout is now; read in a reactive closure, it follows changes.
+pub(super) type LayoutOf = Rc<dyn Fn() -> Layout>;
+
+/// The collection panes and inspectors, one of each per slot that shows it
+/// (REQ-FOLLOW-01). They share the saved collection; each has its own state.
 #[derive(Clone)]
 pub(super) struct Panels {
-    collections: [Collection; 2],
+    saved: Rc<SavedCollection>,
+    specs: Option<SpecStore>,
+    panes: Rc<RefCell<BTreeMap<Slot, Collection>>>,
+    first_cursor: Option<RowKey>,
+    /// The pane that last had focus.
     active: Rc<Cell<Option<Slot>>>,
     help: Signal<bool>,
+    layout: Rc<RefCell<Option<LayoutOf>>>,
+    blockers: Rc<RefCell<BTreeMap<Slot, blockers::Blockers>>>,
+    /// Opens the conversation on a task (Resolve blockers' Discuss).
+    discuss: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>>,
+    drafts: Rc<RefCell<Option<draft::Drafts>>>,
+    /// What the smoke test's drafts were asked to do.
+    draft_log: Rc<RefCell<Vec<String>>>,
+    /// The Shepherd's state, shared by its panels and Settings.
+    shepherd: shepherd::Shared,
+    /// Where the user's own actions go so ⌘Z undoes them.
+    recorder: shepherd::Recorder,
+    shepherds: Rc<RefCell<BTreeMap<Slot, shepherd::Shepherd>>>,
+    /// The smoke test's board, and what it was asked to do.
+    shepherd_fixture: Rc<RefCell<shepherd::Board>>,
+    shepherd_log: Rc<RefCell<Vec<String>>>,
 }
 
 impl Panels {
     pub fn new(cx: &mut WindowContext, data: &Data) -> Self {
-        let specs = SpecStore::new(
-            &cx.ui,
-            data.spec.clone(),
-            Specification::path(&data.path),
-            data.initial_body.clone(),
-        );
-        let cursor = model::rows(&data.items, &data.config, &BTreeSet::new())
+        let specs = data.spec.as_ref().map(|(spec, initial_body)| {
+            SpecStore::new(
+                &cx.ui,
+                spec.clone(),
+                Specification::path(&data.path),
+                initial_body.clone(),
+            )
+        });
+        let first_cursor = model::rows(&data.items, &data.config, &BTreeSet::new())
             .first()
             .map(|row| row.key.clone());
-        let panels = Slot::ALL
-            .into_iter()
-            .map(|_| cx.ui.signal(Panel::new(cursor.clone())))
-            .collect();
         let saved = Rc::new(SavedCollection {
+            selections: cx.ui.signal(Selections::default()),
+            decisions: cx.ui.signal(data.decisions.clone()),
+            items: cx.ui.signal(data.items.clone()),
+            answerer: data.answerer.clone(),
+            decision_error: cx.ui.signal(String::new()),
+            correcting: cx.ui.signal(None),
+            correction_text: cx.ui.signal(String::new()),
+            tasks: cx.tasks.clone(),
             config: cx.ui.signal(data.config.clone()),
             path: Some(data.path.clone()),
-            panels,
+            panels: RefCell::new(BTreeMap::new()),
             runtime: cx.ui.runtime.clone(),
         });
-        let collections = Slot::ALL.map(|slot| Collection {
-            slot,
-            panel: saved.panels[slot as usize].clone(),
-            saved: saved.clone(),
-            draft: cx.ui.signal(String::new()),
-            completion: cx.ui.signal(None),
-            choice: cx.ui.signal(None),
-            offset: cx.ui.signal(0.),
-            list_focused: cx.ui.signal(false),
-            focus: Default::default(),
-            items: data.items.clone(),
-            specs: Some(specs.clone()),
-            outline: None,
-        });
+        if let Some(refresh) = data.refresh.borrow_mut().take() {
+            saved.follow(refresh);
+        }
+        let recorder: shepherd::Recorder = Default::default();
         Self {
-            collections,
+            shepherd: shepherd::Shared::new(saved.clone(), recorder.clone()),
+            recorder,
+            shepherds: Default::default(),
+            shepherd_fixture: Default::default(),
+            shepherd_log: Default::default(),
+            saved,
+            specs,
+            panes: Default::default(),
+            first_cursor,
             active: Default::default(),
             help: cx.ui.signal(false),
+            layout: Default::default(),
+            blockers: Default::default(),
+            discuss: Default::default(),
+            drafts: Default::default(),
+            draft_log: Default::default(),
         }
     }
 
+    /// Give the panels the window's layout, which decides what each inspector
+    /// follows. A collection slot that gets the shell's focus gets the keyboard.
+    pub fn attach_layout(&self, layout: LayoutOf) -> zgx::reactive::Effect {
+        *self.layout.borrow_mut() = Some(layout.clone());
+        let panels = self.clone();
+        let last = Cell::new(None);
+        self.saved.runtime.effect(move || {
+            let current = layout();
+            let focus = current.focus();
+            if last.replace(Some(focus)) == Some(focus) {
+                return;
+            }
+            if matches!(current.panel(focus), Some(crate::shell::layout::Panel::Collection(_))) {
+                let pane = panels.pane(Slot(focus));
+                pane.focus(|focus| focus.list.as_ref());
+            }
+        })
+    }
+
+    /// What Discuss does: open the conversation on the task with this id.
+    pub fn set_discuss(&self, discuss: Rc<dyn Fn(&str)>) {
+        *self.discuss.borrow_mut() = Some(discuss);
+    }
+
+    /// How Resolve blockers marks drafts ready and sends them back.
+    pub fn set_drafts(&self, drafts: draft::Drafts) {
+        *self.drafts.borrow_mut() = Some(drafts);
+    }
+
+    /// Drafts that only record what they are asked, for the smoke test.
+    pub fn use_fixture_drafts(&self) {
+        self.set_drafts(draft::fixture(self.draft_log.clone()));
+    }
+
+    /// The status bar's counts: tasks that need the user, and tasks being
+    /// shepherded, each opening its panel.
+    pub fn status_counts(&self) -> Vec<(String, crate::shell::layout::Panel)> {
+        use crate::shell::layout::Panel;
+        let queue = blockers::queue(&self.saved, &BTreeSet::new(), &BTreeSet::new());
+        let need = queue.waiting.len() + queue.later.len();
+        let mut out = vec![(
+            match need {
+                1 => "1 task needs you".to_string(),
+                n => format!("{n} tasks need you"),
+            },
+            Panel::Blockers,
+        )];
+        if let Some(Ok(board)) = self.shepherd.board.get()
+            && board.enabled
+        {
+            let held = board.tasks.iter().filter(|t| t.group == shepherd::SHEPHERDING).count();
+            out.push((format!("{held} being shepherded"), Panel::Shepherd));
+        }
+        out
+    }
+
+    /// How Enter in the Shepherd brings the inspector that follows it into focus.
+    pub fn set_inspect(&self, inspect: Rc<dyn Fn(crate::shell::layout::SlotId)>) {
+        *self.shepherd.inspect.borrow_mut() = Some(inspect);
+    }
+
+    /// Where the panels record the user's actions so ⌘Z undoes them.
+    pub fn set_recorder(&self, record: Rc<dyn Fn(crate::shell::layout::Action)>) {
+        *self.recorder.borrow_mut() = Some(record);
+    }
+
+    /// How the Shepherd panel and Settings reach the data root.
+    pub fn set_shepherd(&self, ops: shepherd::ShepherdOps) {
+        self.shepherd.set_ops(ops);
+    }
+
+    /// A board in memory, for the smoke test.
+    pub fn use_fixture_shepherd(&self) {
+        self.set_shepherd(shepherd::fixture(self.shepherd_fixture.clone(), self.shepherd_log.clone()));
+    }
+
+    /// Settings › Shepherding.
+    pub fn shepherd_settings(&self) -> View {
+        self.shepherd.settings_view()
+    }
+
+    fn shepherd_panel(&self, slot: Slot) -> shepherd::Shepherd {
+        if let Some(found) = self.shepherds.borrow().get(&slot) {
+            return found.clone();
+        }
+        let made = shepherd::Shepherd::new(slot, self.shepherd.clone());
+        self.shepherds.borrow_mut().insert(slot, made.clone());
+        made
+    }
+
+    /// The Shepherd panel in `slot` (REQ-SHEPHERD-01).
+    pub fn shepherd_view(&self, slot: crate::shell::layout::SlotId) -> View {
+        self.shepherd_panel(Slot(slot)).view()
+    }
+
+    /// Smoke check for the Shepherd panel in `slot`: off it says so; P turns it
+    /// on, then pauses it; F puts the task Up next first; L leaves it to the
+    /// user and L again gives it back. Each is asked of the ops, not done here.
+    pub fn smoke_shepherd(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
+        let id = |name: &str| Slot(slot).id(name);
+        let press = |ui: &mut zgx::widgets::Ui, key: Key| {
+            ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers: Modifiers::default(), repeat: false });
+            ui.dispatch(InputEvent::KeyUp { key, modifiers: Modifiers::default() });
+            ui.prepare_frame();
+        };
+        let ch = |c: &str| Key::Character(c.into());
+        let task: Arc<str> = self.saved.items.get().first().expect("an item").id.clone();
+        *self.shepherd_fixture.borrow_mut() = shepherd::Board {
+            tasks: vec![shepherd::Held {
+                id: task.clone(),
+                group: shepherd::UP_NEXT.into(),
+                why: "Failed: the build broke".into(),
+                step: "Stalled: up next".into(),
+                attempts: 0,
+                first: false,
+            }],
+            fixes: vec![shepherd::Fix {
+                summary: "Resume refused a stop at a round limit".into(),
+                status: "grouped".into(),
+                applied_ref: String::new(),
+                tasks: vec![task.clone()],
+            }],
+            ..shepherd::Board::default()
+        };
+        self.shepherd.reload();
+        ui.prepare_frame();
+        assert!(view.find(&id("shepherd-status")).is_some(), "the panel shows the Shepherd's state");
+        let row = view.find(&id(&format!("shepherd-{task}"))).expect("the held task is listed");
+        let bounds = ui.scene.borrow().visible_bounds(row).expect("the held task is on screen");
+        let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+        ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+        ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+        ui.prepare_frame();
+        assert_eq!(ui.input.focused(), view.find(&id("shepherd")), "a click puts the keyboard in the panel");
+        press(ui, Key::ArrowLeft);
+        assert!(view.find(&id(&format!("shepherd-{task}"))).is_none(), "← closes the task's group");
+        assert!(view.find(&id("shepherd-group-up_next")).is_some(), "the closed group keeps its header");
+        press(ui, Key::ArrowRight);
+        assert!(view.find(&id(&format!("shepherd-{task}"))).is_some(), "→ opens it again");
+        let status = |p: &Self| p.shepherd.board_now().map(|b| b.status());
+        press(ui, ch("p"));
+        assert_eq!(status(self), Some("Running"), "P turns it on");
+        press(ui, ch("p"));
+        assert_eq!(status(self), Some("Paused"), "P pauses it");
+        press(ui, Key::ArrowDown);
+        let selected = self.saved.selections.with(|s| s.selected(slot).map(str::to_string));
+        assert_eq!(selected.as_deref(), Some(task.as_ref()), "the cursor's task is selected");
+        press(ui, ch("f"));
+        assert!(self.shepherd.board_now().unwrap().tasks[0].first, "F puts it first");
+        press(ui, ch("l"));
+        assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::LEFT, "L leaves it to you");
+        press(ui, ch("l"));
+        assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::UP_NEXT, "L gives it back");
+        assert_eq!(self.shepherd_log.borrow().len(), 5, "{:?}", self.shepherd_log.borrow());
+        assert!(view.find(&id("shepherd-totals")).is_some(), "the run's totals are shown");
+        assert!(view.find(&id("shepherd-fixes")).is_some(), "the causes in tod are listed");
+        // ⌘Z undoes the give-back, then the leave.
+        let primary = Modifiers {
+            meta: cfg!(target_os = "macos"),
+            control: !cfg!(target_os = "macos"),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            ui.dispatch(InputEvent::KeyDown { key: ch("z"), modifiers: primary, repeat: false });
+            ui.dispatch(InputEvent::KeyUp { key: ch("z"), modifiers: primary });
+            ui.prepare_frame();
+        }
+        if self.recorder.borrow().is_some() {
+            let log = self.shepherd_log.borrow().clone();
+            assert_eq!(&log[5..], ["Leave(\"{task}\")".replace("{task}", &task), "GiveBack(\"{task}\")".replace("{task}", &task)], "{log:?}");
+            assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::UP_NEXT, "undone twice");
+        }
+        self.shepherd.act(shepherd::Act::Triage(false));
+        assert!(!self.shepherd.board_now().unwrap().triage, "an agent no longer tries first");
+        self.shepherd.act(shepherd::Act::Triage(true));
+        assert!(self.shepherd.board_now().unwrap().triage);
+        *self.shepherd_fixture.borrow_mut() = shepherd::Board::default();
+        self.shepherd_log.borrow_mut().clear();
+        self.shepherd.reload();
+        ui.prepare_frame();
+    }
+
+    fn blockers(&self, slot: Slot) -> blockers::Blockers {
+        if let Some(found) = self.blockers.borrow().get(&slot) {
+            return found.clone();
+        }
+        let made = blockers::Blockers::new(
+            slot,
+            self.saved.clone(),
+            self.discuss.borrow().clone(),
+            self.drafts.borrow().clone(),
+            self.recorder.clone(),
+        );
+        self.blockers.borrow_mut().insert(slot, made.clone());
+        made
+    }
+
+    /// The Resolve blockers panel in `slot` (REQ-BLOCKERS-01).
+    pub fn blockers_view(&self, slot: crate::shell::layout::SlotId) -> View {
+        self.blockers(Slot(slot)).view()
+    }
+
+    /// Smoke check for Resolve blockers in `slot`, on screen: the fixture's task
+    /// with an open decision is queued; N skips it; a number key answers it and
+    /// it leaves the queue. Reopens the decision after.
+    pub fn smoke_blockers(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
+        let panel = self.blockers(Slot(slot));
+        let id = |name: &str| Slot(slot).id(name);
+        let press = |ui: &mut zgx::widgets::Ui, key: Key| {
+            ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers: Modifiers::default(), repeat: false });
+            ui.dispatch(InputEvent::KeyUp { key, modifiers: Modifiers::default() });
+            ui.prepare_frame();
+        };
+        ui.prepare_frame();
+        let queued = view.find(&id("blocker-check-focus")).expect("the task with a decision is queued");
+        let bounds = ui.scene.borrow().visible_bounds(queued).expect("the queued task is on screen");
+        let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+        ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+        ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+        ui.prepare_frame();
+        assert_eq!(ui.input.focused(), view.find(&id("blockers")), "a click puts the keyboard in the panel");
+        assert!(view.find(&id("blocker-title")).is_some(), "the brief shows the task");
+        assert!(view.find(&id("blocker-asked")).is_some(), "the brief says who asked");
+        assert!(view.find(&id("decision-esc-closes-strip-effect-2")).is_some(), "an option says what it changes");
+        assert!(view.find(&id("blocker-found")).is_some(), "the brief shows what was found");
+        assert!(view.find(&id("blocker-requirements")).is_some(), "the brief shows the requirements");
+        assert!(view.find(&id("blocker-diagram")).is_some(), "the brief draws what is behind it");
+        assert!(view.find(&id("blocker-part-0-detail")).is_some(), "the first part's code shows");
+        press(ui, Key::ArrowRight);
+        assert!(view.find(&id("blocker-part-1-detail")).is_some(), "→ chooses the next part");
+        press(ui, Key::ArrowLeft);
+        assert_eq!(panel.current().map(|item| item.id.to_string()).as_deref(), Some("check-focus"));
+        let _ = queued;
+        press(ui, Key::Character("n".into()));
+        let queued = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
+        assert!(queued.waiting.iter().all(|item| item.id.as_ref() != "check-focus"), "N skips it");
+        assert!(queued.later.iter().any(|item| item.id.as_ref() == "check-focus"), "skipped for now");
+        if self.recorder.borrow().is_some() {
+            let primary = Modifiers {
+                meta: cfg!(target_os = "macos"),
+                control: !cfg!(target_os = "macos"),
+                ..Default::default()
+            };
+            let shifted = Modifiers { shift: true, ..primary };
+            for modifiers in [primary, shifted] {
+                ui.dispatch(InputEvent::KeyDown { key: Key::Character("z".into()), modifiers, repeat: false });
+                ui.dispatch(InputEvent::KeyUp { key: Key::Character("z".into()), modifiers });
+                ui.prepare_frame();
+                let skipped = panel.skipped_now().contains("check-focus");
+                assert_eq!(skipped, modifiers.shift, "⌘Z undoes the skip and ⌘⇧Z redoes it");
+            }
+        }
+        press(ui, Key::ArrowDown);
+        press(ui, Key::Character("2".into()));
+        assert_eq!(self.saved.decisions.get()[0].answer, Some(1), "a number answers the decision");
+        let queued = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
+        assert!(queued.waiting.is_empty() && queued.later.is_empty(), "an answered task leaves the queue");
+        assert!(view.find(&id("blockers-empty")).is_some());
+        self.saved.decisions.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
+
+        // Enter writes an answer in the user's own words; an empty one is refused.
+        ui.prepare_frame();
+        press(ui, Key::ArrowUp);
+        press(ui, Key::Enter);
+        assert!(view.find(&id("blocker-own")).is_some(), "Enter opens the answer");
+        press(ui, Key::Enter);
+        assert!(view.find(&id("blocker-message")).is_some(), "an empty answer is refused");
+        panel.set_own("Cancel only the edit");
+        press(ui, Key::Enter);
+        assert_eq!(
+            self.saved.decisions.get()[0].answered_option(),
+            Some("Cancel only the edit"),
+            "the user's words answer it"
+        );
+        self.saved.decisions.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
+
+        // While triage handles it, the task is under "An agent is trying first"
+        // and number keys don't answer it.
+        self.saved.decisions.update(|all| all[0].trying = true);
+        ui.prepare_frame();
+        let queued = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
+        assert!(queued.waiting.is_empty() && queued.trying.len() == 1, "an agent is trying first");
+        assert!(view.find(&id("blockers-trying")).is_some());
+        press(ui, Key::ArrowUp);
+        press(ui, Key::Character("1".into()));
+        assert_eq!(self.saved.decisions.get()[0].answer, None, "a request triage holds is not answered here");
+        self.saved.decisions.update(|all| all[0].trying = false);
+
+        // Drafts: R and P choose, 2 writes a note and Enter sends it back, 1
+        // marks the other ready; each leaves the queue.
+        let drafts = ["test-pages", "compare-arrangements"];
+        let before = self.saved.items.get();
+        self.saved.items.set(
+            before
+                .iter()
+                .map(|item| {
+                    let mut item = item.clone();
+                    if drafts.contains(&item.id.as_ref()) {
+                        item.status = blockers::READY_FOR_YOU;
+                    }
+                    item
+                })
+                .collect(),
+        );
+        ui.prepare_frame();
+        // The first draft: the other is then next under the cursor.
+        for _ in 0..3 {
+            press(ui, Key::ArrowUp);
+        }
+        assert!(view.find(&id("draft-reviewer")).is_some(), "the draft's reviewer is shown");
+        assert!(view.find(&id("draft-why")).is_some(), "the brief says why the draft is ready");
+        assert!(view.find(&id("draft-changed")).is_some(), "the draft's brief says what changed");
+        assert!(view.find(&id("draft-changed-stale")).is_some(), "and that the draft moved past it");
+        assert!(view.find(&id("blocker-part-0-detail")).is_some(), "the draft's diagram is drawn");
+        press(ui, Key::ArrowRight);
+        assert!(view.find(&id("blocker-part-1")).is_some() && view.find(&id("blocker-part-0-detail")).is_none(), "→ chooses its next part");
+        press(ui, Key::ArrowLeft);
+        assert_eq!(panel.draft_choice().0.as_deref(), Some("reviewer"), "the first reviewer is chosen");
+        press(ui, Key::Character("p".into()));
+        assert_eq!(panel.draft_choice().1.as_deref(), Some("P1"), "P chooses a priority");
+        press(ui, Key::Character("2".into()));
+        assert!(view.find(&id("draft-note")).is_some(), "2 opens the note");
+        press(ui, Key::Enter);
+        assert!(view.find(&id("draft-message")).is_some(), "an empty note is refused");
+        assert!(panel.draft_choice().2.contains("Say what to change"));
+        press(ui, Key::Character("2".into()));
+        panel.set_note("Split the paging test");
+        press(ui, Key::Enter);
+        press(ui, Key::Character("1".into()));
+        let log = self.draft_log.borrow().clone();
+        assert_eq!(log.len(), 2, "one draft sent back, one marked ready: {log:?}");
+        assert!(log[0].starts_with("back ") && log[0].ends_with(" Split the paging test"), "{log:?}");
+        assert!(log[1].starts_with("ready ") && log[1].ends_with(" reviewer "), "{log:?}");
+        let queued = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
+        assert!(queued.waiting.is_empty(), "both drafts left the queue");
+        self.saved.items.set(before);
+        self.draft_log.borrow_mut().clear();
+    }
+
+    fn current_layout(&self) -> Option<Layout> {
+        self.layout.borrow().as_ref().map(|layout| layout())
+    }
+
+    /// The pane in `slot`, made the first time it is asked for.
+    fn pane(&self, slot: Slot) -> Collection {
+        if let Some(pane) = self.panes.borrow().get(&slot) {
+            return pane.clone();
+        }
+        let runtime = &self.saved.runtime;
+        let panel = runtime.signal(Panel::new(self.first_cursor.clone()));
+        self.saved.panels.borrow_mut().insert(slot, panel.clone());
+        let pane = Collection {
+            slot,
+            panel,
+            saved: self.saved.clone(),
+            draft: runtime.signal(String::new()),
+            completion: runtime.signal(None),
+            choice: runtime.signal(None),
+            offset: runtime.signal(0.),
+            list_focused: runtime.signal(false),
+            focus: Default::default(),
+            outline: None,
+        };
+        self.panes.borrow_mut().insert(slot, pane.clone());
+        pane
+    }
+
+    /// The item the panel in `slot` shows, by its link in `layout`.
+    pub fn shown(&self, layout: &Layout, slot: crate::shell::layout::SlotId) -> Option<String> {
+        self.saved.selections.with(|selections| selections.shown(layout, slot))
+    }
+
     pub fn name(&self) -> String {
-        self.collections[0]
-            .saved
-            .config
-            .with(|config| config.name.clone())
+        self.saved.config.with(|config| config.name.clone())
     }
 
     pub fn search_items(&self) -> impl Iterator<Item = tod_palette::Item> + '_ {
@@ -1434,8 +2283,9 @@ impl Panels {
             scope: None,
         })
         .chain(
-            self.collections[0]
+            self.saved
                 .items
+                .get()
                 .iter()
                 .filter(|item| item.kind != "Task")
                 .map(|item| Item {
@@ -1443,30 +2293,50 @@ impl Panels {
                     title: item.name.to_string(),
                     kind: Kind::ProductDefinition,
                     scope: Some(self.name()),
-                }),
+                })
+                .collect::<Vec<_>>(),
         )
     }
 
     pub fn contains(&self, id: &str) -> bool {
         id == ID
-            || self.collections[0]
+            || self
+                .saved
                 .items
+                .get()
                 .iter()
                 .any(|item| item.id.as_ref() == id && item.kind != "Task")
     }
 
-    fn active(&self) -> &Collection {
-        &self.collections[self.active.get().unwrap_or(Slot::Left) as usize]
+    /// The pane commands act on: the focused slot's, else the last focused, else
+    /// the first collection slot in the layout.
+    fn active(&self) -> Option<Collection> {
+        let layout = self.current_layout();
+        let is_pane = |slot: crate::shell::layout::SlotId| {
+            layout.as_ref().is_some_and(|layout| {
+                matches!(layout.panel(slot), Some(crate::shell::layout::Panel::Collection(_)))
+            })
+        };
+        let slot = layout
+            .as_ref()
+            .map(|layout| layout.focus())
+            .filter(|slot| is_pane(*slot))
+            .or_else(|| self.active.get().map(|slot| slot.0).filter(|slot| is_pane(*slot)))
+            .or_else(|| layout.as_ref().and_then(|layout| layout.slots().find(|slot| is_pane(*slot))))?;
+        Some(self.pane(Slot(slot)))
     }
 
     pub fn focus(&self) {
-        self.active().focus(|focus| focus.list.as_ref());
+        if let Some(pane) = self.active() {
+            pane.focus(|focus| focus.list.as_ref());
+        }
     }
 
+    /// Select `id` in the active pane, as Enter on its row would.
     pub fn open_item(&self, id: &str) {
-        let collection = self.active();
+        let Some(collection) = self.active() else { return };
         if let Some(item) = collection
-            .items
+            .items()
             .iter()
             .find(|item| item.id.as_ref() == id)
             .cloned()
@@ -1478,53 +2348,177 @@ impl Panels {
             {
                 collection.move_row(&rows, index, index, false);
             }
-            collection
-                .panel
-                .update(|panel| panel.inspected = Some(item));
+            self.saved.select(collection.slot, &item.id);
         }
         self.focus();
     }
 
     pub fn open_config(&self) {
-        let collection = self.active();
+        let Some(collection) = self.active() else { return };
         if !collection.panel.with(|panel| panel.open) {
             collection.toggle_config();
         }
         collection.focus(|focus| focus.strip.as_ref());
     }
 
-    pub fn view(&self, cx: &mut WindowContext) -> View {
-        let active = self.active.clone();
-        let panels = self
-            .collections
-            .clone()
-            .map(|collection| panel_view(cx, collection, active.clone()));
-        let help_button = self.help.clone();
-        let help_key = self.help.clone();
-        let show_help = self.help.clone();
-        let shortcuts = self.collections.clone();
-        let escape_down = Cell::new(false);
-        column().w_full().h_full().gap(8.)
-        .id("collection-panels")
-        .on_event(move |event| {
-            if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::Focus) {
-                active.set(None);
+    /// The inspector in `slot`: the item its link brings it.
+    pub fn inspector_view(&self, slot: crate::shell::layout::SlotId) -> View {
+        let slot = Slot(slot);
+        let saved = self.saved.clone();
+        let layout = self.layout.clone();
+        let specs = self.specs.clone();
+        let shown_id = {
+            let saved = saved.clone();
+            let layout = layout.clone();
+            move || {
+                let layout = layout.borrow().clone()?;
+                saved.selections.with(|selections| selections.shown(&layout(), slot.0))
             }
-            window_keys(&shortcuts, active.get(), &help_key, &escape_down, event);
-        })
-        .child(row().child(div().grow()).child(
-            control("Keyboard  F1").on_click(move || { help_button.update(|shown| *shown = !*shown); })
-        ))
-        .child(switch_or_none(move || show_help.get(), |show, _| show.then(||
-            text("↑ ↓ Browse  ·  ← Parent or collapse  ·  → Expand  ·  Shift+↑ ↓ Mark range  ·  Page Up/Down Page  ·  Enter Inspect  ·  / Config")
-                .text_size(12.).text_wrap(true).p(7.).bg(rgb(CONTROL))
-        )))
-        .child(row().grow().min_h(0.).w_full().gap(12.).children(panels))
+        };
+        let key_shown = shown_id.clone();
+        let key_saved = saved.clone();
+        let scroll = saved.runtime.signal(0.);
+        let view_saved = saved.clone();
+        column()
+            .id(slot.id("inspector"))
+            .w_full()
+            .h_full()
+            .on_event(move |event| {
+                // Number keys answer the open decision, only while focus is in this slot.
+                if event.phase == EventPhase::Bubble {
+                    return;
+                }
+                let InputEvent::KeyDown { key: Key::Character(value), modifiers, .. } = &event.event else {
+                    return;
+                };
+                if modifiers.meta || modifiers.control || modifiers.alt {
+                    return;
+                }
+                let Some(item) = key_shown() else { return };
+                let all = key_saved.decisions.get();
+                let Some(open) = decision::for_item(&all, &item).into_iter().find(|d| d.answer.is_none()) else {
+                    return;
+                };
+                if let Some(index) = decision::option_for_key(value, open.options.len()) {
+                    let id = open.id.to_string();
+                    key_saved.answer(&id, index);
+                    event.prevent_default();
+                }
+            })
+            .child(switch(
+                move || {
+                    let id = shown_id();
+                    let item = id.as_ref().and_then(|id| {
+                        view_saved.items.with(|items| items.iter().find(|item| item.id.as_ref() == id).cloned())
+                    });
+                    (id, item, view_saved.decisions.get())
+                },
+                move |(id, item, _), _| match (id, item) {
+                    (_, Some(item)) => inspect_item(slot, &saved, &specs, item, &scroll),
+                    (Some(id), None) => text(format!("{id} is no longer in the data."))
+                        .id(slot.id("inspector-gone"))
+                        .p(12.)
+                        .text_size(12.),
+                    (None, None) => text("Select an item in a collection to inspect it.")
+                        .id(slot.id("inspector-empty"))
+                        .p(12.)
+                        .text_size(12.),
+                },
+            ))
     }
 
-    pub fn smoke_test(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle) {
-        smoke_test(ui, &self.collections, &self.help, view);
-        std::fs::remove_file(self.collections[0].saved.path.as_ref().unwrap())
+    /// Smoke check for following the data: a reload replaces the items, keeps the
+    /// open item current (or shows it gone), and keeps a decision answered here
+    /// shown as answered. `id` must be open in `inspector`.
+    pub fn smoke_reload(&self, id: &str, inspector: crate::shell::layout::SlotId) {
+        let saved = &self.saved;
+        let layout = self.current_layout().expect("layout attached");
+        let mut items: Vec<Item> = saved.items.get().iter().cloned().collect();
+        let before = items.len();
+        items.iter_mut().filter(|item| item.id.as_ref() == id).for_each(|item| item.status = "Changed outside");
+        saved.decisions.update(|all| {
+            let first = all[0].id.to_string();
+            decision::set_answer(all, &first, Some(0)).expect("answer");
+        });
+        saved.reload(items.clone(), Vec::new());
+        assert_eq!(saved.items.get().len(), before, "a reload keeps the items");
+        assert_eq!(self.shown(&layout, inspector).as_deref(), Some(id), "the open item stays open");
+        let status = saved.items.get().iter().find(|item| item.id.as_ref() == id).unwrap().status;
+        assert_eq!(status, "Changed outside", "the open item shows its new state");
+        assert_eq!(saved.decisions.get().len(), 1, "an answered decision stays shown");
+        items.retain(|item| item.id.as_ref() != id);
+        saved.reload(items, Vec::new());
+        assert!(saved.items.get().iter().all(|item| item.id.as_ref() != id));
+    }
+
+    /// Smoke check for the decision card in the inspector in `slot`, which must
+    /// already show the item with the fixture decision.
+    pub fn smoke_decision(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
+        let slot = Slot(slot);
+        let id = |name: &str| slot.id(&format!("decision-esc-closes-strip-{name}"));
+        let all = self.saved.decisions.clone();
+        let answer = || all.get()[0].answer;
+        let click = |ui: &mut zgx::widgets::Ui, name: &str| {
+            ui.prepare_frame();
+            let node = view.find(&id(name)).unwrap_or_else(|| panic!("missing {name}"));
+            let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{name} is hidden"));
+            let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+            let button = PointerButton::Primary;
+            ui.dispatch(InputEvent::PointerDown { x, y, button });
+            ui.dispatch(InputEvent::PointerUp { x, y, button });
+            ui.prepare_frame();
+        };
+        ui.prepare_frame();
+        assert!(view.find(&id("question")).is_some(), "the card shows the question");
+        assert!(view.find(&id("option-2")).is_some() && view.find(&id("option-3")).is_none());
+        assert_eq!(answer(), None);
+        click(ui, "option-2");
+        assert_eq!(answer(), Some(1), "clicking an option answers it");
+        assert!(view.find(&id("answer")).is_some() && view.find(&id("option-1")).is_none());
+        click(ui, "reopen");
+        assert_eq!(answer(), None, "Change reopens it");
+        assert!(view.find(&id("option-1")).is_some());
+        // A number key answers while focus is in the inspector.
+        click(ui, "question");
+        assert_eq!(answer(), None, "focusing the card does not answer it");
+        let key = Key::Character("1".into());
+        ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers: Modifiers::default(), repeat: false });
+        ui.dispatch(InputEvent::KeyUp { key, modifiers: Modifiers::default() });
+        ui.prepare_frame();
+        assert_eq!(answer(), Some(0), "number key answers the open decision");
+        // Leave it open for the next run of the demo.
+        all.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
+    }
+
+    /// The collection pane in `slot`, with the panel's keys and F1 help.
+    pub fn pane_view(&self, slot: crate::shell::layout::SlotId) -> View {
+        let pane = self.pane(Slot(slot));
+        let active = self.active.clone();
+        let shortcuts = pane.clone();
+        let escape_down = Cell::new(false);
+        let body = panel_view(pane, Rc::new(Cell::new(None)));
+        column().w_full().h_full().gap(8.)
+        .id(Slot(slot).id("collection-panel"))
+        .on_event(move |event| {
+            if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::Focus) {
+                active.set(Some(Slot(slot)));
+            }
+            window_keys(&shortcuts, &escape_down, event);
+        })
+        .child(row().grow().min_h(0.).w_full().child(body))
+    }
+
+    /// Smoke checks over the panes in `left` and `right`, both on screen.
+    pub fn smoke_test(
+        &self,
+        ui: &mut zgx::widgets::Ui,
+        view: &ViewHandle,
+        left: crate::shell::layout::SlotId,
+        right: crate::shell::layout::SlotId,
+    ) {
+        let panes = [self.pane(Slot(left)), self.pane(Slot(right))];
+        smoke_test(ui, &panes, &self.help, view);
+        std::fs::remove_file(self.saved.path.as_ref().unwrap())
             .expect("remove smoke config");
     }
 }
@@ -1532,11 +2526,12 @@ impl Panels {
 fn smoke_test(
     ui: &mut zgx::widgets::Ui,
     collections: &[Collection; 2],
-    help: &Signal<bool>,
+    _help: &Signal<bool>,
     view: &ViewHandle,
 ) {
     let [collection, other] = collections;
-    let find = |id| view.find(&Slot::Left.id(id));
+    let (left, right) = (collection.slot, other.slot);
+    let find = |id| view.find(&left.id(id));
     fn press(ui: &mut zgx::widgets::Ui, key: Key, shift: bool) {
         let modifiers = Modifiers {
             shift,
@@ -1627,8 +2622,9 @@ fn smoke_test(
     assert_eq!(ui.focused_editor().unwrap().selection(), (7, 13));
     assert_eq!(
         labels(collection, Stage::Value),
-        ["Design", "Specification"]
+        ["Design", "Keyboard-first", "Specification"]
     );
+    press(ui, Key::ArrowDown, false);
     press(ui, Key::ArrowDown, false);
     press(ui, Key::ArrowDown, false);
     press(ui, Key::Enter, false);
@@ -1645,7 +2641,7 @@ fn smoke_test(
     assert_eq!(ui.focused_editor().unwrap().selection(), (7, 20));
     assert_eq!(
         labels(collection, Stage::Value),
-        ["Design", "Specification"]
+        ["Design", "Keyboard-first", "Specification"]
     );
     press(ui, Key::ArrowRight, false);
     assert_eq!(labels(collection, Stage::Value), ["Specification"]);
@@ -1654,7 +2650,7 @@ fn smoke_test(
     }
     assert_eq!(ui.focused_editor().unwrap().selection(), (6, 6));
     assert_eq!(labels(collection, Stage::Operator), ["is", "is not"]);
-    click(ui, view, &Slot::Left.id("suggestion-1"));
+    click(ui, view, &left.id("suggestion-1"));
     assert!(ui.focused_editor().is_some());
     assert_eq!(collection.draft.get(), "Tag is not Specification");
     assert!(collection.panel.with(|panel| panel.edit.is_some()));
@@ -1685,8 +2681,14 @@ fn smoke_test(
     assert_eq!(labels(collection, Stage::Field), ["Sort by"]);
     press(ui, Key::ArrowDown, false);
     assert_eq!(collection.choice.get(), Some(0));
+    let before = ui.input.focused();
     press(ui, Key::Function(1), false);
-    assert!(help.get());
+    assert!(view.find("keys-reference").is_some(), "F1 shows the keys");
+    assert_eq!(ui.input.focused(), before, "the keys take no focus");
+    press(ui, Key::Escape, false);
+    assert!(view.find("keys-reference").is_none(), "Esc closes them");
+    assert_eq!(ui.input.focused(), before, "closing them leaves focus where it was");
+    assert_eq!(collection.choice.get(), Some(0), "the choice is still open");
     press(ui, Key::Escape, false);
     assert_eq!(ui.input.focused(), Some(strip));
     assert!(collection.panel.with(|panel| panel.edit.is_none()));
@@ -1713,8 +2715,9 @@ fn smoke_test(
     press(ui, Key::Enter, false);
     assert_eq!(
         collection
-            .panel
-            .with(|panel| panel.inspected.as_ref().map(|item| item.id.to_string())),
+            .saved
+            .selections
+            .with(|selections| selections.selected(collection.slot.0).map(str::to_string)),
         Some("REQ-COLLECTION-01".into())
     );
 
@@ -1792,8 +2795,8 @@ fn smoke_test(
     assert_eq!(collection.draft.get(), "Show Agent cost, Item type, ph");
     press(ui, Key::Enter, false);
     assert!(find("column-status").is_none());
-    assert!(view.find(&Slot::Right.id("column-status")).is_none());
-    assert!(view.find(&Slot::Right.id("column-agent-cost")).is_some());
+    assert!(view.find(&right.id("column-status")).is_none());
+    assert!(view.find(&right.id("column-agent-cost")).is_some());
     assert_eq!(other.offset.get(), other_offset);
     assert_eq!(other.rows(), other_rows);
     other.panel.with(|panel| {
@@ -1811,7 +2814,7 @@ fn smoke_test(
     let column_x = |column: Column| {
         let id = format!("column-{}", column.id());
         let node = view
-            .find(&Slot::Left.id(&id))
+            .find(&left.id(&id))
             .expect("visible column header");
         ui.scene.borrow().transformed_bounds(node).x
     };
@@ -1830,7 +2833,7 @@ fn smoke_test(
     assert!(scene.transformed_bounds(phase).x < scene.transformed_bounds(cost).x);
     drop(scene);
     assert_eq!(
-        Config::load(collection.saved.path.as_ref().unwrap())
+        Config::load_or(collection.saved.path.as_ref().unwrap(), Config::default())
             .unwrap()
             .columns(),
         [Column::Kind, Column::Phase, Column::Cost]
@@ -1862,8 +2865,8 @@ fn smoke_test(
     ui.dispatch(InputEvent::Text("Agent cost, Status".into()));
     press(ui, Key::Enter, false);
     assert_eq!(other.draft.get(), "Show Tags");
-    assert!(view.find(&Slot::Right.id("config-error")).is_some());
-    let right_editor = view.find(&Slot::Right.id("chip-editor")).unwrap();
+    assert!(view.find(&right.id("config-error")).is_some());
+    let right_editor = view.find(&right.id("chip-editor")).unwrap();
     assert!(ui.input.focus(&ui.scene, Some(right_editor)));
     press(ui, Key::Enter, false);
     assert_eq!(other.draft.get(), "Show Tags");
@@ -1872,10 +2875,10 @@ fn smoke_test(
         [Column::Cost, Column::Status]
     );
     press(ui, Key::Escape, false);
-    assert!(view.find(&Slot::Right.id("config-error")).is_none());
+    assert!(view.find(&right.id("config-error")).is_none());
     press(ui, Key::Delete, false);
-    for slot in Slot::ALL {
-        assert!(view.find(&slot.id("column-status")).is_some());
+    for slot in [left, right] {
+        assert!(view.find(&slot.id("column-lifecycle-phase")).is_some());
         assert!(view.find(&slot.id("column-agent-cost")).is_none());
     }
 }

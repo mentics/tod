@@ -19,7 +19,7 @@ use tod_store::outline::{
 use tod_store::{fleet::FleetStore, lifecycle_config};
 
 use crate::{
-    collection::OutlineData,
+    collection::{OutlineData, decision::Decision},
     lifecycle::{Agent, Criterion, Data},
     workspace::{Record, Workspace},
 };
@@ -35,67 +35,99 @@ pub struct Backend {
 struct StoreAccess {
     root: PathBuf,
     opening: Mutex<()>,
-}
-
-impl Backend {
-    pub(crate) fn linear_collection_path(&self) -> PathBuf {
-        self.access.root.join("zgx-linear-collections.json")
-    }
-
-    pub(crate) fn linear_assigned(
-        &self,
-        refresh: bool,
-    ) -> tokio::task::JoinHandle<Result<tod_core::linear_collection::Collection, String>> {
-        self.linear_operation(move |fleet| {
-            if refresh {
-                tod_core::linear_collection::refresh_assigned(fleet)
-            } else {
-                tod_core::linear_collection::load_assigned(fleet)
-            }
-            .map_err(|error| format!("{error:#}"))
-        })
-    }
-
-    pub(crate) fn linear_refresh_issue(
-        &self,
-        id: String,
-    ) -> tokio::task::JoinHandle<Result<tod_core::linear_collection::Issue, String>> {
-        self.linear_operation(move |fleet| {
-            tod_core::linear_collection::refresh_issue(fleet, &id)
-                .map_err(|error| format!("{error:#}"))
-        })
-    }
-
-    pub(crate) fn linear_accept(
-        &self,
-        id: String,
-    ) -> tokio::task::JoinHandle<Result<uuid::Uuid, String>> {
-        self.linear_operation(move |fleet| {
-            tod_core::linear_collection::accept(fleet, &id).map_err(|error| format!("{error:#}"))
-        })
-    }
-
-    fn linear_operation<T: Send + 'static>(
-        &self,
-        operation: impl FnOnce(&FleetStore) -> Result<T, String> + Send + 'static,
-    ) -> tokio::task::JoinHandle<Result<T, String>> {
-        let access = self.access.clone();
-        self.runtime.spawn_blocking(move || {
-            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
-            operation(&session.fleet)
-        })
-    }
+    /// The one store this window holds, opened on first use and kept, as `tod`
+    /// does: its change notices (`FleetStore::subscribe_changes`) are how the
+    /// views learn the data changed, and a store opened per operation would
+    /// itself be a commit that announces a change.
+    session: Mutex<Option<Arc<Session>>>,
 }
 
 impl StoreAccess {
-    fn open(&self) -> Result<(MutexGuard<'_, ()>, Session), Box<dyn std::error::Error>> {
+    /// The store, with the operations on it taken one at a time.
+    fn open(&self) -> Result<(MutexGuard<'_, ()>, Arc<Session>), Box<dyn std::error::Error>> {
         let opening = self
             .opening
             .lock()
             .map_err(|_| "The workspace store lock was poisoned.")?;
-        let session = Session::open(&self.root)?;
-        Ok((opening, session))
+        Ok((opening, self.shared()?))
     }
+
+    fn shared(&self) -> Result<Arc<Session>, Box<dyn std::error::Error>> {
+        let mut held = self
+            .session
+            .lock()
+            .map_err(|_| "The workspace store lock was poisoned.")?;
+        if let Some(session) = held.as_ref() {
+            return Ok(session.clone());
+        }
+        let session = Arc::new(Session::open(&self.root)?);
+        *held = Some(session.clone());
+        Ok(session)
+    }
+}
+
+/// The `tod-agentd` of this program's build, to start (or replace an older
+/// daemon with): the one installed beside this program, else, for a build in
+/// a checkout (`frontends/tod-zgx/target/`, where nothing builds one), the
+/// checkout's own, built now with `tod-cli` when missing or of another build.
+/// The daemon's build stamp is a hash of its source, so the checkout's build
+/// matches this one when both come from the same source.
+fn daemon_executable() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let name = format!("tod-agentd{}", std::env::consts::EXE_SUFFIX);
+    if let Some(directory) = tod_store::install::program_dir() {
+        let beside = directory.join(&name);
+        if beside.is_file() {
+            return Ok(beside);
+        }
+    }
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().ok();
+    let Some(manifest) = manifest.filter(|m| exe.starts_with(m.join("target"))) else {
+        return Err(format!(
+            "tod-agentd is not installed beside {}; install tod, tod-cli and tod-agentd there",
+            exe.display()
+        )
+        .into());
+    };
+    let checkout = manifest.join("../..").canonicalize()?;
+    const PROFILE: &str = "dev-fast";
+    let executable = checkout.join("target").join(PROFILE).join(&name);
+    if stamp_of(&executable).as_deref() != Some(tod_agentd_client::BUILD_STAMP) {
+        eprintln!(
+            "tod-zgx: building tod-agentd and tod-cli in {} (profile {PROFILE}) to match this build…",
+            checkout.display()
+        );
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let status = std::process::Command::new(&cargo)
+            .current_dir(&checkout)
+            .args(["build", "--profile", PROFILE, "-p", "tod", "-p", "tod-cli"])
+            .env_remove("CARGO_TARGET_DIR")
+            .status()
+            .map_err(|e| format!("run cargo ({}) in {}: {e}", cargo.to_string_lossy(), checkout.display()))?;
+        if !status.success() {
+            return Err(format!(
+                "`cargo build --profile {PROFILE} -p tod -p tod-cli` in {} failed ({status})",
+                checkout.display()
+            )
+            .into());
+        }
+        let built = stamp_of(&executable);
+        if built.as_deref() != Some(tod_agentd_client::BUILD_STAMP) {
+            return Err(format!(
+                "{} reports build {built:?} after building, not this program's {}: the checkout's source differs from the source tod-zgx was built from; rebuild tod-zgx",
+                executable.display(),
+                tod_agentd_client::BUILD_STAMP
+            )
+            .into());
+        }
+    }
+    Ok(executable)
+}
+
+/// The build stamp `executable` reports, or `None` when it is missing or says nothing.
+fn stamp_of(executable: &Path) -> Option<String> {
+    let out = std::process::Command::new(executable).arg("--build-stamp").output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 impl Backend {
@@ -111,22 +143,334 @@ impl Backend {
         let paths = tod_agentd_client::Paths::new(&root);
         if tod_agentd_client::client::connect(&paths)
             .is_none_or(|connection| connection.info.stamp != tod_agentd_client::BUILD_STAMP)
-            && let Some(directory) = tod_store::install::program_dir()
         {
-            let executable = directory.join(format!("tod-agentd{}", std::env::consts::EXE_SUFFIX));
-            if executable.is_file() {
-                tod_agentd_client::client::ensure_running(&root, &executable).map_err(|error| {
-                    format!("Could not start the TOD daemon for {}: {error:#}", root.display())
-                })?;
-            }
+            let executable = daemon_executable()?;
+            tod_agentd_client::client::ensure_running(&root, &executable).map_err(|error| {
+                format!("Could not start the TOD daemon for {}: {error:#}", root.display())
+            })?;
         }
         tod_store::set_data_root(root.clone());
         Ok(Self {
             access: Arc::new(StoreAccess {
                 root,
                 opening: Mutex::new(()),
+                session: Mutex::new(None),
             }),
             runtime: Arc::new(runtime),
+        })
+    }
+
+    /// Every outline and node in the data root as collection items, with each
+    /// node's status, and the decisions waiting on the user. Read only.
+    pub fn load_collection(
+        &self,
+    ) -> Result<(Vec<crate::collection::Item>, Vec<Decision>), Box<dyn std::error::Error>> {
+        let _entered = self.runtime.enter();
+        let (_opening, session) = self.access.open()?;
+        let standings = tod_core::next_actor::compute(&session.fleet, &self.access.root)?;
+        let loaded = session.fleet.read(|conn| {
+            let mut items = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            for list in ListRepo::new(conn).list_all()? {
+                let list_id: std::sync::Arc<str> = list.id.to_string().into();
+                items.push(crate::collection::outline_item(&list_id, &list.title, &list.slug));
+                for row in TreeLoader::new(conn).flatten_all(list.id)? {
+                    if !seen.insert(row.node.id) {
+                        continue;
+                    }
+                    let task = row.capabilities.contains(&Capability::Lifecycle)
+                        && tod_store::fleet::node_actions::is_task_node(conn, row.node.id)?;
+                    let kind = row_kind(task, row.capabilities.contains(&Capability::Spec));
+                    let mut item = crate::collection::item_of(&row, kind, Some(&list_id));
+                    if let Some(standing) = standings.get(&row.node.id) {
+                        item.status = status_of(standing);
+                    }
+                    items.push(item);
+                }
+            }
+            let decisions = tod_store::decisions::DecisionRepo::new(conn)
+                .list_open()?
+                .into_iter()
+                .filter(|decision| {
+                    decision.status == tod_store::decisions::DECISION_PENDING
+                        || decision.status == tod_store::decisions::DECISION_TRIAGE
+                })
+                .map(|decision| {
+                    let brief = tod_core::blocker_brief::decision(conn, &decision);
+                    brief.map(|brief| Decision {
+                    trying: decision.status == tod_store::decisions::DECISION_TRIAGE,
+                    text: None,
+                    corrections: Vec::new(),
+                    brief: crate::collection::decision::Brief {
+                        effects: brief.options.iter().map(|o| o.effect.clone().map(Into::into)).collect(),
+                        recommended: brief.options.iter().position(|o| o.recommended),
+                        asked_by: brief.asked_by.map(Into::into),
+                        triaged: brief.triaged,
+                        found: brief.found.into_iter().map(Into::into).collect(),
+                        requirements: brief.requirements.into_iter().map(Into::into).collect(),
+                        diagram: brief.diagram.as_ref().map(Into::into),
+                    },
+                    id: decision.id.to_string().into(),
+                    item: decision.node_id.to_string().into(),
+                    question: tod_core::request_brief::of(&decision)
+                        .map_or(decision.question, |brief| brief.markdown())
+                        .into(),
+                    options: decision.options.into_iter().map(Into::into).collect(),
+                    answer: None,
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((items, decisions))
+        })?;
+        Ok(loaded)
+    }
+
+    /// Items and decisions again, off the UI thread (after the data changed).
+    pub fn reload_collection(
+        &self,
+    ) -> tokio::task::JoinHandle<Result<(Vec<crate::collection::Item>, Vec<Decision>), String>> {
+        let backend = self.clone();
+        self.runtime.spawn_blocking(move || {
+            backend.load_collection().map_err(|error| format!("{error:#}"))
+        })
+    }
+
+    /// One message for every change to the data root, whoever made it (this
+    /// app, the daemon, `tod-cli`): the store's own change notices
+    /// (`FleetStore::subscribe_changes`), which also cover commits made on
+    /// other connections. A burst of commits is one message, sent once the
+    /// writes settle. A message that is an error says why changes can no
+    /// longer be followed; nothing is dropped silently.
+    pub fn changes(&self) -> tokio::sync::mpsc::UnboundedReceiver<Result<(), String>> {
+        use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+        const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let access = self.access.clone();
+        std::thread::spawn(move || {
+            let mut changes = match access.shared() {
+                Ok(session) => session.fleet.subscribe_changes(),
+                Err(error) => {
+                    let _ = tx.send(Err(format!("Cannot follow changes to the data. {error}")));
+                    return;
+                }
+            };
+            loop {
+                match changes.blocking_recv() {
+                    Ok(()) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => {
+                        let _ = tx.send(Err("Stopped following changes to the data: the store closed.".into()));
+                        return;
+                    }
+                }
+                // Let the writes settle, then announce once.
+                loop {
+                    std::thread::sleep(SETTLE);
+                    let mut more = false;
+                    loop {
+                        match changes.try_recv() {
+                            Ok(()) | Err(TryRecvError::Lagged(_)) => more = true,
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Closed) => {
+                                let _ = tx.send(Err("Stopped following changes to the data: the store closed.".into()));
+                                return;
+                            }
+                        }
+                    }
+                    if !more {
+                        break;
+                    }
+                }
+                if tx.send(Ok(())).is_err() {
+                    return;
+                }
+            }
+        });
+        rx
+    }
+
+    /// The palette's and the Tasks panel's records again, off the UI thread.
+    pub fn reload_records(&self) -> tokio::task::JoinHandle<Result<Vec<Record>, String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            load_records(&session.fleet).map_err(|error| format!("{error:#}"))
+        })
+    }
+
+    /// Record the user's answer to a decision (`option` is 1-based, as the store has it).
+    /// Goes through the daemon when one runs. Off the UI thread.
+    /// Record the user's answer: an option (0-based) or their own words.
+    pub fn answer_decision(
+        &self,
+        id: String,
+        given: crate::collection::decision::Given,
+    ) -> tokio::task::JoinHandle<Result<(), String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let record = || -> Result<(), Box<dyn std::error::Error>> {
+                let id: uuid::Uuid = id.parse()?;
+                let (_opening, session) = access.open()?;
+                let fleet = &session.fleet;
+                let found = fleet.read(|conn| tod_store::decisions::DecisionRepo::new(conn).get(id))?;
+                let status = found.map(|d| d.status).unwrap_or_default();
+                if let crate::collection::decision::Given::Correction(text) = &given {
+                    if status != tod_store::decisions::DECISION_ANSWERED {
+                        return Err("Only an answered request takes a correction.".into());
+                    }
+                    // A later answer appends to the request's answer log; the
+                    // agent reads it with the answer.
+                    tod_core::lifecycle::answer::record_decision_answer(
+                        fleet,
+                        id,
+                        None,
+                        Some(format!("Correction from the user: {}", text.trim())),
+                    )?;
+                    return Ok(());
+                }
+                if status != tod_store::decisions::DECISION_PENDING {
+                    return Err("This request is no longer waiting for an answer.".into());
+                }
+                match &given {
+                    crate::collection::decision::Given::Option(index) => {
+                        tod_core::lifecycle::answer::record_decision_answer(fleet, id, Some(index + 1), None)?
+                    }
+                    crate::collection::decision::Given::Text(text) => {
+                        tod_core::lifecycle::answer::record_decision_answer(fleet, id, None, Some(text.clone()))?
+                    }
+                    crate::collection::decision::Given::Correction(_) => unreachable!("handled above"),
+                };
+                Ok(())
+            };
+            record().map_err(|error| format!("Could not record the answer. {error}"))
+        })
+    }
+
+    /// The task's open draft, as Resolve blockers shows it.
+    pub fn load_draft(&self, task: String) -> tokio::task::JoinHandle<Result<tod_core::draft_handoff::Draft, String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let node: uuid::Uuid = task.parse().map_err(|error| format!("Could not read the draft. {error}"))?;
+            let session = access.shared().map_err(|error| format!("Could not read the draft. {error}"))?;
+            tod_core::draft_handoff::read(&access.root, &session.fleet, node)
+                .map_err(|error| format!("Could not read the draft. {error}"))
+        })
+    }
+
+    /// Mark the task's draft ready with `reviewer` and `priority`.
+    pub fn mark_draft_ready(
+        &self,
+        task: String,
+        reviewer: String,
+        priority: Option<String>,
+    ) -> tokio::task::JoinHandle<Result<(), String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let fail = |error: String| format!("Could not mark the draft ready. {error}");
+            let node: uuid::Uuid = task.parse().map_err(|e: uuid::Error| fail(e.to_string()))?;
+            let session = access.shared().map_err(|e| fail(e.to_string()))?;
+            tod_core::draft_handoff::mark_ready(&access.root, &session.fleet, node, &reviewer, priority.as_deref())
+                .map_err(fail)
+        })
+    }
+
+    /// Send the task back to implementation with the user's note.
+    pub fn send_draft_back(&self, task: String, note: String) -> tokio::task::JoinHandle<Result<(), String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let fail = |error: String| format!("Could not send the draft back. {error}");
+            let node: uuid::Uuid = task.parse().map_err(|e: uuid::Error| fail(e.to_string()))?;
+            let session = access.shared().map_err(|e| fail(e.to_string()))?;
+            tod_core::draft_handoff::send_back(&session.fleet, node, &note).map_err(fail)
+        })
+    }
+
+    /// The Shepherd's state and the tasks it holds (`tod_store::shepherd`).
+    pub fn load_shepherd(&self) -> tokio::task::JoinHandle<Result<crate::collection::shepherd::Board, String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let fail = |error: String| format!("Could not read the Shepherd. {error}");
+            let session = access.shared().map_err(|e| fail(e.to_string()))?;
+            let (state, tasks, totals, fixes) = session
+                .fleet
+                .read(|conn| {
+                    Ok((
+                        tod_store::shepherd::state(conn)?,
+                        tod_store::shepherd::tasks(conn)?,
+                        tod_core::shepherd::totals(conn)?,
+                        tod_core::shepherd::fixes(conn)?,
+                    ))
+                })
+                .map_err(|e| fail(format!("{e:#}")))?;
+            let triage = tod_store::settings::TodSettings::load_from_path(
+                &tod_store::paths::TodPaths::at(&access.root).settings_path(),
+            )
+            .map_err(|e| format!("Could not read tod's settings. {e:#}"))?
+            .lifecycle
+            .triage;
+            Ok(crate::collection::shepherd::Board {
+                triage,
+                enabled: state.enabled,
+                paused: state.paused,
+                slots: state.slots,
+                day_limit_usd: state.day_limit_usd,
+                moved: totals.moved,
+                micros: totals.micros,
+                fixes: fixes
+                    .into_iter()
+                    .map(|fix| crate::collection::shepherd::Fix {
+                        summary: fix.summary,
+                        status: fix.status,
+                        applied_ref: fix.applied_ref,
+                        tasks: fix.nodes.into_iter().map(|n| n.to_string().into()).collect(),
+                    })
+                    .collect(),
+                tasks: tasks
+                    .into_iter()
+                    .map(|task| crate::collection::shepherd::Held {
+                        id: task.node_id.to_string().into(),
+                        group: task.group,
+                        why: task.why,
+                        step: task.step,
+                        attempts: task.attempts,
+                        first: task.first,
+                    })
+                    .collect(),
+            })
+        })
+    }
+
+    /// Steer the Shepherd as the user: on or off, pause or resume, a task's turn.
+    pub fn shepherd_act(&self, act: crate::collection::shepherd::Act) -> tokio::task::JoinHandle<Result<(), String>> {
+        use crate::collection::shepherd::Act;
+        use tod_store::shepherd::Op;
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let fail = |error: String| format!("The Shepherd refused. {error}");
+            if let Act::Triage(on) = act {
+                let path = tod_store::paths::TodPaths::at(&access.root).settings_path();
+                let mut settings = tod_store::settings::TodSettings::load_from_path(&path)
+                    .map_err(|e| format!("Could not read tod's settings. {e:#}"))?;
+                settings.lifecycle.triage = on;
+                return settings.save_to_path(&path).map_err(|e| format!("Could not save tod's settings. {e:#}"));
+            }
+            let at = chrono::Utc::now().timestamp_millis();
+            let node = |id: &str| id.parse::<uuid::Uuid>().map_err(|e| fail(e.to_string()));
+            let op = match &act {
+                Act::Enable(on) => Op::Enable { on: *on, at },
+                Act::Pause(paused) => Op::Pause { paused: *paused, at },
+                Act::Next(id) => Op::DoNext { node: node(id)?, at },
+                Act::NotNext(id) => Op::NotNext { node: node(id)?, at },
+                Act::Limits(slots, day_limit_usd) => Op::Limits { slots: *slots, day_limit_usd: *day_limit_usd, at },
+                Act::Triage(_) => unreachable!("handled above"),
+                Act::Leave(id) => Op::Leave { node: node(id)?, at },
+                Act::GiveBack(id) => Op::GiveBack { node: node(id)?, at },
+            };
+            let session = access.shared().map_err(|e| fail(e.to_string()))?;
+            session
+                .fleet
+                .interview(tod_store::interview::ACTOR_USER, tod_store::interview::InterviewCommand::Shepherd(op))
+                .map(|_| ())
+                .map_err(|e| fail(format!("{e:#}")))
         })
     }
 
@@ -624,6 +968,33 @@ fn load_records(
     Ok(records)
 }
 
+/// What the user is told about a node's standing.
+/// `Stalled` and `Ready for you` come from `tod_core::supervision`, the one rule
+/// every view reads; otherwise the standing's own status.
+fn status_of(standing: &tod_core::next_actor::NodeStanding) -> &'static str {
+    use tod_core::next_actor::{NextActor, YouReason};
+    // Set aside for a while: in neither panel until that ends.
+    if standing.deferred.is_some() {
+        return "Deferred";
+    }
+    if let Some(status) = tod_core::supervision::Supervision::of(standing).status() {
+        return status;
+    }
+    match &standing.actor {
+        NextActor::Working { .. } => "Working",
+        NextActor::You { why, .. } => match why {
+            YouReason::Request { .. } | YouReason::Permission { .. } => "Needs a decision",
+            YouReason::Failed { .. } => "Failed",
+            YouReason::Stopped { .. } => "Stopped",
+            YouReason::Paused => "Paused",
+            YouReason::NotStarted => "Not started",
+            YouReason::DraftReady { .. } => tod_core::supervision::READY_FOR_YOU,
+        },
+        NextActor::Others { .. } => "Waiting",
+        NextActor::Done => "Done",
+    }
+}
+
 fn row_kind(task: bool, specification: bool) -> Kind {
     if task {
         Kind::Task
@@ -1115,3 +1486,4 @@ impl Backend {
         })
     }
 }
+

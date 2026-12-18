@@ -747,6 +747,53 @@ impl Runners {
         }
     }
 
+    /// The Shepherd's pass (`tod_core::shepherd`), when the user turned it on
+    /// and it is not paused: it starts or resumes stalled tasks through the
+    /// runner menu's own actions, as this daemon's runner, and hands the
+    /// rest to the user.
+    fn shepherd_pass(&self) {
+        // Every 30 seconds is plenty: a stalled task waits minutes, not seconds.
+        static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+        let now = now_ms();
+        if now - LAST.load(std::sync::atomic::Ordering::Relaxed) < 30_000 {
+            return;
+        }
+        LAST.store(now, std::sync::atomic::Ordering::Relaxed);
+        struct Local<'a>(&'a Runners);
+        impl tod_core::runner_operator::Daemon for Local<'_> {
+            fn snapshot(&self) -> Result<Vec<tod_core::autopilot::local::RunnerState>> {
+                Ok(self.0.snapshot())
+            }
+            fn start(&self, node: Uuid, renew_budget: bool) -> Result<()> {
+                self.0.start(node, renew_budget)
+            }
+            fn pause(&self, node: Uuid) -> Result<()> {
+                self.0.pause(node)
+            }
+            fn stop(&self, node: Uuid) -> Result<()> {
+                self.0.stop_now(node)
+            }
+        }
+        let store = &self.inner.store;
+        let root = store.paths().root().to_path_buf();
+        let local = Local(self);
+        let ctx = tod_core::runner_operator::Ctx { fleet: store, root: &root, daemon: Some(&local) };
+        match tod_core::shepherd::pass(&ctx, now_ms()) {
+            Ok(report) => {
+                for node in report.moved {
+                    tracing::info!(%node, "the Shepherd got a stalled task moving");
+                }
+                for node in report.handed {
+                    tracing::info!(%node, "the Shepherd handed a task to the user");
+                }
+                for (node, why) in report.failed {
+                    tracing::warn!(%node, "the Shepherd could not move a task: {why}");
+                }
+            }
+            Err(error) => tracing::error!("the Shepherd's pass failed: {error:#}"),
+        }
+    }
+
     fn overlay_follow_pass(&self) {
         if let Err(error) = tod_core::overlay_follow::pass(&self.inner.store, now_ms()) {
             tracing::error!("project overlay follow failed: {error:#}");
@@ -952,6 +999,7 @@ impl Runners {
         self.inner.linear_prerequisites.lock().expect("Linear blocker refresh").tick(self.inner.store.clone());
         self.blocked_pass();
         self.start_due();
+        self.shepherd_pass();
         self.resume_stale_request_waits();
         self.wake_answered_supervisors();
         self.adopt_cut_off_runs();

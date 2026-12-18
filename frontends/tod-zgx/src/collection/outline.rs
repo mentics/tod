@@ -1,6 +1,6 @@
 use super::model::{Chip, Column, Config, Item, Row, RowKey, visible_outline};
 use super::{Collection, Panel, SavedCollection, Slot, panel_view};
-use std::{cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc};
+use std::{cell::{Cell, RefCell}, collections::BTreeSet, rc::Rc, sync::Arc};
 use tod_palette::{Context, Kind};
 use tod_store::outline::types::FlatNodeRow;
 use zgx::{compose::prelude::*, reactive::Signal, semantics::Live};
@@ -22,32 +22,54 @@ impl OutlineData {
     }
 
     pub fn push(&mut self, row: FlatNodeRow, kind: Kind) {
-        let id: Arc<str> = row.node.id.to_string().into();
-        let key = RowKey::item(id.clone());
+        let item = item_of(&row, kind, None);
+        let id = item.id.clone();
+        let key = RowKey::item(id);
         if row.collapsed && row.has_children {
             self.collapsed.insert(key.clone());
         }
-        let detail = match row.ticket_id {
-            Some(ticket) => format!("Node {} · {ticket}", row.node.slug),
-            None => format!("Node {}", row.node.slug),
-        };
         self.rows.push(Row {
             key,
             name: row.node.title.clone(),
-            item: Some(Item {
-                id,
-                name: row.node.title.into(),
-                kind: kind.label(),
-                status: "",
-                phase: row.lifecycle.unwrap_or_default().into(),
-                tags: row.tags.into(),
-                cost: None,
-                parent: row.parent_id.map(|id| id.to_string().into()),
-                detail: Some(detail.into()),
-            }),
+            item: Some(item),
             depth: row.depth,
             expandable: row.has_children,
         });
+    }
+}
+
+/// The collection item for one outline node. A node with no parent of its own
+/// sits under `root`, the saved outline it was placed in.
+pub(crate) fn item_of(row: &FlatNodeRow, kind: Kind, root: Option<&Arc<str>>) -> Item {
+    let detail = match &row.ticket_id {
+        Some(ticket) => format!("{} · {ticket}", row.node.slug),
+        None => row.node.slug.clone(),
+    };
+    Item {
+        id: row.node.id.to_string().into(),
+        name: row.node.title.clone().into(),
+        kind: kind.label(),
+        status: "",
+        phase: row.lifecycle.clone().unwrap_or_default().into(),
+        tags: row.tags.clone().into(),
+        cost: None,
+        parent: row.parent_id.map(|id| id.to_string().into()).or_else(|| root.cloned()),
+        detail: Some(detail.into()),
+    }
+}
+
+/// The collection item for a saved outline itself.
+pub(crate) fn outline_item(id: &str, title: &str, slug: &str) -> Item {
+    Item {
+        id: id.into(),
+        name: title.into(),
+        kind: "Outline",
+        status: "",
+        phase: "".into(),
+        tags: Arc::from([]),
+        cost: None,
+        parent: None,
+        detail: Some(slug.into()),
     }
 }
 
@@ -72,17 +94,25 @@ impl OutlinePanel {
         let panel = cx.ui.signal(Panel::new(None));
         let rows = cx.ui.signal(Arc::from([]));
         let saved = Rc::new(SavedCollection {
+            selections: cx.ui.signal(Default::default()),
+            decisions: cx.ui.signal(Vec::new()),
+            items: cx.ui.signal(Rc::from([])),
+            answerer: None,
+            decision_error: cx.ui.signal(String::new()),
+            correcting: cx.ui.signal(None),
+            correction_text: cx.ui.signal(String::new()),
+            tasks: cx.tasks.clone(),
             config: cx.ui.signal(Config {
                 name: String::new(),
                 chips: vec![Chip::Show(vec![Column::Kind, Column::Phase, Column::Tags])],
             }),
             path: None,
-            panels: vec![panel.clone()],
+            panels: RefCell::new([(Slot(0), panel.clone())].into()),
             runtime: cx.ui.runtime.clone(),
         });
         Self {
             collection: Collection {
-                slot: Slot::Left,
+                slot: Slot(0),
                 saved,
                 panel,
                 draft: cx.ui.signal(String::new()),
@@ -91,8 +121,6 @@ impl OutlinePanel {
                 offset: cx.ui.signal(0.),
                 list_focused: cx.ui.signal(false),
                 focus: Default::default(),
-                items: Rc::from([]),
-                specs: None,
                 outline: Some(rows.clone()),
             },
             request: Default::default(),
@@ -171,7 +199,7 @@ impl OutlinePanel {
         }))
     }
 
-    pub fn view(&self, cx: &mut WindowContext) -> View {
+    pub fn view(&self, _cx: &mut WindowContext) -> View {
         let message = self.state.clone();
         let body = self.state.clone();
         column()
@@ -192,7 +220,7 @@ impl OutlinePanel {
                 },
             ))
             .child(
-                panel_view(cx, self.collection.clone(), Default::default()).reactive_style(
+                panel_view(self.collection.clone(), Default::default()).reactive_style(
                     move || {
                         if body.with(|state| *state == State::Ready) {
                             Styles::new()

@@ -59,6 +59,8 @@ pub const GUIDANCE_SURFACE: &str = "guidance";
 pub const QUICK_FIX_SURFACE: &str = "quick fix";
 pub const SMALL_REVIEW_SURFACE: &str = "small review";
 pub const INCIDENT_SURFACE: &str = "incident";
+/// The Shepherd's diagnosis of a stalled task (`crate::conversation::diagnose`).
+pub const DIAGNOSIS_SURFACE: &str = "diagnosis";
 /// A triage session reading one request (`crate::conversation::triage`).
 pub const TRIAGE_SURFACE: &str = "triage";
 /// A process-review session (`crate::conversation::process_review`).

@@ -42,7 +42,7 @@ pub fn items() -> Vec<Item> {
             kind: "Product component",
             status: "Draft",
             phase: "".into(),
-            tags: design,
+            tags: Arc::from(["Design".into(), "Keyboard-first".into()]),
             cost: None,
             parent: None,
             detail: None,
@@ -144,7 +144,9 @@ impl Column {
         Self::Cost,
         Self::Tags,
     ];
-    pub const DEFAULT: [Self; 3] = [Self::Kind, Self::Status, Self::Phase];
+    /// Type and status are icons in the row's icon area, never also columns
+    /// (CON-VISUAL-02), so they are not shown unless a config asks.
+    pub const DEFAULT: [Self; 1] = [Self::Phase];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -169,7 +171,10 @@ impl Column {
     pub fn value(self, item: &Item) -> String {
         match self {
             Self::Kind => item.kind.into(),
-            Self::Status => item.status.into(),
+            Self::Status => match status_icon(item.status) {
+                Some(icon) => format!("{icon} {}", item.status),
+                None => item.status.into(),
+            },
             Self::Phase => item.phase.to_string(),
             Self::Cost => item
                 .cost
@@ -461,10 +466,25 @@ impl Config {
             .unwrap_or(&Column::DEFAULT)
     }
 
-    pub fn load(path: &Path) -> io::Result<Self> {
+    /// What a data root starts with: every item, by name, grouped by kind.
+    pub fn all_items() -> Self {
+        Self {
+            name: "All items".into(),
+            chips: vec![
+                Chip::Sort {
+                    field: SortField::Name,
+                    descending: false,
+                },
+                Chip::Group(GroupField::Kind),
+            ],
+        }
+    }
+
+    /// The saved config, or `initial` when none has been saved yet.
+    pub fn load_or(path: &Path, initial: Self) -> io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(initial),
             Err(error) => Err(error),
         }
     }
@@ -738,5 +758,72 @@ mod tests {
                 .iter()
                 .any(|row| row.key == RowKey::item("REQ-COLLECTION-01"))
         );
+    }
+}
+
+/// Each status's icon (`doc/redesign/visual-language.md`, CON-VISUAL-02): a
+/// shape of its own, so colour is never the only signal. The name goes with it.
+pub const STATUS_ICONS: [(&str, &str); 12] = [
+    ("Working", "◐"),
+    ("Needs a decision", "?⃝"),
+    ("Ready for you", "✓⃞"),
+    ("Planning", "☰"),
+    ("Waiting", "◷"),
+    ("Done", "✔"),
+    ("Failed", "⊗"),
+    ("Stopped", "⊘"),
+    ("Stalled", "◌!"),
+    ("Not started", "○"),
+    ("Paused", "Ⅱ"),
+    ("Deferred", "⏲"),
+];
+
+/// The Zeron icon each status draws in a row's icon area, and its colour
+/// (`StatusIcon`). Every status has its own shape.
+pub fn status_glyph(status: &str) -> Option<(&'static str, fn(&crate::theme::Tokens) -> u32)> {
+    let found: (&'static str, fn(&crate::theme::Tokens) -> u32) = match status {
+        "Working" => ("status-working", |t| t.status_working),
+        "Needs a decision" => ("status-input", |t| t.status_input),
+        "Ready for you" => ("status-approval", |t| t.status_approval),
+        "Planning" => ("checklist", |t| t.status_plan),
+        "Waiting" => ("clock-circle", |t| t.status_waiting),
+        "Done" => ("status-done", |t| t.status_done),
+        "Failed" => ("status-failed", |t| t.status_failed),
+        "Stopped" => ("stop", |t| t.status_failed),
+        "Stalled" => ("danger-triangle", |t| t.status_limited),
+        "Not started" => ("minus", |t| t.text_tertiary),
+        "Paused" => ("bell", |t| t.status_waiting),
+        "Deferred" => ("calendar", |t| t.status_waiting),
+        _ => return None,
+    };
+    Some(found)
+}
+
+/// The Zeron icon for an item's type.
+pub fn kind_glyph(kind: &str) -> &'static str {
+    match kind {
+        "Outline" => "list",
+        "Requirement" => "flag",
+        "Constraint" => "shield-check",
+        "Component" => "widget",
+        "Lesson" => "lightbulb-minimalistic",
+        _ => "document",
+    }
+}
+
+/// The icon for `status`, if it has one.
+pub fn status_icon(status: &str) -> Option<&'static str> {
+    STATUS_ICONS.iter().find(|(name, _)| name.eq_ignore_ascii_case(status)).map(|(_, icon)| *icon)
+}
+
+#[cfg(test)]
+mod status_icon_tests {
+    #[test]
+    fn no_two_statuses_share_an_icon() {
+        let mut icons: Vec<&str> = super::STATUS_ICONS.iter().map(|(_, icon)| *icon).collect();
+        icons.sort_unstable();
+        icons.dedup();
+        assert_eq!(icons.len(), super::STATUS_ICONS.len());
+        assert_eq!(super::status_icon("stalled"), Some("◌!"));
     }
 }

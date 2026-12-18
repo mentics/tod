@@ -11,17 +11,9 @@ pub struct Record {
     pub status: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Membership {
-    All,
-    Status(&'static str),
-    Pinned,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workspace {
     records: std::sync::Arc<[Record]>,
-    demo_collections: BTreeMap<&'static str, Membership>,
     commands: Vec<Command>,
     live: bool,
     pub cursor: String,
@@ -79,132 +71,16 @@ const COMMANDS: &[Command] = &[
 ];
 
 impl Workspace {
-    pub fn demo(frequency: BTreeMap<String, u32>) -> Self {
-        use Kind::*;
-        let records: std::sync::Arc<[Record]> = [
-            (
-                "sync-retries",
-                "Fix sync retries",
-                Task,
-                Some("Sync"),
-                "Retry transient failures without creating duplicate jobs.",
-                "Running",
-            ),
-            (
-                "retry-policy",
-                "Review retry policy",
-                Task,
-                Some("Sync"),
-                "Decide which failure types can be retried automatically.",
-                "Needs a decision",
-            ),
-            (
-                "webhooks",
-                "Trace failed webhooks",
-                Task,
-                Some("Sync"),
-                "Find out why delivery stopped after reconnecting.",
-                "Error",
-            ),
-            (
-                "imports",
-                "Validate catalog imports",
-                Task,
-                Some("Catalog"),
-                "Check imported records before publishing them.",
-                "Running",
-            ),
-            (
-                "search-index",
-                "Rebuild search index",
-                Task,
-                Some("Catalog"),
-                "Recover records missing from the search index.",
-                "Error",
-            ),
-            (
-                "offline-contract",
-                "Offline sync contract",
-                ProductDefinition,
-                Some("Sync"),
-                "Define changes users can make while offline and how to reconcile them.",
-                "",
-            ),
-            (
-                "retry-worker",
-                "Retry worker",
-                AgentRun,
-                Some("Sync"),
-                "Agent run for Fix sync retries.",
-                "Active",
-            ),
-            (
-                "recurring-failures",
-                "Review recurring failures",
-                ProcessImprovement,
-                Some("Catalog"),
-                "Review which failures could be prevented by a shared check.",
-                "",
-            ),
-            (
-                "all-tasks",
-                "All tasks",
-                Collection,
-                None,
-                "All tasks, grouped by project.",
-                "",
-            ),
-            (
-                "needs-my-decision",
-                "Needs my decision",
-                Collection,
-                None,
-                "Tasks where the agent has requested a decision.",
-                "",
-            ),
-            (
-                "errors",
-                "Errors",
-                Collection,
-                None,
-                "Tasks whose last run ended with an error.",
-                "",
-            ),
-            (
-                "pinned",
-                "Pinned tasks",
-                Collection,
-                None,
-                "Tasks manually pinned from anywhere in the workspace.",
-                "",
-            ),
-        ]
-        .into_iter()
-        .map(|(id, title, kind, scope, description, status)| Record {
-            item: Item {
-                id: id.into(),
-                title: title.into(),
-                kind,
-                scope: scope.map(str::to_owned),
-            },
-            outline: None,
-            description: description.into(),
-            status: status.into(),
-        })
-        .collect();
+    /// A workspace with no data root: the palette's commands, and no records.
+    /// Collections come from the collection panels, not from here.
+    pub fn local(frequency: BTreeMap<String, u32>) -> Self {
         Self {
-            records,
-            demo_collections: BTreeMap::from([
-                ("all-tasks", Membership::All),
-                ("needs-my-decision", Membership::Status("Needs a decision")),
-                ("errors", Membership::Status("Error")),
-                ("pinned", Membership::Pinned),
-            ]),
+            records: Vec::new().into(),
             commands: COMMANDS.to_vec(),
             live: false,
-            cursor: "sync-retries".into(),
-            detail: "sync-retries".into(),
-            collection: "all-tasks".into(),
+            cursor: String::new(),
+            detail: String::new(),
+            collection: String::new(),
             selected: BTreeSet::new(),
             pinned: BTreeSet::new(),
             message: String::new(),
@@ -216,7 +92,6 @@ impl Workspace {
     pub fn live(records: Vec<Record>, frequency: BTreeMap<String, u32>) -> Self {
         let mut workspace = Self {
             records: records.into(),
-            demo_collections: BTreeMap::new(),
             commands: COMMANDS
                 .iter()
                 .filter(|command| matches!(command.id, "shortcuts" | "pause" | "resume" | "conversation"))
@@ -231,13 +106,6 @@ impl Workspace {
             message: String::new(),
             frequency,
         };
-        workspace.commands.push(Command {
-            id: "new-linear-collection",
-            label: "New collection",
-            plural: None,
-            aliases: "create Linear",
-            target: Target::Global,
-        });
         if let Some(task) = workspace.visible_tasks().first() {
             workspace.cursor = task.item.id.clone();
             workspace.detail = task.item.id.clone();
@@ -246,10 +114,28 @@ impl Workspace {
     }
 
     pub fn label(&self) -> &'static str {
-        if self.live {
-            "Command palette"
-        } else {
-            "Command palette demo"
+        "Command palette"
+    }
+
+    /// The data changed: take its records, and keep what the user has set up.
+    /// The cursor and detail stay where they are unless that item is gone, in
+    /// which case they move to the first visible task; marks and pins on items
+    /// that are gone are dropped.
+    #[cfg(feature = "live")]
+    pub fn replace_records(&mut self, records: Vec<Record>) {
+        self.records = records.into();
+        let exists = |id: &String| self.records.iter().any(|record| &record.item.id == id);
+        self.selected.retain(|id| exists(id));
+        self.pinned.retain(|id| exists(id));
+        let gone = |id: &String| !id.is_empty() && !exists(id);
+        if gone(&self.cursor) || gone(&self.detail) {
+            let first = self.visible_tasks().first().map(|task| task.item.id.clone());
+            if gone(&self.cursor) {
+                self.cursor = first.clone().unwrap_or_default();
+            }
+            if gone(&self.detail) {
+                self.detail = first.unwrap_or_default();
+            }
         }
     }
 
@@ -276,41 +162,6 @@ impl Workspace {
 
     pub fn is_live(&self) -> bool {
         self.live
-    }
-
-    #[cfg(feature = "live")]
-    pub fn register_linear_task(&mut self, id: &str, identifier: String, title: String) {
-        if self
-            .record(id)
-            .is_some_and(|record| record.item.scope.as_ref() == Some(&identifier))
-        {
-            return;
-        }
-        let mut records = self.records.to_vec();
-        if let Some(record) = records.iter_mut().find(|record| record.item.id == id) {
-            record.item.scope = Some(identifier);
-        } else {
-            records.push(Record {
-                item: Item {
-                    id: id.into(),
-                    title,
-                    kind: Kind::Task,
-                    scope: Some(identifier),
-                },
-                outline: None,
-                description: String::new(),
-                status: String::new(),
-            });
-        }
-        self.records = records.into();
-    }
-
-    #[cfg(feature = "live")]
-    pub fn open_linear_task(&mut self, id: String) {
-        self.collection.clear();
-        self.selected.clear();
-        self.cursor = id.clone();
-        self.detail = id;
     }
 
     pub fn show_all_tasks(&mut self) {
@@ -341,12 +192,7 @@ impl Workspace {
                         record.outline.as_deref() == Some(self.collection.as_str())
                     }
                 } else {
-                    match self.demo_collections.get(self.collection.as_str()) {
-                        Some(Membership::All) => true,
-                        Some(Membership::Status(status)) => record.status == *status,
-                        Some(Membership::Pinned) => self.pinned.contains(&record.item.id),
-                        None => false,
-                    }
+                    false
                 }
             })
             .cloned()
@@ -494,14 +340,59 @@ impl Workspace {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "live"))]
+mod follow_tests {
+    use super::*;
+
+    fn task(id: &str) -> Record {
+        Record {
+            item: Item { id: id.into(), title: id.into(), kind: Kind::Task, scope: None },
+            outline: None,
+            description: String::new(),
+            status: String::new(),
+        }
+    }
+
+    #[test]
+    fn new_records_keep_the_users_place_and_drop_what_is_gone() {
+        let mut workspace = Workspace::live(vec![task("a"), task("b"), task("c")], BTreeMap::new());
+        workspace.cursor = "b".into();
+        workspace.detail = "b".into();
+        workspace.selected.insert("b".into());
+        workspace.pinned.insert("c".into());
+
+        workspace.replace_records(vec![task("a"), task("b"), task("d")]);
+        assert_eq!(workspace.cursor, "b", "the cursor stays where it was");
+        assert!(workspace.selected.contains("b"));
+        assert!(workspace.pinned.is_empty(), "a pin on a deleted item is dropped");
+        assert!(workspace.record("d").is_some(), "a new item appears");
+
+        workspace.replace_records(vec![task("a")]);
+        assert_eq!(workspace.cursor, "a", "a deleted cursor moves to the first task");
+        assert_eq!(workspace.detail, "a");
+        assert!(workspace.selected.is_empty());
+    }
+}
+
+#[cfg(all(test, feature = "live"))]
 mod link_tests {
     use super::*;
 
     #[test]
-    fn a_link_key_finds_the_item_by_id() {
-        let workspace = Workspace::demo(Default::default());
-        assert_eq!(workspace.resolve_link("sync-retries").as_deref(), Some("sync-retries"));
+    fn a_link_key_finds_the_item_by_id_identifier_or_slug() {
+        let record = |id: &str, scope: Option<&str>, description: &str| Record {
+            item: Item { id: id.into(), title: id.into(), kind: Kind::Task, scope: scope.map(Into::into) },
+            outline: None,
+            description: description.into(),
+            status: String::new(),
+        };
+        let workspace = Workspace::live(
+            vec![record("a", Some("ENG-1"), "Task · fix-sync"), record("b", None, "Task · other")],
+            Default::default(),
+        );
+        assert_eq!(workspace.resolve_link("a").as_deref(), Some("a"));
+        assert_eq!(workspace.resolve_link("eng-1").as_deref(), Some("a"));
+        assert_eq!(workspace.resolve_link("other").as_deref(), Some("b"));
         assert_eq!(workspace.resolve_link("no-such-thing"), None);
     }
 }

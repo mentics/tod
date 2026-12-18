@@ -492,6 +492,11 @@ pub fn render_unsent_answers(conn: &Connection, node_id: Uuid, conversation_id: 
     render_answers_since(conn, node_id, window.max(last_sent), sending)
 }
 
+#[cfg(test)]
+pub(crate) fn render_answers_for_test(conn: &Connection, node_id: Uuid, since: i64) -> Result<String> {
+    render_answers_since(conn, node_id, since, "")
+}
+
 /// The user's answers on the node given strictly after `since` (ms).
 fn render_answers_since(conn: &Connection, node_id: Uuid, since: i64, sending: &str) -> Result<String> {
     use tod_store::decisions::{DECISION_ANSWERED, DecisionRepo};
@@ -515,8 +520,9 @@ fn render_answers_since(conn: &Connection, node_id: Uuid, since: i64, sending: &
         if message_carries(sending, &decision.question, answer.text.as_deref()) {
             continue;
         }
-        let picked = answer
-            .option
+        // A correction (a later answer in words only) keeps the option first picked.
+        let option = answer.option.or_else(|| found.answers.iter().rev().find_map(|a| a.option));
+        let picked = option
             .and_then(|o| decision.options.get(usize::try_from(o).ok()?.checked_sub(1)?))
             .map(|label| format!("\"{label}\""));
         let given = match (picked, answer.text.as_deref()) {

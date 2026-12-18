@@ -638,6 +638,16 @@ pub const INCIDENT: ContextRecipe = ContextRecipe {
     blocks: &[DynamicBlock::DataRoot, DynamicBlock::IncidentSamples],
 };
 
+/// The Shepherd's diagnosis (`crate::conversation::diagnose`,
+/// `ProtocolKind::Diagnose`): why one task stalled again, recorded through the
+/// `shepherd` noun before the task is handed to the user. One-shot.
+pub const DIAGNOSIS: ContextRecipe = ContextRecipe {
+    name: "shepherd diagnosis",
+    situational: false,
+    layers: &["stance/one-shot", "cli/intro", "cli/shepherd", "surface/shepherd-diagnosis"],
+    blocks: &[DynamicBlock::DataRoot, DynamicBlock::ShepherdStall],
+};
+
 /// Triage (`crate::conversation::triage`, `ProtocolKind::Triage`,
 /// `doc/lifecycle/triage.md`): one agent request, read by a fresh session that
 /// answers it, escalates it with a brief, or converts it. Its own stance: it
@@ -681,6 +691,7 @@ pub const ALL_RECIPES: &[ContextRecipe] = &[
     QUICK_FIX,
     SMALL_REVIEW,
     INCIDENT,
+    DIAGNOSIS,
     TRIAGE,
     PROCESS_REVIEW,
     ATTRIBUTION,
@@ -1090,6 +1101,7 @@ missing"),
             | DynamicBlock::QuickFixTarget
             | DynamicBlock::SmallReviewDiff
             | DynamicBlock::IncidentSamples
+            | DynamicBlock::ShepherdStall
             | DynamicBlock::TriageRequest
             | DynamicBlock::ProcessReviewLessons
             | DynamicBlock::AttributionEvidence

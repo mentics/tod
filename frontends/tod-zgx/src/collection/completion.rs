@@ -487,7 +487,7 @@ mod tests {
         };
         assert_eq!(
             labels((7, raw.len())),
-            (Stage::Value, vec!["Design".into(), "Specification".into()])
+            (Stage::Value, vec!["Design".into(), "Keyboard-first".into(), "Specification".into()])
         );
         assert_eq!(labels((9, 9)), (Stage::Value, vec!["Specification".into()]));
         assert_eq!(

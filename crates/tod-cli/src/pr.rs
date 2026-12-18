@@ -43,6 +43,7 @@ COMMANDS:
     mergeable                         [--note <TEXT>]
     merged                            [--note <TEXT>]
     blocked                           --why <TEXT>
+    brief                             --head <SHA> --summary <TEXT> [--diagram <JSON>]
 
 A node's pull requests are the links in its Ticket capability
 (`capabilities set <NODE> ticket --pr <URL>`), which the user can also edit;
@@ -122,6 +123,10 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
         "merged" => {
             let args = Args::parse(&rest)?;
             merged(&inv, &args)
+        }
+        "brief" => {
+            let args = Args::parse(&rest)?;
+            brief(&inv, &args)
         }
         "blocked" => {
             let args = Args::parse(&rest)?;
@@ -647,6 +652,27 @@ fn merged(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
             body: merged_report(note),
         })?;
     Ok(format!("ok recorded ({})", short_id(conversation)))
+}
+
+/// What changed in the draft at `--head`, for the user who marks it ready.
+fn brief(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
+    let conversation = conversation(inv)?;
+    let node = inv
+        .client()
+        .read(|conn| {
+            ConversationRepo::new(conn)
+                .get(conversation)?
+                .and_then(|c| c.focus.node_id())
+                .ok_or_else(|| anyhow::anyhow!("conversation {conversation} is not about a task"))
+        })?;
+    let diagram = args.get("--diagram").map(tod_store::brief_diagram::Diagram::parse).transpose()?;
+    inv.client().interview(InterviewCommand::DraftBrief {
+        node_id: node,
+        head: args.require("--head")?.to_string(),
+        summary: args.require("--summary")?.to_string(),
+        diagram,
+    })?;
+    Ok(format!("ok brief ({})", short_id(node)))
 }
 
 fn blocked(inv: &Invocation, args: &Args) -> anyhow::Result<String> {

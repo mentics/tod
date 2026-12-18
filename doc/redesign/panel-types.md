@@ -1,0 +1,28 @@
+# Panel types
+
+A view is a layout of slots, and each slot holds one panel ([slots and views](../ui/shell-redesign.md)). These are the panel types a slot can hold. Set Panel in the [command palette](command-palette.md) offers them, along with every saved collection.
+
+| Panel type | Shows |
+|---|---|
+| [Collection](collection-panel.md) | The items a collection config selects, with the config widget above them. Browse and mark items, and see the scope of a bulk action before it runs |
+| Inspector | The selected item's relevant fields, relationships, effective obligations, history, and actions. It [follows any panel, follows one panel, or stays on one item](../ui/shell-redesign.md#req-follow-01--choose-what-a-panel-follows), chosen with the pin in its title bar |
+| [Conversation](conversation.md) | A chat with an agent about a visible target, with structured results alongside a short reply |
+| Settings | Individual flags and numbers, and the larger managers that live inside it (below) |
+| [Shepherd](supervision.md#req-shepherd-01--see-and-steer-the-shepherd) | Get stalled tasks moving again, and show it live. A specialized panel, approved as an exception |
+| [Resolve blockers](supervision.md#req-blockers-01--clear-what-waits-for-me-one-task-at-a-time) | Move through decisions and ready drafts, one brief at a time. A specialized panel, approved as an exception |
+
+Every panel follows [CON-KEYBOARD-01](product-definitions.md#con-keyboard-01--operate-every-component-by-keyboard). A command behaves the same whether it comes from the palette, a menu, or a shortcut. Marked rows and the cursor are distinct. An unsent message stays on its original target while the user browses elsewhere. A conversation follows what it is pointed at the same way an inspector does.
+
+## Inside Settings
+
+Settings holds plain settings (a theme, a hover delay) and also the places where larger things are managed. These are parts of Settings, not panel types of their own:
+
+- **Appearance** — theme and hover delay.
+- **Lifecycle editor** — author and publish workflows ([Lifecycle workflows](lifecycles.md)).
+- **Locations** — where a node's files come from (this machine, a dev container, a cloud sandbox).
+
+**Open** — The complete list of Settings sections, and how a section is reached from the palette.
+
+## What is not a panel type
+
+Anything that is a set of items is a collection with a config: work waiting on the user, failed or blocked work, metric alerts. Such a config is saved data, never code. **Open** — Whether activity and changes ([undo and activity](undo-and-activity.md)) can be a collection with the filtering and search it needs, or needs a panel of its own. Try it in the mockup against the real data first.

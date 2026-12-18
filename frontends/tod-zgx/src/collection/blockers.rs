@@ -1,0 +1,881 @@
+//! Resolve blockers (`doc/redesign/supervision.md`, REQ-BLOCKERS-01): a queue
+//! of what waits on the user on the left, one brief on the right. Its tasks
+//! come from the saved collection; a task is in it when
+//! `tod_core::supervision` says it is for the user (a request, a permission,
+//! a ready draft).
+
+use super::{
+    Item, SavedCollection, Slot, control, decision, decision_card,
+    draft::{self, Draft, Drafts},
+    model,
+};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc};
+use zgx::{
+    compose::prelude::*,
+    input::{EventPhase, InputEvent, Key},
+    reactive::Signal,
+};
+
+/// The status of a draft that is ready for the user (`tod_core::supervision`).
+pub(super) const READY_FOR_YOU: &str = "Ready for you";
+
+/// One panel's own state.
+#[derive(Clone)]
+pub(super) struct Blockers {
+    slot: Slot,
+    saved: Rc<SavedCollection>,
+    /// The task under the cursor, and its place, so resolving one goes on to
+    /// the next.
+    cursor: Signal<(Option<Arc<str>>, usize)>,
+    skipped: Signal<BTreeSet<Arc<str>>>,
+    discuss: Option<Rc<dyn Fn(&str)>>,
+    drafts: Option<Drafts>,
+    /// The draft under the cursor: its task, and what GitHub said (`None`
+    /// while it is being read).
+    draft: Signal<Option<(Arc<str>, Option<Result<Draft, String>>)>>,
+    /// The reviewer (a login) and priority label chosen for it.
+    reviewer: Signal<Option<String>>,
+    priority: Signal<Option<String>>,
+    /// The note being written to send it back (`None`: not writing).
+    note: Signal<Option<String>>,
+    note_text: Signal<String>,
+    /// What is being sent, and why the last send failed.
+    busy: Signal<Option<&'static str>>,
+    error: Signal<String>,
+    /// Drafts marked ready or sent back here: they leave the queue.
+    resolved: Signal<BTreeSet<Arc<str>>>,
+    /// The answer being written in the user's own words (Enter on a decision).
+    own: Signal<bool>,
+    own_text: Signal<String>,
+    /// The diagram's part chosen with ←→.
+    part: Signal<usize>,
+    recorder: super::shepherd::Recorder,
+    watch: Rc<RefCell<Option<zgx::reactive::Effect>>>,
+}
+
+/// Whether the task waits on the user for its draft, not a decision.
+fn is_draft(saved: &SavedCollection, item: &Item) -> bool {
+    item.status == READY_FOR_YOU
+        && !decision::for_item(&saved.decisions.get(), &item.id).iter().any(|d| d.is_open())
+}
+
+/// The task's first decision waiting on the user.
+fn open_decision(saved: &SavedCollection, item: &str) -> Option<decision::Decision> {
+    decision::for_item(&saved.decisions.get(), item).into_iter().find(|d| d.is_open()).cloned()
+}
+
+/// The queue's three groups, in the order shown.
+#[derive(Default)]
+pub(super) struct Queue {
+    pub waiting: Vec<Item>,
+    /// Requests triage is still handling: an agent tries first.
+    pub trying: Vec<Item>,
+    pub later: Vec<Item>,
+}
+
+/// What waits on the user, in the collection's order: tasks with an
+/// unanswered decision or a ready draft, then those an agent is trying first,
+/// then those skipped for now.
+pub(super) fn queue(saved: &SavedCollection, skipped: &BTreeSet<Arc<str>>, resolved: &BTreeSet<Arc<str>>) -> Queue {
+    let items = saved.items.get();
+    let decisions = saved.decisions.get();
+    let config = saved.config.get();
+    let mut seen = BTreeSet::new();
+    let mut out = Queue::default();
+    for row in model::rows(&items, &config, &BTreeSet::new()) {
+        let Some(item) = row.item else { continue };
+        if !seen.insert(item.id.clone()) {
+            continue;
+        }
+        let mine = decision::for_item(&decisions, &item.id);
+        let asks = mine.iter().any(|d| d.is_open());
+        let ready = item.status == READY_FOR_YOU && !resolved.contains(item.id.as_ref());
+        if !asks && !ready {
+            if mine.iter().any(|d| d.trying) {
+                out.trying.push(item);
+            }
+            continue;
+        }
+        if skipped.contains(item.id.as_ref()) {
+            out.later.push(item);
+        } else {
+            out.waiting.push(item);
+        }
+    }
+    out
+}
+
+impl Blockers {
+    pub(super) fn new(
+        slot: Slot,
+        saved: Rc<SavedCollection>,
+        discuss: Option<Rc<dyn Fn(&str)>>,
+        drafts: Option<Drafts>,
+        recorder: super::shepherd::Recorder,
+    ) -> Self {
+        let runtime = saved.runtime.clone();
+        let made = Self {
+            slot,
+            saved,
+            cursor: runtime.signal((None, 0)),
+            skipped: runtime.signal(BTreeSet::new()),
+            discuss,
+            drafts,
+            draft: runtime.signal(None),
+            reviewer: runtime.signal(None),
+            priority: runtime.signal(None),
+            note: runtime.signal(None),
+            note_text: runtime.signal(String::new()),
+            busy: runtime.signal(None),
+            error: runtime.signal(String::new()),
+            resolved: runtime.signal(BTreeSet::new()),
+            own: runtime.signal(false),
+            own_text: runtime.signal(String::new()),
+            part: runtime.signal(0),
+            recorder,
+            watch: Rc::default(),
+        };
+        // Read the draft under the cursor from GitHub when it changes.
+        let reader = made.clone();
+        let effect = runtime.effect(move || {
+            let current = reader.current().filter(|item| is_draft(&reader.saved, item)).map(|item| item.id);
+            let shown = reader.draft.with_untracked(|draft| draft.as_ref().map(|(id, _)| id.clone()));
+            if current != shown {
+                reader.load(current);
+            }
+        });
+        *made.watch.borrow_mut() = Some(effect);
+        made
+    }
+
+    /// Start reading `task`'s draft (or forget the one shown).
+    fn load(&self, task: Option<Arc<str>>) {
+        self.reviewer.set(None);
+        self.priority.set(None);
+        self.note.set(None);
+        self.error.set(String::new());
+        let (Some(task), Some(drafts)) = (task, &self.drafts) else {
+            self.draft.set(None);
+            return;
+        };
+        self.draft.set(Some((task.clone(), None)));
+        match draft::now((drafts.load)(task.to_string())) {
+            Ok(read) => self.loaded_draft(task, read),
+            Err(pending) => {
+                let panel = self.clone();
+                self.saved.tasks.spawn(async move {
+                    let read = pending.await;
+                    panel.loaded_draft(task, read);
+                });
+            }
+        }
+    }
+
+    fn loaded_draft(&self, task: Arc<str>, read: Result<Draft, String>) {
+        if self.draft.with_untracked(|d| d.as_ref().map(|(id, _)| id.clone())) != Some(task.clone()) {
+            return;
+        }
+        if let Ok(draft) = &read {
+            self.priority.set(draft.priority.clone());
+            self.reviewer.set(draft.reviewers.first().map(|r| r.login.clone()));
+        }
+        self.draft.set(Some((task, Some(read))));
+    }
+
+    /// The draft under the cursor, once read.
+    fn loaded(&self) -> Option<(Arc<str>, Draft)> {
+        self.draft.with(|draft| match draft {
+            Some((id, Some(Ok(draft)))) => Some((id.clone(), draft.clone())),
+            _ => None,
+        })
+    }
+
+    /// R: the next reviewer.
+    fn next_reviewer(&self) -> bool {
+        let Some((_, draft)) = self.loaded() else { return false };
+        let logins: Vec<String> = draft.reviewers.iter().map(|r| r.login.clone()).collect();
+        self.reviewer.set(draft::cycle(&logins, self.reviewer.get().as_deref()).cloned());
+        true
+    }
+
+    /// P: the next priority.
+    fn next_priority(&self) -> bool {
+        let Some((_, draft)) = self.loaded() else { return false };
+        if draft.priorities.is_empty() {
+            self.error.set("This repository has no priority labels.".into());
+            return true;
+        }
+        self.priority.set(draft::cycle(&draft.priorities, self.priority.get().as_deref()).cloned());
+        true
+    }
+
+    /// 1: mark the draft ready with the chosen reviewer and priority.
+    pub(super) fn mark_ready(&self) -> bool {
+        let (Some(drafts), Some((task, _))) = (&self.drafts, self.loaded()) else { return false };
+        let Some(reviewer) = self.reviewer.get() else {
+            self.error.set("Choose a reviewer first: press R.".into());
+            return true;
+        };
+        let pending = (drafts.mark_ready)(task.to_string(), reviewer, self.priority.get());
+        self.send("Marking it ready…", task, pending);
+        true
+    }
+
+    /// 2: start writing the note that sends the draft back.
+    fn write_note(&self) -> bool {
+        if self.drafts.is_none() || self.draft.with(Option::is_none) {
+            return false;
+        }
+        self.note_text.set(String::new());
+        self.note.set(Some(String::new()));
+        true
+    }
+
+    /// Enter in the note: send the draft back with it.
+    pub(super) fn send_back(&self) {
+        let (Some(drafts), Some((task, _))) = (&self.drafts, self.draft.get()) else { return };
+        let note = self.note_text.get().trim().to_string();
+        if note.is_empty() {
+            self.error.set("Say what to change before sending it back.".into());
+            return;
+        }
+        let pending = (drafts.send_back)(task.to_string(), note);
+        self.note.set(None);
+        self.send("Sending it back…", task, pending);
+    }
+
+    fn send(&self, doing: &'static str, task: Arc<str>, pending: draft::Pending<()>) {
+        self.error.set(String::new());
+        match draft::now(pending) {
+            Ok(result) => self.sent(task, result),
+            Err(pending) => {
+                self.busy.set(Some(doing));
+                let panel = self.clone();
+                self.saved.tasks.spawn(async move {
+                    let result = pending.await;
+                    panel.busy.set(None);
+                    panel.sent(task, result);
+                });
+            }
+        }
+    }
+
+    /// The draft was marked ready or sent back (it leaves the queue and the
+    /// next task is under the cursor), or why not.
+    fn sent(&self, task: Arc<str>, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                let at = self.all().iter().position(|i| i.id == task).unwrap_or(0);
+                self.cursor.set((None, at));
+                self.resolved.update(|resolved| {
+                    resolved.insert(task);
+                });
+                if let Some(next) = self.current() {
+                    self.saved.select(self.slot, &next.id);
+                }
+            }
+            Err(error) => {
+                self.error.set(error);
+            }
+        }
+    }
+
+    /// The reviewer and priority chosen, and the panel's message.
+    pub(super) fn draft_choice(&self) -> (Option<String>, Option<String>, String) {
+        (self.reviewer.get(), self.priority.get(), self.error.get())
+    }
+
+    /// The smoke test's typing into the note.
+    pub(super) fn set_note(&self, note: &str) {
+        self.note_text.set(note.into());
+    }
+
+    pub(super) fn skipped_now(&self) -> BTreeSet<Arc<str>> {
+        self.skipped.get()
+    }
+
+    pub(super) fn resolved_now(&self) -> BTreeSet<Arc<str>> {
+        self.resolved.get()
+    }
+
+    /// Every task in the order shown: waiting, an agent trying first, skipped.
+    fn all(&self) -> Vec<Item> {
+        let Queue { mut waiting, trying, later } = queue(&self.saved, &self.skipped.get(), &self.resolved.get());
+        waiting.extend(trying);
+        waiting.extend(later);
+        waiting
+    }
+
+    /// Enter on a decision: write an answer in the user's own words.
+    fn write_own(&self) -> bool {
+        let Some(item) = self.current() else { return false };
+        if open_decision(&self.saved, &item.id).is_none() {
+            return false;
+        }
+        self.own_text.set(String::new());
+        self.own.set(true);
+        true
+    }
+
+    /// Enter while writing: answer with those words.
+    pub(super) fn send_own(&self) {
+        let Some(item) = self.current() else { return };
+        let Some(open) = open_decision(&self.saved, &item.id) else { return };
+        let words = self.own_text.get();
+        if words.trim().is_empty() {
+            self.error.set("Write an answer first, or press Escape.".into());
+            return;
+        }
+        self.own.set(false);
+        self.error.set(String::new());
+        let at = self.all().iter().position(|i| i.id == item.id).unwrap_or(0);
+        self.cursor.set((None, at));
+        self.saved.give(&open.id, decision::Given::Text(words));
+    }
+
+    /// The smoke test's typing into the answer.
+    pub(super) fn set_own(&self, words: &str) {
+        self.own_text.set(words.into());
+    }
+
+    /// The task under the cursor: the one it was on, or, once that one is
+    /// resolved, the one now in its place.
+    pub(super) fn current(&self) -> Option<Item> {
+        let all = self.all();
+        let (id, index) = self.cursor.get();
+        id.and_then(|id| all.iter().find(|item| item.id == id).cloned())
+            .or_else(|| all.get(index.min(all.len().saturating_sub(1))).cloned())
+    }
+
+    fn put(&self, index: usize) {
+        let all = self.all();
+        let Some(item) = all.get(index) else { return };
+        self.cursor.set((Some(item.id.clone()), index));
+        // The task under the cursor is the selected one (REQ-FOLLOW-01).
+        self.saved.select(self.slot, &item.id);
+    }
+
+    fn step(&self, by: isize) {
+        self.part.set(0);
+        let all = self.all();
+        if all.is_empty() {
+            return;
+        }
+        let at = self
+            .current()
+            .and_then(|current| all.iter().position(|item| item.id == current.id))
+            .unwrap_or(0);
+        self.put((at as isize + by).clamp(0, all.len() as isize - 1) as usize);
+    }
+
+    /// Skip: change nothing, move it to "Skipped for now", go on to the next.
+    pub(super) fn skip(&self) {
+        let Some(item) = self.current() else { return };
+        let at = self.all().iter().position(|i| i.id == item.id).unwrap_or(0);
+        self.skipped.update(|skipped| {
+            skipped.insert(item.id.clone());
+        });
+        if let Some(record) = self.recorder.borrow().clone() {
+            let (back, again, id) = (self.skipped.clone(), self.skipped.clone(), item.id.clone());
+            let redo_id = id.clone();
+            record(crate::shell::layout::Action {
+                label: format!("Skipped {}", item.name),
+                undo: Rc::new(move || {
+                    back.update(|skipped| {
+                        skipped.remove(&id);
+                    });
+                }),
+                redo: Rc::new(move || {
+                    again.update(|skipped| {
+                        skipped.insert(redo_id.clone());
+                    });
+                }),
+            });
+        }
+        self.cursor.set((None, at));
+        if let Some(next) = self.current() {
+            self.saved.select(self.slot, &next.id);
+        }
+    }
+
+    /// Answer the task's first open decision with option `index` (0-based).
+    pub(super) fn answer(&self, index: usize) -> bool {
+        let Some(item) = self.current() else { return false };
+        let Some(open) = open_decision(&self.saved, &item.id) else {
+            return false;
+        };
+        if index >= open.options.len() {
+            return false;
+        }
+        let at = self.all().iter().position(|i| i.id == item.id).unwrap_or(0);
+        // Once answered the task leaves the queue: the cursor goes on to the next.
+        self.cursor.set((None, at));
+        self.saved.answer(&open.id.to_string(), index);
+        true
+    }
+
+    fn key(&self, key: &Key) -> bool {
+        // While an answer or a note is written only Enter and Escape are the panel's.
+        if self.own.get() {
+            match key {
+                Key::Enter => self.send_own(),
+                Key::Escape => {
+                    self.own.set(false);
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        if self.note.with(Option::is_some) {
+            match key {
+                Key::Enter => self.send_back(),
+                Key::Escape => {
+                    self.note.set(None);
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        if self.busy.with(Option::is_some) {
+            return false;
+        }
+        let on_draft = self.current().is_some_and(|item| is_draft(&self.saved, &item));
+        match key {
+            Key::Character(c) if on_draft && c == "1" => return self.mark_ready(),
+            Key::Character(c) if on_draft && c == "2" => return self.write_note(),
+            Key::Character(c) if on_draft && c.eq_ignore_ascii_case("r") => return self.next_reviewer(),
+            Key::Character(c) if on_draft && c.eq_ignore_ascii_case("p") => return self.next_priority(),
+            _ => {}
+        }
+        match key {
+            Key::ArrowDown => self.step(1),
+            Key::ArrowUp => self.step(-1),
+            Key::ArrowLeft | Key::ArrowRight => {
+                let parts = if on_draft {
+                    self.draft.get().and_then(|(_, read)| read).and_then(Result::ok).and_then(|d| d.brief).and_then(|b| b.diagram)
+                        .map_or(0, |d| d.parts.len())
+                } else {
+                    self.current()
+                        .and_then(|item| open_decision(&self.saved, &item.id))
+                        .and_then(|d| d.brief.diagram)
+                        .map_or(0, |d| d.parts.len())
+                };
+                if parts == 0 {
+                    return false;
+                }
+                let at = self.part.get().min(parts - 1);
+                let to = if matches!(key, Key::ArrowLeft) { at.saturating_sub(1) } else { (at + 1).min(parts - 1) };
+                self.part.set(to);
+            }
+            Key::Enter => return self.write_own(),
+            Key::Character(c) if c.eq_ignore_ascii_case("n") => self.skip(),
+            Key::Character(c) if c.eq_ignore_ascii_case("d") => match (&self.discuss, self.current()) {
+                (Some(discuss), Some(item)) => discuss(&item.id),
+                _ => return false,
+            },
+            Key::Character(c) => {
+                let options =
+                    self.current().and_then(|item| open_decision(&self.saved, &item.id)).map_or(0, |d| d.options.len());
+                return decision::option_for_key(c, options).is_some_and(|index| self.answer(index));
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn view(&self) -> View {
+        use zgx::theme::tok;
+        let slot = self.slot;
+        let keys = self.clone();
+        let list = self.clone();
+        let brief = self.clone();
+        row()
+            .id(slot.id("blockers"))
+            .w_full()
+            .h_full()
+            .focusable(true)
+            .accessible_label("Resolve blockers")
+            .on_event(move |event| {
+                if event.phase == EventPhase::Bubble {
+                    return;
+                }
+                let InputEvent::KeyDown { key, modifiers, .. } = &event.event else { return };
+                if modifiers.meta || modifiers.control || modifiers.alt {
+                    return;
+                }
+                if keys.key(key) {
+                    event.prevent_default();
+                    event.stop_propagation();
+                }
+            })
+            .child(
+                column()
+                    .id(slot.id("blockers-queue"))
+                    .w(230.)
+                    .h_full()
+                    .p(8.)
+                    .gap(2.)
+                    .border_color(tok::BORDER)
+                    .child(switch(
+                        move || {
+                            let Queue { waiting, trying, later } =
+                                queue(&list.saved, &list.skipped.get(), &list.resolved.get());
+                            (waiting, trying, later, list.current().map(|item| item.id))
+                        },
+                        move |(waiting, trying, later, current), _| {
+                            let mut out = column().w_full().gap(2.).child(
+                                text(format!("Waiting for you · {}", waiting.len()))
+                                    .text_size(crate::theme::TEXT_XS)
+                                    .text_color(tok::TEXT_TERTIARY),
+                            );
+                            if waiting.is_empty() {
+                                out = out.child(
+                                    text("Nothing waits on you here.")
+                                        .id(slot.id("blockers-empty"))
+                                        .text_size(crate::theme::TEXT_SM)
+                                        .py(6.),
+                                );
+                            }
+                            let row_of = |item: &Item| {
+                                let on = current.as_ref() == Some(&item.id);
+                                let reason = if trying.iter().any(|t| t.id == item.id) {
+                                    "An agent is trying"
+                                } else if item.status == READY_FOR_YOU {
+                                    "Draft ready"
+                                } else {
+                                    "Decision"
+                                };
+                                let mut line = column()
+                                    .id(slot.id(&format!("blocker-{}", item.id)))
+                                    .w_full()
+                                    .px(6.)
+                                    .py(4.)
+                                    .rounded(crate::theme::RADIUS_SM)
+                                    .child(text(item.name.to_string()).text_size(crate::theme::TEXT_SM).text_wrap(true))
+                                    .child(text(reason).text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_SECONDARY));
+                                if on {
+                                    line = line.bg(tok::SELECTION);
+                                }
+                                line
+                            };
+                            for item in &waiting {
+                                out = out.child(row_of(item));
+                            }
+                            if !trying.is_empty() {
+                                out = out.child(
+                                    text(format!("An agent is trying first · {}", trying.len()))
+                                        .id(slot.id("blockers-trying"))
+                                        .text_size(crate::theme::TEXT_XS)
+                                        .text_color(tok::TEXT_TERTIARY)
+                                        .mt(8.),
+                                );
+                                for item in &trying {
+                                    out = out.child(row_of(item));
+                                }
+                            }
+                            if !later.is_empty() {
+                                out = out.child(
+                                    text("Skipped for now")
+                                        .text_size(crate::theme::TEXT_XS)
+                                        .text_color(tok::TEXT_TERTIARY)
+                                        .mt(8.),
+                                );
+                                for item in &later {
+                                    out = out.child(row_of(item));
+                                }
+                            }
+                            out
+                        },
+                    )),
+            )
+            .child(
+                column().grow().min_w(0.).h_full().p(10.).gap(6.).child(switch(
+                    {
+                        let read = brief.clone();
+                        move || {
+                            (
+                                read.current(),
+                                read.saved.decisions.get(),
+                                read.draft.get(),
+                                (read.note.with(Option::is_some), read.own.get(), read.part.get()),
+                                (read.reviewer.get(), read.priority.get(), read.busy.get(), read.error.get()),
+                            )
+                        }
+                    },
+                    move |(current, ..), _| brief.brief(current),
+                )),
+            )
+    }
+
+    fn brief(&self, item: Option<Item>) -> View {
+        use zgx::theme::tok;
+        let slot = self.slot;
+        let Some(item) = item else {
+            return text("Select a task in the queue.").text_size(crate::theme::TEXT_SM);
+        };
+        let skip = self.clone();
+        let discuss = self.clone();
+        let mut out = column()
+            .w_full()
+            .gap(6.)
+            .child(text(item.name.to_string()).id(slot.id("blocker-title")).font_bold().text_wrap(true))
+            .child(text(item.id.to_string()).text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY));
+        let mine = decision::for_item(&self.saved.decisions.get(), &item.id).into_iter().cloned().collect::<Vec<_>>();
+        if let Some(open) = mine.iter().find(|d| d.is_open() || d.trying) {
+            let mut who = Vec::new();
+            if let Some(asked_by) = &open.brief.asked_by {
+                who.push(format!("Asked by the {asked_by} agent"));
+            }
+            if open.brief.triaged {
+                who.push("triage could not clear it".into());
+            }
+            if !who.is_empty() {
+                out = out.child(
+                    text(who.join(" · "))
+                        .id(slot.id("blocker-asked"))
+                        .text_size(crate::theme::TEXT_XS)
+                        .text_color(tok::TEXT_SECONDARY),
+                );
+            }
+        }
+        if let Some(card) = decision_card(slot, &self.saved, &item.id) {
+            out = out.child(card);
+        }
+        if let Some(open) = mine.iter().find(|d| d.is_open() || d.trying) {
+            let section = |title: &str, id: &str, lines: &[Arc<str>]| {
+                let mut part = column().w_full().gap(2.).id(slot.id(id)).child(
+                    text(title.to_string()).text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY).mt(6.),
+                );
+                for line in lines {
+                    part = part.child(text(format!("· {line}")).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM));
+                }
+                part
+            };
+            if !open.brief.found.is_empty() {
+                out = out.child(section("What was found", "blocker-found", &open.brief.found));
+            }
+            if let Some(diagram) = &open.brief.diagram {
+                out = out.child(diagram_view(slot, diagram, self.part.get().min(diagram.parts.len().saturating_sub(1))));
+            }
+            if !open.brief.requirements.is_empty() {
+                out = out.child(section("Requirements it touches", "blocker-requirements", &open.brief.requirements));
+            }
+        }
+        if !mine.iter().any(|d| d.is_open()) && mine.iter().any(|d| d.trying) {
+            out = out.child(
+                text("An agent is trying to clear this first. It comes to you only if it can't.")
+                    .id(slot.id("blocker-trying"))
+                    .text_size(crate::theme::TEXT_SM)
+                    .text_wrap(true)
+                    .text_color(tok::TEXT_SECONDARY),
+            );
+        }
+        if mine.iter().any(|d| d.is_open()) {
+            if self.own.get() {
+                out = out
+                    .child(
+                        text("Your answer, in your own words. Enter sends it, Escape cancels.")
+                            .text_size(crate::theme::TEXT_SM)
+                            .text_wrap(true),
+                    )
+                    .child(
+                        zgx::compose::prelude::text_input("Your answer", self.own_text.clone())
+                            .id(slot.id("blocker-own"))
+                            .w_full()
+                            .h(32.)
+                            .px(8.)
+                            .border(1.)
+                            .border_color(tok::ACCENT)
+                            .rounded(5.)
+                            .on_mount(|node| {
+                                node.focus();
+                            }),
+                    );
+            } else {
+                out = out.child(
+                    text("1–9 answers · Enter writes an answer in your own words")
+                        .text_size(crate::theme::TEXT_XS)
+                        .text_color(tok::TEXT_TERTIARY),
+                );
+            }
+            let error = self.error.get();
+            if !error.is_empty() && !is_draft(&self.saved, &item) {
+                out = out.child(
+                    text(error)
+                        .id(slot.id("blocker-message"))
+                        .text_size(crate::theme::TEXT_SM)
+                        .text_color(tok::DANGER),
+                );
+            }
+        }
+        if is_draft(&self.saved, &item) {
+            out = out.child(self.draft_view());
+        }
+        let mut actions = row().gap(6.).child(
+            control("Skip  N").id(slot.id("blocker-skip")).on_click(move || skip.skip()),
+        );
+        if self.discuss.is_some() {
+            actions = actions.child(control("Discuss  D").id(slot.id("blocker-discuss")).on_click(move || {
+                if let (Some(open), Some(item)) = (&discuss.discuss, discuss.current()) {
+                    open(&item.id);
+                }
+            }));
+        }
+        out.child(actions)
+    }
+
+    /// The draft's part of the brief: what GitHub said, the reviewer and
+    /// priority chosen, and Mark ready / Send back.
+    fn draft_view(&self) -> View {
+        use zgx::theme::tok;
+        let slot = self.slot;
+        let small = |s: String| text(s).text_size(crate::theme::TEXT_SM).text_wrap(true);
+        let mut out = column().w_full().gap(6.).child(small(
+            "This draft is ready: nothing is left for an agent or to wait for.".into(),
+        ));
+        if self.drafts.is_none() {
+            return out.child(small("Drafts can't be marked ready without a data root.".into()));
+        }
+        match self.draft.get().and_then(|(_, read)| read) {
+            None => out = out.child(small("Reading the draft from GitHub…".into()).id(slot.id("draft-loading"))),
+            Some(Err(error)) => {
+                out = out.child(small(error).id(slot.id("draft-error")).text_color(tok::DANGER));
+            }
+            Some(Ok(draft)) => {
+                let reviewer = self.reviewer.get().map_or_else(
+                    || "none".to_string(),
+                    |login| {
+                        draft.reviewers.iter().find(|r| r.login == login).map_or(login, |r| r.label.clone())
+                    },
+                );
+                let priority = self.priority.get().unwrap_or_else(|| "none".into());
+                // What changed, then the warnings, then the diagram, then why it is ready.
+                match &draft.brief {
+                    Some(brief) => {
+                        out = out
+                            .child(text("What changed").text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY))
+                            .child(small(brief.summary.clone()).id(slot.id("draft-changed")));
+                        if draft.brief_stale {
+                            out = out.child(
+                                small("⚠ The draft has commits since this was written.".into())
+                                    .id(slot.id("draft-changed-stale"))
+                                    .text_color(tok::WARNING),
+                            );
+                        }
+                    }
+                    None => {
+                        out = out.child(
+                            small("The pull request agent has not said what changed yet.".into())
+                                .text_color(tok::TEXT_SECONDARY),
+                        );
+                    }
+                }
+                for warning in &draft.warnings {
+                    out = out.child(small(format!("⚠ {warning}")).text_color(tok::WARNING));
+                }
+                if let Some(diagram) = draft.brief.as_ref().and_then(|b| b.diagram.as_ref()) {
+                    let diagram = decision::Diagram::from(diagram);
+                    let chosen = self.part.get().min(diagram.parts.len().saturating_sub(1));
+                    out = out.child(diagram_view(slot, &diagram, chosen));
+                }
+                out = out.child(small(draft.why_ready.clone()).id(slot.id("draft-why")));
+                out = out
+                    .child(small(draft.url.clone()).text_color(tok::TEXT_SECONDARY))
+                    .child(small(format!("Reviewer: {reviewer}   R")).id(slot.id("draft-reviewer")))
+                    .child(small(format!("Priority: {priority}   P")).id(slot.id("draft-priority")));
+                let ready = self.clone();
+                let back = self.clone();
+                out = out.child(
+                    row()
+                        .gap(6.)
+                        .child(control("1  Mark ready").id(slot.id("draft-ready")).on_click(move || {
+                            ready.mark_ready();
+                        }))
+                        .child(control("2  Send back").id(slot.id("draft-back")).on_click(move || {
+                            back.write_note();
+                        })),
+                );
+                out = out.child(
+                    small("Marking it ready asks the reviewer on GitHub, so it can't be undone.".into())
+                        .text_color(tok::TEXT_TERTIARY),
+                );
+            }
+        }
+        if self.note.with(Option::is_some) {
+            out = out
+                .child(small("What should change? Enter sends it back to implementation, Escape cancels.".into()))
+                .child(
+                    zgx::compose::prelude::text_input("Note for sending the draft back", self.note_text.clone())
+                        .id(slot.id("draft-note"))
+                        .w_full()
+                        .h(32.)
+                        .px(8.)
+                        .border(1.)
+                        .border_color(tok::ACCENT)
+                        .rounded(5.)
+                        .on_mount(|node| {
+                            node.focus();
+                        }),
+                );
+        }
+        if let Some(doing) = self.busy.get() {
+            out = out.child(small(doing.into()).id(slot.id("draft-busy")));
+        }
+        let error = self.error.get();
+        if !error.is_empty() {
+            out = out.child(small(error).id(slot.id("draft-message")).text_color(tok::DANGER));
+        }
+        out
+    }
+}
+
+/// A brief's diagram: each part with its state mark and value, the links out of
+/// it, and the chosen part's why and code.
+fn diagram_view(slot: Slot, diagram: &decision::Diagram, chosen: usize) -> View {
+    use zgx::theme::tok;
+    let mut out = column().id(slot.id("blocker-diagram")).w_full().gap(4.).child(
+        text("What is behind it  ←→ choose a part")
+            .text_size(crate::theme::TEXT_XS)
+            .text_color(tok::TEXT_TERTIARY)
+            .mt(6.),
+    );
+    for (index, part) in diagram.parts.iter().enumerate() {
+        let mut line = format!("{} {}", part.mark(), part.label);
+        if let Some(value) = &part.value {
+            line.push_str(&format!(" — {value}"));
+        }
+        let mut row_view = column()
+            .id(slot.id(&format!("blocker-part-{index}")))
+            .w_full()
+            .px(6.)
+            .py(3.)
+            .rounded(crate::theme::RADIUS_SM)
+            .border(1.)
+            .border_color(if part.state.as_ref() == "failing" { tok::DANGER } else { tok::BORDER })
+            .child(text(line).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM));
+        for (from, to, label) in &diagram.links {
+            if *from == index && let Some(target) = diagram.parts.get(*to) {
+                let what = label.as_deref().map(|l| format!("{l} ")).unwrap_or_default();
+                row_view = row_view.child(
+                    text(format!("  → {what}{}", target.label))
+                        .text_size(crate::theme::TEXT_XS)
+                        .text_color(tok::TEXT_SECONDARY),
+                );
+            }
+        }
+        if index == chosen {
+            row_view = row_view.bg(tok::SELECTION);
+            for detail in [part.why.as_deref(), part.code.as_deref()].into_iter().flatten() {
+                row_view = row_view.child(
+                    text(detail.to_string())
+                        .id(slot.id(&format!("blocker-part-{index}-detail")))
+                        .w_full()
+                        .text_wrap(true)
+                        .text_size(crate::theme::TEXT_XS),
+                );
+            }
+        }
+        out = out.child(row_view);
+    }
+    out
+}

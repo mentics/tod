@@ -285,17 +285,15 @@ What makes a pull request ready, and how long tod keeps working on it.
 
 ### Shepherding
 
-How tod gets stalled tasks moving, and what it clears before asking you. [The panels](supervision.md)
+How tod gets stalled tasks moving, and what it clears before asking you. [The panels](supervision.md) The Shepherd never changes tod's own code: when tod is the cause, it records a lesson for [self-improvement](#self-improvement).
 
 | Setting | What it does | Value; default | Control |
 |---|---|---|---|
 | **Shepherd** |  | | |
 | Tasks at once | Most tasks shepherded at the same time. Each one uses agents. | 1–12; 3 | Integer field |
 | Set aside a task over | What it spent in the last day. It comes to you instead of running on. | 1–1,000 dollars; 40 | Integer field |
-| Fix tod when tod is the cause | An agent writes the fix, and a second one checks it. | On or off; off | Switch |
-| Restart tod with the fixes | The shepherd pauses first, and carries on after. | By itself / Ask me; Ask me | Segmented choice |
 | **Blockers** |  | | |
-| Let an agent try first | A blocker reaches you only if an agent can’t clear it. | On or off; on | Switch |
+| Let an agent try first | A blocker reaches you only if an agent can’t clear it. tod's triage (`lifecycle.triage`). | On or off; on | Switch |
 
 ### Self-improvement
 

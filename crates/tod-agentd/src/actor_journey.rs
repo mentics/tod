@@ -41,6 +41,7 @@ pub fn key(actor: &NextActor) -> String {
                 YouReason::Stopped { .. } => "stopped",
                 YouReason::Paused => "paused",
                 YouReason::NotStarted => "not_started",
+                YouReason::DraftReady { .. } => "draft_ready",
             }
         ),
         NextActor::Others { wait } => format!(
@@ -94,6 +95,7 @@ pub fn detail(actor: &NextActor) -> String {
             }
             YouReason::Permission { title, .. } => title.clone(),
             YouReason::Request { count, .. } => format!("{count} open"),
+            YouReason::DraftReady { detail } => detail.clone().unwrap_or_default(),
             YouReason::Paused | YouReason::NotStarted => String::new(),
         },
         NextActor::Others { wait } => {

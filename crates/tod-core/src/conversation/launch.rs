@@ -35,6 +35,7 @@ pub fn role_for(kind: ProtocolKind) -> AgentRole {
         | ProtocolKind::QuickFix
         | ProtocolKind::SmallReview
         | ProtocolKind::Incident
+        | ProtocolKind::Diagnose
         | ProtocolKind::Triage
         | ProtocolKind::ProcessReview
         | ProtocolKind::Attribution
@@ -73,6 +74,7 @@ pub fn phase_for(
         ProtocolKind::QuickFix => lifecycle_config::QUICK_FIX.to_string(),
         ProtocolKind::SmallReview => lifecycle_config::SMALL_REVIEW.to_string(),
         ProtocolKind::Incident => lifecycle_config::INCIDENT.to_string(),
+        ProtocolKind::Diagnose => lifecycle_config::DIAGNOSIS.to_string(),
         ProtocolKind::Triage => lifecycle_config::TRIAGE.to_string(),
         ProtocolKind::ProcessReview => lifecycle_config::PROCESS_REVIEW.to_string(),
         ProtocolKind::Attribution => lifecycle_config::ATTRIBUTION.to_string(),

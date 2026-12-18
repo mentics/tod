@@ -18,8 +18,8 @@ use zgx_desktop::WindowContext;
 
 use crate::{ACCENT, BACKGROUND, INK, LINE, MUTED, PANEL, control};
 
-const BLUE: u32 = 0x87beff;
-const WARNING: u32 = 0xffbd91;
+const BLUE: zgx::theme::ColorToken = zgx::theme::tok::INFO;
+const WARNING: zgx::theme::ColorToken = zgx::theme::tok::WARNING;
 const BOX_WIDTH: f32 = 148.;
 const BOX_HEIGHT: f32 = 54.;
 const COLUMN_STEP: f32 = 190.;
@@ -290,9 +290,9 @@ impl Editor {
                             .w(GRAPH_WIDTH + 16.)
                             .h_full()
                             .rounded(8.)
-                            .bg(rgb(PANEL))
+                            .bg(PANEL)
                             .border(1.)
-                            .border_color(rgb(LINE))
+                            .border_color(LINE)
                             .child(switch(
                                 move || graph_data.get(),
                                 move |definition, _| graph.diagram(&definition),
@@ -305,9 +305,9 @@ impl Editor {
                             .min_w(0.)
                             .h_full()
                             .rounded(8.)
-                            .bg(rgb(PANEL))
+                            .bg(PANEL)
                             .border(1.)
-                            .border_color(rgb(LINE))
+                            .border_color(LINE)
                             .child(
                                 scroll(self.details_offset.clone())
                                     .w_full()
@@ -330,7 +330,7 @@ impl Editor {
                             )
                             .child(
                                 text_signal(move || notice.get())
-                                    .text_color(rgb(WARNING))
+                                    .text_color(WARNING)
                                     .text_wrap(true)
                                     .live(Live::Polite)
                                     .px(12.),
@@ -374,7 +374,7 @@ impl Editor {
                     .h(34.)
                     .px(9.)
                     .rounded(5.)
-                    .bg(rgb(PANEL)),
+                    .bg(PANEL),
             )
             .child(
                 control("Add node")
@@ -437,7 +437,7 @@ impl Editor {
             .p(15.)
             .gap(9.)
             .rounded(10.)
-            .bg(rgb(BACKGROUND))
+            .bg(BACKGROUND)
             .child(text("Workflows").text_size(22.))
             .child(
                 row()
@@ -524,7 +524,7 @@ impl Editor {
                             }
                         })
                         .text_size(12.)
-                        .text_color(rgb(MUTED))
+                        .text_color(MUTED)
                         .text_wrap(true)
                         .live(Live::Polite),
                     )
@@ -584,7 +584,7 @@ impl Editor {
             .p(15.)
             .gap(9.)
             .rounded(10.)
-            .bg(rgb(BACKGROUND))
+            .bg(BACKGROUND)
             .child(heading("Workflow JSON"))
             .child(hint(
                 "Copy the current workflow or paste a workflow to open a new draft.",
@@ -593,7 +593,7 @@ impl Editor {
                 text_area("Workflow JSON", self.transfer.clone())
                     .w_full()
                     .h(260.)
-                    .bg(rgb(PANEL))
+                    .bg(PANEL)
                     .p(8.),
             )
             .child(
@@ -624,7 +624,7 @@ impl Editor {
                     let message = self.message.clone();
                     move || message.get()
                 })
-                .text_color(rgb(WARNING))
+                .text_color(WARNING)
                 .text_wrap(true)
                 .live(Live::Polite),
             )
@@ -1061,7 +1061,7 @@ impl Editor {
             .p(7.)
             .rounded(6.)
             .border(1.)
-            .border_color(rgb(LINE))
+            .border_color(LINE)
             .child(picker(cx, "Expression", &kind, choices, move |kind| {
                 replace.editor.change(|draft| {
                     let starter = first_comparison(draft);
@@ -1162,7 +1162,7 @@ impl Editor {
                     .gap(5.)
                     .p(7.)
                     .rounded(5.)
-                    .bg(rgb(BACKGROUND))
+                    .bg(BACKGROUND)
                     .child(heading(id))
                     .child(picker(cx, "Binding", field, options, move |replacement| {
                         edit.change(|draft| {
@@ -1211,7 +1211,7 @@ impl Editor {
                             .map_or(String::new(), |field| source_label(&draft, field))
                     }
                 })
-                .text_color(rgb(MUTED))
+                .text_color(MUTED)
                 .text_wrap(true),
             )
             .child(
@@ -1247,7 +1247,7 @@ impl Editor {
             for error in errors {
                 view = view.child(
                     hint(format!("{} · {}", error.location, error.message))
-                        .text_color(rgb(WARNING)),
+                        .text_color(WARNING),
                 );
             }
             return view;
@@ -1321,7 +1321,7 @@ impl Editor {
                     .gap(5.)
                     .p(7.)
                     .rounded(5.)
-                    .bg(rgb(BACKGROUND))
+                    .bg(BACKGROUND)
                     .child(input(&format!("{id} · {}", type_label(value_type)), value))
                     .child(
                         row()
@@ -1729,15 +1729,15 @@ fn graph_item(view: View, part: GraphPart, prefix: &str) -> View {
         .child(
             text(part.title)
                 .text_size(12.)
-                .text_color(rgb(INK))
+                .text_color(INK)
                 .text_wrap(true),
         )
 }
 
 fn graph_colors(active: bool) -> Styles {
     Styles::new()
-        .bg(rgb(if active { ACCENT } else { BACKGROUND }))
-        .border_color(rgb(if active { BLUE } else { LINE }))
+        .bg(if active { ACCENT } else { BACKGROUND })
+        .border_color(if active { BLUE } else { LINE })
 }
 
 #[cfg(feature = "live")]
@@ -1748,8 +1748,8 @@ pub fn run_diagram(definition: &Definition, current: &str) -> View {
             part.label.push_str(", current step");
         }
         graph_item(div(), part, "workflow-execution")
-            .bg(rgb(if active { ACCENT } else { BACKGROUND }))
-            .border_color(rgb(if active { BLUE } else { LINE }))
+            .bg(if active { ACCENT } else { BACKGROUND })
+            .border_color(if active { BLUE } else { LINE })
     })
 }
 
@@ -1956,7 +1956,7 @@ fn input(label: &str, signal: Signal<String>) -> View {
             .h(30.)
             .px(7.)
             .rounded(5.)
-            .bg(rgb(BACKGROUND)),
+            .bg(BACKGROUND),
     )
 }
 
@@ -1964,14 +1964,14 @@ fn hint(title: impl Into<String>) -> View {
     text(title.into())
         .text_size(12.)
         .text_wrap(true)
-        .text_color(rgb(MUTED))
+        .text_color(MUTED)
 }
 
 fn heading(title: impl Into<String>) -> View {
     text(title.into())
         .text_size(17.)
         .text_wrap(true)
-        .text_color(rgb(INK))
+        .text_color(INK)
 }
 
 fn picker<T: Clone + PartialEq + 'static>(
@@ -2002,7 +2002,7 @@ fn picker<T: Clone + PartialEq + 'static>(
                     .p(14.)
                     .gap(9.)
                     .rounded(9.)
-                    .bg(rgb(BACKGROUND))
+                    .bg(BACKGROUND)
                     .child(heading(label))
                     .child(
                         scroll(offset)
@@ -2057,7 +2057,7 @@ fn arrow(canvas: &mut Canvas, points: &[(f32, f32)]) {
     if let Ok(path) = path.build() {
         canvas.stroke(
             path,
-            rgb(MUTED),
+            rgba(crate::theme::theme().text_secondary),
             Stroke {
                 width: 1.4,
                 ..Stroke::default()

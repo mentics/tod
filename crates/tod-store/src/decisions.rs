@@ -1222,6 +1222,16 @@ impl<'a> DecisionRepo<'a> {
     }
 
     /// Every pending decision of every node, oldest first.
+    /// Every decision still open: waiting on the user (`pending`) or still with
+    /// triage (`triage`), oldest first.
+    pub fn list_open(&self) -> Result<Vec<Decision>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {DECISION_COLUMNS} FROM decisions WHERE status IN ('pending', 'triage') ORDER BY created_at"
+        ))?;
+        let rows = stmt.query_map([], map_decision)?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn list_pending(&self) -> Result<Vec<Decision>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {DECISION_COLUMNS} FROM decisions WHERE status = 'pending' ORDER BY created_at"
