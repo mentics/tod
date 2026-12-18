@@ -8,6 +8,7 @@ pub mod detail;
 pub mod links;
 pub mod model;
 pub mod tags;
+pub mod title;
 
 use std::{collections::{BTreeSet, HashMap}, sync::Arc};
 
@@ -112,7 +113,7 @@ pub fn item_of(row: &FlatNodeRow, kind: &'static str, root: Option<&Arc<str>>) -
     };
     Item {
         id: row.node.id.to_string().into(),
-        name: row.node.title.clone().into(),
+        name: title::plain_title(&row.node.title).into(),
         kind,
         status: "",
         phase: row.lifecycle.clone().unwrap_or_default().into(),
@@ -128,7 +129,7 @@ pub fn item_of(row: &FlatNodeRow, kind: &'static str, root: Option<&Arc<str>>) -
 pub fn outline_item(id: &str, title: &str, slug: &str) -> Item {
     Item {
         id: id.into(),
-        name: title.into(),
+        name: title::plain_title(title).into(),
         kind: "Outline",
         status: "",
         phase: "".into(),

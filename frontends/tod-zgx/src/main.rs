@@ -1,6 +1,7 @@
 mod chat;
 mod icons;
 mod collection;
+mod markdown;
 mod appearance;
 mod shell;
 mod theme;
