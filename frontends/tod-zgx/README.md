@@ -140,7 +140,7 @@ View…** and **Rename View…** ask for a name in place. F1 is a dialog of keyc
 by section: the focused panel's, Slots, Anywhere.
 
 Not built yet: the inspector's history, a collection list that fills its slot,
-span commands, divider drag, a source for the Shepherd, detail targets, new-window and
+span commands, divider drag, detail targets, new-window and
 pop-out, and the Activity panel.
 
 ## Links
