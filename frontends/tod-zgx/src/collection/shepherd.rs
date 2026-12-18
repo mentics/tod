@@ -41,12 +41,48 @@ pub(crate) struct Held {
     pub first: bool,
 }
 
-/// What the Shepherd is: off, running or paused, and what it holds.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A cause in tod the Shepherd recorded, and the tasks it holds up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Fix {
+    pub summary: String,
+    pub status: String,
+    pub applied_ref: String,
+    pub tasks: Vec<Arc<str>>,
+}
+
+impl Fix {
+    /// Where the fix stands, in words.
+    pub fn stage(&self) -> String {
+        match self.status.as_str() {
+            "new" => "Recorded".into(),
+            "grouped" => "Being fixed".into(),
+            "applied" if self.applied_ref.is_empty() => "Fixed".into(),
+            "applied" => format!("Fixed in {}", self.applied_ref),
+            "declined" => "Declined".into(),
+            other => other.into(),
+        }
+    }
+}
+
+/// What the Shepherd is: off, running or paused, its limits, the run so far,
+/// what it holds, and the causes in tod it recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Board {
     pub enabled: bool,
     pub paused: bool,
+    pub slots: i64,
+    pub day_limit_usd: i64,
+    /// Tasks it got moving in this run, and what its tasks spent (millionths of a dollar).
+    pub moved: i64,
+    pub micros: u64,
     pub tasks: Vec<Held>,
+    pub fixes: Vec<Fix>,
+}
+
+impl Default for Board {
+    fn default() -> Self {
+        Board { enabled: false, paused: false, slots: 3, day_limit_usd: 40, moved: 0, micros: 0, tasks: Vec::new(), fixes: Vec::new() }
+    }
 }
 
 impl Board {
@@ -73,9 +109,30 @@ pub(crate) enum Act {
     Enable(bool),
     Pause(bool),
     Next(String),
+    NotNext(String),
     Leave(String),
     GiveBack(String),
+    /// Tasks at once, and the day's limit per task in dollars.
+    Limits(i64, i64),
 }
+
+impl Act {
+    /// What undoes it, given the board before, and what to call it.
+    fn inverse(&self, before: &Board) -> (Act, String) {
+        match self {
+            Act::Enable(on) => (Act::Enable(!on), if *on { "Turned the Shepherd on" } else { "Turned the Shepherd off" }.into()),
+            Act::Pause(paused) => (Act::Pause(!paused), if *paused { "Paused the Shepherd" } else { "Resumed the Shepherd" }.into()),
+            Act::Next(id) => (Act::NotNext(id.clone()), "Did a task next".into()),
+            Act::NotNext(id) => (Act::Next(id.clone()), "No longer next".into()),
+            Act::Leave(id) => (Act::GiveBack(id.clone()), "Left a task to you".into()),
+            Act::GiveBack(id) => (Act::Leave(id.clone()), "Gave a task back to the Shepherd".into()),
+            Act::Limits(..) => (Act::Limits(before.slots, before.day_limit_usd), "Changed the Shepherd's limits".into()),
+        }
+    }
+}
+
+/// Where the user's own actions go so ⌘Z undoes them (REQ-UNDO-01).
+pub(crate) type Recorder = Rc<std::cell::RefCell<Option<Rc<dyn Fn(crate::shell::layout::Action)>>>>;
 
 /// How the panel reaches the data root.
 #[derive(Clone)]
@@ -92,13 +149,20 @@ pub(crate) struct Shared {
     pub busy: Signal<bool>,
     ops: Rc<std::cell::RefCell<Option<ShepherdOps>>>,
     saved: Rc<SavedCollection>,
+    recorder: Recorder,
+    /// Settings' fields: tasks at once and the day's limit, as typed.
+    slots_text: Signal<String>,
+    limit_text: Signal<String>,
     watch: Rc<std::cell::RefCell<Option<zgx::reactive::Effect>>>,
 }
 
 impl Shared {
-    pub fn new(saved: Rc<SavedCollection>) -> Self {
+    pub fn new(saved: Rc<SavedCollection>, recorder: Recorder) -> Self {
         let runtime = saved.runtime.clone();
         Self {
+            recorder,
+            slots_text: runtime.signal(String::new()),
+            limit_text: runtime.signal(String::new()),
             board: runtime.signal(None),
             error: runtime.signal(String::new()),
             busy: runtime.signal(false),
@@ -140,8 +204,29 @@ impl Shared {
         self.board.with(|board| board.as_ref().and_then(|b| b.as_ref().ok().cloned()))
     }
 
-    /// Ask it; a refusal is shown, then the board is read again.
+    /// Ask it as the user: ⌘Z undoes it. A refusal is shown, then the board
+    /// is read again.
     pub fn act(&self, act: Act) -> bool {
+        let Some(before) = self.board_now() else { return false };
+        let (undo, label) = act.inverse(&before);
+        let done = self.send(act.clone());
+        if done && let Some(record) = self.recorder.borrow().clone() {
+            let (back, again) = (self.clone(), self.clone());
+            record(crate::shell::layout::Action {
+                label,
+                undo: Rc::new(move || {
+                    back.send(undo.clone());
+                }),
+                redo: Rc::new(move || {
+                    again.send(act.clone());
+                }),
+            });
+        }
+        done
+    }
+
+    /// Send `act` to the data root, not recorded for undo.
+    fn send(&self, act: Act) -> bool {
         let Some(ops) = self.ops.borrow().clone() else { return false };
         if self.busy.get() {
             return true;
@@ -178,7 +263,35 @@ impl Shared {
         }
     }
 
-    /// Settings › Shepherding: the switch that turns it on and off.
+    /// Settings: the typed limits, checked and sent.
+    fn apply_limits(&self, board: &Board) {
+        let parse = |text: String, range: std::ops::RangeInclusive<i64>, what: &str| -> Result<i64, String> {
+            let text = text.trim().to_string();
+            match text.parse::<i64>() {
+                Ok(n) if range.contains(&n) => Ok(n),
+                _ => Err(format!("{what} must be a whole number from {} to {}.", range.start(), range.end())),
+            }
+        };
+        let slots = parse(self.slots_text.get(), 1..=12, "Tasks at once");
+        let limit = parse(self.limit_text.get(), 1..=1000, "The day's limit");
+        match (slots, limit) {
+            (Ok(slots), Ok(limit)) if (slots, limit) != (board.slots, board.day_limit_usd) => {
+                self.act(Act::Limits(slots, limit));
+            }
+            (Ok(_), Ok(_)) => {}
+            (Err(error), _) | (_, Err(error)) => {
+                self.error.set(error);
+            }
+        }
+    }
+
+    /// The smoke test's typing into Settings.
+    pub fn set_limits_text(&self, slots: &str, limit: &str) {
+        self.slots_text.set(slots.into());
+        self.limit_text.set(limit.into());
+    }
+
+    /// Settings › Shepherding: the switch that turns it on and off, and its limits.
     pub fn settings_view(&self) -> View {
         use zgx::theme::tok;
         let read = self.clone();
@@ -203,19 +316,77 @@ impl Shared {
                     Some(Err(error)) => out.child(text(error).text_size(crate::theme::TEXT_SM).text_color(tok::DANGER)),
                     Some(Ok(board)) => {
                         let on = board.enabled;
-                        out.child(text(board.status()).id("shepherd-setting-status").text_size(crate::theme::TEXT_SM)).child(
-                            control(if on { "Turn off" } else { "Turn on" })
-                                .id("shepherd-setting-toggle")
-                                .on_click(move || {
-                                    shared.act(Act::Enable(!on));
-                                }),
-                        )
+                        let toggle = shared.clone();
+                        let out = out
+                            .child(text(board.status()).id("shepherd-setting-status").text_size(crate::theme::TEXT_SM))
+                            .child(control(if on { "Turn off" } else { "Turn on" }).id("shepherd-setting-toggle").on_click(
+                                move || {
+                                    toggle.act(Act::Enable(!on));
+                                },
+                            ));
+                        if shared.slots_text.with_untracked(String::is_empty) {
+                            shared.slots_text.set(board.slots.to_string());
+                            shared.limit_text.set(board.day_limit_usd.to_string());
+                        }
+                        let field = |label: &str, hint: &str, id: &str, value: Signal<String>| {
+                            row()
+                                .gap(16.)
+                                .items_center()
+                                .child(
+                                    column()
+                                        .w(200.)
+                                        .gap(2.)
+                                        .child(text(label.to_string()).text_size(crate::theme::TEXT_MD))
+                                        .child(
+                                            text(hint.to_string())
+                                                .text_size(crate::theme::TEXT_XS)
+                                                .text_color(tok::TEXT_TERTIARY),
+                                        ),
+                                )
+                                .child(
+                                    zgx::compose::prelude::text_input(label.to_string(), value)
+                                        .id(id.to_string())
+                                        .w(80.)
+                                        .h(30.)
+                                        .px(8.)
+                                        .border(1.)
+                                        .border_color(tok::BORDER)
+                                        .rounded(5.),
+                                )
+                        };
+                        let apply = shared.clone();
+                        let current = board.clone();
+                        return column()
+                            .w_full()
+                            .gap(12.)
+                            .child(out)
+                            .child(field(
+                                "Tasks at once",
+                                "Most tasks shepherded at the same time, 1–12",
+                                "shepherd-setting-slots",
+                                shared.slots_text.clone(),
+                            ))
+                            .child(field(
+                                "Set aside a task over",
+                                "Dollars it spent in the last day, 1–1000; then it comes to you",
+                                "shepherd-setting-limit",
+                                shared.limit_text.clone(),
+                            ))
+                            .child(control("Apply limits").id("shepherd-setting-apply").on_click(move || {
+                                apply.apply_limits(&current);
+                            }))
+                            .children((!error.is_empty()).then(|| {
+                                text(error.clone())
+                                    .id("shepherd-setting-error")
+                                    .text_size(crate::theme::TEXT_SM)
+                                    .text_color(tok::DANGER)
+                            }));
                     }
                 };
                 if !error.is_empty() {
                     out = out.child(text(error).text_size(crate::theme::TEXT_SM).text_color(tok::DANGER));
                 }
-                out
+                column().w_full().child(out)
             },
         )
     }
@@ -258,9 +429,10 @@ impl Shepherd {
         self.shared.saved.select(self.slot, &all[to].id);
     }
 
-    /// F: do this one next.
+    /// F: do this one next, or no longer next.
     fn next(&self) -> bool {
         match self.current() {
+            Some(task) if task.group == UP_NEXT && task.first => self.shared.act(Act::NotNext(task.id.to_string())),
             Some(task) if task.group == UP_NEXT => self.shared.act(Act::Next(task.id.to_string())),
             Some(_) => {
                 self.shared.error.set("Only a task Up next can go first.".into());
@@ -344,6 +516,20 @@ impl Shepherd {
                                 toggle.toggle();
                             })),
                     );
+                    if board.enabled {
+                        out = out.child(
+                            text(format!(
+                                "{} at once · ${} a day per task · {} got moving · ${:.2} spent",
+                                board.slots,
+                                board.day_limit_usd,
+                                board.moved,
+                                board.micros as f64 / 1e6
+                            ))
+                            .id(slot.id("shepherd-totals"))
+                            .text_size(crate::theme::TEXT_XS)
+                            .text_color(tok::TEXT_SECONDARY),
+                        );
+                    }
                     if busy {
                         out = out.child(text("Working…").text_size(crate::theme::TEXT_XS));
                     }
@@ -353,15 +539,18 @@ impl Shepherd {
                         );
                     }
                     let tasks = board.ordered();
+                    let names = list.shared.saved.items.get();
+                    let name_of = |id: &Arc<str>| {
+                        names.iter().find(|item| item.id == *id).map_or_else(|| id.to_string(), |item| item.name.to_string())
+                    };
                     if tasks.is_empty() {
                         let empty = if board.enabled {
                             "Nothing is stalled."
                         } else {
                             "The Shepherd is off. Turn it on to get stalled tasks moving again."
                         };
-                        return out.child(text(empty).id(slot.id("shepherd-empty")).text_size(crate::theme::TEXT_SM).py(6.));
+                        out = out.child(text(empty).id(slot.id("shepherd-empty")).text_size(crate::theme::TEXT_SM).py(6.));
                     }
-                    let names = list.shared.saved.items.get();
                     let mut group = String::new();
                     for task in &tasks {
                         if task.group != group {
@@ -374,10 +563,7 @@ impl Shepherd {
                                     .mt(6.),
                             );
                         }
-                        let name = names
-                            .iter()
-                            .find(|item| item.id == task.id)
-                            .map_or_else(|| task.id.to_string(), |item| item.name.to_string());
+                        let name = name_of(&task.id);
                         let mut detail = task.step.clone();
                         if !task.why.is_empty() && task.why != task.step {
                             detail = format!("{} · {detail}", task.why);
@@ -395,8 +581,33 @@ impl Shepherd {
                         }
                         out = out.child(line);
                     }
+                    if !board.fixes.is_empty() {
+                        out = out.child(
+                            text(format!("Fixes to tod · {}", board.fixes.len()))
+                                .id(slot.id("shepherd-fixes"))
+                                .text_size(crate::theme::TEXT_XS)
+                                .text_color(tok::TEXT_TERTIARY)
+                                .mt(8.),
+                        );
+                        for fix in &board.fixes {
+                            let held: Vec<String> = fix.tasks.iter().map(&name_of).collect();
+                            out = out.child(
+                                column()
+                                    .w_full()
+                                    .px(6.)
+                                    .py(4.)
+                                    .child(text(fix.summary.clone()).text_size(crate::theme::TEXT_SM).text_wrap(true))
+                                    .child(
+                                        text(format!("{} · holds up {}", fix.stage(), held.join(", ")))
+                                            .text_size(crate::theme::TEXT_XS)
+                                            .text_color(tok::TEXT_SECONDARY)
+                                            .text_wrap(true),
+                                    ),
+                            );
+                        }
+                    }
                     out.child(
-                        text("↑/↓ move · P on, pause, resume · F do next · L leave to you or give back")
+                        text("↑/↓ move · P on, pause, resume · F do next · L leave to you or give back · ⌘Z undoes")
                             .text_size(crate::theme::TEXT_XS)
                             .text_color(tok::TEXT_TERTIARY)
                             .mt(8.),
@@ -442,6 +653,14 @@ fn apply(board: &mut Board, act: &Act) -> Result<(), String> {
             }
             board.tasks[at].first = true;
         }
+        Act::NotNext(id) => {
+            let at = find(board, id)?;
+            board.tasks[at].first = false;
+        }
+        Act::Limits(slots, limit) => {
+            board.slots = *slots;
+            board.day_limit_usd = *limit;
+        }
         Act::Leave(id) => {
             let at = find(board, id)?;
             board.tasks[at].group = LEFT.into();
@@ -466,8 +685,8 @@ mod tests {
     fn the_board_is_shown_by_group() {
         let board = Board {
             enabled: true,
-            paused: false,
             tasks: vec![held("a", "finished"), held("b", UP_NEXT), held("c", "shepherding")],
+            ..Board::default()
         };
         let order: Vec<_> = board.ordered().into_iter().map(|t| t.id.to_string()).collect();
         assert_eq!(order, ["c", "b", "a"]);

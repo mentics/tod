@@ -12,22 +12,26 @@
 //!    waiting on the user is **Handed to you**; one working or waiting on
 //!    others is **Moving again**; one that stalled again after the Shepherd
 //!    moved it is handed to the user (one try per hold).
-//! 3. Moves up to [`SLOTS`] tasks from Up next, the user's "next" first, by
-//!    the runner menu's own action: Start a task never started, Resume a
-//!    failed or stopped one. A run stopped by its spending budget is the
-//!    user's (renewing a budget spends money), so it is handed over.
+//! 3. Moves up to the user's "tasks at once" from Up next, the user's "next"
+//!    first, by the runner menu's own action: Start a task never started,
+//!    Resume a failed or stopped one. A run stopped by its spending budget is
+//!    the user's (renewing a budget spends money), and so is a task that
+//!    spent more than the day's limit: both are handed over.
 //!
 //! Handing over files one request on the task (protocol [`PROTOCOL`]), which
 //! Resolve blockers shows, and records a lesson (`lessons`, source
 //! `shepherd`) so the self-improvement process can make tod handle the case
-//! itself. Answering the request gives the task back or leaves it to the user.
+//! itself. Answering the request gives the task back, has it wait for that
+//! fix to tod (**Waiting for a fix to tod**: back Up next once a lesson of
+//! its is applied, handed over again if they are all declined), or leaves it
+//! to the user.
 
 use std::collections::HashMap;
 
 use anyhow::Result;
 use tod_store::decisions::{DECISION_PENDING, DecisionRepo, NewDecision, REASON_BROKEN};
 use tod_store::interview::InterviewCommand;
-use tod_store::shepherd::{self as store, FINISHED, HANDED, LEFT, MOVING, Op, Task, UP_NEXT};
+use tod_store::shepherd::{self as store, FINISHED, HANDED, LEFT, MOVING, Op, Task, UP_NEXT, WAITING_FIX};
 use uuid::Uuid;
 
 use crate::next_actor::{NextActor, NodeStanding, YouReason};
@@ -38,13 +42,24 @@ use crate::supervision::{Stall, Supervision};
 pub const PROTOCOL: &str = "shepherd";
 /// The actor the daemon's Shepherd writes as.
 pub const ACTOR: &str = store::DAEMON_ACTOR;
-/// How many tasks it moves in one pass.
-pub const SLOTS: usize = 3;
 /// How many times it gets a task moving before it hands it to the user.
 pub const TRIES: i64 = 1;
 
 pub const GIVE_BACK: &str = "Give it back to the Shepherd";
+pub const WAIT_FOR_FIX: &str = "Wait for a fix to tod";
 pub const LEAVE_TO_ME: &str = "Leave it to me";
+
+/// What the pass knows beyond each task's standing.
+#[derive(Debug, Default, Clone)]
+pub struct Limits {
+    /// Most tasks it moves at once.
+    pub slots: usize,
+    /// Tasks that spent more than the day's limit, with what they spent.
+    pub over: HashMap<Uuid, String>,
+    /// Tasks waiting for a fix to tod: `Some(true)` once a lesson of theirs
+    /// is applied, `Some(false)` once all are declined, `None` meanwhile.
+    pub fixed: HashMap<Uuid, Option<bool>>,
+}
 
 /// What to do with one task.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +107,7 @@ fn verb_for(standing: &NodeStanding) -> Result<Verb, String> {
 
 /// The pass's decisions, from the tasks it holds and every task's standing.
 /// Pure, so the rules are tested without a store.
-pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>) -> Vec<Decision> {
+pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>, limits: &Limits) -> Vec<Decision> {
     let mut out = Vec::new();
     let held_by: HashMap<Uuid, &Task> = held.iter().map(|t| (t.node_id, t)).collect();
     // 1. New stalled tasks, in a stable order.
@@ -117,7 +132,28 @@ pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>) -> Vec<Dec
     // 2. Follow what it holds.
     let mut up_next: Vec<&Task> = Vec::new();
     for task in held {
+        if task.group == WAITING_FIX {
+            match limits.fixed.get(&task.node_id).copied().flatten() {
+                Some(true) => out.push(Decision::Put {
+                    node: task.node_id,
+                    group: UP_NEXT,
+                    why: None,
+                    step: "tod was fixed: up next".into(),
+                    attempts: Some(0),
+                }),
+                Some(false) => out.push(Decision::HandOver {
+                    node: task.node_id,
+                    why: "the fix to tod it waited for was declined".into(),
+                }),
+                None => {}
+            }
+            continue;
+        }
         if matches!(task.group.as_str(), LEFT | FINISHED | HANDED) {
+            continue;
+        }
+        if let Some(spent) = limits.over.get(&task.node_id) {
+            out.push(Decision::HandOver { node: task.node_id, why: spent.clone() });
             continue;
         }
         let Some(standing) = standings.get(&task.node_id) else {
@@ -175,7 +211,8 @@ pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>) -> Vec<Dec
     }
     // 3. Move up to SLOTS, the user's "next" first, then the longest waiting.
     up_next.sort_by_key(|t| (!t.first, t.entered_at));
-    for task in up_next.into_iter().take(SLOTS) {
+    let busy = held.iter().filter(|t| t.group == store::SHEPHERDING).count();
+    for task in up_next.into_iter().take(limits.slots.saturating_sub(busy)) {
         match verb_for(&standings[&task.node_id]) {
             Ok(verb) => out.push(Decision::Move { node: task.node_id, verb }),
             Err(why) => out.push(Decision::HandOver { node: task.node_id, why }),
@@ -217,7 +254,7 @@ fn hand_over(ctx: &Ctx, node: Uuid, why: &str, now: i64) -> Result<()> {
                 protocol: Some(PROTOCOL.into()),
                 decision: NewDecision {
                     question: format!("The Shepherd could not get this task moving: {why}"),
-                    options: vec![GIVE_BACK.into(), LEAVE_TO_ME.into()],
+                    options: vec![GIVE_BACK.into(), WAIT_FOR_FIX.into(), LEAVE_TO_ME.into()],
                     reason: REASON_BROKEN.into(),
                     ..Default::default()
                 },
@@ -264,7 +301,15 @@ fn settle_answers(ctx: &Ctx, held: &[Task], now: i64) -> Result<()> {
                 attempts: Some(0),
                 at: now,
             },
-            Some(2) => Op::Leave { node: task.node_id, at: now },
+            Some(2) => Op::Put {
+                node: task.node_id,
+                group: WAITING_FIX.into(),
+                why: None,
+                step: "Waiting for a fix to tod".into(),
+                attempts: None,
+                at: now,
+            },
+            Some(3) => Op::Leave { node: task.node_id, at: now },
             _ => continue,
         };
         ctx.fleet.interview(ACTOR, InterviewCommand::Shepherd(op))?;
@@ -272,17 +317,119 @@ fn settle_answers(ctx: &Ctx, held: &[Task], now: i64) -> Result<()> {
     Ok(())
 }
 
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// What the pass needs to know beyond the standings: the limits, who spent
+/// too much in the last day, and how the fixes waited for went.
+fn limits(conn: &rusqlite::Connection, state: &store::State, held: &[Task], now: i64) -> Result<Limits> {
+    let mut out = Limits { slots: state.slots.max(1) as usize, ..Default::default() };
+    let limit_micros = state.day_limit_usd.max(0) as u64 * 1_000_000;
+    for task in held {
+        if matches!(task.group.as_str(), LEFT | FINISHED | HANDED) {
+            continue;
+        }
+        if task.group == WAITING_FIX {
+            let lessons = tod_store::lessons::list(conn, None, Some(tod_store::lessons::SOURCE_SHEPHERD))?;
+            let mine: Vec<_> = lessons.iter().filter(|l| l.node_id == task.node_id).collect();
+            let fixed = if mine.iter().any(|l| l.status == tod_store::lessons::STATUS_APPLIED) {
+                Some(true)
+            } else if !mine.is_empty() && mine.iter().all(|l| l.status == tod_store::lessons::STATUS_DECLINED) {
+                Some(false)
+            } else {
+                None
+            };
+            out.fixed.insert(task.node_id, fixed);
+            continue;
+        }
+        let spent = tod_store::conversation_usage::node_cost_since(conn, task.node_id, now - DAY_MS)?;
+        if spent.micros > limit_micros {
+            out.over.insert(
+                task.node_id,
+                format!(
+                    "it spent ${:.2} in the last day, over the ${} limit",
+                    spent.micros as f64 / 1e6,
+                    state.day_limit_usd
+                ),
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// The run so far, for the panel and `tod-cli shepherd status`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Totals {
+    /// When it was turned on (ms).
+    pub run_since: Option<i64>,
+    /// Tasks it got moving.
+    pub moved: i64,
+    /// What the tasks it holds spent since then, in millionths of a dollar.
+    pub micros: u64,
+}
+
+pub fn totals(conn: &rusqlite::Connection) -> Result<Totals> {
+    let state = store::state(conn)?;
+    let Some(since) = state.run_since else {
+        return Ok(Totals { moved: state.moved, ..Default::default() });
+    };
+    let mut micros = 0;
+    for task in store::tasks(conn)? {
+        micros += tod_store::conversation_usage::node_cost_since(conn, task.node_id, since)?.micros;
+    }
+    Ok(Totals { run_since: Some(since), moved: state.moved, micros })
+}
+
+/// A cause in tod the Shepherd recorded, and the tasks it holds up.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Fix {
+    pub summary: String,
+    /// `new` (recorded), `grouped` (a process review has it), `applied`
+    /// (fixed: `applied_ref` says where), `declined`.
+    pub status: String,
+    pub applied_ref: String,
+    pub nodes: Vec<Uuid>,
+}
+
+/// The Shepherd's lessons, newest first, the same cause on several tasks as one.
+pub fn fixes(conn: &rusqlite::Connection) -> Result<Vec<Fix>> {
+    let mut lessons = tod_store::lessons::list(conn, None, Some(tod_store::lessons::SOURCE_SHEPHERD))?;
+    lessons.sort_by_key(|l| std::cmp::Reverse(l.created_at));
+    let mut out: Vec<(Option<Uuid>, Fix)> = Vec::new();
+    for lesson in lessons {
+        // One cause: the pattern process review grouped them under, else the words.
+        let summary = lesson.summary.trim_start_matches("The Shepherd handed this task to the user: ").to_string();
+        let found = out.iter_mut().find(|(pattern, fix)| match (pattern, lesson.pattern_id) {
+            (Some(a), Some(b)) => *a == b,
+            _ => fix.summary == summary,
+        });
+        match found {
+            Some((_, fix)) => {
+                if !fix.nodes.contains(&lesson.node_id) {
+                    fix.nodes.push(lesson.node_id);
+                }
+            }
+            None => out.push((
+                lesson.pattern_id,
+                Fix { summary, status: lesson.status, applied_ref: lesson.applied_ref, nodes: vec![lesson.node_id] },
+            )),
+        }
+    }
+    Ok(out.into_iter().map(|(_, fix)| fix).collect())
+}
+
 /// One pass, when the Shepherd is on and not paused.
 pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
     let mut report = Report::default();
-    if !ctx.fleet.read(|conn| store::state(conn))?.running() {
+    let state = ctx.fleet.read(|conn| store::state(conn))?;
+    if !state.running() {
         return Ok(report);
     }
     let held = ctx.fleet.read(|conn| store::tasks(conn))?;
     settle_answers(ctx, &held, now)?;
     let held = ctx.fleet.read(|conn| store::tasks(conn))?;
+    let limits = ctx.fleet.read(|conn| limits(conn, &state, &held, now))?;
     let standings = crate::next_actor::compute(ctx.fleet, ctx.root)?;
-    for decision in decide(&held, &standings) {
+    for decision in decide(&held, &standings, &limits) {
         match decision {
             Decision::Put { node, group, why, step, attempts } => put(ctx, node, group, why, step, attempts, now)?,
             Decision::HandOver { node, why } => {
@@ -318,6 +465,10 @@ pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
 mod tests {
     use super::*;
     use crate::next_actor::{ExternalWait, WaitKind};
+
+    fn three() -> Limits {
+        Limits { slots: 3, ..Default::default() }
+    }
 
     fn standing(actor: NextActor) -> NodeStanding {
         NodeStanding { node_id: Uuid::nil(), actor, deferred: None, dependency_detail: None }
@@ -359,7 +510,7 @@ mod tests {
             (b, you(YouReason::Request { count: 1, ended: None })),
             (c, you(YouReason::DraftReady { detail: None })),
         ]);
-        let out = decide(&[], &standings);
+        let out = decide(&[], &standings, &three());
         assert_eq!(out.len(), 1, "{out:?}");
         assert!(matches!(&out[0], Decision::Put { node, group: UP_NEXT, .. } if *node == a));
     }
@@ -373,7 +524,7 @@ mod tests {
             (c, you(YouReason::Stopped { reason: "budget spent: 8 sessions".into() })),
         ]);
         let tasks = [held(a, UP_NEXT, 0, 1), held(b, UP_NEXT, 0, 2), held(c, UP_NEXT, 0, 3)];
-        let out = decide(&tasks, &standings);
+        let out = decide(&tasks, &standings, &three());
         assert!(out.contains(&Decision::Move { node: a, verb: Verb::Start }), "{out:?}");
         assert!(out.contains(&Decision::Move { node: b, verb: Verb::Resume }), "{out:?}");
         assert!(out.iter().any(|d| matches!(d, Decision::HandOver { node, .. } if *node == c)), "{out:?}");
@@ -388,7 +539,7 @@ mod tests {
             (d, standing(NextActor::Done)),
         ]);
         let tasks = [held(a, MOVING, 1, 1), held(b, UP_NEXT, 0, 2), held(d, MOVING, 1, 3)];
-        let out = decide(&tasks, &standings);
+        let out = decide(&tasks, &standings, &three());
         assert!(out.iter().any(|x| matches!(x, Decision::HandOver { node, .. } if *node == a)), "{out:?}");
         assert!(out.iter().any(|x| matches!(x, Decision::Put { node, group: MOVING, .. } if *node == b)), "{out:?}");
         assert!(out.iter().any(|x| matches!(x, Decision::Put { node, group: FINISHED, .. } if *node == d)), "{out:?}");
@@ -401,7 +552,7 @@ mod tests {
         let mut tasks: Vec<Task> = ids.iter().enumerate().map(|(i, id)| held(*id, UP_NEXT, 0, i as i64)).collect();
         tasks[4].first = true;
         tasks[0].group = LEFT.into();
-        let moved: Vec<Uuid> = decide(&tasks, &standings)
+        let moved: Vec<Uuid> = decide(&tasks, &standings, &three())
             .into_iter()
             .filter_map(|d| match d {
                 Decision::Move { node, .. } => Some(node),
@@ -409,6 +560,42 @@ mod tests {
             })
             .collect();
         assert_eq!(moved, vec![ids[4], ids[1], ids[2]]);
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+    use crate::next_actor::YouReason;
+
+    fn task(node: Uuid, group: &str) -> Task {
+        Task { node_id: node, group: group.into(), why: String::new(), step: String::new(), attempts: 0, first: false, entered_at: 0, updated_at: 0 }
+    }
+
+    #[test]
+    fn over_the_days_limit_is_handed_over_and_slots_count_what_is_being_shepherded() {
+        let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let stalled = |id| (id, NodeStanding { node_id: id, actor: NextActor::You { why: YouReason::NotStarted, since: 0 }, deferred: None, dependency_detail: None });
+        let standings = HashMap::from([stalled(a), stalled(b), stalled(c)]);
+        let limits = Limits { slots: 2, over: HashMap::from([(a, "it spent $50.00".to_string())]), fixed: HashMap::new() };
+        let out = decide(&[task(a, UP_NEXT), task(b, UP_NEXT), task(c, store::SHEPHERDING)], &standings, &limits);
+        assert!(out.iter().any(|d| matches!(d, Decision::HandOver { node, .. } if *node == a)), "{out:?}");
+        let moved: Vec<_> = out.iter().filter(|d| matches!(d, Decision::Move { .. })).collect();
+        assert_eq!(moved.len(), 1, "one slot is taken: {out:?}");
+    }
+
+    #[test]
+    fn a_task_waiting_for_a_fix_comes_back_once_it_is_applied_or_to_you_if_declined() {
+        let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let limits = Limits {
+            slots: 3,
+            over: HashMap::new(),
+            fixed: HashMap::from([(a, Some(true)), (b, Some(false)), (c, None)]),
+        };
+        let out = decide(&[task(a, WAITING_FIX), task(b, WAITING_FIX), task(c, WAITING_FIX)], &HashMap::new(), &limits);
+        assert!(out.iter().any(|d| matches!(d, Decision::Put { node, group: UP_NEXT, .. } if *node == a)), "{out:?}");
+        assert!(out.iter().any(|d| matches!(d, Decision::HandOver { node, .. } if *node == b)), "{out:?}");
+        assert_eq!(out.len(), 2, "{out:?}");
     }
 }
 

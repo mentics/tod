@@ -300,13 +300,33 @@ impl Backend {
         self.runtime.spawn_blocking(move || {
             let fail = |error: String| format!("Could not read the Shepherd. {error}");
             let session = access.shared().map_err(|e| fail(e.to_string()))?;
-            let (state, tasks) = session
+            let (state, tasks, totals, fixes) = session
                 .fleet
-                .read(|conn| Ok((tod_store::shepherd::state(conn)?, tod_store::shepherd::tasks(conn)?)))
+                .read(|conn| {
+                    Ok((
+                        tod_store::shepherd::state(conn)?,
+                        tod_store::shepherd::tasks(conn)?,
+                        tod_core::shepherd::totals(conn)?,
+                        tod_core::shepherd::fixes(conn)?,
+                    ))
+                })
                 .map_err(|e| fail(format!("{e:#}")))?;
             Ok(crate::collection::shepherd::Board {
                 enabled: state.enabled,
                 paused: state.paused,
+                slots: state.slots,
+                day_limit_usd: state.day_limit_usd,
+                moved: totals.moved,
+                micros: totals.micros,
+                fixes: fixes
+                    .into_iter()
+                    .map(|fix| crate::collection::shepherd::Fix {
+                        summary: fix.summary,
+                        status: fix.status,
+                        applied_ref: fix.applied_ref,
+                        tasks: fix.nodes.into_iter().map(|n| n.to_string().into()).collect(),
+                    })
+                    .collect(),
                 tasks: tasks
                     .into_iter()
                     .map(|task| crate::collection::shepherd::Held {
@@ -335,6 +355,8 @@ impl Backend {
                 Act::Enable(on) => Op::Enable { on: *on, at },
                 Act::Pause(paused) => Op::Pause { paused: *paused, at },
                 Act::Next(id) => Op::DoNext { node: node(id)?, at },
+                Act::NotNext(id) => Op::NotNext { node: node(id)?, at },
+                Act::Limits(slots, day_limit_usd) => Op::Limits { slots: *slots, day_limit_usd: *day_limit_usd, at },
                 Act::Leave(id) => Op::Leave { node: node(id)?, at },
                 Act::GiveBack(id) => Op::GiveBack { node: node(id)?, at },
             };

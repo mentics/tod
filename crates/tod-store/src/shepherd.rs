@@ -24,7 +24,11 @@ pub const CREATE_TABLES: &str = "
         enabled     INTEGER NOT NULL DEFAULT 0,
         paused      INTEGER NOT NULL DEFAULT 0,
         started_at  INTEGER,
-        updated_at  INTEGER NOT NULL
+        updated_at  INTEGER NOT NULL,
+        slots       INTEGER NOT NULL DEFAULT 3,
+        day_limit_usd INTEGER NOT NULL DEFAULT 40,
+        run_since   INTEGER,
+        moved       INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS shepherd_tasks (
         node_id     BLOB PRIMARY KEY NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -45,6 +49,34 @@ pub const CREATE_TABLES: &str = "
     CREATE INDEX IF NOT EXISTS idx_shepherd_steps_node ON shepherd_steps(node_id, at);
 ";
 
+/// Make the tables, and add the columns a table made by an older build lacks.
+pub fn ensure(conn: &Connection) -> Result<()> {
+    conn.execute_batch(CREATE_TABLES)?;
+    let mut columns = Vec::new();
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(shepherd_state)")?;
+        for name in stmt.query_map([], |row| row.get::<_, String>(1))? {
+            columns.push(name?);
+        }
+    }
+    for (column, ddl) in [
+        ("slots", "slots INTEGER NOT NULL DEFAULT 3"),
+        ("day_limit_usd", "day_limit_usd INTEGER NOT NULL DEFAULT 40"),
+        ("run_since", "run_since INTEGER"),
+        ("moved", "moved INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !columns.iter().any(|c| c == column) {
+            conn.execute_batch(&format!("ALTER TABLE shepherd_state ADD COLUMN {ddl}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Most tasks it moves at once, and the default.
+pub const SLOTS: std::ops::RangeInclusive<i64> = 1..=12;
+/// What a task may spend in a day before it comes to the user, in dollars.
+pub const DAY_LIMIT_USD: std::ops::RangeInclusive<i64> = 1..=1000;
+
 /// The groups of the Shepherd panel, in its order.
 pub const UP_NEXT: &str = "up_next";
 pub const SHEPHERDING: &str = "shepherding";
@@ -55,14 +87,28 @@ pub const LEFT: &str = "left";
 pub const FINISHED: &str = "finished";
 pub const GROUPS: [&str; 7] = [SHEPHERDING, UP_NEXT, MOVING, WAITING_FIX, HANDED, LEFT, FINISHED];
 
-/// Whether the Shepherd is on, and paused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+/// Whether the Shepherd is on, and paused, its limits and this run's count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct State {
     /// Off until the user turns it on; then on for good, paused or not.
     pub enabled: bool,
     pub paused: bool,
     /// When it was last turned on or resumed (ms).
     pub started_at: Option<i64>,
+    /// Most tasks it moves at once.
+    pub slots: i64,
+    /// A task that spent more than this in the last day comes to the user.
+    pub day_limit_usd: i64,
+    /// When it was turned on: the run its totals count from.
+    pub run_since: Option<i64>,
+    /// Tasks it got moving in this run.
+    pub moved: i64,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State { enabled: false, paused: false, started_at: None, slots: 3, day_limit_usd: 40, run_since: None, moved: 0 }
+    }
 }
 
 impl State {
@@ -109,6 +155,10 @@ pub enum Op {
     Put { node: Uuid, group: String, why: Option<String>, step: String, attempts: Option<i64>, at: i64 },
     /// The user: do this task next.
     DoNext { node: Uuid, at: i64 },
+    /// The user: no longer next (undoes `DoNext`).
+    NotNext { node: Uuid, at: i64 },
+    /// The user: most tasks at once, and the day's spending limit per task.
+    Limits { slots: i64, day_limit_usd: i64, at: i64 },
     /// The user: leave this task to me.
     Leave { node: Uuid, at: i64 },
     /// The user: give it back to the Shepherd.
@@ -133,9 +183,21 @@ pub fn state(conn: &Connection) -> Result<State> {
         return Ok(State::default());
     }
     Ok(conn
-        .query_row("SELECT enabled, paused, started_at FROM shepherd_state WHERE id = 1", [], |row| {
-            Ok(State { enabled: row.get(0)?, paused: row.get(1)?, started_at: row.get(2)? })
-        })
+        .query_row(
+            "SELECT enabled, paused, started_at, slots, day_limit_usd, run_since, moved FROM shepherd_state WHERE id = 1",
+            [],
+            |row| {
+                Ok(State {
+                    enabled: row.get(0)?,
+                    paused: row.get(1)?,
+                    started_at: row.get(2)?,
+                    slots: row.get(3)?,
+                    day_limit_usd: row.get(4)?,
+                    run_since: row.get(5)?,
+                    moved: row.get(6)?,
+                })
+            },
+        )
         .optional()?
         .unwrap_or_default())
 }
@@ -215,9 +277,13 @@ fn set_group(conn: &Connection, node: Uuid, group: &str, text: &str, at: i64) ->
 pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
     match op {
         Op::Enable { on, at } => {
+            // Turning it on starts a run: its totals count from now.
             conn.execute(
-                "INSERT INTO shepherd_state (id, enabled, paused, started_at, updated_at) VALUES (1, ?1, 0, ?2, ?3)
-                 ON CONFLICT(id) DO UPDATE SET enabled = ?1, paused = 0, started_at = ?2, updated_at = ?3",
+                "INSERT INTO shepherd_state (id, enabled, paused, started_at, updated_at, run_since, moved)
+                 VALUES (1, ?1, 0, ?2, ?3, ?2, 0)
+                 ON CONFLICT(id) DO UPDATE SET enabled = ?1, paused = 0, started_at = ?2, updated_at = ?3,
+                 run_since = CASE WHEN ?1 AND NOT enabled THEN ?2 ELSE run_since END,
+                 moved = CASE WHEN ?1 AND NOT enabled THEN 0 ELSE moved END",
                 params![on, on.then_some(*at), at],
             )?;
         }
@@ -236,6 +302,10 @@ pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
                 bail!("unknown Shepherd group {group}");
             }
             let held = task(conn, *node)?;
+            // Counted once each time it gets moving.
+            if group == MOVING && attempts.is_some_and(|n| n > held.as_ref().map_or(0, |t| t.attempts)) {
+                conn.execute("UPDATE shepherd_state SET moved = moved + 1 WHERE id = 1", [])?;
+            }
             // A task the user left stays theirs until they give it back.
             if held.as_ref().is_some_and(|t| t.group == LEFT) && group != LEFT {
                 bail!("task {node} is left to the user");
@@ -260,6 +330,33 @@ pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
                 params![uuid_to_blob(*node), at],
             )?;
             step(conn, *node, *at, "You asked for it next")?;
+        }
+        Op::NotNext { node, at } => {
+            if task(conn, *node)?.is_none() {
+                bail!("the Shepherd does not hold task {node}");
+            }
+            conn.execute(
+                "UPDATE shepherd_tasks SET first = 0, updated_at = ?2 WHERE node_id = ?1",
+                params![uuid_to_blob(*node), at],
+            )?;
+            step(conn, *node, *at, "No longer next")?;
+        }
+        Op::Limits { slots, day_limit_usd, at } => {
+            if !SLOTS.contains(slots) {
+                bail!("tasks at once must be {} to {}, not {slots}", SLOTS.start(), SLOTS.end());
+            }
+            if !DAY_LIMIT_USD.contains(day_limit_usd) {
+                bail!(
+                    "the day's limit must be {} to {} dollars, not {day_limit_usd}",
+                    DAY_LIMIT_USD.start(),
+                    DAY_LIMIT_USD.end()
+                );
+            }
+            conn.execute(
+                "INSERT INTO shepherd_state (id, updated_at, slots, day_limit_usd) VALUES (1, ?3, ?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET slots = ?1, day_limit_usd = ?2, updated_at = ?3",
+                params![slots, day_limit_usd, at],
+            )?;
         }
         Op::Leave { node, at } => {
             if task(conn, *node)?.is_none() {
@@ -317,6 +414,43 @@ mod tests {
 
     fn put(conn: &Connection, node: Uuid, group: &str, at: i64) -> Result<serde_json::Value> {
         apply(conn, &Op::Put { node, group: group.into(), why: None, step: group.into(), attempts: None, at })
+    }
+
+    #[test]
+    fn limits_are_checked_moves_are_counted_and_a_run_starts_when_turned_on() {
+        let (conn, a, _) = conn();
+        assert!(apply(&conn, &Op::Limits { slots: 0, day_limit_usd: 40, at: 1 }).is_err());
+        assert!(apply(&conn, &Op::Limits { slots: 3, day_limit_usd: 5000, at: 1 }).is_err());
+        apply(&conn, &Op::Limits { slots: 5, day_limit_usd: 20, at: 1 }).unwrap();
+        apply(&conn, &Op::Enable { on: true, at: 2 }).unwrap();
+        let state = state(&conn).unwrap();
+        assert_eq!((state.slots, state.day_limit_usd, state.run_since, state.moved), (5, 20, Some(2), 0));
+        let moving = |attempts, at| Op::Put { node: a, group: MOVING.into(), why: None, step: "x".into(), attempts: Some(attempts), at };
+        apply(&conn, &moving(1, 3)).unwrap();
+        apply(&conn, &moving(1, 4)).unwrap();
+        assert_eq!(super::state(&conn).unwrap().moved, 1, "counted once per time it got moving");
+        apply(&conn, &Op::Pause { paused: true, at: 5 }).unwrap();
+        apply(&conn, &Op::Pause { paused: false, at: 6 }).unwrap();
+        assert_eq!(super::state(&conn).unwrap().run_since, Some(2), "a resume goes on with the run");
+        apply(&conn, &Op::Enable { on: true, at: 7 }).unwrap();
+        assert_eq!(super::state(&conn).unwrap().run_since, Some(2), "turning on what is on is no new run");
+    }
+
+    #[test]
+    fn an_older_table_gets_the_new_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE shepherd_state (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL DEFAULT 0,
+             paused INTEGER NOT NULL DEFAULT 0, started_at INTEGER, updated_at INTEGER NOT NULL);
+             INSERT INTO shepherd_state (id, enabled, updated_at) VALUES (1, 1, 1);
+             CREATE TABLE nodes (id BLOB PRIMARY KEY);",
+        )
+        .unwrap();
+        ensure(&conn).unwrap();
+        ensure(&conn).unwrap();
+        let state = state(&conn).unwrap();
+        assert!(state.enabled);
+        assert_eq!((state.slots, state.day_limit_usd), (3, 40));
     }
 
     #[test]

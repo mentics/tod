@@ -47,6 +47,7 @@ pub(super) struct Blockers {
     /// The answer being written in the user's own words (Enter on a decision).
     own: Signal<bool>,
     own_text: Signal<String>,
+    recorder: super::shepherd::Recorder,
     watch: Rc<RefCell<Option<zgx::reactive::Effect>>>,
 }
 
@@ -108,6 +109,7 @@ impl Blockers {
         saved: Rc<SavedCollection>,
         discuss: Option<Rc<dyn Fn(&str)>>,
         drafts: Option<Drafts>,
+        recorder: super::shepherd::Recorder,
     ) -> Self {
         let runtime = saved.runtime.clone();
         let made = Self {
@@ -127,6 +129,7 @@ impl Blockers {
             resolved: runtime.signal(BTreeSet::new()),
             own: runtime.signal(false),
             own_text: runtime.signal(String::new()),
+            recorder,
             watch: Rc::default(),
         };
         // Read the draft under the cursor from GitHub when it changes.
@@ -368,6 +371,23 @@ impl Blockers {
         self.skipped.update(|skipped| {
             skipped.insert(item.id.clone());
         });
+        if let Some(record) = self.recorder.borrow().clone() {
+            let (back, again, id) = (self.skipped.clone(), self.skipped.clone(), item.id.clone());
+            let redo_id = id.clone();
+            record(crate::shell::layout::Action {
+                label: format!("Skipped {}", item.name),
+                undo: Rc::new(move || {
+                    back.update(|skipped| {
+                        skipped.remove(&id);
+                    });
+                }),
+                redo: Rc::new(move || {
+                    again.update(|skipped| {
+                        skipped.insert(redo_id.clone());
+                    });
+                }),
+            });
+        }
         self.cursor.set((None, at));
         if let Some(next) = self.current() {
             self.saved.select(self.slot, &next.id);

@@ -19,15 +19,20 @@ COMMANDS:
     disable
     pause
     resume
+    limits     [--slots <N>] [--day-limit <DOLLARS>]
     next       <NODE>
+    not-next   <NODE>
     leave      <NODE>
     give-back  <NODE>
 
 The Shepherd is off until it is enabled; then the daemon (tod-agentd) runs it
 until it is paused or disabled. `status` lists whether it is on and the tasks
-it holds by group; `show` a task's steps. `next` moves a task Up next to the
-front, `leave` leaves a task to you (the Shepherd never touches it), and
-`give-back` returns it. Every command but `status` and `show` is the user's.
+it holds by group, the run's totals and the causes in tod it recorded; `show` a
+task's steps. `limits` sets how many tasks it moves at once (1-12, default 3)
+and what a task may spend in a day before it comes to you (1-1000 dollars,
+default 40). `next` moves a task Up next to the front and `not-next` undoes it,
+`leave` leaves a task to you (the Shepherd never touches it), and `give-back`
+returns it. Every command but `status` and `show` is the user's.
 ";
 
 pub fn run(inv: Invocation, env: Env) -> anyhow::Result<String> {
@@ -66,6 +71,21 @@ pub fn run(inv: Invocation, env: Env) -> anyhow::Result<String> {
                 "pause" => Op::Pause { paused: true, at: now },
                 "resume" => Op::Pause { paused: false, at: now },
                 "next" => Op::DoNext { node: node(&args)?, at: now },
+                "not-next" => Op::NotNext { node: node(&args)?, at: now },
+                "limits" => {
+                    let current = inv.client().read(|conn| store::state(conn))?;
+                    let number = |flag: &str, default: i64| -> anyhow::Result<i64> {
+                        match args.get(&format!("--{flag}")) {
+                            None => Ok(default),
+                            Some(raw) => raw.parse().map_err(|_| anyhow::anyhow!("--{flag} takes a whole number, not `{raw}`")),
+                        }
+                    };
+                    Op::Limits {
+                        slots: number("slots", current.slots)?,
+                        day_limit_usd: number("day-limit", current.day_limit_usd)?,
+                        at: now,
+                    }
+                }
                 "leave" => Op::Leave { node: node(&args)?, at: now },
                 "give-back" => Op::GiveBack { node: node(&args)?, at: now },
                 other => anyhow::bail!("unknown command `{other}`\n\n{}", USAGE.trim_end()),
@@ -82,17 +102,39 @@ pub fn run(inv: Invocation, env: Env) -> anyhow::Result<String> {
 }
 
 fn status(inv: &Invocation) -> anyhow::Result<String> {
-    let (state, tasks) = inv.client().read(|conn| Ok((store::state(conn)?, store::tasks(conn)?)))?;
+    let (state, tasks, totals, fixes) = inv.client().read(|conn| {
+        Ok((
+            store::state(conn)?,
+            store::tasks(conn)?,
+            tod_core::shepherd::totals(conn)?,
+            tod_core::shepherd::fixes(conn)?,
+        ))
+    })?;
     if inv.json {
-        return Ok(serde_json::to_string(&serde_json::json!({ "state": state, "tasks": tasks }))?);
+        return Ok(serde_json::to_string(
+            &serde_json::json!({ "state": state, "tasks": tasks, "totals": totals, "fixes": fixes }),
+        )?);
     }
     let mut out = match (state.enabled, state.paused) {
         (false, _) => "Shepherd: off".to_string(),
         (true, true) => "Shepherd: paused".to_string(),
         (true, false) => "Shepherd: running".to_string(),
     };
+    out.push_str(&format!(
+        " · {} at once · ${} a day per task · {} moved · ${:.2} spent",
+        state.slots,
+        state.day_limit_usd,
+        totals.moved,
+        totals.micros as f64 / 1e6
+    ));
     for task in tasks {
         out.push_str(&format!("\n  {} {} · {}", task.group, task.node_id, task.step));
+    }
+    if !fixes.is_empty() {
+        out.push_str("\nFixes to tod:");
+        for fix in fixes {
+            out.push_str(&format!("\n  {} · {} · {} task(s)", fix.status, fix.summary, fix.nodes.len()));
+        }
     }
     Ok(out)
 }

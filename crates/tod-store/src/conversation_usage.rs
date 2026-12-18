@@ -258,6 +258,29 @@ pub fn node_cost(conn: &Connection, node: Uuid) -> Result<Spent> {
     spent_by_model(conn, "COALESCE(c.focus_node_id, c.focus_id) = ?1", uuid_to_blob(node))
 }
 
+/// What everything focused on `node` cost since `since_ms`.
+pub fn node_cost_since(conn: &Connection, node: Uuid, since_ms: i64) -> Result<Spent> {
+    let sql = format!(
+        "SELECT u.model, {SUMS} FROM conversation_usage u
+         JOIN conversations c ON c.id = u.conversation_id
+         WHERE COALESCE(c.focus_node_id, c.focus_id) = ?1 AND u.at_ms >= ?2 GROUP BY u.model"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![uuid_to_blob(node), since_ms], |r| {
+        Ok((r.get::<_, Option<String>>(0)?, totals_from(r, 1)?))
+    })?;
+    let mut spent = Spent::default();
+    for row in rows {
+        let (model, totals) = row?;
+        spent.turns += totals.turns;
+        match tod_agent::price(&totals.counts, model.as_deref()).map(|c| c.micros) {
+            Some(m) => spent.micros += m,
+            None => spent.unpriced_turns += totals.turns,
+        }
+    }
+    Ok(spent)
+}
+
 /// What one conversation cost.
 pub fn conversation_cost(conn: &Connection, conversation: Uuid) -> Result<Spent> {
     spent_by_model(conn, "c.id = ?1", uuid_to_blob(conversation))

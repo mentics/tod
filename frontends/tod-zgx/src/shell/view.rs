@@ -289,26 +289,45 @@ impl Shell {
         }
     }
 
+    /// Record an action of the user's outside the layout, so ⌘Z undoes it.
+    pub fn record_action(&self, action: super::layout::Action) {
+        self.state.update(|state| state.history.record_action(action));
+    }
+
     pub fn undo(&self) {
-        self.state.update(|state| {
-            let current = state.views.layout().clone();
-            if let Some(previous) = state.history.undo(&current)
-                && let Err(error) = state.views.update(previous)
-            {
-                state.error = format!("Could not save the view: {error}");
-            }
-        });
+        self.step(true);
     }
 
     pub fn redo(&self) {
+        self.step(false);
+    }
+
+    fn step(&self, back: bool) {
+        use super::layout::Undone;
+        let mut run = None;
         self.state.update(|state| {
             let current = state.views.layout().clone();
-            if let Some(next) = state.history.redo(&current)
-                && let Err(error) = state.views.update(next)
-            {
-                state.error = format!("Could not save the view: {error}");
+            let done = if back { state.history.undo(&current) } else { state.history.redo(&current) };
+            match done {
+                Some(Undone::Layout(layout)) => {
+                    if let Err(error) = state.views.update(layout) {
+                        state.error = format!("Could not save the view: {error}");
+                    }
+                }
+                Some(Undone::Action(action)) => run = Some(action),
+                None => {}
             }
         });
+        // An action runs after the state is updated: it may change it again.
+        if let Some(action) = run {
+            if back {
+                (action.undo)();
+                self.toast(format!("Undid: {}", action.label));
+            } else {
+                (action.redo)();
+                self.toast(format!("Redid: {}", action.label));
+            }
+        }
     }
 
     pub fn open_menu(&self, menu: Menu) {

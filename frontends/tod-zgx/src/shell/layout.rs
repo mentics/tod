@@ -524,11 +524,45 @@ fn push(node: &mut Node, slot: SlotId, dir: Dir, step: f32) -> Option<bool> {
     Some(true)
 }
 
-/// Undo and redo over whole layouts: each change is one entry (REQ-UNDO-01).
+/// An action of the user's outside the layout (a skip, a Shepherd change),
+/// with how to undo and redo it (REQ-UNDO-01).
+#[derive(Clone)]
+pub struct Action {
+    pub label: String,
+    pub undo: std::rc::Rc<dyn Fn()>,
+    pub redo: std::rc::Rc<dyn Fn()>,
+}
+
+impl std::fmt::Debug for Action {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Action({})", self.label)
+    }
+}
+
+impl PartialEq for Action {
+    fn eq(&self, other: &Self) -> bool {
+        self.label == other.label && std::rc::Rc::ptr_eq(&self.undo, &other.undo)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    Layout(Layout),
+    Action(Action),
+}
+
+/// What an undo or redo hands back: the layout to show, or an action to run.
+#[derive(Debug)]
+pub enum Undone {
+    Layout(Layout),
+    Action(Action),
+}
+
+/// Undo and redo: each change is one entry, a whole layout or an action (REQ-UNDO-01).
 #[derive(Clone, Debug, PartialEq)]
 pub struct History {
-    past: Vec<Layout>,
-    future: Vec<Layout>,
+    past: Vec<Step>,
+    future: Vec<Step>,
 }
 
 impl History {
@@ -538,25 +572,48 @@ impl History {
         History { past: Vec::new(), future: Vec::new() }
     }
 
-    /// Record `before` as the state a change replaced.
-    pub fn record(&mut self, before: Layout) {
-        self.past.push(before);
+    fn push(&mut self, step: Step) {
+        self.past.push(step);
         if self.past.len() > Self::LIMIT {
             self.past.remove(0);
         }
         self.future.clear();
     }
 
-    pub fn undo(&mut self, current: &Layout) -> Option<Layout> {
-        let previous = self.past.pop()?;
-        self.future.push(current.clone());
-        Some(previous)
+    /// Record `before` as the state a change replaced.
+    pub fn record(&mut self, before: Layout) {
+        self.push(Step::Layout(before));
     }
 
-    pub fn redo(&mut self, current: &Layout) -> Option<Layout> {
-        let next = self.future.pop()?;
-        self.past.push(current.clone());
-        Some(next)
+    /// Record an action done outside the layout.
+    pub fn record_action(&mut self, action: Action) {
+        self.push(Step::Action(action));
+    }
+
+    pub fn undo(&mut self, current: &Layout) -> Option<Undone> {
+        Some(match self.past.pop()? {
+            Step::Layout(previous) => {
+                self.future.push(Step::Layout(current.clone()));
+                Undone::Layout(previous)
+            }
+            Step::Action(action) => {
+                self.future.push(Step::Action(action.clone()));
+                Undone::Action(action)
+            }
+        })
+    }
+
+    pub fn redo(&mut self, current: &Layout) -> Option<Undone> {
+        Some(match self.future.pop()? {
+            Step::Layout(next) => {
+                self.past.push(Step::Layout(current.clone()));
+                Undone::Layout(next)
+            }
+            Step::Action(action) => {
+                self.past.push(Step::Action(action.clone()));
+                Undone::Action(action)
+            }
+        })
     }
 
     pub fn can_undo(&self) -> bool {
@@ -577,6 +634,33 @@ impl Default for History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actions_and_layouts_share_one_history() {
+        let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (u, r) = (ran.clone(), ran.clone());
+        let action = Action {
+            label: "Skipped".into(),
+            undo: std::rc::Rc::new(move || u.borrow_mut().push("undo")),
+            redo: std::rc::Rc::new(move || r.borrow_mut().push("redo")),
+        };
+        let mut history = History::new();
+        let first = Layout::empty();
+        history.record(first.clone());
+        history.record_action(action);
+        let current = Layout::empty();
+        match history.undo(&current) {
+            Some(Undone::Action(action)) => (action.undo)(),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(history.undo(&current), Some(Undone::Layout(_))));
+        assert!(matches!(history.redo(&current), Some(Undone::Layout(_))));
+        match history.redo(&current) {
+            Some(Undone::Action(action)) => (action.redo)(),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(*ran.borrow(), ["undo", "redo"]);
+    }
 
     #[test]
     fn split_keeps_source_and_focuses_new_empty_neighbour() {
@@ -679,9 +763,9 @@ mod tests {
         let before = layout.clone();
         history.record(layout.clone());
         layout.split(Axis::Vertical);
-        let undone = history.undo(&layout).unwrap();
+        let Some(Undone::Layout(undone)) = history.undo(&layout) else { panic!("a layout") };
         assert_eq!(undone, before);
-        let redone = history.redo(&undone).unwrap();
+        let Some(Undone::Layout(redone)) = history.redo(&undone) else { panic!("a layout") };
         assert_eq!(redone.len(), 4);
         assert!(history.undo(&redone).is_some());
         assert!(!history.can_undo());
@@ -730,7 +814,7 @@ mod tests {
         layout.set_focus(2);
         assert!(layout.remove_focused());
         assert_eq!(layout.follow(3), Follow::Any);
-        let restored = history.undo(&layout).unwrap();
+        let Some(Undone::Layout(restored)) = history.undo(&layout) else { panic!("a layout") };
         assert_eq!(restored.follow(3), Follow::Slot(2), "undo brings the pair back");
     }
 

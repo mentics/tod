@@ -1711,6 +1711,8 @@ pub(super) struct Panels {
     draft_log: Rc<RefCell<Vec<String>>>,
     /// The Shepherd's state, shared by its panels and Settings.
     shepherd: shepherd::Shared,
+    /// Where the user's own actions go so ⌘Z undoes them.
+    recorder: shepherd::Recorder,
     shepherds: Rc<RefCell<BTreeMap<Slot, shepherd::Shepherd>>>,
     /// The smoke test's board, and what it was asked to do.
     shepherd_fixture: Rc<RefCell<shepherd::Board>>,
@@ -1745,8 +1747,10 @@ impl Panels {
         if let Some(refresh) = data.refresh.borrow_mut().take() {
             saved.follow(refresh);
         }
+        let recorder: shepherd::Recorder = Default::default();
         Self {
-            shepherd: shepherd::Shared::new(saved.clone()),
+            shepherd: shepherd::Shared::new(saved.clone(), recorder.clone()),
+            recorder,
             shepherds: Default::default(),
             shepherd_fixture: Default::default(),
             shepherd_log: Default::default(),
@@ -1798,6 +1802,11 @@ impl Panels {
         self.set_drafts(draft::fixture(self.draft_log.clone()));
     }
 
+    /// Where the panels record the user's actions so ⌘Z undoes them.
+    pub fn set_recorder(&self, record: Rc<dyn Fn(crate::shell::layout::Action)>) {
+        *self.recorder.borrow_mut() = Some(record);
+    }
+
     /// How the Shepherd panel and Settings reach the data root.
     pub fn set_shepherd(&self, ops: shepherd::ShepherdOps) {
         self.shepherd.set_ops(ops);
@@ -1840,8 +1849,6 @@ impl Panels {
         let ch = |c: &str| Key::Character(c.into());
         let task: Arc<str> = self.saved.items.get().first().expect("an item").id.clone();
         *self.shepherd_fixture.borrow_mut() = shepherd::Board {
-            enabled: false,
-            paused: false,
             tasks: vec![shepherd::Held {
                 id: task.clone(),
                 group: shepherd::UP_NEXT.into(),
@@ -1850,6 +1857,13 @@ impl Panels {
                 attempts: 0,
                 first: false,
             }],
+            fixes: vec![shepherd::Fix {
+                summary: "Resume refused a stop at a round limit".into(),
+                status: "grouped".into(),
+                applied_ref: String::new(),
+                tasks: vec![task.clone()],
+            }],
+            ..shepherd::Board::default()
         };
         self.shepherd.reload();
         ui.prepare_frame();
@@ -1876,6 +1890,24 @@ impl Panels {
         press(ui, ch("l"));
         assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::UP_NEXT, "L gives it back");
         assert_eq!(self.shepherd_log.borrow().len(), 5, "{:?}", self.shepherd_log.borrow());
+        assert!(view.find(&id("shepherd-totals")).is_some(), "the run's totals are shown");
+        assert!(view.find(&id("shepherd-fixes")).is_some(), "the causes in tod are listed");
+        // ⌘Z undoes the give-back, then the leave.
+        let primary = Modifiers {
+            meta: cfg!(target_os = "macos"),
+            control: !cfg!(target_os = "macos"),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            ui.dispatch(InputEvent::KeyDown { key: ch("z"), modifiers: primary, repeat: false });
+            ui.dispatch(InputEvent::KeyUp { key: ch("z"), modifiers: primary });
+            ui.prepare_frame();
+        }
+        if self.recorder.borrow().is_some() {
+            let log = self.shepherd_log.borrow().clone();
+            assert_eq!(&log[5..], ["Leave(\"{task}\")".replace("{task}", &task), "GiveBack(\"{task}\")".replace("{task}", &task)], "{log:?}");
+            assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::UP_NEXT, "undone twice");
+        }
         *self.shepherd_fixture.borrow_mut() = shepherd::Board::default();
         self.shepherd_log.borrow_mut().clear();
         self.shepherd.reload();
@@ -1891,6 +1923,7 @@ impl Panels {
             self.saved.clone(),
             self.discuss.borrow().clone(),
             self.drafts.borrow().clone(),
+            self.recorder.clone(),
         );
         self.blockers.borrow_mut().insert(slot, made.clone());
         made
@@ -1927,6 +1960,21 @@ impl Panels {
         let queued = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
         assert!(queued.waiting.iter().all(|item| item.id.as_ref() != "check-focus"), "N skips it");
         assert!(queued.later.iter().any(|item| item.id.as_ref() == "check-focus"), "skipped for now");
+        if self.recorder.borrow().is_some() {
+            let primary = Modifiers {
+                meta: cfg!(target_os = "macos"),
+                control: !cfg!(target_os = "macos"),
+                ..Default::default()
+            };
+            let shifted = Modifiers { shift: true, ..primary };
+            for modifiers in [primary, shifted] {
+                ui.dispatch(InputEvent::KeyDown { key: Key::Character("z".into()), modifiers, repeat: false });
+                ui.dispatch(InputEvent::KeyUp { key: Key::Character("z".into()), modifiers });
+                ui.prepare_frame();
+                let skipped = panel.skipped_now().contains("check-focus");
+                assert_eq!(skipped, modifiers.shift, "⌘Z undoes the skip and ⌘⇧Z redoes it");
+            }
+        }
         press(ui, Key::ArrowDown);
         press(ui, Key::Character("2".into()));
         assert_eq!(self.saved.decisions.get()[0].answer, Some(1), "a number answers the decision");

@@ -1712,6 +1712,8 @@ fn mount(
         app.effects.borrow_mut().push(effect);
         let settings = panels.clone();
         shell.add_settings_section(Rc::new(move || settings.shepherd_settings()));
+        let record = shell.clone();
+        panels.set_recorder(Rc::new(move |action| record.record_action(action)));
     }
     app.attach_shell(&shell, cx);
     let open_search = app.clone();
