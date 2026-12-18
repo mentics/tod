@@ -9,12 +9,15 @@ mod link;
 mod link_handler;
 mod link_settings;
 mod lifecycle_editor;
+mod lifecycle_settings;
 #[cfg(feature = "live")]
 mod improvement_settings;
 #[cfg(feature = "live")]
 mod live;
 #[cfg(feature = "live")]
 mod workflow_assets;
+#[cfg(feature = "live")]
+mod workflow_proposals;
 mod saved;
 mod workflow_runs;
 mod workspace;
@@ -58,8 +61,6 @@ const RESULTS_HEIGHT: f32 = 300.;
 enum Surface {
     Workspace,
     Collections,
-    Lifecycle,
-    Workflows,
     WorkflowRun,
     #[cfg(feature = "live")]
     WorkflowActions,
@@ -76,6 +77,8 @@ struct App {
     lifecycle: lifecycle::Panel,
     workflow_editor: lifecycle_editor::Editor,
     workflow_runs: workflow_runs::Panel,
+    #[cfg(feature = "live")]
+    workflow_proposals: workflow_proposals::Panel,
     #[cfg(feature = "live")]
     workflow_assets: workflow_assets::Panel,
     link_settings: link_settings::Panel,
@@ -227,8 +230,6 @@ impl App {
         let first_collection: Rc<str> = first_collection.into();
         let panel_for = Rc::new(move |surface: Surface| match surface {
             Surface::Workspace => Some(shell::layout::Panel::Tasks),
-            Surface::Lifecycle => Some(shell::layout::Panel::Lifecycle),
-            Surface::Workflows => Some(shell::layout::Panel::Workflows),
             Surface::Collections if has_collection => Some(shell::layout::Panel::Collection(first_collection.to_string())),
             _ => None,
         });
@@ -260,8 +261,6 @@ impl App {
             last.replace(focused.clone());
             let wanted = match focused {
                 Some(shell::layout::Panel::Tasks) => Surface::Workspace,
-                Some(shell::layout::Panel::Lifecycle) => Surface::Lifecycle,
-                Some(shell::layout::Panel::Workflows) => Surface::Workflows,
                 Some(shell::layout::Panel::Collection(_)) if has_collection => Surface::Collections,
                 _ => return,
             };
@@ -349,8 +348,9 @@ impl App {
         self.focus_list();
     }
 
-    fn show_lifecycle(&self) {
-        if self.surface.get() == Surface::Lifecycle || self.lifecycle.busy.get() {
+    /// Load the Lifecycle settings page for the task in focus.
+    fn load_lifecycle(&self) {
+        if self.lifecycle.busy.get() {
             return;
         }
         #[cfg(feature = "live")]
@@ -378,7 +378,6 @@ impl App {
                 })
                 .map(|record| (id.to_owned(), record.item.title.clone()))
         });
-        self.surface.set(Surface::Lifecycle);
         #[cfg(feature = "live")]
         if let (Some(backend), Some((id, title))) = (&self.backend, snapshot.as_ref()) {
             self.lifecycle.open(lifecycle::Data {
@@ -417,8 +416,8 @@ impl App {
         self.lifecycle.open(data);
     }
 
-    fn show_workflows(&self) {
-        self.surface.set(Surface::Workflows);
+    /// Load the Workflows settings page: the library and the open draft.
+    fn load_workflows(&self) {
         self.workflow_event(lifecycle_editor::Event::Refresh);
     }
 
@@ -490,6 +489,40 @@ impl App {
     }
 
     #[cfg(feature = "live")]
+    #[cfg(feature = "live")]
+    fn workflow_proposals_command(&self, command: workflow_proposals::Command) {
+        let Some(backend) = &self.backend else {
+            self.workflow_proposals
+                .notice
+                .set("Open a live TOD data root to record proposals.".into());
+            return;
+        };
+        let panel = self.workflow_proposals.clone();
+        if panel.busy.get() {
+            return;
+        }
+        let workflow = self.workflow_editor.workflow_id();
+        panel.workflow.set(workflow.clone());
+        if workflow.is_empty() {
+            return;
+        }
+        panel.busy.set(true);
+        let task = backend.workflow_proposals(workflow, command);
+        self.tasks.spawn(async move {
+            let result = task.await;
+            panel.busy.set(false);
+            match result {
+                Ok(Ok(update)) => panel.accept(update.proposals, update.candidates, update.notice),
+                Ok(Err(error)) => {
+                    panel.notice.set(error);
+                }
+                Err(error) => {
+                    panel.notice.set(format!("Workflow proposals failed. {error}"));
+                }
+            }
+        });
+    }
+
     fn workflow_assets_command(&self, command: workflow_assets::Command) {
         let Some(backend) = &self.backend else { return };
         if self.workflow_assets.busy.get() {
@@ -1559,6 +1592,8 @@ fn mount(
         workflow_editor: lifecycle_editor::Editor::new(cx),
         workflow_runs: workflow_runs::Panel::new(cx),
         #[cfg(feature = "live")]
+        workflow_proposals: workflow_proposals::Panel::new(cx),
+        #[cfg(feature = "live")]
         workflow_assets: workflow_assets::Panel::new(cx),
         link_settings: link_settings::Panel::new(cx),
         #[cfg(feature = "live")]
@@ -1592,17 +1627,11 @@ fn mount(
     app.follow_workflow_run();
     app.workflow_editor
         .set_starter(tod_core::lifecycle::workflow::builtin::review_workflow());
-    let workflow_surface = app.surface.clone();
     let workflow_actions = app.clone();
-    let workflow_tab = app.clone();
-    let run_surface = app.surface.clone();
     let shortcut = app.clone();
     let search = app.clone();
     let context = app.clone();
     let message = app.workspace.clone();
-    let tasks_screen = app.surface.clone();
-    let lifecycle_screen = app.surface.clone();
-    let lifecycle_tab = app.clone();
     let page_surface = |app: &App, surface: Surface, view: View| {
         let active = app.surface.clone();
         view.reactive_style(move || surface_style(&active, surface))
@@ -1616,19 +1645,8 @@ fn mount(
         title: "Tasks".into(),
         body: shell::view::Body::Once(workspace_view(&app)),
     });
-    hosted.push(shell::view::Hosted {
-        panel: shell::layout::Panel::Lifecycle,
-        title: "Lifecycle".into(),
-        body: shell::view::Body::Once(app.lifecycle.view(&app)),
-    });
-    hosted.push(shell::view::Hosted {
-        panel: shell::layout::Panel::Workflows,
-        title: "Workflows".into(),
-        body: shell::view::Body::Once(app.workflow_editor.view(move |event| workflow_actions.workflow_event(event))),
-    });
     let workflow_run = page_surface(&app, Surface::WorkflowRun, app.workflow_runs.view(&app));
     pages = pages.child(workflow_run);
-    let _ = (&workflow_surface, &run_surface, &tasks_screen, &lifecycle_screen, &lifecycle_tab, &workflow_tab);
     #[cfg(feature = "live")]
     {
         let actions = app.clone();
@@ -1636,7 +1654,7 @@ fn mount(
         let assets = app.workflow_assets.view(
             move |action| actions.workflow_assets_command(action),
             move || {
-                back.surface.set(Surface::Workflows);
+                back.surface.set(Surface::Workspace);
             },
         );
         pages = pages.child(page_surface(&app, Surface::WorkflowActions, assets));
@@ -1866,6 +1884,7 @@ fn mount(
             }),
         });
     }
+    lifecycle_settings::register(&app, &shell, cx, workflow_actions);
     app.attach_shell(&shell, cx);
     let open_search = app.clone();
     let shell_view = shell.view(hosted, move || open_search.open(None, false));
@@ -2345,6 +2364,14 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     {
         // Settings › What a panel follows: Change, then the new keys.
         let shell = app.shell.borrow().clone().expect("shell attached");
+        // The lifecycle editor is a Settings page, not a panel type.
+        shell.show_settings_page(lifecycle_settings::WORKFLOWS);
+        ui.prepare_frame();
+        assert!(view.find("settings-page-workflows").is_some(), "Workflows is a Settings page");
+        shell.show_settings_page(lifecycle_settings::LIFECYCLE);
+        ui.prepare_frame();
+        assert!(view.find("settings-page-lifecycle").is_some(), "Lifecycle is a Settings page");
+        assert!(view.find("slot-lifecycle").is_none() && view.find("slot-workflows").is_none());
         let alt = Modifiers { alt: true, ..primary };
         shell.show_settings_page("Keyboard shortcuts");
         ui.prepare_frame();

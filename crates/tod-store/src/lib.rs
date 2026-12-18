@@ -103,6 +103,7 @@ mod workflow_user_move;
 pub mod workflow_actions;
 pub mod workflow_catalog;
 pub mod workflow_migration;
+pub mod workflow_proposals;
 
 /// Agent launch options and live traffic counters live in `tod-agent` (they
 /// describe how a session is started and how it is doing, not how it is

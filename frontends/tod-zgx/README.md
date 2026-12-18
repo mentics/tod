@@ -232,14 +232,16 @@ The bundled Luau chat view and design system come from Zeron (MIT). See
 
 ## Lifecycle
 
-Open **Lifecycle** from the window header. The diagram shows the Default
+**Settings › Process** holds **Workflows** (the editor below) and **Lifecycle** (the task in focus); neither is a Set Panel entry or a slot panel (`src/lifecycle_settings.rs`). Under the editor, **Improvement proposals** cite the lessons recorded against the open workflow, take a reason, replay the draft over a recorded run, and close when a revision is published (`tod_core::lifecycle::workflow::proposal`, machine-local `workflow_proposals`).
+
+Open **Lifecycle** in Settings. The diagram shows the Default
 lifecycle, including review and fix work and the paths that send a task back.
 Select a phase, gate, or return arrow to see its details beside the diagram.
 In a live workspace, the tab uses the task open in **Tasks**. If the task
 has **Lifecycle config** enabled, the inspector
 can save skills, model, and effort overrides for its agents.
 
-Open **Workflows** to build a draft, load **Review and fix**, or copy the
+Open **Workflows** in Settings to build a draft, load **Review and fix**, or copy the
 operator-driven **Default phases**. Default phases maps the existing phase order
 and shows rework and redesign as explicit routes. Most steps take operator
 confirmation. Its review gate reads the task checkout. Its merge and release

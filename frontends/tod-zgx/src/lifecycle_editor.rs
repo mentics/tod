@@ -111,6 +111,16 @@ impl Editor {
         }
     }
 
+    /// The id of the workflow the editor has open; empty until it is saved.
+    pub fn workflow_id(&self) -> String {
+        self.definition.with(|definition| definition.revision.id.clone())
+    }
+
+    /// The open workflow's id as a signal, to follow it changing.
+    pub fn workflow_signal(&self) -> Signal<Definition> {
+        self.definition.clone()
+    }
+
     pub fn open(&self, title: String, definition: Definition) {
         let preserve = self.definition.with(|current| {
             current.revision.id == definition.revision.id

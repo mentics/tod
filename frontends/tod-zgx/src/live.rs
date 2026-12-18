@@ -1463,6 +1463,12 @@ impl Backend {
     }
 }
 
+pub(crate) struct WorkflowProposalsResult {
+    pub proposals: Vec<tod_core::lifecycle::workflow::proposal::Proposal>,
+    pub candidates: Vec<tod_core::lifecycle::workflow::proposal::Candidate>,
+    pub notice: String,
+}
+
 pub(crate) struct WorkflowAssetsResult {
     pub library: Vec<tod_core::lifecycle::workflow::actions::PublishedAction>,
     pub history: Option<Vec<tod_core::lifecycle::workflow::actions::PublishedAction>>,
@@ -1470,6 +1476,46 @@ pub(crate) struct WorkflowAssetsResult {
 }
 
 impl Backend {
+    pub(crate) fn workflow_proposals(
+        &self,
+        workflow: String,
+        command: crate::workflow_proposals::Command,
+    ) -> tokio::task::JoinHandle<Result<WorkflowProposalsResult, String>> {
+        use crate::workflow_proposals::Command;
+        use tod_core::lifecycle::workflow::proposal;
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let operation = || -> Result<WorkflowProposalsResult, Box<dyn std::error::Error>> {
+                let (_opening, session) = access.open()?;
+                let fleet = &session.fleet;
+                let notice = match command {
+                    Command::Load => String::new(),
+                    Command::Propose { lessons, reason } => {
+                        proposal::propose(fleet, &workflow, &lessons, &reason, &[])?;
+                        "Proposal recorded against the open draft.".into()
+                    }
+                    Command::Replay(id) => {
+                        let summary = proposal::replay(fleet, &id, None)?;
+                        format!(
+                            "Replayed {} visit(s): {} changed, {} need fresh evidence, {} skipped.",
+                            summary.visits, summary.changed, summary.unknown, summary.skipped
+                        )
+                    }
+                    Command::Decline(id) => {
+                        proposal::decline(fleet, &id)?;
+                        "Proposal declined.".into()
+                    }
+                };
+                Ok(WorkflowProposalsResult {
+                    proposals: proposal::list(fleet, Some(&workflow))?,
+                    candidates: proposal::candidates(fleet, &workflow)?,
+                    notice,
+                })
+            };
+            operation().map_err(|error| format!("{error:#}"))
+        })
+    }
+
     pub(crate) fn workflow_assets(
         &self,
         command: crate::workflow_assets::Command,

@@ -17,6 +17,7 @@ pub mod actions;
 pub mod catalog;
 pub mod migration;
 pub mod native;
+pub mod proposal;
 pub mod retry;
 
 pub const FORMAT_VERSION: u32 = 1;
