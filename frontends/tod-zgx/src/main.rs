@@ -908,6 +908,12 @@ impl App {
     }
 
     fn open_chat(&self, id: &str) {
+        self.open_chat_at(id, None, None);
+    }
+
+    /// The conversation about `id`, at `session` when it has it, with `note`
+    /// saying why it was opened there.
+    fn open_chat_at(&self, id: &str, session: Option<uuid::Uuid>, note: Option<String>) {
         let Some(record) = self.workspace.with(|workspace| workspace.record(id).cloned()) else {
             self.workspace.update(|workspace| workspace.message = "This item is no longer available.".into());
             return;
@@ -919,6 +925,7 @@ impl App {
             key: id.into(),
             title: record.item.title,
             description: record.description,
+            session,
             ..Default::default()
         };
         #[cfg(feature = "live")]
@@ -933,7 +940,10 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok(Ok((context, previous))) => app.chat.open(context, previous),
+                    Ok(Ok((mut context, previous))) => {
+                        add_note(&mut context, note);
+                        app.chat.open(context, previous)
+                    }
                     Ok(Err(error)) => { app.workspace.update(|workspace| workspace.message = error); },
                     Err(error) => { app.workspace.update(|workspace| workspace.message = format!("Could not open chat. {error}")); },
                 }
@@ -945,6 +955,7 @@ impl App {
             Ok(cwd) => context.cwd = Some(cwd),
             Err(error) => context.note = Some(format!("Could not find the working directory. {error}")),
         }
+        add_note(&mut context, note);
         self.chat.open(context, #[cfg(feature = "live")] Vec::new());
     }
 
@@ -1693,6 +1704,44 @@ fn mount(
         });
         let discuss = app.clone();
         panels.set_discuss(Rc::new(move |id| discuss.open_chat(id)));
+        let follow = app.clone();
+        let follow_chat: Rc<dyn Fn(collection::improve::ChatLink)> = Rc::new(move |link| {
+            let session = match link.session.as_deref().map(uuid::Uuid::parse_str).transpose() {
+                Ok(session) => session,
+                Err(error) => {
+                    follow.workspace.update(|workspace| workspace.message = format!("That lesson's session id cannot be read. {error}"));
+                    return;
+                }
+            };
+            let note = match (link.turn, link.excerpt.trim()) {
+                (Some(turn), "") => Some(format!("A lesson was captured here at message {turn}.")),
+                (Some(turn), excerpt) => Some(format!("A lesson was captured here at message {turn}, after: \u{201c}{excerpt}\u{201d}")),
+                (None, _) => None,
+            };
+            follow.open_chat_at(&link.item, session, note);
+        });
+        match app.backend.clone() {
+            Some(backend) => {
+                let (detail, act, capture, analyze, watch, commit) =
+                    (backend.clone(), backend.clone(), backend.clone(), backend.clone(), backend.clone(), backend.clone());
+                let for_chat = backend.clone();
+                let capture_for_chat: chat::ChatImprove =
+                    Rc::new(move |c| collection::draft::joined(for_chat.improvement_capture(c)));
+                app.chat.set_improve(capture_for_chat);
+                panels.set_improvement(
+                    collection::improve::Ops {
+                        detail: Rc::new(move |id| collection::draft::joined(detail.improvement_detail(id))),
+                        act: Rc::new(move |action| collection::draft::joined(act.improvement_act(action))),
+                        capture: Rc::new(move |c| collection::draft::joined(capture.improvement_capture(c))),
+                        analyze: Rc::new(move |a| collection::draft::joined(analyze.improvement_analyze(a))),
+                        watch: Rc::new(move |w| collection::draft::joined(watch.improvement_watch(w))),
+                        commit: Rc::new(move |node, sha| collection::draft::joined(commit.improvement_commit(node, sha))),
+                    },
+                    follow_chat,
+                );
+            }
+            None => panels.use_fixture_improvement(),
+        }
         match app.backend.clone() {
             Some(backend) => {
                 let (load, ready, back) = (backend.clone(), backend.clone(), backend);
@@ -2368,6 +2417,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.collections.as_ref().expect("collections").open_item("check-focus");
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_decision(ui, view, 1);
+    app.collections.as_ref().unwrap().smoke_improvement(ui, view, 0, 1);
     {
         // Resolve blockers in the second inspector's slot, then back.
         let shell = app.shell.borrow().clone().expect("shell attached");
@@ -2445,5 +2495,15 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "After", "nothing changes during a save");
         app.lifecycle.busy.set(false);
         app.lifecycle.open(lifecycle::Data::default());
+    }
+}
+
+/// Say why a conversation was opened where it was, above its other notes.
+fn add_note(context: &mut chat::Context, note: Option<String>) {
+    if let Some(note) = note {
+        context.note = Some(match context.note.take() {
+            Some(old) => format!("{note}\n{old}"),
+            None => note,
+        });
     }
 }

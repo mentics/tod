@@ -118,8 +118,21 @@ pub fn open(backend: &crate::live::Backend, root: &std::path::Path) -> Result<Sa
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_shipped_collections_are_all_items_decisions_and_stalled() {
+    fn the_shipped_collections_are_the_task_ones_then_self_improvement() {
         let ids: Vec<String> = super::shipped_collections().collections.into_iter().map(|c| c.id).collect();
-        assert_eq!(ids, ["all-items", "needs-my-decision", "stalled"]);
+        assert_eq!(
+            ids,
+            [
+                "all-items",
+                "needs-my-decision",
+                "stalled",
+                "new-lessons",
+                "lessons-by-status",
+                "patterns",
+                "applied-changes",
+                "analyses",
+                "metrics-and-alerts"
+            ]
+        );
     }
 }

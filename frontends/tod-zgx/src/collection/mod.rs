@@ -1,4 +1,5 @@
 mod blockers;
+pub(crate) mod improve;
 pub(crate) mod shepherd;
 mod completion;
 pub(crate) mod draft;
@@ -120,6 +121,10 @@ struct SavedCollection {
     panels: RefCell<BTreeMap<Slot, Signal<Panel>>>,
     /// Opens a conversation about an item (`Discuss`), once the shell gives it.
     discuss: RefCell<Option<Rc<dyn Fn(&str)>>>,
+    /// What the data root does for self-improvement, and how a line that names
+    /// a conversation opens it (`improve`).
+    improve: RefCell<Option<Rc<improve::Ops>>>,
+    follow_chat: RefCell<Option<Rc<dyn Fn(improve::ChatLink)>>>,
     runtime: Runtime,
 }
 
@@ -1380,6 +1385,7 @@ fn collection_title(collection: Collection) -> View {
     let header_focus = collection.focus.clone();
     let count = collection.clone();
     let editable = collection.saved.writer.is_some();
+    let analyze = collection.clone();
     if editable {
         row()
             .gap(8.)
@@ -1426,6 +1432,7 @@ fn collection_title(collection: Collection) -> View {
                 .text_size(12.),
             )
             .child(div().grow())
+            .child(improve::analyze_button(&analyze))
     } else {
         row()
             .gap(8.)
@@ -1933,6 +1940,8 @@ fn inspect_item(
             );
         }
     }
+    // Self-improvement: the evidence behind an improvement item, and Improve this.
+    body = body.child(improve::inspector(slot, saved, &item));
     // The item's actions (`Inspector`): talk to an agent about it.
     if let Some(discuss) = saved.discuss_hook() {
         let target = item.id.to_string();
@@ -2067,6 +2076,8 @@ pub(super) struct Panels {
     drafts: Rc<RefCell<Option<draft::Drafts>>>,
     /// What the smoke test's drafts were asked to do.
     draft_log: Rc<RefCell<Vec<String>>>,
+    /// What the smoke test's improvement ops were asked to do.
+    improve_log: Rc<RefCell<Vec<String>>>,
     /// The Shepherd's state, shared by its panels and Settings.
     shepherd: shepherd::Shared,
     /// Where the user's own actions go so ⌘Z undoes them.
@@ -2105,6 +2116,8 @@ impl Panels {
             pick_source: Default::default(),
             panels: RefCell::new(BTreeMap::new()),
             discuss: Default::default(),
+            improve: Default::default(),
+            follow_chat: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
         if let Some(refresh) = data.refresh.borrow_mut().take() {
@@ -2128,6 +2141,7 @@ impl Panels {
             discuss: Default::default(),
             drafts: Default::default(),
             draft_log: Default::default(),
+            improve_log: Default::default(),
         }
     }
 
@@ -2160,6 +2174,18 @@ impl Panels {
     pub fn set_discuss(&self, discuss: Rc<dyn Fn(&str)>) {
         *self.saved.discuss.borrow_mut() = Some(discuss.clone());
         *self.discuss.borrow_mut() = Some(discuss);
+    }
+
+    /// How self-improvement reaches the data root, and what following a line to
+    /// a conversation does.
+    pub(crate) fn set_improvement(&self, ops: improve::Ops, follow: Rc<dyn Fn(improve::ChatLink)>) {
+        *self.saved.improve.borrow_mut() = Some(Rc::new(ops));
+        *self.saved.follow_chat.borrow_mut() = Some(follow);
+    }
+
+    /// Ops that only record what they are asked, for the smoke test.
+    pub fn use_fixture_improvement(&self) {
+        self.set_improvement(improve::fixture(self.improve_log.clone()), Rc::new(|_| {}));
     }
 
     /// How Resolve blockers marks drafts ready and sends them back.
@@ -2753,6 +2779,81 @@ impl Panels {
         assert_eq!(answer(), Some(0), "number key answers the open decision");
         // Leave it open for the next run of the demo.
         all.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
+    }
+
+    /// Smoke check for self-improvement: a lesson item shows its evidence from
+    /// the ops, a link follows to the record, an action asks the ops, Improve
+    /// this opens a lesson editor (and refuses an empty one), and the
+    /// collection's Analyze asks for an analysis of what it shows.
+    pub fn smoke_improvement(
+        &self,
+        ui: &mut zgx::widgets::Ui,
+        view: &ViewHandle,
+        collection: crate::shell::layout::SlotId,
+        inspector: crate::shell::layout::SlotId,
+    ) {
+        let (pane, slot) = (Slot(collection), Slot(inspector));
+        let lesson = "lesson:00000000-0000-0000-0000-000000000000";
+        self.saved.items.update(|items| {
+            let mut all = items.to_vec();
+            all.push(Item {
+                id: lesson.into(),
+                name: "The brief was long".into(),
+                kind: "Lesson",
+                status: "New",
+                phase: "".into(),
+                tags: Arc::from(["user".to_string()]),
+                cost: None,
+                parent: None,
+                detail: Some("The brief was long".into()),
+            });
+            *items = all.into();
+        });
+        let click = |ui: &mut zgx::widgets::Ui, name: String| {
+            ui.prepare_frame();
+            let node = view.find(&name).unwrap_or_else(|| panic!("missing {name}"));
+            let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{name} is hidden"));
+            let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+            let button = PointerButton::Primary;
+            ui.dispatch(InputEvent::PointerDown { x, y, button });
+            ui.dispatch(InputEvent::PointerUp { x, y, button });
+            ui.prepare_frame();
+        };
+        self.open_item(lesson);
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("improve-link-0")).is_some(), "a lesson shows its evidence as a link");
+        assert!(view.find(&slot.id("improve-action-0")).is_some(), "a lesson can be declined");
+        click(ui, slot.id("improve-action-0"));
+        assert!(self.improve_log.borrow().iter().any(|l| l == "act Decline this lesson"), "Decline asks the ops");
+        click(ui, slot.id("improve-this"));
+        assert!(view.find(&slot.id("improve-text")).is_some(), "Improve this opens the lesson editor");
+        let press = |ui: &mut zgx::widgets::Ui, key: Key| {
+            ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers: Modifiers::default(), repeat: false });
+            ui.dispatch(InputEvent::KeyUp { key, modifiers: Modifiers::default() });
+            ui.prepare_frame();
+        };
+        assert!(view.find(&slot.id("improve-save")).is_some());
+        press(ui, Key::Enter);
+        assert!(view.find(&slot.id("improve-notice")).is_some(), "an empty lesson is refused with a reason");
+        assert!(!self.improve_log.borrow().iter().any(|l| l.starts_with("capture")), "nothing was recorded");
+        press(ui, Key::Escape);
+        assert!(view.find(&slot.id("improve-text")).is_none(), "Escape closes the editor");
+        click(ui, slot.id("improve-link-0"));
+        ui.prepare_frame();
+        assert!(view.find(&pane.id("analyze")).is_some(), "the collection's title bar has Analyze");
+        let target = self.pane(pane);
+        let result = self.saved.runtime.signal(None);
+        let ops = self.saved.improve.borrow().clone().expect("ops");
+        improve::analyze(&target, &ops, &result);
+        assert!(
+            self.improve_log.borrow().iter().any(|l| l.starts_with("analyze ")),
+            "Analyze asks for an analysis of the marked rows, else the view: {:?}",
+            self.improve_log.borrow()
+        );
+        assert_eq!(result.get(), Some(Ok("analysis:fixture".to_string())), "the finished analysis can be opened");
+        self.saved.items.update(|items| {
+            *items = items.iter().filter(|item| item.id.as_ref() != lesson).cloned().collect::<Vec<_>>().into();
+        });
     }
 
     /// The collection pane in `slot`, with the panel's keys and F1 help.

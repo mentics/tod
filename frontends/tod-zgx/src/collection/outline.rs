@@ -78,6 +78,8 @@ impl OutlinePanel {
             writer: None,
             panels: RefCell::new([(Slot(0), panel.clone())].into()),
             discuss: Default::default(),
+            improve: Default::default(),
+            follow_chat: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
         Self {

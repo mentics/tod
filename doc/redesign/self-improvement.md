@@ -21,3 +21,7 @@ Start with measures such as throughput and its rate of change, cycle time, rewor
 **Acceptance** — Link a proposed agent rule change to a metric, compare before and after deployment, and open a threshold alert to inspect the tasks or sessions behind it.
 
 Existing sources include [lessons and measures](../ui/self-improvement.md), [process reviews](../lifecycle/self-improvement.md), and [journey events](../journeys/spec.md).
+
+## What is built in the ZGX app
+
+The five improvement kinds are collection items and use the inspector, conversation and collection panels only (no new panel type). Evidence lines link to the task, request, session, pattern, run, commit or change they came from. Analyses and metrics are kept machine-local (`tod_store::improvement_local`). Alerts are items in a collection, never an attention queue. **Open or not built:** an improvement task created from a finding; scheduled analyses run only while the app is open; the conversation link reopens the session and names the message but does not scroll to it; agent cost excludes turns with no known price.

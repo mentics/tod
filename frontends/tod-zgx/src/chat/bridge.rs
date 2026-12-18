@@ -873,6 +873,14 @@ impl Chat {
         self.state.borrow().running
     }
 
+    /// Where a lesson written now is about: the message count, and the words of
+    /// the latest reply from the agent (empty when it has not answered).
+    pub(super) fn capture_point(&self) -> (usize, String) {
+        let state = self.state.borrow();
+        let reply = state.messages.iter().rev().find(|m| !m.user).map(|m| m.text.clone()).unwrap_or_default();
+        (state.messages.len(), reply)
+    }
+
     /// Whether the open conversation has any message yet.
     pub(super) fn has_messages(&self) -> bool {
         !self.state.borrow().messages.is_empty()

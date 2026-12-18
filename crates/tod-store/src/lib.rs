@@ -77,6 +77,10 @@ pub mod improvement_changes;
 pub mod improvement_cases;
 pub mod replay_guard;
 pub mod saved_views;
+pub mod improvement_local;
+
+/// The SQLite binding the store's reads are written against, for callers that name a connection.
+pub use rusqlite;
 pub mod shepherd;
 pub mod shepherd_sessions;
 pub mod egregious;

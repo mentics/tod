@@ -96,6 +96,16 @@ pub fn status_glyph(status: &str) -> Option<(&'static str, fn(&crate::theme::Tok
         "Not started" => ("minus", |t| t.text_tertiary),
         "Paused" => ("bell", |t| t.status_waiting),
         "Deferred" => ("calendar", |t| t.status_waiting),
+        // Self-improvement items.
+        "New" | "Open" => ("star", |t| t.status_plan),
+        "Grouped" => ("folder-with-files", |t| t.status_waiting),
+        "Applied" | "Addressed" => ("git-commit", |t| t.status_done),
+        "Declined" | "Closed" => ("close-circle", |t| t.text_tertiary),
+        "Resolved" | "Confirmed" => ("check-circle", |t| t.status_done),
+        "No effect" => ("minus", |t| t.text_tertiary),
+        "Regressed" => ("danger-triangle", |t| t.status_failed),
+        "Watching" => ("eye", |t| t.status_waiting),
+        "Alert" => ("bell", |t| t.status_failed),
         _ => return None,
     };
     Some(found)
@@ -109,6 +119,11 @@ pub fn kind_glyph(kind: &str) -> &'static str {
         "Constraint" => "shield-check",
         "Component" => "widget",
         "Lesson" => "lightbulb-minimalistic",
+        "Pattern" => "folder-with-files",
+        "Change" => "git-commit",
+        "Analysis" => "magnifer",
+        "Metric" => "tuning",
+        "Alert" => "bell",
         _ => "document",
     }
 }
