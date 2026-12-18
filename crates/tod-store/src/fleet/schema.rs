@@ -1322,6 +1322,9 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch(crate::saved_views::CREATE_TABLES)?;
     // Workflow improvement proposals: machine-local, no schema version.
     conn.execute_batch(crate::workflow_proposals::CREATE_TABLES)?;
+    // Typed links between items, relationship types and tag effects:
+    // machine-local, no schema version, links journaled (`crate::relationships`).
+    crate::relationships::ensure(conn)?;
     // The user's deferrals of nodes: machine-local, not synced, journaled.
     conn.execute_batch(crate::deferrals::CREATE_TABLE)?;
     conn.execute_batch(&crate::journey_changes::deferrals_triggers_sql())?;

@@ -2184,6 +2184,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         })
                     }),
                 )?
+                .with_inspector(Rc::new(backend.clone()))
                 .following(collection::Refresh {
                     events: backend.changes(),
                     load: {
@@ -2688,6 +2689,11 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.collections.as_ref().expect("collections").open_item("check-focus");
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_decision(ui, view, 1);
+    app.collections.as_ref().expect("collections").open_item("collection-panel");
+    ui.prepare_frame();
+    app.collections.as_ref().unwrap().smoke_inspector(ui, view, 1);
+    app.collections.as_ref().expect("collections").open_item("check-focus");
+    ui.prepare_frame();
     {
         // Resolve blockers in the second inspector's slot, then back.
         let shell = app.shell.borrow().clone().expect("shell attached");

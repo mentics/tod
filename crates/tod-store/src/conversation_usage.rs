@@ -281,6 +281,33 @@ pub fn node_cost_since(conn: &Connection, node: Uuid, since_ms: i64) -> Result<S
     Ok(spent)
 }
 
+/// What every node's own conversations cost, in one query. A node with no
+/// recorded turn is not in the map.
+pub fn costs_by_node(conn: &Connection) -> Result<std::collections::HashMap<Uuid, Spent>> {
+    let sql = format!(
+        "SELECT COALESCE(c.focus_node_id, c.focus_id), u.model, {SUMS} FROM conversation_usage u
+         JOIN conversations c ON c.id = u.conversation_id
+         WHERE COALESCE(c.focus_node_id, c.focus_id) IS NOT NULL
+         GROUP BY COALESCE(c.focus_node_id, c.focus_id), u.model"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |r| {
+        let node: Vec<u8> = r.get(0)?;
+        Ok((blob_to_uuid_sql(&node)?, r.get::<_, Option<String>>(1)?, totals_from(r, 2)?))
+    })?;
+    let mut out = std::collections::HashMap::<Uuid, Spent>::new();
+    for row in rows {
+        let (node, model, totals) = row?;
+        let spent = out.entry(node).or_default();
+        spent.turns += totals.turns;
+        match tod_agent::price(&totals.counts, model.as_deref()).map(|c| c.micros) {
+            Some(m) => spent.micros += m,
+            None => spent.unpriced_turns += totals.turns,
+        }
+    }
+    Ok(out)
+}
+
 /// What one conversation cost.
 pub fn conversation_cost(conn: &Connection, conversation: Uuid) -> Result<Spent> {
     spent_by_model(conn, "c.id = ?1", uuid_to_blob(conversation))

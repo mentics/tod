@@ -3,6 +3,8 @@ pub(crate) mod shepherd;
 mod completion;
 pub(crate) mod draft;
 pub(super) mod decision;
+mod inspect_more;
+pub(crate) use inspect_more::{InspectorStore, Job, LinkRequest, Taxonomy};
 mod inspector;
 #[cfg(feature = "live")]
 mod model;
@@ -149,6 +151,8 @@ struct SavedCollection {
     panels: RefCell<BTreeMap<Slot, Signal<Panel>>>,
     /// Opens a conversation about an item (`Discuss`), once the shell gives it.
     discuss: RefCell<Option<Rc<dyn Fn(&str)>>>,
+    /// What the inspector adds: typed relationships, tag editing, history.
+    extras: Rc<inspect_more::Extras>,
     runtime: Runtime,
 }
 
@@ -260,6 +264,13 @@ impl SavedCollection {
         self.config_of(&id)
     }
 
+    /// The rows `config` makes of every item, the typed links between them
+    /// known to a Relationship criterion.
+    fn rows(&self, config: &Config, collapsed: &BTreeSet<RowKey>) -> Vec<Row> {
+        let taxonomy = self.extras.taxonomy.get();
+        model::rows_in(&self.items.get(), &taxonomy.links, config, collapsed)
+    }
+
     fn discuss_hook(&self) -> Option<Rc<dyn Fn(&str)>> {
         self.discuss.borrow().clone()
     }
@@ -288,6 +299,8 @@ impl SavedCollection {
             *current = decisions;
         });
         self.items.update(|current| *current = items.clone());
+        // Links, tag effects and histories may have changed with the data.
+        self.extras.refresh();
     }
 
     fn panes(&self) -> Vec<Signal<Panel>> {
@@ -455,14 +468,14 @@ impl Collection {
             return Vec::new();
         }
         let config = self.config();
-        self.panel.with(|panel| model::rows(&self.items(), &config, &panel.collapsed))
+        self.panel.with(|panel| self.saved.rows(&config, &panel.collapsed))
     }
 
     fn total(&self) -> usize {
         match &self.outline {
             Some(outline) => outline.with(|rows| rows.len()),
             None if self.missing_config().is_some() && self.saved.writer.is_some() => 0,
-            None => model::rows(&self.items(), &self.config(), &BTreeSet::new())
+            None => self.saved.rows(&self.config(), &BTreeSet::new())
                 .iter()
                 .filter(|row| row.item.is_some())
                 .count(),
@@ -587,7 +600,7 @@ impl Collection {
             };
             self.write(writer(ConfigWrite::Put(config.clone())));
         }
-        let visible: BTreeSet<_> = model::rows(&self.items(), &config, &BTreeSet::new())
+        let visible: BTreeSet<_> = self.saved.rows(&config, &BTreeSet::new())
             .into_iter()
             .map(|row| row.key)
             .collect();
@@ -611,8 +624,8 @@ impl Collection {
                         panel.chip = remap_chip(panel.chip, &previous, &config);
                     }
                     panel.marked.retain(|key| visible.contains(key));
-                    let old_rows = model::rows(&self.items(), &previous, &panel.collapsed);
-                    let rows = model::rows(&self.items(), &config, &panel.collapsed);
+                    let old_rows = self.saved.rows(&previous, &panel.collapsed);
+                    let rows = self.saved.rows(&config, &panel.collapsed);
                     if old_rows != rows {
                         panel.range = None;
                     }
@@ -2615,110 +2628,21 @@ fn inspect_item(
         );
     }
     detail_scroll.set(0.);
-    let facts = inspector::facts(&item, &saved.items.get());
     use zgx::theme::tok;
-    // Section headings in capitals (`Inspector`: EFFECTIVE OBLIGATIONS, ACTIVITY).
-    let label = |text_: &str| {
-        text(text_.to_uppercase())
-            .text_size(10.)
-            .font_weight(500)
-            .text_color(tok::TEXT_TERTIARY)
-            .mt(10.)
-            .mb(2.)
-    };
-    let pair = |name: &str, value: View| {
-        row()
-            .w_full()
-            .gap(8.)
-            .items_start()
-            .min_h(22.)
-            .child(text(name.to_string()).w(96.).shrink_0().text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
-            .child(value.grow().min_w(0.))
-    };
     let mut body = column().w_full().gap(2.);
     if let Some(card) = decision_card(slot, saved, &item.id, true) {
         body = body.child(card.mb(4.));
     }
-    for (name, value) in facts.fields {
-        // Tags are chips, as in the rows' chip strip.
-        let value_view = if name == "Tags" {
-            let mut chips = row().flex_wrap().gap(4.);
-            for tag in value.split(", ").filter(|tag| !tag.is_empty()) {
-                chips = chips.child(
-                    text(tag.to_string())
-                        .px(6.)
-                        .h(18.)
-                        .rounded(4.)
-                        .bg(tok::HOVER)
-                        .text_size(crate::theme::TEXT_XS)
-                        .text_color(tok::TEXT_SECONDARY),
-                );
-            }
-            chips
-        } else {
-            text(value).text_wrap(true).text_size(crate::theme::TEXT_SM)
-        };
-        body = body.child(pair(name, value_view));
-    }
-    let mut previous = "";
-    for link in facts.links {
-        let shown = if link.label == previous { "" } else { link.label };
-        previous = link.label;
-        let open = saved.clone();
-        let target = link.target.clone();
-        body = body.child(pair(
-            shown,
-            button()
-                .id(slot.id(&format!("link-{}", link.target)))
-                .accessible_label(format!("{} {}", link.label, link.name))
-                .p(0.)
-                .min_h(0.)
-                .h(18.)
-                .justify_start()
-                .bg(rgba(0))
-                .hover(|style| style.bg(rgba(0)))
-                .child(text(link.name).text_wrap(true).text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT))
-                .on_click(move || open.select(slot, &target)),
-        ));
-    }
-    if !facts.obligations.is_empty() {
-        body = body.child(label("Effective obligations"));
-        for obligation in facts.obligations {
-            let mut sources = row().flex_wrap().gap(4.);
-            for source in &obligation.sources {
-                sources = sources.child(
-                    text(source.clone())
-                        .px(6.)
-                        .h(18.)
-                        .rounded(4.)
-                        .bg(tok::HOVER)
-                        .text_size(crate::theme::TEXT_XS)
-                        .text_color(tok::TEXT_SECONDARY),
-                );
-            }
-            body = body.child(
-                row()
-                    .w_full()
-                    .gap(8.)
-                    .py(3.)
-                    .items_start()
-                    .child(div().pt(2.).text_color(tok::TEXT_TERTIARY).child(crate::icons::icon("shield-check", 13.)))
-                    .child(
-                        column()
-                            .grow()
-                            .min_w(0.)
-                            .gap(3.)
-                            .child(
-                                text(format!("{}  {}", obligation.text, obligation.id))
-                                    .w_full()
-                                    .text_wrap(true)
-                                    .text_size(crate::theme::TEXT_SM),
-                            )
-                            .child(sources),
-                    ),
-            );
-        }
-    }
+    // Each section is a region of its own, so a form being typed in is not
+    // rebuilt when something else loads (`inspect_more`).
+    body = body
+        .child(inspect_more::fields(slot, saved, item.clone()))
+        .child(inspect_more::tags_section(slot, saved, item.clone()))
+        .child(inspect_more::links_section(slot, saved, item.clone()))
+        .child(inspect_more::link_section(slot, saved, item.clone()))
+        .child(inspect_more::obligations_section(slot, saved, item.clone()))
+        .child(inspect_more::activity_section(slot, saved, item.clone()));
+    let label = inspect_more::label;
     // The item's actions (`Inspector`): talk to an agent about it.
     if let Some(discuss) = saved.discuss_hook() {
         let target = item.id.to_string();
@@ -2790,6 +2714,8 @@ pub(super) struct Data {
     decisions: Vec<decision::Decision>,
     answerer: Option<Answerer>,
     refresh: RefCell<Option<Refresh>>,
+    /// Where the inspector's relationships, tag effects and history are kept.
+    inspector: Option<Rc<dyn inspect_more::InspectorStore>>,
 }
 
 impl Data {
@@ -2811,7 +2737,14 @@ impl Data {
             decisions,
             answerer: Some(answerer),
             refresh: RefCell::new(None),
+            inspector: None,
         })
+    }
+
+    /// Keep relationships, tag effects and history in `store`.
+    pub fn with_inspector(mut self, store: Rc<dyn inspect_more::InspectorStore>) -> Self {
+        self.inspector = Some(store);
+        self
     }
 
     /// Keep the collection current as the data root changes.
@@ -2852,6 +2785,7 @@ impl Data {
             decisions: decision::fixtures(),
             answerer: None,
             refresh: RefCell::new(None),
+            inspector: Some(inspect_more::fixture_store()),
         })
     }
 }
@@ -2920,6 +2854,7 @@ impl Panels {
             pick_source: Default::default(),
             panels: RefCell::new(BTreeMap::new()),
             discuss: Default::default(),
+            extras: inspect_more::Extras::new(&cx.ui.runtime, cx.tasks.clone(), data.inspector.clone()),
             runtime: cx.ui.runtime.clone(),
         });
         if let Some(refresh) = data.refresh.borrow_mut().take() {
@@ -3489,6 +3424,16 @@ impl Panels {
                     return;
                 }
                 let Some(item) = key_shown() else { return };
+                let found = key_saved.items.with(|items| items.iter().find(|held| held.id.as_ref() == item).cloned());
+                if key_saved.extras.forms_open() {
+                    return;
+                }
+                if let Some(found) = found
+                    && key_saved.extras.shortcut(value, &found)
+                {
+                    event.prevent_default();
+                    return;
+                }
                 let all = key_saved.decisions.get();
                 let Some(open) = decision::for_item(&all, &item).into_iter().find(|d| d.answer.is_none()) else {
                     return;
@@ -3582,6 +3527,63 @@ impl Panels {
         assert_eq!(answer(), Some(0), "number key answers the open decision");
         // Leave it open for the next run of the demo.
         all.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
+    }
+
+    /// Smoke check for the inspector's tags and relationships in `slot`, which
+    /// must already show Collection panel: Edit tags previews the obligations a
+    /// change removes before it is applied, and Link… asks for the reverse
+    /// label of a relationship that does not exist yet. Nothing is saved.
+    pub fn smoke_inspector(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
+        let slot = Slot(slot);
+        let extras = self.saved.extras.clone();
+        let click = |ui: &mut zgx::widgets::Ui, name: &str| {
+            ui.prepare_frame();
+            let node = view.find(&slot.id(name)).unwrap_or_else(|| panic!("missing {name}"));
+            let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{name} is hidden"));
+            let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+            let button = PointerButton::Primary;
+            ui.dispatch(InputEvent::PointerDown { x, y, button });
+            ui.dispatch(InputEvent::PointerUp { x, y, button });
+            ui.prepare_frame();
+        };
+        ui.prepare_frame();
+        // Tags: Edit opens the editor; taking Keyboard-first off removes its constraint.
+        click(ui, "tags-edit");
+        assert!(view.find(&slot.id("tags-input")).is_some(), "Edit opens the tag editor");
+        assert_eq!(extras.tags_text.get(), "Design, Keyboard-first");
+        assert!(view.find(&slot.id("tags-preview-none")).is_some(), "the unchanged tags change nothing");
+        extras.tags_text.set("Design".into());
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("tags-preview-0")).is_some(), "the preview names what the change removes");
+        assert!(view.find(&slot.id("tags-preview-reaches")).is_some(), "and the work that exercises the item");
+        click(ui, "tags-cancel");
+        assert!(view.find(&slot.id("tags-input")).is_none(), "Cancel closes the editor");
+        assert_eq!(extras.editing_tags.get(), None);
+        // Link…: an unknown relationship asks for its reverse label.
+        // The button may be below the fold of a small window: the L key does the same.
+        assert!(view.find(&slot.id("link-start")).is_some(), "the inspector offers Link…");
+        let shown = self.saved.items.get().iter().find(|item| item.id.as_ref() == "collection-panel").cloned().unwrap();
+        assert!(extras.shortcut("l", &shown), "L opens the link form");
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("link-label")).is_some(), "Link… opens the form");
+        assert!(view.find(&slot.id("link-types")).is_some(), "it lists the existing relationships");
+        extras.link_label.set("Exercised by".into());
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("link-known")).is_some(), "a known relationship reads both ways");
+        assert!(view.find(&slot.id("link-reverse")).is_none());
+        extras.link_label.set("Shares interaction with".into());
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("link-reverse")).is_some(), "a new relationship asks for its reverse label");
+        let key = Key::Escape;
+        ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers: Modifiers::default(), repeat: false });
+        ui.dispatch(InputEvent::KeyUp { key, modifiers: Modifiers::default() });
+        ui.prepare_frame();
+        // Escape only closes the form when focus is inside it; close it otherwise.
+        if extras.linking.get().is_some() {
+            extras.linking.set(None);
+            ui.prepare_frame();
+        }
+        assert!(view.find(&slot.id("link-form")).is_none(), "the form closes");
     }
 
     /// The collection pane in `slot`, with the panel's keys and F1 help.

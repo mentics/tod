@@ -30,7 +30,7 @@ see `tod-cli batch --help`.
 Only some nouns are documented below. All of them:
 
 `node` `obligations` `plan` `content` `context` `capabilities` `changeset` `tests`
-`review` `guidance` `suggest` `pr` `verdicts` `incoming` `learn` `lifecycle` `secrets` `environment` `decisions` `triage` `phase`
+`review` `guidance` `suggest` `relationships` `pr` `verdicts` `incoming` `learn` `lifecycle` `secrets` `environment` `decisions` `triage` `phase`
 `wait` `batch` `visual-design` `journey` `skills` `lessons` `shepherd` `improve` `collections` `views`
 
 For a noun's commands and rules run `tod-cli <noun> --help`; to find a command

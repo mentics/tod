@@ -4,7 +4,10 @@
 //! source (`tod_core::shepherd`) all read items from here, so a collection
 //! selects the same tasks wherever it is used.
 
+pub mod detail;
+pub mod links;
 pub mod model;
+pub mod tags;
 
 use std::{collections::{BTreeSet, HashMap}, sync::Arc};
 
@@ -50,6 +53,7 @@ pub fn status_of(standing: &NodeStanding) -> &'static str {
 pub fn items_of(conn: &Connection, standings: &HashMap<Uuid, NodeStanding>) -> Result<Vec<Item>> {
     let mut items = Vec::new();
     let mut seen = BTreeSet::new();
+    let costs = tod_store::conversation_usage::costs_by_node(conn)?;
     for list in ListRepo::new(conn).list_all()? {
         let list_id: Arc<str> = list.id.to_string().into();
         items.push(outline_item(&list_id, &list.title, &list.slug));
@@ -64,10 +68,21 @@ pub fn items_of(conn: &Connection, standings: &HashMap<Uuid, NodeStanding>) -> R
             if let Some(standing) = standings.get(&row.node.id) {
                 item.status = status_of(standing);
             }
+            item.cost = costs.get(&row.node.id).and_then(cost_of);
             items.push(item);
         }
     }
     Ok(items)
+}
+
+/// An item's agent cost in whole dollars (rounded), from what its sessions
+/// spent at list prices. `None` when nothing was recorded or no recorded turn
+/// could be priced: the cost is left blank, never guessed.
+pub fn cost_of(spent: &tod_store::conversation_usage::Spent) -> Option<u32> {
+    if spent.is_empty() || spent.unpriced_turns == spent.turns {
+        return None;
+    }
+    Some(u32::try_from((spent.micros + 500_000) / 1_000_000).unwrap_or(u32::MAX))
 }
 
 /// The item type a node is listed as.
@@ -118,7 +133,13 @@ pub fn outline_item(id: &str, title: &str, slug: &str) -> Item {
 
 /// The ids of the items `config` selects (its filters; arrangement aside).
 pub fn selected(items: &[Item], config: &Config) -> BTreeSet<Arc<str>> {
-    model::rows(items, config, &BTreeSet::new())
+    selected_in(items, &links::Links::default(), config)
+}
+
+/// The same, with the typed links between the items known, for a
+/// **Relationship** criterion.
+pub fn selected_in(items: &[Item], links: &links::Links, config: &Config) -> BTreeSet<Arc<str>> {
+    model::rows_in(items, links, config, &BTreeSet::new())
         .into_iter()
         .filter_map(|row| row.item.map(|item| item.id))
         .collect()

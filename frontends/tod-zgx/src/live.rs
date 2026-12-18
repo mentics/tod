@@ -1616,3 +1616,144 @@ impl Backend {
     }
 }
 
+
+/// The inspector's relationships, tag effects, tags and history, in the data
+/// root. Every call runs on a blocking worker, never on the UI thread.
+impl crate::collection::InspectorStore for Backend {
+    fn taxonomy(&self) -> crate::collection::Job<crate::collection::Taxonomy> {
+        let access = self.access.clone();
+        let work = self.runtime.spawn_blocking(move || -> Result<_, String> {
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            session
+                .fleet
+                .read(|conn| {
+                    Ok(crate::collection::Taxonomy {
+                        links: tod_core::collection::links::Links::load(conn)?,
+                        effects: tod_store::relationships::tag_effects(conn)?,
+                    })
+                })
+                .map_err(|error| format!("{error:#}"))
+        });
+        job(work)
+    }
+
+    fn detail(&self, item: &str) -> crate::collection::Job<tod_core::collection::detail::Detail> {
+        let (access, item) = (self.access.clone(), item.to_string());
+        let work = self.runtime.spawn_blocking(move || -> Result<_, String> {
+            let node: uuid::Uuid = item.parse().map_err(|_| format!("{item} is not a node, so it has no recorded history"))?;
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            session
+                .fleet
+                .read(|conn| tod_core::collection::detail::load(conn, node))
+                .map_err(|error| format!("{error:#}"))
+        });
+        job(work)
+    }
+
+    fn set_tags(&self, item: &str, tags: Vec<String>) -> crate::collection::Job<()> {
+        let (access, item) = (self.access.clone(), item.to_string());
+        let work = self.runtime.spawn_blocking(move || -> Result<(), String> {
+            let node: uuid::Uuid = item.parse().map_err(|_| format!("{item} is not a node"))?;
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            let fleet = &session.fleet;
+            let has_tags = fleet
+                .read(|conn| Ok(NodeRepo::new(conn).list_capabilities(node)?.contains(&Capability::Tags)))
+                .map_err(|error| format!("{error:#}"))?;
+            let user = tod_store::interview::ACTOR_USER;
+            let outline = |mutation| tod_store::interview::InterviewCommand::Outline { mutation };
+            if !has_tags {
+                fleet
+                    .interview(user, outline(OutlineMutation::EnableCapabilities { node_id: node, capabilities: vec![Capability::Tags] }))
+                    .map_err(|error| format!("{error:#}"))?;
+            }
+            fleet
+                .interview(user, outline(OutlineMutation::SetNodeTags { node_id: node, tags }))
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"))
+        });
+        job(work)
+    }
+
+    fn link(&self, request: crate::collection::LinkRequest) -> crate::collection::Job<()> {
+        use tod_store::relationships::{Effect, Op};
+        let access = self.access.clone();
+        let work = self.runtime.spawn_blocking(move || -> Result<(), String> {
+            let parse = |text: &str| text.parse::<uuid::Uuid>().map_err(|_| format!("{text} is not a node, so it cannot be linked"));
+            let from = parse(&request.from)?;
+            let targets = request.targets.iter().map(|t| parse(t)).collect::<Result<Vec<_>, _>>()?;
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            let fleet = &session.fleet;
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|error| format!("the clock is before 1970: {error}"))?
+                .as_millis() as i64;
+            let user = tod_store::interview::ACTOR_USER;
+            let run = |op: Op| {
+                fleet
+                    .interview(user, tod_store::interview::InterviewCommand::Relationships(op))
+                    .map_err(|error| format!("{error:#}"))
+            };
+            let types = fleet.read(tod_store::relationships::types).map_err(|error| format!("{error:#}"))?;
+            let named = |t: &tod_store::relationships::RelationshipType, label: &str| t.name.eq_ignore_ascii_case(label);
+            let (type_id, from_end, defined) = match types
+                .iter()
+                .find(|t| named(t, &request.label) || t.reverse_name.eq_ignore_ascii_case(&request.label))
+            {
+                Some(kind) => (kind.id, named(kind, &request.label), false),
+                None => {
+                    let define = request
+                        .define
+                        .as_ref()
+                        .ok_or_else(|| format!("{} is not a relationship type", request.label))?;
+                    let id = uuid::Uuid::new_v4();
+                    run(Op::DefineType {
+                        id,
+                        name: request.label.clone(),
+                        reverse_name: define.reverse.clone(),
+                        effect: if define.blocks { Effect::Blocks } else { Effect::None },
+                        from_kinds: Vec::new(),
+                        to_kinds: Vec::new(),
+                        at,
+                    })?;
+                    (id, true, true)
+                }
+            };
+            let linked = if from_end {
+                run(Op::Link { type_id, from, to: targets, at }).map(|_| ())
+            } else {
+                // Said by the reverse label, the targets are the `from` ends.
+                targets.into_iter().try_for_each(|target| run(Op::Link { type_id, from: target, to: vec![from], at }).map(|_| ()))
+            };
+            linked.map_err(|error| {
+                if defined {
+                    format!("The relationship {} was defined, but linking failed. {error}", request.label)
+                } else {
+                    error
+                }
+            })
+        });
+        job(work)
+    }
+
+    fn unlink(&self, link: &str) -> crate::collection::Job<()> {
+        let (access, link) = (self.access.clone(), link.to_string());
+        let work = self.runtime.spawn_blocking(move || -> Result<(), String> {
+            let id: uuid::Uuid = link.parse().map_err(|_| format!("{link} is not a link"))?;
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            session
+                .fleet
+                .interview(
+                    tod_store::interview::ACTOR_USER,
+                    tod_store::interview::InterviewCommand::Relationships(tod_store::relationships::Op::Unlink { id }),
+                )
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"))
+        });
+        job(work)
+    }
+}
+
+/// A blocking job as the future the inspector awaits.
+fn job<T: Send + 'static>(work: tokio::task::JoinHandle<Result<T, String>>) -> crate::collection::Job<T> {
+    Box::pin(async move { work.await.map_err(|error| format!("The worker failed. {error}"))? })
+}

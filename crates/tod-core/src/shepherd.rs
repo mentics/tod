@@ -455,8 +455,9 @@ fn scope(
         .map_err(|error| anyhow::anyhow!("the Shepherd's source collection {id} cannot be read: {error}"))?;
     let config = crate::collection::Config { id: saved.id, name: saved.name, chips };
     let items = crate::collection::items_of(conn, standings)?;
+    let links = crate::collection::links::Links::load(conn)?;
     Ok(Some(
-        crate::collection::selected(&items, &config)
+        crate::collection::selected_in(&items, &links, &config)
             .into_iter()
             .filter_map(|id| Uuid::parse_str(&id).ok())
             .collect(),

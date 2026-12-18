@@ -21,3 +21,7 @@ Starter types can make common work easier. A type such as `Blocked by` can have 
 **Acceptance** — From **Query bar**, define `Shares interaction with` and link it to **Command palette**. Find the link from both endpoints and use it as a query criterion. Create a dependency with two targets and inspect why it blocks a transition. A later rename keeps existing links attached to the same type.
 
 **Open** — Whether the first release should support live query targets for rule-bearing relationships. An explicit selection is a workable default for dependency targets. If a link can follow a saved query, show that membership and rule results can change when the query returns new items.
+
+## Native frontend
+
+The ZGX inspector edits tags with an obligation preview, defines and follows typed relationships from the keyboard, and a collection can use `Relationship` as a criterion; tag effects and relationship types are data in `tod.db`. Not yet built: the tag inspector (**Applied to**, **Includes**, **Effects**), automatic tag sources and agent tag suggestions, previewing a tag on a marked selection or result set from the list (the preview function takes any set of items), restricting a type's kinds from the UI, and a `Blocked by` link holding a lifecycle transition. [Details](../../frontends/tod-zgx/README.md)

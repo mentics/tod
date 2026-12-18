@@ -5,6 +5,8 @@
 //! `items_of`; where collections are kept is `tod_store::saved_views`.
 
 use serde::{Deserialize, Serialize};
+
+use super::links::Links;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -143,6 +145,8 @@ pub enum Field {
     Status,
     Phase,
     Cost,
+    /// A typed link to another item, from either end (`links::Links`).
+    Relationship,
     Text,
     Show,
     Sort,
@@ -151,12 +155,13 @@ pub enum Field {
 }
 
 impl Field {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Tag,
         Self::Kind,
         Self::Status,
         Self::Phase,
         Self::Cost,
+        Self::Relationship,
         Self::Text,
         Self::Show,
         Self::Sort,
@@ -171,6 +176,7 @@ impl Field {
             Self::Status => "Status",
             Self::Phase => "Lifecycle phase",
             Self::Cost => "Agent cost",
+            Self::Relationship => "Relationship",
             Self::Text => "Text",
             Self::Show => "Show",
             Self::Sort => "Sort",
@@ -363,7 +369,18 @@ fn matches_text(item: &Item, query: &str) -> bool {
     item.name.to_lowercase().contains(&query) || item.id.to_lowercase().contains(&query)
 }
 
-fn matches_filter(item: &Item, field: Field, operator: Operator, value: &str) -> bool {
+fn matches_filter(
+    item: &Item,
+    links: &Links,
+    names: &std::collections::HashMap<&str, &str>,
+    field: Field,
+    operator: Operator,
+    value: &str,
+) -> bool {
+    if field == Field::Relationship {
+        let linked = links.matches(&item.id, value, |other| names.get(other).copied());
+        return linked ^ matches!(operator, Operator::IsNot);
+    }
     if field == Field::Cost {
         return item.cost.zip(value.parse::<u32>().ok()).is_some_and(
             |(cost, value)| match operator {
@@ -544,7 +561,17 @@ pub struct Row {
     pub expandable: bool,
 }
 
+/// The rows `config` makes of `items`, with no links known: a **Relationship**
+/// criterion then selects nothing. Collections that can have one use `rows_in`.
 pub fn rows(items: &[Item], config: &Config, collapsed: &BTreeSet<RowKey>) -> Vec<Row> {
+    rows_in(items, &Links::default(), config, collapsed)
+}
+
+/// The rows `config` makes of `items`, `links` being the typed links between
+/// them (`links::Links`).
+pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTreeSet<RowKey>) -> Vec<Row> {
+    let names: std::collections::HashMap<&str, &str> =
+        items.iter().map(|item| (item.id.as_ref(), item.name.as_ref())).collect();
     let matches = |item: &&Item| {
         config.chips.iter().all(|chip| match chip {
             Chip::Tag(tag) => item.tags.iter().any(|name| name.eq_ignore_ascii_case(tag)),
@@ -554,7 +581,7 @@ pub fn rows(items: &[Item], config: &Config, collapsed: &BTreeSet<RowKey>) -> Ve
                 field,
                 operator,
                 value,
-            } => matches_filter(item, *field, *operator, value),
+            } => matches_filter(item, links, &names, *field, *operator, value),
             _ => true,
         })
     };

@@ -82,6 +82,7 @@ impl OutlinePanel {
             writer: None,
             panels: RefCell::new([(Slot(0), panel.clone())].into()),
             discuss: Default::default(),
+            extras: super::inspect_more::Extras::new(&cx.ui.runtime, cx.tasks.clone(), None),
             runtime: cx.ui.runtime.clone(),
         });
         Self {

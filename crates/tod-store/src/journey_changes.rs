@@ -47,6 +47,8 @@
 //!   statistic; per-row journey events would be noise and carry raw error
 //!   text, and the incidents it leads to are journaled through
 //!   `incident_nodes`.
+//! - `item_links` (`tod_store::relationships`, machine-local), created by
+//!   [`item_links_triggers_sql`]: one row for each item a link joins.
 //! - `node_problems` (`tod_store::node_problems`, machine-local), created by
 //!   [`node_problems_triggers_sql`] in the v94 migration.
 //! - `waits` (`tod_store::waits`), created by [`waits_triggers_sql`] in the
@@ -392,6 +394,28 @@ pub fn incident_nodes_triggers_sql() -> String {
 /// Triggers for `node_deferrals` (one row per node, keyed by `node_id`).
 pub fn deferrals_triggers_sql() -> String {
     node_keyed_triggers("node_deferrals")
+}
+
+/// Triggers for `item_links` (`tod_store::relationships`, machine-local): a
+/// link is a change to both items it joins, so each of its writes is
+/// recorded once for the `from` item and once for the `to` item. The row id is
+/// the link's id.
+pub fn item_links_triggers_sql() -> String {
+    let t = "item_links";
+    let mut sql = String::new();
+    for (op, event, rec) in [("insert", "INSERT", "NEW"), ("update", "UPDATE", "NEW"), ("delete", "DELETE", "OLD")] {
+        sql.push_str(&format!(
+            "
+        CREATE TRIGGER IF NOT EXISTS trg_journey_{t}_{op} AFTER {event} ON {t} BEGIN
+            INSERT INTO journey_changes (node_id, tbl, row_id, op, at)
+            VALUES ({rec}.from_node, '{t}', hex({rec}.id), '{op}', {NOW});
+            INSERT INTO journey_changes (node_id, tbl, row_id, op, at)
+            VALUES ({rec}.to_node, '{t}', hex({rec}.id), '{op}', {NOW});
+        END;
+        "
+        ));
+    }
+    sql
 }
 
 /// Triggers for `node_environment` (one row per node).
