@@ -142,7 +142,8 @@ impl Views {
 
     /// Bring layouts saved before collections had ids of their own up to date:
     /// a collection id no saved collection has becomes `replacement`, and a
-    /// Resolve blockers or Shepherd slot with no source takes `sources`' one.
+    /// Resolve blockers or Shepherd slot with no source takes `sources`' one,
+    /// and a Lifecycle or Workflows slot (now pages of Settings) is emptied.
     /// Saved when anything changed.
     pub fn upgrade(
         &mut self,
@@ -157,6 +158,9 @@ impl Views {
                 match view.layout.panel(slot).cloned() {
                     Some(super::layout::Panel::Collection(id)) if !known.contains(&id) => {
                         view.layout.rename_collection(&id, replacement);
+                    }
+                    Some(super::layout::Panel::Lifecycle | super::layout::Panel::Workflows) => {
+                        view.layout.set_panel(slot, None);
                     }
                     Some(panel) if view.layout.source(slot).is_none() => {
                         if let Some((_, id)) = sources.iter().find(|(kind, _)| *kind == panel) {
@@ -274,6 +278,17 @@ mod tests {
     fn the_shipped_views_are_default_blockers_and_shepherding() {
         let views = Views::shipped();
         assert_eq!(views.names().collect::<Vec<_>>(), ["Default", "Resolve blockers", "Shepherding"]);
+    }
+
+    #[test]
+    fn upgrade_empties_lifecycle_and_workflows_slots() {
+        let mut views = store();
+        let mut layout = views.layout().clone();
+        let slot = layout.slots().next().unwrap();
+        layout.set_panel(slot, Some(super::super::layout::Panel::Workflows));
+        views.update(layout).unwrap();
+        views.upgrade(&[], "all-items", &[]).unwrap();
+        assert_eq!(views.layout().panel(slot), None, "Workflows is a Settings page now");
     }
 
     #[test]
