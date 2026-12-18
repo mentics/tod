@@ -1,3 +1,4 @@
+mod blockers;
 mod completion;
 pub(super) mod decision;
 mod inspector;
@@ -1684,6 +1685,9 @@ pub(super) struct Panels {
     active: Rc<Cell<Option<Slot>>>,
     help: Signal<bool>,
     layout: Rc<RefCell<Option<LayoutOf>>>,
+    blockers: Rc<RefCell<BTreeMap<Slot, blockers::Blockers>>>,
+    /// Opens the conversation on a task (Resolve blockers' Discuss).
+    discuss: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>>,
 }
 
 impl Panels {
@@ -1722,6 +1726,8 @@ impl Panels {
             active: Default::default(),
             help: cx.ui.signal(false),
             layout: Default::default(),
+            blockers: Default::default(),
+            discuss: Default::default(),
         }
     }
 
@@ -1742,6 +1748,60 @@ impl Panels {
                 pane.focus(|focus| focus.list.as_ref());
             }
         })
+    }
+
+    /// What Discuss does: open the conversation on the task with this id.
+    pub fn set_discuss(&self, discuss: Rc<dyn Fn(&str)>) {
+        *self.discuss.borrow_mut() = Some(discuss);
+    }
+
+    fn blockers(&self, slot: Slot) -> blockers::Blockers {
+        if let Some(found) = self.blockers.borrow().get(&slot) {
+            return found.clone();
+        }
+        let made = blockers::Blockers::new(slot, self.saved.clone(), self.discuss.borrow().clone());
+        self.blockers.borrow_mut().insert(slot, made.clone());
+        made
+    }
+
+    /// The Resolve blockers panel in `slot` (REQ-BLOCKERS-01).
+    pub fn blockers_view(&self, slot: crate::shell::layout::SlotId) -> View {
+        self.blockers(Slot(slot)).view()
+    }
+
+    /// Smoke check for Resolve blockers in `slot`, on screen: the fixture's task
+    /// with an open decision is queued; N skips it; a number key answers it and
+    /// it leaves the queue. Reopens the decision after.
+    pub fn smoke_blockers(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
+        let panel = self.blockers(Slot(slot));
+        let id = |name: &str| Slot(slot).id(name);
+        let press = |ui: &mut zgx::widgets::Ui, key: Key| {
+            ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers: Modifiers::default(), repeat: false });
+            ui.dispatch(InputEvent::KeyUp { key, modifiers: Modifiers::default() });
+            ui.prepare_frame();
+        };
+        ui.prepare_frame();
+        let queued = view.find(&id("blocker-check-focus")).expect("the task with a decision is queued");
+        let bounds = ui.scene.borrow().visible_bounds(queued).expect("the queued task is on screen");
+        let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+        ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+        ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+        ui.prepare_frame();
+        assert_eq!(ui.input.focused(), view.find(&id("blockers")), "a click puts the keyboard in the panel");
+        assert!(view.find(&id("blocker-title")).is_some(), "the brief shows the task");
+        assert_eq!(panel.current().map(|item| item.id.to_string()).as_deref(), Some("check-focus"));
+        let _ = queued;
+        press(ui, Key::Character("n".into()));
+        let (waiting, later) = blockers::queue(&self.saved, &panel.skipped_now());
+        assert!(waiting.iter().all(|item| item.id.as_ref() != "check-focus"), "N skips it");
+        assert!(later.iter().any(|item| item.id.as_ref() == "check-focus"), "skipped for now");
+        press(ui, Key::ArrowDown);
+        press(ui, Key::Character("2".into()));
+        assert_eq!(self.saved.decisions.get()[0].answer, Some(1), "a number answers the decision");
+        let (waiting, later) = blockers::queue(&self.saved, &panel.skipped_now());
+        assert!(waiting.is_empty() && later.is_empty(), "an answered task leaves the queue");
+        assert!(view.find(&id("blockers-empty")).is_some());
+        self.saved.decisions.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
     }
 
     fn current_layout(&self) -> Option<Layout> {

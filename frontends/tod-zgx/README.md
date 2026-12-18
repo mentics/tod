@@ -67,6 +67,19 @@ tests in `shell/layout.rs` (`Follow`, loops, repair) and `shell/selection.rs`
 panels yet, and ⌘⌥P there says so. Neither is the floating inspector for an item
 no inspector shows.
 
+**Resolve blockers** (Set Panel › Resolve blockers; REQ-BLOCKERS-01,
+`collection/blockers.rs`) queues the collection's tasks that wait on the user:
+an unanswered decision, or the status **Ready for you** (a ready draft, from
+`tod_core::supervision`). The task under the cursor is the selected one, so an
+inspector can follow the panel. ↑/↓ move, 1-9 answer the decision (the task
+then leaves the queue and the next one is under the cursor), **N** skips it to
+**Skipped for now**, **D** opens the conversation on it. The collection **Status**
+shows **Stalled** (failed, stopped, or never started) and **Ready for you**, by
+the same rule. Not built yet: choosing the source collection in the title bar
+(the one saved collection is used), marking a draft ready with a reviewer or
+sending it back, briefs and diagrams, "An agent is trying first", free-text
+answers, and undoing an answer or a skip.
+
 The inspector shows an item's fields, relationships you can follow (both
 directions), and its effective obligations once each with every source (owned
 directly, a tag such as **Keyboard-first**, or the product item a task exercises).

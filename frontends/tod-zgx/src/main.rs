@@ -1607,6 +1607,14 @@ fn mount(
             title: "Inspector".into(),
             body: shell::view::Body::PerSlot(Rc::new(move |slot| inspectors.inspector_view(slot))),
         });
+        let discuss = app.clone();
+        panels.set_discuss(Rc::new(move |id| discuss.open_chat(id)));
+        let blockers = panels.clone();
+        hosted.push(shell::view::Hosted {
+            panel: shell::layout::Panel::Blockers,
+            title: "Resolve blockers".into(),
+            body: shell::view::Body::PerSlot(Rc::new(move |slot| blockers.blockers_view(slot))),
+        });
     } else if let Some(live_screen) = live_screen {
         hosted.push(shell::view::Hosted {
             panel: shell::layout::Panel::Collection(COLLECTIONS.into()),
@@ -2152,6 +2160,16 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.collections.as_ref().expect("collections").open_item("check-focus");
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_decision(ui, view, 1);
+    {
+        // Resolve blockers in the second inspector's slot, then back.
+        let shell = app.shell.borrow().clone().expect("shell attached");
+        use shell::layout::Panel;
+        shell.change(|layout| layout.set_panel(4, Some(Panel::Blockers)));
+        ui.prepare_frame();
+        app.collections.as_ref().unwrap().smoke_blockers(ui, view, 4);
+        shell.change(|layout| layout.set_panel(4, Some(Panel::Inspector)));
+        ui.prepare_frame();
+    }
     follow_smoke_test(ui, app, view, primary);
     app.collections.as_ref().unwrap().smoke_reload("verify-keyboard", 1);
 
