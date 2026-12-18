@@ -15,6 +15,9 @@ pub struct Saved {
     pub configs: Configs,
     /// Where changes go, in order, off the UI thread.
     pub write: Rc<dyn Fn(Op)>,
+    /// When this window last handed a change to the writer: a change notice
+    /// soon after is most likely its own write landing, so a reload waits it out.
+    pub last_write: Rc<std::cell::Cell<Option<std::time::Instant>>>,
     /// Why a change could not be saved, as it happens.
     pub errors: RefCell<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>,
 }
@@ -112,7 +115,131 @@ pub fn open(backend: &crate::live::Backend, root: &std::path::Path) -> Result<Sa
         configs.collections.push(tod_core::collection::model::Config { id: row.id, name: row.name, chips });
     }
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    Ok(Saved { views, configs, write: backend.saved_writer(tx), errors: RefCell::new(Some(rx)) })
+    let last_write: Rc<std::cell::Cell<Option<std::time::Instant>>> = Default::default();
+    let writer = backend.saved_writer(tx);
+    let stamp = last_write.clone();
+    let write: Rc<dyn Fn(Op)> = Rc::new(move |op| {
+        stamp.set(Some(std::time::Instant::now()));
+        writer(op)
+    });
+    Ok(Saved { views, configs, write, last_write, errors: RefCell::new(Some(rx)) })
+}
+
+/// What the data root held when last read: every view, the current one's name,
+/// and every collection. Two reads that are equal changed nothing.
+#[derive(Clone, PartialEq)]
+pub struct Stored {
+    views: Vec<(String, serde_json::Value)>,
+    current: String,
+    collections: Vec<(String, String, serde_json::Value)>,
+}
+
+impl Stored {
+    pub fn of_rows(views: &tod_store::saved_views::Views, collections: &[tod_store::saved_views::Collection]) -> Self {
+        Stored {
+            views: views.views.iter().map(|v| (v.name.clone(), v.layout.clone())).collect(),
+            current: views.current.clone().or_else(|| views.views.first().map(|v| v.name.clone())).unwrap_or_default(),
+            collections: collections.iter().map(|c| (c.id.clone(), c.name.clone(), c.chips.clone())).collect(),
+        }
+    }
+
+    pub fn of_loaded(saved: &Saved) -> Self {
+        Stored {
+            views: saved.views.rows(),
+            current: saved.views.current_name().to_string(),
+            collections: saved.configs.collections.iter().map(|c| {
+                let row = row_of(c);
+                (row.id, row.name, row.chips)
+            }).collect(),
+        }
+    }
+}
+
+/// How long after this window's own write a change notice is waited out.
+const OWN_WRITE_SETTLE: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// Follow the views and collections other processes change (`tod-cli
+/// collections`, `tod-cli views`, another window): on each change notice, read
+/// them again off the UI thread and, when they differ from the last read, put
+/// them in the window. The current view and its slots stay put; a current view
+/// deleted elsewhere is replaced by another with a notice; a collection deleted
+/// elsewhere leaves its slot showing an error. A failure is shown, never dropped.
+#[cfg(feature = "live")]
+pub fn follow(
+    saved: &Saved,
+    backend: crate::live::Backend,
+    tasks: &zgx_desktop::TaskSpawner,
+    shell: crate::shell::view::Shell,
+    panels: Option<crate::collection::Panels>,
+    error: zgx::reactive::Signal<String>,
+) {
+    let mut events = backend.changes();
+    let last_write = saved.last_write.clone();
+    let mut seen = Stored::of_loaded(saved);
+    tasks.spawn(async move {
+        while let Some(event) = events.recv().await {
+            if let Err(why) = event {
+                error.set(why);
+                continue;
+            }
+            if let Some(at) = last_write.get() {
+                let since = at.elapsed();
+                if since < OWN_WRITE_SETTLE {
+                    zgx::timer::sleep(OWN_WRITE_SETTLE - since).await;
+                }
+            }
+            let read = match backend.reload_saved().await {
+                Ok(Ok(read)) => read,
+                Ok(Err(why)) => {
+                    error.set(format!("Could not read the views and collections again. {why}"));
+                    continue;
+                }
+                Err(why) => {
+                    error.set(format!("Could not read the views and collections again. The reload worker failed. {why}"));
+                    continue;
+                }
+            };
+            let stored = Stored::of_rows(&read.0, &read.1);
+            if stored == seen {
+                continue;
+            }
+            seen = stored;
+            if let Err(why) = apply(&shell, panels.as_ref(), read) {
+                error.set(why);
+            }
+        }
+    });
+}
+
+#[cfg(feature = "live")]
+fn apply(
+    shell: &crate::shell::view::Shell,
+    panels: Option<&crate::collection::Panels>,
+    (views, rows): (tod_store::saved_views::Views, Vec<tod_store::saved_views::Collection>),
+) -> Result<(), String> {
+    let mut configs = Configs { collections: Vec::new() };
+    for row in rows {
+        let chips = serde_json::from_value(row.chips)
+            .map_err(|error| format!("The collection {} cannot be read: {error}", row.name))?;
+        configs.collections.push(tod_core::collection::model::Config { id: row.id, name: row.name, chips });
+    }
+    let rows: Vec<_> = views.views.into_iter().map(|view| (view.name, view.layout)).collect();
+    let mut failed = None;
+    let mut notice = None;
+    shell.state.update(|state| match state.views.reload(rows, views.current.as_deref()) {
+        Ok(changed) => notice = changed,
+        Err(why) => failed = Some(why),
+    });
+    if let Some(why) = failed {
+        return Err(why);
+    }
+    if let Some(panels) = panels {
+        panels.set_configs(configs);
+    }
+    if let Some(notice) = notice {
+        shell.toast(notice);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

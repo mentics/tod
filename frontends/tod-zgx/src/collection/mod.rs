@@ -2530,6 +2530,12 @@ impl Panels {
         self.saved.selections.with(|selections| selections.shown(layout, slot))
     }
 
+    /// Take the collections another process saved. A slot whose collection is
+    /// gone shows its error (`config_of` finds nothing); nothing is saved.
+    pub fn set_configs(&self, configs: model::Configs) {
+        self.saved.configs.update(|own| *own = configs);
+    }
+
     /// Every saved collection, as (id, name).
     pub fn collections(&self) -> Vec<(String, String)> {
         self.saved.configs.with(|configs| configs.collections.iter().map(|c| (c.id.clone(), c.name.clone())).collect())

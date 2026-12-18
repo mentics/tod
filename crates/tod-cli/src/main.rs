@@ -15,6 +15,7 @@ mod decisions;
 mod help;
 mod changeset;
 mod journey;
+mod saved;
 mod shepherd;
 mod skills;
 mod doc_sync;
@@ -90,6 +91,8 @@ NOUNS:
     triage                 A triage session answers, escalates or converts the one request it reads
     improve                Sort persistent improvement patterns
     lessons                What the app learned about its own process: list, show, add, decline
+    collections            The user's saved collections: list, show (writes are the user's)
+    views                  The user's saved views: list, show (writes are the user's)
     shepherd               The Shepherd that gets stalled tasks moving: status, enable, pause, resume
     phase                  Whether a node's lifecycle phase is done: status, ready, certify, reject
     wait                   What a node waits on between sessions: a time, an event, a check
@@ -129,6 +132,8 @@ const NOUNS: &[(&str, &str)] = &[
     ("triage", crate::triage::USAGE),
     ("lessons", crate::lessons::USAGE),
     ("shepherd", crate::shepherd::USAGE),
+    ("collections", crate::saved::COLLECTIONS_USAGE),
+    ("views", crate::saved::VIEWS_USAGE),
     ("improve", crate::improve::USAGE),
     ("phase", crate::phase::USAGE),
     ("wait", crate::wait::USAGE),
@@ -419,6 +424,8 @@ fn run_with(args: &[String], env: operator::Env) -> anyhow::Result<String> {
         "triage" => triage::run(invocation),
         "lessons" => lessons::run(invocation),
         "shepherd" => shepherd::run(invocation, env),
+        "collections" => saved::run_collections(invocation, env),
+        "views" => saved::run_views(invocation, env),
         "improve" => improve::run(invocation, env),
         "runner" if operator => runner::run(invocation, env),
         "stats" if operator => stats::run(invocation, env),
@@ -428,7 +435,7 @@ fn run_with(args: &[String], env: operator::Env) -> anyhow::Result<String> {
         "journey" => journey::run(invocation),
         "skills" => skills::run(invocation),
         other => anyhow::bail!(
-            "unknown noun `{other}` (expected: node, obligations, content, context, plan, visual-design, capabilities, changeset, tests, review, pr, verdicts, incoming, guidance, suggest, learn, lifecycle, secrets, db, environment, decisions, triage, lessons, shepherd, improve, phase, wait, batch, journey, skills)"
+            "unknown noun `{other}` (expected: node, obligations, content, context, plan, visual-design, capabilities, changeset, tests, review, pr, verdicts, incoming, guidance, suggest, learn, lifecycle, secrets, db, environment, decisions, triage, lessons, shepherd, collections, views, improve, phase, wait, batch, journey, skills)"
         ),
     }
 }

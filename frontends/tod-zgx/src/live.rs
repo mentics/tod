@@ -173,6 +173,16 @@ impl Backend {
         })?)
     }
 
+    /// The saved views and collections again, off the UI thread (after
+    /// another process may have changed them).
+    pub fn reload_saved(
+        &self,
+    ) -> tokio::task::JoinHandle<Result<(tod_store::saved_views::Views, Vec<tod_store::saved_views::Collection>), String>>
+    {
+        let backend = self.clone();
+        self.runtime.spawn_blocking(move || backend.saved_config().map_err(|error| format!("{error:#}")))
+    }
+
     /// Write one change to the saved views and collections, now. For the
     /// first run's seeding, before the window opens.
     pub fn write_saved_now(&self, op: tod_store::saved_views::Op) -> Result<(), Box<dyn std::error::Error>> {
