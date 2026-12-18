@@ -65,6 +65,9 @@ opens the menu for the focused slot: ↑/↓ highlight (the followed slot is
 outlined), Enter or 1-9 picks. A link stays when the followed collection is
 swapped for another; if the followed slot is removed or no longer holds a panel
 that can be followed, the inspector goes back to any panel and a toast says so.
+An inspector following Resolve blockers or the Shepherd shows the task under that
+panel's cursor, even before anything was selected (right after a view switch);
+what a slot selected is dropped when the slot holds another kind of panel.
 Links are saved with the view and undone with it. The rules are plain data with
 tests in `shell/layout.rs` (`Follow`, loops, repair) and `shell/selection.rs`
 (what each slot shows). The conversation has the same pin: it opens the chat of
@@ -179,9 +182,14 @@ copy of the collections and has its own chat state under `zgx-chats/windows/`.
 Settings has the ⌘⌥P shortcut (**What a panel follows**): Change, then press the
 new keys. Rows show a status icon beside the status word; **Stalled** is ◌!.
 
-The inspector shows an item's fields, relationships you can follow (both
-directions), and its effective obligations once each with every source (owned
-directly, a tag such as **Keyboard-first**, or the product item a task exercises).
+The inspector shows, in the mockup's order, the title, its slug and ticket, the
+decision card, fields, description, relationships you can follow (both
+directions), its effective obligations once each with every source (owned
+directly, recorded on the item in any state, a tag such as **Keyboard-first**, or
+the product item a task exercises), and Activity last (newest first across the
+journal, timeline and sessions; relative within a week, a date after). **Agent
+cost** is one line (`$17.17 + 24 unpriced`) whose Details opens the models with
+unpriced turns. The pin's panel name ends in an ellipsis when the slot is narrow.
 A decision about the item shows as a card at the top: numbered options (click, or
 press 1-9 while focus is in the inspector), the answer once given, and **Change**
 to reopen it. The decision list is shared state (`collection/decision.rs`); the

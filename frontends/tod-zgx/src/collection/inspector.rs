@@ -40,6 +40,8 @@ pub struct Obligation {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Facts {
     pub fields: Vec<(&'static str, String)>,
+    /// Per model, the turns with no known price: the detail behind the cost line.
+    pub unpriced: Vec<String>,
     pub links: Vec<Link>,
     pub obligations: Vec<Obligation>,
     /// Newest first: `(when in ms, what, failed)`.
@@ -62,21 +64,24 @@ pub fn facts(item: &Item, items: &[Item], ctx: &Context<'_>) -> Facts {
     if let Some(cost) = cost {
         fields.push(("Agent cost", cost));
     }
-    for line in ctx.detail.map(|detail| detail.unpriced.as_slice()).unwrap_or_default() {
-        fields.push(("Unpriced", line.clone()));
-    }
+    let unpriced = ctx.detail.map(|detail| detail.unpriced.clone()).unwrap_or_default();
     if !item.tags.is_empty() {
         fields.push(("Tags", item.tags.join(", ")));
     }
-    Facts {
-        fields,
-        links: links(item, items, ctx),
-        obligations: obligations(item, items, ctx.taxonomy),
-        activity: ctx
-            .detail
-            .map(|detail| detail.activity.iter().map(|line| (line.at_ms, line.text.clone(), line.failed)).collect())
-            .unwrap_or_default(),
+    let mut obligations = obligations(item, items, ctx.taxonomy);
+    // The item's own, recorded on it: shown in whatever state it is in.
+    for (id, text) in ctx.detail.map(|detail| detail.obligations.as_slice()).unwrap_or_default() {
+        if !obligations.iter().any(|held| held.text == *text) {
+            obligations.push(Obligation { id: id.clone(), text: text.clone(), sources: vec!["Recorded on this item".into()] });
+        }
     }
+    let mut activity: Vec<(i64, String, bool)> = ctx
+        .detail
+        .map(|detail| detail.activity.iter().map(|line| (line.at_ms, line.text.clone(), line.failed)).collect())
+        .unwrap_or_default();
+    // Newest first across every source, whatever order they came in.
+    activity.sort_by(|a, b| b.0.cmp(&a.0));
+    Facts { fields, unpriced, links: links(item, items, ctx), obligations, activity }
 }
 
 fn link(label: &str, other: &Item) -> Link {
@@ -275,14 +280,39 @@ mod tests {
             cost: Some("$1.25 + 37 unpriced".into()),
             unpriced: vec!["37 turns on gpt-6.2-sol (1.2M tokens) with no known price".into()],
             activity: vec![tod_core::collection::detail::Line { at_ms: 5, text: "Moved from active to review".into(), failed: false }],
+            obligations: vec![("requirement-1".into(), "It keeps working".into())],
         };
         let ctx = Context { detail: Some(&detail), ..ctx() };
         let shown = facts(get(&items, "check-focus"), &items, &ctx);
         assert!(shown.fields.contains(&("Agent cost", "$1.25 + 37 unpriced".to_string())));
-        assert!(shown.fields.iter().any(|(label, text)| *label == "Unpriced" && text.contains("gpt-6.2-sol (1.2M tokens)")));
+        assert!(shown.fields.iter().all(|(label, _)| *label != "Unpriced"), "one cost line, not a row per model");
+        assert!(shown.unpriced[0].contains("gpt-6.2-sol (1.2M tokens)"));
+        let own = shown.obligations.iter().find(|o| o.id == "requirement-1").expect("its own obligation shows in any state");
+        assert_eq!(own.sources, ["Recorded on this item"]);
         assert_eq!(shown.activity[0].1, "Moved from active to review");
         let none = facts(get(&items, "collection-panel"), &items, &Context { detail: Some(&Detail::default()), ..self::ctx() });
         assert!(none.fields.iter().all(|(label, _)| *label != "Agent cost"));
+    }
+
+    #[test]
+    fn activity_is_newest_first_across_sources_with_one_time_format() {
+        use tod_core::collection::detail::{Line, ordered};
+        let line = |at_ms, text: &str| Line { at_ms, text: text.into(), failed: false };
+        let lines = ordered(vec![
+            line(1_700_000_100_000, "Pr agent finished"),
+            line(1_700_000_200, "Moved from active to pr_draft"),
+            line(1_700_000_300_000, "Created"),
+        ]);
+        let shown: Vec<_> = lines.iter().map(|l| (l.at_ms, l.text.as_str())).collect();
+        assert_eq!(
+            shown,
+            [(1_700_000_300_000, "Created"), (1_700_000_200_000, "Moved from active to PR draft"), (1_700_000_100_000, "PR agent finished")]
+        );
+        let now = 1_700_000_300_000;
+        assert_eq!(crate::collection::inspect_more::when(now - 25 * 60_000, now), "25m");
+        assert_eq!(crate::collection::inspect_more::when(now - 3 * 86_400_000, now), "3d");
+        let old = crate::collection::inspect_more::when(now - 30 * 86_400_000, now);
+        assert!(old.starts_with("Oct "), "a date after a week: {old}");
     }
 
     #[test]

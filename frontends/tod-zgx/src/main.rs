@@ -2763,6 +2763,39 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         app.collections.as_ref().unwrap().smoke_shepherd(ui, view, 4);
         shell.change(|layout| layout.set_panel(4, Some(Panel::Inspector)));
         ui.prepare_frame();
+        // An inspector following a panel shows that panel's selected item, right
+        // after a view switch (here: the slot's panel replaced), never what the
+        // slot's previous panel selected.
+        {
+            let panels = app.collections.as_ref().unwrap();
+            let before = shell.layout();
+            let (kept_panel, kept_follow) = (before.panel(3).cloned(), before.follow(4));
+            let shown = || panels.shown(&shell.layout(), 4);
+            shell.change(|layout| {
+                layout.set_follow(4, shell::layout::Follow::Slot(3));
+                true
+            });
+            panels.open_item("REQ-COLLECTION-01");
+            ui.prepare_frame();
+            shell.focus(3);
+            panels.open_item("REQ-COLLECTION-01");
+            ui.prepare_frame();
+            shell.change(|layout| layout.set_panel(3, Some(Panel::Blockers)));
+            ui.prepare_frame();
+            let cursor = panels.cursor_of(&shell.layout(), 3).expect("the blockers queue's first row is under the cursor");
+            assert_eq!(shown().as_deref(), Some(cursor.as_str()), "the inspector shows the queue's first row before anything is selected");
+            assert_ne!(shown().as_deref(), Some("REQ-COLLECTION-01"), "the collection's selection is not the blockers panel's");
+            shell.change(|layout| layout.set_panel(3, Some(Panel::Shepherd)));
+            ui.prepare_frame();
+            assert_ne!(shown().as_deref(), Some(cursor.as_str()), "a view switch does not leave the previous panel's item in the inspector");
+            assert_eq!(shown(), panels.cursor_of(&shell.layout(), 3), "it shows what is under the Shepherd's cursor");
+            shell.change(|layout| layout.set_panel(3, kept_panel.clone()));
+            shell.change(|layout| {
+                layout.set_follow(4, kept_follow.clone());
+                true
+            });
+            ui.prepare_frame();
+        }
         // The status bar's count opens Resolve blockers.
         let count = view.find("status-count-0").expect("the status bar counts what needs you");
         let bounds = ui.scene.borrow().visible_bounds(count).expect("the count is on screen");

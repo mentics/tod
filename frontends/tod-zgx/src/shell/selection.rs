@@ -15,7 +15,15 @@ pub struct Selections {
     by_slot: BTreeMap<SlotId, (u64, String)>,
     /// The latest selection in any slot.
     last: Option<(u64, SlotId, String)>,
+    /// The kind of panel each slot held when it selected. A view switch can
+    /// put another panel in the same slot id; what the old one selected is not
+    /// the new one's (see [`Selections::select_in`]).
+    kinds: BTreeMap<SlotId, &'static str>,
 }
+
+/// What a followed panel has under its cursor without having published it
+/// (Resolve blockers' and the Shepherd's first row, right after a view switch).
+pub type Cursor<'a> = &'a dyn Fn(SlotId) -> Option<String>;
 
 impl Selections {
     /// `slot` selected `id` (a click, or Enter on a row; a link inside an inspector).
@@ -26,30 +34,64 @@ impl Selections {
         self.last = Some((self.seq, slot, id));
     }
 
-    /// The item `slot` shows, given its link in `layout`.
-    pub fn shown(&self, layout: &Layout, slot: SlotId) -> Option<String> {
-        self.shown_at(layout, slot, layout.len() + 1).map(|(_, id)| id)
+    /// [`Selections::select`], recording the kind of panel `slot` holds in
+    /// `layout`, so the selection is dropped when the slot holds another kind.
+    pub fn select_in(&mut self, layout: &Layout, slot: SlotId, id: impl Into<String>) {
+        self.select(slot, id);
+        match layout.panel(slot) {
+            Some(panel) => self.kinds.insert(slot, panel.kind_name()),
+            None => self.kinds.remove(&slot),
+        };
     }
 
-    fn shown_at(&self, layout: &Layout, slot: SlotId, depth: usize) -> Option<(u64, String)> {
+    /// Whether what `slot` selected was selected by the panel it holds now.
+    fn current(&self, layout: &Layout, slot: SlotId) -> bool {
+        match (self.kinds.get(&slot), layout.panel(slot)) {
+            (Some(kind), Some(panel)) => *kind == panel.kind_name(),
+            (Some(_), None) => false,
+            (None, _) => true,
+        }
+    }
+
+    fn own(&self, layout: &Layout, slot: SlotId) -> Option<(u64, String)> {
+        self.by_slot.get(&slot).filter(|_| self.current(layout, slot)).cloned()
+    }
+
+    /// The item `slot` shows, given its link in `layout`.
+    pub fn shown(&self, layout: &Layout, slot: SlotId) -> Option<String> {
+        self.shown_with(layout, slot, &|_| None)
+    }
+
+    /// [`Selections::shown`], where a followed panel with no selection of its
+    /// own shows what `cursor` says is under its cursor.
+    pub fn shown_with(&self, layout: &Layout, slot: SlotId, cursor: Cursor) -> Option<String> {
+        self.shown_at(layout, slot, layout.len() + 1, cursor).map(|(_, id)| id)
+    }
+
+    fn shown_at(&self, layout: &Layout, slot: SlotId, depth: usize, cursor: Cursor) -> Option<(u64, String)> {
         if depth == 0 {
             return None;
         }
         let source = match layout.follow(slot) {
             Follow::Item(id) => return Some((u64::MAX, id)),
-            Follow::Any => self.last.as_ref().map(|(seq, _, id)| (*seq, id.clone())),
-            Follow::Slot(target) => self.selection_of(layout, target, depth - 1),
+            Follow::Any => self
+                .last
+                .as_ref()
+                .filter(|(_, from, _)| self.current(layout, *from))
+                .map(|(seq, _, id)| (*seq, id.clone())),
+            Follow::Slot(target) => self.selection_of(layout, target, depth - 1, cursor),
         };
-        let own = self.by_slot.get(&slot).cloned();
+        let own = self.own(layout, slot);
         newer(source, own)
     }
 
     /// What a followed slot has selected. An inspector's selection is what it shows.
-    fn selection_of(&self, layout: &Layout, slot: SlotId, depth: usize) -> Option<(u64, String)> {
+    fn selection_of(&self, layout: &Layout, slot: SlotId, depth: usize, cursor: Cursor) -> Option<(u64, String)> {
         if layout.panel(slot) == Some(&Panel::Inspector) {
-            self.shown_at(layout, slot, depth)
+            self.shown_at(layout, slot, depth, cursor)
         } else {
-            self.by_slot.get(&slot).cloned()
+            // Older than any selection: the cursor is only where it stands.
+            self.own(layout, slot).or_else(|| cursor(slot).map(|id| (0, id)))
         }
     }
 
@@ -121,6 +163,29 @@ mod tests {
         assert_eq!(s.shown(&layout, 1).as_deref(), Some("linked"));
         s.select(0, "next");
         assert_eq!(s.shown(&layout, 1).as_deref(), Some("next"));
+    }
+
+    #[test]
+    fn a_selection_belongs_to_the_panel_that_made_it() {
+        let mut layout = Layout::from_parts(
+            Node::Split { axis: Axis::Horizontal, ratio: 0.5, a: Box::new(Node::Slot(0)), b: Box::new(Node::Slot(1)) },
+            vec![(0, Some(Panel::Blockers)), (1, Some(Panel::Inspector))],
+            0,
+        );
+        layout.set_follow(1, Follow::Slot(0));
+        let mut s = Selections::default();
+        s.select_in(&layout, 0, "blocker");
+        assert_eq!(s.shown(&layout, 1).as_deref(), Some("blocker"));
+        // A view switch: slot 0 is now the Shepherd, which has selected nothing.
+        let mut other = layout.clone();
+        other.set_panel(0, Some(Panel::Shepherd));
+        assert_eq!(s.shown(&other, 1), None, "the Blockers' selection is not the Shepherd's");
+        assert_eq!(s.shown_with(&other, 1, &|slot| (slot == 0).then(|| "first".to_string())).as_deref(), Some("first"));
+        s.select_in(&other, 0, "held");
+        assert_eq!(s.shown_with(&other, 1, &|_| Some("first".into())).as_deref(), Some("held"), "a selection beats the cursor");
+        other.set_follow(1, Follow::Any);
+        assert_eq!(s.shown(&other, 1).as_deref(), Some("held"));
+        assert_eq!(s.shown(&layout, 1), None, "back in the old view the stale selection of the other kind is gone too");
     }
 
     #[test]
