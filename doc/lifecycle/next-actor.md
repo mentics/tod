@@ -68,6 +68,7 @@ pub struct ExternalWait {
 pub enum WaitKind {
     HumanReview,
     BotReview,
+    ReadyForReview, // a person to mark the draft ready, with a reviewer
     Checks,
     Merge,
     Release,

@@ -192,6 +192,11 @@ pub enum WaitKind {
     BotReview,
     /// The head's checks to finish.
     Checks,
+    /// A person to mark the draft ready for review and put a reviewer on it:
+    /// what tod's `pr_draft` phase records once nothing is left for an agent
+    /// (`autopilot::github_wait::check_ready_for_review`). The draft is ready
+    /// for the user ([`crate::supervision`]).
+    ReadyForReview,
     /// The merge.
     Merge,
     /// A release that names the pull request.
@@ -248,6 +253,10 @@ impl WaitKind {
             Self::Release
         } else if spec.starts_with("github:pr:") && (spec.contains(":bot-review:") || spec.ends_with(":bot-review")) {
             Self::BotReview
+        } else if spec.starts_with("github:pr:")
+            && (spec.ends_with(":ready_for_review") || spec.ends_with(":review_requested"))
+        {
+            Self::ReadyForReview
         } else if is_review_spec(spec) {
             // Before checks and merge: a reviewer's name ends the spec.
             Self::HumanReview

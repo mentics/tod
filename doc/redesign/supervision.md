@@ -16,6 +16,19 @@ Each takes its tasks from a [collection](collection-panel.md), chosen in its tit
 
 **Stalled** is a task status, so any collection can filter on it. It is worked out from who is next and whether anything is working now, never set by hand.
 
+`tod_core::supervision` works it out from "who is next" ([next-actor.md](../lifecycle/next-actor.md)), case by case:
+
+| Who is next | Where |
+|---|---|
+| Working (a live lease), or done | Neither |
+| The user: a request or a permission, even when the run also ended | Resolve blockers |
+| The user: the run failed, stopped, or was never started | Stalled |
+| The user: they paused it | Neither: the user is holding it |
+| Others: a draft waiting to be marked ready, every prerequisite released | Resolve blockers (status **Ready for you**) |
+| Others: anything else (a person's review, a bot, checks, a merge, a release, a prerequisite) | Neither |
+
+**Open** — A paused task is in neither panel. It could instead go to Resolve blockers as "resume or leave it".
+
 **Acceptance** — No task is stalled and waiting for the user at once. A task leaves one panel in the same moment it enters the other.
 
 ## CON-DRAFT-READY-01 · A draft reaches the user only when it is ready
@@ -29,7 +42,7 @@ A pull request draft is ready when all of these hold. Until then it is agent wor
 - The branch is up to date with its base.
 - Every task it depends on is released.
 
-tod's draft phase decides this, not either panel, so every view agrees. A new commit, comment, or failed check makes the draft not ready again. The inspector lists each condition with its current value.
+tod's draft phase decides this, not either panel, so every view agrees: once nothing is left for an agent or to wait for, it records the one wait only a person can end (`WaitKind::ReadyForReview`). A new commit, comment, or failed check makes the draft not ready again. The inspector lists each condition with its current value.
 
 **Acceptance** — Break any one condition on a ready draft. It leaves Resolve blockers, and the inspector names what is missing.
 

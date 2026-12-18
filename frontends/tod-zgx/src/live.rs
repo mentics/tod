@@ -122,7 +122,7 @@ impl Backend {
                     let kind = row_kind(task, row.capabilities.contains(&Capability::Spec));
                     let mut item = crate::collection::item_of(&row, kind, Some(&list_id));
                     if let Some(standing) = standings.get(&row.node.id) {
-                        item.status = status_of(&standing.actor);
+                        item.status = status_of(standing);
                     }
                     items.push(item);
                 }
@@ -733,9 +733,14 @@ fn load_records(
 }
 
 /// What the user is told about a node's standing.
-fn status_of(actor: &tod_core::next_actor::NextActor) -> &'static str {
+/// `Stalled` and `Ready for you` come from `tod_core::supervision`, the one rule
+/// every view reads; otherwise the standing's own status.
+fn status_of(standing: &tod_core::next_actor::NodeStanding) -> &'static str {
     use tod_core::next_actor::{NextActor, YouReason};
-    match actor {
+    if let Some(status) = tod_core::supervision::Supervision::of(standing).status() {
+        return status;
+    }
+    match &standing.actor {
         NextActor::Working { .. } => "Working",
         NextActor::You { why, .. } => match why {
             YouReason::Request { .. } | YouReason::Permission { .. } => "Needs a decision",

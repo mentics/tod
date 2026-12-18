@@ -49,6 +49,7 @@ pub fn key(actor: &NextActor) -> String {
                 WaitKind::HumanReview => "human_review",
                 WaitKind::BotReview => "bot_review",
                 WaitKind::Checks => "checks",
+                WaitKind::ReadyForReview => "ready_for_review",
                 WaitKind::Merge => "merge",
                 WaitKind::Release => "release",
                 WaitKind::Other => "other",

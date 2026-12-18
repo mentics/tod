@@ -324,6 +324,7 @@ pub fn wait_kind_label(kind: WaitKind) -> &'static str {
         WaitKind::HumanReview => "A person's review",
         WaitKind::BotReview => "A review bot's review",
         WaitKind::Checks => "The checks",
+        WaitKind::ReadyForReview => "A person to mark the draft ready",
         WaitKind::Merge => "The merge",
         WaitKind::Release => "A release",
         WaitKind::Other => "Something outside",
