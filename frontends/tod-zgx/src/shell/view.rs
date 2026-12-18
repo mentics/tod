@@ -37,6 +37,36 @@ pub enum Menu {
     /// Which saved collection a Resolve blockers or Shepherd slot takes its
     /// tasks from.
     Source(SlotId),
+    /// Which saved collection the focused slot shows (Open collection).
+    OpenCollection,
+    /// An `<unsaved>` collection is about to be closed or replaced: Save,
+    /// Discard or Cancel (REQ-COLLECTION-02).
+    Unsaved,
+}
+
+/// What the shell asks the collection panels, for the collection commands and
+/// for the question before an `<unsaved>` collection is closed.
+#[derive(Clone)]
+pub struct CollectionOps {
+    /// Whether `slot` shows an `<unsaved>` collection that closing the given
+    /// slots would lose.
+    pub unsaved: Rc<dyn Fn(SlotId, &[SlotId]) -> bool>,
+    /// Save the `<unsaved>` collection `slot` shows under a name; the answer
+    /// says whether it reached the data root.
+    pub save: Rc<dyn Fn(SlotId, &str) -> Result<tokio::sync::oneshot::Receiver<Result<(), String>>, String>>,
+    pub discard: Rc<dyn Fn(SlotId)>,
+    pub new_collection: Rc<dyn Fn(SlotId)>,
+    pub open_collection: Rc<dyn Fn(SlotId, &str)>,
+    pub from_selection: Rc<dyn Fn(SlotId)>,
+    /// The collection panel commands act on when the focus is elsewhere.
+    pub active: Rc<dyn Fn() -> Option<SlotId>>,
+}
+
+/// An action waiting on the answer to Save, Discard or Cancel: the slots with
+/// an `<unsaved>` collection still to ask about, and what to do after.
+struct Guard {
+    queue: Vec<SlotId>,
+    then: Rc<dyn Fn(&Shell)>,
 }
 
 /// How far one Grow or Shrink moves an edge, as a share of its split.
@@ -134,6 +164,9 @@ pub struct Shell {
     float_body: Rc<std::cell::RefCell<Option<Rc<dyn Fn(SlotId) -> View>>>>,
     /// Opens another window with this layout (New Window, Pop Out Panel).
     windows: Rc<std::cell::RefCell<Option<Rc<dyn Fn(Views)>>>>,
+    /// The collection commands and the unsaved-collection question.
+    collection_ops: Rc<std::cell::RefCell<Option<CollectionOps>>>,
+    guard: Rc<std::cell::RefCell<Option<Guard>>>,
 }
 
 /// The width a slot needs before its title bar shows the panel it follows.
@@ -159,6 +192,8 @@ impl Shell {
             viewport: cx.viewport.clone(),
             float_body: Default::default(),
             windows: Default::default(),
+            collection_ops: Default::default(),
+            guard: Default::default(),
             pages: Default::default(),
             titles: Default::default(),
             settings_page: cx.ui.signal("Appearance"),
@@ -614,10 +649,14 @@ impl Shell {
     }
 
     pub fn open_menu(&self, menu: Menu) {
+        // The question about an unsaved collection is answered first.
+        if self.state.with_untracked(|state| state.menu == Some(Menu::Unsaved)) {
+            return;
+        }
         if menu == Menu::Follow {
             return self.open_follow();
         }
-        if let Menu::Source(_) = menu {
+        if let Menu::Source(_) | Menu::OpenCollection = menu {
             let start = self.entries(menu).iter().position(|entry| entry.checked).unwrap_or(0);
             self.state.update(|state| {
                 state.menu = Some(menu);
@@ -695,26 +734,79 @@ impl Shell {
                     )
                 })
                 .collect(),
-            Menu::SetPanel => self
-                .available
-                .iter()
-                .filter(|(panel, _)| *panel != Panel::Tasks)
-                .cloned()
-                .map(|(panel, label)| {
-                    entry(
-                        label.clone(),
-                        format!("set-panel-{label}"),
-                        Rc::new(move |s: &Shell| {
+            Menu::SetPanel => {
+                let mut out: Vec<Entry> = self
+                    .available
+                    .iter()
+                    .filter(|(panel, _)| *panel != Panel::Tasks)
+                    .cloned()
+                    .map(|(panel, label)| {
+                        entry(
+                            label.clone(),
+                            format!("set-panel-{label}"),
+                            Rc::new(move |s: &Shell| {
+                                s.close_menu();
+                                let panel = panel.clone();
+                                let focus = s.layout().focus();
+                                // Replacing a panel that holds an `<unsaved>` collection asks first.
+                                s.guarded(
+                                    vec![focus],
+                                    Rc::new(move |s: &Shell| {
+                                        let panel = panel.clone();
+                                        s.change(move |layout| layout.set_panel(focus, Some(panel)));
+                                    }),
+                                );
+                            }),
+                        )
+                    })
+                    .collect();
+                if self.collection_ops.borrow().is_some() {
+                    out.push(Entry {
+                        divided: true,
+                        ..entry(
+                            "New collection".into(),
+                            "set-panel-new-collection".into(),
+                            Rc::new(|s: &Shell| {
+                                s.close_menu();
+                                s.new_collection();
+                            }),
+                        )
+                    });
+                    out.push(entry(
+                        "Open collection…".into(),
+                        "set-panel-open-collection".into(),
+                        Rc::new(|s: &Shell| s.open_menu(Menu::OpenCollection)),
+                    ));
+                    out.push(entry(
+                        "Create collection from selection".into(),
+                        "set-panel-create-from-selection".into(),
+                        Rc::new(|s: &Shell| {
                             s.close_menu();
-                            let panel = panel.clone();
-                            s.change(move |layout| {
-                                let focus = layout.focus();
-                                layout.set_panel(focus, Some(panel))
-                            });
+                            s.create_from_selection();
                         }),
-                    )
-                })
-                .collect(),
+                    ));
+                }
+                out
+            }
+            Menu::OpenCollection => {
+                let focus = self.layout().focus();
+                let shown = self.shown_collection(focus);
+                let list = self.collections.borrow().clone().map(|list| list()).unwrap_or_default();
+                list.into_iter()
+                    .enumerate()
+                    .map(|(i, (id, name))| Entry {
+                        checked: shown.as_deref() == Some(id.as_str()),
+                        ..entry(
+                            name,
+                            format!("open-collection-{i}"),
+                            Rc::new(move |s: &Shell| {
+                                s.close_menu();
+                                s.open_collection(&id);
+                            }),
+                        )
+                    })
+                    .collect()
+            }
             Menu::Resize => {
                 let layout = self.state.with_untracked(|s| s.views.layout().clone());
                 let name = layout.panel_name(layout.focus()).unwrap_or_else(|| "Empty slot".into());
@@ -855,6 +947,12 @@ impl Shell {
     }
 
     pub fn switch_view(&self, index: usize) {
+        // Leaving a view closes its panels: an `<unsaved>` collection asks first.
+        let slots: Vec<SlotId> = self.layout().slots().collect();
+        self.guarded(slots, Rc::new(move |s: &Shell| s.switch_view_now(index)));
+    }
+
+    fn switch_view_now(&self, index: usize) {
         self.state.update(|state| {
             state.menu = None;
             state.history = History::new();
@@ -880,11 +978,235 @@ impl Shell {
         *self.collections.borrow_mut() = Some(list);
     }
 
+    pub fn set_collection_ops(&self, ops: CollectionOps) {
+        *self.collection_ops.borrow_mut() = Some(ops);
+    }
+
+    /// The saved collection `slot` shows, by id.
+    fn shown_collection(&self, slot: SlotId) -> Option<String> {
+        match self.layout().panel(slot) {
+            Some(Panel::Collection(id)) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    /// New collection in the focused slot (Set Panel menu, palette).
+    pub fn new_collection(&self) {
+        let ops = self.collection_ops.borrow().clone();
+        match ops {
+            Some(ops) => (ops.new_collection)(self.layout().focus()),
+            None => { self.state.update(|s| s.error = "This window has no collections to start.".into()); }
+        }
+    }
+
+    /// Open the saved collection `id` in the focused slot.
+    pub fn open_collection(&self, id: &str) {
+        let ops = self.collection_ops.borrow().clone();
+        match ops {
+            Some(ops) => (ops.open_collection)(self.layout().focus(), id),
+            None => { self.state.update(|s| s.error = "This window has no collections to open.".into()); }
+        }
+    }
+
+    /// Create from selection: the marked items of the focused collection
+    /// panel (else the one last used) as a manual list in that slot.
+    pub fn create_from_selection(&self) {
+        let ops = self.collection_ops.borrow().clone();
+        let focus = self.layout().focus();
+        match ops {
+            Some(ops) => {
+                let slot = if matches!(self.layout().panel(focus), Some(Panel::Collection(_))) { Some(focus) } else { (ops.active)() };
+                match slot {
+                    Some(slot) => (ops.from_selection)(slot),
+                    None => { self.state.update(|s| s.error = "Focus a collection panel with marked items first.".into()); }
+                }
+            }
+            None => { self.state.update(|s| s.error = "This window has no collections.".into()); }
+        }
+    }
+
+    /// Run `then` once every `<unsaved>` collection in `closing` is saved or
+    /// discarded: at once when there is none, never when the user cancels.
+    pub fn guarded(&self, closing: Vec<SlotId>, then: Rc<dyn Fn(&Shell)>) {
+        let ops = self.collection_ops.borrow().clone();
+        let queue: Vec<SlotId> = match &ops {
+            Some(ops) => closing.iter().copied().filter(|slot| (ops.unsaved)(*slot, &closing)).collect(),
+            None => Vec::new(),
+        };
+        if queue.is_empty() {
+            then(self);
+            return;
+        }
+        *self.guard.borrow_mut() = Some(Guard { queue, then });
+        self.name_text.set(String::new());
+        self.name_error.set(String::new());
+        self.state.update(|state| {
+            state.menu = Some(Menu::Unsaved);
+            state.menu_index = 0;
+        });
+    }
+
+    /// The answer to Save (0), Discard (1) or Cancel (2).
+    fn unsaved_choice(&self, choice: usize) {
+        let Some(ops) = self.collection_ops.borrow().clone() else { return };
+        let Some(slot) = self.guard.borrow().as_ref().and_then(|guard| guard.queue.first().copied()) else {
+            self.close_menu();
+            return;
+        };
+        match choice {
+            0 => {
+                let name = self.name_text.with_untracked(|name| name.trim().to_string());
+                match (ops.save)(slot, &name) {
+                    Err(why) => {
+                        self.name_error.set(why);
+                    }
+                    Ok(mut answer) => match answer.try_recv() {
+                        Ok(result) => self.saved_unsaved(result),
+                        Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                            self.saved_unsaved(Err("The save worker stopped.".into()));
+                        }
+                        Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                            let shell = self.clone();
+                            self.tasks.spawn(async move {
+                                let result = answer.await.unwrap_or_else(|_| Err("The save worker stopped.".into()));
+                                shell.saved_unsaved(result);
+                            });
+                        }
+                    },
+                }
+            }
+            1 => {
+                (ops.discard)(slot);
+                self.next_unsaved();
+            }
+            _ => {
+                *self.guard.borrow_mut() = None;
+                self.close_menu();
+            }
+        }
+    }
+
+    /// The write of the collection just named came back.
+    fn saved_unsaved(&self, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.next_unsaved(),
+            Err(why) => {
+                // Not saved, so nothing is closed; the panel shows it with Retry.
+                *self.guard.borrow_mut() = None;
+                self.state.update(|s| {
+                    s.menu = None;
+                    s.error = format!("Could not save the collection. {why}");
+                });
+            }
+        }
+    }
+
+    /// The next `<unsaved>` collection to ask about, else go on.
+    fn next_unsaved(&self) {
+        let more = {
+            let mut guard = self.guard.borrow_mut();
+            match guard.as_mut() {
+                Some(guard) => {
+                    guard.queue.remove(0);
+                    !guard.queue.is_empty()
+                }
+                None => return,
+            }
+        };
+        self.name_text.set(String::new());
+        self.name_error.set(String::new());
+        if more {
+            self.state.update(|s| s.menu_index = 0);
+            return;
+        }
+        let guard = self.guard.borrow_mut().take();
+        self.close_menu();
+        if let Some(guard) = guard {
+            (guard.then)(self);
+        }
+    }
+
+    /// The Save, Discard, Cancel question.
+    fn unsaved_dialog(&self) -> View {
+        let t = theme::theme();
+        let shell = self.clone();
+        let slot = self.guard.borrow().as_ref().and_then(|guard| guard.queue.first().copied());
+        let layout = self.layout();
+        let panel = slot.and_then(|slot| layout.panel_name(slot)).unwrap_or_else(|| "this panel".into());
+        let index = self.state.with_untracked(|s| s.menu_index);
+        let error = self.name_error.clone();
+        let mut list = column()
+            .id("unsaved-dialog")
+            .w(340.)
+            .p(12.)
+            .gap(6.)
+            .child(text("Unsaved collection").text_size(theme::TEXT_MD).font_weight(600))
+            .child(
+                text(format!("The collection in {panel} has no name yet. Save it to keep it, or discard it."))
+                    .id("unsaved-detail")
+                    .text_size(theme::TEXT_SM)
+                    .text_wrap(true)
+                    .text_color(rgba(t.text_secondary)),
+            )
+            .child(
+                text_input("Collection name", self.name_text.clone())
+                    .id("unsaved-name")
+                    .accessible_label("Collection name")
+                    .w_full()
+                    .h(30.)
+                    .px(8.)
+                    .border(1.)
+                    .border_color(rgba(t.accent))
+                    .rounded(theme::RADIUS_SM)
+                    .on_mount(|node| {
+                        node.focus();
+                    }),
+            )
+            .child(switch(move || error.get(), move |why, _| {
+                if why.is_empty() {
+                    text("↑ ↓ choose · Enter · Esc cancels").px(2.).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary))
+                } else {
+                    text(why).id("unsaved-error").px(2.).text_size(theme::TEXT_XS).text_color(rgba(t.danger))
+                }
+            }));
+        for (i, (label, id)) in [("Save", "unsaved-save"), ("Discard", "unsaved-discard"), ("Cancel", "unsaved-cancel")].into_iter().enumerate() {
+            let shell = shell.clone();
+            let mut item = menu_item(label).id(id).accessible_label(label).on_click(move || shell.unsaved_choice(i));
+            if i == index {
+                item = item.bg(rgba(t.hover));
+            }
+            list = list.child(item);
+        }
+        column()
+            .absolute()
+            .top(0.)
+            .left(0.)
+            .right(0.)
+            .bottom(0.)
+            .items_center()
+            .justify_center()
+            .bg(rgba(t.backdrop))
+            .child(
+                column()
+                    .relative()
+                    .rounded(theme::RADIUS_LG)
+                    .border(1.)
+                    .border_color(rgba(t.border_strong))
+                    .bg(rgba(t.menu))
+                    .child(list),
+            )
+    }
+
     pub fn set_status(&self, counts: Rc<dyn Fn() -> Vec<(String, Panel)>>) {
         *self.status.borrow_mut() = Some(counts);
     }
 
     pub fn delete_view(&self) {
+        let slots: Vec<SlotId> = self.layout().slots().collect();
+        self.guarded(slots, Rc::new(|s: &Shell| s.delete_view_now()));
+    }
+
+    fn delete_view_now(&self) {
         self.state.update(|state| {
             state.menu = None;
             match state.views.delete() {
@@ -965,6 +1287,19 @@ impl Shell {
         {
             return true;
         }
+        if self.state.with_untracked(|state| state.menu == Some(Menu::Unsaved)) {
+            match key {
+                Key::ArrowDown | Key::ArrowUp => {
+                    let down = *key == Key::ArrowDown;
+                    self.state.update(|s| s.menu_index = if down { (s.menu_index + 1) % 3 } else { (s.menu_index + 2) % 3 });
+                }
+                Key::Enter => self.unsaved_choice(self.state.with_untracked(|s| s.menu_index)),
+                Key::Escape => self.unsaved_choice(2),
+                _ => {}
+            }
+            // Typing goes to the name field; everything else is the dialog's.
+            return matches!(key, Key::ArrowDown | Key::ArrowUp | Key::Enter | Key::Escape);
+        }
         if let Some(Menu::NameView(rename)) = self.state.with_untracked(|state| state.menu) {
             match key {
                 Key::Enter => {
@@ -981,7 +1316,7 @@ impl Shell {
         if !primary
             && !modifiers.alt
             && self.state.with_untracked(|state| {
-                matches!(state.menu, Some(Menu::Views | Menu::Layout | Menu::SetPanel | Menu::Resize | Menu::Source(_)))
+                matches!(state.menu, Some(Menu::Views | Menu::Layout | Menu::SetPanel | Menu::Resize | Menu::Source(_) | Menu::OpenCollection))
             })
             && self.menu_key(key)
         {
@@ -1773,9 +2108,10 @@ impl Shell {
             let t = theme::theme();
             let mut list = column().gap(2.).p(6.).w(240.);
             match menu {
-                Menu::Views | Menu::Layout | Menu::SetPanel | Menu::Resize | Menu::Source(_) => {
+                Menu::Views | Menu::Layout | Menu::SetPanel | Menu::Resize | Menu::Source(_) | Menu::OpenCollection => {
                     let heading = match menu {
                         Menu::Views => "Views".to_string(),
+                        Menu::OpenCollection => "Open collection".to_string(),
                         Menu::Resize => {
                             let layout = shell.state.with_untracked(|s| s.views.layout().clone());
                             format!("Resize {}", layout.panel_name(layout.focus()).unwrap_or_else(|| "Empty slot".into()))
@@ -1801,7 +2137,7 @@ impl Shell {
                         let mut item = menu_item(entry.label)
                             .id(entry.id)
                             .on_click(move || run(&shell));
-                        if matches!(menu, Menu::Views | Menu::Source(_)) {
+                        if matches!(menu, Menu::Views | Menu::Source(_) | Menu::OpenCollection) {
                             item = item.pl(24.);
                             if entry.checked {
                                 item = item.child(icon("check", 14.).absolute().left(6.));
@@ -1841,6 +2177,7 @@ impl Shell {
                             }
                         }));
                 }
+                Menu::Unsaved => return Some(shell.unsaved_dialog()),
                 Menu::Keys => {
                     let layout = shell.state.with(|s| s.views.layout().clone());
                     let panel = layout.panel(layout.focus()).cloned();
@@ -2011,7 +2348,10 @@ fn layout_commands() -> Vec<(&'static str, &'static str, fn(&Shell))> {
         ("Span Left", "layout-span-left", |s| s.span(Dir::Left)),
         ("Span Down", "layout-span-down", |s| s.span(Dir::Down)),
         ("Span Up", "layout-span-up", |s| s.span(Dir::Up)),
-        ("Remove Slot", "layout-remove", |s| s.change(|l| l.remove_focused())),
+        ("Remove Slot", "layout-remove", |s| {
+            let focus = s.layout().focus();
+            s.guarded(vec![focus], Rc::new(|s: &Shell| s.change(|l| l.remove_focused())));
+        }),
         ("Set Panel…  ⌘P", "layout-set-panel", |s| s.open_menu(Menu::SetPanel)),
         ("Follow…  ⌘⌥P", "layout-follow", |s| s.open_follow()),
         ("Keep Keys in a Slot  ⇧F1", "layout-keys", |s| s.keep_keys()),

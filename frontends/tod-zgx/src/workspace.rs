@@ -62,6 +62,27 @@ const COMMANDS: &[Command] = &[
         target: Target::One(Kind::Collection),
     },
     Command {
+        id: "new-collection",
+        label: "New collection",
+        plural: None,
+        aliases: "create collection query list panel",
+        target: Target::Global,
+    },
+    Command {
+        id: "open-collection",
+        label: "Open collection",
+        plural: None,
+        aliases: "choose switch saved collection panel",
+        target: Target::Global,
+    },
+    Command {
+        id: "create-collection-from-selection",
+        label: "Create collection from selection",
+        plural: None,
+        aliases: "manual list marked items packet",
+        target: Target::Global,
+    },
+    Command {
         id: "shortcuts",
         label: "Keyboard shortcuts",
         plural: None,
@@ -94,7 +115,10 @@ impl Workspace {
             records: records.into(),
             commands: COMMANDS
                 .iter()
-                .filter(|command| matches!(command.id, "shortcuts" | "pause" | "resume" | "conversation"))
+                .filter(|command| matches!(
+                    command.id,
+                    "shortcuts" | "pause" | "resume" | "conversation" | "new-collection" | "open-collection" | "create-collection-from-selection"
+                ))
                 .cloned()
                 .collect(),
             live: true,

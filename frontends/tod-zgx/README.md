@@ -125,9 +125,23 @@ store's refusal, such as the Shepherd's source, is shown). A save that fails
 is shown with **Retry**. Column headers resize by dragging the right edge (or
 ←/→ on the focused handle, double click resets); widths are the slot's, saved
 with the view (`Layout::set_column_width`), so two slots showing one collection
-keep their own; a `Widths` chip in an older stored collection is dropped on read. ⌘Z undoes marks, chip edits, resizes and renames. Not
-built: manual lists, nesting/group editing beyond chips, and New/Open
-collection in the Set Panel menu and palette.
+keep their own; a `Widths` chip in an older stored collection is dropped on read. ⌘Z undoes marks, chip edits, resizes and renames. **New collection**
+and **Open collection** are in the Set Panel menu (⌘P) and the palette (they bind
+the focused slot; the palette also opens a saved collection by searching its
+name). Closing or replacing a panel whose collection is `<unsaved>` asks **Save**
+(names it), **Discard** or **Cancel** (↑/↓ choose, Enter, Esc cancels): Remove
+Slot, Set Panel, New/Open collection and switching or deleting a view
+(`Shell::guarded`; `Pop Out Panel` and undo do not ask). **Manual lists**: Source
+in the config widget switches Query / Manual list, a list's members are one
+`Members` chip (`tod_core::collection::model`, saved like any chip in
+`tod.db`'s collection, evaluated by `rows_in`, so `tod-agentd` and `tod-cli` read
+it alike); Add items searches by name, type or tag (Enter adds the highlighted
+result), **Remove from collection** (Delete) and **Move up/down** (Alt+↑/↓) act
+on the marked items, else the focused one, a member no item has any more is
+listed to be removed, and a list is in its own order unless a Sort chip says
+otherwise. **Create from selection** (widget, Set Panel menu, palette) starts an
+`<unsaved>` manual list of the marked rows in the focused slot. A manual list takes no
+criteria. Not built: nesting/group editing beyond chips.
 
 **Self-improvement** (REQ-IMPROVE/ANALYZE/MEASURE-01, `collection/improve.rs`,
 `live/improve.rs`, `tod_core::self_improvement::{items,detail,analysis,metrics}`).

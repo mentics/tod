@@ -787,6 +787,30 @@ impl App {
             self.open_chat(id);
             return;
         }
+        if let Effect::Run {
+            command: command @ ("new-collection" | "open-collection" | "create-collection-from-selection"),
+            ..
+        } = &effect
+        {
+            let command = *command;
+            let mut workspace = self.workspace.get();
+            workspace.record_use(command);
+            self.save_frequency(&mut workspace);
+            self.workspace.set(workspace);
+            self.open.set(false);
+            let shell = self.shell.borrow().clone();
+            match (shell, &self.collections) {
+                (Some(shell), Some(_)) => match command {
+                    "new-collection" => shell.new_collection(),
+                    "open-collection" => shell.open_menu(shell::view::Menu::OpenCollection),
+                    _ => shell.create_from_selection(),
+                },
+                _ => {
+                    self.error.set("This window has no collection panels.".into());
+                }
+            }
+            return;
+        }
         if let Some(panels) = &self.collections {
             match &effect {
                 Effect::Open(id) if panels.contains(id) => {
@@ -798,14 +822,14 @@ impl App {
                 Effect::Run {
                     command: "edit-collection",
                     targets,
-                } if targets.as_slice() == [collection::ID] => {
+                } if matches!(targets.as_slice(), [id] if panels.has_collection(id)) => {
                     let mut workspace = self.workspace.get();
                     workspace.record_use("edit-collection");
                     self.save_frequency(&mut workspace);
                     self.workspace.set(workspace);
                     self.open.set(false);
                     self.surface.set(Surface::Collections);
-                    panels.open_config();
+                    panels.edit_collection(&targets[0]);
                     return;
                 }
                 _ => {}
@@ -1952,6 +1976,21 @@ fn mount(
         panels.set_bind(Rc::new(move |slot, id| {
             bind.change(|layout| layout.set_panel(slot, Some(shell::layout::Panel::Collection(id))))
         }));
+        let guard = shell.clone();
+        panels.set_guard(Rc::new(move |slots, then| guard.guarded(slots, Rc::new(move |_| then()))));
+        {
+            let (unsaved, save, discard, new, open, selection, active) =
+                (panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone());
+            shell.set_collection_ops(shell::view::CollectionOps {
+                unsaved: Rc::new(move |slot, closing| unsaved.shows_unsaved(slot, closing)),
+                save: Rc::new(move |slot, name| save.save_unsaved(slot, name)),
+                discard: Rc::new(move |slot| discard.discard_unsaved(slot)),
+                new_collection: Rc::new(move |slot| new.new_collection(slot)),
+                open_collection: Rc::new(move |slot, id| open.open_collection(slot, id)),
+                from_selection: Rc::new(move |slot| selection.create_from_selection(slot)),
+                active: Rc::new(move || active.active_slot()),
+            });
+        }
         let widths = shell.clone();
         panels.set_width(Rc::new(move |slot, column, width| {
             widths.change(|layout| layout.set_column_width(slot, column, width));
@@ -2686,6 +2725,136 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     assert!(view.find("layout-split-right").is_none(), "Escape closes the menu");
     press(ui, Key::ArrowRight, alt_primary);
     assert!(view.find("slot-conversation").is_some());
+
+    // New collection and Open collection (Set Panel menu, palette) and the
+    // question before an <unsaved> collection is closed or replaced.
+    {
+        use shell::layout::Panel;
+        let shell = app.shell.borrow().clone().expect("shell attached");
+        let panels = app.collections.clone().expect("collection panels");
+        let click_id = |ui: &mut zgx::widgets::Ui, id: &str| {
+            ui.prepare_frame();
+            let node = view.find(id).unwrap_or_else(|| panic!("missing {id}"));
+            let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{id} is hidden"));
+            let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+            let button = zgx::input::PointerButton::Primary;
+            ui.dispatch(InputEvent::PointerDown { x, y, button });
+            ui.dispatch(InputEvent::PointerUp { x, y, button });
+            ui.prepare_frame();
+        };
+        let unsaved_in = |slot| matches!(shell.layout().panel(slot), Some(Panel::Collection(id)) if id.starts_with("unsaved-"));
+        let slots_before = shell.layout().slots().count();
+        shell.focus(3);
+        ui.prepare_frame();
+        press(ui, Key::Character("p".into()), primary);
+        ui.prepare_frame();
+        assert!(view.find("set-panel-new-collection").is_some(), "Set Panel offers New collection");
+        assert!(view.find("set-panel-open-collection").is_some(), "Set Panel offers Open collection");
+        assert!(view.find("set-panel-create-from-selection").is_some());
+        click_id(ui, "set-panel-new-collection");
+        assert!(unsaved_in(3), "New collection binds the focused slot to an <unsaved> one");
+        assert!(panels.shows_unsaved(3, &[3]));
+
+        // Replacing it asks; Escape cancels and nothing changes.
+        press(ui, Key::Character("p".into()), primary);
+        click_id(ui, "set-panel-Resolve blockers");
+        assert!(view.find("unsaved-dialog").is_some(), "Set Panel on an unsaved collection asks");
+        assert!(view.find("unsaved-save").is_some() && view.find("unsaved-discard").is_some() && view.find("unsaved-cancel").is_some());
+        press(ui, Key::Escape, ordinary);
+        ui.prepare_frame();
+        assert!(view.find("unsaved-dialog").is_none() && unsaved_in(3), "Cancel leaves the collection where it was");
+
+        // Save names it, and then the panel is replaced.
+        press(ui, Key::Character("p".into()), primary);
+        click_id(ui, "set-panel-Resolve blockers");
+        press(ui, Key::Enter, ordinary);
+        ui.prepare_frame();
+        assert!(view.find("unsaved-error").is_some(), "Save with no name is refused in the dialog");
+        assert_eq!(ui.input.focused(), view.find("unsaved-name"));
+        ui.dispatch(InputEvent::Text("Smoke packet".into()));
+        press(ui, Key::Enter, ordinary);
+        ui.prepare_frame();
+        assert!(view.find("unsaved-dialog").is_none());
+        assert_eq!(shell.layout().panel(3), Some(&Panel::Blockers), "after Save the panel is replaced");
+        assert!(panels.has_collection("smoke-packet"), "and the collection is saved under its name");
+        shell.change(|layout| layout.set_panel(3, Some(Panel::Collection(COLLECTIONS.into()))));
+        ui.prepare_frame();
+
+        // Open collection: pick a saved one; Discard drops the unsaved one.
+        press(ui, Key::Character("p".into()), primary);
+        click_id(ui, "set-panel-new-collection");
+        assert!(unsaved_in(3));
+        press(ui, Key::Character("p".into()), primary);
+        click_id(ui, "set-panel-open-collection");
+        assert!(view.find("open-collection-0").is_some() && view.find("open-collection-1").is_some(), "Open lists the saved collections");
+        click_id(ui, "open-collection-1");
+        assert!(view.find("unsaved-dialog").is_some(), "Open collection on an unsaved one asks");
+        click_id(ui, "unsaved-discard");
+        assert!(!unsaved_in(3));
+        assert_eq!(shell.layout().panel(3), Some(&Panel::Collection("smoke-packet".into())));
+        assert!(!panels.shows_unsaved(3, &[3]));
+
+        // Remove Slot asks too; Cancel keeps the slot.
+        press(ui, Key::Character("p".into()), primary);
+        click_id(ui, "set-panel-new-collection");
+        press(ui, Key::Character("l".into()), alt_primary);
+        click_id(ui, "layout-remove");
+        assert!(view.find("unsaved-dialog").is_some(), "Remove Slot on an unsaved collection asks");
+        click_id(ui, "unsaved-cancel");
+        assert_eq!(shell.layout().slots().count(), slots_before, "Cancel keeps the slot");
+        assert!(unsaved_in(3));
+        press(ui, Key::Character("l".into()), alt_primary);
+        click_id(ui, "layout-remove");
+        press(ui, Key::ArrowDown, ordinary);
+        assert_eq!(shell.state.with_untracked(|s| s.menu_index), 1, "Down chooses Discard");
+        press(ui, Key::Enter, ordinary);
+        ui.prepare_frame();
+        assert_eq!(shell.layout().slots().count(), slots_before - 1, "Discard removes the slot");
+        press(ui, Key::Character("z".into()), primary);
+        ui.prepare_frame();
+        shell.focus(3);
+        shell.change(|layout| layout.set_panel(3, Some(Panel::Collection(COLLECTIONS.into()))));
+        ui.prepare_frame();
+
+        // The palette has New collection and Open collection.
+        press(ui, Key::Character("k".into()), primary);
+        ui.dispatch(InputEvent::Text("new collection".into()));
+        let palette = app.current().unwrap();
+        assert_eq!(
+            palette.rows()[palette.active().unwrap()].effect,
+            Effect::Run { command: "new-collection", targets: Vec::new() }
+        );
+        press(ui, Key::Enter, ordinary);
+        ui.prepare_frame();
+        assert!(shell.layout().slots().any(|slot| unsaved_in(slot)), "the palette's New collection binds the focused slot");
+        let slot = shell.layout().slots().find(|slot| unsaved_in(*slot)).unwrap();
+        panels.discard_unsaved(slot);
+        shell.change(|layout| layout.set_panel(slot, Some(Panel::Collection(COLLECTIONS.into()))));
+        ui.prepare_frame();
+        press(ui, Key::Character("k".into()), primary);
+        ui.dispatch(InputEvent::Text("open collection".into()));
+        let palette = app.current().unwrap();
+        assert_eq!(
+            palette.rows()[palette.active().unwrap()].effect,
+            Effect::Run { command: "open-collection", targets: Vec::new() }
+        );
+        press(ui, Key::Enter, ordinary);
+        ui.prepare_frame();
+        assert!(view.find("open-collection-0").is_some(), "the palette's Open collection lists the saved collections");
+        press(ui, Key::Escape, ordinary);
+        ui.prepare_frame();
+        assert!(view.find("open-collection-0").is_none());
+        // Searching a saved collection's name opens it in the focused slot.
+        press(ui, Key::Character("k".into()), primary);
+        ui.dispatch(InputEvent::Text("smoke packet".into()));
+        let palette = app.current().unwrap();
+        assert_eq!(palette.rows()[palette.active().unwrap()].effect, Effect::Open("smoke-packet".into()));
+        press(ui, Key::Escape, ordinary);
+        press(ui, Key::Escape, ordinary);
+        ui.prepare_frame();
+        shell.focus(0);
+        ui.prepare_frame();
+    }
 
     // Settings › Appearance opens with Cmd+, and closes with Escape.
     assert!(view.find("theme-light").is_none());

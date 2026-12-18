@@ -45,6 +45,11 @@ pub enum Chip {
     },
     Group(GroupField),
     Nest,
+    /// A manual list (REQ-COLLECTION-01): the members are these items, by
+    /// identity, in the user's order. Not a query: a new item that would match
+    /// a query is not in it, and one that is gone stays listed (as unavailable)
+    /// until the user removes it.
+    Members(Vec<String>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -283,6 +288,7 @@ impl Chip {
             Self::Group(GroupField::Kind) => "Group by Item type".to_owned(),
             Self::Group(GroupField::Status) => "Group by Status".to_owned(),
             Self::Nest => "Nest by Part of".to_owned(),
+            Self::Members(ids) => format!("Manual list of {} item{}", ids.len(), if ids.len() == 1 { "" } else { "s" }),
         }
     }
 
@@ -298,7 +304,14 @@ impl Chip {
             Self::Sort { .. } => "Sort by ".len(),
             Self::Group(_) => "Group by ".len(),
             Self::Nest => "Nest by ".len(),
+            Self::Members(_) => "Manual list of ".len(),
         }
+    }
+
+    /// Whether the chip chooses which items are shown (a criterion or a manual
+    /// list), as opposed to arranging or displaying them.
+    pub fn is_criterion(&self) -> bool {
+        self.rank() == 0
     }
 
     fn rank(&self) -> u8 {
@@ -472,6 +485,45 @@ impl Config {
         self.chips.len()
     }
 
+    /// The members of a manual list, in order; `None` for a query.
+    pub fn members(&self) -> Option<&[String]> {
+        self.chips.iter().find_map(|chip| match chip {
+            Chip::Members(ids) => Some(ids.as_slice()),
+            _ => None,
+        })
+    }
+
+    /// A manual list holding `ids`, in that order, with no other criteria.
+    pub fn manual(id: impl Into<String>, name: impl Into<String>, ids: Vec<String>) -> Self {
+        Self { id: id.into(), name: name.into(), chips: vec![Chip::Members(dedup(ids))] }
+    }
+
+    /// The same list with its members changed by `change`, the arrangement
+    /// chips kept. Starts a list when this is a query: the query's criteria are
+    /// dropped, since a list's membership is chosen, not found.
+    pub fn with_members(&self, change: impl FnOnce(&mut Vec<String>)) -> Self {
+        let mut config = self.clone();
+        if config.members().is_none() {
+            config.chips.retain(|chip| chip.rank() > 0);
+            config.chips.insert(0, Chip::Members(Vec::new()));
+        }
+        if let Some(Chip::Members(ids)) = config.chips.iter_mut().find(|chip| matches!(chip, Chip::Members(_))) {
+            change(ids);
+            *ids = dedup(std::mem::take(ids));
+        }
+        config
+    }
+
+    /// Members no item has any more: shown in the editor to be removed.
+    pub fn unavailable<'a>(&'a self, items: &[Item]) -> Vec<&'a str> {
+        self.members()
+            .unwrap_or_default()
+            .iter()
+            .filter(|id| !items.iter().any(|item| item.id.as_ref() == id.as_str()))
+            .map(String::as_str)
+            .collect()
+    }
+
     pub fn columns(&self) -> &[Column] {
         self.chips
             .iter()
@@ -514,6 +566,11 @@ impl Config {
     }
 }
 
+fn dedup(ids: Vec<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    ids.into_iter().filter(|id| seen.insert(id.clone())).collect()
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum RowKey {
     Group(String),
@@ -553,6 +610,7 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
             Chip::Tag(tag) => item.tags.iter().any(|name| name.eq_ignore_ascii_case(tag)),
             Chip::Kind(kind) => item.kind.eq_ignore_ascii_case(kind),
             Chip::Text(query) => matches_text(item, query),
+            Chip::Members(ids) => ids.iter().any(|id| id.as_str() == item.id.as_ref()),
             Chip::Filter {
                 field,
                 operator,
@@ -565,14 +623,13 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
         Chip::Group(field) => Some(*field),
         _ => None,
     });
-    let (sort_field, descending) = config
-        .chips
-        .iter()
-        .find_map(|chip| match chip {
-            Chip::Sort { field, descending } => Some((*field, *descending)),
-            _ => None,
-        })
-        .unwrap_or((SortField::Name, false));
+    let sorted = config.chips.iter().find_map(|chip| match chip {
+        Chip::Sort { field, descending } => Some((*field, *descending)),
+        _ => None,
+    });
+    // A manual list is in the user's order unless a Sort chip says otherwise.
+    let manual = if sorted.is_none() { config.members() } else { None };
+    let (sort_field, descending) = sorted.unwrap_or((SortField::Name, false));
     let nest = config.chips.contains(&Chip::Nest);
     let mut buckets = BTreeMap::<&str, Vec<&Item>>::new();
     for item in items.iter().filter(matches) {
@@ -587,6 +644,10 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
     let mut output = Vec::new();
     for (group, mut members) in buckets {
         members.sort_by(|a, b| {
+            if let Some(order) = manual {
+                let at = |item: &Item| order.iter().position(|id| id.as_str() == item.id.as_ref());
+                return at(a).cmp(&at(b));
+            }
             let by_name = a.name.cmp(&b.name);
             let order = match sort_field {
                 SortField::Name => by_name,
@@ -753,6 +814,51 @@ mod tests {
                 "Nest by Part of"
             ]
         );
+    }
+
+    fn item(id: &str, name: &str) -> Item {
+        Item {
+            id: id.into(),
+            name: name.into(),
+            kind: "Task",
+            status: "",
+            phase: "".into(),
+            tags: Arc::from(["Design".to_string()]),
+            cost: None,
+            unpriced: 0,
+            parent: None,
+            detail: None,
+        }
+    }
+
+    fn ids(items: &[Item], config: &Config) -> Vec<String> {
+        rows(items, config, &BTreeSet::new()).into_iter().filter_map(|row| row.item.map(|i| i.id.to_string())).collect()
+    }
+
+    #[test]
+    fn a_manual_list_is_its_members_in_the_users_order() {
+        let items = [item("a", "Alpha"), item("b", "Beta"), item("c", "Gamma")];
+        let list = Config::manual("l", "Packet", vec!["c".into(), "a".into(), "c".into()]);
+        assert_eq!(list.members().unwrap(), ["c", "a"], "a member is listed once");
+        assert_eq!(ids(&items, &list), ["c", "a"], "b matches no criterion and is no member");
+        // A sort chip overrides the order; membership is untouched.
+        let mut sorted = list.clone();
+        sorted.apply(None, Chip::Sort { field: SortField::Name, descending: false });
+        assert_eq!(ids(&items, &sorted), ["a", "c"]);
+    }
+
+    #[test]
+    fn changing_members_starts_a_list_from_a_query_and_keeps_arrangement() {
+        let list = Config::default().with_members(|ids| ids.push("a".into()));
+        assert_eq!(list.members().unwrap(), ["a"]);
+        assert!(!list.chips.iter().any(|chip| matches!(chip, Chip::Tag(_))), "the query's criteria are not kept");
+        assert!(list.chips.iter().any(|chip| matches!(chip, Chip::Group(_))), "the arrangement is");
+        let items = [item("a", "Alpha")];
+        let gone = list.with_members(|ids| ids.push("zzz".into()));
+        assert_eq!(gone.unavailable(&items), ["zzz"]);
+        // It survives storage as the saved collection's chips.
+        let stored = serde_json::to_value(&gone).unwrap();
+        assert_eq!(serde_json::from_value::<Config>(stored).unwrap(), gone);
     }
 
     #[test]

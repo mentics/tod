@@ -143,6 +143,10 @@ struct SavedCollection {
     recorder: shepherd::Recorder,
     /// Binds a slot's panel to a collection by id (the window's layout).
     bind: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, String)>>>,
+    /// Asks what to do with an `<unsaved>` collection before its panel is
+    /// replaced (the window's Save, Discard, Cancel): runs the step at once
+    /// when there is nothing to ask.
+    guard: RefCell<Option<Guard>>,
     /// The window's layout, once attached: which collection each slot shows,
     /// and each Resolve blockers or Shepherd slot's source.
     layout: Rc<RefCell<Option<LayoutOf>>>,
@@ -163,6 +167,9 @@ struct SavedCollection {
     follow_chat: RefCell<Option<Rc<dyn Fn(improve::ChatLink)>>>,
     runtime: Runtime,
 }
+
+/// Runs `then` once the unsaved collections in `slots` are dealt with.
+pub(crate) type Guard = Rc<dyn Fn(Vec<crate::shell::layout::SlotId>, Rc<dyn Fn()>)>;
 
 /// What the data root said, once it changed: every item and the decisions
 /// waiting on the user.
@@ -277,6 +284,37 @@ impl SavedCollection {
     fn rows(&self, config: &Config, collapsed: &BTreeSet<RowKey>) -> Vec<Row> {
         let taxonomy = self.extras.taxonomy.get();
         model::rows_in(&self.items.get(), &taxonomy.links, config, collapsed)
+    }
+
+    /// The items whose name, type, tags or detail contain every word of
+    /// `query`, by name; at most `limit`. Nothing for an empty query.
+    fn search(&self, query: &str, limit: usize) -> Vec<Item> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<Item> = self
+            .items
+            .with(|items| {
+                items
+                    .iter()
+                    .filter(|item| {
+                        let haystack = format!(
+                            "{} {} {} {}",
+                            item.name,
+                            item.kind,
+                            item.tags.join(" "),
+                            item.detail.as_deref().unwrap_or("")
+                        )
+                        .to_lowercase();
+                        words.iter().all(|word| haystack.contains(word))
+                    })
+                    .cloned()
+                    .collect()
+            });
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+        found.truncate(limit);
+        found
     }
 
     fn discuss_hook(&self) -> Option<Rc<dyn Fn(&str)>> {
@@ -413,6 +451,8 @@ struct Focus {
     chips: BTreeMap<usize, NodeHandle>,
     list: Option<NodeHandle>,
     name: Option<NodeHandle>,
+    /// The manual list's Add items field.
+    add: Option<NodeHandle>,
 }
 
 #[derive(Clone)]
@@ -433,6 +473,9 @@ struct Collection {
     live_widths: Signal<BTreeMap<Column, f32>>,
     /// The name being typed for Save, Save a copy or Rename.
     name_draft: Signal<String>,
+    /// What is being searched for to add to a manual list, and the result highlighted.
+    add_draft: Signal<String>,
+    add_index: Signal<usize>,
     focus: Rc<RefCell<Focus>>,
     outline: Option<Signal<Arc<[Row]>>>,
 }
@@ -552,6 +595,10 @@ impl Collection {
         };
         let mut config = self.config();
         if edit.base != config {
+            return;
+        }
+        if config.members().is_some() && chip.is_criterion() {
+            self.fail("A manual list has no criteria: its members are chosen. Choose Source: Query to filter.");
             return;
         }
         let next = config.apply(edit.index, chip);
@@ -704,12 +751,91 @@ impl Collection {
         self.panel.update(|panel| panel.error = message);
     }
 
+    /// Run `then` once this panel's `<unsaved>` collection, if it has one, is
+    /// saved or discarded (REQ-COLLECTION-02); not at all when the user cancels.
+    fn guarded(&self, then: impl Fn(&Self) + 'static) {
+        let guard = self.saved.guard.borrow().clone();
+        match guard {
+            Some(guard) => {
+                let this = self.clone();
+                guard(vec![self.slot.0], Rc::new(move || then(&this)));
+            }
+            None => then(self),
+        }
+    }
+
     /// Start a collection nobody has saved, shown in this panel: `<unsaved>`.
     fn new_collection(&self) {
+        self.guarded(|this| this.start_unsaved(Vec::new()));
+    }
+
+    /// Show the saved collection `id` in this panel.
+    fn open_collection(&self, id: &str, edit: bool) {
+        if self.config_id() == id {
+            if edit {
+                self.open_widget();
+            } else {
+                self.focus(|focus| focus.list.as_ref());
+            }
+            return;
+        }
+        let id = id.to_string();
+        self.guarded(move |this| {
+            if this.saved.config_of(&id).is_none() {
+                this.fail("That collection is not saved here any more.");
+                return;
+            }
+            if let Err(error) = this.saved.bind_slot(this.slot, &id) {
+                this.fail(error);
+                return;
+            }
+            this.clear_completion();
+            this.panel.update(|panel| {
+                panel.chip = 0;
+                panel.edit = None;
+                panel.dialog = None;
+                panel.error.clear();
+            });
+            if edit {
+                this.open_widget();
+            } else {
+                this.focus(|focus| focus.list.as_ref());
+            }
+        });
+    }
+
+    /// The marked items, in the order the rows show them.
+    fn marked_ids(&self) -> Vec<String> {
+        let marked = self.panel.with(|panel| panel.marked.clone());
+        self.rows()
+            .into_iter()
+            .filter(|row| marked.contains(&row.key))
+            .filter_map(|row| row.item.map(|item| item.id.to_string()))
+            .collect()
+    }
+
+    /// Create from selection: a manual list of the marked items, `<unsaved>`,
+    /// shown in this panel. Its membership is those items and no query.
+    fn create_from_selection(&self) {
+        let ids = self.marked_ids();
+        if ids.is_empty() {
+            self.fail("Mark items first (Space on a row), then choose Create from selection.");
+            return;
+        }
+        self.guarded(move |this| {
+            this.start_unsaved(vec![Chip::Members(ids.clone())]);
+            this.panel.update(|panel| {
+                panel.marked.clear();
+                panel.range = None;
+            });
+        });
+    }
+
+    fn start_unsaved(&self, chips: Vec<Chip>) {
         let id = self.saved.fresh_unsaved_id();
-        let config = Config { id: id.clone(), name: UNSAVED.into(), chips: Vec::new() };
+        let config = Config { id: id.clone(), name: UNSAVED.into(), chips };
         self.saved.unsaved.update(|unsaved| {
-            unsaved.insert(id.clone(), config);
+            unsaved.insert(id.clone(), config.clone());
         });
         if let Err(error) = self.saved.bind_slot(self.slot, &id) {
             self.saved.unsaved.update(|unsaved| {
@@ -718,15 +844,107 @@ impl Collection {
             self.fail(error);
             return;
         }
+        let first = self.saved.rows(&config, &BTreeSet::new()).first().map(|row| row.key.clone());
         self.panel.update(|panel| {
             panel.chip = 0;
             panel.edit = None;
             panel.dialog = None;
             panel.error.clear();
             panel.open = true;
+            panel.cursor = first;
         });
         self.clear_completion();
         self.focus(|focus| focus.strip.as_ref());
+    }
+
+    /// Change a manual list's members as the user's own step (⌘Z undoes it).
+    /// A query becomes a list holding what `change` leaves.
+    fn edit_members(&self, label: &str, change: impl FnOnce(&mut Vec<String>)) -> bool {
+        let config = self.config().with_members(change);
+        let chip = self.panel.with(|panel| panel.chip).min(config.shown_len().saturating_sub(1));
+        self.edit(config, chip, label)
+    }
+
+    /// Source: Query to Manual list. The list starts empty: its members are
+    /// chosen, so the query's criteria go (⌘Z brings them back).
+    fn use_manual_list(&self) {
+        if self.config().members().is_none() {
+            self.edit_members("Start a manual list", |_| {});
+        }
+        self.focus(|focus| focus.add.as_ref());
+    }
+
+    /// Source: Manual list to Query, with no criteria: every item.
+    fn use_query(&self) {
+        let mut config = self.config();
+        if config.members().is_none() {
+            return;
+        }
+        config.chips.retain(|chip| !matches!(chip, Chip::Members(_)));
+        self.edit(config, 0, "Start a query");
+    }
+
+    fn add_member(&self, id: &str) {
+        if self.config().members().is_some_and(|ids| ids.iter().any(|own| own == id)) {
+            self.fail("That item is already in the collection.");
+            return;
+        }
+        self.panel.update(|panel| panel.error.clear());
+        self.edit_members("Add to collection", |ids| ids.push(id.to_string()));
+    }
+
+    /// The items a membership command acts on: the marked ones, else the one
+    /// under the cursor.
+    fn member_targets(&self) -> Vec<String> {
+        let marked = self.marked_ids();
+        if !marked.is_empty() {
+            return marked;
+        }
+        let cursor = self.panel.with(|panel| panel.cursor.clone());
+        match cursor {
+            Some(RowKey::Item(id)) => vec![id.to_string()],
+            _ => Vec::new(),
+        }
+    }
+
+    fn remove_from_collection(&self) {
+        if self.config().members().is_none() {
+            self.fail("Only a manual list changes by removing items. Edit its criteria instead.");
+            return;
+        }
+        let targets = self.member_targets();
+        if targets.is_empty() {
+            self.fail("Nothing to remove: focus or mark an item first.");
+            return;
+        }
+        self.remove_ids(&targets);
+    }
+
+    fn remove_ids(&self, ids: &[String]) {
+        self.panel.update(|panel| panel.error.clear());
+        self.edit_members("Remove from collection", |members| members.retain(|id| !ids.contains(id)));
+    }
+
+    /// Move up or move down: the focused item one place in the list's own order.
+    fn move_member(&self, up: bool) {
+        let config = self.config();
+        let Some(members) = config.members() else {
+            self.fail("Only a manual list has an order of its own.");
+            return;
+        };
+        if config.chips.iter().any(|chip| matches!(chip, Chip::Sort { .. })) {
+            self.fail("A Sort chip orders this list. Remove it to order the list by hand.");
+            return;
+        }
+        let Some(RowKey::Item(id)) = self.panel.with(|panel| panel.cursor.clone()) else {
+            self.fail("Focus an item first.");
+            return;
+        };
+        let Some(at) = members.iter().position(|own| own.as_str() == id.as_ref()) else { return };
+        let to = if up { at.checked_sub(1) } else { (at + 1 < members.len()).then_some(at + 1) };
+        let Some(to) = to else { return };
+        self.panel.update(|panel| panel.error.clear());
+        self.edit_members(if up { "Move up" } else { "Move down" }, |ids| ids.swap(at, to));
     }
 
     /// Ask for a name (Save, Save a copy, Rename) or confirm a deletion.
@@ -791,6 +1009,19 @@ impl Collection {
     /// and show that in this panel. From an unsaved collection that is Save;
     /// from a saved one, `copy` leaves the original as it was.
     fn save_as(&self, name: &str, copy: bool) -> Result<(), String> {
+        let answer = self.save_as_awaiting(name, copy)?;
+        self.write(answer);
+        Ok(())
+    }
+
+    /// [`Collection::save_as`], handing back the write's answer so a caller
+    /// that must not go on until it is saved (closing an `<unsaved>` panel)
+    /// can wait for it.
+    fn save_as_awaiting(
+        &self,
+        name: &str,
+        copy: bool,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<(), String>>, String> {
         let Some(writer) = self.saved.writer.clone() else {
             return Err("Nothing can be saved here.".into());
         };
@@ -800,7 +1031,7 @@ impl Collection {
         config.id = self.saved.id_for(name);
         config.name = name.to_string();
         let id = config.id.clone();
-        self.write(writer(ConfigWrite::Put(config.clone())));
+        let answer = writer(ConfigWrite::Put(config.clone()));
         self.saved.configs.update(|configs| configs.put(config.clone()));
         self.saved.bind_slot(self.slot, &id)?;
         if !copy {
@@ -808,7 +1039,7 @@ impl Collection {
                 unsaved.remove(&from);
             });
         }
-        Ok(())
+        Ok(answer)
     }
 
     fn rename(&self, name: &str) -> Result<(), String> {
@@ -940,6 +1171,9 @@ impl Collection {
                     .update(|panel| panel.chip = len.saturating_sub(1));
             }
             Key::Space => self.start_edit(None),
+            Key::Enter if matches!(self.config().chips.get(cursor), Some(Chip::Members(_))) => {
+                self.focus(|focus| focus.add.as_ref());
+            }
             Key::Enter => self.start_edit((len > 0).then_some(cursor)),
             Key::Delete | Key::Backspace if len > 0 => {
                 let mut config = self.config();
@@ -1093,7 +1327,7 @@ impl Collection {
         }
     }
 
-    fn list_key(&self, key: &Key, shift: bool) -> bool {
+    fn list_key(&self, key: &Key, shift: bool, alt: bool) -> bool {
         if matches!(key, Key::Character(value) if value == "/") {
             if self.saved.writer.is_none() {
                 return false;
@@ -1104,6 +1338,20 @@ impl Collection {
         let rows = self.rows();
         if rows.is_empty() {
             return false;
+        }
+        // A manual list: Delete removes, Alt+Up and Alt+Down reorder.
+        if self.outline.is_none() && self.config().members().is_some() {
+            match key {
+                Key::Delete | Key::Backspace => {
+                    self.remove_from_collection();
+                    return true;
+                }
+                Key::ArrowUp | Key::ArrowDown if alt => {
+                    self.move_member(*key == Key::ArrowUp);
+                    return true;
+                }
+                _ => {}
+            }
         }
         let index = self.panel.with(|panel| {
             rows.iter()
@@ -1528,6 +1776,7 @@ fn config_view(collection: Collection) -> View {
     let strip_scroll = collection.focus.clone();
     let actions = collection.clone();
     let dialog = collection.clone();
+    let source = collection.clone();
     column()
         .w_full()
         .px(8.)
@@ -1689,8 +1938,221 @@ fn config_view(collection: Collection) -> View {
             },
             |hint: String, _| (!hint.is_empty()).then(|| text(hint).text_size(11.).text_color(MUTED)),
         ))
+        .child(source_view(source))
         .child(actions_view(actions))
         .child(dialog_view(dialog))
+}
+
+/// Source (REQ-COLLECTION-01): a query, or a manual list whose members are
+/// chosen. **Create from selection** starts a list from the marked items.
+fn source_view(collection: Collection) -> View {
+    let slot = collection.slot;
+    let state = collection.clone();
+    switch(
+        move || {
+            let manual = state.with(|config| config.members().is_some());
+            let busy = state.panel.with(|panel| panel.edit.is_some() || panel.dialog.is_some());
+            (manual, busy, state.panel.with(|panel| panel.marked.len()))
+        },
+        move |(manual, busy, marked), _| {
+            let choice = |label: &'static str, id: &'static str, chosen: bool, run: Rc<dyn Fn(&Collection)>| {
+                let pane = collection.clone();
+                control(label)
+                    .id(slot.id(id))
+                    .accessible_label(format!("Source {label}{}", if chosen { ", selected" } else { "" }))
+                    .h(24.)
+                    .text_size(12.)
+                    .bg(if chosen { CURSOR } else { CONTROL })
+                    .focusable(!busy)
+                    .on_click(move || run(&pane))
+            };
+            let from_selection = collection.clone();
+            let mut line = row()
+                .w_full()
+                .gap(6.)
+                .items_center()
+                .flex_wrap()
+                .child(text("Source").text_size(12.).text_color(MUTED))
+                .child(choice("Query", "source-query", !manual, Rc::new(|c| c.use_query())))
+                .child(choice("Manual list", "source-manual", manual, Rc::new(|c| c.use_manual_list())))
+                .child(
+                    control(if marked == 0 { "Create from selection".to_string() } else { format!("Create from selection ({marked} marked)") })
+                        .id(slot.id("create-from-selection"))
+                        .accessible_label("Create from selection")
+                        .h(24.)
+                        .text_size(12.)
+                        .focusable(!busy)
+                        .on_click(move || from_selection.create_from_selection()),
+                );
+            if !manual {
+                line = line.child(
+                    text("Mark rows with Space, then Create from selection to start a manual list.")
+                        .text_size(11.)
+                        .text_color(MUTED),
+                );
+            }
+            column().w_full().gap(6.).child(line).child(members_view(collection.clone(), manual))
+        },
+    )
+}
+
+/// A manual list's editor: search to add items, remove and reorder, and the
+/// members that no item has any more.
+fn members_view(collection: Collection, manual: bool) -> View {
+    if !manual {
+        return div();
+    }
+    let slot = collection.slot;
+    let search = collection.clone();
+    let results = collection.clone();
+    let gone = collection.clone();
+    let key_pane = collection.clone();
+    let focus = collection.focus.clone();
+    let draft = collection.add_draft.clone();
+    let action = |label: &'static str, id: &'static str, run: Rc<dyn Fn(&Collection)>| {
+        let pane = collection.clone();
+        control(label)
+            .id(slot.id(id))
+            .accessible_label(label)
+            .h(24.)
+            .text_size(12.)
+            .on_click(move || run(&pane))
+    };
+    column()
+        .w_full()
+        .gap(6.)
+        .p(8.)
+        .rounded(6.)
+        .border(1.)
+        .border_color(zgx::theme::tok::BORDER)
+        .child(
+            text_signal({
+                let count = collection.clone();
+                move || {
+                    let n = count.with(|config| config.members().map_or(0, <[String]>::len));
+                    format!("Manual list · {n} item{}", if n == 1 { "" } else { "s" })
+                }
+            })
+            .id(slot.id("members-count"))
+            .text_size(12.)
+            .font_weight(600),
+        )
+        .child(
+            text_input("Add items: search by name, type or tag", draft)
+                .id(slot.id("member-search"))
+                .accessible_label("Add items")
+                .w_full()
+                .h(28.)
+                .px(8.)
+                .border(1.)
+                .border_color(zgx::theme::tok::BORDER_STRONG)
+                .rounded(5.)
+                .on_mount(move |node| {
+                    focus.borrow_mut().add = Some(node.clone());
+                })
+                .on_event(move |event| {
+                    let pane = key_pane.clone();
+                    key_event(event, move |key, _| match key {
+                        Key::ArrowDown | Key::ArrowUp => {
+                            let n = pane.saved.search(&pane.add_draft.get(), 8).len();
+                            pane.add_index.update(|index| {
+                                *index = if *key == Key::ArrowDown { (*index + 1).min(n.saturating_sub(1)) } else { index.saturating_sub(1) };
+                            });
+                            true
+                        }
+                        Key::Enter => {
+                            let found = pane.saved.search(&pane.add_draft.get(), 8);
+                            if let Some(item) = found.get(pane.add_index.get().min(found.len().saturating_sub(1))) {
+                                pane.add_member(&item.id.clone());
+                            }
+                            true
+                        }
+                        Key::Escape => {
+                            if pane.add_draft.with(String::is_empty) {
+                                pane.focus(|focus| focus.strip.as_ref());
+                            } else {
+                                pane.add_draft.set(String::new());
+                            }
+                            true
+                        }
+                        _ => false,
+                    })
+                }),
+        )
+        .child(switch_or_none(
+            move || {
+                let found = search.saved.search(&search.add_draft.get(), 8);
+                let present = search.with(|config| config.members().map(<[String]>::to_vec).unwrap_or_default());
+                let at = search.add_index.get().min(found.len().saturating_sub(1));
+                (!found.is_empty()).then_some((found, present, at))
+            },
+            move |state, _| {
+                let (found, present, at) = state?;
+                Some(column().w_full().gap(2.).children(found.into_iter().enumerate().map(|(index, item)| {
+                    let pane = results.clone();
+                    let id = item.id.to_string();
+                    let added = present.iter().any(|own| own.as_str() == item.id.as_ref());
+                    let label = format!("{} · {}{}", item.name, item.kind, if added { " · in the list" } else { "" });
+                    control(label.clone())
+                        .id(slot.id(&format!("member-result-{index}")))
+                        .accessible_label(label)
+                        .w_full()
+                        .h(26.)
+                        .text_size(12.)
+                        .bg(if index == at { CURSOR } else { CONTROL })
+                        .focusable(false)
+                        .focus_on_press(false)
+                        .on_click(move || pane.add_member(&id))
+                })))
+            },
+        ))
+        .child(
+            row()
+                .w_full()
+                .gap(6.)
+                .flex_wrap()
+                .child(action("Remove from collection", "member-remove", Rc::new(|c| c.remove_from_collection())))
+                .child(action("Move up", "member-up", Rc::new(|c| c.move_member(true))))
+                .child(action("Move down", "member-down", Rc::new(|c| c.move_member(false)))),
+        )
+        .child(switch_or_none(
+            move || {
+                let items = gone.items();
+                gone.with(|config| config.unavailable(&items).into_iter().map(str::to_string).collect::<Vec<_>>())
+            },
+            {
+                let gone = collection.clone();
+                move |missing: Vec<String>, _| {
+                    (!missing.is_empty()).then(|| {
+                        column().w_full().gap(2.).children(missing.into_iter().enumerate().map(|(index, id)| {
+                            let pane = gone.clone();
+                            let target = id.clone();
+                            row()
+                                .w_full()
+                                .gap(8.)
+                                .items_center()
+                                .child(
+                                    text(format!("Unavailable: {id}"))
+                                        .selectable(true)
+                                        .id(slot.id(&format!("member-unavailable-{index}")))
+                                        .text_size(12.)
+                                        .text_color(zgx::theme::tok::DANGER)
+                                        .grow()
+                                        .min_w(0.),
+                                )
+                                .child(
+                                    control("Remove")
+                                        .id(slot.id(&format!("member-unavailable-remove-{index}")))
+                                        .accessible_label(format!("Remove unavailable {id} from the collection"))
+                                        .h(24.)
+                                        .text_size(12.)
+                                        .on_click(move || pane.remove_ids(std::slice::from_ref(&target)))
+                                )
+                        }))
+                    })
+                }
+            },
+        ))
 }
 
 /// The widget's commands (REQ-COLLECTION-02): save, copy, rename, delete, new.
@@ -2300,7 +2762,7 @@ fn panel_view(
                         }
                     }
                     key_event(event, |key, modifiers| {
-                        listen.list_key(key, modifiers.shift)
+                        listen.list_key(key, modifiers.shift, modifiers.alt)
                     });
                 })
                 .child(switch(
@@ -2322,15 +2784,26 @@ fn panel_view(
                                 .gap(8.)
                                 .child(text(if missing.missing_config().is_some() {
                                     "This collection is not saved here any more."
+                                } else if missing.with(|config| config.members().is_some()) {
+                                    "No items yet"
                                 } else {
                                     "No matches"
                                 }).id(slot.id("collection-empty")))
                                 .child(
-                                    control(if missing.missing_config().is_some() { "New collection" } else { "Edit filters" })
+                                    control(if missing.missing_config().is_some() {
+                                        "New collection"
+                                    } else if missing.with(|config| config.members().is_some()) {
+                                        "Add items"
+                                    } else {
+                                        "Edit filters"
+                                    })
                                         .id(slot.id("collection-empty-action"))
                                         .on_click(move || {
                                             if edit.missing_config().is_some() {
                                                 edit.new_collection();
+                                            } else if edit.with(|config| config.members().is_some()) {
+                                                edit.open_widget();
+                                                edit.focus(|focus| focus.add.as_ref());
                                             } else {
                                                 edit.open_widget();
                                             }
@@ -2873,6 +3346,7 @@ impl Panels {
             writer: data.writer.clone(),
             recorder: recorder.clone(),
             bind: Default::default(),
+            guard: Default::default(),
             layout: Default::default(),
             set_width: Default::default(),
             pick_source: Default::default(),
@@ -3320,6 +3794,8 @@ impl Panels {
             strip_offset: runtime.signal(0.),
             live_widths: runtime.signal(BTreeMap::new()),
             name_draft: runtime.signal(String::new()),
+            add_draft: runtime.signal(String::new()),
+            add_index: runtime.signal(0),
             focus: Default::default(),
             outline: None,
         };
@@ -3349,13 +3825,15 @@ impl Panels {
 
     pub fn search_items(&self) -> impl Iterator<Item = tod_palette::Item> + '_ {
         use tod_palette::{Item, Kind};
-        std::iter::once(Item {
-            id: ID.into(),
-            title: self.name(),
-            kind: Kind::Collection,
-            scope: None,
-        })
-        .chain(
+        // Every saved collection, so searching a name opens it (Open collection).
+        let collections: Vec<Item> = self.saved.configs.with(|configs| {
+            configs
+                .collections
+                .iter()
+                .map(|config| Item { id: config.id.clone(), title: config.name.clone(), kind: Kind::Collection, scope: None })
+                .collect()
+        });
+        collections.into_iter().chain(
             self.saved
                 .items
                 .get()
@@ -3371,8 +3849,14 @@ impl Panels {
         )
     }
 
+    /// Whether `id` names a saved collection.
+    pub fn has_collection(&self, id: &str) -> bool {
+        self.saved.configs.with(|configs| configs.get(id).is_some())
+    }
+
     pub fn contains(&self, id: &str) -> bool {
         id == ID
+            || self.has_collection(id)
             || self
                 .saved
                 .items
@@ -3408,6 +3892,10 @@ impl Panels {
     /// Select `id` in the active pane, as Enter on its row would.
     pub fn open_item(&self, id: &str) {
         let Some(collection) = self.active() else { return };
+        if self.has_collection(id) && !collection.items().iter().any(|item| item.id.as_ref() == id) {
+            collection.open_collection(id, false);
+            return;
+        }
         if let Some(item) = collection
             .items()
             .iter()
@@ -3424,6 +3912,70 @@ impl Panels {
             self.saved.select(collection.slot, &item.id);
         }
         self.focus();
+    }
+
+    /// Open the saved collection `id` in the active collection panel, with its
+    /// config widget open (the palette's Edit collection).
+    pub fn edit_collection(&self, id: &str) {
+        if let Some(collection) = self.active() {
+            collection.open_collection(id, true);
+        }
+    }
+
+    /// How the window asks about an `<unsaved>` collection before its panel is
+    /// replaced (Save, Discard, Cancel).
+    pub fn set_guard(&self, guard: Guard) {
+        *self.saved.guard.borrow_mut() = Some(guard);
+    }
+
+    /// Whether `slot` shows an `<unsaved>` collection that closing `closing`
+    /// would lose: no slot staying open shows it too.
+    pub fn shows_unsaved(&self, slot: crate::shell::layout::SlotId, closing: &[crate::shell::layout::SlotId]) -> bool {
+        let Some(layout) = self.current_layout() else { return false };
+        let Some(crate::shell::layout::Panel::Collection(id)) = layout.panel(slot) else { return false };
+        self.saved.is_unsaved(id)
+            && !layout
+                .slots()
+                .filter(|other| !closing.contains(other))
+                .any(|other| matches!(layout.panel(other), Some(crate::shell::layout::Panel::Collection(own)) if own == id))
+    }
+
+    /// Save the `<unsaved>` collection `slot` shows under `name`; the answer
+    /// says whether it reached the data root.
+    pub fn save_unsaved(
+        &self,
+        slot: crate::shell::layout::SlotId,
+        name: &str,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<(), String>>, String> {
+        self.pane(Slot(slot)).save_as_awaiting(name.trim(), false)
+    }
+
+    /// Let go of the `<unsaved>` collection `slot` shows.
+    pub fn discard_unsaved(&self, slot: crate::shell::layout::SlotId) {
+        let id = self.saved.config_id_of(Slot(slot));
+        self.saved.unsaved.update(|unsaved| {
+            unsaved.remove(&id);
+        });
+    }
+
+    /// New collection in `slot` (whatever it shows).
+    pub fn new_collection(&self, slot: crate::shell::layout::SlotId) {
+        self.pane(Slot(slot)).new_collection();
+    }
+
+    /// Open the saved collection `id` in `slot`.
+    pub fn open_collection(&self, slot: crate::shell::layout::SlotId, id: &str) {
+        self.pane(Slot(slot)).open_collection(id, false);
+    }
+
+    /// Create from selection: the marked items of `slot`'s panel as a manual list.
+    pub fn create_from_selection(&self, slot: crate::shell::layout::SlotId) {
+        self.pane(Slot(slot)).create_from_selection();
+    }
+
+    /// The collection panel commands act on, if any.
+    pub fn active_slot(&self) -> Option<crate::shell::layout::SlotId> {
+        self.active().map(|pane| pane.slot.0)
     }
 
     pub fn open_config(&self) {
@@ -4310,6 +4862,150 @@ fn smoke_manage(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewH
     assert!(collection.missing_config().is_some());
     click(ui, &slot.id("collection-empty-action"));
     assert!(collection.saved.is_unsaved(&collection.config_id()));
+
+    // Manual lists (REQ-COLLECTION-01): Create from selection, Add items,
+    // Remove, Move, unavailable members, Source.
+    collection.saved.bind_slot(slot, &id0).expect("bound");
+    collection.panel.update(|panel| {
+        panel.dialog = None;
+        panel.error.clear();
+        panel.marked.clear();
+        panel.open = true;
+    });
+    ui.prepare_frame();
+    let query_before = collection.config();
+    let shown = collection.rows().into_iter().filter_map(|row| row.item).collect::<Vec<_>>();
+    assert!(shown.len() >= 2, "the fixture query shows at least two items");
+    // Nothing marked: refused, with what to do.
+    click(ui, &slot.id("create-from-selection"));
+    assert!(collection.panel.with(|panel| panel.error.contains("Mark items first")));
+    assert_eq!(collection.config(), query_before, "nothing changed");
+    let (first, second) = (shown[0].clone(), shown[1].clone());
+    collection.panel.update(|panel| {
+        panel.error.clear();
+        panel.marked.insert(RowKey::item(first.id.clone()));
+        panel.marked.insert(RowKey::item(second.id.clone()));
+    });
+    ui.prepare_frame();
+    click(ui, &slot.id("create-from-selection"));
+    let list_id = collection.config_id();
+    assert!(collection.saved.is_unsaved(&list_id), "Create from selection starts an <unsaved> list");
+    assert_eq!(collection.config().name, UNSAVED);
+    let members = collection.config().members().expect("a manual list").to_vec();
+    assert_eq!(members.len(), 2);
+    assert!(members.contains(&first.id.to_string()) && members.contains(&second.id.to_string()));
+    assert_eq!(collection.total(), 2, "the list shows only the marked items");
+    assert!(collection.panel.with(|panel| panel.marked.is_empty()), "the marks were used up");
+    ui.prepare_frame();
+    assert!(view.find(&slot.id("member-search")).is_some() && view.find(&slot.id("members-count")).is_some());
+    // The same evaluator the Shepherd's source and the CLI use reads it alike.
+    let evaluated = tod_core::collection::selected(&collection.items(), &collection.config());
+    assert_eq!(evaluated.len(), 2);
+
+    // Add items: search across types by name, type or tag; one already in is marked so.
+    let outsider = collection
+        .items()
+        .iter()
+        .find(|item| !members.contains(&item.id.to_string()) && !item.name.trim().is_empty())
+        .cloned()
+        .expect("an item outside the list");
+    let word = outsider.name.split_whitespace().next().unwrap().to_lowercase();
+    assert!(collection.saved.search(&word, 8).iter().any(|item| item.id == outsider.id), "search finds by name");
+    assert!(collection.saved.search("", 8).is_empty());
+    collection.focus(|focus| focus.add.as_ref());
+    ui.prepare_frame();
+    collection.add_draft.set(outsider.name.to_string());
+    ui.prepare_frame();
+    assert!(view.find(&slot.id("member-result-0")).is_some(), "the search lists matches");
+    press(ui, Key::Enter, plain);
+    assert_eq!(collection.config().members().unwrap().len(), 3, "Enter adds the highlighted result");
+    assert!(collection.config().members().unwrap().contains(&outsider.id.to_string()));
+    collection.add_member(&outsider.id.clone());
+    assert!(collection.panel.with(|panel| panel.error.contains("already in")), "adding twice is said, not done");
+    collection.panel.update(|panel| panel.error.clear());
+    collection.add_draft.set(String::new());
+
+    // Remove from collection, Move up and Move down act on the focused item.
+    let order = |collection: &Collection| collection.config().members().unwrap().to_vec();
+    let before = order(&collection);
+    collection.panel.update(|panel| panel.cursor = Some(RowKey::item(before[2].as_str())));
+    click(ui, &slot.id("member-up"));
+    let moved = order(&collection);
+    assert_eq!(moved, [before[0].clone(), before[2].clone(), before[1].clone()], "Move up swaps with the item above");
+    assert_eq!(
+        collection.rows().into_iter().filter_map(|row| row.item.map(|item| item.id.to_string())).collect::<Vec<_>>(),
+        moved,
+        "the rows follow the list's order"
+    );
+    collection.move_member(false);
+    assert_eq!(order(&collection), before, "Move down puts it back");
+    if recorded {
+        undo(ui);
+        assert_ne!(order(&collection), before, "⌘Z undoes a move");
+        undo(ui);
+        undo(ui);
+    }
+    // Rebuild the three members deterministically for what follows.
+    let three = collection.config().with_members(|ids| {
+        ids.clear();
+        ids.extend([first.id.to_string(), second.id.to_string(), outsider.id.to_string()]);
+    });
+    collection.save(three, 0);
+    collection.panel.update(|panel| panel.cursor = Some(RowKey::item(second.id.clone())));
+    click(ui, &slot.id("member-remove"));
+    assert_eq!(order(&collection), [first.id.to_string(), outsider.id.to_string()], "Remove takes the focused item out");
+    assert!(collection.items().iter().any(|item| item.id == second.id), "the item itself is untouched");
+    collection.panel.update(|panel| {
+        panel.marked.insert(RowKey::item(first.id.clone()));
+        panel.marked.insert(RowKey::item(outsider.id.clone()));
+    });
+    collection.remove_from_collection();
+    assert_eq!(collection.total(), 0, "Remove acts on the marked items");
+    ui.prepare_frame();
+    assert!(view.find(&slot.id("collection-empty")).is_some(), "an empty list says No items yet");
+    click(ui, &slot.id("collection-empty-action"));
+    assert!(ui.input.focused() == view.find(&slot.id("member-search")), "Add items focuses the search");
+
+    // A member no item has any more is shown to be removed.
+    collection.add_member("gone-item");
+    ui.prepare_frame();
+    assert_eq!(collection.config().unavailable(&collection.items()), ["gone-item"]);
+    let gone = view.find(&slot.id("member-unavailable-0")).expect("the unavailable entry is listed");
+    assert!(ui.scene.borrow().visible_bounds(gone).is_some());
+    click(ui, &slot.id("member-unavailable-remove-0"));
+    assert!(collection.config().unavailable(&collection.items()).is_empty());
+
+    // A manual list has no criteria: its members are chosen.
+    collection.start_edit(None);
+    collection.commit_chip(Chip::Tag("Design".into()));
+    assert!(collection.panel.with(|panel| panel.error.contains("no criteria")));
+    collection.cancel_edit();
+    collection.panel.update(|panel| panel.error.clear());
+
+    // Source: Query makes it a query again; Manual list starts one empty.
+    collection.add_member(&first.id.clone());
+    click(ui, &slot.id("source-query"));
+    assert!(collection.config().members().is_none(), "Source: Query drops the list's members");
+    click(ui, &slot.id("source-manual"));
+    assert_eq!(collection.config().members(), Some(&[][..]), "Source: Manual list starts empty");
+    collection.add_member(&first.id.clone());
+
+    // Saved with a name, the list is a saved collection like any other.
+    click(ui, &slot.id("config-save"));
+    collection.name_draft.set("Smoke packet".into());
+    collection.confirm_dialog();
+    ui.prepare_frame();
+    assert_eq!(collection.config_id(), "smoke-packet");
+    let stored = collection.saved.configs.with(|configs| configs.get("smoke-packet").cloned()).expect("saved");
+    assert_eq!(stored.members(), Some(&[first.id.to_string()][..]));
+    let again: Config = serde_json::from_value(serde_json::to_value(&stored).unwrap()).unwrap();
+    assert_eq!(again, stored, "it round-trips through its stored JSON");
+    // A new matching item does not enter a manual list.
+    let mut more = collection.items().to_vec();
+    more.push(Item { id: "fresh".into(), name: "Fresh design task".into(), ..first.clone() });
+    assert_eq!(tod_core::collection::selected(&more, &stored).len(), 1);
+    assert_eq!(tod_core::collection::selected(&more, &query_before).len(), tod_core::collection::selected(&collection.items(), &query_before).len() + 1);
+    collection.saved.configs.update(|configs| configs.collections.retain(|c| c.id != "smoke-packet"));
 
     // Put the pane back as it was.
     collection.saved.bind_slot(slot, &id0).expect("bound");
