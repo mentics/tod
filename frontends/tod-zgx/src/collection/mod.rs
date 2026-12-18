@@ -11,7 +11,6 @@ mod inspector;
 mod model;
 #[cfg(feature = "live")]
 mod outline;
-mod specification;
 
 use completion::{Choice, Completion, Draft, Edit, Stage};
 use model::{Chip, Column, Config, Row, RowKey};
@@ -19,12 +18,10 @@ pub(super) use model::Item;
 pub(crate) use model::palette_kind;
 #[cfg(feature = "live")]
 pub(super) use outline::{OutlineData, OutlinePanel};
-use specification::{SpecStore, Specification};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     io,
-    path::PathBuf,
     rc::Rc,
     sync::Arc,
 };
@@ -3300,30 +3297,9 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact
 fn inspect_item(
     slot: Slot,
     saved: &Rc<SavedCollection>,
-    specs: &Option<SpecStore>,
     item: Item,
     detail_scroll: &Signal<f32>,
 ) -> View {
-    if item.id.as_ref() == specification::REQUIREMENT
-        && let Some(specs) = specs
-    {
-        let open_task = saved.clone();
-        let implementation_label = saved
-            .items
-            .get()
-            .iter()
-            .find(|work| work.id.as_ref() == specification::IMPLEMENTATION)
-            .expect("implementation work fixture")
-            .name
-            .clone();
-        return specification::inspect(
-            slot,
-            item,
-            specs.clone(),
-            move |id| open_task.select(slot, id),
-            implementation_label,
-        );
-    }
     detail_scroll.set(0.);
     use zgx::theme::tok;
     let mut body = column().w_full().gap(2.);
@@ -3411,11 +3387,7 @@ fn saved_at_once() -> tokio::sync::oneshot::Receiver<Result<(), String>> {
 pub(super) struct Data {
     configs: model::Configs,
     writer: Option<Writer>,
-    /// Where the fixture's requirement editor keeps its text.
-    path: PathBuf,
     items: Rc<[Item]>,
-    /// The requirement editor's text and history. Only the fixture has one.
-    spec: Option<(Specification, Arc<str>)>,
     decisions: Vec<decision::Decision>,
     answerer: Option<Answerer>,
     refresh: RefCell<Option<Refresh>>,
@@ -3436,9 +3408,7 @@ impl Data {
         Ok(Self {
             configs,
             writer: Some(writer),
-            path: PathBuf::new(),
             items: items.into(),
-            spec: None,
             decisions,
             answerer: Some(answerer),
             refresh: RefCell::new(None),
@@ -3460,16 +3430,7 @@ impl Data {
 
     /// Fixed data for the smoke test only. The app never shows it.
     pub fn fixture() -> io::Result<Self> {
-        let default = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/agent/scratchpad/zgx-collection/config.json");
-        let path = default.with_file_name(format!("smoke-{}.json", std::process::id()));
         let items: Rc<[Item]> = model::items().into();
-        let initial_body = items
-            .iter()
-            .find(|item| item.id.as_ref() == specification::REQUIREMENT)
-            .and_then(|item| item.detail.clone())
-            .expect("collection requirement fixture");
-        let spec = Specification::load(&Specification::path(&path), &initial_body)?;
         Ok(Self {
             configs: model::Configs { collections: vec![Config { id: ID.into(), ..Config::default() }] },
             // The smoke test's edits stay in memory.
@@ -3484,9 +3445,7 @@ impl Data {
                 }
                 _ => saved_at_once(),
             })),
-            path,
             items,
-            spec: Some((spec, initial_body)),
             decisions: decision::fixtures(),
             answerer: None,
             refresh: RefCell::new(None),
@@ -3503,7 +3462,6 @@ pub(super) type LayoutOf = Rc<dyn Fn() -> Layout>;
 #[derive(Clone)]
 pub(super) struct Panels {
     saved: Rc<SavedCollection>,
-    specs: Option<SpecStore>,
     panes: Rc<RefCell<BTreeMap<Slot, Collection>>>,
     first_cursor: Option<RowKey>,
     /// The pane that last had focus.
@@ -3530,14 +3488,6 @@ pub(super) struct Panels {
 
 impl Panels {
     pub fn new(cx: &mut WindowContext, data: &Data) -> Self {
-        let specs = data.spec.as_ref().map(|(spec, initial_body)| {
-            SpecStore::new(
-                &cx.ui,
-                spec.clone(),
-                Specification::path(&data.path),
-                initial_body.clone(),
-            )
-        });
         let first_cursor = model::rows(&data.items, data.configs.collections.first().unwrap_or(&Config::default()), &BTreeSet::new())
             .first()
             .map(|row| row.key.clone());
@@ -3579,7 +3529,6 @@ impl Panels {
             shepherd_fixture: Default::default(),
             shepherd_log: Default::default(),
             saved,
-            specs,
             panes: Default::default(),
             first_cursor,
             active: Default::default(),
@@ -4229,7 +4178,6 @@ impl Panels {
         let slot = Slot(slot);
         let saved = self.saved.clone();
         let layout = self.layout.clone();
-        let specs = self.specs.clone();
         let shown_id = {
             let panels = self.clone();
             let layout = layout.clone();
@@ -4302,7 +4250,7 @@ impl Panels {
                     (id, item, view_saved.decisions.get())
                 },
                 move |(id, item, _), _| match (id, item) {
-                    (_, Some(item)) => inspect_item(slot, &saved, &specs, item, &scroll),
+                    (_, Some(item)) => inspect_item(slot, &saved, item, &scroll),
                     (Some(id), None) => text(format!("{id} is no longer in the data."))
                         .id(slot.id("inspector-gone"))
                         .p(12.)

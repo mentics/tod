@@ -188,16 +188,16 @@ pub fn view(source: &str, id: &str, size: f32, weight: u16) -> View {
     if blocks.len() == 1
         && let Block::Paragraph(runs) = &blocks[0]
     {
-        return rich_text().id(id).selectable(true).w_full().children(spans(runs, size, weight)).into();
+        return rich_text().id(id).selectable(true).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, weight)).into();
     }
-    let mut out = column().w_full().gap(6.).id(id);
+    let mut out = column().w_full().min_w(0.).gap(6.).id(id);
     for (n, block) in blocks.iter().enumerate() {
         let part = format!("{id}-{n}");
         out = out.child(match block {
             Block::Paragraph(runs) => {
-                rich_text().id(part).selectable(true).w_full().children(spans(runs, size, weight)).into()
+                rich_text().id(part).selectable(true).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, weight)).into()
             }
-            Block::Heading(runs) => rich_text().id(part).selectable(true).w_full().children(spans(runs, size, 600)).into(),
+            Block::Heading(runs) => rich_text().id(part).selectable(true).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, 600)).into(),
             Block::Item(marker, runs) => row()
                 .w_full()
                 .gap(6.)
@@ -209,6 +209,7 @@ pub fn view(source: &str, id: &str, size: f32, weight: u16) -> View {
                         .selectable(true)
                         .grow()
                         .min_w(0.)
+                        .text_wrap(true)
                         .children(spans(runs, size, weight)),
                 )
                 .into(),

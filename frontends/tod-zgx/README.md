@@ -38,8 +38,7 @@ Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.
 **Option/Alt+↑/↓** jumps between sections. **Shift+Enter** opens actions.
 **Escape** returns to the previous palette page or workspace focus.
 
-Without a data root the app has no tasks of its own: the collection panels show
-sample product items, and the palette has only its commands. Command frequency is
+Without a data root the app stops and says so (only `--smoke-test` runs without one, on fixed test data that the app never shows). Command frequency is
 saved separately from app data. Pass `-- --state <file>` to choose the frequency file.
 
 ## Shell: slots and views
@@ -65,8 +64,8 @@ opens the menu for the focused slot: ↑/↓ highlight (the followed slot is
 outlined), Enter or 1-9 picks. A link stays when the followed collection is
 swapped for another; if the followed slot is removed or no longer holds a panel
 that can be followed, the inspector goes back to any panel and a toast says so.
-An inspector following Resolve blockers or the Shepherd shows the task under that
-panel's cursor, even before anything was selected (right after a view switch);
+An inspector following Resolve blockers or the Shepherd, or following any panel with nothing selected anywhere, shows the task under that
+panel's cursor, even before anything was selected (right after a view switch, Set Panel or the status bar's count);
 what a slot selected is dropped when the slot holds another kind of panel.
 Links are saved with the view and undone with it. The rules are plain data with
 tests in `shell/layout.rs` (`Follow`, loops, repair) and `shell/selection.rs`
@@ -288,7 +287,7 @@ Whether Activity is its own panel or a collection is still **Open** (`doc/redesi
 `tod://node/<id, slug or Linear ID>` opens that item in this app, from any
 document, chat or ticket. The OS needs the app bundle's `Info.plist` to claim
 the scheme: `scripts/zgx-app.sh` builds `tod-zgx.app` that does and registers
-it. Test with `open tod://node/retry-policy` against the demo.
+it. Test with `open tod://node/<slug>` against a data root.
 
 **Settings → Links** shows which app opens `tod://` links and has a button that
 makes the running app the one (`--register-links` does the same from a script).
@@ -312,14 +311,6 @@ marks, and collapsed groups. In either slot, click the config name or press
 completes a unique field match, and Enter applies the chip or returns to an
 unresolved field. Changes to the named config save immediately and appear in
 both panels.
-
-Open **Edit a collection config** (`REQ-COLLECTION-01`) to edit it, save a
-revision, browse **History**, and follow its linked implementation task. The
-Markdown supplies revision 1. The demo stores later revisions locally.
-
-The default collection state uses the same file as the earlier prototype.
-Pass `-- --collection-state <file>` for an isolated config and its adjacent
-specification history.
 
 ## Existing TOD workspace
 
@@ -353,7 +344,7 @@ title bar says **Read-only**, and every write path (answers, the Shepherd,
 settings, saved views and collections, tags, links, locations, chats with an
 agent) is refused with a message instead of attempted. Views and appearance are
 kept for the session only, and the window does not follow later changes to the
-data on disk. `--smoke-test` checks the refusals (`live::read_only_smoke_check`).
+data on disk. It never migrates: a root whose schema is older than this build's (or that lacks a table the build reads) is refused at launch with "This data root is at schema N; this build reads M. Open it once without --read-only (or restart tod-agentd) to upgrade it." (`tod_store::fleet::schema::check_readable_as_is`). `--smoke-test` checks the refusals (`live::read_only_smoke_check`).
 
 ### Linear tickets
 
@@ -376,13 +367,12 @@ CLIs. ZGX can use TOD’s managed adapters or the paths set in
 `CLAUDE_ACP_BIN` and `CODEX_ACP_BIN`. Select a model in the composer to switch
 providers. Live chats use the item’s local worktree or repository when one is
 available. For other items, the agent receives the item’s TOD context and
-works in a chat directory. The demo uses the current directory. Saved ZGX
+works in a chat directory. Saved ZGX
 chats reopen with their transcript and pass prior messages to the new ACP
 session when you continue. Existing TOD freeform conversations can be
 opened for reading from the same picker.
 
-New ZGX chats are stored in `zgx-chats` under the live data root. In demo mode
-they are stored next to the palette state under `palette-usage.chats`.
+New ZGX chats are stored in `zgx-chats` under the live data root.
 Pass `-- --chat-state <directory>` to choose another location.
 
 The bundled Luau chat view and design system come from Zeron (MIT). See
@@ -453,7 +443,7 @@ return to the decision card to record your answer.
 - [collection](src/collection/) owns the collection panel views, shared saved
   config, and per-slot navigation state.
 
-Run the native smoke test by appending `-- --smoke-test` to the demo command.
+Run the native smoke test with `cargo run --locked -- --smoke-test`.
 For a seeded test data root, combine `--smoke-test` with the live command to
 verify catalog search and navigation. The [design doc](../../doc/ui/command-palette.md)
 defines the agreed interaction.
@@ -465,5 +455,4 @@ ZGX_INSPECT_SOCKET=1 cargo run --release --locked --features agent-socket --mani
 ```
 
 The app prints the path of its user-local socket. It accepts one JSON request
-per line. Send `{"cmd":"help"}` for the protocol. Use separate `--state` and
-`--collection-state` files for a disposable test profile.
+per line. Send `{"cmd":"help"}` for the protocol. Use a separate `--state` file and `--data-root` for a disposable test profile.

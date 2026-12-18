@@ -255,6 +255,43 @@ pub fn peek_user_version(path: &Path) -> Result<i32> {
         .context("failed to read fleet user_version")
 }
 
+/// Whether `path` can be read, as it is, by this build, without migrating it
+/// (a read-only window): its `user_version` is this build's, and every table
+/// this build's schema makes is there (the machine-local ones are created
+/// outside the versioned steps, on the first writer open of a build that has
+/// them). Reads only; the error says how to bring the data root up to date.
+pub fn check_readable_as_is(path: &Path) -> std::result::Result<(), String> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| format!("Could not open {} for reading. {error}", path.display()))?;
+    let version: i32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|error| format!("Could not read the schema version of {}. {error}", path.display()))?;
+    let upgrade = "Open it once without --read-only (or restart tod-agentd) to upgrade it.";
+    if version != CURRENT_USER_VERSION {
+        return Err(format!("This data root is at schema {version}; this build reads {CURRENT_USER_VERSION}. {upgrade}"));
+    }
+    let tables = |conn: &Connection| -> rusqlite::Result<std::collections::BTreeSet<String>> {
+        conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect()
+    };
+    let have = tables(&conn).map_err(|error| format!("Could not list the tables of {}. {error}", path.display()))?;
+    let current = Connection::open_in_memory()
+        .map_err(|error| error.to_string())
+        .and_then(|memory| {
+            apply_migrations(&memory).map_err(|error| format!("Could not build this build's schema to compare. {error:#}"))?;
+            tables(&memory).map_err(|error| error.to_string())
+        })?;
+    let missing: Vec<&String> = current.difference(&have).collect();
+    if !missing.is_empty() {
+        let names = missing.iter().map(|name| name.as_str()).collect::<Vec<_>>().join(", ");
+        return Err(format!(
+            "This data root is at schema {version} but lacks tables this build reads ({names}). {upgrade}"
+        ));
+    }
+    Ok(())
+}
+
 /// Copy a fleet database using the SQLite Online Backup API, a few pages
 /// at a time with a pause between (so a live database's writers are not
 /// held off for the whole copy): about 40 s for an 8 MB database.
@@ -5060,6 +5097,28 @@ mod tests {
         let path = dir.join("tod.db");
         let conn = open_writer_connection(&path).unwrap();
         (dir, conn)
+    }
+
+    /// A read-only window refuses a data root this build would have to migrate
+    /// or add tables to, saying how to upgrade it, and never changes the file.
+    #[test]
+    fn readable_as_is_names_an_old_schema_and_missing_tables() {
+        let (dir, conn) = temp_db();
+        let path = dir.join("tod.db");
+        assert_eq!(check_readable_as_is(&path), Ok(()), "a current store reads as it is");
+        conn.execute_batch("DROP TABLE watched_metrics").unwrap();
+        let error = check_readable_as_is(&path).unwrap_err();
+        assert!(error.contains("lacks tables") && error.contains("watched_metrics") && error.contains("without --read-only"), "{error}");
+        conn.pragma_update(None, "user_version", CURRENT_USER_VERSION - 1).unwrap();
+        let error = check_readable_as_is(&path).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "This data root is at schema {}; this build reads {CURRENT_USER_VERSION}. Open it once without --read-only (or restart tod-agentd) to upgrade it.",
+                CURRENT_USER_VERSION - 1
+            )
+        );
+        assert_eq!(peek_user_version(&path).unwrap(), CURRENT_USER_VERSION - 1, "checking changed nothing");
     }
 
     /// v158: a store whose `acts_in` CHECK predates `pr` is rebuilt to allow

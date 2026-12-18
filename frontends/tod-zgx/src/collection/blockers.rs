@@ -700,7 +700,7 @@ impl Blockers {
                     .text_color(tok::ACCENT),
             );
         if !item.phase.is_empty() {
-            top = top.child(text(item.phase.to_string()).text_size(12.).text_color(tok::TEXT_TERTIARY));
+            top = top.child(text(tod_core::collection::model::phase_label(&item.phase)).text_size(12.).text_color(tok::TEXT_TERTIARY));
         }
         // Pinned below the brief: the answer field, Discuss and Skip.
         let mut foot = column().w_full().px(12.).pt(8.).gap(6.);

@@ -3122,16 +3122,37 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             });
             ui.prepare_frame();
         }
-        // The status bar's count opens Resolve blockers.
-        let count = view.find("status-count-0").expect("the status bar counts what needs you");
-        let bounds = ui.scene.borrow().visible_bounds(count).expect("the count is on screen");
-        let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
-        ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
-        ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
-        ui.prepare_frame();
-        let layout = shell.layout();
-        assert_eq!(layout.panel(layout.focus()), Some(&Panel::Blockers), "the count opens Resolve blockers");
+        // The status bar's count opens Resolve blockers; an inspector following
+        // that slot, or any panel, shows its first row at once.
+        let restore_follow = shell.layout().follow(4);
+        for any in [false, true] {
+            let focus = shell.layout().focus();
+            shell.change(|layout| {
+                layout.set_follow(4, if any { shell::layout::Follow::Any } else { shell::layout::Follow::Slot(focus) });
+                true
+            });
+            ui.prepare_frame();
+            let count = view.find("status-count-0").expect("the status bar counts what needs you");
+            let bounds = ui.scene.borrow().visible_bounds(count).expect("the count is on screen");
+            let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+            ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+            ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+            ui.prepare_frame();
+            let layout = shell.layout();
+            assert_eq!(layout.panel(layout.focus()), Some(&Panel::Blockers), "the count opens Resolve blockers");
+            assert!(view.find("s4-inspector-empty").is_none(), "the inspector (any: {any}) shows the queue's current row, not the empty prompt");
+            assert!(view.find("s4-inspector-gone").is_none());
+            if !any {
+                shell.undo();
+                ui.prepare_frame();
+            }
+        }
         shell.undo();
+        ui.prepare_frame();
+        shell.change(|layout| {
+            layout.set_follow(4, restore_follow.clone());
+            true
+        });
         ui.prepare_frame();
         // The Views menu by keys: New View… names a copy, Escape cancels, and
         // the view stays as it was.

@@ -159,6 +159,26 @@ pub fn read_only_smoke_check() {
         .expect_err("the store's writer of a read-only window refuses");
     assert!(format!("{error}").contains("--read-only"), "{error}");
     assert!(writer.flush().is_err() && writer.undo_last().is_err());
+    // A root older than this build is refused before anything else, and left as it was.
+    let root = std::env::temp_dir().join(format!("tod-zgx-smoke-old-schema-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("a scratch root");
+    let db = root.join("tod.db");
+    {
+        let conn = tod_store::fleet::schema::open_writer_connection(&db).expect("a current store");
+        conn.pragma_update(None, "user_version", tod_store::fleet::schema::CURRENT_USER_VERSION - 1).expect("an older one");
+    }
+    let refused = match Backend::open(&root, true) {
+        Ok(_) => panic!("a read-only window opened a root it would have to migrate"),
+        Err(error) => error.to_string(),
+    };
+    let was = tod_store::fleet::schema::CURRENT_USER_VERSION - 1;
+    assert_eq!(
+        refused,
+        format!("This data root is at schema {was}; this build reads {}. Open it once without --read-only (or restart tod-agentd) to upgrade it.", was + 1)
+    );
+    assert!(!read_only(), "a refused open does not turn read-only on");
+    assert_eq!(tod_store::fleet::schema::peek_user_version(&db).expect("version"), was, "nothing migrated it");
+    std::fs::remove_dir_all(&root).expect("clean up the scratch root");
     assert!(daemon_down("tod-agentd is not running for /x") && !daemon_down("refused"));
 }
 
@@ -281,6 +301,11 @@ impl Backend {
         let root = root.canonicalize()?;
         if !root.join("tod.db").is_file() {
             return Err(format!("No TOD data root at {}", root.display()).into());
+        }
+        if read_only {
+            // Reading never migrates (that is a write): a root this build would
+            // have to upgrade is refused first, before anything else opens it.
+            tod_store::fleet::schema::check_readable_as_is(&root.join("tod.db"))?;
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)

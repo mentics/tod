@@ -78,7 +78,15 @@ impl Selections {
                 .last
                 .as_ref()
                 .filter(|(_, from, _)| self.current(layout, *from))
-                .map(|(seq, _, id)| (*seq, id.clone())),
+                .map(|(seq, _, id)| (*seq, id.clone()))
+                // Nothing selected anywhere (or only by a panel since replaced):
+                // the cursor of a queue panel, the focused one first.
+                .or_else(|| {
+                    std::iter::once(layout.focus())
+                        .chain(layout.slots())
+                        .filter(|from| *from != slot)
+                        .find_map(|from| cursor(from).map(|id| (0, id)))
+                }),
             Follow::Slot(target) => self.selection_of(layout, target, depth - 1, cursor),
         };
         let own = self.own(layout, slot);
@@ -186,6 +194,21 @@ mod tests {
         other.set_follow(1, Follow::Any);
         assert_eq!(s.shown(&other, 1).as_deref(), Some("held"));
         assert_eq!(s.shown(&layout, 1), None, "back in the old view the stale selection of the other kind is gone too");
+    }
+
+    #[test]
+    fn an_inspector_on_any_panel_shows_a_queues_cursor_when_nothing_was_selected() {
+        let mut layout = Layout::from_parts(
+            Node::Split { axis: Axis::Horizontal, ratio: 0.5, a: Box::new(Node::Slot(0)), b: Box::new(Node::Slot(1)) },
+            vec![(0, Some(Panel::Blockers)), (1, Some(Panel::Inspector))],
+            0,
+        );
+        layout.set_follow(1, Follow::Any);
+        let mut s = Selections::default();
+        let cursor = |slot: SlotId| (slot == 0).then(|| "first".to_string());
+        assert_eq!(s.shown_with(&layout, 1, &cursor).as_deref(), Some("first"));
+        s.select_in(&layout, 0, "picked");
+        assert_eq!(s.shown_with(&layout, 1, &cursor).as_deref(), Some("picked"), "a selection beats the cursor");
     }
 
     #[test]
