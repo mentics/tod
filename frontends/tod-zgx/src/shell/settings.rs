@@ -1,75 +1,576 @@
-//! Settings: a page that covers the slots until closed (`doc/ui/shell-redesign.md`).
-//! Appearance holds the theme and the hover delay.
+//! Settings: the page list and the chosen page, as two slots over the view until
+//! closed (`doc/redesign/settings.md`, the mockup's Settings).
 
 use super::view::Shell;
 use crate::{
     appearance::HOVER,
+    icons::icon,
     theme::{self, ThemeId},
 };
+use std::{cell::RefCell, rc::Rc};
+use zgx::theme::tok;
 use zgx::{
-    compose::{View, button, component, column, prelude::*, row, switch, switch_or_none, text, text_input},
+    compose::{View, button, component, column, prelude::*, row, switch, text, text_input},
     input::{EventContext, EventPhase, InputEvent, Key},
 };
 
+/// One Settings page: its group in the page list, its name, one line saying
+/// what it is for, words a search also finds it by, and its content.
+pub struct Page {
+    pub group: &'static str,
+    pub name: &'static str,
+    pub about: &'static str,
+    pub keywords: &'static str,
+    pub build: Rc<dyn Fn() -> View>,
+}
+
+/// The groups of the page list, in order (`settings.md`).
+const GROUPS: [&str; 5] = ["You", "Agents", "Workspaces", "Process", "Data"];
+
 impl Shell {
-    pub(super) fn settings_page(&self, workspace: std::rc::Rc<dyn Fn()>) -> View {
+    /// Show the Settings page called `name`.
+    pub fn show_settings_page(&self, name: &'static str) {
+        self.settings_page.set(name);
+    }
+
+    /// Add a page to Settings, listed under `group` in the page list.
+    pub fn add_settings_page(&self, page: Page) {
+        self.pages.borrow_mut().push(page);
+    }
+
+    /// Settings' own pages: Appearance and Keyboard shortcuts.
+    pub(super) fn own_settings_pages(&self) {
         let shell = self.clone();
+        self.add_settings_page(Page {
+            group: "You",
+            name: "Appearance",
+            about: "How tod looks.",
+            keywords: "theme dark light monochrome hover delay colour",
+            build: Rc::new(move || appearance(&shell)),
+        });
+        let shell = self.clone();
+        self.add_settings_page(Page {
+            group: "You",
+            name: "Keyboard shortcuts",
+            about: "Keys you can change. Every hint follows.",
+            keywords: "keys shortcut follow pin",
+            build: Rc::new(move || {
+                card(vec![setting_row(
+                    "What a panel follows",
+                    "Opens the pin of an inspector or conversation.",
+                    follow_key_field(&shell),
+                )])
+            }),
+        });
+    }
+
+    /// The pages a search keeps, grouped and in list order.
+    fn visible_pages(&self, query: &str) -> Vec<(&'static str, &'static str)> {
+        let query = query.trim().to_lowercase();
+        let pages = self.pages.borrow();
+        let mut out = Vec::new();
+        for group in GROUPS {
+            for page in pages.iter().filter(|page| page.group == group) {
+                let haystack = format!("{} {} {}", page.name, page.about, page.keywords).to_lowercase();
+                if query.is_empty() || query.split_whitespace().all(|word| haystack.contains(word)) {
+                    out.push((group, page.name));
+                }
+            }
+        }
+        out
+    }
+
+    fn step_settings_page(&self, down: bool) {
+        let visible = self.visible_pages(&self.settings_query.with_untracked(|v| v.clone()));
+        let current = self.settings_page.with_untracked(|v| v.clone());
+        let at = visible.iter().position(|(_, name)| *name == current);
+        let next = match (at, down) {
+            (None, _) => 0,
+            (Some(at), true) => (at + 1).min(visible.len().saturating_sub(1)),
+            (Some(at), false) => at.saturating_sub(1),
+        };
+        if let Some((_, name)) = visible.get(next) {
+            self.settings_page.set(name);
+        }
+    }
+
+    /// Settings (`Window`, `settings.md`): two slots over the view, the page list
+    /// with its search on the left and the chosen page on the right. ↑↓ choose a
+    /// page, / finds one, Escape closes.
+    pub(super) fn settings_page(&self) -> View {
         let style = self.clone();
-        let close = self.clone();
-        let content = self.clone();
-        column()
+        let keys = self.clone();
+        let find_node: Rc<RefCell<Option<zgx::compose::NodeHandle>>> = Default::default();
+        let focus_find = find_node.clone();
+        row()
             .id("settings-page")
             .absolute()
             .w_full()
             .h_full()
-            .p(24.)
-            .gap(16.)
+            .p(8.)
+            .gap(8.)
             .reactive_style(move || {
                 let open = style.state.with(|s| s.settings);
                 let t = style.tk();
                 if open { Styles::new().bg(rgba(t.window)) } else { Styles::new().hidden() }
             })
+            .on_event(move |event: &mut EventContext| {
+                if event.phase == EventPhase::Bubble {
+                    // A search that hides the shown page shows its first match.
+                    if keys.settings_finding.with_untracked(|f| *f) {
+                        let visible = keys.visible_pages(&keys.settings_query.with_untracked(|q| q.clone()));
+                        let current = keys.settings_page.with_untracked(|p| *p);
+                        if !visible.iter().any(|(_, name)| *name == current)
+                            && let Some((_, first)) = visible.first()
+                        {
+                            keys.settings_page.set(first);
+                        }
+                    }
+                    return;
+                }
+                let InputEvent::KeyDown { key, modifiers, .. } = &event.event else { return };
+                if modifiers.meta || modifiers.control || modifiers.alt {
+                    return;
+                }
+                let in_find = keys.settings_finding.with_untracked(|v| v.clone());
+                let handled = match key {
+                    Key::ArrowUp | Key::ArrowDown if in_find || !keys.settings_in_page.with_untracked(|v| v.clone()) => {
+                        keys.step_settings_page(matches!(key, Key::ArrowDown));
+                        true
+                    }
+                    Key::Character(c) if c == "/" && !in_find => {
+                        if let Some(node) = focus_find.borrow().as_ref() {
+                            node.focus();
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
+                    event.prevent_default();
+                    event.stop_propagation();
+                }
+            })
+            .child(self.settings_list(find_node))
+            .child(self.settings_content())
+    }
+
+    fn settings_list(&self, find_node: Rc<RefCell<Option<zgx::compose::NodeHandle>>>) -> View {
+        View::from(self.settings_list_frame(find_node))
+    }
+
+    fn settings_list_frame(&self, find_node: Rc<RefCell<Option<zgx::compose::NodeHandle>>>) -> Frame {
+        let close = self.clone();
+        let list = self.clone();
+        let finding = self.settings_finding.clone();
+        let focused = self.settings_finding.clone();
+        let in_page = self.settings_in_page.clone();
+        let list_node = self.settings_list_node.clone();
+        settings_frame(self, "Settings", true)
+            .id("settings-list")
+            .focusable(true)
+            .on_mount(move |node| {
+                list_node.replace(Some(node));
+            })
+            .w(200.)
+            .shrink_0()
+            .on_event(move |event: &mut EventContext| {
+                if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::PointerDown { .. }) {
+                    in_page.set(false);
+                }
+            })
+            .child_at_title(
+                ghost_icon(self, "close", "Close Settings")
+                    .id("settings-close")
+                    .on_click(move || close.set_settings(false)),
+            )
             .child(
                 row()
+                    .mx(8.)
+                    .my(6.)
+                    .h(theme::CONTROL_HEIGHT_SM + 6.)
+                    .px(8.)
+                    .gap(6.)
                     .items_center()
-                    .gap(12.)
-                    .child(text("Settings").text_size(20.).font_bold())
-                    .child(div().grow())
+                    .rounded(theme::RADIUS_MD)
+                    .border(1.)
+                    .reactive_style({
+                        let shell = self.clone();
+                        move || {
+                            let t = shell.tk();
+                            Styles::new()
+                                .bg(rgba(t.field))
+                                .border_color(rgba(if focused.get() { t.focus_edge } else { t.field_edge }))
+                                .text_color(rgba(t.text_tertiary))
+                        }
+                    })
+                    .child(icon("magnifer", 14.))
                     .child(
-                        button()
-                            .id("settings-close")
-                            .h(theme::CONTROL_HEIGHT_SM + 4.)
-                            .px(10.)
-                            .rounded(theme::RADIUS_MD)
-                            .items_center()
-                            .reactive_style({
-                                let shell = shell.clone();
-                                move || Styles::new().bg(rgba(shell.tk().secondary))
+                        text_input("Find a setting", self.settings_query.clone())
+                            .id("settings-find")
+                            .grow()
+                            .min_w(0.)
+                            .h_full()
+                            .bg(rgba(0))
+                            .border(0.)
+                            .text_size(theme::TEXT_SM)
+                            .placeholder("Find a setting")
+                            .on_mount(move |node| {
+                                find_node.replace(Some(node));
                             })
-                            .child(text("Close  Esc").text_size(theme::TEXT_SM))
-                            .on_click(move || close.set_settings(false)),
-                    ),
+                            .on_event(move |event: &mut EventContext| {
+                                match event.event {
+                                    InputEvent::Focus => { finding.set(true); }
+                                    InputEvent::Blur => { finding.set(false); }
+                                    _ => {}
+                                }
+                            }),
+                    )
+                    .child(keycap_text(self, "/")),
             )
-            .child(switch_or_none(
-                move || content.state.with(|s| s.settings.then_some(s.appearance.theme)),
-                move |open, _| open.map(|_| appearance(&shell, workspace.clone())),
+            .child(switch(
+                {
+                    let shell = self.clone();
+                    move || (shell.settings_query.get(), shell.settings_page.get(), shell.state.with(|s| s.appearance.theme))
+                },
+                move |(query, current, _), _| {
+                    let visible = list.visible_pages(&query);
+                    let t = list.tk();
+                    let mut out = column().w_full().px(6.).gap(1.);
+                    if visible.is_empty() {
+                        return out.child(
+                            text("No setting matches").p(8.).text_size(theme::TEXT_SM).text_color(rgba(t.text_tertiary)),
+                        );
+                    }
+                    let mut group = "";
+                    for (page_group, name) in visible {
+                        if page_group != group {
+                            group = page_group;
+                            out = out.child(
+                                text(group.to_uppercase())
+                                    .mt(8.)
+                                    .px(6.)
+                                    .h(18.)
+                                    .text_size(theme::TEXT_XS)
+                                    .text_color(rgba(t.text_tertiary)),
+                            );
+                        }
+                        let chosen = name == current;
+                        let open = list.clone();
+                        out = out.child(
+                            button()
+                                .id(format!("settings-nav-{}", name.to_lowercase().replace(' ', "-")))
+                                .accessible_label(if chosen { format!("{name}, shown") } else { name.to_string() })
+                                .h(theme::CONTROL_HEIGHT_SM + 4.)
+                                .w_full()
+                                .px(6.)
+                                .rounded(theme::RADIUS_MD)
+                                .items_center()
+                                .bg(rgba(if chosen { t.selected } else { 0 }))
+                                .hover(move |style| style.bg(rgba(if chosen { t.selected } else { t.hover })))
+                                .child(text(name).text_size(theme::TEXT_MD))
+                                .on_click(move || { open.settings_page.set(name); }),
+                        );
+                    }
+                    out
+                },
+            ))
+    }
+
+    fn settings_content(&self) -> View {
+        View::from(self.settings_content_frame())
+    }
+
+    fn settings_content_frame(&self) -> Frame {
+        let shell = self.clone();
+        let in_page = self.settings_in_page.clone();
+        let content = self.clone();
+        settings_frame(self, "", false)
+            .id("settings-content")
+            .grow()
+            .min_w(0.)
+            .on_event(move |event: &mut EventContext| {
+                if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::PointerDown { .. }) {
+                    in_page.set(true);
+                }
+            })
+            .child_at_title(switch(
+                move || shell.settings_page.get(),
+                |name, _| text(name).text_size(theme::TEXT_MD).font_weight(500),
+            ))
+            .child(switch(
+                {
+                    let content = content.clone();
+                    move || (content.state.with(|s| s.settings), content.settings_page.get())
+                },
+                move |(open, name), _| {
+                    if !open {
+                        return column();
+                    }
+                    let pages = content.pages.borrow();
+                    let Some(page) = pages.iter().find(|page| page.name == name) else {
+                        return column();
+                    };
+                    let t = content.tk();
+                    column()
+                        .id(format!("settings-page-{}", name.to_lowercase().replace(' ', "-")))
+                        .w_full()
+                        .p(20.)
+                        .gap(14.)
+                        .child(text(page.about).text_size(theme::TEXT_MD).text_color(rgba(t.text_secondary)))
+                        .child((page.build)())
+                },
             ))
     }
 }
 
-fn appearance(shell: &Shell, workspace: std::rc::Rc<dyn Fn()>) -> View {
-    let shell_close = shell.clone();
+/// A slot-like frame for Settings: title bar with the gear on its kind tab, the
+/// title (filled in by `child_at_title`), then the body.
+struct Frame {
+    outer: View,
+    title: View,
+    body: View,
+}
+
+impl Frame {
+    fn id(mut self, id: &str) -> Self {
+        self.outer = self.outer.id(id.to_string());
+        self
+    }
+    fn w(mut self, w: f32) -> Self {
+        self.outer = self.outer.w(w);
+        self
+    }
+    fn shrink_0(mut self) -> Self {
+        self.outer = self.outer.shrink_0();
+        self
+    }
+    fn grow(mut self) -> Self {
+        self.outer = self.outer.grow();
+        self
+    }
+    fn min_w(mut self, w: f32) -> Self {
+        self.outer = self.outer.min_w(w);
+        self
+    }
+    fn focusable(mut self, focusable: bool) -> Self {
+        self.outer = self.outer.focusable(focusable);
+        self
+    }
+    fn on_mount(mut self, handler: impl Fn(zgx::compose::NodeHandle) + 'static) -> Self {
+        self.outer = self.outer.on_mount(handler);
+        self
+    }
+    fn on_event(mut self, handler: impl Fn(&mut EventContext) + 'static) -> Self {
+        self.outer = self.outer.on_event(handler);
+        self
+    }
+    fn child_at_title(mut self, child: View) -> Self {
+        self.title = self.title.child(child);
+        self
+    }
+    fn child(mut self, child: View) -> Self {
+        self.body = self.body.child(child);
+        self
+    }
+}
+
+impl From<Frame> for View {
+    fn from(frame: Frame) -> View {
+        frame.outer.child(frame.title).child(frame.body)
+    }
+}
+
+fn settings_frame(shell: &Shell, title: &str, focus_edge: bool) -> Frame {
+    let edge = shell.clone();
+    let tab = shell.clone();
+    let mut title_row = row()
+        .h(theme::SLOT_TITLE_HEIGHT)
+        .w_full()
+        .shrink_0()
+        .pr(6.)
+        .gap(8.)
+        .items_center()
+        .child(
+            div()
+                .w(32.)
+                .h_full()
+                .items_center()
+                .justify_center()
+                .reactive_style(move || {
+                    let t = tab.tk();
+                    if focus_edge {
+                        Styles::new().bg(rgba(t.focus_edge)).text_color(rgba(t.window))
+                    } else {
+                        Styles::new().bg(rgba(t.secondary)).text_color(rgba(t.text_secondary))
+                    }
+                })
+                .child(icon("settings", 16.)),
+        );
+    if !title.is_empty() {
+        title_row = title_row.child(text(title.to_string()).text_size(theme::TEXT_MD).font_weight(500).grow());
+    }
+    Frame {
+        outer: column()
+            .h_full()
+            .overflow_hidden()
+            .rounded(theme::RADIUS_XL)
+            .border(1.)
+            .reactive_style(move || {
+                let t = edge.tk();
+                Styles::new()
+                    .bg(rgba(t.surface_base))
+                    .border_color(rgba(if focus_edge { t.focus_edge } else { t.border }))
+            }),
+        title: title_row,
+        body: scroll_column(),
+    }
+}
+
+fn scroll_column() -> View {
+    column().w_full().grow().min_h(0.).overflow_hidden()
+}
+
+/// A heading over a card of settings (the mockup's "Shepherd", "Blockers").
+pub fn section(title: &str) -> View {
+    text(title.to_string()).mt(6.).text_size(theme::TEXT_MD).font_weight(600)
+}
+
+/// A card of settings rows (Appearance's look in the mockup).
+pub fn card(rows: Vec<View>) -> View {
+    let mut out = column()
+        .w_full()
+        .max_w(760.)
+        .rounded(theme::RADIUS_LG)
+        .border(1.)
+        .border_color(tok::BORDER)
+        .bg(tok::SURFACE_RAISED);
+    for (index, item) in rows.into_iter().enumerate() {
+        if index > 0 {
+            out = out.child(div().h(1.).w_full().bg(tok::BORDER_SUBTLE));
+        }
+        out = out.child(item);
+    }
+    out
+}
+
+/// One setting: its name and what it does on the left, its control on the right.
+pub fn setting_row(name: &str, hint: &str, control: View) -> View {
+    row()
+        .w_full()
+        .px(12.)
+        .py(9.)
+        .gap(16.)
+        .items_center()
+        .child(
+            column()
+                .grow()
+                .min_w(0.)
+                .gap(2.)
+                .child(text(name.to_string()).text_size(theme::TEXT_MD))
+                .child(text(hint.to_string()).w_full().text_wrap(true).text_size(theme::TEXT_XS).text_color(tok::TEXT_TERTIARY)),
+        )
+        .child(control)
+}
+
+/// An on/off switch with its word beside it, so the state is never colour alone
+/// (CON-VISUAL-01).
+pub fn toggle(id: &str, on: bool, change: impl Fn(bool) + 'static) -> View {
+    row()
+        .gap(8.)
+        .items_center()
+        .child(text(if on { "On" } else { "Off" }).id(format!("{id}-state")).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
+        .child(
+            button()
+                .id(id.to_string())
+                .accessible_label(if on { "On" } else { "Off" })
+                .w(26.)
+                .h(16.)
+                .p(2.)
+                .rounded(8.)
+                .items_center()
+                .bg(if on { tok::ACCENT } else { tok::BORDER_STRONG })
+                .child(div().w(if on { 10. } else { 0. }))
+                .child(div().w(12.).h(12.).rounded(6.).shrink_0().bg(rgba(0xffffffff)))
+                .on_click(move || change(!on)),
+        )
+}
+
+/// A number field: right-aligned digits and its unit inside one box. Enter
+/// commits through `commit`; what it refuses is shown by the caller.
+pub fn number_field(id: &str, label: &str, value: zgx::reactive::Signal<String>, unit: &str, commit: impl Fn() + 'static) -> View {
+    row()
+        .h(theme::CONTROL_HEIGHT_SM + 6.)
+        .px(8.)
+        .gap(4.)
+        .items_center()
+        .rounded(theme::RADIUS_MD)
+        .border(1.)
+        .border_color(tok::BORDER)
+        .bg(tok::SURFACE_SUNKEN)
+        .child(
+            text_input(label.to_string(), value)
+                .id(id.to_string())
+                .w(if unit.is_empty() { 28. } else { 36. })
+                .h_full()
+                .bg(rgba(0))
+                .border(0.)
+                .text_align(zgx::text_layout::TextAlign::Right)
+                .font_family("Geist Mono")
+                .text_size(theme::TEXT_SM)
+                .on_event(move |event: &mut EventContext| {
+                    if event.phase == EventPhase::Bubble {
+                        return;
+                    }
+                    if let InputEvent::KeyDown { key: Key::Enter, .. } = &event.event {
+                        commit();
+                        event.prevent_default();
+                        event.stop_propagation();
+                    }
+                }),
+        )
+        .children((!unit.is_empty()).then(|| text(unit.to_string()).text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY)))
+}
+
+fn ghost_icon(shell: &Shell, name: &'static str, label: &str) -> View {
+    let shell = shell.clone();
+    button()
+        .w(theme::CONTROL_HEIGHT_SM)
+        .h(theme::CONTROL_HEIGHT_SM)
+        .rounded(theme::RADIUS_MD)
+        .items_center()
+        .justify_center()
+        .accessible_label(label)
+        .bg(rgba(0))
+        .reactive_style(move || Styles::new().text_color(rgba(shell.tk().text_secondary)))
+        .hover(|style| style.bg(rgba(theme::theme().hover)))
+        .child(icon(name, 14.))
+}
+
+fn keycap_text(shell: &Shell, keys: &str) -> View {
+    let shell = shell.clone();
+    text(keys.to_string())
+        .text_size(theme::TEXT_XS)
+        .px(5.)
+        .rounded(theme::RADIUS_SM)
+        .border(1.)
+        .reactive_style(move || {
+            let t = shell.tk();
+            Styles::new().border_color(rgba(t.border_strong)).text_color(rgba(t.text_tertiary))
+        })
+}
+
+fn appearance(shell: &Shell) -> View {
     let t = shell.tk();
     let current = shell.state.with(|s| s.appearance);
-    let label = |name: &str, hint: &str| {
-        column()
-            .w(280.)
-            .shrink_0()
-            .gap(2.)
-            .child(text(name.to_string()).text_size(theme::TEXT_MD))
-            .child(text(hint.to_string()).w_full().text_wrap(true).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary)))
-    };
-    let mut themes = row().gap(6.);
+    // A segmented control: the chosen theme has a tick as well as a fill (CON-VISUAL-01).
+    let mut themes = row()
+        .p(2.)
+        .gap(2.)
+        .rounded(theme::RADIUS_MD)
+        .border(1.)
+        .border_color(rgba(t.border))
+        .bg(rgba(t.field));
     for id in ThemeId::ALL {
         let shell = shell.clone();
         let selected = id == current.theme;
@@ -77,55 +578,24 @@ fn appearance(shell: &Shell, workspace: std::rc::Rc<dyn Fn()>) -> View {
             button()
                 .id(format!("theme-{}", id.key()))
                 .accessible_label(format!("{} theme{}", id.label(), if selected { ", selected" } else { "" }))
-                .h(theme::CONTROL_HEIGHT)
-                .px(12.)
-                .rounded(theme::RADIUS_MD)
+                .h(theme::CONTROL_HEIGHT_SM)
+                .px(10.)
+                .gap(4.)
+                .rounded(theme::RADIUS_SM)
                 .items_center()
                 .border(1.)
-                .border_color(rgba(if selected { t.accent_edge } else { t.border }))
-                .bg(rgba(if selected { t.accent_wash } else { t.secondary }))
-                // Selection has a word-level mark as well as a fill (CON-VISUAL-01).
-                .child(text(if selected { format!("✓ {}", id.label()) } else { id.label().to_string() }))
+                .border_color(rgba(if selected { t.border_strong } else { 0 }))
+                .bg(rgba(if selected { t.secondary_hover } else { 0 }))
+                .text_color(rgba(if selected { t.text_primary } else { t.text_secondary }))
+                .children(selected.then(|| icon("check", 12.)))
+                .child(text(id.label()).text_size(theme::TEXT_SM))
                 .on_click(move || shell.set_appearance(|a| a.theme = id)),
         );
     }
-    let mut sections = column().w_full().gap(20.);
-    for section in shell.sections.borrow().iter() {
-        sections = sections.child(section());
-    }
-    column()
-        .w_full()
-        .gap(20.)
-        .child(row().gap(16.).items_center().child(label("Theme", "Dark, light, or no hue at all")).child(themes))
-        .child(
-            row()
-                .gap(16.)
-                .items_start()
-                .child(label("Hover delay", "How long before hover information shows"))
-                .child(hover_field(shell)),
-        )
-        .child(
-            row()
-                .gap(16.)
-                .items_start()
-                .child(label("What a panel follows", "Keyboard shortcut for an inspector's or conversation's pin"))
-                .child(follow_key_field(shell)),
-        )
-        .child(sections)
-        .child(
-            button()
-                .id("workspace-settings")
-                .h(theme::CONTROL_HEIGHT)
-                .px(12.)
-                .rounded(theme::RADIUS_MD)
-                .items_center()
-                .bg(rgba(t.secondary))
-                .child(text("Workspace settings…"))
-                .on_click(move || {
-                    shell_close.set_settings(false);
-                    workspace();
-                }),
-        )
+    card(vec![
+        setting_row("Theme", "Monochrome uses no colour; greyed out still means inactive.", themes),
+        setting_row("Hover delay", "How long to hover before information appears.", hover_field(shell)),
+    ])
 }
 
 /// The one integer field: type digits, ↑/↓ step 1 (Shift 10), Enter commits, Escape

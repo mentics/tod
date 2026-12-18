@@ -6,7 +6,7 @@ use zgx::{compose::prelude::*, reactive::Signal};
 use zgx_desktop::{TaskSpawner, WindowContext};
 
 use crate::{
-    MUTED, PANEL, control,
+    MUTED, control,
     link::SCHEME,
     link_handler,
 };
@@ -88,32 +88,23 @@ impl Panel {
     }
 
     pub fn view(&self) -> View {
+        use crate::shell::settings::{card, section, setting_row};
         let panel = self.clone();
         let status = self.status.clone();
         let notice = self.notice.clone();
         column()
             .id("link-settings")
             .w_full()
-            .p(14.)
             .gap(10.)
-            .bg(PANEL)
-            .rounded(6.)
-            .child(text("Links").text_size(17.))
-            .child(
-                text(format!(
-                    "{SCHEME}://node/<id or slug> opens an item here, from a document, a chat or a ticket."
-                ))
-                .text_color(MUTED)
-                .text_wrap(true),
-            )
-            .child(text_signal(move || status.get()).text_wrap(true))
-            .child(
-                row().gap(10.).items_center().child(
-                    control(format!("Open {SCHEME}:// links in this app"))
-                        .id("register-link-handler")
-                        .on_click(move || panel.register()),
-                ),
-            )
-            .child(text_signal(move || notice.get()).text_color(MUTED).text_wrap(true))
+            .child(section("Links"))
+            .child(card(vec![setting_row(
+                &format!("Open {SCHEME}:// links here"),
+                &format!("{SCHEME}://node/<id or slug> opens an item here, from a document, a chat or a ticket."),
+                control(format!("Open {SCHEME}:// links in this app"))
+                    .id("register-link-handler")
+                    .on_click(move || panel.register()),
+            )]))
+            .child(text_signal(move || status.get()).text_size(crate::theme::TEXT_SM).text_wrap(true))
+            .child(text_signal(move || notice.get()).text_size(crate::theme::TEXT_SM).text_color(MUTED).text_wrap(true))
     }
 }

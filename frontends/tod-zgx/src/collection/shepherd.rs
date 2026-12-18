@@ -313,6 +313,7 @@ impl Shared {
 
     /// Settings › Shepherding: the switch that turns it on and off, and its limits.
     pub fn settings_view(&self) -> View {
+        use crate::shell::settings::{card, number_field, section, setting_row, toggle};
         use zgx::theme::tok;
         let read = self.clone();
         let shared = self.clone();
@@ -320,126 +321,58 @@ impl Shared {
             move || (read.board.get(), read.error.get(), read.busy.get()),
             move |(board, error, _), _| {
                 let shared = shared.clone();
-                let mut out = row().gap(16.).items_center().child(
-                    column()
-                        .w(280.)
-                        .shrink_0()
-                        .gap(2.)
-                        .child(text("Shepherd").text_size(crate::theme::TEXT_MD))
-                        .child(
-                            text("Gets stalled tasks moving again, in tod-agentd")
-                                .w_full()
-                                .text_wrap(true)
-                                .text_size(crate::theme::TEXT_XS)
-                                .text_color(tok::TEXT_TERTIARY),
-                        ),
-                );
-                out = match board {
-                    None => out.child(text("Reading…").text_size(crate::theme::TEXT_SM)),
-                    Some(Err(error)) => out.child(text(error).text_size(crate::theme::TEXT_SM).text_color(tok::DANGER)),
-                    Some(Ok(board)) => {
-                        let on = board.enabled;
-                        let toggle = shared.clone();
-                        let out = out
-                            .child(text(board.status()).id("shepherd-setting-status").text_size(crate::theme::TEXT_SM))
-                            .child(control(if on { "Turn off" } else { "Turn on" }).id("shepherd-setting-toggle").on_click(
-                                move || {
-                                    toggle.act(Act::Enable(!on));
-                                },
-                            ));
-                        if shared.slots_text.with_untracked(String::is_empty) {
-                            shared.slots_text.set(board.slots.to_string());
-                            shared.limit_text.set(board.day_limit_usd.to_string());
-                        }
-                        let field = |label: &str, hint: &str, id: &str, value: Signal<String>| {
-                            row()
-                                .gap(16.)
-                                .items_center()
-                                .child(
-                                    column()
-                                        .w(280.)
-                        .shrink_0()
-                                        .gap(2.)
-                                        .child(text(label.to_string()).text_size(crate::theme::TEXT_MD))
-                                        .child(
-                                            text(hint.to_string())
-                                                .w_full()
-                                                .text_wrap(true)
-                                                .text_size(crate::theme::TEXT_XS)
-                                                .text_color(tok::TEXT_TERTIARY),
-                                        ),
-                                )
-                                .child(
-                                    zgx::compose::prelude::text_input(label.to_string(), value)
-                                        .id(id.to_string())
-                                        .w(80.)
-                                        .h(30.)
-                                        .px(8.)
-                                        .border(1.)
-                                        .border_color(tok::BORDER)
-                                        .rounded(5.),
-                                )
-                        };
-                        let apply = shared.clone();
-                        let current = board.clone();
-                        return column()
-                            .w_full()
-                            .gap(12.)
-                            .child(out)
-                            .child(field(
-                                "Tasks at once",
-                                "Most tasks shepherded at the same time, 1–12",
-                                "shepherd-setting-slots",
-                                shared.slots_text.clone(),
-                            ))
-                            .child(field(
-                                "Set aside a task over",
-                                "Dollars it spent in the last day, 1–1000; then it comes to you",
-                                "shepherd-setting-limit",
-                                shared.limit_text.clone(),
-                            ))
-                            .child(control("Apply limits").id("shepherd-setting-apply").on_click(move || {
-                                apply.apply_limits(&current);
-                            }))
-                            .child({
-                                let triage = board.triage;
-                                let set = shared.clone();
-                                row()
-                                    .gap(16.)
-                                    .items_center()
-                                    .child(
-                                        column()
-                                            .w(280.)
-                        .shrink_0()
-                                            .gap(2.)
-                                            .child(text("Let an agent try first").text_size(crate::theme::TEXT_MD))
-                                            .child(
-                                                text("A blocker reaches you only if an agent can't clear it")
-                                                    .w_full()
-                                .text_wrap(true)
-                                .text_size(crate::theme::TEXT_XS)
-                                                    .text_color(tok::TEXT_TERTIARY),
-                                            ),
-                                    )
-                                    .child(text(if triage { "✓ On" } else { "Off" }).id("shepherd-setting-triage").text_size(crate::theme::TEXT_SM))
-                                    .child(control(if triage { "Turn off" } else { "Turn on" }).id("shepherd-setting-triage-toggle").on_click(
-                                        move || {
-                                            set.act(Act::Triage(!triage));
-                                        },
-                                    ))
-                            })
-                            .children((!error.is_empty()).then(|| {
-                                text(error.clone())
-                                    .id("shepherd-setting-error")
-                                    .text_size(crate::theme::TEXT_SM)
-                                    .text_color(tok::DANGER)
-                            }));
+                let board = match board {
+                    None => return text("Reading…").text_size(crate::theme::TEXT_SM),
+                    Some(Err(error)) => {
+                        return text(error).id("shepherd-setting-error").text_size(crate::theme::TEXT_SM).text_color(tok::DANGER);
                     }
+                    Some(Ok(board)) => board,
                 };
-                if !error.is_empty() {
-                    out = out.child(text(error).text_size(crate::theme::TEXT_SM).text_color(tok::DANGER));
+                if shared.slots_text.with_untracked(String::is_empty) {
+                    shared.slots_text.set(board.slots.to_string());
+                    shared.limit_text.set(board.day_limit_usd.to_string());
                 }
-                column().w_full().child(out)
+                let (on, triage) = (board.enabled, board.triage);
+                let (enable, set_triage) = (shared.clone(), shared.clone());
+                let (slots, limit) = ((shared.clone(), board.clone()), (shared.clone(), board.clone()));
+                column()
+                    .w_full()
+                    .gap(10.)
+                    .child(section("Shepherd"))
+                    .child(card(vec![
+                        setting_row(
+                            "Shepherd",
+                            &format!("Gets stalled tasks moving again, with no model. Now: {}.", board.status()),
+                            toggle("shepherd-setting-toggle", on, move |next| {
+                                enable.act(Act::Enable(next));
+                            }),
+                        ),
+                        setting_row(
+                            "Tasks at once",
+                            "Most tasks shepherded at the same time, 1–12. Enter applies it.",
+                            number_field("shepherd-setting-slots", "Tasks at once", shared.slots_text.clone(), "", move || {
+                                slots.0.apply_limits(&slots.1);
+                            }),
+                        ),
+                        setting_row(
+                            "Set aside a task over",
+                            "What it spent in the last day, 1–1000. It comes to you instead of running on.",
+                            number_field("shepherd-setting-limit", "Set aside a task over", shared.limit_text.clone(), "dollars", move || {
+                                limit.0.apply_limits(&limit.1);
+                            }),
+                        ),
+                    ]))
+                    .child(section("Blockers"))
+                    .child(card(vec![setting_row(
+                        "Let an agent try first",
+                        "A blocker reaches you only if an agent can't clear it.",
+                        toggle("shepherd-setting-triage", triage, move |next| {
+                            set_triage.act(Act::Triage(next));
+                        }),
+                    )]))
+                    .children((!error.is_empty()).then(|| {
+                        text(error.clone()).id("shepherd-setting-error").text_size(crate::theme::TEXT_SM).text_color(tok::DANGER)
+                    }))
             },
         )
     }

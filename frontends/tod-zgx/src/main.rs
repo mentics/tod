@@ -1742,7 +1742,13 @@ fn mount(
         let effect = panels.attach_layout(Rc::new(move || state.with(|s| s.views.layout().clone())));
         app.effects.borrow_mut().push(effect);
         let settings = panels.clone();
-        shell.add_settings_section(Rc::new(move || settings.shepherd_settings()));
+        shell.add_settings_page(shell::settings::Page {
+            group: "Process",
+            name: "Shepherding",
+            about: "The Shepherd gets stalled tasks moving again, in tod-agentd, with no model.",
+            keywords: "shepherd stalled limits budget triage agent try first",
+            build: Rc::new(move || settings.shepherd_settings()),
+        });
         let record = shell.clone();
         panels.set_recorder(Rc::new(move |action| record.record_action(action)));
         let counts = panels.clone();
@@ -1750,14 +1756,36 @@ fn mount(
         let inspect = shell.clone();
         panels.set_inspect(Rc::new(move |slot| inspect.focus_follower(slot)));
     }
+    {
+        let links = app.clone();
+        shell.add_settings_page(shell::settings::Page {
+            group: "You",
+            name: "General",
+            about: "How tod opens links to its items.",
+            keywords: "link tod:// scheme open",
+            build: Rc::new(move || {
+                links.link_settings.refresh();
+                links.link_settings.view()
+            }),
+        });
+    }
+    #[cfg(feature = "live")]
+    if app.backend.is_some() {
+        let improve = app.clone();
+        shell.add_settings_page(shell::settings::Page {
+            group: "Process",
+            name: "Self-improvement",
+            about: "How tod reviews its own process and learns from what went wrong.",
+            keywords: "lessons process review improve",
+            build: Rc::new(move || {
+                improve.improvement_settings.load(&improve);
+                column().w_full().h(560.).child(improve.improvement_settings.view(&improve)).into()
+            }),
+        });
+    }
     app.attach_shell(&shell, cx);
     let open_search = app.clone();
-    let open_settings = app.clone();
-    let shell_view = shell.view(
-        hosted,
-        move || open_search.open(None, false),
-        move || open_settings.show_settings(),
-    );
+    let shell_view = shell.view(hosted, move || open_search.open(None, false));
     let view = cx.render(
         overlay()
             .w_full()
@@ -2227,6 +2255,9 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         // Settings › What a panel follows: Change, then the new keys.
         let shell = app.shell.borrow().clone().expect("shell attached");
         let alt = Modifiers { alt: true, ..primary };
+        shell.show_settings_page("Keyboard shortcuts");
+        ui.prepare_frame();
+        assert!(view.find("follow-key").is_some(), "the follow key is on Keyboard shortcuts");
         shell.start_recording();
         ui.prepare_frame();
         press(ui, Key::Character("l".into()), alt);
@@ -2236,6 +2267,8 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         shell.start_recording();
         press(ui, Key::Character("p".into()), alt);
         assert_eq!(shell.state.with_untracked(|s| s.appearance.follow_key.key), 'p', "set back to ⌘⌥P");
+        shell.show_settings_page("Appearance");
+        ui.prepare_frame();
     }
     press(ui, Key::Escape, ordinary);
     assert!(view.find("theme-light").is_none(), "Escape closes Settings");

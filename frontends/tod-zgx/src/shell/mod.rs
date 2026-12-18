@@ -11,4 +11,4 @@ pub mod layout;
 pub mod selection;
 pub mod views;
 pub mod view;
-mod settings;
+pub mod settings;

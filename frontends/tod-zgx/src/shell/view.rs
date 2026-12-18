@@ -75,8 +75,14 @@ pub struct Shell {
     themes: Rc<zgx::theme::Themes>,
     shown_of: Option<ShownOf>,
     tasks: zgx_desktop::TaskSpawner,
-    /// Settings sections other parts of the app own (Shepherding).
-    pub(super) sections: Rc<std::cell::RefCell<Vec<Rc<dyn Fn() -> View>>>>,
+    /// Settings' pages, its own and those other parts of the app own.
+    pub(super) pages: Rc<std::cell::RefCell<Vec<super::settings::Page>>>,
+    /// The Settings page shown, the page list's search, and where its keys go.
+    pub(super) settings_page: Signal<&'static str>,
+    pub(super) settings_query: Signal<String>,
+    pub(super) settings_finding: Signal<bool>,
+    pub(super) settings_in_page: Signal<bool>,
+    pub(super) settings_list_node: Rc<std::cell::RefCell<Option<zgx::compose::NodeHandle>>>,
     /// The status bar's counts, each with the panel it opens. Read reactively.
     status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, Panel)>>>>>,
 }
@@ -93,8 +99,13 @@ impl Shell {
         theme::set_theme(appearance.theme);
         let themes = cx.ui.theme();
         theme::register(&themes, appearance.theme);
-        Shell {
-            sections: Default::default(),
+        let shell = Shell {
+            pages: Default::default(),
+            settings_page: cx.ui.signal("Appearance"),
+            settings_query: cx.ui.signal(String::new()),
+            settings_finding: cx.ui.signal(false),
+            settings_in_page: cx.ui.signal(false),
+            settings_list_node: Default::default(),
             status: Default::default(),
             themes: themes.clone(),
             state: cx.ui.signal(State {
@@ -113,7 +124,9 @@ impl Shell {
             available: Rc::new(available),
             shown_of,
             tasks: cx.tasks.clone(),
-        }
+        };
+        shell.own_settings_pages();
+        shell
     }
 
     /// The active theme's tokens. Reading it in a style or a switch selector makes
@@ -146,6 +159,13 @@ impl Shell {
             state.settings = open;
             state.menu = None;
         });
+        // Opening Settings puts the keys on its page list (↑↓ choose, / finds).
+        if open {
+            self.settings_in_page.set(false);
+            if let Some(node) = self.settings_list_node.borrow().as_ref() {
+                node.focus();
+            }
+        }
     }
 
     pub fn layout(&self) -> Layout {
@@ -389,10 +409,6 @@ impl Shell {
         *self.status.borrow_mut() = Some(counts);
     }
 
-    pub fn add_settings_section(&self, section: Rc<dyn Fn() -> View>) {
-        self.sections.borrow_mut().push(section);
-    }
-
     pub fn new_view(&self) {
         self.state.update(|state| {
             state.menu = None;
@@ -537,7 +553,7 @@ impl Shell {
     }
 
     /// The window chrome around the slot area: title bar, the slots, menus, error.
-    pub fn view(&self, hosted: Vec<Hosted>, search: impl Fn() + 'static, workspace_settings: impl Fn() + 'static) -> View {
+    pub fn view(&self, hosted: Vec<Hosted>, search: impl Fn() + 'static) -> View {
         let held: Rc<std::cell::RefCell<Vec<Key>>> = Default::default();
         let shell = self.clone();
         let mut area = overlay().grow().min_w(0.).min_h(0.).relative();
@@ -579,7 +595,7 @@ impl Shell {
                 event.stop_propagation();
             })
             .child(self.title_bar(search))
-            .child(overlay().grow().min_h(0.).child(area.p(8.)).child(self.settings_page(Rc::new(workspace_settings))))
+            .child(overlay().grow().min_h(0.).child(area.p(8.)).child(self.settings_page()))
             .child(self.error_bar())
             .child(self.status_bar())
     }
