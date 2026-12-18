@@ -137,6 +137,12 @@ pub fn run<A: AgentAccess + ?Sized>(
             .charged_micros
             .saturating_sub(reserve)
             .saturating_add(charge);
+        report.unpriced_turns += charged.unpriced_turns;
+        for (model, un) in &charged.unpriced {
+            let entry = report.unpriced.entry(model.clone()).or_default();
+            entry.turns += un.turns;
+            entry.tokens += un.tokens;
+        }
         report.unread.retain(|(id, _)| *id != selected.conversation);
         match result {
             Ok(()) => report.read.push(selected.conversation),

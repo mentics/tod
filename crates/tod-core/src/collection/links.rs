@@ -166,6 +166,7 @@ mod tests {
             phase: "".into(),
             tags: Arc::from([]),
             cost: None,
+            unpriced: 0,
             parent: None,
             detail: None,
         }

@@ -25,10 +25,14 @@ pub struct Line {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Detail {
-    /// What the item's agent sessions cost at list prices (`$1.23`, `$1.23+`
-    /// when some turns could not be priced); `None` when no session of it
+    /// What the item's agent sessions cost at list prices (`$1.23`, `$1.23 + 3 unpriced`
+    /// when some turns could not be priced, `3 unpriced turns` when none could); `None` when no session of it
     /// recorded a turn.
     pub cost: Option<String>,
+    /// Per model, the turns with no known price and their tokens (`37 turns
+    /// on gpt-6.2-sol (1.2M tokens) with no known price`); empty when every
+    /// turn was priced.
+    pub unpriced: Vec<String>,
     /// Newest first.
     pub activity: Vec<Line>,
 }
@@ -60,7 +64,7 @@ pub fn load(conn: &Connection, node: Uuid) -> Result<Detail> {
     lines.dedup_by(|a, b| a.text == b.text && (b.at_ms - a.at_ms).abs() < 60_000);
     lines.truncate(LIMIT);
     let spent = conversation_usage::node_cost(conn, node)?;
-    Ok(Detail { cost: spent.label(), activity: lines })
+    Ok(Detail { cost: spent.label(), unpriced: spent.unpriced_lines(), activity: lines })
 }
 
 /// The item's own changes, from the journal.

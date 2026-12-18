@@ -1124,7 +1124,8 @@ impl Runners {
                 let mut agent = tod_core::conversation::SharedAgentAccess(&inner.agent);
                 let report = tod_core::efficiency::daily::run(fleet, config, &mut agent, day, &settings.process_review.efficiency)?;
                 tracing::info!(day, read = report.read.len(), unread = report.unread.len(),
-                    charged_micros = report.charged_micros, "recorded the daily efficiency pass");
+                    charged_micros = report.charged_micros, unpriced_turns = report.unpriced_turns,
+                    unpriced = ?report.unpriced, "recorded the daily efficiency pass");
                 Ok(())
             })();
             if let Err(err) = result {

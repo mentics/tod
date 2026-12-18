@@ -3635,6 +3635,7 @@ impl Panels {
                 phase: "".into(),
                 tags: Arc::from(["user".to_string()]),
                 cost: None,
+                unpriced: 0,
                 parent: None,
                 detail: Some("The brief was long".into()),
             });

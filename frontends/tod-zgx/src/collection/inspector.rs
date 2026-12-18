@@ -54,10 +54,16 @@ pub fn facts(item: &Item, items: &[Item], ctx: &Context<'_>) -> Facts {
     if !item.phase.is_empty() {
         fields.push(("Phase", item.phase.to_string()));
     }
-    // The store's own figure when it was loaded (cents, `+` when a turn could
-    // not be priced); else the list's whole dollars. None when nothing was recorded.
-    if let Some(cost) = ctx.detail.and_then(|detail| detail.cost.clone()).or_else(|| item.cost.map(|cost| format!("${cost}"))) {
+    // The store's own figure when it was loaded (cents, `+ N unpriced` when a
+    // turn could not be priced); else the list's whole dollars and count. Blank
+    // only when nothing was recorded. Each model with unpriced turns follows.
+    let list_cost = super::model::cost_text(item.cost, item.unpriced);
+    let cost = ctx.detail.and_then(|detail| detail.cost.clone()).or_else(|| (!list_cost.is_empty()).then_some(list_cost));
+    if let Some(cost) = cost {
         fields.push(("Agent cost", cost));
+    }
+    for line in ctx.detail.map(|detail| detail.unpriced.as_slice()).unwrap_or_default() {
+        fields.push(("Unpriced", line.clone()));
     }
     if !item.tags.is_empty() {
         fields.push(("Tags", item.tags.join(", ")));
@@ -266,12 +272,14 @@ mod tests {
     fn the_stores_cost_and_activity_are_shown_and_a_missing_cost_is_left_out() {
         let items = all();
         let detail = Detail {
-            cost: Some("$1.25+".into()),
+            cost: Some("$1.25 + 37 unpriced".into()),
+            unpriced: vec!["37 turns on gpt-6.2-sol (1.2M tokens) with no known price".into()],
             activity: vec![tod_core::collection::detail::Line { at_ms: 5, text: "Moved from active to review".into(), failed: false }],
         };
         let ctx = Context { detail: Some(&detail), ..ctx() };
         let shown = facts(get(&items, "check-focus"), &items, &ctx);
-        assert!(shown.fields.contains(&("Agent cost", "$1.25+".to_string())));
+        assert!(shown.fields.contains(&("Agent cost", "$1.25 + 37 unpriced".to_string())));
+        assert!(shown.fields.iter().any(|(label, text)| *label == "Unpriced" && text.contains("gpt-6.2-sol (1.2M tokens)")));
         assert_eq!(shown.activity[0].1, "Moved from active to review");
         let none = facts(get(&items, "collection-panel"), &items, &Context { detail: Some(&Detail::default()), ..self::ctx() });
         assert!(none.fields.iter().all(|(label, _)| *label != "Agent cost"));

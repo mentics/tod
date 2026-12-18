@@ -72,6 +72,8 @@ pub struct TaskFigures {
     pub sessions: BTreeMap<String, usize>,
     pub cost_dollars: f64,
     pub unpriced_turns: u64,
+    /// Of `unpriced_turns`, by model: turns and every token they spent.
+    pub unpriced: BTreeMap<String, tod_store::conversation_usage::UnpricedModel>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -199,8 +201,14 @@ fn task_figures(conn: &Connection, nodes: &[Uuid], from: Option<i64>, to: i64) -
         }
         let since = tod_store::conversation_usage::node_cost_since(conn, node, from_value)?;
         let until = tod_store::conversation_usage::node_cost_since(conn, node, to)?;
-        figures.cost_dollars += since.micros.saturating_sub(until.micros) as f64 / 1_000_000.0;
-        figures.unpriced_turns += since.unpriced_turns.saturating_sub(until.unpriced_turns);
+        let window = since.minus(&until);
+        figures.cost_dollars += window.micros as f64 / 1_000_000.0;
+        figures.unpriced_turns += window.unpriced_turns;
+        for (model, un) in window.unpriced {
+            let entry = figures.unpriced.entry(model).or_default();
+            entry.turns += un.turns;
+            entry.tokens += un.tokens;
+        }
         per.push((node, task));
     }
     Ok((figures, per))

@@ -434,24 +434,28 @@ impl Stats {
         }
 
         let c = &self.cost;
-        let per = |spent: &Spent, n: u64| -> String {
-            if n == 0 {
+        let per = |spent: &Spent, n: u64, noun: &str| -> String {
+            if n == 0 || spent.turns == 0 {
                 return "n/a".to_string();
             }
-            match (spent.turns, spent.unpriced_turns) {
-                (0, _) => "n/a".to_string(),
-                (turns, unpriced) if turns == unpriced => "unpriced model".to_string(),
-                _ => format!(
-                    "{}{} per {}",
-                    tod_agent::format_usd(spent.micros / n),
-                    if spent.unpriced_turns > 0 { "+" } else { "" },
-                    if std::ptr::eq(spent, &c.triage) { "request read" } else { "attempt" }
-                ),
+            if spent.unpriced_turns == spent.turns {
+                return format!("no known price ({} unpriced turns)", spent.unpriced_turns);
             }
+            let unpriced = if spent.unpriced_turns > 0 {
+                format!(" + {} unpriced turns", spent.unpriced_turns)
+            } else {
+                String::new()
+            };
+            format!("{} per {noun}{unpriced}", tod_agent::format_usd(spent.micros / n))
         };
         let _ = writeln!(out, "Agent cost at list prices:");
-        let _ = writeln!(out, "  triage: {}", per(&c.triage, c.triage_requests_priced));
-        let _ = writeln!(out, "  quick fix: {}", per(&c.quick_fix, c.quick_fix_attempts));
+        let _ = writeln!(out, "  triage: {}", per(&c.triage, c.triage_requests_priced, "request read"));
+        let _ = writeln!(out, "  quick fix: {}", per(&c.quick_fix, c.quick_fix_attempts, "attempt"));
+        for (label, spent) in [("triage", &c.triage), ("quick fix", &c.quick_fix)] {
+            for line in spent.unpriced_lines() {
+                let _ = writeln!(out, "    {label}: {line}");
+            }
+        }
 
         let i = &self.incidents;
         let _ = writeln!(

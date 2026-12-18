@@ -69,6 +69,7 @@ pub fn items_of(conn: &Connection, standings: &HashMap<Uuid, NodeStanding>) -> R
                 item.status = status_of(standing);
             }
             item.cost = costs.get(&row.node.id).and_then(cost_of);
+            item.unpriced = costs.get(&row.node.id).map_or(0, unpriced_of);
             items.push(item);
         }
     }
@@ -83,6 +84,12 @@ pub fn cost_of(spent: &tod_store::conversation_usage::Spent) -> Option<u32> {
         return None;
     }
     Some(u32::try_from((spent.micros + 500_000) / 1_000_000).unwrap_or(u32::MAX))
+}
+
+/// How many of an item's turns could not be priced (their model has no known
+/// price): shown beside the cost, never added to it.
+pub fn unpriced_of(spent: &tod_store::conversation_usage::Spent) -> u32 {
+    u32::try_from(spent.unpriced_turns).unwrap_or(u32::MAX)
 }
 
 /// The item type a node is listed as.
@@ -111,6 +118,7 @@ pub fn item_of(row: &FlatNodeRow, kind: &'static str, root: Option<&Arc<str>>) -
         phase: row.lifecycle.clone().unwrap_or_default().into(),
         tags: row.tags.clone().into(),
         cost: None,
+        unpriced: 0,
         parent: row.parent_id.map(|id| id.to_string().into()).or_else(|| root.cloned()),
         detail: Some(detail.into()),
     }
@@ -126,6 +134,7 @@ pub fn outline_item(id: &str, title: &str, slug: &str) -> Item {
         phase: "".into(),
         tags: Arc::from([]),
         cost: None,
+        unpriced: 0,
         parent: None,
         detail: Some(slug.into()),
     }

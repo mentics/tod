@@ -216,6 +216,12 @@ pub struct Pass {
     pub completed: bool,
     pub budget_micros: u64,
     pub charged_micros: u64,
+    /// Reader turns this pass whose model has no known price: counted with
+    /// their tokens by model, never priced (the budget reserves for them).
+    #[serde(default)]
+    pub unpriced_turns: u64,
+    #[serde(default)]
+    pub unpriced: std::collections::BTreeMap<String, crate::conversation_usage::UnpricedModel>,
     pub read: Vec<Uuid>,
     pub unread: Vec<(Uuid, String)>,
 }

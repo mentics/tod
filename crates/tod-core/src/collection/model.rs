@@ -21,6 +21,9 @@ pub struct Item {
     pub phase: Arc<str>,
     pub tags: Arc<[String]>,
     pub cost: Option<u32>,
+    /// Agent turns with no known price: never in `cost`, shown beside it
+    /// (`$4 + 37 unpriced`) and alone when every turn is unpriced.
+    pub unpriced: u32,
     pub parent: Option<Arc<str>>,
     pub detail: Option<Arc<str>>,
 }
@@ -123,9 +126,7 @@ impl Column {
                 None => item.status.into(),
             },
             Self::Phase => item.phase.to_string(),
-            Self::Cost => item
-                .cost
-                .map_or_else(String::new, |cost| format!("${cost}")),
+            Self::Cost => cost_text(item.cost, item.unpriced),
             Self::Tags => item.tags.join(", "),
         }
     }
@@ -809,6 +810,7 @@ mod tests {
             phase: "".into(),
             tags: Arc::from([]),
             cost: None,
+            unpriced: 0,
             parent: None,
             detail: None,
         };
@@ -828,5 +830,16 @@ mod tests {
         icons.sort();
         icons.dedup();
         assert_eq!(icons.len(), STATUS_ICONS.len());
+    }
+}
+
+/// An item's cost cell: whole dollars, `$4 + 37 unpriced` when some turns have
+/// no known price, `37 unpriced turns` when all do, blank when nothing was recorded.
+pub fn cost_text(cost: Option<u32>, unpriced: u32) -> String {
+    match (cost, unpriced) {
+        (None, 0) => String::new(),
+        (None, n) => format!("{n} unpriced turn{}", if n == 1 { "" } else { "s" }),
+        (Some(c), 0) => format!("${c}"),
+        (Some(c), n) => format!("${c} + {n} unpriced"),
     }
 }

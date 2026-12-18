@@ -131,11 +131,15 @@ fn short(text: &str, longest: usize) -> String {
 }
 
 fn group_line(label: &str, group: &Group, measure: &str) -> Line {
-    let value = group.value.map_or("no data".to_string(), |v| format!("{v:.2}"));
+    let mut value = group.value.map_or("no data".to_string(), |v| format!("{v:.2}"));
+    if group.unpriced_turns() > 0 {
+        value = format!("{value} + {} unpriced", group.unpriced_turns());
+    }
+    let unpriced = group.unpriced_lines();
     line(
         label,
         format!(
-            "{value}, over {} tasks ({} {}), {} to {}",
+            "{value}, over {} tasks ({} {}), {} to {}{}",
             group.tasks,
             group.events,
             match measure {
@@ -146,6 +150,8 @@ fn group_line(label: &str, group: &Group, measure: &str) -> Line {
             },
             when(group.from),
             when(group.to),
+            if unpriced.is_empty() { String::new() }
+            else { format!("; plus {}", unpriced.join("; plus ")) },
         ),
     )
 }
@@ -444,8 +450,19 @@ fn analysis_detail(conn: &Connection, found: &Analysis) -> Result<Detail> {
         }
         figures.push(line(
             "Agent cost",
-            format!("${:.2}{}", t.cost_dollars, if t.unpriced_turns > 0 { format!(" and {} unpriced turns", t.unpriced_turns) } else { String::new() }),
+            format!("${:.2}{}", t.cost_dollars, if t.unpriced_turns > 0 { format!(" + {} unpriced", t.unpriced_turns) } else { String::new() }),
         ));
+        for (model, un) in &t.unpriced {
+            figures.push(line(
+                "Unpriced",
+                format!(
+                    "{} turn{} on {model} ({} tokens) with no known price",
+                    un.turns,
+                    if un.turns == 1 { "" } else { "s" },
+                    tod_store::conversation_usage::format_tokens(un.tokens)
+                ),
+            ));
+        }
     }
     let mut findings = Vec::new();
     for finding in &report.findings {

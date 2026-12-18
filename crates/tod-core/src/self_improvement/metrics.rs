@@ -7,7 +7,7 @@
 //!
 //! A measure the data cannot give is absent from [`MEASURES`] rather than
 //! zero. Agent cost covers only the turns that reported tokens
-//! (`tod_store::conversation_usage`), and says how many were unpriced.
+//! (`tod_store::conversation_usage`), and says how many were unpriced, by model.
 
 use anyhow::{Result, bail};
 use rusqlite::{Connection, params};
@@ -27,7 +27,7 @@ pub const MEASURES: [(&str, &str, &str); 5] = [
     ("cycle_time", "Cycle time", "mean days from a task's first recorded step to done, for the tasks that finished in the window"),
     ("rework", "Rework", "send-backs to an earlier state per task in the view, in the window"),
     ("interruptions", "Human interruptions", "requests asked of the user per task in the view, in the window"),
-    ("cost", "Agent cost", "dollars of agent turns per task in the view, in the window (turns without a known price are not counted)"),
+    ("cost", "Agent cost", "dollars of agent turns per task in the view, in the window (turns without a known price are counted and shown with their tokens by model, never priced)"),
 ];
 
 pub fn label(measure: &str) -> &str {
@@ -50,6 +50,27 @@ pub struct Group {
     pub value: Option<f64>,
     /// The tasks the figure rests on, for drilling in.
     pub supporting: Vec<Uuid>,
+    /// Agent cost only: the turns in the window with no known price, which
+    /// `value` leaves out, by model with their tokens.
+    #[serde(default)]
+    pub unpriced: std::collections::BTreeMap<String, tod_store::conversation_usage::UnpricedModel>,
+}
+
+impl Group {
+    /// Turns with no known price in the window (agent cost only).
+    pub fn unpriced_turns(&self) -> u64 {
+        self.unpriced.values().map(|u| u.turns).sum()
+    }
+
+    /// `37 turns on gpt-6.2-sol (1.2M tokens) with no known price`, per model.
+    pub fn unpriced_lines(&self) -> Vec<String> {
+        let spent = tod_store::conversation_usage::Spent {
+            unpriced_turns: self.unpriced_turns(),
+            unpriced: self.unpriced.clone(),
+            ..Default::default()
+        };
+        spent.unpriced_lines()
+    }
 }
 
 /// A change made near the comparison, that might also explain it.
@@ -88,6 +109,7 @@ pub fn group(conn: &Connection, measure: &str, members: &[Uuid], from: i64, to: 
     let mut events = 0usize;
     let mut cycle_days = 0f64;
     let mut micros = 0u64;
+    let mut unpriced = tod_store::conversation_usage::Spent::default();
     for &node in members {
         let found = match measure {
             "throughput" | "cycle_time" => {
@@ -132,8 +154,11 @@ pub fn group(conn: &Connection, measure: &str, members: &[Uuid], from: i64, to: 
             "cost" => {
                 let since = tod_store::conversation_usage::node_cost_since(conn, node, from)?;
                 let until = tod_store::conversation_usage::node_cost_since(conn, node, to)?;
-                micros += since.micros.saturating_sub(until.micros);
-                since.turns.saturating_sub(until.turns) as i64
+                let window = since.minus(&until);
+                micros += window.micros;
+                let turns = window.turns as i64;
+                unpriced.add(&window);
+                turns
             }
             other => bail!("`{other}` is not a measure ({})", MEASURES.map(|(id, ..)| id).join(", ")),
         };
@@ -150,7 +175,7 @@ pub fn group(conn: &Connection, measure: &str, members: &[Uuid], from: i64, to: 
         "cost" => (tasks > 0).then(|| micros as f64 / 1_000_000.0 / tasks as f64),
         _ => (tasks > 0).then(|| events as f64 / tasks as f64),
     };
-    Ok(Group { from, to, tasks, events, value, supporting })
+    Ok(Group { from, to, tasks, events, value, supporting, unpriced: unpriced.unpriced })
 }
 
 /// Whether `value` is past the metric's threshold.

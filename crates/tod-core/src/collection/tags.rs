@@ -123,6 +123,7 @@ mod tests {
             phase: "".into(),
             tags: tags.iter().map(|t| t.to_string()).collect::<Vec<_>>().into(),
             cost: None,
+            unpriced: 0,
             parent: parent.map(Into::into),
             detail: None,
         }

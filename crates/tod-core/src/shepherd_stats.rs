@@ -896,6 +896,20 @@ impl Stats {
                     r.phase, r.sessions, r.agent_turns, r.tool_calls, dur(r.wall_ms), tokens_text(r)
                 ));
             }
+            let mut unpriced = tod_store::conversation_usage::Spent::default();
+            for r in &c.by_phase {
+                unpriced.add(&r.cost);
+            }
+            if unpriced.unpriced_turns > 0 {
+                o.push_str(&format!(
+                    "  unpriced: {} turns ({} tokens), not in any dollar figure:\n",
+                    unpriced.unpriced_turns,
+                    tod_store::conversation_usage::format_tokens(unpriced.unpriced_tokens())
+                ));
+                for line in unpriced.unpriced_lines() {
+                    o.push_str(&format!("    {line}\n"));
+                }
+            }
             o.push_str("  by node:\n");
             for r in &c.rows {
                 o.push_str(&format!(

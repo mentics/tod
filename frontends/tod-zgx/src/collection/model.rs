@@ -16,6 +16,7 @@ pub fn items() -> Vec<Item> {
         phase: "Build".into(),
         tags: design.clone(),
         cost: Some(19),
+        unpriced: 0,
         parent: Some(COMPONENT.into()),
         detail: None,
     };
@@ -28,6 +29,7 @@ pub fn items() -> Vec<Item> {
             phase: "".into(),
             tags: Arc::from(["Design".into(), "Keyboard-first".into()]),
             cost: None,
+            unpriced: 0,
             parent: None,
             detail: None,
         },
@@ -38,6 +40,7 @@ pub fn items() -> Vec<Item> {
             status: "Blocked",
             phase: "Review".into(),
             cost: Some(28),
+            unpriced: 0,
             parent: Some("verify-keyboard".into()),
             ..task.clone()
         },
@@ -45,12 +48,14 @@ pub fn items() -> Vec<Item> {
             id: "test-pages".into(),
             name: "Test paging through a collection".into(),
             cost: Some(11),
+            unpriced: 0,
             ..task.clone()
         },
         Item {
             id: "compare-arrangements".into(),
             name: "Compare grouped and nested collections".into(),
             cost: Some(8),
+            unpriced: 0,
             ..task
         },
     ];
@@ -74,6 +79,7 @@ fn requirements(source: &'static str, parent: Option<&'static str>) -> impl Iter
             phase: "".into(),
             tags: Arc::from(["Design".into(), "Specification".into()]),
             cost: None,
+            unpriced: 0,
             parent: parent.map(Into::into),
             detail: Some(body.trim().into()),
         })
