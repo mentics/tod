@@ -66,6 +66,70 @@ impl StoreAccess {
     }
 }
 
+/// The `tod-agentd` of this program's build, to start (or replace an older
+/// daemon with): the one installed beside this program, else, for a build in
+/// a checkout (`frontends/tod-zgx/target/`, where nothing builds one), the
+/// checkout's own, built now with `tod-cli` when missing or of another build.
+/// The daemon's build stamp is a hash of its source, so the checkout's build
+/// matches this one when both come from the same source.
+fn daemon_executable() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let name = format!("tod-agentd{}", std::env::consts::EXE_SUFFIX);
+    if let Some(directory) = tod_store::install::program_dir() {
+        let beside = directory.join(&name);
+        if beside.is_file() {
+            return Ok(beside);
+        }
+    }
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().ok();
+    let Some(manifest) = manifest.filter(|m| exe.starts_with(m.join("target"))) else {
+        return Err(format!(
+            "tod-agentd is not installed beside {}; install tod, tod-cli and tod-agentd there",
+            exe.display()
+        )
+        .into());
+    };
+    let checkout = manifest.join("../..").canonicalize()?;
+    const PROFILE: &str = "dev-fast";
+    let executable = checkout.join("target").join(PROFILE).join(&name);
+    if stamp_of(&executable).as_deref() != Some(tod_agentd_client::BUILD_STAMP) {
+        eprintln!(
+            "tod-zgx: building tod-agentd and tod-cli in {} (profile {PROFILE}) to match this build…",
+            checkout.display()
+        );
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let status = std::process::Command::new(&cargo)
+            .current_dir(&checkout)
+            .args(["build", "--profile", PROFILE, "-p", "tod", "-p", "tod-cli"])
+            .env_remove("CARGO_TARGET_DIR")
+            .status()
+            .map_err(|e| format!("run cargo ({}) in {}: {e}", cargo.to_string_lossy(), checkout.display()))?;
+        if !status.success() {
+            return Err(format!(
+                "`cargo build --profile {PROFILE} -p tod -p tod-cli` in {} failed ({status})",
+                checkout.display()
+            )
+            .into());
+        }
+        let built = stamp_of(&executable);
+        if built.as_deref() != Some(tod_agentd_client::BUILD_STAMP) {
+            return Err(format!(
+                "{} reports build {built:?} after building, not this program's {}: the checkout's source differs from the source tod-zgx was built from; rebuild tod-zgx",
+                executable.display(),
+                tod_agentd_client::BUILD_STAMP
+            )
+            .into());
+        }
+    }
+    Ok(executable)
+}
+
+/// The build stamp `executable` reports, or `None` when it is missing or says nothing.
+fn stamp_of(executable: &Path) -> Option<String> {
+    let out = std::process::Command::new(executable).arg("--build-stamp").output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 impl Backend {
     pub fn open(root: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         let root = root.canonicalize()?;
@@ -79,14 +143,11 @@ impl Backend {
         let paths = tod_agentd_client::Paths::new(&root);
         if tod_agentd_client::client::connect(&paths)
             .is_none_or(|connection| connection.info.stamp != tod_agentd_client::BUILD_STAMP)
-            && let Some(directory) = tod_store::install::program_dir()
         {
-            let executable = directory.join(format!("tod-agentd{}", std::env::consts::EXE_SUFFIX));
-            if executable.is_file() {
-                tod_agentd_client::client::ensure_running(&root, &executable).map_err(|error| {
-                    format!("Could not start the TOD daemon for {}: {error:#}", root.display())
-                })?;
-            }
+            let executable = daemon_executable()?;
+            tod_agentd_client::client::ensure_running(&root, &executable).map_err(|error| {
+                format!("Could not start the TOD daemon for {}: {error:#}", root.display())
+            })?;
         }
         tod_store::set_data_root(root.clone());
         Ok(Self {

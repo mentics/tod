@@ -13,7 +13,7 @@ It opens a tod data root, the one the app and `tod-cli` use. The root is
 `--data-root <dir>`, else `TOD_DATA_ROOT`, else the one `install.toml` names (read,
 never written). With none of those it stops and says so. **That default is the real
 data**: the app reads the outlines and nodes there as collection items, and starts
-`tod-agentd` for the root if it is not running, as `tod` does. For experiments, point
+`tod-agentd` for the root if it is not running, as `tod` does, replacing one of an older build. Run from the checkout, where nothing builds a `tod-agentd` beside it, it uses the checkout's `target/dev-fast/tod-agentd`, first building it and `tod-cli` (`cargo build --profile dev-fast -p tod -p tod-cli`) when it is missing or from other source. For experiments, point
 `--data-root` at a copy (`sqlite3 'file:<root>/tod.db?mode=ro' ".backup <copy>/tod.db"`).
 It also keeps its own files in the root (`zgx-views.json`, `zgx-appearance.json`,
 `zgx-collections.json`, `zgx-chats/`). A node's status is the app's "who is next" answer (Working, Needs a decision, Failed,
