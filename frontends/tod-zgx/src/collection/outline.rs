@@ -1,4 +1,4 @@
-use super::model::{Chip, Column, Config, Item, Row, RowKey, visible_outline};
+use super::model::{Chip, Column, Config, Row, RowKey, visible_outline};
 use super::{Collection, Panel, SavedCollection, Slot, panel_view};
 use std::{cell::{Cell, RefCell}, collections::BTreeSet, rc::Rc, sync::Arc};
 use tod_palette::{Context, Kind};
@@ -22,7 +22,7 @@ impl OutlineData {
     }
 
     pub fn push(&mut self, row: FlatNodeRow, kind: Kind) {
-        let item = item_of(&row, kind, None);
+        let item = tod_core::collection::item_of(&row, kind.label(), None);
         let id = item.id.clone();
         let key = RowKey::item(id);
         if row.collapsed && row.has_children {
@@ -36,41 +36,6 @@ impl OutlineData {
             depth: row.depth,
             expandable: row.has_children,
         });
-    }
-}
-
-/// The collection item for one outline node. A node with no parent of its own
-/// sits under `root`, the saved outline it was placed in.
-pub(crate) fn item_of(row: &FlatNodeRow, kind: Kind, root: Option<&Arc<str>>) -> Item {
-    let detail = match &row.ticket_id {
-        Some(ticket) => format!("{} · {ticket}", row.node.slug),
-        None => row.node.slug.clone(),
-    };
-    Item {
-        id: row.node.id.to_string().into(),
-        name: row.node.title.clone().into(),
-        kind: kind.label(),
-        status: "",
-        phase: row.lifecycle.clone().unwrap_or_default().into(),
-        tags: row.tags.clone().into(),
-        cost: None,
-        parent: row.parent_id.map(|id| id.to_string().into()).or_else(|| root.cloned()),
-        detail: Some(detail.into()),
-    }
-}
-
-/// The collection item for a saved outline itself.
-pub(crate) fn outline_item(id: &str, title: &str, slug: &str) -> Item {
-    Item {
-        id: id.into(),
-        name: title.into(),
-        kind: "Outline",
-        status: "",
-        phase: "".into(),
-        tags: Arc::from([]),
-        cost: None,
-        parent: None,
-        detail: Some(slug.into()),
     }
 }
 
@@ -110,7 +75,7 @@ impl OutlinePanel {
             }] }),
             layout: Default::default(),
             pick_source: Default::default(),
-            path: None,
+            writer: None,
             panels: RefCell::new([(Slot(0), panel.clone())].into()),
             discuss: Default::default(),
             runtime: cx.ui.runtime.clone(),

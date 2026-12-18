@@ -302,7 +302,7 @@ impl Layout {
     /// Take `slot`'s tasks from the collection `id`. Only Resolve blockers and
     /// the Shepherd have a source.
     pub fn set_source(&mut self, slot: SlotId, id: &str) -> bool {
-        if !matches!(self.panel(slot), Some(Panel::Blockers | Panel::Shepherd)) || self.source(slot) == Some(id) {
+        if !matches!(self.panel(slot), Some(Panel::Blockers)) || self.source(slot) == Some(id) {
             return false;
         }
         self.sources.insert(slot, id.to_string());

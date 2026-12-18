@@ -1,13 +1,26 @@
 //! Saved views: a named layout per window. Every change saves itself
-//! (REQ-SAVE-01), so the store writes its file after each mutation and reports a
-//! failure instead of dropping it.
+//! (REQ-SAVE-01) to the data root's `saved_views` (`tod_store::saved_views`)
+//! through a [`Sink`], which reports a failure instead of dropping it.
 
 use super::layout::Layout;
 use serde::{Deserialize, Serialize};
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{fs, io, path::Path, rc::Rc};
+
+/// Where every change goes: all the views, in order, and the current one's name.
+#[derive(Clone)]
+pub struct Sink(pub Rc<dyn Fn(&[SavedView], &str)>);
+
+impl std::fmt::Debug for Sink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Sink")
+    }
+}
+
+impl PartialEq for Sink {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
 
 /// What a new data root starts with: shipped configuration, copied once.
 pub const SHIPPED: &str = include_str!("../../defaults/views.json");
@@ -23,7 +36,7 @@ pub struct Views {
     views: Vec<SavedView>,
     current: usize,
     #[serde(skip)]
-    path: Option<PathBuf>,
+    sink: Option<Sink>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,32 +60,56 @@ impl Views {
         Views {
             views: vec![SavedView { name: "Default".into(), layout: starter }],
             current: 0,
-            path: None,
+            sink: None,
         }
     }
 
-    /// Load `path`. The first time there is none, the shipped views
-    /// (`defaults/views.json`) are written there: configuration the user then
-    /// owns, changes and deletes like any other view. A file that exists and
-    /// cannot be read is an error, never replaced silently.
-    pub fn open(path: &Path) -> io::Result<Self> {
-        let mut views = match fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str::<Views>(&text)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {error}", path.display())))?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let mut shipped: Views = serde_json::from_str(SHIPPED).map_err(io::Error::other)?;
-                shipped.path = Some(path.to_path_buf());
-                shipped.save()?;
-                shipped
+    /// The shipped views (`defaults/views.json`): what a new data root starts with.
+    pub fn shipped() -> Self {
+        serde_json::from_str(SHIPPED).expect("defaults/views.json is a valid set of views")
+    }
+
+    /// A views file from before views were kept in the data root's database
+    /// (`zgx-views.json`), if there is one. One that cannot be read is an error.
+    pub fn legacy(path: &Path) -> io::Result<Option<Self>> {
+        match fs::read_to_string(path) {
+            Ok(text) => {
+                let views: Views = serde_json::from_str(&text)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {error}", path.display())))?;
+                Ok((!views.views.is_empty()).then_some(views))
             }
-            Err(error) => return Err(error),
-        };
-        if views.views.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} holds no views", path.display())));
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
         }
-        views.current = views.current.min(views.views.len() - 1);
-        views.path = Some(path.to_path_buf());
-        Ok(views)
+    }
+
+    /// The views as stored: each layout is the app's JSON. A layout that cannot
+    /// be read is an error naming the view.
+    pub fn from_rows(rows: Vec<(String, serde_json::Value)>, current: Option<&str>) -> Result<Self, String> {
+        let mut views = Vec::new();
+        for (name, layout) in rows {
+            let layout = serde_json::from_value(layout).map_err(|error| format!("The view {name} cannot be read: {error}"))?;
+            views.push(SavedView { name, layout });
+        }
+        if views.is_empty() {
+            return Err("The data root has no views.".into());
+        }
+        let current = current.and_then(|name| views.iter().position(|v| v.name == name)).unwrap_or(0);
+        Ok(Views { views, current, sink: None })
+    }
+
+    /// Every view as stored: its name and its layout as the app's JSON.
+    pub fn rows(&self) -> Vec<(String, serde_json::Value)> {
+        self.views
+            .iter()
+            .map(|view| (view.name.clone(), serde_json::to_value(&view.layout).expect("a layout is JSON")))
+            .collect()
+    }
+
+    /// Save every change through `sink` from now on.
+    pub fn saving_to(mut self, sink: Sink) -> Self {
+        self.sink = Some(sink);
+        self
     }
 
     /// Bring layouts saved before collections had ids of their own up to date:
@@ -179,14 +216,10 @@ impl Views {
     }
 
     fn save(&self) -> io::Result<()> {
-        let Some(path) = &self.path else { return Ok(()) };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+        if let Some(sink) = &self.sink {
+            (sink.0)(&self.views, &self.views[self.current].name);
         }
-        let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        let temporary = path.with_extension("json.tmp");
-        fs::write(&temporary, text)?;
-        fs::rename(&temporary, path)
+        Ok(())
     }
 }
 
@@ -199,17 +232,9 @@ mod tests {
     }
 
     #[test]
-    fn a_new_data_root_gets_the_shipped_views_once() {
-        let dir = tod_scratch();
-        let path = dir.join("views.json");
-        let mut views = Views::open(&path).unwrap();
+    fn the_shipped_views_are_default_blockers_and_shepherding() {
+        let views = Views::shipped();
         assert_eq!(views.names().collect::<Vec<_>>(), ["Default", "Resolve blockers", "Shepherding"]);
-        assert!(path.exists(), "written into the data root");
-        views.switch(2).unwrap();
-        views.delete().unwrap();
-        let reopened = Views::open(&path).unwrap();
-        assert_eq!(reopened.len(), 2, "a deleted view stays deleted");
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -240,34 +265,36 @@ mod tests {
     }
 
     #[test]
-    fn saves_itself_and_reloads() {
-        let dir = tod_scratch();
-        let path = dir.join("views.json");
-        let mut views = Views::open(&path).unwrap();
+    fn every_change_goes_to_the_sink_and_reads_back() {
+        let saved: Rc<std::cell::RefCell<Vec<(Vec<SavedView>, String)>>> = Default::default();
+        let log = saved.clone();
+        let mut views = Views::shipped().saving_to(Sink(Rc::new(move |all, current| {
+            log.borrow_mut().push((all.to_vec(), current.to_string()));
+        })));
         let mut layout = views.layout().clone();
         layout.split(super::super::layout::Axis::Vertical);
         views.update(layout.clone()).unwrap();
         views.create("Second", None).unwrap().unwrap();
-        let reopened = Views::open(&path).unwrap();
-        assert_eq!(reopened.current_name(), "Second");
-        assert_eq!(reopened.len(), 4, "the three shipped views and the new one");
-        let mut reopened = reopened;
-        reopened.switch(0).unwrap();
-        assert_eq!(reopened.layout(), &layout);
-        std::fs::remove_dir_all(dir).ok();
+        let (all, current) = saved.borrow().last().cloned().unwrap();
+        assert_eq!(current, "Second");
+        let rows = all.iter().map(|v| (v.name.clone(), serde_json::to_value(&v.layout).unwrap())).collect();
+        let mut reread = Views::from_rows(rows, Some(&current)).unwrap();
+        assert_eq!(reread.len(), 4, "the three shipped views and the new one");
+        reread.switch(0).unwrap();
+        assert_eq!(reread.layout(), &layout);
     }
 
     #[test]
-    fn a_corrupt_file_is_an_error_not_a_reset() {
+    fn a_corrupt_legacy_file_is_an_error() {
         let dir = tod_scratch();
         let path = dir.join("views.json");
         std::fs::write(&path, "not json").unwrap();
-        assert!(Views::open(&path).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
+        assert!(Views::legacy(&path).is_err());
+        assert!(Views::legacy(&dir.join("none.json")).unwrap().is_none());
         std::fs::remove_dir_all(dir).ok();
     }
 
-    fn tod_scratch() -> PathBuf {
+    fn tod_scratch() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("tod-zgx-views-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir

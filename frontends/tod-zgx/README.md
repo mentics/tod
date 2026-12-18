@@ -15,10 +15,12 @@ never written). With none of those it stops and says so. **That default is the r
 data**: the app reads the outlines and nodes there as collection items, and starts
 `tod-agentd` for the root if it is not running, as `tod` does, replacing one of an older build. Run from the checkout, where nothing builds a `tod-agentd` beside it, it uses the checkout's `target/dev-fast/tod-agentd`, first building it and `tod-cli` (`cargo build --profile dev-fast -p tod -p tod-cli`) when it is missing or from other source. For experiments, point
 `--data-root` at a copy (`sqlite3 'file:<root>/tod.db?mode=ro' ".backup <copy>/tod.db"`).
-It also keeps its own files in the root (`zgx-views.json`, `zgx-appearance.json`,
-`zgx-collections.json`, `zgx-chats/`). Views and saved collections are configuration:
-a root with none gets the shipped ones (`defaults/views.json`, `defaults/collections.json`),
-copied once and then the user's to change or delete. A node's status is the app's "who is next" answer (Working, Needs a decision, Failed,
+Views and saved collections are configuration in the root's `tod.db`
+(`tod_store::saved_views`, on this machine only), written off the UI thread. A root
+with none gets the shipped ones (`defaults/views.json`, `defaults/collections.json`),
+or what an older build kept in `zgx-views.json` and `zgx-collections.json`, written
+once; then they are the user's to change or delete, and the old files are not read
+again. The app also keeps its own files there (`zgx-appearance.json`, `zgx-chats/`). A node's status is the app's "who is next" answer (Working, Needs a decision, Failed,
 Stopped, Paused, Not started, Waiting, Done). The collection panels, inspector and decision
 cards follow the data: the app holds one store, as `tod` does, and reloads items,
 statuses and waiting decisions on each of its change notices (`FleetStore::subscribe_changes`,
@@ -49,7 +51,7 @@ the **Layout** menu (**⌘⌥L**: split right or below, remove, set the panel,
 undo, redo), **Search tod** (**⌘K**) and Settings. **⌘⌥←→↑↓** focuses a
 neighbouring slot, **⌘⌥⇧ arrows** push its edge, **⌘P** sets the focused slot's
 panel, **⌘Z / ⌘⇧Z** undo and redo layout changes. Every change saves itself to
-`palette-usage.views.json` (`zgx-views.json` in a live data root). Opening Tasks,
+the data root's `tod.db` (the smoke test keeps its views in memory). Opening Tasks,
 Lifecycle, Workflows, or a chat from anywhere shows it in its slot.
 
 The shipped Default view has the collection, the **Inspector** and the conversation.
@@ -101,7 +103,8 @@ A request's diagram (triage's) and a draft's "what changed" with its diagram
 (the pull request agent's) are shown; ←→ chooses a part. An answer can't be
 undone (it has reached the agent); **Correct it** sends the agent what it
 should know now. The source collection is chosen in the title bar and saved
-with the view per slot (⌘Z undoes it).
+with the view per slot (⌘Z undoes it). The Shepherd's title bar chooses its one
+source the same way, or "Every stalled task"; `tod-agentd` honours it.
 
 **Shell extras.** The shipped **Resolve blockers** and **Shepherding** views
 each have an inspector following the panel. **Layout › Resize Slot…** grows or

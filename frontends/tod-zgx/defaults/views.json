@@ -23,8 +23,7 @@
       "layout": {
         "root": { "Split": { "axis": "Horizontal", "ratio": 0.55, "a": { "Slot": 0 }, "b": { "Slot": 1 } } },
         "panels": { "0": "Shepherd", "1": "Inspector" },
-        "focus": 0, "next": 2, "links": { "1": { "Slot": 0 } },
-        "sources": { "0": "stalled" }
+        "focus": 0, "next": 2, "links": { "1": { "Slot": 0 } }
       }
     }
   ],

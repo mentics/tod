@@ -20,6 +20,7 @@ COMMANDS:
     pause
     resume
     limits     [--slots <N>] [--day-limit <DOLLARS>]
+    source     <COLLECTION> | --every
     next       <NODE>
     not-next   <NODE>
     leave      <NODE>
@@ -31,7 +32,9 @@ until it is paused or disabled. `status` lists whether it is on and the tasks
 it holds by group, the run's totals and the causes in tod it recorded; `show` a
 task's steps. `limits` sets how many tasks it moves at once (1-12, default 3)
 and what a task may spend in a day before it comes to you (1-1000 dollars,
-default 40). `next` moves a task Up next to the front and `not-next` undoes it,
+default 40). `source` takes tasks only from a saved collection (by id: the
+app's collections, listed when none is given), or from every stalled task
+with `--every`. `next` moves a task Up next to the front and `not-next` undoes it,
 `leave` leaves a task to you (the Shepherd never touches it), and `give-back`
 returns it. `diagnosis` is the Shepherd's diagnosis session's: why the task
 stalled again, before it is handed to you. Every other command but `status` and
@@ -103,6 +106,18 @@ pub fn run(inv: Invocation, env: Env) -> anyhow::Result<String> {
                         at: now,
                     }
                 }
+                "source" => match (args.positional.first(), args.has("--every")) {
+                    (Some(id), false) => Op::Source { collection: Some(id.clone()), at: now },
+                    (None, true) => Op::Source { collection: None, at: now },
+                    _ => {
+                        let saved = inv.client().read(|conn| tod_store::saved_views::collections(conn))?;
+                        let ids: Vec<String> = saved.iter().map(|c| format!("{} ({})", c.id, c.name)).collect();
+                        anyhow::bail!(
+                            "usage: tod-cli shepherd source <COLLECTION> | --every\nsaved collections: {}",
+                            if ids.is_empty() { "none".to_string() } else { ids.join(", ") }
+                        );
+                    }
+                },
                 "leave" => Op::Leave { node: node(&args)?, at: now },
                 "give-back" => Op::GiveBack { node: node(&args)?, at: now },
                 other => anyhow::bail!("unknown command `{other}`\n\n{}", USAGE.trim_end()),
@@ -119,17 +134,18 @@ pub fn run(inv: Invocation, env: Env) -> anyhow::Result<String> {
 }
 
 fn status(inv: &Invocation) -> anyhow::Result<String> {
-    let (state, tasks, totals, fixes) = inv.client().read(|conn| {
+    let (state, tasks, totals, fixes, source) = inv.client().read(|conn| {
         Ok((
             store::state(conn)?,
             store::tasks(conn)?,
             tod_core::shepherd::totals(conn)?,
             tod_core::shepherd::fixes(conn)?,
+            store::source(conn)?,
         ))
     })?;
     if inv.json {
         return Ok(serde_json::to_string(
-            &serde_json::json!({ "state": state, "tasks": tasks, "totals": totals, "fixes": fixes }),
+            &serde_json::json!({ "state": state, "tasks": tasks, "totals": totals, "fixes": fixes, "source": source }),
         )?);
     }
     let mut out = match (state.enabled, state.paused) {
@@ -144,6 +160,10 @@ fn status(inv: &Invocation) -> anyhow::Result<String> {
         totals.moved,
         totals.micros as f64 / 1e6
     ));
+    out.push_str(&match source {
+        Some(id) => format!(" · takes tasks from {id}"),
+        None => " · takes every stalled task".to_string(),
+    });
     for task in tasks {
         out.push_str(&format!("\n  {} {} · {}", task.group, task.node_id, task.step));
     }

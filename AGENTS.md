@@ -393,7 +393,10 @@ tasks (`tod_core::supervision`), starts or resumes them through
 `runner_operator::perform` as `Who::Shepherd`, one try per hold, and hands a
 task that stalls again, a spent budget or a refusal to the user as one request
 (protocol `shepherd`) plus a lesson (source `shepherd`). It never changes tod's
-code.
+code. With a source set (`tod-cli shepherd source`, the panel's title bar) it
+takes only the stalled tasks in that saved collection, evaluated by
+`tod_core::collection` as ZGX does; saved views and collections are
+`tod_store::saved_views` (machine-local, no schema version).
 
 **Lessons and process review** (`doc/lifecycle/self-improvement.md` and
 `doc/lifecycle/self-improving-lifecycle.md`). `tod_store::lessons` writes

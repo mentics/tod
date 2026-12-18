@@ -81,6 +81,8 @@ pub(crate) struct Board {
     /// Settings › Shepherding › Let an agent try first: tod's triage
     /// (`lifecycle.triage`, `doc/lifecycle/triage.md`).
     pub triage: bool,
+    /// The saved collection it takes tasks from; none is every stalled task.
+    pub source: Option<String>,
 }
 
 impl Default for Board {
@@ -95,6 +97,7 @@ impl Default for Board {
             tasks: Vec::new(),
             fixes: Vec::new(),
             triage: true,
+            source: None,
         }
     }
 }
@@ -130,6 +133,8 @@ pub(crate) enum Act {
     Limits(i64, i64),
     /// Let an agent try first (tod's triage).
     Triage(bool),
+    /// Take tasks only from this saved collection, or every stalled task.
+    Source(Option<String>),
 }
 
 impl Act {
@@ -143,6 +148,7 @@ impl Act {
             Act::Leave(id) => (Act::GiveBack(id.clone()), "Left a task to you".into()),
             Act::GiveBack(id) => (Act::Leave(id.clone()), "Gave a task back to the Shepherd".into()),
             Act::Limits(..) => (Act::Limits(before.slots, before.day_limit_usd), "Changed the Shepherd's limits".into()),
+            Act::Source(_) => (Act::Source(before.source.clone()), "Changed where the Shepherd takes tasks from".into()),
             Act::Triage(on) => (Act::Triage(!on), if *on { "Let an agent try first" } else { "Stopped letting an agent try first" }.into()),
         }
     }
@@ -749,6 +755,39 @@ impl Shepherd {
             .gap(10.)
             .items_center()
             .child(text("Shepherd").text_size(13.).font_weight(500))
+            .child({
+                // Where it takes tasks from, chosen here (REQ-SHEPHERD-01).
+                let named = self.shared.clone();
+                let pick = self.shared.clone();
+                let slot = self.slot;
+                button()
+                    .id(slot.id("shepherd-source"))
+                    .focusable(false)
+                    .h(22.)
+                    .px(6.)
+                    .gap(4.)
+                    .rounded(crate::theme::RADIUS_SM)
+                    .items_center()
+                    .text_color(tok::TEXT_SECONDARY)
+                    .hover(|style| style.bg(tok::SELECTION_ITEM))
+                    .child(crate::icons::icon("list", 13.))
+                    .child(switch(
+                        move || {
+                            let source = named.board.get().and_then(Result::ok).and_then(|board| board.source);
+                            match source {
+                                None => "Every stalled task".to_string(),
+                                Some(id) => named.saved.config_of(&id).map_or(id, |config| config.name),
+                            }
+                        },
+                        |name, _| text(name).text_size(12.).text_color(tok::TEXT_SECONDARY),
+                    ))
+                    .child(crate::icons::icon("alt-arrow-down", 11.))
+                    .on_click(move || {
+                        if let Some(open) = pick.saved.pick_source.borrow().clone() {
+                            open(slot.0);
+                        }
+                    })
+            })
             .child(switch(
                 move || read.board.get().and_then(Result::ok).map(|board| (board.enabled, board.paused)),
                 move |state, _| {
@@ -829,6 +868,7 @@ fn apply(board: &mut Board, act: &Act) -> Result<(), String> {
             board.day_limit_usd = *limit;
         }
         Act::Triage(on) => board.triage = *on,
+        Act::Source(source) => board.source = source.clone(),
         Act::Leave(id) => {
             let at = find(board, id)?;
             board.tasks[at].group = LEFT.into();

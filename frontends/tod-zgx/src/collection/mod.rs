@@ -14,7 +14,7 @@ use completion::{Choice, Completion, Draft, Edit, Stage};
 use model::{Chip, Column, Config, Row, RowKey};
 pub(super) use model::Item;
 #[cfg(feature = "live")]
-pub(super) use outline::{OutlineData, OutlinePanel, item_of, outline_item};
+pub(super) use outline::{OutlineData, OutlinePanel};
 use specification::{SpecStore, Specification};
 use std::{
     cell::{Cell, RefCell},
@@ -39,7 +39,7 @@ const LIST_HEIGHT: f32 = (PAGE_ROWS as f32 + 1.) * ROW_HEIGHT;
 const MUTED: zgx::theme::ColorToken = zgx::theme::tok::TEXT_SECONDARY;
 const CONTROL: zgx::theme::ColorToken = zgx::theme::tok::BUTTON_BG;
 const CURSOR: zgx::theme::ColorToken = zgx::theme::tok::SELECTION_ITEM;
-pub(super) const ID: &str = "design-work";
+pub(crate) const ID: &str = "design-work";
 
 #[derive(Clone, PartialEq)]
 struct Panel {
@@ -108,8 +108,9 @@ struct SavedCollection {
     tasks: zgx_desktop::TaskSpawner,
     /// Every saved collection; each pane shows the one its slot names.
     configs: Signal<model::Configs>,
-    /// Where they are saved.
-    path: Option<PathBuf>,
+    /// Saves a collection the user changed (the data root's `saved_views`);
+    /// none when nothing can be saved.
+    writer: Option<Writer>,
     /// The window's layout, once attached: which collection each slot shows,
     /// and each Resolve blockers or Shepherd slot's source.
     layout: Rc<RefCell<Option<LayoutOf>>>,
@@ -419,12 +420,10 @@ impl Collection {
     }
 
     fn save(&self, config: Config, chip: usize) -> bool {
-        let Some(path) = &self.saved.path else {
+        let Some(writer) = &self.saved.writer else {
             return false;
         };
-        let mut all = self.saved.configs.with_untracked(|configs| configs.clone());
-        all.put(config.clone());
-        if let Err(error) = all.save(path) {
+        if let Err(error) = writer(config.clone()) {
             self.panel
                 .update(|panel| panel.error = format!("Could not save config. {error}"));
             return false;
@@ -582,7 +581,7 @@ impl Collection {
 
     fn list_key(&self, key: &Key, shift: bool) -> bool {
         if matches!(key, Key::Character(value) if value == "/") {
-            if self.saved.path.is_none() {
+            if self.saved.writer.is_none() {
                 return false;
             }
             if !self.panel.with(|panel| panel.open) {
@@ -1380,7 +1379,7 @@ fn collection_title(collection: Collection) -> View {
     let toggle = collection.clone();
     let header_focus = collection.focus.clone();
     let count = collection.clone();
-    let editable = collection.saved.path.is_some();
+    let editable = collection.saved.writer.is_some();
     if editable {
         row()
             .gap(8.)
@@ -1454,7 +1453,7 @@ fn panel_view(
     let build_rows = collection.clone();
     let cursor = collection.panel.clone();
     let display = collection.clone();
-    let editable = collection.saved.path.is_some();
+    let editable = collection.saved.writer.is_some();
     column()
         .grow()
         .flex_basis(0.)
@@ -1977,8 +1976,13 @@ fn inspect_item(
         .child(scroll(detail_scroll.clone()).w_full().grow().min_h(0.).child(body))
 }
 
+/// Saves one collection; an error says why it could not be.
+pub(crate) type Writer = Rc<dyn Fn(Config) -> Result<(), String>>;
+
 pub(super) struct Data {
     configs: model::Configs,
+    writer: Option<Writer>,
+    /// Where the fixture's requirement editor keeps its text.
     path: PathBuf,
     items: Rc<[Item]>,
     /// The requirement editor's text and history. Only the fixture has one.
@@ -1995,12 +1999,13 @@ impl Data {
         items: Vec<Item>,
         decisions: Vec<decision::Decision>,
         answerer: Answerer,
-        path: PathBuf,
+        configs: model::Configs,
+        writer: Writer,
     ) -> io::Result<Self> {
-        let configs = model::Configs::open(&path, ID)?;
         Ok(Self {
             configs,
-            path,
+            writer: Some(writer),
+            path: PathBuf::new(),
             items: items.into(),
             spec: None,
             decisions,
@@ -2029,6 +2034,8 @@ impl Data {
         let spec = Specification::load(&Specification::path(&path), &initial_body)?;
         Ok(Self {
             configs: model::Configs { collections: vec![Config { id: ID.into(), ..Config::default() }] },
+            // The smoke test's edits stay in memory.
+            writer: Some(Rc::new(|_| Ok(()))),
             path,
             items,
             spec: Some((spec, initial_body)),
@@ -2093,7 +2100,7 @@ impl Panels {
             correction_text: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
             configs: cx.ui.signal(data.configs.clone()),
-            path: Some(data.path.clone()),
+            writer: data.writer.clone(),
             layout: Default::default(),
             pick_source: Default::default(),
             panels: RefCell::new(BTreeMap::new()),
@@ -2331,6 +2338,16 @@ impl Panels {
     /// The Shepherd's title bar in `slot`.
     pub fn shepherd_title(&self, slot: crate::shell::layout::SlotId) -> View {
         self.shepherd_panel(Slot(slot)).title_view()
+    }
+
+    /// The saved collection the Shepherd takes tasks from (none: every stalled task).
+    pub fn shepherd_source(&self) -> Option<String> {
+        self.shepherd.board_now().and_then(|board| board.source)
+    }
+
+    /// Take the Shepherd's tasks from `source`, as one undoable step.
+    pub fn set_shepherd_source(&self, source: Option<String>) -> bool {
+        self.shepherd.act(shepherd::Act::Source(source))
     }
 
     /// Resolve blockers' title bar in `slot`.
@@ -2810,8 +2827,6 @@ impl Panels {
     ) {
         let panes = [self.pane(Slot(left)), self.pane(Slot(right))];
         smoke_test(ui, &panes, &self.help, view);
-        std::fs::remove_file(self.saved.path.as_ref().unwrap())
-            .expect("remove smoke config");
     }
 }
 
@@ -3119,11 +3134,7 @@ fn smoke_test(
     assert!(scene.transformed_bounds(phase).x < scene.transformed_bounds(cost).x);
     drop(scene);
     assert_eq!(
-        model::Configs::open(collection.saved.path.as_ref().unwrap(), ID)
-            .unwrap()
-            .get(ID)
-            .expect("the pane's collection is saved")
-            .columns(),
+        collection.config().columns(),
         [Column::Kind, Column::Phase, Column::Cost]
     );
 

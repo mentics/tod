@@ -1,6 +1,7 @@
 //! Adapter for the existing TOD read model. ZGX uses the same store-opening policy as TOD’s CLI.
 
 use std::{
+    rc::Rc,
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
@@ -160,6 +161,65 @@ impl Backend {
         })
     }
 
+    /// The saved views and collections (`tod_store::saved_views`), and whether
+    /// the shipped configuration was ever written.
+    pub fn saved_config(
+        &self,
+    ) -> Result<(tod_store::saved_views::Views, Vec<tod_store::saved_views::Collection>), Box<dyn std::error::Error>> {
+        let _entered = self.runtime.enter();
+        let (_opening, session) = self.access.open()?;
+        Ok(session.fleet.read(|conn| {
+            Ok((tod_store::saved_views::views(conn)?, tod_store::saved_views::collections(conn)?))
+        })?)
+    }
+
+    /// Write one change to the saved views and collections, now. For the
+    /// first run's seeding, before the window opens.
+    pub fn write_saved_now(&self, op: tod_store::saved_views::Op) -> Result<(), Box<dyn std::error::Error>> {
+        let _entered = self.runtime.enter();
+        let (_opening, session) = self.access.open()?;
+        session
+            .fleet
+            .interview(tod_store::interview::ACTOR_USER, tod_store::interview::InterviewCommand::SavedViews(op))?;
+        Ok(())
+    }
+
+    /// Where the window's changes to views and collections go: one writer
+    /// thread, so they land in the order made, off the UI thread. A write that
+    /// fails is sent on `errors`, saying what was not saved.
+    pub fn saved_writer(
+        &self,
+        errors: tokio::sync::mpsc::UnboundedSender<String>,
+    ) -> Rc<dyn Fn(tod_store::saved_views::Op)> {
+        let (tx, rx) = std::sync::mpsc::channel::<tod_store::saved_views::Op>();
+        let access = self.access.clone();
+        std::thread::spawn(move || {
+            while let Ok(op) = rx.recv() {
+                let what = match &op {
+                    tod_store::saved_views::Op::PutViews { .. } => "the views".to_string(),
+                    tod_store::saved_views::Op::PutCollection { collection, .. } => format!("the collection {}", collection.name),
+                    tod_store::saved_views::Op::DeleteCollection { id } => format!("the deletion of collection {id}"),
+                    tod_store::saved_views::Op::Seed { .. } => "the shipped views".to_string(),
+                };
+                let written = access.shared().map_err(|error| error.to_string()).and_then(|session| {
+                    session
+                        .fleet
+                        .interview(tod_store::interview::ACTOR_USER, tod_store::interview::InterviewCommand::SavedViews(op))
+                        .map(|_| ())
+                        .map_err(|error| format!("{error:#}"))
+                });
+                if let Err(error) = written {
+                    // Fails only once the window is gone, with no one left to tell.
+                    let _ = errors.send(format!("Could not save {what}. {error}"));
+                }
+            }
+        });
+        Rc::new(move |op| {
+            // The writer thread only ends with the window.
+            let _ = tx.send(op);
+        })
+    }
+
     /// Every outline and node in the data root as collection items, with each
     /// node's status, and the decisions waiting on the user. Read only.
     pub fn load_collection(
@@ -169,25 +229,7 @@ impl Backend {
         let (_opening, session) = self.access.open()?;
         let standings = tod_core::next_actor::compute(&session.fleet, &self.access.root)?;
         let loaded = session.fleet.read(|conn| {
-            let mut items = Vec::new();
-            let mut seen = std::collections::BTreeSet::new();
-            for list in ListRepo::new(conn).list_all()? {
-                let list_id: std::sync::Arc<str> = list.id.to_string().into();
-                items.push(crate::collection::outline_item(&list_id, &list.title, &list.slug));
-                for row in TreeLoader::new(conn).flatten_all(list.id)? {
-                    if !seen.insert(row.node.id) {
-                        continue;
-                    }
-                    let task = row.capabilities.contains(&Capability::Lifecycle)
-                        && tod_store::fleet::node_actions::is_task_node(conn, row.node.id)?;
-                    let kind = row_kind(task, row.capabilities.contains(&Capability::Spec));
-                    let mut item = crate::collection::item_of(&row, kind, Some(&list_id));
-                    if let Some(standing) = standings.get(&row.node.id) {
-                        item.status = status_of(standing);
-                    }
-                    items.push(item);
-                }
-            }
+            let items = tod_core::collection::items_of(conn, &standings)?;
             let decisions = tod_store::decisions::DecisionRepo::new(conn)
                 .list_open()?
                 .into_iter()
@@ -390,7 +432,7 @@ impl Backend {
         self.runtime.spawn_blocking(move || {
             let fail = |error: String| format!("Could not read the Shepherd. {error}");
             let session = access.shared().map_err(|e| fail(e.to_string()))?;
-            let (state, tasks, totals, fixes) = session
+            let (state, tasks, totals, fixes, source) = session
                 .fleet
                 .read(|conn| {
                     Ok((
@@ -398,6 +440,7 @@ impl Backend {
                         tod_store::shepherd::tasks(conn)?,
                         tod_core::shepherd::totals(conn)?,
                         tod_core::shepherd::fixes(conn)?,
+                        tod_store::shepherd::source(conn)?,
                     ))
                 })
                 .map_err(|e| fail(format!("{e:#}")))?;
@@ -409,6 +452,7 @@ impl Backend {
             .triage;
             Ok(crate::collection::shepherd::Board {
                 triage,
+                source,
                 enabled: state.enabled,
                 paused: state.paused,
                 slots: state.slots,
@@ -461,6 +505,7 @@ impl Backend {
                 Act::Next(id) => Op::DoNext { node: node(id)?, at },
                 Act::NotNext(id) => Op::NotNext { node: node(id)?, at },
                 Act::Limits(slots, day_limit_usd) => Op::Limits { slots: *slots, day_limit_usd: *day_limit_usd, at },
+                Act::Source(collection) => Op::Source { collection: collection.clone(), at },
                 Act::Triage(_) => unreachable!("handled above"),
                 Act::Leave(id) => Op::Leave { node: node(id)?, at },
                 Act::GiveBack(id) => Op::GiveBack { node: node(id)?, at },
@@ -968,32 +1013,6 @@ fn load_records(
     Ok(records)
 }
 
-/// What the user is told about a node's standing.
-/// `Stalled` and `Ready for you` come from `tod_core::supervision`, the one rule
-/// every view reads; otherwise the standing's own status.
-fn status_of(standing: &tod_core::next_actor::NodeStanding) -> &'static str {
-    use tod_core::next_actor::{NextActor, YouReason};
-    // Set aside for a while: in neither panel until that ends.
-    if standing.deferred.is_some() {
-        return "Deferred";
-    }
-    if let Some(status) = tod_core::supervision::Supervision::of(standing).status() {
-        return status;
-    }
-    match &standing.actor {
-        NextActor::Working { .. } => "Working",
-        NextActor::You { why, .. } => match why {
-            YouReason::Request { .. } | YouReason::Permission { .. } => "Needs a decision",
-            YouReason::Failed { .. } => "Failed",
-            YouReason::Stopped { .. } => "Stopped",
-            YouReason::Paused => "Paused",
-            YouReason::NotStarted => "Not started",
-            YouReason::DraftReady { .. } => tod_core::supervision::READY_FOR_YOU,
-        },
-        NextActor::Others { .. } => "Waiting",
-        NextActor::Done => "Done",
-    }
-}
 
 fn row_kind(task: bool, specification: bool) -> Kind {
     if task {

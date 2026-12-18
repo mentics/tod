@@ -113,6 +113,9 @@ pub struct Shell {
     status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, Panel)>>>>>,
     /// The saved collections a source can be, as (id, name).
     collections: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, String)>>>>>,
+    /// The Shepherd's one source, kept with its state rather than the view:
+    /// read it, and change it.
+    shepherd_source: Rc<std::cell::RefCell<Option<(Rc<dyn Fn() -> Option<String>>, Rc<dyn Fn(Option<String>)>)>>>,
 }
 
 impl Shell {
@@ -139,6 +142,7 @@ impl Shell {
             settings_list_node: Default::default(),
             status: Default::default(),
             collections: Default::default(),
+            shepherd_source: Default::default(),
             themes: themes.clone(),
             state: cx.ui.signal(State {
                 views,
@@ -540,6 +544,37 @@ impl Shell {
                 }
                 out
             }
+            Menu::Source(slot)
+                if self.state.with_untracked(|s| s.views.layout().panel(slot) == Some(&Panel::Shepherd)) =>
+            {
+                let Some((read, write)) = self.shepherd_source.borrow().clone() else { return Vec::new() };
+                let current = read();
+                let mut choices = vec![(None, "Every stalled task".to_string())];
+                let list = self.collections.borrow().clone().map(|list| list()).unwrap_or_default();
+                choices.extend(list.into_iter().map(|(id, name)| (Some(id), name)));
+                choices
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (id, name))| Entry {
+                        checked: current == id,
+                        ..entry(
+                            name.clone(),
+                            format!("source-{i}"),
+                            {
+                                let write = write.clone();
+                                Rc::new(move |s: &Shell| {
+                                    s.close_menu();
+                                    write(id.clone());
+                                    s.toast(match &id {
+                                        None => "The Shepherd now takes every stalled task".to_string(),
+                                        Some(_) => format!("The Shepherd now takes tasks from {name}"),
+                                    });
+                                })
+                            },
+                        )
+                    })
+                    .collect()
+            }
             Menu::Source(slot) => {
                 let layout = self.state.with_untracked(|s| s.views.layout().clone());
                 let current = layout.source(slot).map(str::to_string);
@@ -633,6 +668,10 @@ impl Shell {
     /// Let `panel`'s kind draw its own title bar in each slot that holds it.
     pub fn set_title(&self, panel: &Panel, title: Rc<dyn Fn(SlotId) -> View>) {
         self.titles.borrow_mut().insert(panel.kind_name(), title);
+    }
+
+    pub fn set_shepherd_source(&self, read: Rc<dyn Fn() -> Option<String>>, write: Rc<dyn Fn(Option<String>)>) {
+        *self.shepherd_source.borrow_mut() = Some((read, write));
     }
 
     pub fn set_collections(&self, list: Rc<dyn Fn() -> Vec<(String, String)>>) {

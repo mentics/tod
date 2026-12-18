@@ -28,7 +28,8 @@ pub const CREATE_TABLES: &str = "
         slots       INTEGER NOT NULL DEFAULT 3,
         day_limit_usd INTEGER NOT NULL DEFAULT 40,
         run_since   INTEGER,
-        moved       INTEGER NOT NULL DEFAULT 0
+        moved       INTEGER NOT NULL DEFAULT 0,
+        source      TEXT
     );
     CREATE TABLE IF NOT EXISTS shepherd_tasks (
         node_id     BLOB PRIMARY KEY NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -66,6 +67,7 @@ pub fn ensure(conn: &Connection) -> Result<()> {
         ("day_limit_usd", "day_limit_usd INTEGER NOT NULL DEFAULT 40"),
         ("run_since", "run_since INTEGER"),
         ("moved", "moved INTEGER NOT NULL DEFAULT 0"),
+        ("source", "source TEXT"),
     ] {
         if !columns.iter().any(|c| c == column) {
             conn.execute_batch(&format!("ALTER TABLE shepherd_state ADD COLUMN {ddl}"))?;
@@ -187,6 +189,9 @@ pub enum Op {
     /// The daemon: before handing the task over, its next run diagnoses why
     /// it stalled.
     Diagnose { node: Uuid, at: i64 },
+    /// The user: take tasks only from this saved collection
+    /// (`crate::saved_views`), or from every stalled task (`None`).
+    Source { collection: Option<String>, at: i64 },
     /// The diagnosis session (or its run, when the session recorded none):
     /// what it found. `tod` says the cause is in the app, not the task.
     Diagnosed { node: Uuid, cause: String, suggest: String, tod: bool, at: i64 },
@@ -259,6 +264,17 @@ pub fn state(conn: &Connection) -> Result<State> {
         )
         .optional()?
         .unwrap_or_default())
+}
+
+/// The saved collection it takes tasks from; none is every stalled task.
+pub fn source(conn: &Connection) -> Result<Option<String>> {
+    if !has_tables(conn)? {
+        return Ok(None);
+    }
+    Ok(conn
+        .query_row("SELECT source FROM shepherd_state WHERE id = 1", [], |row| row.get::<_, Option<String>>(0))
+        .optional()?
+        .flatten())
 }
 
 fn task_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
@@ -346,6 +362,18 @@ pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
                  run_since = CASE WHEN ?1 AND NOT enabled THEN ?2 ELSE run_since END,
                  moved = CASE WHEN ?1 AND NOT enabled THEN 0 ELSE moved END",
                 params![on, on.then_some(*at), at],
+            )?;
+        }
+        Op::Source { collection, at } => {
+            if let Some(id) = collection
+                && crate::saved_views::collection(conn, id)?.is_none()
+            {
+                bail!("no saved collection {id}");
+            }
+            conn.execute(
+                "INSERT INTO shepherd_state (id, enabled, paused, updated_at, source) VALUES (1, 0, 0, ?2, ?1)
+                 ON CONFLICT(id) DO UPDATE SET source = ?1, updated_at = ?2",
+                params![collection, at],
             )?;
         }
         Op::Pause { paused, at } => {

@@ -15,6 +15,7 @@ mod improvement_settings;
 mod live;
 #[cfg(feature = "live")]
 mod workflow_assets;
+mod saved;
 mod workflow_runs;
 mod workspace;
 
@@ -1541,6 +1542,7 @@ fn mount(
     workspace: Workspace,
     usage_path: Option<PathBuf>,
     views_path: Option<PathBuf>,
+    saved: Option<Rc<saved::Saved>>,
     collection_data: Option<&collection::Data>,
     #[cfg(feature = "live")] backend: Option<live::Backend>,
 ) -> (App, ViewHandle) {
@@ -1743,15 +1745,26 @@ fn mount(
         hosted.iter().map(|host| (host.panel.clone(), host.title.clone())).collect();
     // Views are configuration in the data root (`defaults/views.json` is what a
     // new one starts with). Only the smoke test, with no data root, builds one.
-    let mut views = match &views_path {
-        Some(path) => shell::views::Views::open(path).unwrap_or_else(|error| {
-            app.error.set(format!("Could not open saved views. {error}"));
-            shell::views::Views::new(shell::layout::Layout::empty())
-        }),
+    let mut views = match &saved {
+        Some(saved) => {
+            let write = saved.write.clone();
+            saved.views.clone().saving_to(shell::views::Sink(Rc::new(move |all, current| {
+                write(saved::put_views(all, current));
+            })))
+        }
         None if has_inspector => shell::views::Views::new(smoke_starter()),
         None => shell::views::Views::new(shell::layout::Layout::empty()),
     };
-    if views_path.is_some()
+    // Why a change to views or collections could not be saved, as it happens.
+    if let Some(mut errors) = saved.as_ref().and_then(|saved| saved.errors.borrow_mut().take()) {
+        let error = app.error.clone();
+        cx.tasks.spawn(async move {
+            while let Some(why) = errors.recv().await {
+                error.set(why);
+            }
+        });
+    }
+    if saved.is_some()
         && let Some(panels) = &app.collections
     {
         let known: Vec<String> = panels.collections().into_iter().map(|(id, _)| id).collect();
@@ -1759,10 +1772,7 @@ fn mount(
             Some(first) => views.upgrade(
                 &known,
                 first,
-                &[
-                    (shell::layout::Panel::Blockers, "needs-my-decision"),
-                    (shell::layout::Panel::Shepherd, "stalled"),
-                ]
+                &[(shell::layout::Panel::Blockers, "needs-my-decision")]
                 .into_iter()
                 .filter(|(_, id)| known.iter().any(|own| own == id))
                 .collect::<Vec<_>>(),
@@ -1817,6 +1827,13 @@ fn mount(
         shell.set_status(Rc::new(move || counts.status_counts()));
         let listed = panels.clone();
         shell.set_collections(Rc::new(move || listed.collections()));
+        let (read, write) = (panels.clone(), panels.clone());
+        shell.set_shepherd_source(
+            Rc::new(move || read.shepherd_source()),
+            Rc::new(move |source| {
+                write.set_shepherd_source(source);
+            }),
+        );
         let pick = shell.clone();
         panels.set_pick_source(Rc::new(move |slot| pick.open_menu(shell::view::Menu::Source(slot))));
         let inspect = shell.clone();
@@ -1925,7 +1942,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .join("../../.local/agent/scratchpad/tod-zgx/palette-usage.json");
     let mut smoke = false;
     let mut data_root: Option<PathBuf> = None;
-    let mut collection_state = None;
     let mut chat_state = None;
     // Links waiting to be shown: from the operating system's open-URL event
     // (which can arrive before the window exists) or from the command line.
@@ -1945,8 +1961,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             path = args.next().ok_or("--state needs a file")?.into();
         } else if arg == "--chat-state" {
             chat_state = Some(PathBuf::from(args.next().ok_or("--chat-state needs a directory")?));
-        } else if arg == "--collection-state" {
-            collection_state = Some(args.next().ok_or("--collection-state needs a file")?.into());
         } else if arg.to_string_lossy().starts_with(&format!("{}:", link::SCHEME)) {
             // A link the operating system passed on the command line.
             links.lock().unwrap().push(arg.to_string_lossy().into_owned());
@@ -1974,15 +1988,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(backend) => backend.load(frequency)?,
         None => Workspace::local(frequency),
     };
-    let collection_data = match (&backend, &data_root) {
-        (Some(backend), Some(root)) => {
+    // Views and saved collections are configuration in the data root's tod.db.
+    let saved: Option<Rc<saved::Saved>> = match (&backend, &data_root) {
+        (Some(backend), Some(root)) => Some(Rc::new(saved::open(backend, root)?)),
+        _ => None,
+    };
+    let collection_data = match (&backend, &saved) {
+        (Some(backend), Some(saved)) => {
             let (items, decisions) = backend.load_collection()?;
             let answers = backend.clone();
+            let write = saved.write.clone();
             Some(collection::Data::from_store(
                 items,
                 decisions,
                 Rc::new(move |id, option| answers.answer_decision(id, option)),
-                collection_state.clone().unwrap_or_else(|| root.join("zgx-collections.json")),
+                saved.configs.clone(),
+                Rc::new(move |config| {
+                    write(tod_store::saved_views::Op::PutCollection { collection: saved::row_of(&config), at: saved::now() });
+                    Ok(())
+                }),
             )?
             .following(collection::Refresh {
                 events: backend.changes(),
@@ -2048,6 +2072,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 workspace.clone(),
                 (!smoke).then(|| path.clone()),
                 (!smoke).then(|| views_path.clone()),
+                saved.clone(),
                 collection_data.as_ref(),
                 #[cfg(feature = "live")]
                 backend.clone(),

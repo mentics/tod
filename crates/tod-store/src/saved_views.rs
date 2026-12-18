@@ -1,0 +1,264 @@
+//! The app's saved views and saved collections (`doc/redesign/panel-types.md`):
+//! configuration the user owns, kept in `tod.db` so the app, `tod-cli` and
+//! `tod-agentd` (the Shepherd's source collection) read the same ones. A view's
+//! layout and a collection's chips are the app's own JSON; this module keeps
+//! them whole and knows nothing of their shape (`tod_core::collection` reads
+//! chips).
+//!
+//! What a new data root starts with is shipped configuration, written once by
+//! `Op::Seed`; after that the rows are the user's to change or delete.
+//!
+//! Machine-local, not synced, not journaled: they arrange this machine's
+//! windows and name no node.
+
+use anyhow::{Result, bail};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+pub const CREATE_TABLES: &str = "
+    CREATE TABLE IF NOT EXISTS saved_collections (
+        id          TEXT PRIMARY KEY NOT NULL,
+        name        TEXT NOT NULL,
+        chips       TEXT NOT NULL,
+        position    INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS saved_views (
+        name        TEXT PRIMARY KEY NOT NULL,
+        layout      TEXT NOT NULL,
+        position    INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS saved_views_state (
+        id          INTEGER PRIMARY KEY CHECK (id = 1),
+        current     TEXT,
+        seeded_at   INTEGER NOT NULL
+    );
+";
+
+/// A saved collection: its chips are the app's JSON.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Collection {
+    pub id: String,
+    pub name: String,
+    pub chips: serde_json::Value,
+}
+
+/// A saved view: its layout is the app's JSON.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    pub name: String,
+    pub layout: serde_json::Value,
+}
+
+/// Every saved view, in order, and the one the window shows.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct Views {
+    pub views: Vec<View>,
+    pub current: Option<String>,
+    /// Whether the shipped configuration was ever written. Until it is, the
+    /// app seeds it; once it is, an empty list is the user's own doing.
+    pub seeded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    /// Write the shipped (or imported) configuration, once: refused when the
+    /// data root already has it, so nothing the user changed is put back.
+    Seed { collections: Vec<Collection>, views: Vec<View>, current: Option<String>, at: i64 },
+    /// Add a collection, or change the one with its id.
+    PutCollection { collection: Collection, at: i64 },
+    /// Delete a collection; refused while the Shepherd takes tasks from it.
+    DeleteCollection { id: String },
+    /// The window's views, all of them, in order, and the one it shows.
+    PutViews { views: Vec<View>, current: String, at: i64 },
+}
+
+fn has_tables(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'saved_views_state'",
+        [],
+        |row| row.get::<_, i64>(0),
+    )? > 0)
+}
+
+pub fn collections(conn: &Connection) -> Result<Vec<Collection>> {
+    if !has_tables(conn)? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare("SELECT id, name, chips FROM saved_collections ORDER BY position, id")?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, name, chips) = row?;
+        let chips = serde_json::from_str(&chips)
+            .map_err(|error| anyhow::anyhow!("saved collection {id} has chips that cannot be read: {error}"))?;
+        out.push(Collection { id, name, chips });
+    }
+    Ok(out)
+}
+
+pub fn collection(conn: &Connection, id: &str) -> Result<Option<Collection>> {
+    Ok(collections(conn)?.into_iter().find(|c| c.id == id))
+}
+
+pub fn views(conn: &Connection) -> Result<Views> {
+    if !has_tables(conn)? {
+        return Ok(Views::default());
+    }
+    let mut stmt = conn.prepare("SELECT name, layout FROM saved_views ORDER BY position, name")?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+    let mut views = Vec::new();
+    for row in rows {
+        let (name, layout) = row?;
+        let layout = serde_json::from_str(&layout)
+            .map_err(|error| anyhow::anyhow!("saved view {name} has a layout that cannot be read: {error}"))?;
+        views.push(View { name, layout });
+    }
+    let state: Option<Option<String>> =
+        conn.query_row("SELECT current FROM saved_views_state WHERE id = 1", [], |row| row.get(0)).optional()?;
+    Ok(Views { views, seeded: state.is_some(), current: state.flatten() })
+}
+
+/// Apply `op` as `actor`. Views and collections are the user's: an agent
+/// session cannot change them.
+pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Value> {
+    if crate::conversation::actor_conversation(actor).is_some()
+        || crate::conversation::agent_actor_conversation(actor).is_some()
+    {
+        bail!("saved views and collections are the user's; an agent session cannot change them");
+    }
+    apply(conn, op)
+}
+
+fn put_views(conn: &Connection, views: &[View], current: Option<&str>, at: i64) -> Result<()> {
+    let mut names = std::collections::BTreeSet::new();
+    for view in views {
+        if view.name.trim().is_empty() {
+            bail!("a view needs a name");
+        }
+        if !names.insert(view.name.as_str()) {
+            bail!("two views are named {}", view.name);
+        }
+    }
+    if let Some(current) = current
+        && !names.contains(current)
+    {
+        bail!("the current view {current} is not one of the views");
+    }
+    conn.execute("DELETE FROM saved_views", [])?;
+    for (position, view) in views.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO saved_views (name, layout, position, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            params![view.name, view.layout.to_string(), position as i64, at],
+        )?;
+    }
+    conn.execute(
+        "INSERT INTO saved_views_state (id, current, seeded_at) VALUES (1, ?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET current = ?1",
+        params![current, at],
+    )?;
+    Ok(())
+}
+
+pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
+    match op {
+        Op::Seed { collections, views, current, at } => {
+            if self::views(conn)?.seeded {
+                bail!("this data root already has its views and collections");
+            }
+            for (position, collection) in collections.iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO saved_collections (id, name, chips, position, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(id) DO NOTHING",
+                    params![collection.id, collection.name, collection.chips.to_string(), position as i64, at],
+                )?;
+            }
+            put_views(conn, views, current.as_deref(), *at)?;
+        }
+        Op::PutCollection { collection, at } => {
+            if collection.id.trim().is_empty() || collection.name.trim().is_empty() {
+                bail!("a collection needs an id and a name");
+            }
+            conn.execute(
+                "INSERT INTO saved_collections (id, name, chips, position, updated_at)
+                 VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(position) + 1, 0) FROM saved_collections), ?4)
+                 ON CONFLICT(id) DO UPDATE SET name = ?2, chips = ?3, updated_at = ?4",
+                params![collection.id, collection.name, collection.chips.to_string(), at],
+            )?;
+        }
+        Op::DeleteCollection { id } => {
+            if crate::shepherd::source(conn)?.as_deref() == Some(id.as_str()) {
+                bail!("the Shepherd takes its tasks from collection {id}: choose another source first");
+            }
+            if conn.execute("DELETE FROM saved_collections WHERE id = ?1", params![id])? == 0 {
+                bail!("no saved collection {id}");
+            }
+        }
+        Op::PutViews { views, current, at } => {
+            if views.is_empty() {
+                bail!("a window keeps at least one view");
+            }
+            put_views(conn, views, Some(current), *at)?;
+        }
+    }
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(CREATE_TABLES).unwrap();
+        conn.execute_batch("CREATE TABLE nodes (id BLOB PRIMARY KEY);").unwrap();
+        crate::shepherd::ensure(&conn).unwrap();
+        conn
+    }
+
+    fn view(name: &str) -> View {
+        View { name: name.into(), layout: serde_json::json!({ "slots": 1 }) }
+    }
+
+    #[test]
+    fn seeds_once_and_keeps_what_the_user_changed() {
+        let conn = db();
+        assert!(!views(&conn).unwrap().seeded);
+        let collection = Collection { id: "stalled".into(), name: "Stalled".into(), chips: serde_json::json!([]) };
+        let seed = Op::Seed {
+            collections: vec![collection.clone()],
+            views: vec![view("Default"), view("Shepherding")],
+            current: Some("Default".into()),
+            at: 1,
+        };
+        apply(&conn, &seed).unwrap();
+        apply(&conn, &Op::PutViews { views: vec![view("Mine")], current: "Mine".into(), at: 2 }).unwrap();
+        assert!(apply(&conn, &seed).is_err(), "seeding again is refused");
+        let read = views(&conn).unwrap();
+        assert_eq!(read.views, vec![view("Mine")]);
+        assert_eq!(read.current.as_deref(), Some("Mine"));
+        assert_eq!(collections(&conn).unwrap(), vec![collection]);
+    }
+
+    #[test]
+    fn the_shepherds_source_cannot_be_deleted() {
+        let conn = db();
+        let c = Collection { id: "stalled".into(), name: "Stalled".into(), chips: serde_json::json!([]) };
+        apply(&conn, &Op::PutCollection { collection: c, at: 1 }).unwrap();
+        crate::shepherd::apply(&conn, &crate::shepherd::Op::Source { collection: Some("stalled".into()), at: 2 }).unwrap();
+        assert!(apply(&conn, &Op::DeleteCollection { id: "stalled".into() }).is_err());
+        crate::shepherd::apply(&conn, &crate::shepherd::Op::Source { collection: None, at: 3 }).unwrap();
+        apply(&conn, &Op::DeleteCollection { id: "stalled".into() }).unwrap();
+        assert!(collections(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_agent_session_cannot_change_them() {
+        let conn = db();
+        let actor = format!("conversation:{}", uuid::Uuid::new_v4());
+        let op = Op::PutViews { views: vec![view("A")], current: "A".into(), at: 1 };
+        assert!(run_op(&conn, &actor, &op).is_err());
+    }
+}

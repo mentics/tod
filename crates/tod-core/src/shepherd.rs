@@ -61,6 +61,8 @@ pub struct Limits {
     pub fixed: HashMap<Uuid, Option<bool>>,
     /// Now (ms): a diagnosis owed longer than [`DIAGNOSIS_WAIT_MS`] is given up.
     pub now: i64,
+    /// The tasks its source collection selects; `None` takes every stalled task.
+    pub scope: Option<std::collections::HashSet<Uuid>>,
 }
 
 /// How long a diagnosis may take before the task is handed over without one.
@@ -126,6 +128,7 @@ pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>, limits: &L
             _ => None,
         })
         .filter(|(id, _)| held_by.get(id).is_none_or(|t| t.group == FINISHED))
+        .filter(|(id, _)| limits.scope.as_ref().is_none_or(|scope| scope.contains(id)))
         .collect();
     fresh.sort_by_key(|(id, _)| **id);
     for (id, stall) in fresh {
@@ -437,6 +440,29 @@ pub fn fixes(conn: &rusqlite::Connection) -> Result<Vec<Fix>> {
     Ok(out.into_iter().map(|(_, fix)| fix).collect())
 }
 
+/// The tasks the Shepherd's source collection selects, or `None` when it has
+/// none (every stalled task). A source that no longer exists is an error: the
+/// Shepherd takes nothing rather than more than the user chose.
+fn scope(
+    conn: &rusqlite::Connection,
+    standings: &HashMap<Uuid, NodeStanding>,
+) -> Result<Option<std::collections::HashSet<Uuid>>> {
+    let Some(id) = store::source(conn)? else { return Ok(None) };
+    let Some(saved) = tod_store::saved_views::collection(conn, &id)? else {
+        anyhow::bail!("the Shepherd's source collection {id} no longer exists: choose another in its title bar");
+    };
+    let chips = serde_json::from_value(saved.chips)
+        .map_err(|error| anyhow::anyhow!("the Shepherd's source collection {id} cannot be read: {error}"))?;
+    let config = crate::collection::Config { id: saved.id, name: saved.name, chips };
+    let items = crate::collection::items_of(conn, standings)?;
+    Ok(Some(
+        crate::collection::selected(&items, &config)
+            .into_iter()
+            .filter_map(|id| Uuid::parse_str(&id).ok())
+            .collect(),
+    ))
+}
+
 /// One pass, when the Shepherd is on and not paused.
 pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
     let mut report = Report::default();
@@ -447,8 +473,9 @@ pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
     let held = ctx.fleet.read(|conn| store::tasks(conn))?;
     settle_answers(ctx, &held, now)?;
     let held = ctx.fleet.read(|conn| store::tasks(conn))?;
-    let limits = ctx.fleet.read(|conn| limits(conn, &state, &held, now))?;
+    let mut limits = ctx.fleet.read(|conn| limits(conn, &state, &held, now))?;
     let standings = crate::next_actor::compute(ctx.fleet, ctx.root)?;
+    limits.scope = ctx.fleet.read(|conn| scope(conn, &standings))?;
     for decision in decide(&held, &standings, &limits) {
         match decision {
             Decision::Put { node, group, why, step, attempts } => put(ctx, node, group, why, step, attempts, now)?,
@@ -553,6 +580,16 @@ mod tests {
     }
 
     #[test]
+    fn a_source_collection_limits_which_stalled_tasks_it_takes() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let standings = HashMap::from([(a, you(YouReason::NotStarted)), (b, you(YouReason::NotStarted))]);
+        let limits = Limits { scope: Some([b].into_iter().collect()), ..three() };
+        let out = decide(&[], &standings, &limits);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(matches!(&out[0], Decision::Put { node, group: UP_NEXT, .. } if *node == b));
+    }
+
+    #[test]
     fn up_next_is_moved_by_the_menus_action_and_a_budget_stop_is_the_users() {
         let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let standings = HashMap::from([
@@ -627,7 +664,13 @@ mod limit_tests {
         let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let stalled = |id| (id, NodeStanding { node_id: id, actor: NextActor::You { why: YouReason::NotStarted, since: 0 }, deferred: None, dependency_detail: None });
         let standings = HashMap::from([stalled(a), stalled(b), stalled(c)]);
-        let limits = Limits { slots: 2, over: HashMap::from([(a, "it spent $50.00".to_string())]), fixed: HashMap::new(), now: 0 };
+        let limits = Limits {
+            slots: 2,
+            over: HashMap::from([(a, "it spent $50.00".to_string())]),
+            fixed: HashMap::new(),
+            now: 0,
+            scope: None,
+        };
         let out = decide(&[task(a, UP_NEXT), task(b, UP_NEXT), task(c, store::SHEPHERDING)], &standings, &limits);
         assert!(out.iter().any(|d| matches!(d, Decision::HandOver { node, .. } if *node == a)), "{out:?}");
         let moved: Vec<_> = out.iter().filter(|d| matches!(d, Decision::Move { .. })).collect();
@@ -642,6 +685,7 @@ mod limit_tests {
             over: HashMap::new(),
             fixed: HashMap::from([(a, Some(true)), (b, Some(false)), (c, None)]),
             now: 0,
+            scope: None,
         };
         let out = decide(&[task(a, WAITING_FIX), task(b, WAITING_FIX), task(c, WAITING_FIX)], &HashMap::new(), &limits);
         assert!(out.iter().any(|d| matches!(d, Decision::Put { node, group: UP_NEXT, .. } if *node == a)), "{out:?}");
