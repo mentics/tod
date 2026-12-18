@@ -461,7 +461,7 @@ fn values(field: Field, items: &[Item]) -> Vec<&str> {
         ],
         Field::Group => vec!["Item type", "Status"],
         Field::Nest => vec!["Part of"],
-        Field::Cost | Field::Text | Field::Show => Vec::new(),
+        Field::Cost | Field::Relationship | Field::Text | Field::Show => Vec::new(),
     }
 }
 

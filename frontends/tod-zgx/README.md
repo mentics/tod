@@ -139,7 +139,26 @@ The Views, Layout and Set Panel menus work by keys too (↑/↓, Enter, Esc); **
 View…** and **Rename View…** ask for a name in place. F1 is a dialog of keycaps
 by section: the focused panel's, Slots, Anywhere.
 
-Not built yet: the inspector's history, a collection list that fills its slot,
+**Tags, relationships and history in the inspector** (`collection/inspect_more.rs`).
+**E** (or Tags › Edit) edits the tags as comma-separated text; the preview lists the
+obligations the change adds or removes (and the tasks that exercise the item),
+before **Apply** (Enter) saves them through the data root. What a tag carries is
+data (`tod_store::relationships::tag_effects`, seeded once with Keyboard-first →
+CON-KEYBOARD-01), not code. **L** (or Link…) links the item to others, by names
+or ids separated by commas: type the relationship by either label
+(`Exercised by` or `Exercises`); an unknown label is a new type and asks for its
+reverse label (and whether it blocks until done), all from the keyboard (Enter
+applies, Esc cancels). Links show from both ends, each followable, with Remove;
+a collection criterion **Relationship is `Exercised by: Query bar`** (either end;
+`any` for any item) selects through them. Types and links are machine-local
+(`tod_store::relationships`; links journaled). The Activity section is the item's
+own changes (journal, timeline, agent sessions), newest first; **Agent cost** is
+the item's sessions priced at list prices from the recorded usage, left blank when
+none was recorded. `tod-cli relationships` gives agents the same types and links.
+A `Blocked by` link shows whether its target is done; it does not yet hold a
+lifecycle transition.
+
+Not built yet: a collection list that fills its slot,
 span commands, divider drag, detail targets, new-window and
 pop-out, and the Activity panel.
 

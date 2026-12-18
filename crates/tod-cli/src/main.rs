@@ -20,6 +20,7 @@ mod skills;
 mod doc_sync;
 mod guidance;
 mod suggest;
+mod relationships;
 mod improve;
 mod improve_mine;
 mod lessons;
@@ -119,6 +120,7 @@ const NOUNS: &[(&str, &str)] = &[
     ("incoming", crate::incoming::USAGE),
     ("guidance", crate::guidance::USAGE),
     ("suggest", crate::suggest::USAGE),
+    ("relationships", crate::relationships::USAGE),
     ("learn", crate::learn::USAGE),
     ("lifecycle", crate::lifecycle::USAGE),
     ("secrets", crate::secrets::USAGE),
@@ -411,6 +413,7 @@ fn run_with(args: &[String], env: operator::Env) -> anyhow::Result<String> {
         "incoming" => incoming::run(invocation),
         "guidance" => guidance::run(invocation, env),
         "suggest" => suggest::run(invocation),
+        "relationships" => relationships::run(invocation),
         "learn" => learn::run(invocation),
         "lifecycle" => lifecycle::run(invocation),
         "secrets" => secrets::run(invocation),

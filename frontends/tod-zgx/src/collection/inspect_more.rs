@@ -1,0 +1,1090 @@
+//! What the inspector adds to an item's fields: typed relationships you can
+//! define and follow (REQ-RELATIONSHIP-01), tags you can edit with a preview of
+//! the obligations each change adds or removes (REQ-TAG-01), and the item's
+//! own history and agent cost (`tod_core::collection::detail`).
+//!
+//! Everything the store holds is read and written through an
+//! [`InspectorStore`], off the UI thread; a refusal is shown, never dropped.
+//! Each section of the inspector is its own region, so a form being typed in
+//! is not rebuilt when something else loads.
+
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    future::Future,
+    pin::Pin,
+    rc::Rc,
+};
+
+use tod_core::collection::{
+    detail::Detail,
+    links::{End, Links},
+    tags::{self, TagEffect},
+};
+use zgx::{
+    compose::prelude::*,
+    input::{EventPhase, InputEvent, Key},
+    reactive::{Runtime, Signal},
+};
+use zgx::theme::tok;
+
+use super::{Item, SavedCollection, Slot, control, inspector};
+
+pub(crate) type Job<T> = Pin<Box<dyn Future<Output = Result<T, String>>>>;
+
+/// The typed links, the relationship types, and what each tag carries.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Taxonomy {
+    pub links: Links,
+    pub effects: Vec<TagEffect>,
+}
+
+/// A new relationship type, defined as the link that needs it is made.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Definition {
+    pub reverse: String,
+    pub blocks: bool,
+}
+
+/// Link one item to others by a relationship type, named by either label.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LinkRequest {
+    pub from: String,
+    pub label: String,
+    /// Set when `label` names no type yet.
+    pub define: Option<Definition>,
+    pub targets: Vec<String>,
+}
+
+/// Where the inspector's own data is kept.
+pub(crate) trait InspectorStore {
+    fn taxonomy(&self) -> Job<Taxonomy>;
+    fn detail(&self, item: &str) -> Job<Detail>;
+    fn set_tags(&self, item: &str, tags: Vec<String>) -> Job<()>;
+    fn link(&self, request: LinkRequest) -> Job<()>;
+    fn unlink(&self, link: &str) -> Job<()>;
+}
+
+pub(super) struct Extras {
+    store: Option<Rc<dyn InspectorStore>>,
+    tasks: zgx_desktop::TaskSpawner,
+    pub taxonomy: Signal<Rc<Taxonomy>>,
+    details: RefCell<HashMap<String, Detail>>,
+    loading: RefCell<HashSet<String>>,
+    /// Bumped when something the sections show was loaded.
+    pub version: Signal<u64>,
+    /// The item whose tags are being edited, and the words.
+    pub editing_tags: Signal<Option<String>>,
+    pub tags_text: Signal<String>,
+    /// The item a link is being made from, and the form's three fields.
+    pub linking: Signal<Option<String>>,
+    pub link_label: Signal<String>,
+    pub link_reverse: Signal<String>,
+    pub link_targets: Signal<String>,
+    pub link_blocks: Signal<bool>,
+    pub error: Signal<String>,
+}
+
+impl Extras {
+    pub fn new(runtime: &Runtime, tasks: zgx_desktop::TaskSpawner, store: Option<Rc<dyn InspectorStore>>) -> Rc<Self> {
+        let extras = Rc::new(Self {
+            store,
+            tasks,
+            taxonomy: runtime.signal(Rc::new(Taxonomy::default())),
+            details: RefCell::default(),
+            loading: RefCell::default(),
+            version: runtime.signal(0),
+            editing_tags: runtime.signal(None),
+            tags_text: runtime.signal(String::new()),
+            linking: runtime.signal(None),
+            link_label: runtime.signal(String::new()),
+            link_reverse: runtime.signal(String::new()),
+            link_targets: runtime.signal(String::new()),
+            link_blocks: runtime.signal(false),
+            error: runtime.signal(String::new()),
+        });
+        extras.refresh();
+        extras
+    }
+
+    fn bump(&self) {
+        self.version.update(|v| *v += 1);
+    }
+
+    /// Read the taxonomy again and forget every loaded history (the data
+    /// changed). A failure is shown.
+    pub fn refresh(self: &Rc<Self>) {
+        let Some(store) = self.store.clone() else { return };
+        self.details.borrow_mut().clear();
+        self.loading.borrow_mut().clear();
+        let job = store.taxonomy();
+        let me = self.clone();
+        self.tasks.spawn(async move {
+            match job.await {
+                Ok(taxonomy) => {
+                    me.taxonomy.update(|held| *held = Rc::new(taxonomy));
+                    if me.error.with(|e| e.starts_with(LOAD_FAILED)) {
+                        me.error.set(String::new());
+                    }
+                }
+                Err(error) => {
+                    me.error.set(format!("{LOAD_FAILED}{error}"));
+                }
+            }
+            me.bump();
+        });
+    }
+
+    /// The item's loaded history, asking for it the first time.
+    pub fn detail(self: &Rc<Self>, item: &str) -> Option<Detail> {
+        if let Some(found) = self.details.borrow().get(item) {
+            return Some(found.clone());
+        }
+        let store = self.store.clone()?;
+        if self.loading.borrow_mut().insert(item.to_string()) {
+            let job = store.detail(item);
+            let me = self.clone();
+            let item = item.to_string();
+            self.tasks.spawn(async move {
+                match job.await {
+                    Ok(detail) => {
+                        me.details.borrow_mut().insert(item.clone(), detail);
+                    }
+                    Err(error) => {
+                        me.error.set(format!("Could not read the history. {error}"));
+                    }
+                }
+                me.loading.borrow_mut().remove(&item);
+                me.bump();
+            });
+        }
+        None
+    }
+
+    fn context<R>(self: &Rc<Self>, item: &str, then: impl FnOnce(&inspector::Context<'_>) -> R) -> R {
+        let taxonomy = self.taxonomy.get();
+        let detail = self.detail(item);
+        then(&inspector::Context { taxonomy: &taxonomy, detail: detail.as_ref() })
+    }
+
+    /// The facts the inspector shows for `item` now.
+    pub fn facts(self: &Rc<Self>, saved: &SavedCollection, item: &Item) -> inspector::Facts {
+        let items = saved.items.get();
+        self.context(&item.id, |ctx| inspector::facts(item, &items, ctx))
+    }
+
+    // ---- tags --------------------------------------------------------
+
+    pub fn edit_tags(&self, item: &Item) {
+        self.error.set(String::new());
+        self.linking.set(None);
+        self.tags_text.set(item.tags.join(", "));
+        self.editing_tags.set(Some(item.id.to_string()));
+    }
+
+    fn apply_tags(self: &Rc<Self>, saved: &Rc<SavedCollection>, item: &str) {
+        let Some(store) = self.store.clone() else {
+            self.error.set("This data root cannot be written from here.".into());
+            return;
+        };
+        let new = tags::parse(&self.tags_text.get());
+        let job = store.set_tags(item, new.clone());
+        let (me, saved, id) = (self.clone(), saved.clone(), item.to_string());
+        self.tasks.spawn(async move {
+            match job.await {
+                Ok(()) => {
+                    // Shown once recorded; the data root's own change follows.
+                    saved.items.update(|items| {
+                        let mut all: Vec<Item> = items.iter().cloned().collect();
+                        for held in all.iter_mut().filter(|held| held.id.as_ref() == id) {
+                            held.tags = new.clone().into();
+                        }
+                        *items = all.into();
+                    });
+                    me.editing_tags.set(None);
+                    me.error.set(String::new());
+                    me.refresh();
+                }
+                Err(error) => {
+                    me.error.set(format!("Could not save the tags. {error}"));
+                }
+            }
+        });
+    }
+
+    // ---- relationships -----------------------------------------------
+
+    pub fn start_link(&self, item: &Item) {
+        self.error.set(String::new());
+        self.editing_tags.set(None);
+        self.link_label.set(String::new());
+        self.link_reverse.set(String::new());
+        self.link_targets.set(String::new());
+        self.link_blocks.set(false);
+        self.linking.set(Some(item.id.to_string()));
+    }
+
+    fn submit_link(self: &Rc<Self>, saved: &Rc<SavedCollection>, from: &str) {
+        let items = saved.items.get();
+        let plan = plan_link(
+            &self.taxonomy.get(),
+            &items,
+            from,
+            &self.link_label.get(),
+            &self.link_reverse.get(),
+            self.link_blocks.get(),
+            &self.link_targets.get(),
+        );
+        let request = match plan {
+            Ok(request) => request,
+            Err(message) => {
+                self.error.set(message);
+                return;
+            }
+        };
+        let Some(store) = self.store.clone() else {
+            self.error.set("This data root cannot be written from here.".into());
+            return;
+        };
+        let job = store.link(request);
+        let me = self.clone();
+        self.tasks.spawn(async move {
+            match job.await {
+                Ok(()) => {
+                    me.linking.set(None);
+                    me.error.set(String::new());
+                    me.refresh();
+                }
+                Err(error) => {
+                    me.error.set(error);
+                }
+            }
+        });
+    }
+
+    fn unlink(self: &Rc<Self>, link: &str) {
+        let Some(store) = self.store.clone() else { return };
+        let job = store.unlink(link);
+        let me = self.clone();
+        self.tasks.spawn(async move {
+            match job.await {
+                Ok(()) => {
+                    me.error.set(String::new());
+                    me.refresh();
+                }
+                Err(error) => {
+                    me.error.set(format!("Could not remove the link. {error}"));
+                }
+            }
+        });
+    }
+
+    /// Whether the item's tags and links can be written: it is a node, not a
+    /// saved outline, and a store is behind the inspector.
+    fn editable(&self, item: &Item) -> bool {
+        self.store.is_some() && item.kind != "Outline"
+    }
+
+    /// Whether a form is open, so typing in the inspector is text, not a key.
+    pub fn forms_open(&self) -> bool {
+        self.editing_tags.with(Option::is_some) || self.linking.with(Option::is_some)
+    }
+
+    /// A key typed in the inspector while no form is open. Returns whether it
+    /// was a shortcut: `e` edits the tags, `l` makes a link.
+    pub fn shortcut(&self, key: &str, item: &Item) -> bool {
+        if self.forms_open() || !self.editable(item) {
+            return false;
+        }
+        match key {
+            "e" | "E" => self.edit_tags(item),
+            "l" | "L" => self.start_link(item),
+            _ => return false,
+        }
+        true
+    }
+}
+
+const LOAD_FAILED: &str = "Could not read relationships and tags. ";
+
+/// The smoke test's store: the starter types and tag effect in memory, with
+/// no history.
+pub(super) fn fixture_store() -> Rc<dyn InspectorStore> {
+    use tod_core::collection::links::{Effect, Named, RelationshipType};
+    let starter = |name: &str, reverse: &str, effect| RelationshipType {
+        id: uuid::Uuid::new_v4(),
+        name: name.into(),
+        reverse_name: reverse.into(),
+        effect,
+        from_kinds: vec![],
+        to_kinds: vec![],
+    };
+    Rc::new(Memory {
+        types: RefCell::new(vec![
+            starter("Exercised by", "Exercises", Effect::None),
+            starter("Owned by", "Owns", Effect::None),
+            starter("Verified by", "Verifies", Effect::None),
+            starter("Blocked by", "Blocks", Effect::Blocks),
+        ]),
+        links: RefCell::new(Vec::<Named>::new()),
+        effects: vec![TagEffect {
+            id: uuid::Uuid::new_v4(),
+            tag: "Keyboard-first".into(),
+            obligation_id: "CON-KEYBOARD-01".into(),
+            obligation_text: "Operate every component by keyboard".into(),
+            applies_to_kinds: vec![],
+        }],
+    })
+}
+
+struct Memory {
+    types: RefCell<Vec<tod_core::collection::links::RelationshipType>>,
+    links: RefCell<Vec<tod_core::collection::links::Named>>,
+    effects: Vec<TagEffect>,
+}
+
+impl InspectorStore for Memory {
+    fn taxonomy(&self) -> Job<Taxonomy> {
+        let taxonomy = Taxonomy {
+            links: Links::build_named(self.types.borrow().clone(), &self.links.borrow()),
+            effects: self.effects.clone(),
+        };
+        Box::pin(async move { Ok(taxonomy) })
+    }
+
+    fn detail(&self, _item: &str) -> Job<Detail> {
+        Box::pin(async { Ok(Detail::default()) })
+    }
+
+    fn set_tags(&self, _item: &str, _tags: Vec<String>) -> Job<()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn link(&self, request: LinkRequest) -> Job<()> {
+        use tod_core::collection::links::{Effect, Named, RelationshipType};
+        let result = (|| {
+            let mut types = self.types.borrow_mut();
+            let id = match types.iter().find(|t| {
+                t.name.eq_ignore_ascii_case(&request.label) || t.reverse_name.eq_ignore_ascii_case(&request.label)
+            }) {
+                Some(kind) => kind.id,
+                None => {
+                    let define = request.define.clone().ok_or_else(|| format!("{} is not a relationship type", request.label))?;
+                    let id = uuid::Uuid::new_v4();
+                    types.push(RelationshipType {
+                        id,
+                        name: request.label.clone(),
+                        reverse_name: define.reverse,
+                        effect: if define.blocks { Effect::Blocks } else { Effect::None },
+                        from_kinds: vec![],
+                        to_kinds: vec![],
+                    });
+                    id
+                }
+            };
+            // Linked by the reverse label, the link runs the other way.
+            let from_end = types.iter().find(|t| t.id == id).is_some_and(|t| t.name.eq_ignore_ascii_case(&request.label));
+            for target in &request.targets {
+                let (from, to) = if from_end { (&request.from, target) } else { (target, &request.from) };
+                let mut links = self.links.borrow_mut();
+                if !links.iter().any(|l| l.type_id == id && l.from == *from && l.to == *to) {
+                    links.push(Named {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        type_id: id,
+                        from: from.clone(),
+                        to: to.clone(),
+                        created_by: "user".into(),
+                    });
+                }
+            }
+            Ok(())
+        })();
+        Box::pin(async move { result })
+    }
+
+    fn unlink(&self, link: &str) -> Job<()> {
+        self.links.borrow_mut().retain(|l| l.id != link);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+// ---- pure rules, tested without a window -----------------------------
+
+/// The items a typed list names: each by id or by exact name (any case).
+pub(super) fn resolve_targets(items: &[Item], text: &str, from: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split(',').map(str::trim).filter(|word| !word.is_empty()) {
+        let found: Vec<&Item> = match items.iter().find(|item| item.id.as_ref() == word) {
+            Some(item) => vec![item],
+            None => items.iter().filter(|item| item.name.eq_ignore_ascii_case(word)).collect(),
+        };
+        match found.as_slice() {
+            [] => return Err(format!("No item is named {word}. Type part of a name to see matches, or an item's id.")),
+            [item] => {
+                if item.id.as_ref() == from {
+                    return Err("An item cannot be linked to itself.".into());
+                }
+                if !out.iter().any(|held| held == item.id.as_ref()) {
+                    out.push(item.id.to_string());
+                }
+            }
+            many => {
+                return Err(format!(
+                    "{} items are named {word}; use the id of one: {}.",
+                    many.len(),
+                    many.iter().map(|item| item.id.as_ref()).collect::<Vec<_>>().join(", ")
+                ));
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err("Name at least one item to link to.".into());
+    }
+    Ok(out)
+}
+
+/// What the form asks for, or why it cannot be asked.
+pub(super) fn plan_link(
+    taxonomy: &Taxonomy,
+    items: &[Item],
+    from: &str,
+    label: &str,
+    reverse: &str,
+    blocks: bool,
+    targets: &str,
+) -> Result<LinkRequest, String> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err("Name the relationship, such as Exercised by.".into());
+    }
+    let targets = resolve_targets(items, targets, from)?;
+    let define = match taxonomy.links.type_named(label) {
+        Some(_) => None,
+        None => {
+            if reverse.trim().is_empty() {
+                return Err(format!(
+                    "{label} is a new relationship. Give its reverse label (the same words if it reads the same both ways)."
+                ));
+            }
+            Some(Definition { reverse: reverse.trim().to_string(), blocks })
+        }
+    };
+    Ok(LinkRequest { from: from.to_string(), label: label.to_string(), define, targets })
+}
+
+/// `25m`, `2h`, `3d`: how long before `now` something was (the mockup's Activity).
+pub(super) fn ago(at_ms: i64, now_ms: i64) -> String {
+    let seconds = ((now_ms - at_ms) / 1000).max(0);
+    match seconds {
+        0..=59 => "now".to_string(),
+        60..=3599 => format!("{}m", seconds / 60),
+        3600..=86_399 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86_400),
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+// ---- views ------------------------------------------------------------
+
+pub(super) fn label(text_: &str) -> View {
+    text(text_.to_uppercase()).text_size(10.).font_weight(500).text_color(tok::TEXT_TERTIARY).mt(10.).mb(2.)
+}
+
+pub(super) fn pair(name: &str, value: View) -> View {
+    row()
+        .w_full()
+        .gap(8.)
+        .items_start()
+        .min_h(22.)
+        .child(text(name.to_string()).w(96.).shrink_0().text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
+        .child(value.grow().min_w(0.))
+}
+
+fn chip(label: String) -> View {
+    text(label).px(6.).h(18.).rounded(4.).bg(tok::HOVER).text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_SECONDARY)
+}
+
+fn link_button(id: String, label_: &str, accessible: String) -> View {
+    button()
+        .id(id)
+        .accessible_label(accessible)
+        .p(0.)
+        .min_h(0.)
+        .h(18.)
+        .justify_start()
+        .bg(rgba(0))
+        .hover(|style| style.bg(rgba(0)))
+        .child(text(label_.to_string()).text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT))
+}
+
+fn field_input(label_: &'static str, value: Signal<String>, id: String, accent: bool) -> View {
+    text_input(label_, value)
+        .id(id)
+        .w_full()
+        .h(28.)
+        .px(8.)
+        .border(1.)
+        .border_color(if accent { tok::ACCENT } else { tok::BORDER })
+        .rounded(5.)
+}
+
+fn error_line(slot: Slot, extras: &Rc<Extras>) -> View {
+    let error = extras.error.clone();
+    switch_or_none(
+        move || error.get(),
+        move |message, _| {
+            (!message.is_empty()).then(|| {
+                text(message)
+                    .id(slot.id("inspector-error"))
+                    .w_full()
+                    .text_wrap(true)
+                    .text_size(crate::theme::TEXT_SM)
+                    .text_color(tok::DANGER)
+            })
+        },
+    )
+}
+
+/// What changes in the sections that follow when the data or what was loaded
+/// changes: the version, and which item list is current.
+fn stamp(saved: &Rc<SavedCollection>) -> impl FnMut() -> (u64, usize) + use<> {
+    let (extras, items) = (saved.extras.clone(), saved.items.clone());
+    move || (extras.version.get(), items.with(|items| Rc::as_ptr(items) as *const u8 as usize))
+}
+
+/// Fields (not tags), computed from what is loaded now.
+pub(super) fn fields(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+    let (view, extras) = (saved.clone(), saved.extras.clone());
+    let mut key = stamp(saved);
+    switch(
+        move || key(),
+        move |_, _| {
+            let facts = extras.facts(&view, &item);
+            let mut out = column().w_full().gap(2.);
+            for (name, value) in facts.fields.into_iter().filter(|(name, _)| *name != "Tags") {
+                out = out.child(pair(
+                    name,
+                    text(value).id(slot.id(&format!("field-{}", name.to_lowercase().replace(' ', "-")))).text_wrap(true).text_size(crate::theme::TEXT_SM),
+                ));
+            }
+            out
+        },
+    )
+}
+
+/// The Tags row: chips and Edit, or the editor with its preview.
+pub(super) fn tags_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+    let extras = saved.extras.clone();
+    let editing = extras.editing_tags.clone();
+    let item_id = item.id.to_string();
+    let (view, ex, current) = (saved.clone(), extras.clone(), item.clone());
+    let key_view = saved.clone();
+    switch(
+        move || (editing.get().as_deref() == Some(item_id.as_str()), key_view.items.with(|items| {
+            items.iter().find(|held| held.id == current.id).map(|held| held.tags.join(", ")).unwrap_or_default()
+        })),
+        move |(open, tags_now), _| {
+            let id = item.id.to_string();
+            if !open {
+                let mut chips = row().flex_wrap().gap(4.).items_center();
+                for tag in tags_now.split(", ").filter(|tag| !tag.is_empty()) {
+                    chips = chips.child(chip(tag.to_string()));
+                }
+                let (start, now) = (ex.clone(), item.clone());
+                if ex.editable(&item) {
+                    chips = chips.child(
+                        link_button(slot.id("tags-edit"), "Edit", "Edit tags (E)".into()).on_click(move || start.edit_tags(&now)),
+                    );
+                }
+                return pair("Tags", chips);
+            }
+            tag_editor(slot, &view, &ex, &item, &id)
+        },
+    )
+}
+
+fn tag_editor(slot: Slot, saved: &Rc<SavedCollection>, extras: &Rc<Extras>, item: &Item, id: &str) -> View {
+    let preview = {
+        let (key_saved, key_extras, text_, id) = (saved.clone(), extras.clone(), extras.tags_text.clone(), id.to_string());
+        switch(
+            move || (text_.get(), key_extras.taxonomy.get().effects.len(), key_saved.items.with(|i| i.len())),
+            {
+                let (saved, extras, id) = (saved.clone(), extras.clone(), id.clone());
+                move |(typed, _, _): (String, usize, usize), _| {
+                    let items = saved.items.get();
+                    let effects = extras.taxonomy.get().effects.clone();
+                    let changes = tags::preview(&items, &effects, &[(id.as_str().into(), tags::parse(&typed))]);
+                    let mut out = column().w_full().gap(2.);
+                    if changes.is_empty() {
+                        return out.child(
+                            text("These tags change no obligations.")
+                                .id(slot.id("tags-preview-none"))
+                                .text_size(crate::theme::TEXT_XS)
+                                .text_color(tok::TEXT_TERTIARY),
+                        );
+                    }
+                    for (n, change) in changes.iter().flat_map(|c| c.changes.iter().map(move |ch| (c, ch))).enumerate() {
+                        let (item_change, change) = change;
+                        out = out.child(
+                            text(format!(
+                                "{} {}  {}  (tag {})",
+                                if change.added { "Adds" } else { "Removes" },
+                                change.text,
+                                change.id,
+                                change.tag
+                            ))
+                            .id(slot.id(&format!("tags-preview-{n}")))
+                            .w_full()
+                            .text_wrap(true)
+                            .text_size(crate::theme::TEXT_SM)
+                            .text_color(if change.added { tok::TEXT_PRIMARY } else { tok::TEXT_SECONDARY }),
+                        );
+                        if !item_change.reaches.is_empty() && n == 0 {
+                            out = out.child(
+                                text(format!(
+                                    "Reaches {} task{} that exercise it.",
+                                    item_change.reaches.len(),
+                                    if item_change.reaches.len() == 1 { "" } else { "s" }
+                                ))
+                                .id(slot.id("tags-preview-reaches"))
+                                .text_size(crate::theme::TEXT_XS)
+                                .text_color(tok::TEXT_TERTIARY),
+                            );
+                        }
+                    }
+                    out
+                }
+            },
+        )
+    };
+    let (apply, cancel, keys) = (extras.clone(), extras.clone(), extras.clone());
+    let (apply_saved, keys_saved) = (saved.clone(), saved.clone());
+    let (apply_id, keys_id) = (id.to_string(), id.to_string());
+    let _ = item;
+    column()
+        .id(slot.id("tags-editor"))
+        .w_full()
+        .gap(4.)
+        .on_event(move |event| {
+            if event.phase == EventPhase::Bubble {
+                return;
+            }
+            let InputEvent::KeyDown { key, modifiers, .. } = &event.event else { return };
+            if modifiers.meta || modifiers.control || modifiers.alt {
+                return;
+            }
+            match key {
+                Key::Enter => keys.apply_tags(&keys_saved, &keys_id),
+                Key::Escape => {
+                    keys.editing_tags.set(None);
+                    keys.error.set(String::new());
+                }
+                _ => return,
+            }
+            event.prevent_default();
+        })
+        .child(label("Tags"))
+        .child(
+            text_input("Tags, separated by commas", extras.tags_text.clone())
+                .id(slot.id("tags-input"))
+                .w_full()
+                .h(28.)
+                .px(8.)
+                .border(1.)
+                .border_color(tok::ACCENT)
+                .rounded(5.)
+                .on_mount(|node| {
+                    node.focus();
+                }),
+        )
+        .child(preview)
+        .child(error_line(slot, extras))
+        .child(
+            row()
+                .gap(6.)
+                .child(control("Apply").id(slot.id("tags-apply")).on_click(move || apply.apply_tags(&apply_saved, &apply_id)))
+                .child(control("Cancel").id(slot.id("tags-cancel")).on_click(move || {
+                    cancel.editing_tags.set(None);
+                    cancel.error.set(String::new());
+                })),
+        )
+}
+
+/// The relationships (both directions), each followable.
+pub(super) fn links_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+    let (view, extras) = (saved.clone(), saved.extras.clone());
+    let mut key = stamp(saved);
+    switch(
+        move || key(),
+        move |_, _| {
+            let facts = extras.facts(&view, &item);
+            let mut out = column().w_full().gap(2.);
+            let mut previous = String::new();
+            for link in facts.links {
+                let shown = if link.label == previous { "" } else { link.label.as_str() };
+                previous = link.label.clone();
+                let open = view.clone();
+                let target = link.target.clone();
+                let mut line = row().w_full().gap(6.).items_center().child(
+                    link_button(
+                        slot.id(&format!("link-{}", link.target)),
+                        &link.name,
+                        format!("{} {}", link.label, link.name),
+                    )
+                    .on_click(move || open.select(slot, &target)),
+                );
+                if let Some(blocking) = &link.blocking {
+                    line = line.child(
+                        text(blocking.clone())
+                            .id(slot.id(&format!("link-{}-blocking", link.target)))
+                            .text_size(crate::theme::TEXT_XS)
+                            .text_color(tok::TEXT_TERTIARY),
+                    );
+                }
+                if link.by_agent {
+                    line = line.child(text("by an agent").text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY));
+                }
+                if let Some(stored) = link.stored.clone() {
+                    let remove = extras.clone();
+                    line = line.child(
+                        button()
+                            .id(slot.id(&format!("unlink-{stored}")))
+                            .accessible_label(format!("Remove the link {} {}", link.label, link.name))
+                            .p(0.)
+                            .h(18.)
+                            .px(4.)
+                            .bg(rgba(0))
+                            .hover(|style| style.bg(tok::HOVER))
+                            .child(text("Remove").text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY))
+                            .on_click(move || remove.unlink(&stored)),
+                    );
+                }
+                out = out.child(pair(shown, line));
+            }
+            out
+        },
+    )
+}
+
+/// `Link…` and the form behind it: the relationship (an existing type, or a
+/// new one with its reverse label), and the items to link to.
+pub(super) fn link_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+    let extras = saved.extras.clone();
+    let linking = extras.linking.clone();
+    let from = item.id.to_string();
+    let (view, ex) = (saved.clone(), extras.clone());
+    switch(
+        move || linking.get().as_deref() == Some(from.as_str()),
+        move |open, _| {
+            if !open {
+                if !ex.editable(&item) {
+                    return column().w_full();
+                }
+                let start = ex.clone();
+                let target = item.clone();
+                return pair(
+                    "",
+                    link_button(slot.id("link-start"), "Link…", "Link to other items (L)".into()).on_click(move || start.start_link(&target)),
+                );
+            }
+            link_form(slot, &view, &ex, &item)
+        },
+    )
+}
+
+#[derive(Clone, PartialEq)]
+enum Reading {
+    Empty,
+    Known(String),
+    New,
+}
+
+fn link_form(slot: Slot, saved: &Rc<SavedCollection>, extras: &Rc<Extras>, item: &Item) -> View {
+    let from = item.id.to_string();
+    let status = {
+        let (extras, label_text) = (extras.clone(), extras.link_label.clone());
+        let (extras_for_key, label_for_key) = (extras.clone(), label_text.clone());
+        switch(
+            move || {
+                let typed = label_for_key.get();
+                let taxonomy = extras_for_key.taxonomy.get();
+                match (typed.trim().is_empty(), taxonomy.links.type_named(&typed)) {
+                    (true, _) => Reading::Empty,
+                    (false, Some((kind, End::From))) => Reading::Known(format!("{} / {}", kind.name, kind.reverse_name)),
+                    (false, Some((kind, End::To))) => Reading::Known(format!("{} / {}", kind.reverse_name, kind.name)),
+                    (false, None) => Reading::New,
+                }
+            },
+            {
+                let extras = extras.clone();
+                move |reading, _| match reading {
+                    Reading::Empty => text(format!(
+                        "Existing: {}",
+                        extras.taxonomy.get().links.types.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(", ")
+                    ))
+                    .id(slot.id("link-types"))
+                    .w_full()
+                    .text_wrap(true)
+                    .text_size(crate::theme::TEXT_XS)
+                    .text_color(tok::TEXT_TERTIARY),
+                    Reading::Known(both) => text(both)
+                        .id(slot.id("link-known"))
+                        .text_size(crate::theme::TEXT_XS)
+                        .text_color(tok::TEXT_TERTIARY),
+                    Reading::New => {
+                        let blocks = extras.link_blocks.clone();
+                        let toggle = blocks.clone();
+                        column()
+                            .w_full()
+                            .gap(4.)
+                            .child(
+                                text("A new relationship. What does the other item call it?")
+                                    .id(slot.id("link-new"))
+                                    .text_size(crate::theme::TEXT_XS)
+                                    .text_color(tok::TEXT_TERTIARY),
+                            )
+                            .child(field_input("Reverse label", extras.link_reverse.clone(), slot.id("link-reverse"), false))
+                            .child(
+                                control("")
+                                    .id(slot.id("link-blocks"))
+                                    .accessible_label("Blocks until the targets are done")
+                                    .child(switch(
+                                        move || blocks.get(),
+                                        |on, _| {
+                                            text(if on { "Blocks until the targets are done: on" } else { "Blocks until the targets are done: off" })
+                                                .text_size(crate::theme::TEXT_SM)
+                                        },
+                                    ))
+                                    .on_click(move || {
+                                        toggle.update(|on| *on = !*on);
+                                    }),
+                            )
+                    }
+                }
+            },
+        )
+    };
+    let matches = {
+        let (saved, typed) = (saved.clone(), extras.link_targets.clone());
+        let (saved_key, typed_key) = (saved.clone(), typed.clone());
+        let me = item.id.to_string();
+        let extras = extras.clone();
+        switch(
+            move || (typed_key.get(), saved_key.items.with(|i| i.len())),
+            move |(typed, _), _| {
+                let word = typed.rsplit(',').next().unwrap_or("").trim().to_lowercase();
+                let mut out = row().flex_wrap().gap(4.);
+                if word.is_empty() {
+                    return out;
+                }
+                let items = saved.items.get();
+                for found in items.iter().filter(|held| held.id.as_ref() != me && held.name.to_lowercase().contains(&word)).take(5) {
+                    let (pick, name, typed_now) = (extras.clone(), found.name.to_string(), typed.clone());
+                    out = out.child(
+                        button()
+                            .id(slot.id(&format!("link-pick-{}", found.id)))
+                            .accessible_label(format!("Link to {}", found.name))
+                            .h(20.)
+                            .px(6.)
+                            .rounded(4.)
+                            .bg(tok::HOVER)
+                            .child(text(found.name.to_string()).text_size(crate::theme::TEXT_XS))
+                            .on_click(move || {
+                                let kept: Vec<&str> = typed_now.split(',').map(str::trim).collect();
+                                let mut kept: Vec<String> = kept[..kept.len() - 1].iter().map(|s| s.to_string()).collect();
+                                kept.push(name.clone());
+                                pick.link_targets.set(kept.join(", "));
+                            }),
+                    );
+                }
+                out
+            },
+        )
+    };
+    let (submit, cancel, keys) = (extras.clone(), extras.clone(), extras.clone());
+    let (submit_saved, keys_saved) = (saved.clone(), saved.clone());
+    let (submit_from, keys_from) = (from.clone(), from);
+    column()
+        .id(slot.id("link-form"))
+        .w_full()
+        .gap(4.)
+        .on_event(move |event| {
+            if event.phase == EventPhase::Bubble {
+                return;
+            }
+            let InputEvent::KeyDown { key, modifiers, .. } = &event.event else { return };
+            if modifiers.meta || modifiers.control || modifiers.alt {
+                return;
+            }
+            match key {
+                Key::Enter => keys.submit_link(&keys_saved, &keys_from),
+                Key::Escape => {
+                    keys.linking.set(None);
+                    keys.error.set(String::new());
+                }
+                _ => return,
+            }
+            event.prevent_default();
+        })
+        .child(label("Link"))
+        .child(
+            field_input("Relationship, such as Exercised by", extras.link_label.clone(), slot.id("link-label"), true)
+                .on_mount(|node| {
+                    node.focus();
+                }),
+        )
+        .child(status)
+        .child(field_input("Link to: item names or ids, separated by commas", extras.link_targets.clone(), slot.id("link-targets"), false))
+        .child(matches)
+        .child(error_line(slot, extras))
+        .child(
+            row()
+                .gap(6.)
+                .child(control("Link").id(slot.id("link-apply")).on_click(move || submit.submit_link(&submit_saved, &submit_from)))
+                .child(control("Cancel").id(slot.id("link-cancel")).on_click(move || {
+                    cancel.linking.set(None);
+                    cancel.error.set(String::new());
+                })),
+        )
+}
+
+pub(super) fn obligations_section(_slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+    let (view, extras) = (saved.clone(), saved.extras.clone());
+    let mut key = stamp(saved);
+    switch(
+        move || key(),
+        move |_, _| {
+            let facts = extras.facts(&view, &item);
+            let mut body = column().w_full().gap(2.);
+            if facts.obligations.is_empty() {
+                return body;
+            }
+            body = body.child(label("Effective obligations"));
+            for obligation in facts.obligations {
+                let mut sources = row().flex_wrap().gap(4.);
+                for source in &obligation.sources {
+                    sources = sources.child(chip(source.clone()));
+                }
+                body = body.child(
+                    row()
+                        .w_full()
+                        .gap(8.)
+                        .py(3.)
+                        .items_start()
+                        .child(div().pt(2.).text_color(tok::TEXT_TERTIARY).child(crate::icons::icon("shield-check", 13.)))
+                        .child(
+                            column()
+                                .grow()
+                                .min_w(0.)
+                                .gap(3.)
+                                .child(
+                                    text(format!("{}  {}", obligation.text, obligation.id))
+                                        .w_full()
+                                        .text_wrap(true)
+                                        .text_size(crate::theme::TEXT_SM),
+                                )
+                                .child(sources),
+                        ),
+                );
+            }
+            body
+        },
+    )
+}
+
+/// The item's own changes over time, newest first.
+pub(super) fn activity_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+    let (view, extras) = (saved.clone(), saved.extras.clone());
+    let mut key = stamp(saved);
+    switch(
+        move || key(),
+        move |_, _| {
+            let facts = extras.facts(&view, &item);
+            let mut body = column().w_full().gap(2.);
+            if facts.activity.is_empty() {
+                return body;
+            }
+            body = body.child(label("Activity"));
+            let now = now_ms();
+            for (n, (at, what, failed)) in facts.activity.into_iter().enumerate() {
+                body = body.child(
+                    row()
+                        .id(slot.id(&format!("activity-{n}")))
+                        .w_full()
+                        .gap(8.)
+                        .child(
+                            text(what)
+                                .grow()
+                                .min_w(0.)
+                                .text_wrap(true)
+                                .text_size(crate::theme::TEXT_SM)
+                                .text_color(if failed { tok::DANGER } else { tok::TEXT_SECONDARY }),
+                        )
+                        .child(text(ago(at, now)).shrink_0().text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY)),
+                );
+            }
+            body
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collection::model;
+    use tod_core::collection::links::{Effect, RelationshipType};
+
+    fn taxonomy() -> Taxonomy {
+        Taxonomy {
+            links: Links::build(
+                vec![RelationshipType {
+                    id: uuid::Uuid::new_v4(),
+                    name: "Exercised by".into(),
+                    reverse_name: "Exercises".into(),
+                    effect: Effect::None,
+                    from_kinds: vec![],
+                    to_kinds: vec![],
+                }],
+                &[],
+            ),
+            effects: vec![],
+        }
+    }
+
+    #[test]
+    fn targets_resolve_by_name_or_id_and_refuse_what_is_unclear() {
+        let items = model::items();
+        let ids = resolve_targets(&items, "verify-keyboard, Test paging through a collection", "collection-panel").unwrap();
+        assert_eq!(ids, ["verify-keyboard", "test-pages"]);
+        assert!(resolve_targets(&items, "nothing like it", "x").unwrap_err().contains("No item is named"));
+        assert!(resolve_targets(&items, "verify-keyboard", "verify-keyboard").unwrap_err().contains("itself"));
+        assert!(resolve_targets(&items, " , ", "x").unwrap_err().contains("at least one"));
+    }
+
+    #[test]
+    fn a_known_label_links_either_way_and_an_unknown_one_must_be_defined() {
+        let items = model::items();
+        let taxonomy = taxonomy();
+        let known = plan_link(&taxonomy, &items, "collection-panel", "exercises", "", false, "verify-keyboard").unwrap();
+        assert_eq!(known.define, None);
+        let error = plan_link(&taxonomy, &items, "collection-panel", "Shares interaction with", "", false, "verify-keyboard").unwrap_err();
+        assert!(error.contains("reverse label"), "{error}");
+        let new = plan_link(&taxonomy, &items, "collection-panel", "Shares interaction with", "Shares interaction with", true, "verify-keyboard, test-pages").unwrap();
+        assert_eq!(new.define, Some(Definition { reverse: "Shares interaction with".into(), blocks: true }));
+        assert_eq!(new.targets.len(), 2);
+    }
+
+    #[test]
+    fn ago_reads_as_the_mockup_does() {
+        assert_eq!(ago(0, 30_000), "now");
+        assert_eq!(ago(0, 25 * 60_000), "25m");
+        assert_eq!(ago(0, 2 * 3_600_000 + 5), "2h");
+        assert_eq!(ago(0, 3 * 86_400_000), "3d");
+    }
+}

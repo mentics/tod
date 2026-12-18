@@ -95,13 +95,12 @@ pub(super) fn queue(
     skipped: &BTreeSet<Arc<str>>,
     resolved: &BTreeSet<Arc<str>>,
 ) -> Queue {
-    let items = saved.items.get();
     let decisions = saved.decisions.get();
     let every = model::Config { id: String::new(), name: String::new(), chips: Vec::new() };
     let config = source.unwrap_or(&every).clone();
     let mut seen = BTreeSet::new();
     let mut out = Queue::default();
-    for row in model::rows(&items, &config, &BTreeSet::new()) {
+    for row in saved.rows(&config, &BTreeSet::new()) {
         let Some(item) = row.item else { continue };
         if !seen.insert(item.id.clone()) {
             continue;

@@ -2,21 +2,31 @@
 //! its fields, relationships in both directions, and its effective obligations
 //! with where each comes from. Pure, so the rules are tested without a window.
 
-use super::model::Item;
+use super::{
+    inspect_more::Taxonomy,
+    model::Item,
+};
+use tod_core::collection::{detail::Detail, tags};
 
-/// A constraint a tag brings to the items that carry it (`REQ-TAG-01`).
-const TAG_EFFECTS: &[(&str, &str, &str)] = &[(
-    "Keyboard-first",
-    "CON-KEYBOARD-01",
-    "Operate every component by keyboard",
-)];
+/// What the inspector knows beyond the item list: the typed links, what each
+/// tag carries, and the item's recorded history (loaded on demand).
+pub struct Context<'a> {
+    pub taxonomy: &'a Taxonomy,
+    pub detail: Option<&'a Detail>,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Link {
     /// How the inspected item relates to the target, e.g. `Exercised by`.
-    pub label: &'static str,
+    pub label: String,
     pub target: String,
     pub name: String,
+    /// The stored link's id; none for the parent/child links the outline gives.
+    pub stored: Option<String>,
+    /// Who made it, for a stored link an agent made.
+    pub by_agent: bool,
+    /// For a link whose type blocks: whether the target is resolved.
+    pub blocking: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -32,9 +42,11 @@ pub struct Facts {
     pub fields: Vec<(&'static str, String)>,
     pub links: Vec<Link>,
     pub obligations: Vec<Obligation>,
+    /// Newest first: `(when in ms, what, failed)`.
+    pub activity: Vec<(i64, String, bool)>,
 }
 
-pub fn facts(item: &Item, items: &[Item]) -> Facts {
+pub fn facts(item: &Item, items: &[Item], ctx: &Context<'_>) -> Facts {
     let mut fields = vec![("Kind", item.kind.to_string())];
     if !item.status.is_empty() {
         fields.push(("Status", item.status.to_string()));
@@ -42,20 +54,37 @@ pub fn facts(item: &Item, items: &[Item]) -> Facts {
     if !item.phase.is_empty() {
         fields.push(("Phase", item.phase.to_string()));
     }
-    if let Some(cost) = item.cost {
-        fields.push(("Agent cost", format!("${cost}")));
+    // The store's own figure when it was loaded (cents, `+` when a turn could
+    // not be priced); else the list's whole dollars. None when nothing was recorded.
+    if let Some(cost) = ctx.detail.and_then(|detail| detail.cost.clone()).or_else(|| item.cost.map(|cost| format!("${cost}"))) {
+        fields.push(("Agent cost", cost));
     }
     if !item.tags.is_empty() {
         fields.push(("Tags", item.tags.join(", ")));
     }
-    Facts { fields, links: links(item, items), obligations: obligations(item, items) }
+    Facts {
+        fields,
+        links: links(item, items, ctx),
+        obligations: obligations(item, items, ctx.taxonomy),
+        activity: ctx
+            .detail
+            .map(|detail| detail.activity.iter().map(|line| (line.at_ms, line.text.clone(), line.failed)).collect())
+            .unwrap_or_default(),
+    }
 }
 
-fn link(label: &'static str, other: &Item) -> Link {
-    Link { label, target: other.id.to_string(), name: other.name.to_string() }
+fn link(label: &str, other: &Item) -> Link {
+    Link {
+        label: label.to_string(),
+        target: other.id.to_string(),
+        name: other.name.to_string(),
+        stored: None,
+        by_agent: false,
+        blocking: None,
+    }
 }
 
-fn links(item: &Item, items: &[Item]) -> Vec<Link> {
+fn links(item: &Item, items: &[Item], ctx: &Context<'_>) -> Vec<Link> {
     let mut out = Vec::new();
     if let Some(parent) = item.parent.as_ref().and_then(|id| items.iter().find(|other| other.id == *id)) {
         out.push(link(
@@ -77,10 +106,25 @@ fn links(item: &Item, items: &[Item]) -> Vec<Link> {
             child,
         ));
     }
+    // The typed links the user (or an agent) made, read from either end.
+    for edge in ctx.taxonomy.links.edges(&item.id) {
+        let Some(other) = items.iter().find(|other| other.id == edge.other) else { continue };
+        let mut shown = link(&edge.label, other);
+        shown.stored = Some(edge.link.to_string());
+        shown.by_agent = edge.created_by.starts_with("agent") || edge.created_by.starts_with("conversation");
+        if edge.blocks {
+            shown.blocking = Some(if other.status == "Done" {
+                format!("resolved ({})", other.status)
+            } else {
+                format!("blocks until done ({})", if other.status.is_empty() { "no status" } else { other.status })
+            });
+        }
+        out.push(shown);
+    }
     out
 }
 
-fn obligations(item: &Item, items: &[Item]) -> Vec<Obligation> {
+fn obligations(item: &Item, items: &[Item], taxonomy: &Taxonomy) -> Vec<Obligation> {
     let mut out: Vec<Obligation> = Vec::new();
     let mut add = |id: &str, text: &str, source: String| match out.iter_mut().find(|held| held.id == id) {
         Some(held) => {
@@ -96,18 +140,14 @@ fn obligations(item: &Item, items: &[Item]) -> Vec<Obligation> {
     for owned in items.iter().filter(|other| other.parent.as_ref() == Some(&item.id) && other.kind == "Requirement") {
         add(&owned.id, &owned.name, "Owned directly".into());
     }
-    for tag in item.tags.iter() {
-        for (name, id, text) in TAG_EFFECTS {
-            if tag == name {
-                add(id, text, format!("Tag {tag}"));
-            }
-        }
+    for carried in tags::carried(&taxonomy.effects, &item.tags, item.kind) {
+        add(&carried.id, &carried.text, format!("Tag {}", carried.tag));
     }
     // Work receives the obligations of the product item it exercises.
     if item.kind == "Task"
         && let Some(component) = item.parent.as_ref().and_then(|id| items.iter().find(|other| other.id == *id))
     {
-        for inherited in obligations(component, items) {
+        for inherited in obligations(component, items, taxonomy) {
             for source in inherited.sources {
                 add(&inherited.id, &inherited.text, format!("{source} on {}", component.name));
             }
@@ -132,6 +172,21 @@ mod tests {
         items
     }
 
+    fn ctx() -> Context<'static> {
+        // Leaked: a test's context lives as long as the test binary.
+        let taxonomy: &'static Taxonomy = Box::leak(Box::new(Taxonomy {
+            links: Default::default(),
+            effects: vec![tod_core::collection::tags::TagEffect {
+                id: uuid::Uuid::new_v4(),
+                tag: "Keyboard-first".into(),
+                obligation_id: "CON-KEYBOARD-01".into(),
+                obligation_text: "Operate every component by keyboard".into(),
+                applies_to_kinds: vec![],
+            }],
+        }));
+        Context { taxonomy, detail: None }
+    }
+
     fn get<'a>(items: &'a [Item], id: &str) -> &'a Item {
         items.iter().find(|item| item.id.as_ref() == id).unwrap()
     }
@@ -139,17 +194,17 @@ mod tests {
     #[test]
     fn component_links_follow_both_directions() {
         let items = all();
-        let facts = facts(get(&items, "collection-panel"), &items);
+        let facts = facts(get(&items, "collection-panel"), &items, &ctx());
         assert!(facts.links.iter().any(|l| l.label == "Exercised by" && l.target == "verify-keyboard"));
         assert!(facts.links.iter().any(|l| l.label == "Owns" && l.target == "REQ-COLLECTION-01"));
-        let task = super::facts(get(&items, "verify-keyboard"), &items);
+        let task = super::facts(get(&items, "verify-keyboard"), &items, &ctx());
         assert!(task.links.iter().any(|l| l.label == "Exercises" && l.target == "collection-panel"));
     }
 
     #[test]
     fn a_tag_brings_its_constraint_with_the_tag_as_source() {
         let items = all();
-        let facts = facts(get(&items, "collection-panel"), &items);
+        let facts = facts(get(&items, "collection-panel"), &items, &ctx());
         let keyboard = facts.obligations.iter().find(|o| o.id == "CON-KEYBOARD-01").unwrap();
         assert_eq!(keyboard.sources, ["Tag Keyboard-first"]);
         let own = facts.obligations.iter().find(|o| o.id == "REQ-COLLECTION-01").unwrap();
@@ -159,7 +214,7 @@ mod tests {
     #[test]
     fn work_receives_the_product_items_obligations_once_each() {
         let items = all();
-        let facts = facts(get(&items, "verify-keyboard"), &items);
+        let facts = facts(get(&items, "verify-keyboard"), &items, &ctx());
         let keyboard: Vec<_> = facts.obligations.iter().filter(|o| o.id == "CON-KEYBOARD-01").collect();
         assert_eq!(keyboard.len(), 1);
         assert_eq!(keyboard[0].sources, ["Tag Keyboard-first on Collection panel"]);
@@ -170,16 +225,62 @@ mod tests {
         let mut items = all();
         // The requirement owned directly is also named by a tag effect.
         items.push(Item { id: "CON-KEYBOARD-01".into(), kind: "Requirement", parent: Some("collection-panel".into()), ..get(&items, "REQ-COLLECTION-01").clone() });
-        let facts = facts(get(&items, "collection-panel"), &items);
+        let facts = facts(get(&items, "collection-panel"), &items, &ctx());
         let keyboard: Vec<_> = facts.obligations.iter().filter(|o| o.id == "CON-KEYBOARD-01").collect();
         assert_eq!(keyboard.len(), 1);
         assert_eq!(keyboard[0].sources, ["Owned directly", "Tag Keyboard-first"]);
     }
 
     #[test]
+    fn a_stored_link_shows_from_both_ends_and_a_blocking_one_says_why() {
+        use tod_core::collection::links::{Effect, Link as Stored, Links, RelationshipType};
+        let items = all();
+        let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let mut items = items;
+        items.push(Item { id: a.to_string().into(), name: "A".into(), parent: None, status: "Active", ..get(&items, "verify-keyboard").clone() });
+        items.push(Item { id: b.to_string().into(), name: "B".into(), parent: None, status: "Working", ..get(&items, "verify-keyboard").clone() });
+        let blocked = RelationshipType {
+            id: uuid::Uuid::new_v4(),
+            name: "Blocked by".into(),
+            reverse_name: "Blocks".into(),
+            effect: Effect::Blocks,
+            from_kinds: vec![],
+            to_kinds: vec![],
+        };
+        let links = Links::build(
+            vec![blocked.clone()],
+            &[Stored { id: uuid::Uuid::new_v4(), type_id: blocked.id, from: a, to: b, created_by: "user".into(), created_at: 0 }],
+        );
+        let taxonomy = Taxonomy { links, effects: vec![] };
+        let ctx = Context { taxonomy: &taxonomy, detail: None };
+        let from = facts(get(&items, &a.to_string()), &items, &ctx);
+        let blocked_by = from.links.iter().find(|l| l.label == "Blocked by").unwrap();
+        assert_eq!(blocked_by.name, "B");
+        assert!(blocked_by.stored.is_some());
+        assert_eq!(blocked_by.blocking.as_deref(), Some("blocks until done (Working)"));
+        let to = facts(get(&items, &b.to_string()), &items, &ctx);
+        assert!(to.links.iter().any(|l| l.label == "Blocks" && l.name == "A" && l.blocking.is_none()));
+    }
+
+    #[test]
+    fn the_stores_cost_and_activity_are_shown_and_a_missing_cost_is_left_out() {
+        let items = all();
+        let detail = Detail {
+            cost: Some("$1.25+".into()),
+            activity: vec![tod_core::collection::detail::Line { at_ms: 5, text: "Moved from active to review".into(), failed: false }],
+        };
+        let ctx = Context { detail: Some(&detail), ..ctx() };
+        let shown = facts(get(&items, "check-focus"), &items, &ctx);
+        assert!(shown.fields.contains(&("Agent cost", "$1.25+".to_string())));
+        assert_eq!(shown.activity[0].1, "Moved from active to review");
+        let none = facts(get(&items, "collection-panel"), &items, &Context { detail: Some(&Detail::default()), ..self::ctx() });
+        assert!(none.fields.iter().all(|(label, _)| *label != "Agent cost"));
+    }
+
+    #[test]
     fn fields_skip_what_the_item_lacks() {
         let items = all();
-        let facts = facts(get(&items, "collection-panel"), &items);
+        let facts = facts(get(&items, "collection-panel"), &items, &ctx());
         assert!(facts.fields.iter().all(|(label, _)| *label != "Phase" && *label != "Agent cost"));
     }
 }

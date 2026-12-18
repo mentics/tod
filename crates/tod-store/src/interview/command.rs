@@ -333,6 +333,8 @@ pub enum InterviewCommand {
     Shepherd(crate::shepherd::Op),
     /// A write of the saved views and collections (`crate::saved_views`).
     SavedViews(crate::saved_views::Op),
+    /// A write of relationship types, links and tag effects (`crate::relationships`).
+    Relationships(crate::relationships::Op),
     /// Record an open code review finding on a node (`crate::review`).
     AddReviewFinding {
         node_id: Uuid,
@@ -1146,6 +1148,7 @@ pub fn execute(
         InterviewCommand::Lessons(op) => crate::lessons::run_op(conn, actor, op),
         InterviewCommand::Shepherd(op) => crate::shepherd::run_op(conn, actor, op),
         InterviewCommand::SavedViews(op) => crate::saved_views::run_op(conn, actor, op),
+        InterviewCommand::Relationships(op) => crate::relationships::run_op(conn, actor, op),
         InterviewCommand::DraftBrief { node_id, head, summary, diagram } => {
             let brief = crate::draft_briefs::record(conn, actor, *node_id, head, summary, diagram.as_ref())?;
             Ok(json!({ "id": brief.id.to_string(), "head": brief.head }))
