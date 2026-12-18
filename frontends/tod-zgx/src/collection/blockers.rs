@@ -44,43 +44,62 @@ pub(super) struct Blockers {
     error: Signal<String>,
     /// Drafts marked ready or sent back here: they leave the queue.
     resolved: Signal<BTreeSet<Arc<str>>>,
+    /// The answer being written in the user's own words (Enter on a decision).
+    own: Signal<bool>,
+    own_text: Signal<String>,
     watch: Rc<RefCell<Option<zgx::reactive::Effect>>>,
 }
 
 /// Whether the task waits on the user for its draft, not a decision.
 fn is_draft(saved: &SavedCollection, item: &Item) -> bool {
     item.status == READY_FOR_YOU
-        && !decision::for_item(&saved.decisions.get(), &item.id).iter().any(|d| d.answer.is_none())
+        && !decision::for_item(&saved.decisions.get(), &item.id).iter().any(|d| d.is_open())
+}
+
+/// The task's first decision waiting on the user.
+fn open_decision(saved: &SavedCollection, item: &str) -> Option<decision::Decision> {
+    decision::for_item(&saved.decisions.get(), item).into_iter().find(|d| d.is_open()).cloned()
+}
+
+/// The queue's three groups, in the order shown.
+#[derive(Default)]
+pub(super) struct Queue {
+    pub waiting: Vec<Item>,
+    /// Requests triage is still handling: an agent tries first.
+    pub trying: Vec<Item>,
+    pub later: Vec<Item>,
 }
 
 /// What waits on the user, in the collection's order: tasks with an
-/// unanswered decision, then ready drafts, then those skipped for now.
-pub(super) fn queue(
-    saved: &SavedCollection,
-    skipped: &BTreeSet<Arc<str>>,
-    resolved: &BTreeSet<Arc<str>>,
-) -> (Vec<Item>, Vec<Item>) {
+/// unanswered decision or a ready draft, then those an agent is trying first,
+/// then those skipped for now.
+pub(super) fn queue(saved: &SavedCollection, skipped: &BTreeSet<Arc<str>>, resolved: &BTreeSet<Arc<str>>) -> Queue {
     let items = saved.items.get();
     let decisions = saved.decisions.get();
     let config = saved.config.get();
     let mut seen = BTreeSet::new();
-    let (mut waiting, mut later) = (Vec::new(), Vec::new());
+    let mut out = Queue::default();
     for row in model::rows(&items, &config, &BTreeSet::new()) {
         let Some(item) = row.item else { continue };
         if !seen.insert(item.id.clone()) {
             continue;
         }
-        let asks = decision::for_item(&decisions, &item.id).iter().any(|d| d.answer.is_none());
-        if !asks && (item.status != READY_FOR_YOU || resolved.contains(item.id.as_ref())) {
+        let mine = decision::for_item(&decisions, &item.id);
+        let asks = mine.iter().any(|d| d.is_open());
+        let ready = item.status == READY_FOR_YOU && !resolved.contains(item.id.as_ref());
+        if !asks && !ready {
+            if mine.iter().any(|d| d.trying) {
+                out.trying.push(item);
+            }
             continue;
         }
         if skipped.contains(item.id.as_ref()) {
-            later.push(item);
+            out.later.push(item);
         } else {
-            waiting.push(item);
+            out.waiting.push(item);
         }
     }
-    (waiting, later)
+    out
 }
 
 impl Blockers {
@@ -106,6 +125,8 @@ impl Blockers {
             busy: runtime.signal(None),
             error: runtime.signal(String::new()),
             resolved: runtime.signal(BTreeSet::new()),
+            own: runtime.signal(false),
+            own_text: runtime.signal(String::new()),
             watch: Rc::default(),
         };
         // Read the draft under the cursor from GitHub when it changes.
@@ -271,11 +292,44 @@ impl Blockers {
         self.resolved.get()
     }
 
-    /// Every task in the order shown: waiting, then skipped.
+    /// Every task in the order shown: waiting, an agent trying first, skipped.
     fn all(&self) -> Vec<Item> {
-        let (mut waiting, later) = queue(&self.saved, &self.skipped.get(), &self.resolved.get());
+        let Queue { mut waiting, trying, later } = queue(&self.saved, &self.skipped.get(), &self.resolved.get());
+        waiting.extend(trying);
         waiting.extend(later);
         waiting
+    }
+
+    /// Enter on a decision: write an answer in the user's own words.
+    fn write_own(&self) -> bool {
+        let Some(item) = self.current() else { return false };
+        if open_decision(&self.saved, &item.id).is_none() {
+            return false;
+        }
+        self.own_text.set(String::new());
+        self.own.set(true);
+        true
+    }
+
+    /// Enter while writing: answer with those words.
+    pub(super) fn send_own(&self) {
+        let Some(item) = self.current() else { return };
+        let Some(open) = open_decision(&self.saved, &item.id) else { return };
+        let words = self.own_text.get();
+        if words.trim().is_empty() {
+            self.error.set("Write an answer first, or press Escape.".into());
+            return;
+        }
+        self.own.set(false);
+        self.error.set(String::new());
+        let at = self.all().iter().position(|i| i.id == item.id).unwrap_or(0);
+        self.cursor.set((None, at));
+        self.saved.give(&open.id, decision::Given::Text(words));
+    }
+
+    /// The smoke test's typing into the answer.
+    pub(super) fn set_own(&self, words: &str) {
+        self.own_text.set(words.into());
     }
 
     /// The task under the cursor: the one it was on, or, once that one is
@@ -323,8 +377,7 @@ impl Blockers {
     /// Answer the task's first open decision with option `index` (0-based).
     pub(super) fn answer(&self, index: usize) -> bool {
         let Some(item) = self.current() else { return false };
-        let all = self.saved.decisions.get();
-        let Some(open) = decision::for_item(&all, &item.id).into_iter().find(|d| d.answer.is_none()) else {
+        let Some(open) = open_decision(&self.saved, &item.id) else {
             return false;
         };
         if index >= open.options.len() {
@@ -338,7 +391,17 @@ impl Blockers {
     }
 
     fn key(&self, key: &Key) -> bool {
-        // While the note is written only Enter and Escape are the panel's.
+        // While an answer or a note is written only Enter and Escape are the panel's.
+        if self.own.get() {
+            match key {
+                Key::Enter => self.send_own(),
+                Key::Escape => {
+                    self.own.set(false);
+                }
+                _ => return false,
+            }
+            return true;
+        }
         if self.note.with(Option::is_some) {
             match key {
                 Key::Enter => self.send_back(),
@@ -363,19 +426,15 @@ impl Blockers {
         match key {
             Key::ArrowDown => self.step(1),
             Key::ArrowUp => self.step(-1),
+            Key::Enter => return self.write_own(),
             Key::Character(c) if c.eq_ignore_ascii_case("n") => self.skip(),
             Key::Character(c) if c.eq_ignore_ascii_case("d") => match (&self.discuss, self.current()) {
                 (Some(discuss), Some(item)) => discuss(&item.id),
                 _ => return false,
             },
             Key::Character(c) => {
-                let options = self.current().map_or(0, |item| {
-                    let all = self.saved.decisions.get();
-                    decision::for_item(&all, &item.id)
-                        .into_iter()
-                        .find(|d| d.answer.is_none())
-                        .map_or(0, |d| d.options.len())
-                });
+                let options =
+                    self.current().and_then(|item| open_decision(&self.saved, &item.id)).map_or(0, |d| d.options.len());
                 return decision::option_for_key(c, options).is_some_and(|index| self.answer(index));
             }
             _ => return false,
@@ -418,10 +477,11 @@ impl Blockers {
                     .border_color(tok::BORDER)
                     .child(switch(
                         move || {
-                            let (waiting, later) = queue(&list.saved, &list.skipped.get(), &list.resolved.get());
-                            (waiting, later, list.current().map(|item| item.id))
+                            let Queue { waiting, trying, later } =
+                                queue(&list.saved, &list.skipped.get(), &list.resolved.get());
+                            (waiting, trying, later, list.current().map(|item| item.id))
                         },
-                        move |(waiting, later, current), _| {
+                        move |(waiting, trying, later, current), _| {
                             let mut out = column().w_full().gap(2.).child(
                                 text(format!("Waiting for you · {}", waiting.len()))
                                     .text_size(crate::theme::TEXT_XS)
@@ -437,7 +497,13 @@ impl Blockers {
                             }
                             let row_of = |item: &Item| {
                                 let on = current.as_ref() == Some(&item.id);
-                                let reason = if item.status == READY_FOR_YOU { "Draft ready" } else { "Decision" };
+                                let reason = if trying.iter().any(|t| t.id == item.id) {
+                                    "An agent is trying"
+                                } else if item.status == READY_FOR_YOU {
+                                    "Draft ready"
+                                } else {
+                                    "Decision"
+                                };
                                 let mut line = column()
                                     .id(slot.id(&format!("blocker-{}", item.id)))
                                     .w_full()
@@ -453,6 +519,18 @@ impl Blockers {
                             };
                             for item in &waiting {
                                 out = out.child(row_of(item));
+                            }
+                            if !trying.is_empty() {
+                                out = out.child(
+                                    text(format!("An agent is trying first · {}", trying.len()))
+                                        .id(slot.id("blockers-trying"))
+                                        .text_size(crate::theme::TEXT_XS)
+                                        .text_color(tok::TEXT_TERTIARY)
+                                        .mt(8.),
+                                );
+                                for item in &trying {
+                                    out = out.child(row_of(item));
+                                }
                             }
                             if !later.is_empty() {
                                 out = out.child(
@@ -478,7 +556,7 @@ impl Blockers {
                                 read.current(),
                                 read.saved.decisions.get(),
                                 read.draft.get(),
-                                read.note.with(Option::is_some),
+                                (read.note.with(Option::is_some), read.own.get()),
                                 (read.reviewer.get(), read.priority.get(), read.busy.get(), read.error.get()),
                             )
                         }
@@ -503,6 +581,54 @@ impl Blockers {
             .child(text(item.id.to_string()).text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY));
         if let Some(card) = decision_card(slot, &self.saved, &item.id) {
             out = out.child(card);
+        }
+        let mine = decision::for_item(&self.saved.decisions.get(), &item.id).into_iter().cloned().collect::<Vec<_>>();
+        if !mine.iter().any(|d| d.is_open()) && mine.iter().any(|d| d.trying) {
+            out = out.child(
+                text("An agent is trying to clear this first. It comes to you only if it can't.")
+                    .id(slot.id("blocker-trying"))
+                    .text_size(crate::theme::TEXT_SM)
+                    .text_wrap(true)
+                    .text_color(tok::TEXT_SECONDARY),
+            );
+        }
+        if mine.iter().any(|d| d.is_open()) {
+            if self.own.get() {
+                out = out
+                    .child(
+                        text("Your answer, in your own words. Enter sends it, Escape cancels.")
+                            .text_size(crate::theme::TEXT_SM)
+                            .text_wrap(true),
+                    )
+                    .child(
+                        zgx::compose::prelude::text_input("Your answer", self.own_text.clone())
+                            .id(slot.id("blocker-own"))
+                            .w_full()
+                            .h(32.)
+                            .px(8.)
+                            .border(1.)
+                            .border_color(tok::ACCENT)
+                            .rounded(5.)
+                            .on_mount(|node| {
+                                node.focus();
+                            }),
+                    );
+            } else {
+                out = out.child(
+                    text("1–9 answers · Enter writes an answer in your own words")
+                        .text_size(crate::theme::TEXT_XS)
+                        .text_color(tok::TEXT_TERTIARY),
+                );
+            }
+            let error = self.error.get();
+            if !error.is_empty() && !is_draft(&self.saved, &item) {
+                out = out.child(
+                    text(error)
+                        .id(slot.id("blocker-message"))
+                        .text_size(crate::theme::TEXT_SM)
+                        .text_color(tok::DANGER),
+                );
+            }
         }
         if is_draft(&self.saved, &item) {
             out = out.child(self.draft_view());

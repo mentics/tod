@@ -89,7 +89,7 @@ const CONFIG_CHANGED: &str =
 
 /// Records a decision's answer in the data root, off the UI thread.
 pub(super) type Answerer =
-    Rc<dyn Fn(String, usize) -> tokio::task::JoinHandle<Result<(), String>>>;
+    Rc<dyn Fn(String, decision::Given) -> tokio::task::JoinHandle<Result<(), String>>>;
 
 struct SavedCollection {
     /// What each slot selected; inspectors show items from it by their links.
@@ -141,7 +141,7 @@ impl SavedCollection {
         }
         self.decisions.update(|current| {
             for kept in current.drain(..) {
-                if kept.answer.is_some() && !decisions.iter().any(|d| d.id == kept.id) {
+                if (kept.answer.is_some() || kept.text.is_some()) && !decisions.iter().any(|d| d.id == kept.id) {
                     decisions.push(kept);
                 }
             }
@@ -192,14 +192,30 @@ impl SavedCollection {
     /// Answer a decision with option `index` (0-based). Against a data root the answer
     /// is recorded first and shown only once recorded; a refusal is shown, not hidden.
     fn answer(self: &Rc<Self>, id: &str, index: usize) {
+        self.give(id, decision::Given::Option(index));
+    }
+
+    /// Answer a decision with an option or the user's own words. Against a data
+    /// root the answer is recorded first and shown only once recorded.
+    fn give(self: &Rc<Self>, id: &str, given: decision::Given) {
+        let apply = |all: &mut Vec<decision::Decision>, id: &str, given: &decision::Given| match given {
+            decision::Given::Option(index) => decision::set_answer(all, id, Some(*index)),
+            decision::Given::Text(text) => decision::set_text(all, id, Some(text)),
+        };
+        if let decision::Given::Text(text) = &given
+            && text.trim().is_empty()
+        {
+            self.decision_error.set("Write an answer first.".into());
+            return;
+        }
         let Some(answerer) = &self.answerer else {
             self.decisions.update(|all| {
-                decision::set_answer(all, id, Some(index)).expect("answer decision");
+                apply(all, id, &given).expect("answer decision");
             });
             return;
         };
         self.decision_error.set(String::new());
-        let handle = answerer(id.to_string(), index + 1);
+        let handle = answerer(id.to_string(), given.clone());
         let saved = self.clone();
         let id = id.to_string();
         self.tasks.spawn(async move {
@@ -209,7 +225,7 @@ impl SavedCollection {
             match result {
                 Ok(()) => {
                     saved.decisions.update(|all| {
-                        let _ = decision::set_answer(all, &id, Some(index));
+                        let _ = apply(all, &id, &given);
                     });
                 }
                 Err(error) => {
@@ -1908,16 +1924,44 @@ impl Panels {
         assert_eq!(panel.current().map(|item| item.id.to_string()).as_deref(), Some("check-focus"));
         let _ = queued;
         press(ui, Key::Character("n".into()));
-        let (waiting, later) = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
-        assert!(waiting.iter().all(|item| item.id.as_ref() != "check-focus"), "N skips it");
-        assert!(later.iter().any(|item| item.id.as_ref() == "check-focus"), "skipped for now");
+        let queued = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
+        assert!(queued.waiting.iter().all(|item| item.id.as_ref() != "check-focus"), "N skips it");
+        assert!(queued.later.iter().any(|item| item.id.as_ref() == "check-focus"), "skipped for now");
         press(ui, Key::ArrowDown);
         press(ui, Key::Character("2".into()));
         assert_eq!(self.saved.decisions.get()[0].answer, Some(1), "a number answers the decision");
-        let (waiting, later) = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
-        assert!(waiting.is_empty() && later.is_empty(), "an answered task leaves the queue");
+        let queued = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
+        assert!(queued.waiting.is_empty() && queued.later.is_empty(), "an answered task leaves the queue");
         assert!(view.find(&id("blockers-empty")).is_some());
         self.saved.decisions.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
+
+        // Enter writes an answer in the user's own words; an empty one is refused.
+        ui.prepare_frame();
+        press(ui, Key::ArrowUp);
+        press(ui, Key::Enter);
+        assert!(view.find(&id("blocker-own")).is_some(), "Enter opens the answer");
+        press(ui, Key::Enter);
+        assert!(view.find(&id("blocker-message")).is_some(), "an empty answer is refused");
+        panel.set_own("Cancel only the edit");
+        press(ui, Key::Enter);
+        assert_eq!(
+            self.saved.decisions.get()[0].answered_option(),
+            Some("Cancel only the edit"),
+            "the user's words answer it"
+        );
+        self.saved.decisions.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
+
+        // While triage handles it, the task is under "An agent is trying first"
+        // and number keys don't answer it.
+        self.saved.decisions.update(|all| all[0].trying = true);
+        ui.prepare_frame();
+        let queued = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
+        assert!(queued.waiting.is_empty() && queued.trying.len() == 1, "an agent is trying first");
+        assert!(view.find(&id("blockers-trying")).is_some());
+        press(ui, Key::ArrowUp);
+        press(ui, Key::Character("1".into()));
+        assert_eq!(self.saved.decisions.get()[0].answer, None, "a request triage holds is not answered here");
+        self.saved.decisions.update(|all| all[0].trying = false);
 
         // Drafts: R and P choose, 2 writes a note and Enter sends it back, 1
         // marks the other ready; each leaves the queue.
@@ -1936,7 +1980,10 @@ impl Panels {
                 .collect(),
         );
         ui.prepare_frame();
-        press(ui, Key::ArrowUp);
+        // The first draft: the other is then next under the cursor.
+        for _ in 0..3 {
+            press(ui, Key::ArrowUp);
+        }
         assert!(view.find(&id("draft-reviewer")).is_some(), "the draft's reviewer is shown");
         assert_eq!(panel.draft_choice().0.as_deref(), Some("reviewer"), "the first reviewer is chosen");
         press(ui, Key::Character("p".into()));
@@ -1954,8 +2001,8 @@ impl Panels {
         assert_eq!(log.len(), 2, "one draft sent back, one marked ready: {log:?}");
         assert!(log[0].starts_with("back ") && log[0].ends_with(" Split the paging test"), "{log:?}");
         assert!(log[1].starts_with("ready ") && log[1].ends_with(" reviewer "), "{log:?}");
-        let (waiting, _) = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
-        assert!(waiting.is_empty(), "both drafts left the queue");
+        let queued = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
+        assert!(queued.waiting.is_empty(), "both drafts left the queue");
         self.saved.items.set(before);
         self.draft_log.borrow_mut().clear();
     }

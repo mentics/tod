@@ -128,10 +128,15 @@ impl Backend {
                 }
             }
             let decisions = tod_store::decisions::DecisionRepo::new(conn)
-                .list_pending()?
+                .list_open()?
                 .into_iter()
-                .filter(|decision| decision.status == tod_store::decisions::DECISION_PENDING)
+                .filter(|decision| {
+                    decision.status == tod_store::decisions::DECISION_PENDING
+                        || decision.status == tod_store::decisions::DECISION_TRIAGE
+                })
                 .map(|decision| Decision {
+                    trying: decision.status == tod_store::decisions::DECISION_TRIAGE,
+                    text: None,
                     id: decision.id.to_string().into(),
                     item: decision.node_id.to_string().into(),
                     question: tod_core::request_brief::of(&decision)
@@ -220,7 +225,12 @@ impl Backend {
 
     /// Record the user's answer to a decision (`option` is 1-based, as the store has it).
     /// Goes through the daemon when one runs. Off the UI thread.
-    pub fn answer_decision(&self, id: String, option: usize) -> tokio::task::JoinHandle<Result<(), String>> {
+    /// Record the user's answer: an option (0-based) or their own words.
+    pub fn answer_decision(
+        &self,
+        id: String,
+        given: crate::collection::decision::Given,
+    ) -> tokio::task::JoinHandle<Result<(), String>> {
         let access = self.access.clone();
         self.runtime.spawn_blocking(move || {
             let record = || -> Result<(), Box<dyn std::error::Error>> {
@@ -231,7 +241,14 @@ impl Backend {
                 if !pending.is_some_and(|d| d.status == tod_store::decisions::DECISION_PENDING) {
                     return Err("This request is no longer waiting for an answer.".into());
                 }
-                tod_core::lifecycle::answer::record_decision_answer(fleet, id, Some(option), None)?;
+                match &given {
+                    crate::collection::decision::Given::Option(index) => {
+                        tod_core::lifecycle::answer::record_decision_answer(fleet, id, Some(index + 1), None)?
+                    }
+                    crate::collection::decision::Given::Text(text) => {
+                        tod_core::lifecycle::answer::record_decision_answer(fleet, id, None, Some(text.clone()))?
+                    }
+                };
                 Ok(())
             };
             record().map_err(|error| format!("Could not record the answer. {error}"))

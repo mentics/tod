@@ -12,11 +12,32 @@ pub struct Decision {
     pub options: Vec<Arc<str>>,
     /// Index into `options` once answered.
     pub answer: Option<usize>,
+    /// The user's own words, when they answered in them.
+    pub text: Option<Arc<str>>,
+    /// Triage is still handling it: an agent tries first, and it reaches the
+    /// user only if that fails (`doc/lifecycle/triage.md`).
+    pub trying: bool,
+}
+
+/// What the user gave as an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Given {
+    /// An option, 0-based.
+    Option(usize),
+    /// Their own words.
+    Text(String),
 }
 
 impl Decision {
     pub fn answered_option(&self) -> Option<&str> {
-        self.answer.and_then(|index| self.options.get(index)).map(|option| option.as_ref())
+        self.text
+            .as_deref()
+            .or_else(|| self.answer.and_then(|index| self.options.get(index)).map(|option| option.as_ref()))
+    }
+
+    /// Waiting for the user: not answered, and no agent trying first.
+    pub fn is_open(&self) -> bool {
+        self.answer.is_none() && self.text.is_none() && !self.trying
     }
 }
 
@@ -30,19 +51,33 @@ pub fn fixtures() -> Vec<Decision> {
             "Cancel the edit and close the strip".into(),
         ],
         answer: None,
+        text: None,
+        trying: false,
     }]
 }
 
 /// Decisions about one item, unanswered first.
 pub fn for_item<'a>(decisions: &'a [Decision], item: &str) -> Vec<&'a Decision> {
     let mut found: Vec<&Decision> = decisions.iter().filter(|d| d.item.as_ref() == item).collect();
-    found.sort_by_key(|decision| decision.answer.is_some());
+    found.sort_by_key(|decision| (!decision.is_open(), decision.answer.is_some() || decision.text.is_some()));
     found
 }
 
 /// Number of decisions still waiting for an answer.
 pub fn pending(decisions: &[Decision]) -> usize {
-    decisions.iter().filter(|d| d.answer.is_none()).count()
+    decisions.iter().filter(|d| d.is_open()).count()
+}
+
+/// Record an answer the user gave in their own words (or reopen with `None`).
+pub fn set_text(decisions: &mut [Decision], id: &str, text: Option<&str>) -> Result<(), String> {
+    let decision = decisions
+        .iter_mut()
+        .find(|decision| decision.id.as_ref() == id)
+        .ok_or_else(|| format!("no decision {id}"))?;
+    let text = text.map(str::trim).filter(|t| !t.is_empty());
+    decision.text = text.map(Into::into);
+    decision.answer = None;
+    Ok(())
 }
 
 /// Record an answer (or reopen with `None`). An option that does not exist is
@@ -58,6 +93,7 @@ pub fn set_answer(decisions: &mut [Decision], id: &str, answer: Option<usize>) -
         return Err(format!("decision {id} has no option {}", index + 1));
     }
     decision.answer = answer;
+    decision.text = None;
     Ok(())
 }
 
