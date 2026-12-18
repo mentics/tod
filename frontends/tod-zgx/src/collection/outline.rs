@@ -35,6 +35,7 @@ impl OutlineData {
             item: Some(item),
             depth: row.depth,
             expandable: row.has_children,
+            qualifier: None,
         });
     }
 }

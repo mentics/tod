@@ -52,7 +52,7 @@ pub fn facts(item: &Item, items: &[Item], ctx: &Context<'_>) -> Facts {
         fields.push(("Status", item.status.to_string()));
     }
     if !item.phase.is_empty() {
-        fields.push(("Phase", item.phase.to_string()));
+        fields.push(("Phase", super::model::phase_label(&item.phase)));
     }
     // The store's own figure when it was loaded (cents, `+ N unpriced` when a
     // turn could not be priced); else the list's whole dollars and count. Blank

@@ -58,6 +58,24 @@ pub enum SortField {
     Cost,
 }
 
+/// What a lifecycle phase is called wherever it is shown: a row's Phase
+/// column, the inspector, the lifecycle panel. The raw id (`pr_draft`) is
+/// never shown.
+pub fn phase_label(id: &str) -> String {
+    match id {
+        "active" => "Implement".into(),
+        "verifying" => "Verify".into(),
+        "pr" => "Open PR".into(),
+        "pr_draft" => "PR draft".into(),
+        "pr_review" => "PR review".into(),
+        _ => {
+            let words = id.replace('_', " ");
+            let mut chars = words.chars();
+            chars.next().map_or(String::new(), |first| first.to_uppercase().chain(chars).collect())
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum GroupField {
     Kind,
@@ -126,7 +144,7 @@ impl Column {
                 Some(icon) => format!("{icon} {}", item.status),
                 None => item.status.into(),
             },
-            Self::Phase => item.phase.to_string(),
+            Self::Phase => phase_label(&item.phase),
             Self::Cost => cost_text(item.cost, item.unpriced),
             Self::Tags => item.tags.join(", "),
         }
@@ -400,7 +418,8 @@ fn matches_filter(
         Field::Tag => item.tags.iter().any(|tag| any(tag)),
         Field::Kind => any(item.kind),
         Field::Status => any(item.status),
-        Field::Phase => any(&item.phase),
+        // The id or the label a row shows for it.
+        Field::Phase => any(&item.phase) || any(&phase_label(&item.phase)),
         Field::Text => matches_text(item, value),
         _ => return true,
     };
@@ -592,6 +611,11 @@ pub struct Row {
     pub item: Option<Item>,
     pub depth: usize,
     pub expandable: bool,
+    /// What tells this row from another with the same name (the parent's
+    /// name, its tags, then the end of its id): only when the rows shown
+    /// share a name, since items may share a title (several lessons give the
+    /// same summary) and must not read as one item loaded twice.
+    pub qualifier: Option<String>,
 }
 
 /// The rows `config` makes of `items`, with no links known: a **Relationship**
@@ -670,6 +694,7 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
                 item: None,
                 depth: 0,
                 expandable: true,
+                qualifier: None,
             });
             if !open {
                 continue;
@@ -697,7 +722,47 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
             );
         }
     }
+    qualify_same_names(&mut output, &names);
     output
+}
+
+/// Give the rows that share a name something that tells them apart.
+fn qualify_same_names(rows: &mut [Row], names: &std::collections::HashMap<&str, &str>) {
+    let mut shared = std::collections::HashMap::<String, usize>::new();
+    for row in rows.iter().filter(|row| row.item.is_some()) {
+        *shared.entry(row.name.clone()).or_default() += 1;
+    }
+    shared.retain(|_, count| *count > 1);
+    if shared.is_empty() {
+        return;
+    }
+    for row in rows.iter_mut().filter(|row| shared.contains_key(&row.name)) {
+        let Some(item) = &row.item else { continue };
+        let own = item
+            .parent
+            .as_deref()
+            .and_then(|parent| names.get(parent).copied())
+            .map(str::to_owned)
+            .or_else(|| (!item.tags.is_empty()).then(|| item.tags.join(" · ")));
+        row.qualifier = own;
+    }
+    // Still alike: the end of the id is the one thing that is not.
+    let mut alike = std::collections::HashMap::<(String, Option<String>), usize>::new();
+    for row in rows.iter().filter(|row| row.qualifier.is_some() || shared.contains_key(&row.name)) {
+        *alike.entry((row.name.clone(), row.qualifier.clone())).or_default() += 1;
+    }
+    for row in rows.iter_mut().filter(|row| shared.contains_key(&row.name)) {
+        if alike.get(&(row.name.clone(), row.qualifier.clone())).copied().unwrap_or(0) > 1
+            && let Some(item) = &row.item
+        {
+            let id = item.id.rsplit(':').next().unwrap_or(&item.id);
+            let tail: String = id.chars().take(6).collect();
+            row.qualifier = Some(match row.qualifier.take() {
+                Some(own) => format!("{own} · {tail}"),
+                None => tail,
+            });
+        }
+    }
 }
 
 fn append_row(
@@ -726,6 +791,7 @@ fn append_row(
             item: Some(item.clone()),
             depth,
             expandable: !descendants.is_empty(),
+            qualifier: None,
         });
     }
     for child in descendants {
@@ -903,6 +969,47 @@ mod tests {
         icons.sort();
         icons.dedup();
         assert_eq!(icons.len(), STATUS_ICONS.len());
+    }
+
+    #[test]
+    fn a_phase_is_named_by_its_label_not_its_id() {
+        assert_eq!(phase_label("pr_draft"), "PR draft");
+        assert_eq!(phase_label("active"), "Implement");
+        assert_eq!(phase_label("planning"), "Planning");
+        assert_eq!(phase_label("some_new_phase"), "Some new phase");
+        assert_eq!(phase_label(""), "");
+    }
+
+    fn lesson(id: &str, name: &str, tags: &[&str]) -> Item {
+        Item {
+            id: id.into(),
+            name: name.into(),
+            kind: "Lesson",
+            status: "New",
+            phase: "".into(),
+            tags: tags.iter().map(|tag| tag.to_string()).collect::<Vec<_>>().into(),
+            cost: None,
+            unpriced: 0,
+            parent: None,
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn rows_that_share_a_name_say_what_tells_them_apart() {
+        let items = vec![
+            lesson("lesson:aaaaaa-1", "Same title", &["send_back"]),
+            lesson("lesson:bbbbbb-2", "Same title", &["triage"]),
+            lesson("lesson:cccccc-3", "Same title", &["triage"]),
+            lesson("lesson:dddddd-4", "Alone", &["triage"]),
+        ];
+        let config = Config { id: "x".into(), name: "x".into(), chips: vec![] };
+        let rows = rows(&items, &config, &BTreeSet::new());
+        let qualifier = |name: &str| rows.iter().filter(|row| row.name == name).map(|row| row.qualifier.clone()).collect::<Vec<_>>();
+        assert_eq!(qualifier("Alone"), [None], "a name nobody shares needs none");
+        let same = qualifier("Same title");
+        assert!(same.iter().all(Option::is_some));
+        assert_eq!(same.iter().collect::<BTreeSet<_>>().len(), 3, "each is told apart: {same:?}");
     }
 }
 

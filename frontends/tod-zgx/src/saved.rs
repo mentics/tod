@@ -277,11 +277,12 @@ fn apply(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_shipped_collections_are_the_task_ones_then_self_improvement() {
+    fn the_shipped_collections_are_tasks_then_the_task_ones_then_self_improvement() {
         let ids: Vec<String> = super::shipped_collections().collections.into_iter().map(|c| c.id).collect();
         assert_eq!(
             ids,
             [
+                "tasks",
                 "all-items",
                 "needs-my-decision",
                 "stalled",

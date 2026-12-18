@@ -13,6 +13,16 @@ pub enum Kind {
     ProductDefinition,
     ProcessImprovement,
     Collection,
+    /// A lesson recorded for the process review.
+    Lesson,
+    Requirement,
+    Component,
+    /// A saved outline, as an item.
+    Outline,
+    /// A saved arrangement of panels.
+    View,
+    /// A page of Settings.
+    SettingsPage,
 }
 
 impl Kind {
@@ -24,9 +34,33 @@ impl Kind {
             Self::ProductDefinition => "Product definition",
             Self::ProcessImprovement => "Process improvement",
             Self::Collection => "Collection",
+            Self::Lesson => "Lesson",
+            Self::Requirement => "Requirement",
+            Self::Component => "Component",
+            Self::Outline => "Outline",
+            Self::View => "View",
+            Self::SettingsPage => "Settings",
+        }
+    }
+
+    /// Where a result of this kind sorts among equal matches: commands (0)
+    /// first, then the places to go (views and collections, then Settings
+    /// pages), then the items they hold.
+    fn rank(self) -> u8 {
+        match self {
+            Self::View | Self::Collection => 1,
+            Self::SettingsPage => 2,
+            _ => ITEM_RANK,
         }
     }
 }
+
+/// The most items a search lists, so a data root of thousands of them is
+/// never thousands of rows. Commands, views and pages are never cut.
+pub const MAX_ITEM_ROWS: usize = 100;
+
+/// The rank of an item: after every command and place.
+const ITEM_RANK: u8 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
@@ -71,6 +105,8 @@ pub struct Command {
     pub label: &'static str,
     pub plural: Option<&'static str>,
     pub aliases: &'static str,
+    /// What a command with no target says beside its name (its shortcut, say).
+    pub detail: &'static str,
     pub target: Target,
 }
 
@@ -287,7 +323,7 @@ impl Palette {
             Mode::Search => self.context.targets(None),
             Mode::Actions(ids) | Mode::Choose(_, ids) => ids.clone(),
         };
-        let mut candidates: [Vec<(u32, ResultRow)>; 3] = Default::default();
+        let mut candidates: [Vec<(u32, u8, ResultRow)>; 3] = Default::default();
         let focused_scope = self
             .context
             .focused
@@ -313,6 +349,7 @@ impl Palette {
                 if let Some(item) = self.item(id) {
                     candidates[0].push((
                         match_score(&query, &item.title, "", ""),
+                        item.kind.rank(),
                         ResultRow {
                             title: item.title.clone(),
                             detail: item.kind.label().into(),
@@ -345,6 +382,7 @@ impl Palette {
                             &item.id,
                             item.scope.as_deref().unwrap_or(""),
                         ),
+                        item.kind.rank(),
                         ResultRow {
                             title: item.title.clone(),
                             detail: item.scope.clone().unwrap_or_default(),
@@ -396,11 +434,15 @@ impl Palette {
                     .min(6);
                 let detail = if ids.len() > 1 {
                     format!("{} · {names}", self.target_label(&ids))
+                } else if names.is_empty() {
+                    command.detail.to_string()
                 } else {
                     names
                 };
                 candidates[group].push((
                     (score + boost).saturating_sub(if choose_target { 13 } else { 0 }),
+                    // A command is a place to act, ahead of any item that matches as well.
+                    0,
                     ResultRow {
                         title: label.into(),
                         detail: if choose_target {
@@ -421,17 +463,27 @@ impl Palette {
         }
 
         for group in &mut candidates {
-            group.retain(|(score, _)| *score > 0);
-            group.sort_by(|(left_score, left), (right_score, right)| {
+            group.retain(|(score, ..)| *score > 0);
+            group.sort_by(|(left_score, left_rank, left), (right_score, right_rank, right)| {
                 right_score
                     .cmp(left_score)
+                    .then_with(|| left_rank.cmp(right_rank))
                     .then_with(|| left.title.cmp(&right.title))
+            });
+            // Only the best items; commands and places are all kept.
+            let mut items = 0;
+            group.retain(|(_, rank, _)| {
+                if *rank < ITEM_RANK {
+                    return true;
+                }
+                items += 1;
+                items <= MAX_ITEM_ROWS
             });
         }
         if query.is_empty() {
             self.page.order = [0, 1, 2];
         } else {
-            let highest = |group: usize| candidates[group].first().map_or(0, |(score, _)| *score);
+            let highest = |group: usize| candidates[group].first().map_or(0, |(score, ..)| *score);
             for index in 1..self.page.order.len() {
                 let mut index = index;
                 while index > 0
@@ -457,7 +509,7 @@ impl Palette {
                     start: self.rows.len(),
                 });
                 self.rows
-                    .extend(candidates[index].drain(..).map(|(_, row)| row));
+                    .extend(candidates[index].drain(..).map(|(.., row)| row));
             }
         }
         self.active = self
@@ -527,6 +579,7 @@ mod tests {
                     label: "Review shortcut conventions",
                     plural: None,
                     aliases: "",
+                    detail: "",
                     target: Target::One(Kind::Task),
                 },
                 Command {
@@ -534,6 +587,7 @@ mod tests {
                     label: "Keyboard shortcuts",
                     plural: None,
                     aliases: "",
+                    detail: "",
                     target: Target::Global,
                 },
             ],
@@ -554,5 +608,49 @@ mod tests {
                 targets: vec![]
             })
         );
+    }
+
+    fn global(id: &'static str, label: &'static str) -> Command {
+        Command { id, label, plural: None, aliases: "", detail: "", target: Target::Global }
+    }
+
+    fn item(id: &str, title: &str, kind: Kind) -> Item {
+        Item { id: id.into(), title: title.into(), kind, scope: None }
+    }
+
+    #[test]
+    fn an_empty_query_lists_the_commands_before_the_items() {
+        let items = (0..300).map(|n| item(&format!("lesson:{n}"), &format!("A lesson {n}"), Kind::Lesson)).collect();
+        let palette = Palette::new(
+            items,
+            vec![global("new-collection", "New collection"), global("layout-split-right", "Split Right")],
+            Context::default(),
+            BTreeMap::new(),
+            None,
+        );
+        let kinds: Vec<_> = palette.rows().iter().take(2).map(|row| row.kind).collect();
+        assert_eq!(kinds, ["Command", "Command"]);
+        assert_eq!(palette.rows().len(), 2 + MAX_ITEM_ROWS, "items are capped, commands are not");
+    }
+
+    #[test]
+    fn views_and_pages_rank_above_items_for_an_equal_match() {
+        let mut palette = Palette::new(
+            vec![
+                item("task", "Shepherding", Kind::Task),
+                item("lesson:1", "Shepherding", Kind::Lesson),
+                item("view:2", "Shepherding", Kind::View),
+                item("settings:Shepherding", "Shepherding", Kind::SettingsPage),
+            ],
+            vec![global("shepherd", "Shepherd")],
+            Context::default(),
+            BTreeMap::new(),
+            None,
+        );
+        palette.set_query("shepherd".into());
+        let kinds: Vec<_> = palette.rows().iter().map(|row| row.kind).collect();
+        assert_eq!(kinds[0], "Command");
+        assert!(kinds[1..3].contains(&"View") && kinds[1..3].contains(&"Settings"), "{kinds:?}");
+        assert!(kinds[3..].iter().all(|kind| *kind == "Task" || *kind == "Lesson"), "{kinds:?}");
     }
 }

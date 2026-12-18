@@ -31,6 +31,7 @@ const COMMANDS: &[Command] = &[
         label: "Pin task",
         plural: Some("Pin tasks"),
         aliases: "bookmark",
+        detail: "",
         target: Target::Many(Kind::Task),
     },
     Command {
@@ -38,6 +39,7 @@ const COMMANDS: &[Command] = &[
         label: "Pause runner",
         plural: None,
         aliases: "suspend",
+        detail: "",
         target: Target::One(Kind::Task),
     },
     Command {
@@ -45,6 +47,7 @@ const COMMANDS: &[Command] = &[
         label: "Resume runner",
         plural: None,
         aliases: "continue",
+        detail: "",
         target: Target::One(Kind::Task),
     },
     Command {
@@ -52,6 +55,7 @@ const COMMANDS: &[Command] = &[
         label: "Chat with an agent about this",
         plural: None,
         aliases: "chat discuss open agent conversation",
+        detail: "",
         target: Target::One(Kind::Task),
     },
     Command {
@@ -59,6 +63,7 @@ const COMMANDS: &[Command] = &[
         label: "Edit collection",
         plural: None,
         aliases: "configure sort group nest",
+        detail: "",
         target: Target::One(Kind::Collection),
     },
     Command {
@@ -66,6 +71,7 @@ const COMMANDS: &[Command] = &[
         label: "New collection",
         plural: None,
         aliases: "create collection query list panel",
+        detail: "",
         target: Target::Global,
     },
     Command {
@@ -73,6 +79,7 @@ const COMMANDS: &[Command] = &[
         label: "Open collection",
         plural: None,
         aliases: "choose switch saved collection panel",
+        detail: "",
         target: Target::Global,
     },
     Command {
@@ -80,6 +87,7 @@ const COMMANDS: &[Command] = &[
         label: "Create collection from selection",
         plural: None,
         aliases: "manual list marked items packet",
+        detail: "",
         target: Target::Global,
     },
     Command {
@@ -87,6 +95,7 @@ const COMMANDS: &[Command] = &[
         label: "Keyboard shortcuts",
         plural: None,
         aliases: "hotkeys help key bindings",
+        detail: "",
         target: Target::Global,
     },
 ];
@@ -235,6 +244,7 @@ impl Workspace {
         invoked: Option<&str>,
         actions_only: bool,
         extra: Vec<Item>,
+        more_commands: Vec<Command>,
         context: Option<Context>,
     ) -> Palette {
         let focused = self.record(&self.cursor).map(|record| &record.item);
@@ -251,7 +261,7 @@ impl Workspace {
                 .map(|record| record.item.clone())
                 .chain(extra)
                 .collect(),
-            self.commands.clone(),
+            self.commands.iter().cloned().chain(more_commands).collect(),
             context,
             self.frequency.clone(),
             actions,

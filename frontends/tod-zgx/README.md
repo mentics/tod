@@ -54,7 +54,7 @@ panel, **⌘Z / ⌘⇧Z** undo and redo layout changes. Every change saves itsel
 the data root's `tod.db` (the smoke test keeps its views in memory). Opening Tasks,
 Lifecycle, Workflows, or a chat from anywhere shows it in its slot.
 
-The shipped Default view has the collection, the **Inspector** and the conversation.
+The collection pane is virtual (it builds only the rows in view plus a margin: about 75 row nodes for 1,521 items, where 1,525 rows and 17,000 nodes were built before) and pins the heading of the group in view while it scrolls. Rows that share a name carry a muted qualifier, and rows name the item's real type and a phase label (`tod_core::collection::model::phase_label`, also used by the inspector and the lifecycle names). The palette lists the commands on an empty query and offers the shell's layout, Set Panel and view commands, the views and the Settings pages (`Shell::palette_offer`); commands, views and pages rank above items, and item rows are capped at 100 (`tod_palette::MAX_ITEM_ROWS`). The shipped Default view has the Tasks collection, the **Inspector** and the conversation.
 Collections and inspectors have their own state in each slot, so a view can hold
 several (`Body::PerSlot` in `shell/view.rs`, one instance per slot through zgx
 `keyed`). Selecting is a click or Enter on a row; moving the cursor selects

@@ -44,6 +44,25 @@ pub enum Menu {
     Unsaved,
 }
 
+/// A command the shell offers the palette: its id (`run_palette_command`),
+/// label, shortcut and the words it is also found by.
+#[derive(Clone, Debug)]
+pub struct ShellCommand {
+    pub id: String,
+    pub label: String,
+    pub shortcut: String,
+    pub aliases: String,
+}
+
+/// What the palette offers from the shell besides items.
+pub struct PaletteOffer {
+    pub commands: Vec<ShellCommand>,
+    /// The views, by name; the index is the one `switch_view` takes.
+    pub views: Vec<String>,
+    /// The Settings pages: name and group.
+    pub pages: Vec<(&'static str, &'static str)>,
+}
+
 /// What the shell asks the collection panels, for the collection commands and
 /// for the question before an `<unsaved>` collection is closed.
 #[derive(Clone)]
@@ -702,6 +721,81 @@ impl Shell {
                 _ => 0,
             };
         });
+    }
+
+    /// What the palette offers from the shell besides items (REQ-PALETTE-01):
+    /// the layout commands, Set Panel for each panel type and the view
+    /// commands, the views to switch to, and the Settings pages.
+    pub fn palette_offer(&self) -> PaletteOffer {
+        let mut commands = Vec::new();
+        let mut push = |menu: &str, entry: &Entry, label: String, shortcut: String, aliases: &str| {
+            commands.push(ShellCommand { id: format!("shell:{menu}:{}", entry.id), label, shortcut, aliases: aliases.into() });
+        };
+        for entry in self.entries(Menu::Layout) {
+            // The menu's label carries its shortcut after two spaces.
+            let (label, shortcut) = match entry.label.split_once("  ") {
+                Some((label, shortcut)) => (label.trim().to_string(), shortcut.trim().to_string()),
+                None => (entry.label.clone(), String::new()),
+            };
+            push("layout", &entry, label, shortcut, "layout slot panel split resize span remove follow window");
+        }
+        for entry in self.entries(Menu::SetPanel) {
+            // New, Open and Create from selection are the app's own commands.
+            if matches!(
+                entry.id.as_str(),
+                "set-panel-new-collection" | "set-panel-open-collection" | "set-panel-create-from-selection"
+            ) {
+                continue;
+            }
+            let label = format!("Set Panel: {}", entry.label);
+            push("panel", &entry, label, String::new(), "panel slot show put focused");
+        }
+        for entry in self.entries(Menu::Views) {
+            if entry.id.starts_with("view-") {
+                continue;
+            }
+            let label = entry.label.clone();
+            push("views", &entry, label, String::new(), "view layout save");
+        }
+        let views = self.state.with_untracked(|s| s.views.names().map(str::to_string).collect::<Vec<_>>());
+        let pages = self
+            .pages
+            .borrow()
+            .iter()
+            .map(|page| (page.name, page.group))
+            .collect();
+        PaletteOffer { commands, views, pages }
+    }
+
+    /// Run a palette command the shell offered (`ShellCommand::id`).
+    pub fn run_palette_command(&self, id: &str) -> bool {
+        let Some(rest) = id.strip_prefix("shell:") else { return false };
+        let Some((menu, entry)) = rest.split_once(':') else { return false };
+        let menu = match menu {
+            "layout" => Menu::Layout,
+            "panel" => Menu::SetPanel,
+            "views" => Menu::Views,
+            _ => return false,
+        };
+        let Some(found) = self.entries(menu).into_iter().find(|candidate| candidate.id == entry) else {
+            self.state.update(|s| s.error = format!("That command is not available here now ({entry})."));
+            return true;
+        };
+        (found.run)(self);
+        true
+    }
+
+    /// Open Settings on the page called `name`.
+    pub fn open_settings_page(&self, name: &str) -> bool {
+        let page = self.pages.borrow().iter().map(|page| page.name).find(|page| *page == name);
+        match page {
+            Some(page) => {
+                self.set_settings(true);
+                self.show_settings_page(page);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The entries of the Views, Layout and Set Panel menus, in order.

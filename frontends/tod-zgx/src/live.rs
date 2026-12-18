@@ -1087,13 +1087,7 @@ fn load_records(
 
 
 fn row_kind(task: bool, specification: bool) -> Kind {
-    if task {
-        Kind::Task
-    } else if specification {
-        Kind::ProductDefinition
-    } else {
-        Kind::Node
-    }
+    crate::collection::palette_kind(tod_core::collection::kind_of(task, specification))
 }
 
 pub(crate) struct WorkflowCatalogResult {

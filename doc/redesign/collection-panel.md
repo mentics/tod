@@ -50,6 +50,8 @@ When closing or replacing a panel with an unsaved config, offer **Save**, **Disc
 
 ## REQ-COLLECTION-03 · Browse and act in the collection pane
 
+Rows are virtual: only the rows in view plus a margin exist, so a collection of thousands of items costs what a screenful does, and the cursor, marks, paging, folding and scroll-into-view work on the whole list. The heading of the group in view stays pinned at the top of the pane while its rows scroll. Rows that share a name show what tells them apart (the parent, else the tags, else a short id) beside the name. Rows show the item's real type (Lesson, Process improvement, Requirement, Component, Task) and a phase by its label ("PR draft"), never its raw id. The name in the title bar toggles the config (shown pressed while open); it stays open while a criterion or a save, rename or delete is being edited.
+
 Use the existing [item-list interaction](../ui/item-list.md#what-the-component-owns) for flat and grouped collections. Relationship nesting adds expandable item rows with the same focus, marking, and action behavior. Put the item count and the marked count above the rows. Keep the item title and the selected type and status indicators readable in a narrow slot. Move optional fields such as tags and lifecycle phase to row details when space is tight. Keep the config widget and item actions reachable through labeled controls or the panel menu.
 
 | Element | Display and interaction |

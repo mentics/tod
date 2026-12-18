@@ -119,10 +119,39 @@ impl App {
         self.draft.set(String::new());
         self.error.set(String::new());
         self.scroll.set(0.);
-        let extra = self
+        let mut extra: Vec<tod_palette::Item> = self
             .collections
             .as_ref()
             .map_or_else(Vec::new, |panels| panels.search_items().collect());
+        // The shell's own: layout and panel commands, the views, Settings pages.
+        let mut commands = Vec::new();
+        if let Some(shell) = self.shell.borrow().as_ref() {
+            let offer = shell.palette_offer();
+            commands = offer
+                .commands
+                .iter()
+                .map(|command| tod_palette::Command {
+                    id: intern(&command.id),
+                    label: intern(&command.label),
+                    plural: None,
+                    aliases: intern(&command.aliases),
+                    detail: intern(&command.shortcut),
+                    target: tod_palette::Target::Global,
+                })
+                .collect();
+            extra.extend(offer.views.iter().enumerate().map(|(index, name)| tod_palette::Item {
+                id: format!("view:{index}"),
+                title: name.clone(),
+                kind: tod_palette::Kind::View,
+                scope: None,
+            }));
+            extra.extend(offer.pages.iter().map(|(name, group)| tod_palette::Item {
+                id: format!("settings:{name}"),
+                title: (*name).to_string(),
+                kind: tod_palette::Kind::SettingsPage,
+                scope: Some((*group).to_string()),
+            }));
+        }
         let context = if self.surface.get() == Surface::Collections {
             self.collections.as_ref().map(|_| Context {
                 focused: Some(collection::ID.into()),
@@ -140,7 +169,7 @@ impl App {
         });
         self.palette
             .set(Some(self.workspace.with(|workspace| {
-                workspace.palette(invoked, actions, extra, context)
+                workspace.palette(invoked, actions, extra, commands, context)
             })));
         self.open.set(true);
     }
@@ -782,6 +811,35 @@ impl App {
             self.show_page(palette);
             return;
         };
+        // The shell's own: a layout or panel command, a view, a Settings page.
+        let shell_effect = match &effect {
+            Effect::Run { command, .. } if command.starts_with("shell:") => Some(command.to_string()),
+            Effect::Open(id) if id.starts_with("view:") || id.starts_with("settings:") => Some(id.clone()),
+            _ => None,
+        };
+        if let Some(what) = shell_effect {
+            let shell = self.shell.borrow().clone();
+            self.open.set(false);
+            let Some(shell) = shell else {
+                self.error.set("This window has no shell to run that in.".into());
+                return;
+            };
+            if let Some(view) = what.strip_prefix("view:") {
+                match view.parse::<usize>() {
+                    Ok(index) => shell.switch_view(index),
+                    Err(error) => {
+                        self.error.set(format!("That view cannot be found ({view}: {error})."));
+                    }
+                }
+            } else if let Some(page) = what.strip_prefix("settings:") {
+                if !shell.open_settings_page(page) {
+                    self.error.set(format!("There is no Settings page called {page}."));
+                }
+            } else if !shell.run_palette_command(&what) {
+                self.error.set(format!("Unknown command {what}."));
+            }
+            return;
+        }
         if let Effect::Run { command: "conversation", targets } = &effect
             && let [id] = targets.as_slice()
         {
@@ -1138,12 +1196,31 @@ fn control(label: impl Into<String>) -> View {
 
 /// The icon a result's kind shows (`CommandPalette`: commands a prompt, items
 /// their type).
+/// A label or id kept for the life of the program: a palette command's name
+/// is `&'static str`, and the shell's commands are named when it opens.
+fn intern(text: &str) -> &'static str {
+    thread_local! {
+        static NAMES: RefCell<BTreeMap<String, &'static str>> = const { RefCell::new(BTreeMap::new()) };
+    }
+    NAMES.with(|names| {
+        let mut names = names.borrow_mut();
+        if let Some(known) = names.get(text) {
+            return *known;
+        }
+        let kept: &'static str = Box::leak(text.to_string().into_boxed_str());
+        names.insert(text.to_string(), kept);
+        kept
+    })
+}
+
 fn result_icon(kind: &str) -> &'static str {
     match kind {
         "Command" => "terminal",
         "Collection" | "Outline" => "list",
         "Task" => "checklist",
         "View" => "split-columns",
+        "Settings" => "settings",
+        "Lesson" | "Process improvement" => "lightbulb-minimalistic",
         _ => "document",
     }
 }
@@ -2751,6 +2828,39 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.show_collections();
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_test(ui, view, 0, 3);
+
+    // The palette (REQ-PALETTE-01): an empty query lists the commands, including
+    // the shell's layout and Set Panel ones; a view found by name ranks first.
+    press(ui, Key::Character("k".into()), primary);
+    let palette = app.current().unwrap();
+    let listed: Vec<(&str, String)> = palette.rows().iter().map(|row| (row.kind, row.title.clone())).collect();
+    for wanted in ["Split Right", "New collection", "Open collection"] {
+        assert!(
+            listed.iter().any(|(kind, title)| *kind == "Command" && title == wanted),
+            "an empty query lists {wanted}: {listed:?}"
+        );
+    }
+    assert!(listed.iter().any(|(_, title)| title.starts_with("Set Panel: ")), "Set Panel for each panel type");
+    assert_eq!(listed[0].0, "Command", "commands come first");
+    press(ui, Key::Escape, ordinary);
+    let first_view = app
+        .shell
+        .borrow()
+        .as_ref()
+        .expect("shell attached")
+        .palette_offer()
+        .views
+        .remove(0);
+    press(ui, Key::Character("k".into()), primary);
+    ui.dispatch(InputEvent::Text(first_view.clone()));
+    let palette = app.current().unwrap();
+    assert_eq!(
+        (palette.rows()[0].kind, palette.rows()[0].title.as_str()),
+        ("View", first_view.as_str()),
+        "a view found by name ranks first"
+    );
+    press(ui, Key::Escape, ordinary);
+    ui.prepare_frame();
 
     // The shell: view picker, Layout menu, and focus between slots.
     assert!(view.find("view-picker").is_some());

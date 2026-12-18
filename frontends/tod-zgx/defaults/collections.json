@@ -1,6 +1,28 @@
 {
   "collections": [
     {
+      "id": "tasks",
+      "name": "Tasks",
+      "chips": [
+        {
+          "Filter": {
+            "field": "Kind",
+            "operator": "Is",
+            "value": "Task"
+          }
+        },
+        {
+          "Sort": {
+            "field": "Name",
+            "descending": false
+          }
+        },
+        {
+          "Group": "Status"
+        }
+      ]
+    },
+    {
       "id": "all-items",
       "name": "All items",
       "chips": [
