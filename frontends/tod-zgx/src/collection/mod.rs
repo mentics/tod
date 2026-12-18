@@ -2388,12 +2388,12 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact
             );
         }
         one = one.child(
-            text(found.question.to_string())
-                .id(slot.id(&format!("decision-{id}-question")))
-                .w_full()
-                .text_wrap(true)
-                .font_weight(if compact { 600 } else { 500 })
-                .text_size(if compact { crate::theme::TEXT_MD } else { 15. }),
+            crate::markdown::view(
+                &found.question,
+                &slot.id(&format!("decision-{id}-question")),
+                if compact { crate::theme::TEXT_MD } else { 15. },
+                if compact { 600 } else { 500 },
+            ),
         );
         match found.answered_option() {
             Some(chosen) => {
@@ -2590,12 +2590,13 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact
                                     .gap(3.)
                                     .child(name)
                                     .children(effect.map(|effect| {
-                                        text(effect.to_string())
-                                            .id(slot.id(&format!("decision-{id}-effect-{}", index + 1)))
-                                            .w_full()
-                                            .text_wrap(true)
-                                            .text_size(crate::theme::TEXT_SM)
-                                            .text_color(tok::TEXT_SECONDARY)
+                                        crate::markdown::view(
+                                            &effect,
+                                            &slot.id(&format!("decision-{id}-effect-{}", index + 1)),
+                                            crate::theme::TEXT_SM,
+                                            400,
+                                        )
+                                        .text_color(tok::TEXT_SECONDARY)
                                     })),
                             )
                             .on_click(move || answer.answer(&answer_id, index)),

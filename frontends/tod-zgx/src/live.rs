@@ -1048,7 +1048,7 @@ fn load_records(
             records.push(Record {
                 item: Item {
                     id: list.id.to_string(),
-                    title: list.title,
+                    title: tod_core::collection::title::plain_title(&list.title),
                     kind: Kind::Collection,
                     scope: None,
                 },
@@ -1071,7 +1071,7 @@ fn load_records(
             records.push(Record {
                 item: Item {
                     id: node.id.to_string(),
-                    title: node.title,
+                    title: tod_core::collection::title::plain_title(&node.title),
                     kind,
                     scope: linear_links.get(&node.id).cloned().or(scope),
                 },

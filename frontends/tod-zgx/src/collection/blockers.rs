@@ -51,6 +51,8 @@ pub(super) struct Blockers {
     own_text: Signal<String>,
     /// The diagram's part chosen with ←→.
     part: Signal<usize>,
+    /// The collapsed sections of the brief that are open ("found", "requirements").
+    opened: Signal<BTreeSet<&'static str>>,
     recorder: super::shepherd::Recorder,
     watch: Rc<RefCell<Option<zgx::reactive::Effect>>>,
 }
@@ -156,6 +158,7 @@ impl Blockers {
             own: runtime.signal(false),
             own_text: runtime.signal(String::new()),
             part: runtime.signal(0),
+            opened: runtime.signal(BTreeSet::new()),
             recorder,
             watch: Rc::default(),
         };
@@ -699,6 +702,8 @@ impl Blockers {
         if !item.phase.is_empty() {
             top = top.child(text(item.phase.to_string()).text_size(12.).text_color(tok::TEXT_TERTIARY));
         }
+        // Pinned below the brief: the answer field, Discuss and Skip.
+        let mut foot = column().w_full().px(12.).pt(8.).gap(6.);
         let mut out = column()
             .w_full()
             .gap(10.)
@@ -733,23 +738,67 @@ impl Blockers {
             out = out.child(card);
         }
         if let Some(open) = mine.iter().find(|d| d.is_open() || d.trying) {
-            let section = |title: &str, id: &str, lines: &[Arc<str>]| {
-                let mut part = column().w_full().gap(2.).id(slot.id(id)).child(
-                    text(title.to_string()).text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY).mt(6.),
+            // What was found and the requirements it touches come after the
+            // question, its options and the diagram, collapsed to a line each.
+            let section = |title: &str, key: &'static str, lines: &[Arc<str>]| {
+                let id = format!("blocker-{key}");
+                let shown = self.opened.get().contains(key);
+                let toggle = self.opened.clone();
+                let mut part = column().w_full().gap(4.).id(slot.id(&id)).child(
+                    button()
+                        .id(slot.id(&format!("{id}-toggle")))
+                        .accessible_label(format!("{title} ({})", lines.len()))
+                        .w_full()
+                        .h(26.)
+                        .gap(6.)
+                        .items_center()
+                        .justify_start()
+                        .bg(rgba(0))
+                        .hover(|style| style.bg(tok::HOVER))
+                        .child(
+                            crate::icons::icon(if shown { "alt-arrow-down" } else { "alt-arrow-right" }, 12.)
+                                .text_color(tok::TEXT_TERTIARY),
+                        )
+                        .child(
+                            text(format!("{title} ({})", lines.len()))
+                                .text_size(crate::theme::TEXT_XS)
+                                .text_color(tok::TEXT_SECONDARY),
+                        )
+                        .on_click(move || {
+                            toggle.update(|set| {
+                                if !set.remove(key) {
+                                    set.insert(key);
+                                }
+                            });
+                        }),
                 );
-                for line in lines {
-                    part = part.child(text(format!("· {line}")).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM));
+                if shown {
+                    for (n, line) in lines.iter().enumerate() {
+                        part = part.child(
+                            row()
+                                .w_full()
+                                .gap(6.)
+                                .pl(18.)
+                                .items_start()
+                                .child(text("•").text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_TERTIARY))
+                                .child(
+                                    crate::markdown::view(line, &slot.id(&format!("{id}-{n}")), crate::theme::TEXT_SM, 400)
+                                        .grow()
+                                        .min_w(0.),
+                                ),
+                        );
+                    }
                 }
                 part
             };
-            if !open.brief.found.is_empty() {
-                out = out.child(section("What was found", "blocker-found", &open.brief.found));
-            }
             if let Some(diagram) = &open.brief.diagram {
                 out = out.child(diagram_view(slot, diagram, self.part.get().min(diagram.parts.len().saturating_sub(1))));
             }
+            if !open.brief.found.is_empty() {
+                out = out.child(section("What was found", "found", &open.brief.found));
+            }
             if !open.brief.requirements.is_empty() {
-                out = out.child(section("Requirements it touches", "blocker-requirements", &open.brief.requirements));
+                out = out.child(section("Requirements it touches", "requirements", &open.brief.requirements));
             }
         }
         if !mine.iter().any(|d| d.is_open()) && mine.iter().any(|d| d.trying) {
@@ -804,7 +853,7 @@ impl Blockers {
                         start.write_own();
                     })
             };
-            out = out.child(
+            foot = foot.child(
                 row()
                     .w_full()
                     .gap(6.)
@@ -822,7 +871,7 @@ impl Blockers {
             );
             let error = self.error.get();
             if !error.is_empty() && !is_draft(&self.saved, &item) {
-                out = out.child(
+                foot = foot.child(
                     text(error)
                         .id(slot.id("blocker-message"))
                         .text_size(crate::theme::TEXT_SM)
@@ -876,6 +925,7 @@ impl Blockers {
                     .child(out.p(16.).max_w(640.)),
             )
             .child(div().w_full().h(1.).bg(tok::BORDER_SUBTLE))
+            .child(foot)
             .child(actions)
     }
 
