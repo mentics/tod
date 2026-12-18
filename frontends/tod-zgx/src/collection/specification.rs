@@ -68,6 +68,8 @@ impl SpecStore {
         if body.trim().is_empty() {
             return Err("Enter requirement text before saving.".into());
         }
+        #[cfg(feature = "live")]
+        crate::live::refuse_write("Saving the revision")?;
         let (current, accepted) = self
             .write(base, body)
             .map_err(|error| format!("Could not save revision. {error}"))?;
