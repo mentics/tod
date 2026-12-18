@@ -30,7 +30,7 @@ pub fn configs(conn: &rusqlite::Connection, wanted: &[String]) -> Result<HashMap
         if !wanted.contains(&saved.id) {
             continue;
         }
-        let chips = serde_json::from_value(saved.chips)
+        let chips = crate::collection::model::chips_from_value(saved.chips)
             .map_err(|error| anyhow::anyhow!("the saved collection {} cannot be read: {error}", saved.id))?;
         out.insert(saved.id.clone(), Config { id: saved.id, name: saved.name, chips });
     }

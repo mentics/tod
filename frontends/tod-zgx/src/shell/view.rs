@@ -75,7 +75,7 @@ pub struct State {
     /// being dragged.
     pub divider: Option<(String, bool)>,
     /// The layout a divider drag started from, which one undo step returns to.
-    drag_from: Option<Layout>,
+    pub(crate) drag_from: Option<Layout>,
     /// The slot whose panel name the pointer is over in a title bar: outlined.
     pub hover_slot: Option<SlotId>,
 }
@@ -133,7 +133,7 @@ pub struct Shell {
     /// How the inspector's body is made for a slot, kept for the floating one.
     float_body: Rc<std::cell::RefCell<Option<Rc<dyn Fn(SlotId) -> View>>>>,
     /// Opens another window with this layout (New Window, Pop Out Panel).
-    windows: Rc<std::cell::RefCell<Option<Rc<dyn Fn(Layout)>>>>,
+    windows: Rc<std::cell::RefCell<Option<Rc<dyn Fn(Views)>>>>,
 }
 
 /// The width a slot needs before its title bar shows the panel it follows.
@@ -475,26 +475,43 @@ impl Shell {
         self.toast(if closing { "Closed the Keys slot".into() } else { "Kept Keys in a slot".into() });
     }
 
-    /// What New Window and Pop Out Panel do: open a window with a layout.
-    pub fn set_window_opener(&self, open: Rc<dyn Fn(Layout)>) {
+    /// What New Window and Pop Out Panel do: open a window that shows the
+    /// views it is given, the new one current.
+    pub fn set_window_opener(&self, open: Rc<dyn Fn(Views)>) {
         *self.windows.borrow_mut() = Some(open);
     }
 
+    /// Make a view named for the window with `layout` (saved like any other
+    /// view, through this window's sink) and open a window on it.
     fn open_window(&self, layout: Layout, said: String) {
         let Some(open) = self.windows.borrow().clone() else {
             self.toast("This build cannot open another window.".into());
             return;
         };
-        open(layout);
+        let mut views = self.state.with_untracked(|state| state.views.clone());
+        let name = views.unique_name();
+        match views.create_with(&name, layout) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                self.state.update(|state| state.error = format!("Could not save the view {name}: {error}"));
+                return;
+            }
+            Err(error) => {
+                self.toast(error.to_string());
+                return;
+            }
+        }
+        open(views);
         self.toast(said);
     }
 
-    /// A new window with one empty slot.
+    /// A new window on a new view, which starts with one empty slot.
     pub fn new_window(&self) {
-        self.open_window(Layout::empty(), "Opened a new window".into());
+        self.open_window(Layout::empty(), "Opened a new window on a new view".into());
     }
 
-    /// A new window holding the focused slot's panel; the source keeps its own.
+    /// A new window on a new view holding the focused slot's panel; the source
+    /// keeps its own.
     pub fn pop_out(&self) {
         let layout = self.layout();
         match layout.popped_out(layout.focus()) {

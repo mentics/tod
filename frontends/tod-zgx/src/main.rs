@@ -1626,8 +1626,8 @@ fn mount(
     saved: Option<Rc<saved::Saved>>,
     collection_data: Option<&collection::Data>,
     #[cfg(feature = "live")] backend: Option<live::Backend>,
-    // A window other than the first: its own arrangement, which is not saved.
-    window: Option<shell::layout::Layout>,
+    // A window other than the first: the views it opens on (its own view current).
+    window: Option<shell::views::Views>,
 ) -> (App, ViewHandle) {
     #[cfg(feature = "live")]
     let outline = (backend.is_some() && workspace.collections().next().is_some())
@@ -1853,24 +1853,26 @@ fn mount(
     // Views are configuration in the data root (`defaults/views.json` is what a
     // new one starts with). Only the smoke test, with no data root, builds one.
     let mut views = match (&window, &saved) {
-        (Some(layout), _) => shell::views::Views::new(layout.clone()),
-        (None, Some(saved)) => {
-            let write = saved.write.clone();
-            saved.views.clone().saving_to(shell::views::Sink(Rc::new(move |all, current| {
-                write(saved::put_views(all, current));
-            })))
-        }
+        (Some(views), Some(saved)) => views.clone().saving_to(saved::sink(&saved.write)),
+        (Some(views), None) => views.clone(),
+        (None, Some(saved)) => saved.views.clone().saving_to(saved::sink(&saved.write)),
         (None, None) if has_inspector => shell::views::Views::new(smoke_starter()),
         (None, None) => shell::views::Views::new(shell::layout::Layout::empty()),
     };
     // Why a change to views or collections could not be saved, as it happens.
-    if let Some(mut errors) = saved.as_ref().and_then(|saved| saved.errors.borrow_mut().take()) {
-        let error = app.error.clone();
-        cx.tasks.spawn(async move {
-            while let Some(why) = errors.recv().await {
-                error.set(why);
-            }
-        });
+    // Every window registers its error bar; the first starts the one listener.
+    if let Some(saved) = saved.as_ref() {
+        saved.error_bars.borrow_mut().push(app.error.clone());
+        if let Some(mut errors) = saved.errors.borrow_mut().take() {
+            let bars = saved.error_bars.clone();
+            cx.tasks.spawn(async move {
+                while let Some(why) = errors.recv().await {
+                    for bar in bars.borrow().iter() {
+                        bar.set(why.clone());
+                    }
+                }
+            });
+        }
     }
     if saved.is_some()
         && let Some(panels) = &app.collections
@@ -1949,6 +1951,10 @@ fn mount(
         let bind = shell.clone();
         panels.set_bind(Rc::new(move |slot, id| {
             bind.change(|layout| layout.set_panel(slot, Some(shell::layout::Panel::Collection(id))))
+        }));
+        let widths = shell.clone();
+        panels.set_width(Rc::new(move |slot, column, width| {
+            widths.change(|layout| layout.set_column_width(slot, column, width));
         }));
         let pick = shell.clone();
         panels.set_pick_source(Rc::new(move |slot| pick.open_menu(shell::view::Menu::Source(slot))));
@@ -2046,14 +2052,14 @@ struct Env {
     backend: Option<live::Backend>,
 }
 
-/// One window's chat and content. The first uses the app's saved views; any
-/// other (`window`: its arrangement) keeps its own, which is not saved, and
-/// its own chat state under the first's.
+/// One window's chat and content. Every window shows one of the data root's
+/// views and saves into them; any other than the first (`window`: the views it
+/// opens on) keeps its own chat state under the first's.
 fn build_window(
     cx: &mut WindowContext,
     env: &Rc<Env>,
     data: Option<&collection::Data>,
-    window: Option<(shell::layout::Layout, usize)>,
+    window: Option<(shell::views::Views, usize)>,
 ) -> Result<(App, ViewHandle), String> {
     let state = match &window {
         Some((_, number)) => env.chat_state.join("windows").join(number.to_string()),
@@ -2074,18 +2080,18 @@ fn build_window(
         env.workspace.clone(),
         env.usage_path.clone(),
         env.views_path.clone(),
-        if window.is_some() { None } else { env.saved.clone() },
+        env.saved.clone(),
         data,
         #[cfg(feature = "live")]
         env.backend.clone(),
-        window.as_ref().map(|(layout, _)| layout.clone()),
+        window.as_ref().map(|(views, _)| views.clone()),
     );
     // New Window and Pop Out Panel open a window from here.
     let shell = app.shell.borrow().clone().expect("shell attached");
     let windows = cx.windows.clone();
     let opener = env.clone();
     let report = shell.clone();
-    shell.set_window_opener(Rc::new(move |layout| {
+    shell.set_window_opener(Rc::new(move |views| {
         let number = opener.opened.get() + 1;
         opener.opened.set(number);
         let (env, report) = (opener.clone(), report.clone());
@@ -2097,7 +2103,7 @@ fn build_window(
                 min_size: Some((640., 400.)),
                 ..Default::default()
             },
-            move |cx| match build_window(cx, &env, None, Some((layout, number))) {
+            move |cx| match build_window(cx, &env, None, Some((views, number))) {
                 Ok((app, _view)) => {
                     // The window's content lives in its UI; keep the app with it.
                     cx.tasks.spawn(async move {
@@ -2112,9 +2118,6 @@ fn build_window(
             },
         );
     }));
-    if window.is_some() {
-        shell.toast("This window's arrangement is not kept when it closes.".into());
-    }
     Ok((app, view))
 }
 
@@ -2380,6 +2383,7 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     use shell::layout::{Dir, Follow, Panel};
     let shell = app.shell.borrow().clone().expect("shell attached");
     let start = shell.layout();
+    let start_views = shell.state.with_untracked(|s| s.views.len());
     let history = shell.state.with_untracked(|s| s.history.clone());
     let ordinary = Modifiers::default();
     let button = PointerButton::Primary;
@@ -2490,15 +2494,18 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     ui.prepare_frame();
 
     // New Window and Pop Out Panel hand a layout to whatever opens windows.
-    let opened: Rc<RefCell<Vec<shell::layout::Layout>>> = Default::default();
+    let opened: Rc<RefCell<Vec<shell::views::Views>>> = Default::default();
     let log = opened.clone();
-    shell.set_window_opener(Rc::new(move |layout| log.borrow_mut().push(layout)));
+    shell.set_window_opener(Rc::new(move |views| log.borrow_mut().push(views)));
     shell.new_window();
     shell.focus(1);
     shell.pop_out();
     let opened = opened.borrow();
-    assert_eq!((opened[0].len(), opened[0].panel(0)), (1, None), "a new window has one empty slot");
-    assert_eq!(opened[1].panel(0), Some(&Panel::Inspector), "a popped-out panel keeps its kind");
+    assert_eq!((opened[0].layout().len(), opened[0].layout().panel(0)), (1, None), "a new window has one empty slot");
+    assert_eq!(opened[0].current_name(), "View 2", "a new window shows a new view of its own");
+    assert_eq!(opened[1].layout().panel(0), Some(&Panel::Inspector), "a popped-out panel keeps its kind");
+    assert_eq!(opened[1].current_name(), "View 2", "named from this window's own views, which are not changed");
+    assert_eq!(shell.state.with_untracked(|s| s.views.len()), start_views, "the source window keeps its views");
     assert_eq!(shell.layout().panel(1), Some(&Panel::Inspector), "the source keeps its panel");
     shell.focus(start.focus());
     shell.state.update(|s| s.history = history);

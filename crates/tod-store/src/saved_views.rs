@@ -71,8 +71,16 @@ pub enum Op {
     PutCollection { collection: Collection, at: i64 },
     /// Delete a collection; refused while the Shepherd takes tasks from it.
     DeleteCollection { id: String },
-    /// The window's views, all of them, in order, and the one it shows.
-    PutViews { views: Vec<View>, current: String, at: i64 },
+    /// Add a view, or change the layout of the one with its name. One view at
+    /// a time, so windows on the same data root never overwrite each other's.
+    PutView { name: String, layout: serde_json::Value, at: i64 },
+    /// Delete a view; the data root keeps at least one. When it was the current
+    /// view, the first remaining one becomes current.
+    DeleteView { name: String },
+    /// Rename a view (the current one follows its name).
+    RenameView { from: String, to: String },
+    /// The view a window opens with.
+    SetCurrent { name: String },
 }
 
 fn has_tables(conn: &Connection) -> Result<bool> {
@@ -162,6 +170,10 @@ fn put_views(conn: &Connection, views: &[View], current: Option<&str>, at: i64) 
     Ok(())
 }
 
+fn exists(conn: &Connection, name: &str) -> Result<bool> {
+    Ok(conn.query_row("SELECT COUNT(*) FROM saved_views WHERE name = ?1", params![name], |row| row.get::<_, i64>(0))? > 0)
+}
+
 pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
     match op {
         Op::Seed { collections, views, current, at } => {
@@ -196,11 +208,62 @@ pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
                 bail!("no saved collection {id}");
             }
         }
-        Op::PutViews { views, current, at } => {
-            if views.is_empty() {
-                bail!("a window keeps at least one view");
+        Op::PutView { name, layout, at } => {
+            if name.trim().is_empty() {
+                bail!("a view needs a name");
             }
-            put_views(conn, views, Some(current), *at)?;
+            conn.execute(
+                "INSERT INTO saved_views (name, layout, position, updated_at)
+                 VALUES (?1, ?2, (SELECT COALESCE(MAX(position) + 1, 0) FROM saved_views), ?3)
+                 ON CONFLICT(name) DO UPDATE SET layout = ?2, updated_at = ?3",
+                params![name, layout.to_string(), at],
+            )?;
+            // The first view written to a data root nobody seeded is its current one.
+            conn.execute(
+                "INSERT INTO saved_views_state (id, current, seeded_at) VALUES (1, ?1, ?2) ON CONFLICT(id) DO NOTHING",
+                params![name, at],
+            )?;
+        }
+        Op::DeleteView { name } => {
+            let count: i64 = conn.query_row("SELECT COUNT(*) FROM saved_views", [], |row| row.get(0))?;
+            if !exists(conn, name)? {
+                bail!("no saved view {name}");
+            }
+            if count < 2 {
+                bail!("a data root keeps at least one view");
+            }
+            conn.execute("DELETE FROM saved_views WHERE name = ?1", params![name])?;
+            let current: Option<String> =
+                conn.query_row("SELECT current FROM saved_views_state WHERE id = 1", [], |row| row.get(0)).optional()?.flatten();
+            if current.as_deref() == Some(name.as_str()) {
+                conn.execute(
+                    "UPDATE saved_views_state SET current = (SELECT name FROM saved_views ORDER BY position, name LIMIT 1) WHERE id = 1",
+                    [],
+                )?;
+            }
+        }
+        Op::RenameView { from, to } => {
+            if to.trim().is_empty() {
+                bail!("a view needs a name");
+            }
+            if !exists(conn, from)? {
+                bail!("no saved view {from}");
+            }
+            if from != to && exists(conn, to)? {
+                bail!("a view named {to} already exists");
+            }
+            conn.execute("UPDATE saved_views SET name = ?2 WHERE name = ?1", params![from, to])?;
+            conn.execute("UPDATE saved_views_state SET current = ?2 WHERE id = 1 AND current = ?1", params![from, to])?;
+        }
+        Op::SetCurrent { name } => {
+            if !exists(conn, name)? {
+                bail!("no saved view {name}");
+            }
+            conn.execute(
+                "INSERT INTO saved_views_state (id, current, seeded_at) VALUES (1, ?1, 0)
+                 ON CONFLICT(id) DO UPDATE SET current = ?1",
+                params![name],
+            )?;
         }
     }
     Ok(serde_json::json!({ "ok": true }))
@@ -234,7 +297,11 @@ mod tests {
             at: 1,
         };
         apply(&conn, &seed).unwrap();
-        apply(&conn, &Op::PutViews { views: vec![view("Mine")], current: "Mine".into(), at: 2 }).unwrap();
+        apply(&conn, &Op::PutView { name: "Mine".into(), layout: view("Mine").layout, at: 2 }).unwrap();
+        apply(&conn, &Op::SetCurrent { name: "Mine".into() }).unwrap();
+        for gone in ["Default", "Shepherding"] {
+            apply(&conn, &Op::DeleteView { name: gone.into() }).unwrap();
+        }
         assert!(apply(&conn, &seed).is_err(), "seeding again is refused");
         let read = views(&conn).unwrap();
         assert_eq!(read.views, vec![view("Mine")]);
@@ -255,10 +322,33 @@ mod tests {
     }
 
     #[test]
+    fn views_are_written_one_at_a_time() {
+        let conn = db();
+        let put = |name: &str, slots: i64, at: i64| {
+            apply(&conn, &Op::PutView { name: name.into(), layout: serde_json::json!({ "slots": slots }), at }).unwrap();
+        };
+        put("A", 1, 1);
+        put("B", 1, 2);
+        put("A", 3, 3);
+        let read = views(&conn).unwrap();
+        assert_eq!(read.views.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["A", "B"], "a rewrite keeps its place");
+        assert_eq!(read.views[0].layout["slots"], 3);
+        assert_eq!(read.current.as_deref(), Some("A"));
+        apply(&conn, &Op::SetCurrent { name: "B".into() }).unwrap();
+        apply(&conn, &Op::RenameView { from: "B".into(), to: "C".into() }).unwrap();
+        assert_eq!(views(&conn).unwrap().current.as_deref(), Some("C"));
+        assert!(apply(&conn, &Op::RenameView { from: "C".into(), to: "A".into() }).is_err());
+        apply(&conn, &Op::DeleteView { name: "C".into() }).unwrap();
+        assert_eq!(views(&conn).unwrap().current.as_deref(), Some("A"), "the first view opens when the current one goes");
+        assert!(apply(&conn, &Op::DeleteView { name: "A".into() }).is_err(), "the last view stays");
+        assert!(apply(&conn, &Op::DeleteView { name: "Z".into() }).is_err());
+    }
+
+    #[test]
     fn an_agent_session_cannot_change_them() {
         let conn = db();
         let actor = format!("conversation:{}", uuid::Uuid::new_v4());
-        let op = Op::PutViews { views: vec![view("A")], current: "A".into(), at: 1 };
+        let op = Op::PutView { name: "A".into(), layout: view("A").layout, at: 1 };
         assert!(run_op(&conn, &actor, &op).is_err());
     }
 }

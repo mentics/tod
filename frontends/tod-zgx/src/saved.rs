@@ -25,6 +25,9 @@ pub struct Saved {
     pub ask: Asker,
     /// Why a change could not be saved, as it happens.
     pub errors: RefCell<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>,
+    /// Every window's error bar: a save failure is shown in all of them, so one
+    /// still open sees it when the window that made the change has closed.
+    pub error_bars: Rc<RefCell<Vec<zgx::reactive::Signal<String>>>>,
 }
 
 /// Now, in milliseconds.
@@ -32,19 +35,24 @@ pub fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// The write that saves every view, in order, and the current one.
-pub fn put_views(all: &[crate::shell::views::SavedView], current: &str) -> Op {
-    Op::PutViews {
-        views: all
-            .iter()
-            .map(|view| tod_store::saved_views::View {
-                name: view.name.clone(),
-                layout: serde_json::to_value(&view.layout).expect("a layout is JSON"),
-            })
-            .collect(),
-        current: current.to_string(),
-        at: now(),
+/// The store's write for one change to a view.
+pub fn op_of(write: crate::shell::views::Write) -> Op {
+    use crate::shell::views::Write;
+    match write {
+        Write::Put { name, layout } => {
+            Op::PutView { name, layout: serde_json::to_value(&layout).expect("a layout is JSON"), at: now() }
+        }
+        Write::Delete(name) => Op::DeleteView { name },
+        Write::Rename { from, to } => Op::RenameView { from, to },
+        Write::Current(name) => Op::SetCurrent { name },
     }
+}
+
+/// Where a window's view changes go: one view at a time, so windows on the
+/// same data root never put back each other's changes.
+pub fn sink(write: &Rc<dyn Fn(Op)>) -> crate::shell::views::Sink {
+    let write = write.clone();
+    crate::shell::views::Sink(Rc::new(move |change| write(op_of(change))))
 }
 
 /// The stored form of a collection.
@@ -115,7 +123,7 @@ pub fn open(backend: &crate::live::Backend, root: &std::path::Path) -> Result<Sa
     )?;
     let mut configs = Configs { collections: Vec::new() };
     for row in rows {
-        let chips = serde_json::from_value(row.chips)
+        let chips = tod_core::collection::model::chips_from_value(row.chips)
             .map_err(|error| format!("The collection {} cannot be read: {error}", row.name))?;
         configs.collections.push(tod_core::collection::model::Config { id: row.id, name: row.name, chips });
     }
@@ -132,7 +140,7 @@ pub fn open(backend: &crate::live::Backend, root: &std::path::Path) -> Result<Sa
         stamp.set(Some(std::time::Instant::now()));
         asker(op)
     });
-    Ok(Saved { views, configs, write, ask, last_write, errors: RefCell::new(Some(rx)) })
+    Ok(Saved { views, configs, write, ask, last_write, errors: RefCell::new(Some(rx)), error_bars: Default::default() })
 }
 
 /// What the data root held when last read: every view, the current one's name,
@@ -153,10 +161,15 @@ impl Stored {
         }
     }
 
-    pub fn of_loaded(saved: &Saved) -> Self {
+    /// The stored layout of the view `name`.
+    fn layout_of(&self, name: &str) -> Option<&serde_json::Value> {
+        self.views.iter().find(|(own, _)| own == name).map(|(_, layout)| layout)
+    }
+
+    pub fn of_loaded(saved: &Saved, views: &Views) -> Self {
         Stored {
-            views: saved.views.rows(),
-            current: saved.views.current_name().to_string(),
+            views: views.rows(),
+            current: views.current_name().to_string(),
             collections: saved.configs.collections.iter().map(|c| {
                 let row = row_of(c);
                 (row.id, row.name, row.chips)
@@ -185,7 +198,7 @@ pub fn follow(
 ) {
     let mut events = backend.changes();
     let last_write = saved.last_write.clone();
-    let mut seen = Stored::of_loaded(saved);
+    let mut seen = Stored::of_loaded(saved, &shell.state.with_untracked(|state| state.views.clone()));
     tasks.spawn(async move {
         while let Some(event) = events.recv().await {
             if let Err(why) = event {
@@ -213,8 +226,16 @@ pub fn follow(
             if stored == seen {
                 continue;
             }
-            seen = stored;
-            if let Err(why) = apply(&shell, panels.as_ref(), read) {
+            let before = std::mem::replace(&mut seen, stored.clone());
+            // Another window changed the view this one shows: take its layout,
+            // unless a drag here has not been saved yet.
+            let current = shell.state.with_untracked(|state| {
+                (state.views.current_name().to_string(), serde_json::to_value(state.views.layout()).ok(), state.drag_from.is_some())
+            });
+            let adopt = !current.2
+                && stored.layout_of(&current.0) != before.layout_of(&current.0)
+                && stored.layout_of(&current.0) != current.1.as_ref();
+            if let Err(why) = apply(&shell, panels.as_ref(), read, adopt) {
                 error.set(why);
             }
         }
@@ -226,17 +247,18 @@ fn apply(
     shell: &crate::shell::view::Shell,
     panels: Option<&crate::collection::Panels>,
     (views, rows): (tod_store::saved_views::Views, Vec<tod_store::saved_views::Collection>),
+    adopt: bool,
 ) -> Result<(), String> {
     let mut configs = Configs { collections: Vec::new() };
     for row in rows {
-        let chips = serde_json::from_value(row.chips)
+        let chips = tod_core::collection::model::chips_from_value(row.chips)
             .map_err(|error| format!("The collection {} cannot be read: {error}", row.name))?;
         configs.collections.push(tod_core::collection::model::Config { id: row.id, name: row.name, chips });
     }
     let rows: Vec<_> = views.views.into_iter().map(|view| (view.name, view.layout)).collect();
     let mut failed = None;
     let mut notice = None;
-    shell.state.update(|state| match state.views.reload(rows, views.current.as_deref()) {
+    shell.state.update(|state| match state.views.reload(rows, views.current.as_deref(), adopt) {
         Ok(changed) => notice = changed,
         Err(why) => failed = Some(why),
     });

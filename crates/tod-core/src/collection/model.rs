@@ -45,10 +45,6 @@ pub enum Chip {
     },
     Group(GroupField),
     Nest,
-    /// The widths the user dragged columns to, in points (saved with the
-    /// config). Not a criterion: the chip strip never shows it, and it always
-    /// sits last.
-    Widths(Vec<(Column, u32)>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -287,7 +283,6 @@ impl Chip {
             Self::Group(GroupField::Kind) => "Group by Item type".to_owned(),
             Self::Group(GroupField::Status) => "Group by Status".to_owned(),
             Self::Nest => "Nest by Part of".to_owned(),
-            Self::Widths(_) => "Column widths".to_owned(),
         }
     }
 
@@ -303,13 +298,7 @@ impl Chip {
             Self::Sort { .. } => "Sort by ".len(),
             Self::Group(_) => "Group by ".len(),
             Self::Nest => "Nest by ".len(),
-            Self::Widths(_) => 0,
         }
-    }
-
-    /// Whether the chip strip shows it (a criterion or an arrangement).
-    pub fn is_shown(&self) -> bool {
-        !matches!(self, Self::Widths(_))
     }
 
     fn rank(&self) -> u8 {
@@ -318,7 +307,6 @@ impl Chip {
             Self::Sort { .. } => 2,
             Self::Group(_) => 3,
             Self::Nest => 4,
-            Self::Widths(_) => 5,
             _ => 0,
         }
     }
@@ -412,7 +400,27 @@ pub struct Config {
     #[serde(default)]
     pub id: String,
     pub name: String,
+    #[serde(deserialize_with = "deserialize_chips")]
     pub chips: Vec<Chip>,
+}
+
+/// Read a collection's chips, dropping the `Widths` chip older rows carry:
+/// column widths belong to a slot of a view, not to the collection, so they
+/// are not migrated and never written back.
+pub fn chips_from_value(value: serde_json::Value) -> Result<Vec<Chip>, serde_json::Error> {
+    let serde_json::Value::Array(items) = value else {
+        return serde_json::from_value(value);
+    };
+    items
+        .into_iter()
+        .filter(|chip| !chip.as_object().is_some_and(|object| object.len() == 1 && object.contains_key("Widths")))
+        .map(serde_json::from_value)
+        .collect()
+}
+
+fn deserialize_chips<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Chip>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    chips_from_value(value).map_err(serde::de::Error::custom)
 }
 
 /// The saved collections of a data root, as the user's file has them.
@@ -454,47 +462,14 @@ impl Default for Config {
 }
 
 impl Config {
-    /// The chips the strip shows, in order (the stored widths are not one).
+    /// The chips the strip shows, in order.
     pub fn shown(&self) -> impl Iterator<Item = &Chip> {
-        self.chips.iter().filter(|chip| chip.is_shown())
+        self.chips.iter()
     }
 
     /// How many chips the strip shows.
     pub fn shown_len(&self) -> usize {
-        self.shown().count()
-    }
-
-    /// `column`'s width: what the user dragged it to, else its default.
-    pub fn width(&self, column: Column) -> f32 {
-        self.chips
-            .iter()
-            .find_map(|chip| match chip {
-                Chip::Widths(widths) => widths.iter().find(|(own, _)| *own == column).map(|(_, w)| *w as f32),
-                _ => None,
-            })
-            .unwrap_or_else(|| column.default_width())
-    }
-
-    /// Set `column`'s width (clamped); back to the default removes it.
-    pub fn set_width(&mut self, column: Column, width: f32) {
-        let (min, max) = Column::WIDTH_RANGE;
-        let width = width.clamp(min, max).round() as u32;
-        let mut widths: Vec<(Column, u32)> = self
-            .chips
-            .iter()
-            .find_map(|chip| match chip {
-                Chip::Widths(widths) => Some(widths.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
-        widths.retain(|(own, _)| *own != column);
-        if width as f32 != column.default_width() {
-            widths.push((column, width));
-        }
-        self.chips.retain(|chip| chip.is_shown());
-        if !widths.is_empty() {
-            self.chips.push(Chip::Widths(widths));
-        }
+        self.chips.len()
     }
 
     pub fn columns(&self) -> &[Column] {
@@ -781,23 +756,15 @@ mod tests {
     }
 
     #[test]
-    fn widths_are_saved_with_the_config_and_are_not_criteria() {
-        let mut config = Config::default();
-        let shown = config.shown_len();
-        assert_eq!(config.width(Column::Cost), 65.);
-        config.set_width(Column::Cost, 120.);
-        config.set_width(Column::Phase, 9000.);
-        assert_eq!(config.width(Column::Cost), 120.);
-        assert_eq!(config.width(Column::Phase), Column::WIDTH_RANGE.1);
-        assert_eq!(config.shown_len(), shown, "the strip does not show them");
-        let again: Config = serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
-        assert_eq!(again, config);
-        // An edit keeps them last.
-        config.apply(None, Chip::Nest);
-        assert!(matches!(config.chips.last(), Some(Chip::Widths(_))));
-        config.set_width(Column::Cost, 65.);
-        config.set_width(Column::Phase, 100.);
-        assert!(config.chips.iter().all(Chip::is_shown), "defaults store nothing");
+    fn a_stored_widths_chip_is_dropped_on_read_and_never_written() {
+        let stored = serde_json::json!({
+            "id": "a", "name": "A",
+            "chips": [{"Tag": "Design"}, {"Widths": [["Cost", 120]]}, "Nest"]
+        });
+        let config: Config = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(config.chips, vec![Chip::Tag("Design".into()), Chip::Nest]);
+        assert_eq!(chips_from_value(stored["chips"].clone()).unwrap(), config.chips);
+        assert!(!serde_json::to_string(&config).unwrap().contains("Widths"));
     }
 
     #[test]

@@ -123,9 +123,9 @@ offers **Save a copy**, **Rename collection** and **Delete collection** (it
 says how many panels show it; those keep their definition as `<unsaved>`; the
 store's refusal, such as the Shepherd's source, is shown). A save that fails
 is shown with **Retry**. Column headers resize by dragging the right edge (or
-←/→ on the focused handle, double click resets); widths are saved with the
-collection as a hidden trailing `Widths` chip, not per panel (REQ-COLLECTION-04
-says per panel: open). ⌘Z undoes marks, chip edits, resizes and renames. Not
+←/→ on the focused handle, double click resets); widths are the slot's, saved
+with the view (`Layout::set_column_width`), so two slots showing one collection
+keep their own; a `Widths` chip in an older stored collection is dropped on read. ⌘Z undoes marks, chip edits, resizes and renames. Not
 built: manual lists, nesting/group editing beyond chips, and New/Open
 collection in the Set Panel menu and palette.
 
@@ -168,11 +168,14 @@ focused panel plus the Anywhere keys (Esc closes it). **⇧F1**, or the dialog's
 keys of the panel focused last (again, or its close button, removes it).
 **Layout** also has **Span Right/Left/Up/Down** (offered only where possible;
 `Layout::span`, one undo step), dividers you drag with the mouse (one undo step
-per drag, saved when it ends), **New Window** and **Pop Out Panel**. Another
-window has its own arrangement that is not saved (the views store replaces all
-views at once, so two windows would overwrite each other); it says so in a toast,
-reads its own copy of the collections and has its own chat state under
-`zgx-chats/windows/`.
+per drag, saved when it ends), **New Window** and **Pop Out Panel**. Every
+window shows one view and saves into the data root's views one view at a time
+(`PutView`, `DeleteView`, `RenameView`, `SetCurrent`), so two windows never put
+back each other's changes: two windows on the same view both edit it and each
+takes the other's layout through `saved::follow` (keeping its own focus). **New
+Window** and **Pop Out Panel** make a new view ("View 2", and so on; empty, or
+holding the popped-out panel) and open a window on it. A window reads its own
+copy of the collections and has its own chat state under `zgx-chats/windows/`.
 Settings has the ⌘⌥P shortcut (**What a panel follows**): Change, then press the
 new keys. Rows show a status icon beside the status word; **Stalled** is ◌!.
 

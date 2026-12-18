@@ -221,7 +221,10 @@ impl Backend {
         std::thread::spawn(move || {
             while let Ok((op, reply)) = rx.recv() {
                 let what = match &op {
-                    tod_store::saved_views::Op::PutViews { .. } => "the views".to_string(),
+                    tod_store::saved_views::Op::PutView { name, .. } => format!("the view {name}"),
+                    tod_store::saved_views::Op::DeleteView { name } => format!("the deletion of view {name}"),
+                    tod_store::saved_views::Op::RenameView { from, .. } => format!("the renaming of view {from}"),
+                    tod_store::saved_views::Op::SetCurrent { name } => format!("the choice of view {name}"),
                     tod_store::saved_views::Op::PutCollection { collection, .. } => format!("the collection {}", collection.name),
                     tod_store::saved_views::Op::DeleteCollection { id } => format!("the deletion of collection {id}"),
                     tod_store::saved_views::Op::Seed { .. } => "the shipped views".to_string(),

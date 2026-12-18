@@ -451,7 +451,7 @@ fn scope(
     let Some(saved) = tod_store::saved_views::collection(conn, &id)? else {
         anyhow::bail!("the Shepherd's source collection {id} no longer exists: choose another in its title bar");
     };
-    let chips = serde_json::from_value(saved.chips)
+    let chips = crate::collection::model::chips_from_value(saved.chips)
         .map_err(|error| anyhow::anyhow!("the Shepherd's source collection {id} cannot be read: {error}"))?;
     let config = crate::collection::Config { id: saved.id, name: saved.name, chips };
     let items = crate::collection::items_of(conn, standings)?;
