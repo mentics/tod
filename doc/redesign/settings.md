@@ -25,7 +25,7 @@ Every setting the redesign needs, from the [existing app](../../crates/tod-store
 
 **Acceptance** — With tod behind another app, a decision arrives on the desktop. Click it and answer. Ten tasks held up by one outage send one notification.
 
-**Open** — Muting one task. Sending notifications to a phone or Slack.
+**Open** — Muting one task. Sending notifications to a phone or Slack. (The choices above are saved in the data root; tod does not deliver notifications yet.)
 
 ## REQ-KEYS-01 · Change any shortcut
 
@@ -36,7 +36,7 @@ Every setting the redesign needs, from the [existing app](../../crates/tod-store
 
 **Acceptance** — Set Search tod to ⌘J. The search button shows ⌘J, ⌘K does nothing, and undo puts it back.
 
-**Open** — Giving a shortcut to any palette command, from the palette.
+**Open** — Giving a shortcut to any palette command, from the palette. (Settings lists commands that have no key and records one for each; the palette does not run it yet.)
 
 ## Controls
 

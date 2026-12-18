@@ -8,6 +8,8 @@ mod lifecycle;
 mod link;
 mod link_handler;
 mod link_settings;
+#[cfg(feature = "live")]
+mod settings;
 mod lifecycle_editor;
 #[cfg(feature = "live")]
 mod improvement_settings;
@@ -1841,16 +1843,28 @@ fn mount(
     }
     {
         let links = app.clone();
-        shell.add_settings_page(shell::settings::Page {
-            group: "You",
-            name: "General",
-            about: "How tod opens links to its items.",
-            keywords: "link tod:// scheme open",
-            build: Rc::new(move || {
-                links.link_settings.refresh();
-                links.link_settings.view()
-            }),
+        let links_view: Rc<dyn Fn() -> View> = Rc::new(move || {
+            links.link_settings.refresh();
+            links.link_settings.view()
         });
+        #[cfg(feature = "live")]
+        let registered = if let Some(backend) = &app.backend {
+            settings::register(&shell, cx, backend.root().to_path_buf(), Some(backend.fleet_access()), links_view.clone());
+            true
+        } else {
+            false
+        };
+        #[cfg(not(feature = "live"))]
+        let registered = false;
+        if !registered {
+            shell.add_settings_page(shell::settings::Page {
+                group: "You",
+                name: "General",
+                about: "How tod opens links to its items.",
+                keywords: "link tod:// scheme open",
+                build: links_view,
+            });
+        }
     }
     #[cfg(feature = "live")]
     if app.backend.is_some() {
@@ -2266,6 +2280,8 @@ fn press(ui: &mut zgx::widgets::Ui, key: Key, modifiers: Modifiers) {
 }
 
 fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
+    #[cfg(feature = "live")]
+    settings::smoke_check();
     // Settings offers the tod:// link button.
     let before = app.surface.get();
     app.surface.set(Surface::Settings);

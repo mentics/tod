@@ -1,0 +1,523 @@
+//! Settings pages beyond Appearance (`doc/redesign/settings.md`): the pages drawn
+//! from lists of items over `tod.yml`, Notifications, command shortcuts, the
+//! Locations manager, Cloud sandboxes and "Changed from default". The page list,
+//! search and frame are `shell/settings.rs`.
+//!
+//! Pages owned elsewhere: Shepherding and Self-improvement (their own modules),
+//! and the workflow editor, which fills the **Workflows** page through
+//! [`provide_workflows_editor`].
+
+pub mod command_keys;
+mod jobs;
+mod locations;
+pub mod model;
+mod notifications;
+mod sandbox_account;
+mod tod_items;
+mod view;
+
+use crate::{
+    appearance::Shortcut,
+    live::FleetAccess,
+    shell::{
+        settings::{Page, card, section, setting_row},
+        view::Shell,
+    },
+    theme,
+};
+use command_keys::{COMMANDS, CommandKeys};
+use model::{Model, Section};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use tod_store::TodSettings;
+use zgx::{
+    compose::{View, button, column, prelude::*, row, switch, text},
+    input::{Key, Modifiers},
+    reactive::Signal,
+    theme::tok,
+};
+use zgx_desktop::WindowContext;
+
+thread_local! {
+    static WORKFLOWS: RefCell<Option<Rc<dyn Fn() -> View>>> = const { RefCell::new(None) };
+}
+
+/// The workflow editor's entry point in Settings: the page named **Workflows**
+/// (group Process) shows what `build` returns. Call once while the window is built.
+#[allow(dead_code)] // the entry point agent G's editor calls
+pub fn provide_workflows_editor(build: Rc<dyn Fn() -> View>) {
+    WORKFLOWS.with(|slot| *slot.borrow_mut() = Some(build));
+}
+
+/// Words a search finds a page by: every setting's name and description on it.
+fn keywords<S: 'static>(extra: &str, sections: &[&'static [Section<S>]]) -> &'static str {
+    let mut words = extra.to_string();
+    for section in sections.iter().flat_map(|group| group.iter()) {
+        words.push(' ');
+        words.push_str(section.title);
+        for item in section.items {
+            words.push(' ');
+            words.push_str(item.name);
+            words.push(' ');
+            words.push_str(item.hint);
+        }
+    }
+    Box::leak(words.into_boxed_str())
+}
+
+/// Register every page this module owns. `links` is the General page's `tod://`
+/// link registration (the app's own, which needs the platform).
+pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Option<FleetAccess>, links: Rc<dyn Fn() -> View>) {
+    let tod: Model<TodSettings> = Model::new(cx, root.clone());
+    let page = |group: &'static str, name: &'static str, about: &'static str, keywords: &'static str, build: Rc<dyn Fn() -> View>| {
+        shell.add_settings_page(Page { group, name, about, keywords, build });
+    };
+
+    let m = tod.clone();
+    page(
+        "You",
+        "General",
+        "The window, and the apps tod hands things to.",
+        keywords("link tod:// scheme open", &[tod_items::GENERAL]),
+        Rc::new(move || column().w_full().gap(14.).child(view::page_view(&m, tod_items::GENERAL)).child(links()).into()),
+    );
+
+    let prefs: Model<notifications::Prefs> = Model::new(cx, root.clone());
+    page(
+        "You",
+        "Notifications",
+        "What tod tells you about, and how. A notification names the task, and clicking it opens it.",
+        keywords("desktop alert quiet hours sound badge", &[notifications::SECTIONS]),
+        Rc::new(move || {
+            column()
+                .w_full()
+                .gap(14.)
+                .child(view::page_view(&prefs, notifications::SECTIONS))
+                .child(
+                    text("These choices are saved. tod does not deliver notifications yet, so nothing reads them; the work still counts in the status bar.")
+                        .id("notify-not-built")
+                        .w_full()
+                        .text_wrap(true)
+                        .text_size(theme::TEXT_SM)
+                        .text_color(tok::TEXT_TERTIARY),
+                )
+                .into()
+        }),
+    );
+
+    let m = tod.clone();
+    page(
+        "Agents",
+        "Agents",
+        "Which agents do the work, and how many at once. A task or a workflow step can override the agent.",
+        keywords("provider model effort claude codex sessions context budget", &[tod_items::AGENTS]),
+        Rc::new(move || view::page_view(&m, tod_items::AGENTS)),
+    );
+    let m = tod.clone();
+    page(
+        "Agents",
+        "Accounts",
+        "Every sign-in and key in one place. Secrets are kept in the system keychain, can be replaced or removed, and are never shown again.",
+        keywords("keychain secret token key linear github", &[tod_items::ACCOUNTS]),
+        Rc::new(move || {
+            column()
+                .w_full()
+                .gap(14.)
+                .child(
+                    text("Adding, replacing and removing keys and tokens is not built in this app yet.")
+                        .id("accounts-not-built")
+                        .w_full()
+                        .text_wrap(true)
+                        .text_size(theme::TEXT_SM)
+                        .text_color(tok::TEXT_TERTIARY),
+                )
+                .child(view::page_view(&m, tod_items::ACCOUNTS))
+                .into()
+        }),
+    );
+
+    if let Some(access) = access.clone() {
+        let places = locations::Locations::new(cx, access);
+        let m = tod.clone();
+        page(
+            "Workspaces",
+            "Locations",
+            "Where a task’s files come from. A task picks one, and everything under it inherits the choice.",
+            keywords("files worktree container sandbox repository branch treehouse", &[tod_items::LOCATION_SETTINGS]),
+            Rc::new(move || {
+                places.reload();
+                column()
+                    .w_full()
+                    .gap(14.)
+                    .child(section("Locations"))
+                    .child(places.view())
+                    .child(view::page_view(&m, tod_items::LOCATION_SETTINGS))
+                    .into()
+            }),
+        );
+    }
+
+    let account: Model<sandbox_account::Account> = Model::new(cx, root.clone());
+    let m = tod.clone();
+    page(
+        "Workspaces",
+        "Cloud sandboxes",
+        "Sandboxes that run tasks in the cloud. Each task gets its own.",
+        Box::leak(format!("{} {}", keywords("blaxel workspace image", &[sandbox_account::SECTIONS]), keywords("idle disconnect terminal zed", &[tod_items::SANDBOX_IDLE])).into_boxed_str()),
+        Rc::new(move || {
+            column()
+                .w_full()
+                .gap(14.)
+                .child(view::page_view(&account, sandbox_account::SECTIONS))
+                .child(view::page_view(&m, tod_items::SANDBOX_IDLE))
+                .into()
+        }),
+    );
+
+    let m = tod.clone();
+    page(
+        "Process",
+        "Reviews and requests",
+        "How work is judged, and what reaches you. Checks, skills and agents belong to each workflow step.",
+        keywords("review rounds quick fix triage evaluate", &[tod_items::REVIEWS]),
+        Rc::new(move || view::page_view(&m, tod_items::REVIEWS)),
+    );
+    let m = tod.clone();
+    page(
+        "Process",
+        "Pull requests",
+        "What makes a pull request ready, and how long tod keeps working on it.",
+        keywords("review bots feedback rounds ci reruns working day", &[tod_items::PULL_REQUESTS]),
+        Rc::new(move || view::page_view(&m, tod_items::PULL_REQUESTS)),
+    );
+    page(
+        "Process",
+        "Workflows",
+        "The list of lifecycle workflows. Each opens its graph and the selected step.",
+        "lifecycle workflow graph step",
+        Rc::new(|| match WORKFLOWS.with(|slot| slot.borrow().clone()) {
+            Some(build) => build(),
+            None => text("The workflow editor is not connected to Settings yet.")
+                .id("workflows-entry")
+                .text_size(theme::TEXT_SM)
+                .text_color(tok::TEXT_TERTIARY)
+                .into(),
+        }),
+    );
+
+    let m = tod.clone();
+    page(
+        "Data",
+        "Data and privacy",
+        "What tod keeps on this computer, and what leaves it.",
+        keywords("journeys relay transcripts logs storage privacy", &[tod_items::DATA]),
+        Rc::new({
+            let root = root.clone();
+            move || {
+                column()
+                    .w_full()
+                    .gap(14.)
+                    .child(view::page_view(&m, tod_items::DATA))
+                    .child(section("Folders"))
+                    .child(card(vec![
+                        setting_row("Data folder", "Tasks, settings and history. Chosen when tod starts.", path_text("data-folder", &root)),
+                        setting_row("Log folder", "Diagnostic logs.", path_text("log-folder", &tod_store::TodPaths::at(&root).log_dir())),
+                    ]))
+                    .into()
+            }
+        }),
+    );
+
+    let m = tod.clone();
+    page(
+        "Data",
+        "Changed from default",
+        "Every setting you have moved off its default, wherever it lives.",
+        "reset default changed modified",
+        Rc::new(move || changed_page(&m)),
+    );
+
+    // Keyboard shortcuts: the commands that have no key, each with its own field.
+    let keys = CommandKeysUi::new(cx, root, shell.clone());
+    shell.extend_settings_page("Keyboard shortcuts", Rc::new(move || keys.view()));
+}
+
+fn path_text(id: &str, path: &std::path::Path) -> View {
+    text(path.display().to_string()).id(id.to_string()).max_w(360.).text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY).into()
+}
+
+/// The sections of `tod.yml` a "Changed from default" page covers, in page order.
+fn all_tod_sections() -> Vec<&'static Section<TodSettings>> {
+    [
+        tod_items::GENERAL,
+        tod_items::AGENTS,
+        tod_items::ACCOUNTS,
+        tod_items::LOCATION_SETTINGS,
+        tod_items::SANDBOX_IDLE,
+        tod_items::REVIEWS,
+        tod_items::PULL_REQUESTS,
+        tod_items::DATA,
+    ]
+    .into_iter()
+    .flat_map(|sections| sections.iter())
+    .collect()
+}
+
+fn changed_page(model: &Model<TodSettings>) -> View {
+    model.ensure_loaded();
+    let watch = model.clone();
+    let model = model.clone();
+    switch(
+        move || (watch.doc.get(), watch.load_error.get()),
+        move |(doc, error), _| {
+            if !error.is_empty() {
+                return text(error).selectable(true).text_wrap(true).text_color(tok::DANGER).into();
+            }
+            if doc.is_none() {
+                return text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY).into();
+            }
+            let changed = model.changed(&all_tod_sections());
+            if changed.is_empty() {
+                return text("Everything is at its default.").id("nothing-changed").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY).into();
+            }
+            let doc = doc.unwrap_or_default();
+            let default = TodSettings::default();
+            let rows = changed
+                .into_iter()
+                .map(|item| {
+                    let reset = model.clone();
+                    let now = (item.read)(&doc);
+                    let was = (item.read)(&default);
+                    setting_row(
+                        item.name,
+                        &format!("Now {}. Default {}.", shown_value(&now), shown_value(&was)),
+                        button()
+                            .id(format!("reset-{}", item.id))
+                            .accessible_label(format!("Put back the default of {}", item.name))
+                            .h(theme::CONTROL_HEIGHT_SM + 4.)
+                            .px(10.)
+                            .rounded(theme::RADIUS_MD)
+                            .items_center()
+                            .bg(tok::BUTTON_BG)
+                            .hover(|style| style.bg(tok::BUTTON_HOVER))
+                            .child(text("Use the default").text_size(theme::TEXT_SM))
+                            .on_click(move || reset.reset(item))
+                            .into(),
+                    )
+                })
+                .collect();
+            column().w_full().gap(8.).child(card(rows)).into()
+        },
+    )
+}
+
+fn shown_value(value: &str) -> String {
+    match value {
+        "" => "empty".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// The page's "Commands without a key" section: one shortcut field each.
+#[derive(Clone)]
+struct CommandKeysUi {
+    root: PathBuf,
+    shell: Shell,
+    keys: Signal<Option<CommandKeys>>,
+    /// The command waiting for new keys, and why the last were refused.
+    recording: Signal<Option<(&'static str, String)>>,
+    error: Signal<String>,
+    saving: Rc<std::sync::Mutex<()>>,
+    tasks: zgx_desktop::TaskSpawner,
+}
+
+impl CommandKeysUi {
+    fn new(cx: &WindowContext, root: PathBuf, shell: Shell) -> Self {
+        Self {
+            root,
+            shell,
+            keys: cx.ui.signal(None),
+            recording: cx.ui.signal(None),
+            error: cx.ui.signal(String::new()),
+            saving: Rc::new(std::sync::Mutex::new(())),
+            tasks: cx.tasks.clone(),
+        }
+    }
+
+    fn load(&self) {
+        if self.keys.with_untracked(Option::is_some) {
+            return;
+        }
+        let (root, me) = (self.root.clone(), self.clone());
+        jobs::run(&self.tasks, move || CommandKeys::load(&root), move |result| match result {
+            Ok(keys) => {
+                me.keys.set(Some(keys));
+            }
+            Err(error) => {
+                me.error.set(error);
+            }
+        });
+    }
+
+    fn follow(&self) -> Shortcut {
+        self.shell.state.with_untracked(|s| s.appearance.follow_key)
+    }
+
+    /// Save `next` off the UI thread; the window shows it once it is written.
+    fn write(&self, next: CommandKeys) {
+        let (root, me) = (self.root.clone(), self.clone());
+        let _turn = self.saving.clone();
+        jobs::run(&self.tasks, move || next.save(&root).map(|()| next), move |result| match result {
+            Ok(saved) => {
+                me.error.set(String::new());
+                me.keys.set(Some(saved));
+            }
+            Err(error) => {
+                me.error.set(format!("Not saved. {error}"));
+            }
+        });
+    }
+
+    fn start(&self, id: &'static str) {
+        self.recording.set(Some((id, String::new())));
+        self.error.set(String::new());
+        let me = self.clone();
+        // The window's key handler gives the next key to this recorder first.
+        self.shell.set_key_hook(Some(Rc::new(move |key: &Key, modifiers: Modifiers| me.record(key, modifiers))));
+    }
+
+    fn stop(&self) {
+        self.recording.set(None);
+        self.shell.set_key_hook(None);
+    }
+
+    /// Esc keeps the old keys; a modifier alone waits; anything else is set or
+    /// refused with the reason. True when the key was this recorder's.
+    fn record(&self, key: &Key, modifiers: Modifiers) -> bool {
+        let Some((id, _)) = self.recording.with_untracked(Clone::clone) else { return false };
+        match key {
+            Key::Escape => self.stop(),
+            Key::Character(c) => {
+                let outcome = Shortcut::record(c, modifiers.primary_shortcut(), modifiers.alt, modifiers.shift).and_then(|shortcut| {
+                    let mut keys = self.keys.with_untracked(|k| k.clone()).ok_or_else(|| "The shortcuts are still loading.".to_string())?;
+                    keys.assign(id, shortcut, self.follow())?;
+                    Ok(keys)
+                });
+                match outcome {
+                    Ok(keys) => {
+                        self.stop();
+                        self.write(keys);
+                    }
+                    Err(refused) => {
+                        self.recording.set(Some((id, refused)));
+                    }
+                }
+            }
+            Key::Delete | Key::Backspace => {
+                if let Some(mut keys) = self.keys.with_untracked(|k| k.clone()) {
+                    keys.remove(id);
+                    self.stop();
+                    self.write(keys);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn view(&self) -> View {
+        self.load();
+        let me = self.clone();
+        let (keys, recording, error) = (self.keys.clone(), self.recording.clone(), self.error.clone());
+        let body = switch(
+            move || (keys.get(), recording.get(), error.get()),
+            move |(keys, recording, error), _| {
+                let mut out = column().w_full().gap(8.);
+                if !error.is_empty() {
+                    out = out.child(text(error).id("command-keys-error").selectable(true).text_wrap(true).text_size(theme::TEXT_SM).text_color(tok::DANGER));
+                }
+                let Some(keys) = keys else {
+                    return out.child(text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY)).into();
+                };
+                let mut group = "";
+                let mut rows: Vec<View> = Vec::new();
+                for command in COMMANDS {
+                    if command.group != group {
+                        if !rows.is_empty() {
+                            out = out.child(card(std::mem::take(&mut rows)));
+                        }
+                        group = command.group;
+                        out = out.child(section(group));
+                    }
+                    rows.push(me.command_row(command, keys.keys.get(command.id).copied(), recording.as_ref().filter(|(id, _)| *id == command.id).map(|(_, say)| say.clone())));
+                }
+                if !rows.is_empty() {
+                    out = out.child(card(rows));
+                }
+                out.into()
+            },
+        );
+        column()
+            .w_full()
+            .gap(8.)
+            .child(section("Commands you can give a key"))
+            .child(
+                text("A command with no key can be given one here. Enter on Change, then press the keys; Esc keeps the old one, Delete removes it. Keys do nothing yet until the palette runs them.")
+                    .w_full()
+                    .text_wrap(true)
+                    .text_size(theme::TEXT_SM)
+                    .text_color(tok::TEXT_TERTIARY),
+            )
+            .child(body)
+            .into()
+    }
+
+    fn command_row(&self, command: &'static command_keys::Command, key: Option<Shortcut>, recording: Option<String>) -> View {
+        let start = self.clone();
+        let shown = match (&recording, key) {
+            (Some(_), _) => "Press the new keys…  Esc cancels".to_string(),
+            (None, Some(key)) => key.label(),
+            (None, None) => "None".to_string(),
+        };
+        let mut stack = column().gap(4.).items_end().child(
+            row()
+                .gap(8.)
+                .items_center()
+                .child(text(shown).id(format!("key-{}", command.id)).text_size(theme::TEXT_MD))
+                .child(
+                    button()
+                        .id(format!("key-{}-change", command.id))
+                        .accessible_label(format!("Change the shortcut of {}", command.name))
+                        .h(theme::CONTROL_HEIGHT_SM + 4.)
+                        .px(10.)
+                        .rounded(theme::RADIUS_MD)
+                        .items_center()
+                        .bg(tok::BUTTON_BG)
+                        .hover(|style| style.bg(tok::BUTTON_HOVER))
+                        .child(text("Change").text_size(theme::TEXT_SM))
+                        .on_click(move || start.start(command.id)),
+                ),
+        );
+        if let Some(refused) = recording.filter(|say| !say.is_empty()) {
+            stack = stack.child(text(refused).id(format!("key-{}-error", command.id)).max_w(300.).text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::DANGER));
+        }
+        setting_row(command.name, command.hint, stack.into())
+    }
+}
+
+/// The window's smoke checks for Settings' data: every item reads and writes its own
+/// value, notification defaults are the doc's, and a shortcut in use names its owner.
+pub fn smoke_check() {
+    let defaults = TodSettings::default();
+    for section in all_tod_sections() {
+        for item in section.items {
+            let mut copy = defaults.clone();
+            let shown = (item.read)(&copy);
+            (item.write)(&mut copy, &shown).unwrap_or_else(|error| panic!("{} refused its own value: {error}", item.id));
+        }
+    }
+    assert_eq!(notifications::Prefs::default().delivery("decision"), notifications::Delivery::Desktop);
+    let mut keys = CommandKeys::default();
+    let key = Shortcut { key: 'j', primary: true, alt: true, shift: false };
+    keys.assign("pin", key, Shortcut::follow()).expect("a free combination");
+    assert!(keys.assign("pause", key, Shortcut::follow()).unwrap_err().contains("Pin task"));
+}

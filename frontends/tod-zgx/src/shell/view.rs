@@ -108,6 +108,8 @@ pub struct Shell {
     name_error: Signal<String>,
     pub(super) settings_finding: Signal<bool>,
     pub(super) settings_in_page: Signal<bool>,
+    /// Gets each key first while set: Settings' shortcut recorder (true when it took the key).
+    key_hook: Rc<std::cell::RefCell<Option<Rc<dyn Fn(&Key, Modifiers) -> bool>>>>,
     pub(super) settings_list_node: Rc<std::cell::RefCell<Option<zgx::compose::NodeHandle>>>,
     /// The status bar's counts, each with the panel it opens. Read reactively.
     status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, Panel)>>>>>,
@@ -139,6 +141,7 @@ impl Shell {
             name_error: cx.ui.signal(String::new()),
             settings_finding: cx.ui.signal(false),
             settings_in_page: cx.ui.signal(false),
+            key_hook: Default::default(),
             settings_list_node: Default::default(),
             status: Default::default(),
             collections: Default::default(),
@@ -721,8 +724,19 @@ impl Shell {
         true
     }
 
+    /// Give every key to `hook` first until it is cleared (a shortcut being recorded).
+    pub fn set_key_hook(&self, hook: Option<Rc<dyn Fn(&Key, Modifiers) -> bool>>) {
+        *self.key_hook.borrow_mut() = hook;
+    }
+
     /// Keys of the shell. True when handled.
     pub fn key(&self, key: &Key, modifiers: Modifiers) -> bool {
+        let hook = self.key_hook.borrow().clone();
+        if let Some(hook) = hook
+            && hook(key, modifiers)
+        {
+            return true;
+        }
         let primary = modifiers.primary_shortcut();
         if self.state.with_untracked(|state| state.recording.is_some()) {
             return self.record_key(key, modifiers);

@@ -1,0 +1,222 @@
+//! One settings document and the page items that read and change it.
+//!
+//! An [`Item`] is one setting: its name, what it does, its control, and how it
+//! reads and writes the document. Pages are drawn from lists of items, so adding
+//! one adds it to search and to "Changed from default" (`settings.md`,
+//! REQ-SETTINGS-01). A [`Model`] holds the loaded document and saves each change
+//! at once, off the UI thread, refusing a bad value beside its field and keeping
+//! the saved one.
+
+use super::jobs;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use zgx::reactive::Signal;
+use zgx_desktop::{TaskSpawner, WindowContext};
+
+/// A document of settings kept in the data root.
+pub trait Doc: Clone + PartialEq + Default + Send + 'static {
+    fn load(root: &Path) -> Result<Self, String>;
+    fn save(&self, root: &Path) -> Result<(), String>;
+    /// Whether the whole document is acceptable once a change is applied.
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// How an item is drawn and edited.
+pub enum Kind {
+    /// On or off, always with the word. Values `on` and `off`.
+    Switch,
+    /// Two to four short choices: (value, label).
+    Segmented(&'static [(&'static str, &'static str)]),
+    /// More choices, shown as a wrapped set of buttons: (value, label).
+    Menu(&'static [(&'static str, &'static str)]),
+    /// A whole number with its unit.
+    Integer { unit: &'static str },
+    /// Text, checked as it is saved.
+    Text { placeholder: &'static str },
+}
+
+/// One setting over the document `S`.
+pub struct Item<S: 'static> {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub hint: &'static str,
+    pub kind: Kind,
+    /// The value as text (`on`/`off` for a switch, digits for a number).
+    pub read: fn(&S) -> String,
+    /// Apply typed or chosen text, or say why it is refused.
+    pub write: fn(&mut S, &str) -> Result<(), String>,
+    /// Stays visible but greyed out, saying what to turn on first, while this is false.
+    pub needs: Option<(fn(&S) -> bool, &'static str)>,
+}
+
+/// A titled group of items; an advanced one is folded.
+pub struct Section<S: 'static> {
+    pub title: &'static str,
+    pub note: &'static str,
+    pub advanced: bool,
+    pub items: &'static [Item<S>],
+}
+
+pub struct Model<S: Doc> {
+    root: PathBuf,
+    tasks: TaskSpawner,
+    /// The loaded document; `None` until it is read.
+    pub doc: Signal<Option<S>>,
+    /// Why the document could not be read.
+    pub load_error: Signal<String>,
+    /// Why each item's last edit was refused (or could not be saved), by item id.
+    pub errors: Signal<BTreeMap<&'static str, String>>,
+    loading: Signal<bool>,
+    /// Saves take turns: each reads the file again, applies its one change and writes.
+    saving: Arc<Mutex<()>>,
+}
+
+impl<S: Doc> Clone for Model<S> {
+    fn clone(&self) -> Self {
+        Self {
+            root: self.root.clone(),
+            tasks: self.tasks.clone(),
+            doc: self.doc.clone(),
+            load_error: self.load_error.clone(),
+            errors: self.errors.clone(),
+            loading: self.loading.clone(),
+            saving: self.saving.clone(),
+        }
+    }
+}
+
+impl<S: Doc> Model<S> {
+    pub fn new(cx: &WindowContext, root: PathBuf) -> Self {
+        Self {
+            root,
+            tasks: cx.tasks.clone(),
+            doc: cx.ui.signal(None),
+            load_error: cx.ui.signal(String::new()),
+            errors: cx.ui.signal(BTreeMap::new()),
+            loading: cx.ui.signal(false),
+            saving: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// Read the document, off the UI thread, unless it is read or being read.
+    pub fn ensure_loaded(&self) {
+        if self.doc.with_untracked(Option::is_some) || self.loading.get() {
+            return;
+        }
+        self.reload();
+    }
+
+    pub fn reload(&self) {
+        self.loading.set(true);
+        let root = self.root.clone();
+        let model = self.clone();
+        jobs::run(&self.tasks, move || S::load(&root), move |result| {
+            model.loading.set(false);
+            match result {
+                Ok(doc) => {
+                    model.load_error.set(String::new());
+                    model.doc.set(Some(doc));
+                }
+                Err(error) => {
+                    model.load_error.set(error);
+                }
+            }
+        });
+    }
+
+    /// Change `item` to `value`: refused at once with a message when it is not
+    /// acceptable, else saved off the UI thread.
+    pub fn change(&self, item: &'static Item<S>, value: String) {
+        let Some(current) = self.doc.with_untracked(Clone::clone) else { return };
+        let mut trial = current;
+        if let Err(refused) = (item.write)(&mut trial, &value).and_then(|()| trial.check()) {
+            self.errors.update(|errors| {
+                errors.insert(item.id, refused);
+            });
+            return;
+        }
+        self.errors.update(|errors| {
+            errors.remove(item.id);
+        });
+        let (root, saving) = (self.root.clone(), self.saving.clone());
+        let model = self.clone();
+        jobs::run(
+            &self.tasks,
+            move || {
+                let _turn = saving.lock().map_err(|_| "Another save stopped halfway.".to_string())?;
+                let mut fresh = S::load(&root)?;
+                (item.write)(&mut fresh, &value)?;
+                fresh.check()?;
+                fresh.save(&root)?;
+                Ok(fresh)
+            },
+            move |result| match result {
+                Ok(saved) => {
+                    model.doc.set(Some(saved));
+                }
+                Err(error) => {
+                    model.errors.update(|errors| {
+                        errors.insert(item.id, format!("Not saved. {error}"));
+                    });
+                }
+            },
+        );
+    }
+
+    /// Items whose value differs from the document's default, among `sections`.
+    pub fn changed<'a>(&self, sections: &'a [&'static Section<S>]) -> Vec<&'static Item<S>> {
+        let Some(doc) = self.doc.with(Clone::clone) else { return Vec::new() };
+        let default = S::default();
+        sections
+            .iter()
+            .flat_map(|section| section.items.iter())
+            .filter(|item| (item.read)(&doc) != (item.read)(&default))
+            .collect()
+    }
+
+    /// Put `item`'s default back.
+    pub fn reset(&self, item: &'static Item<S>) {
+        self.change(item, (item.read)(&S::default()));
+    }
+}
+
+/// `on` or `off`, as a switch reads.
+pub fn on_off(value: bool) -> String {
+    if value { "on" } else { "off" }.to_string()
+}
+
+/// Whole-number text within `min..=max`, or the message to show beside the field.
+pub fn parse_int(text: &str, min: u64, max: u64, unit: &str) -> Result<u64, String> {
+    let digits = text.trim().trim_end_matches(unit).trim().replace(',', "");
+    let range = || {
+        if unit.is_empty() {
+            format!("Enter {min} to {max}.")
+        } else {
+            format!("Enter {min} to {max} {unit}.")
+        }
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Enter a whole number.".into());
+    }
+    let value: u64 = digits.parse().map_err(|_| range())?;
+    if value < min || value > max { Err(range()) } else { Ok(value) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_numbers_are_checked_against_their_range() {
+        assert_eq!(parse_int("4", 1, 16, ""), Ok(4));
+        assert_eq!(parse_int(" 1,000 tokens", 1, 5000, "tokens"), Ok(1000));
+        assert!(parse_int("0", 1, 16, "").unwrap_err().contains("1 to 16"));
+        assert!(parse_int("x", 1, 16, "").unwrap_err().contains("whole number"));
+        assert!(parse_int("-1", 0, 5, "s").is_err());
+    }
+}

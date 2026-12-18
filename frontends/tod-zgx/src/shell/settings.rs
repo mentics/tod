@@ -10,7 +10,7 @@ use crate::{
 use std::{cell::RefCell, rc::Rc};
 use zgx::theme::tok;
 use zgx::{
-    compose::{View, button, component, column, prelude::*, row, switch, text, text_input},
+    compose::{View, button, component, column, prelude::*, row, scroll, switch, text, text_input},
     input::{EventContext, EventPhase, InputEvent, Key},
 };
 
@@ -31,6 +31,14 @@ impl Shell {
     /// Show the Settings page called `name`.
     pub fn show_settings_page(&self, name: &'static str) {
         self.settings_page.set(name);
+    }
+
+    /// Add `more` below what the page called `name` already shows.
+    pub fn extend_settings_page(&self, name: &str, more: Rc<dyn Fn() -> View>) {
+        if let Some(page) = self.pages.borrow_mut().iter_mut().find(|page| page.name == name) {
+            let first = page.build.clone();
+            page.build = Rc::new(move || column().w_full().gap(14.).child(first()).child(more()).into());
+        }
     }
 
     /// Add a page to Settings, listed under `group` in the page list.
@@ -308,18 +316,32 @@ impl Shell {
                     if !open {
                         return column();
                     }
-                    let pages = content.pages.borrow();
-                    let Some(page) = pages.iter().find(|page| page.name == name) else {
-                        return column();
+                    let (about, build) = {
+                        let pages = content.pages.borrow();
+                        let Some(page) = pages.iter().find(|page| page.name == name) else {
+                            return column();
+                        };
+                        (page.about, page.build.clone())
                     };
                     let t = content.tk();
-                    column()
-                        .id(format!("settings-page-{}", name.to_lowercase().replace(' ', "-")))
-                        .w_full()
-                        .p(20.)
-                        .gap(14.)
-                        .child(text(page.about).text_size(theme::TEXT_MD).text_color(rgba(t.text_secondary)))
-                        .child((page.build)())
+                    // A long page scrolls inside its frame.
+                    component(move |cx| {
+                        let offset = cx.state(0f32);
+                        scroll(offset)
+                            .id(format!("settings-page-{}", name.to_lowercase().replace(' ', "-")))
+                            .w_full()
+                            .grow()
+                            .min_h(0.)
+                            .child(
+                                column()
+                                    .w_full()
+                                    .p(20.)
+                                    .gap(14.)
+                                    .child(text(about).text_size(theme::TEXT_MD).text_color(rgba(t.text_secondary)))
+                                    .child(build()),
+                            )
+                            .into()
+                    })
                 },
             ))
     }
