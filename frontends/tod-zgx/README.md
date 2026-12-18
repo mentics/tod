@@ -242,8 +242,10 @@ add, edit and delete `FilesPlace`s, picking a running container or a sandbox, wi
 what a change touches (tasks that picked it, worktrees and sandboxes to remove) shown
 and confirmed first; a location with uncommitted work refuses with its reason
 (commit or discard in the old app). **Notifications** keeps the doc's choices in `tod.db`
-(`tod_store::machine_settings`, machine-local tables, so `tod-agentd` can read them
-when delivery is built); tod has no notification delivery yet, so nothing reads them.
+(`tod_store::machine_settings`, machine-local tables); `tod-agentd` delivers the
+Desktop kinds as macOS system notifications (`tod_core::notifications`, once per
+event, quiet hours and grouping honored; see `doc/redesign/settings.md`). Not built:
+"In tod" delivery, "Only when tod isn’t in front", the `reply` and `metric` kinds.
 **Keyboard shortcuts** lists the commands that have no key, each with a field
 (also in `tod.db`): Change, press the keys, Esc keeps the old, Delete removes,
 a combination in use names its owner. The palette does not run those keys yet. A data root that

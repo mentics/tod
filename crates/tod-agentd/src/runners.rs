@@ -153,6 +153,7 @@ struct Inner {
     /// Blocks on supervised nodes in flight or owed a wake (gap 173).
     cloud_blocks: tod_core::node_block::CloudBlocks,
     linear_prerequisites: Mutex<tod_core::linear_prerequisites::Poll>,
+    notifications: tod_core::notifications::State,
 }
 
 /// How often the reconciler sweeps waits nothing serves.
@@ -362,6 +363,7 @@ impl Runners {
                 mining: std::sync::atomic::AtomicBool::new(false),
                 cloud_blocks: Default::default(),
                 linear_prerequisites: Default::default(),
+                notifications: Default::default(),
             }),
         }
     }
@@ -820,6 +822,23 @@ impl Runners {
         }
     }
 
+    /// Tell the user what the notification choices name
+    /// (`tod_core::notifications`). Deterministic; an error is logged each
+    /// tick until it is fixed (delivery not built on this system, osascript
+    /// failing), never dropped.
+    fn notification_pass(&self) {
+        let store = &self.inner.store;
+        let root = store.paths().root().to_path_buf();
+        match tod_core::notifications::pass(store, &root, now_ms(), &self.inner.notifications) {
+            Ok(report) => {
+                for key in report.told {
+                    tracing::info!(%key, "told the user");
+                }
+            }
+            Err(error) => tracing::error!("notifications could not be delivered: {error:#}"),
+        }
+    }
+
     fn overlay_follow_pass(&self) {
         if let Err(error) = tod_core::overlay_follow::pass(&self.inner.store, now_ms()) {
             tracing::error!("project overlay follow failed: {error:#}");
@@ -1027,6 +1046,7 @@ impl Runners {
         self.start_due();
         self.shepherd_pass();
         self.analysis_pass();
+        self.notification_pass();
         self.resume_stale_request_waits();
         self.wake_answered_supervisors();
         self.adopt_cut_off_runs();
