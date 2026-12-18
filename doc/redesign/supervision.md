@@ -96,13 +96,13 @@ A priority is one of the repository's priority labels: one that names "priority"
 - If an agent may be able to clear the blocker, it tries first. The task shows under **An agent is trying first** and reaches the user only if that fails. These are the requests [triage](../lifecycle/triage.md) is still handling (decision status `triage`).
 - A draft appears as **Look it over** in the inspector and in conversations, which opens its brief. Any other decision can be answered wherever it appears.
 - **Discuss** opens the conversation on the task.
-- Answers and skips can be undone. Marking a draft ready can't, because the reviewer has been asked.
+- Skips can be undone. An answer can't, but it can be corrected. Marking a draft ready can't, because the reviewer has been asked.
 
 **Built** — The brief is built from what is stored, with no model (`tod_core::blocker_brief`): the question (triage's brief when it escalated), what each option changes and the one recommended, who asked, what was found (the evidence cited), and the task's requirements. A draft's brief says why it is ready and what still argues against it. Free-text answers, **An agent is trying first**, skips (undoable with ⌘Z), and the draft actions are built.
 
 Not built yet: the diagrams, a draft's "what changed", and the brief session that would write them.
 
-**Open** — An answer reaches the agent as soon as it is given, so undoing it means another answer, not a reversal. Answers are not undoable for now.
+An answer reaches the agent as soon as it is given, so it cannot be undone. **Correct it**, on an answered decision, takes what the agent should know now; it is recorded as a later answer on the same request, and the agent reads it with the option first picked.
 
 **Acceptance** — From the keyboard, answer a decision, skip one, send a draft back with a note, and mark another ready with a reviewer, without opening GitHub or the task.
 

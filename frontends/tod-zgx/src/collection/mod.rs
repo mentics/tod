@@ -102,6 +102,9 @@ struct SavedCollection {
     answerer: Option<Answerer>,
     /// Why the last answer was not recorded.
     decision_error: Signal<String>,
+    /// The answered decision whose correction is being written, and the words.
+    correcting: Signal<Option<String>>,
+    correction_text: Signal<String>,
     tasks: zgx_desktop::TaskSpawner,
     config: Signal<Config>,
     path: Option<PathBuf>,
@@ -201,12 +204,18 @@ impl SavedCollection {
         let apply = |all: &mut Vec<decision::Decision>, id: &str, given: &decision::Given| match given {
             decision::Given::Option(index) => decision::set_answer(all, id, Some(*index)),
             decision::Given::Text(text) => decision::set_text(all, id, Some(text)),
+            decision::Given::Correction(text) => decision::add_correction(all, id, text),
         };
-        if let decision::Given::Text(text) = &given
-            && text.trim().is_empty()
-        {
-            self.decision_error.set("Write an answer first.".into());
-            return;
+        match &given {
+            decision::Given::Text(text) if text.trim().is_empty() => {
+                self.decision_error.set("Write an answer first.".into());
+                return;
+            }
+            decision::Given::Correction(text) if text.trim().is_empty() => {
+                self.decision_error.set("Write what the agent should know first.".into());
+                return;
+            }
+            _ => {}
         }
         let Some(answerer) = &self.answerer else {
             self.decisions.update(|all| {
@@ -1429,6 +1438,22 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str) -> Opti
                                 .text_size(crate::theme::TEXT_SM)
                                 .text_color(tok::SUCCESS),
                         )
+                        .children(saved.answerer.is_some().then(|| {
+                            let start = saved.clone();
+                            let start_id = id.clone();
+                            button()
+                                .id(slot.id(&format!("decision-{id}-correct")))
+                                .accessible_label("Correct the answer: tell the agent what it should know now")
+                                .h(crate::theme::CONTROL_HEIGHT_SM)
+                                .px(6.)
+                                .rounded(crate::theme::RADIUS_SM)
+                                .hover(|style| style.bg(tok::HOVER))
+                                .child(text("Correct it").text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT))
+                                .on_click(move || {
+                                    start.correction_text.set(String::new());
+                                    start.correcting.set(Some(start_id.clone()));
+                                })
+                        }))
                         .children(saved.answerer.is_none().then(|| {
                             button()
                                 .id(slot.id(&format!("decision-{id}-reopen")))
@@ -1445,6 +1470,52 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str) -> Opti
                                 })
                         })),
                 );
+                for correction in &found.corrections {
+                    one = one.child(
+                        text(format!("You added: {correction}"))
+                            .id(slot.id(&format!("decision-{id}-correction")))
+                            .w_full()
+                            .text_wrap(true)
+                            .text_size(crate::theme::TEXT_SM)
+                            .text_color(tok::TEXT_SECONDARY),
+                    );
+                }
+                if saved.correcting.get().as_deref() == Some(id.as_str()) {
+                    let send = saved.clone();
+                    let send_id = id.clone();
+                    let cancel = saved.clone();
+                    one = one.child(
+                        text("An answer can't be taken back. Tell the agent what it should know now; it reads this with the answer.")
+                            .w_full()
+                            .text_wrap(true)
+                            .text_size(crate::theme::TEXT_XS)
+                            .text_color(tok::TEXT_TERTIARY),
+                    )
+                    .child(
+                        zgx::compose::prelude::text_input("Correction", saved.correction_text.clone())
+                            .id(slot.id(&format!("decision-{id}-correction-input")))
+                            .w_full()
+                            .h(30.)
+                            .px(8.)
+                            .border(1.)
+                            .border_color(tok::BORDER)
+                            .rounded(5.),
+                    )
+                    .child(
+                        row()
+                            .gap(6.)
+                            .child(control("Send to the agent").id(slot.id(&format!("decision-{id}-correction-send"))).on_click(
+                                move || {
+                                    let words = send.correction_text.get();
+                                    send.give(&send_id, decision::Given::Correction(words.clone()));
+                                    if !words.trim().is_empty() {
+                                        send.correcting.set(None);
+                                    }
+                                },
+                            ))
+                            .child(control("Cancel").on_click(move || { cancel.correcting.set(None); })),
+                    );
+                }
             }
             None => {
                 for (index, option) in found.options.iter().enumerate() {
@@ -1741,6 +1812,8 @@ impl Panels {
             items: cx.ui.signal(data.items.clone()),
             answerer: data.answerer.clone(),
             decision_error: cx.ui.signal(String::new()),
+            correcting: cx.ui.signal(None),
+            correction_text: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
             config: cx.ui.signal(data.config.clone()),
             path: Some(data.path.clone()),

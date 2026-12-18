@@ -99,6 +99,8 @@ impl OutlinePanel {
             items: cx.ui.signal(Rc::from([])),
             answerer: None,
             decision_error: cx.ui.signal(String::new()),
+            correcting: cx.ui.signal(None),
+            correction_text: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
             config: cx.ui.signal(Config {
                 name: String::new(),

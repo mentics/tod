@@ -19,6 +19,8 @@ pub struct Decision {
     pub trying: bool,
     /// What the brief adds to the question (`tod_core::blocker_brief`).
     pub brief: Brief,
+    /// What the user added after answering, oldest first.
+    pub corrections: Vec<Arc<str>>,
 }
 
 /// What Resolve blockers shows beside the question and its options.
@@ -45,6 +47,9 @@ pub enum Given {
     Option(usize),
     /// Their own words.
     Text(String),
+    /// After the answer: what the agent should know now. An answer has
+    /// reached the agent and cannot be taken back, so this follows it.
+    Correction(String),
 }
 
 impl Decision {
@@ -72,6 +77,7 @@ pub fn fixtures() -> Vec<Decision> {
         answer: None,
         text: None,
         trying: false,
+        corrections: Vec::new(),
         brief: Brief {
             effects: vec![None, Some("Closes every chip editor, not only this one".into())],
             recommended: Some(0),
@@ -96,6 +102,19 @@ pub fn pending(decisions: &[Decision]) -> usize {
 }
 
 /// Record an answer the user gave in their own words (or reopen with `None`).
+/// Add a correction to an answered decision.
+pub fn add_correction(decisions: &mut [Decision], id: &str, text: &str) -> Result<(), String> {
+    let decision = decisions
+        .iter_mut()
+        .find(|decision| decision.id.as_ref() == id)
+        .ok_or_else(|| format!("no decision {id}"))?;
+    if decision.answered_option().is_none() {
+        return Err("Answer it first; a correction follows an answer.".into());
+    }
+    decision.corrections.push(text.trim().into());
+    Ok(())
+}
+
 pub fn set_text(decisions: &mut [Decision], id: &str, text: Option<&str>) -> Result<(), String> {
     let decision = decisions
         .iter_mut()
@@ -165,7 +184,11 @@ mod tests {
     #[test]
     fn unanswered_come_first_per_item() {
         let mut list = fixtures();
+        let first = list[0].id.clone();
+        assert!(add_correction(&mut list, &first, "x").is_err(), "a correction follows an answer");
         list.push(Decision { id: "b".into(), answer: Some(0), ..list[0].clone() });
+        add_correction(&mut list, "b", "  use the other path  ").unwrap();
+        assert_eq!(list[1].corrections, vec![Arc::<str>::from("use the other path")]);
         list.push(Decision { id: "c".into(), ..list[0].clone() });
         let ids: Vec<_> = for_item(&list, "check-focus").iter().map(|d| d.id.to_string()).collect();
         assert_eq!(ids, ["esc-closes-strip", "c", "b"]);

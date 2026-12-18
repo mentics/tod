@@ -146,4 +146,42 @@ mod tests {
         assert_eq!(brief.options[1].effect.as_deref(), Some("Sends the task back to design"));
         assert_eq!(brief.asked_by.as_deref(), Some("phase"));
     }
+
+    #[test]
+    fn a_correction_follows_the_answer_and_the_agent_reads_both() {
+        let fx = fixture();
+        crate::lifecycle::set_lifecycle(&fx.fleet, fx.node, "planning").unwrap();
+        fx.fleet
+            .interview(
+                tod_store::interview::ACTOR_AGENT,
+                InterviewCommand::AskDecision {
+                    node_id: fx.node,
+                    conversation_id: None,
+                    protocol: Some("phase".into()),
+                    decision: NewDecision {
+                        question: "Which store?".into(),
+                        options: vec!["SQLite".into(), "Files".into()],
+                        reason: "intent".into(),
+                        ..Default::default()
+                    },
+                },
+            )
+            .unwrap();
+        fx.fleet.writer().flush().unwrap();
+        let id = fx.fleet.read(|conn| Ok(DecisionRepo::new(conn).list_for_node(fx.node)?[0].id)).unwrap();
+        crate::lifecycle::answer::record_decision_answer(&fx.fleet, id, Some(2), None).unwrap();
+        crate::lifecycle::answer::record_decision_answer(
+            &fx.fleet,
+            id,
+            None,
+            Some("Correction from the user: keep them in the data root".into()),
+        )
+        .unwrap();
+        let rendered = fx
+            .fleet
+            .read(|conn| crate::node_context::render_answers_for_test(conn, fx.node, 0))
+            .unwrap();
+        assert!(rendered.contains("\"Files\""), "{rendered}");
+        assert!(rendered.contains("keep them in the data root"), "{rendered}");
+    }
 }

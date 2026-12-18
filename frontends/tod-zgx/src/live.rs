@@ -139,6 +139,7 @@ impl Backend {
                     brief.map(|brief| Decision {
                     trying: decision.status == tod_store::decisions::DECISION_TRIAGE,
                     text: None,
+                    corrections: Vec::new(),
                     brief: crate::collection::decision::Brief {
                         effects: brief.options.iter().map(|o| o.effect.clone().map(Into::into)).collect(),
                         recommended: brief.options.iter().position(|o| o.recommended),
@@ -248,8 +249,23 @@ impl Backend {
                 let id: uuid::Uuid = id.parse()?;
                 let (_opening, session) = access.open()?;
                 let fleet = &session.fleet;
-                let pending = fleet.read(|conn| tod_store::decisions::DecisionRepo::new(conn).get(id))?;
-                if !pending.is_some_and(|d| d.status == tod_store::decisions::DECISION_PENDING) {
+                let found = fleet.read(|conn| tod_store::decisions::DecisionRepo::new(conn).get(id))?;
+                let status = found.map(|d| d.status).unwrap_or_default();
+                if let crate::collection::decision::Given::Correction(text) = &given {
+                    if status != tod_store::decisions::DECISION_ANSWERED {
+                        return Err("Only an answered request takes a correction.".into());
+                    }
+                    // A later answer appends to the request's answer log; the
+                    // agent reads it with the answer.
+                    tod_core::lifecycle::answer::record_decision_answer(
+                        fleet,
+                        id,
+                        None,
+                        Some(format!("Correction from the user: {}", text.trim())),
+                    )?;
+                    return Ok(());
+                }
+                if status != tod_store::decisions::DECISION_PENDING {
                     return Err("This request is no longer waiting for an answer.".into());
                 }
                 match &given {
@@ -259,6 +275,7 @@ impl Backend {
                     crate::collection::decision::Given::Text(text) => {
                         tod_core::lifecycle::answer::record_decision_answer(fleet, id, None, Some(text.clone()))?
                     }
+                    crate::collection::decision::Given::Correction(_) => unreachable!("handled above"),
                 };
                 Ok(())
             };
