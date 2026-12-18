@@ -19,7 +19,7 @@ tod-cli --data-root <DATA_ROOT> shepherd give-back <NODE>
 ```
 
 - `status`: on, off or paused, its limits, the run's totals, the tasks it
-  holds by group, and the causes in tod it recorded as lessons.
+  holds by group, and the causes in the app it recorded as lessons.
 - `limits`: how many tasks it moves at once (1-12) and what a task may spend
   in a day (1-1000 dollars) before it comes to the user.
 - `show`: one task's group, why it stalled, and every step so far.
