@@ -16,6 +16,7 @@ use std::{path::PathBuf, rc::Rc, time::Duration};
 use zgx::{
     compose::{Tooltip, View, button, column, div, keyed, overlay, prelude::*, row, switch, switch_or_none, text},
     input::{EventContext, EventPhase, InputEvent, Key, Modifiers},
+    cursor::Cursor,
     layout::Length,
     reactive::Signal,
 };
@@ -70,6 +71,13 @@ pub struct State {
     pub toast: String,
     /// Settings is waiting for the keys of a new shortcut; what was refused.
     pub recording: Option<String>,
+    /// The divider the pointer is over or dragging, by key, and whether it is
+    /// being dragged.
+    pub divider: Option<(String, bool)>,
+    /// The layout a divider drag started from, which one undo step returns to.
+    drag_from: Option<Layout>,
+    /// The slot whose panel name the pointer is over in a title bar: outlined.
+    pub hover_slot: Option<SlotId>,
 }
 
 /// What a slot holds that the shell can show: its panel and the body view.
@@ -116,13 +124,24 @@ pub struct Shell {
     /// The Shepherd's one source, kept with its state rather than the view:
     /// read it, and change it.
     shepherd_source: Rc<std::cell::RefCell<Option<(Rc<dyn Fn() -> Option<String>>, Rc<dyn Fn(Option<String>)>)>>>,
+    /// The slot area's bounds in the window, for turning a pointer into a ratio.
+    area: Rc<std::cell::RefCell<Option<Signal<zgx::scene::Rect>>>>,
+    /// The window's size, for deciding whether a title bar has room for a name.
+    viewport: Signal<(f32, f32)>,
+    /// How the inspector's body is made for a slot, kept for the floating one.
+    float_body: Rc<std::cell::RefCell<Option<Rc<dyn Fn(SlotId) -> View>>>>,
+    /// Opens another window with this layout (New Window, Pop Out Panel).
+    windows: Rc<std::cell::RefCell<Option<Rc<dyn Fn(Layout)>>>>,
 }
+
+/// The width a slot needs before its title bar shows the panel it follows.
+const NAME_ROOM: f32 = 340.;
 
 impl Shell {
     pub fn new(
         cx: &mut zgx_desktop::WindowContext,
         views: Views,
-        available: Vec<(Panel, String)>,
+        mut available: Vec<(Panel, String)>,
         appearance: Appearance,
         appearance_path: Option<PathBuf>,
         shown_of: Option<ShownOf>,
@@ -130,7 +149,14 @@ impl Shell {
         theme::set_theme(appearance.theme);
         let themes = cx.ui.theme();
         theme::register(&themes, appearance.theme);
+        if !available.iter().any(|(panel, _)| *panel == Panel::Keys) {
+            available.push((Panel::Keys, "Keys".into()));
+        }
         let shell = Shell {
+            area: Default::default(),
+            viewport: cx.viewport.clone(),
+            float_body: Default::default(),
+            windows: Default::default(),
             pages: Default::default(),
             titles: Default::default(),
             settings_page: cx.ui.signal("Appearance"),
@@ -156,6 +182,9 @@ impl Shell {
                 menu_index: 0,
                 toast: String::new(),
                 recording: None,
+                divider: None,
+                drag_from: None,
+                hover_slot: None,
             }),
             available: Rc::new(available),
             shown_of,
@@ -221,6 +250,11 @@ impl Shell {
         self.state.update(|state| {
             let before = state.views.layout().clone();
             let mut layout = before.clone();
+            // A command meant for the focused slot, while the floating inspector
+            // has focus, closes it and acts on the slot it came from.
+            if layout.float_focused() {
+                layout.close_float();
+            }
             if !change(&mut layout) {
                 return;
             }
@@ -234,7 +268,7 @@ impl Shell {
                 })
                 .filter_map(|slot| layout.panel_name(slot))
                 .collect();
-            state.history.record(before);
+            state.history.record(before.without_float());
             if let Err(error) = state.views.update(layout) {
                 state.error = format!("Could not save the view: {error}");
             }
@@ -251,7 +285,7 @@ impl Shell {
             let before = state.views.layout().clone();
             let mut layout = before.clone();
             if layout.set_follow(slot, follow) {
-                state.history.record(before);
+                state.history.record(before.without_float());
                 if let Err(error) = state.views.update(layout) {
                     state.error = format!("Could not save the view: {error}");
                 }
@@ -294,7 +328,7 @@ impl Shell {
         let layout = self.layout();
         let slot = layout.focus();
         match layout.panel(slot) {
-            Some(Panel::Inspector) if self.shown_of.is_some() => {
+            Some(Panel::Inspector | Panel::Conversation) if self.shown_of.is_some() => {
                 let current = layout.follow(slot);
                 let index =
                     self.follow_entries(&layout, slot).iter().position(|(_, follow)| *follow == current).unwrap_or(0);
@@ -303,7 +337,6 @@ impl Shell {
                     state.menu_index = index;
                 });
             }
-            Some(Panel::Conversation) => self.toast("The conversation does not follow panels yet.".into()),
             _ => self.toast("Only an inspector or a conversation follows a panel.".into()),
         }
     }
@@ -362,26 +395,161 @@ impl Shell {
         }
     }
 
-    /// Focus the inspector that follows `slot` (else one that follows any
-    /// panel), or put one beside `slot` that follows it.
+    /// Enter on the item selected in `slot`: focus the inspector that shows it,
+    /// else the one that follows `slot`, else open a floating inspector on it.
     pub fn focus_follower(&self, slot: SlotId) {
         let layout = self.layout();
-        let inspectors: Vec<SlotId> = layout.slots().filter(|s| layout.panel(*s) == Some(&Panel::Inspector)).collect();
-        let found = inspectors
-            .iter()
-            .find(|s| layout.follow(**s) == Follow::Slot(slot))
-            .or_else(|| inspectors.iter().find(|s| layout.follow(**s) == Follow::Any));
-        match found {
-            Some(inspector) => self.focus(*inspector),
-            None => self.change(move |layout| {
-                layout.set_focus(slot);
-                let added = layout.split(Axis::Horizontal);
-                layout.set_panel(added, Some(Panel::Inspector));
-                layout.set_focus(added);
-                layout.set_follow(added, Follow::Slot(slot));
-                true
-            }),
+        let Some(item) = self.shown_of.as_ref().and_then(|shown| shown(&layout, slot)) else {
+            self.toast("Nothing is selected to show.".into());
+            return;
+        };
+        self.show_item_from(slot, item);
+    }
+
+    /// Show `item` (a link, or Enter): an inspector that already shows it gets
+    /// focus; if none does, the floating inspector opens on it.
+    pub fn show_item(&self, item: String) {
+        let from = self.layout().focus();
+        self.show_item_from(from, item);
+    }
+
+    fn show_item_from(&self, from: SlotId, item: String) {
+        let layout = self.layout();
+        let showing = layout.slots().filter(|s| layout.panel(*s) == Some(&Panel::Inspector)).find(|inspector| {
+            self.shown_of.as_ref().and_then(|shown| shown(&layout, *inspector)).as_deref() == Some(item.as_str())
+        });
+        if let Some(inspector) = showing.or_else(|| layout.detail_target(from)) {
+            self.focus(inspector);
+            return;
         }
+        if self.float_body.borrow().is_none() {
+            self.toast("This window has no inspector to show it in.".into());
+            return;
+        }
+        // The floating inspector is neither saved nor undone: Escape closes it.
+        self.state.update(|state| {
+            let mut layout = state.views.layout().clone();
+            layout.open_float(item);
+            state.views.update_unsaved(layout);
+        });
+    }
+
+    /// Close the floating inspector; focus returns to where it was.
+    pub fn close_float(&self) {
+        self.state.update(|state| {
+            let mut layout = state.views.layout().clone();
+            if layout.close_float() {
+                state.views.update_unsaved(layout);
+            }
+        });
+    }
+
+    /// Span the focused slot across its neighbour on `dir`'s side.
+    pub fn span(&self, dir: Dir) {
+        let name = {
+            let layout = self.layout();
+            layout.panel_name(layout.focus()).unwrap_or_else(|| "Empty slot".into())
+        };
+        if self.changed(|layout| layout.span(dir)) {
+            let side = match dir {
+                Dir::Left => "left",
+                Dir::Right => "right",
+                Dir::Up => "up",
+                Dir::Down => "down",
+            };
+            self.toast(format!("Spanned {name} {side}"));
+        } else {
+            self.toast(format!("{name} cannot span that way."));
+        }
+    }
+
+    /// Keep the F1 keys dialog in a slot that follows the focused panel, or
+    /// close that slot (Shift+F1).
+    pub fn keep_keys(&self) {
+        let closing = self.layout().keys_slot().is_some();
+        self.state.update(|state| state.menu = None);
+        self.change(|layout| layout.toggle_keys());
+        self.toast(if closing { "Closed the Keys slot".into() } else { "Kept Keys in a slot".into() });
+    }
+
+    /// What New Window and Pop Out Panel do: open a window with a layout.
+    pub fn set_window_opener(&self, open: Rc<dyn Fn(Layout)>) {
+        *self.windows.borrow_mut() = Some(open);
+    }
+
+    fn open_window(&self, layout: Layout, said: String) {
+        let Some(open) = self.windows.borrow().clone() else {
+            self.toast("This build cannot open another window.".into());
+            return;
+        };
+        open(layout);
+        self.toast(said);
+    }
+
+    /// A new window with one empty slot.
+    pub fn new_window(&self) {
+        self.open_window(Layout::empty(), "Opened a new window".into());
+    }
+
+    /// A new window holding the focused slot's panel; the source keeps its own.
+    pub fn pop_out(&self) {
+        let layout = self.layout();
+        match layout.popped_out(layout.focus()) {
+            Some(out) => {
+                let name = layout.panel_name(layout.focus()).unwrap_or_default();
+                self.open_window(out, format!("Popped {name} out into a window"));
+            }
+            None => self.toast("An empty slot has no panel to pop out.".into()),
+        }
+    }
+
+    /// The pointer is over, or has left, a divider.
+    fn hover_divider(&self, key: &str, over: bool) {
+        self.state.update(|state| match (&state.divider, over) {
+            (Some((_, true)), _) => {}
+            (_, true) => state.divider = Some((key.to_string(), false)),
+            (Some((held, false)), false) if held == key => state.divider = None,
+            _ => {}
+        });
+    }
+
+    fn begin_drag(&self, key: &str) {
+        self.state.update(|state| {
+            state.drag_from = Some(state.views.layout().clone());
+            state.divider = Some((key.to_string(), true));
+        });
+    }
+
+    /// Move the divider `key` to the pointer at window point `(x, y)`. The
+    /// arrangement updates as you drag; nothing is saved until the drag ends.
+    fn drag_to(&self, key: &str, x: f32, y: f32) {
+        let Some(bounds) = self.area.borrow().clone() else { return };
+        let area = bounds.with_untracked(|rect| *rect);
+        if area.width <= 0. || area.height <= 0. {
+            return;
+        }
+        let (ux, uy) = ((x - area.x) / area.width, (y - area.y) / area.height);
+        self.state.update(|state| {
+            let mut layout = state.views.layout().clone();
+            let Some(divider) = layout.dividers().into_iter().find(|d| d.key() == key) else { return };
+            if layout.set_ratio(&divider.path, divider.ratio_at(ux, uy)) {
+                state.views.update_unsaved(layout);
+            }
+        });
+    }
+
+    /// The drag ended: one undo step if the arrangement changed, and saved.
+    fn end_drag(&self) {
+        self.state.update(|state| {
+            state.divider = None;
+            let Some(before) = state.drag_from.take() else { return };
+            if *state.views.layout() != before {
+                state.history.record(before.without_float());
+            }
+            if let Err(error) = state.views.flush() {
+                state.error = format!("Could not save the view: {error}");
+            }
+        });
     }
 
     /// Record an action of the user's outside the layout, so ⌘Z undoes it.
@@ -479,10 +647,24 @@ impl Shell {
             }
             Menu::Layout => layout_commands()
                 .into_iter()
-                // Resizing needs another slot to give or take room.
-                .filter(|(_, id, _)| *id != "layout-resize" || self.state.with_untracked(|s| s.views.layout().len() > 1))
+                // Resizing needs another slot to give or take room; a span only
+                // where it can be done; the window commands where there is a way
+                // to open one (and, for Pop Out, a panel to pop).
+                .filter(|(_, id, _)| {
+                    let layout = self.state.with_untracked(|s| s.views.layout().clone());
+                    match *id {
+                        "layout-resize" => layout.len() > 1,
+                        "layout-span-right" => layout.can_span(Dir::Right),
+                        "layout-span-left" => layout.can_span(Dir::Left),
+                        "layout-span-down" => layout.can_span(Dir::Down),
+                        "layout-span-up" => layout.can_span(Dir::Up),
+                        "layout-new-window" => self.windows.borrow().is_some(),
+                        "layout-pop-out" => self.windows.borrow().is_some() && layout.panel(layout.focus()).is_some(),
+                        _ => true,
+                    }
+                })
                 .map(|(label, id, action)| Entry {
-                    divided: id == "layout-follow" || id == "layout-undo",
+                    divided: id == "layout-follow" || id == "layout-undo" || id == "layout-keys",
                     ..entry(
                         label.to_string(),
                         id.to_string(),
@@ -733,6 +915,10 @@ impl Shell {
             self.open_follow();
             return true;
         }
+        if matches!(key, Key::Function(1)) && modifiers.shift && !primary && !modifiers.alt {
+            self.keep_keys();
+            return true;
+        }
         if matches!(key, Key::Function(1)) && !primary && !modifiers.alt {
             if self.state.with_untracked(|state| state.menu == Some(Menu::Keys)) {
                 self.close_menu();
@@ -820,6 +1006,13 @@ impl Shell {
             self.close_menu();
             return true;
         }
+        if matches!(key, Key::Escape)
+            && !self.state.with_untracked(|state| state.settings)
+            && self.state.with_untracked(|state| state.views.layout().float_focused())
+        {
+            self.close_float();
+            return true;
+        }
         if matches!(key, Key::Escape) && self.state.with_untracked(|state| state.settings) {
             self.set_settings(false);
             return true;
@@ -831,12 +1024,33 @@ impl Shell {
     pub fn view(&self, hosted: Vec<Hosted>, search: impl Fn() + 'static) -> View {
         let held: Rc<std::cell::RefCell<Vec<Key>>> = Default::default();
         let shell = self.clone();
-        let mut area = overlay().grow().min_w(0.).min_h(0.).relative();
+        let bounds = self.area.clone();
+        let mut area = overlay().grow().min_w(0.).min_h(0.).relative().on_mount(move |node| {
+            *bounds.borrow_mut() = node.observe_bounds();
+        });
+        let mut hosted = hosted;
+        // The Keys slot is the shell's own panel; each slot lists the keys of
+        // the panel that had focus.
+        if !hosted.iter().any(|host| host.panel == Panel::Keys) {
+            let keys = self.clone();
+            hosted.push(Hosted {
+                panel: Panel::Keys,
+                title: "Keys".into(),
+                body: Body::PerSlot(Rc::new(move |_| keys.keys_slot_body())),
+            });
+        }
         for host in hosted {
+            if host.panel == Panel::Inspector
+                && let Body::PerSlot(make) = &host.body
+            {
+                *self.float_body.borrow_mut() = Some(make.clone());
+            }
             area = area.child(self.slot_host(host));
         }
         area = area
             .child(self.empty_slots())
+            .child(self.dividers())
+            .child(self.float_layer())
             .child(self.menus())
             .child(self.toast_view());
         column()
@@ -1066,7 +1280,8 @@ impl Shell {
             }
             },
         };
-        let pin = (panel == Panel::Inspector && self.shown_of.is_some()).then(|| self.pin(locate.clone()));
+        let pin = (matches!(panel, Panel::Inspector | Panel::Conversation) && self.shown_of.is_some())
+            .then(|| self.pin(locate.clone()));
         column()
             .id(id)
             .absolute()
@@ -1082,11 +1297,13 @@ impl Shell {
                 let t = state.appearance.theme.tokens();
                 let focused = slot == layout.focus();
                 // The slot the Follow menu highlights is outlined.
-                let highlighted = state.menu == Some(Menu::Follow)
+                // So is the slot whose name the pointer is over in a title bar.
+                let highlighted = (state.menu == Some(Menu::Follow)
                     && rect_shell
                         .follow_entries(layout, layout.focus())
                         .get(state.menu_index)
-                        .is_some_and(|(_, follow)| *follow == Follow::Slot(slot));
+                        .is_some_and(|(_, follow)| *follow == Follow::Slot(slot)))
+                    || state.hover_slot == Some(slot);
                 place(layout.rects()[&slot]).bg(rgba(t.surface_base)).border_color(rgba(if highlighted {
                     t.accent
                 } else if focused && state.active {
@@ -1150,9 +1367,26 @@ impl Shell {
         };
         let follows = Rc::new(follows);
         let (colour, label) = (follows.clone(), follows.clone());
+        let (enter, hover_locate) = (click.clone(), locate.clone());
+        let named = {
+            let state = self.state.clone();
+            let viewport = self.viewport.clone();
+            let locate = locate.clone();
+            move || {
+                state.with(|s| {
+                    let layout = s.views.layout();
+                    let slot = locate(layout)?;
+                    let Follow::Slot(target) = layout.follow(slot) else { return None };
+                    let width = layout.rect(slot)?.w * (viewport.with(|v| v.0) - 16.);
+                    (width >= NAME_ROOM).then(|| layout.panel_name(target)).flatten()
+                })
+            }
+        };
         let mut pin = button()
-            .w(theme::CONTROL_HEIGHT_SM + 2.)
+            .min_w(theme::CONTROL_HEIGHT_SM + 2.)
             .h(theme::CONTROL_HEIGHT_SM + 2.)
+            .px(5.)
+            .gap(4.)
             .rounded(theme::RADIUS_MD)
             .items_center()
             .justify_center()
@@ -1164,18 +1398,249 @@ impl Shell {
                 Styles::new().text_color(if tied { zgx::theme::tok::ACCENT } else { zgx::theme::tok::TEXT_SECONDARY })
             })
             .child(icon("pin", 14.))
+            // Pin outline and the panel's name; in a narrow slot the name is
+            // left out, and pointing at the pin outlines the panel instead.
+            .child(switch(move || named(), |name, _| match name {
+                Some(name) => text(name).id("pin-name").text_size(theme::TEXT_SM),
+                None => text(String::new()).hidden(),
+            }))
             .child(switch(move || label().0, |label, _| text(label).id("pin-follows").hidden()))
-        .mr(6.)
-        .on_click(move || {
-            if let Some(slot) = locate(&click.layout()) {
-                click.focus(slot);
-                click.open_follow();
-            }
-        });
+            .mr(6.)
+            .on_event(move |event: &mut EventContext| {
+                if event.phase == EventPhase::Capture {
+                    return;
+                }
+                // Pointing at the panel's name outlines the slot it follows.
+                let over = match event.event {
+                    InputEvent::PointerEnter => true,
+                    InputEvent::PointerLeave => false,
+                    _ => return,
+                };
+                let layout = enter.layout();
+                let target = hover_locate(&layout).and_then(|slot| match layout.follow(slot) {
+                    Follow::Slot(target) => Some(target),
+                    _ => None,
+                });
+                enter.state.update(|s| {
+                    s.hover_slot = if over { target } else { None };
+                });
+            })
+            .on_click(move || {
+                if let Some(slot) = locate(&click.layout()) {
+                    click.focus(slot);
+                    click.open_follow();
+                }
+            });
         if let Some(id) = id {
             pin = pin.id(id);
         }
         pin
+    }
+
+    /// The dividers between slots, each a strip to drag over the gutter.
+    fn dividers(&self) -> View {
+        let state = self.state.clone();
+        let shell = self.clone();
+        keyed(
+            move || state.with(|s| s.views.layout().dividers().iter().map(|d| d.key()).collect::<Vec<_>>()),
+            move |key: String, _| shell.divider(key),
+        )
+        .absolute()
+        .top(0.)
+        .left(0.)
+        .right(0.)
+        .bottom(0.)
+        .pointer_events(false)
+    }
+
+    fn divider(&self, key: String) -> View {
+        let place = self.clone();
+        let line = self.clone();
+        let events = self.clone();
+        let (place_key, line_key, event_key) = (key.clone(), key.clone(), key.clone());
+        let horizontal = move |layout: &Layout, key: &str| {
+            layout.dividers().into_iter().find(|d| d.key() == key)
+        };
+        let vertical_axis = self.layout().dividers().into_iter().find(|d| d.key() == key).map(|d| d.axis == Axis::Vertical);
+        let vertical = vertical_axis.unwrap_or(false);
+        div()
+            .id(format!("divider-{}", if key.is_empty() { "root" } else { &key }))
+            .absolute()
+            .pointer_events(true)
+            .cursor(if vertical { Cursor::RowResize } else { Cursor::ColResize })
+            .reactive_style(move || {
+                let state = place.state.get();
+                let Some(d) = horizontal(state.views.layout(), &place_key) else { return Styles::new().hidden() };
+                let f = |v: f32| Length::Percent(v);
+                match d.axis {
+                    Axis::Horizontal => Styles::new()
+                        .left(f(d.split.x + d.split.w * d.ratio))
+                        .ml(-4.)
+                        .w(8.)
+                        .top(f(d.split.y))
+                        .bottom(f(1. - d.split.y - d.split.h))
+                        .my(4.),
+                    Axis::Vertical => Styles::new()
+                        .top(f(d.split.y + d.split.h * d.ratio))
+                        .mt(-4.)
+                        .h(8.)
+                        .left(f(d.split.x))
+                        .right(f(1. - d.split.x - d.split.w))
+                        .mx(4.),
+                }
+            })
+            .on_event(move |event: &mut EventContext| {
+                if event.phase == EventPhase::Capture {
+                    return;
+                }
+                match event.event.clone() {
+                    InputEvent::PointerEnter => events.hover_divider(&event_key, true),
+                    InputEvent::PointerLeave => events.hover_divider(&event_key, false),
+                    InputEvent::PointerDown { button: zgx::input::PointerButton::Primary, .. } => {
+                        events.begin_drag(&event_key);
+                        event.capture_pointer();
+                    }
+                    InputEvent::PointerMove { x, y }
+                        if events.state.with_untracked(|s| s.divider == Some((event_key.clone(), true))) =>
+                    {
+                        events.drag_to(&event_key, x, y);
+                    }
+                    InputEvent::PointerUp { button: zgx::input::PointerButton::Primary, .. } | InputEvent::PointerCancel
+                        if events.state.with_untracked(|s| s.divider == Some((event_key.clone(), true))) =>
+                    {
+                        events.end_drag();
+                        event.release_pointer();
+                    }
+                    _ => return,
+                }
+                event.prevent_default();
+                event.stop_propagation();
+            })
+            .child(
+                div()
+                    .absolute()
+                    .pointer_events(false)
+                    .rounded(2.)
+                    .apply(move |v| if vertical { v.top(3.).h(2.).left(8.).right(8.) } else { v.left(3.).w(2.).top(8.).bottom(8.) })
+                    .reactive_style(move || {
+                        let state = line.state.get();
+                        let t = state.appearance.theme.tokens();
+                        let colour = match &state.divider {
+                            Some((held, true)) if *held == line_key => t.focus_edge,
+                            Some((held, false)) if *held == line_key => t.border_strong,
+                            _ => 0,
+                        };
+                        Styles::new().bg(rgba(colour))
+                    }),
+            )
+    }
+
+    /// The floating inspector over the slots, when one is open.
+    fn float_layer(&self) -> View {
+        let state = self.state.clone();
+        let shell = self.clone();
+        switch_or_none(
+            move || state.with(|s| s.views.layout().float().map(|f| f.slot)),
+            move |slot, _| {
+                let slot = slot?;
+                let make = shell.float_body.borrow().clone()?;
+                let close = shell.clone();
+                let click = shell.clone();
+                let style = shell.clone();
+                let own = shell.titles.borrow().get(Panel::Inspector.kind_name()).cloned();
+                let title = match own {
+                    Some(own) => own(slot).px(4.).min_w(0.).grow(),
+                    None => text("Inspector").px(10.).text_size(theme::TEXT_MD).grow(),
+                };
+                Some(
+                    column()
+                        .id("float-inspector")
+                        .absolute()
+                        .overflow_hidden()
+                        .rounded(theme::RADIUS_XL)
+                        .border(1.)
+                        .reactive_style(move || {
+                            let state = style.state.get();
+                            let layout = state.views.layout();
+                            let Some(rect) = layout.rect(slot) else { return Styles::new().hidden() };
+                            let t = state.appearance.theme.tokens();
+                            place(rect).bg(rgba(t.surface_raised)).border_color(rgba(if state.active {
+                                t.focus_edge
+                            } else {
+                                t.border_strong
+                            }))
+                        })
+                        .on_event(move |event: &mut EventContext| {
+                            if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::PointerDown { .. }) {
+                                click.focus(slot);
+                            }
+                        })
+                        .child(
+                            row()
+                                .h(theme::SLOT_TITLE_HEIGHT)
+                                .w_full()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .w(32.)
+                                        .h_full()
+                                        .items_center()
+                                        .justify_center()
+                                        .reactive_style({
+                                            let shell = shell.clone();
+                                            move || Styles::new().text_color(rgba(shell.tk().text_secondary))
+                                        })
+                                        .child(icon(Panel::Inspector.icon_name(), 16.)),
+                                )
+                                .child(title)
+                                .child(
+                                    icon_button(&shell, "close", "Close the floating inspector")
+                                        .id("float-close")
+                                        .mr(6.)
+                                        .on_click(move || close.close_float()),
+                                ),
+                        )
+                        .child(div().grow().min_h(0.).child(make(slot))),
+                )
+            },
+        )
+    }
+
+    /// The Keys slot's body: the keys of the panel that had focus last.
+    fn keys_slot_body(&self) -> View {
+        let state = self.state.clone();
+        let shell = self.clone();
+        switch(
+            move || state.with(|s| (s.views.layout().clone(), s.appearance.theme)),
+            move |(layout, _), _| {
+                let t = theme::theme();
+                let source = layout.content_focus();
+                let panel = layout.panel(source).cloned();
+                let name = layout.panel_name(source).unwrap_or_else(|| "Empty slot".into());
+                let close = shell.clone();
+                column()
+                    .id("keys-slot")
+                    .w_full()
+                    .h_full()
+                    .p(12.)
+                    .gap(4.)
+                    .overflow_hidden()
+                    .child(
+                        row()
+                            .items_center()
+                            .gap(8.)
+                            .child(text("Keys for").text_size(theme::TEXT_SM).text_color(rgba(t.text_tertiary)))
+                            .child(text(name).text_size(theme::TEXT_MD).font_weight(600))
+                            .child(div().grow())
+                            .child(
+                                icon_button(&shell, "close", "Close the Keys slot")
+                                    .id("keys-slot-close")
+                                    .on_click(move || close.keep_keys()),
+                            ),
+                    )
+                    .child(key_groups(panel.as_ref()))
+            },
+        )
     }
 
     fn toast_view(&self) -> View {
@@ -1349,6 +1814,7 @@ impl Shell {
                     let layout = shell.state.with(|s| s.views.layout().clone());
                     let panel = layout.panel(layout.focus()).cloned();
                     let close = shell.clone();
+                    let keep = shell.clone();
                     list = list.w(520.).p(16.).gap(4.).id("keys-reference").child(
                         row()
                             .items_center()
@@ -1360,32 +1826,18 @@ impl Shell {
                             }))
                             .child(div().grow())
                             .child(
+                                bar_button(&shell, "Keep in a slot  ⇧F1")
+                                    .id("keys-keep")
+                                    .mr(4.)
+                                    .on_click(move || keep.keep_keys()),
+                            )
+                            .child(
                                 icon_button(&shell, "close", "Close")
                                     .id("keys-close")
                                     .on_click(move || close.close_menu()),
                             ),
                     );
-                    let mut group = |title: &str, keys: &[(&str, &str)]| {
-                        list = std::mem::replace(&mut list, column()).child(menu_heading(title).px(0.).mt(8.));
-                        for (key, does) in keys {
-                            list = std::mem::replace(&mut list, column()).child(
-                                row()
-                                    .w_full()
-                                    .py(3.)
-                                    .gap(12.)
-                                    .items_center()
-                                    .child(div().w(140.).shrink_0().child(keycaps(key)))
-                                    .child(text(*does).grow().text_wrap(true).text_size(theme::TEXT_SM)),
-                            );
-                        }
-                    };
-                    if let Some(panel) = &panel {
-                        if !panel.keys().is_empty() {
-                            group(panel.kind_name(), panel.keys());
-                        }
-                    }
-                    group("Slots", SLOT_KEYS);
-                    group("Anywhere", ANYWHERE_KEYS);
+                    list = list.child(key_groups(panel.as_ref()));
                 }
                 Menu::Follow => {
                     let (layout, index) = shell.state.with(|s| (s.views.layout().clone(), s.menu_index));
@@ -1524,9 +1976,16 @@ fn layout_commands() -> Vec<(&'static str, &'static str, fn(&Shell))> {
         ("Split Right", "layout-split-right", |s| s.change(|l| { l.split(Axis::Horizontal); true })),
         ("Split Below", "layout-split-below", |s| s.change(|l| { l.split(Axis::Vertical); true })),
         ("Resize Slot…  ⌘⌥⇧ arrows", "layout-resize", |s| s.open_menu(Menu::Resize)),
+        ("Span Right", "layout-span-right", |s| s.span(Dir::Right)),
+        ("Span Left", "layout-span-left", |s| s.span(Dir::Left)),
+        ("Span Down", "layout-span-down", |s| s.span(Dir::Down)),
+        ("Span Up", "layout-span-up", |s| s.span(Dir::Up)),
         ("Remove Slot", "layout-remove", |s| s.change(|l| l.remove_focused())),
         ("Set Panel…  ⌘P", "layout-set-panel", |s| s.open_menu(Menu::SetPanel)),
         ("Follow…  ⌘⌥P", "layout-follow", |s| s.open_follow()),
+        ("Keep Keys in a Slot  ⇧F1", "layout-keys", |s| s.keep_keys()),
+        ("New Window", "layout-new-window", |s| s.new_window()),
+        ("Pop Out Panel", "layout-pop-out", |s| s.pop_out()),
         ("Undo  ⌘Z", "layout-undo", |s| s.undo()),
         ("Redo  ⌘⇧Z", "layout-redo", |s| s.redo()),
     ]
@@ -1664,13 +2123,41 @@ fn menu_item(label: impl Into<String>) -> View {
     item
 }
 
+/// The key groups of the Keys dialog and the Keys slot: the focused panel's,
+/// the slots', and those that work anywhere.
+fn key_groups(panel: Option<&Panel>) -> View {
+    let mut list = column().w_full().gap(4.);
+    let mut group = |title: &str, keys: &[(&str, &str)]| {
+        list = std::mem::replace(&mut list, column()).child(menu_heading(title).px(0.).mt(8.));
+        for (key, does) in keys {
+            list = std::mem::replace(&mut list, column()).child(
+                row()
+                    .w_full()
+                    .py(3.)
+                    .gap(12.)
+                    .items_center()
+                    .child(div().w(140.).shrink_0().child(keycaps(key)))
+                    .child(text(*does).grow().text_wrap(true).text_size(theme::TEXT_SM)),
+            );
+        }
+    };
+    if let Some(panel) = panel
+        && !panel.keys().is_empty()
+    {
+        group(panel.kind_name(), panel.keys());
+    }
+    group("Slots", SLOT_KEYS);
+    group("Anywhere", ANYWHERE_KEYS);
+    list.into()
+}
+
 /// Keys of the slots (`Keys` dialog: SLOTS).
 const SLOT_KEYS: &[(&str, &str)] = &[
     ("⌘⌥ arrows", "Focus the slot that way"),
     ("⌘⌥⇧ arrows", "Push this slot's edge that way"),
     ("⌘P", "Choose this slot's panel"),
     ("⌘⌥P", "What this panel follows"),
-    ("⌘⌥L", "Layout menu: split, remove, follow"),
+    ("⌘⌥L", "Layout menu: split, span, remove, follow"),
 ];
 
 /// Keys that work wherever focus is.
@@ -1680,4 +2167,5 @@ const ANYWHERE_KEYS: &[(&str, &str)] = &[
     ("⌘Z  ⌘⇧Z", "Undo, redo"),
     ("⌘,", "Settings"),
     ("F1", "Show keys here"),
+    ("⇧F1", "Keep keys open in a slot, or close it"),
 ];

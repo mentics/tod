@@ -91,6 +91,9 @@ struct App {
     effects: Rc<RefCell<Vec<zgx::reactive::Effect>>>,
     /// The window's shell, once mounted.
     shell: Rc<RefCell<Option<shell::view::Shell>>>,
+    /// The next time the conversation becomes visible it was the conversation
+    /// following a selection, which must not take keyboard focus.
+    quiet_chat: Rc<std::cell::Cell<bool>>,
     palette: Signal<Option<Palette>>,
     open: Signal<bool>,
     draft: Signal<String>,
@@ -273,12 +276,32 @@ impl App {
         });
         let visible = self.chat.visible_signal();
         let follow = shell.clone();
+        let quiet = self.quiet_chat.clone();
         let chat_effect = cx.ui.runtime.effect(move || {
-            if visible.get() {
+            if visible.get() && !quiet.replace(false) {
                 follow.reveal(&shell::layout::Panel::Conversation);
             }
         });
         self.effects.borrow_mut().extend([surface_effect, focus_effect, chat_effect]);
+        // A conversation follows what it is pinned to (REQ-FOLLOW-01): it opens
+        // the chat for the item it shows, as that changes.
+        if let Some(panels) = self.collections.clone() {
+            let (app, state, tasks) = (self.clone(), shell.state.clone(), cx.tasks.clone());
+            let last = RefCell::new(None::<String>);
+            let effect = cx.ui.runtime.effect(move || {
+                let layout = state.with(|s| s.views.layout().clone());
+                let Some(slot) = layout.slots().find(|s| layout.panel(*s) == Some(&shell::layout::Panel::Conversation)) else {
+                    return;
+                };
+                let Some(id) = panels.shown(&layout, slot) else { return };
+                if last.replace(Some(id.clone())).as_deref() == Some(id.as_str()) {
+                    return;
+                }
+                let app = app.clone();
+                tasks.spawn(async move { app.follow_chat(&id) });
+            });
+            self.effects.borrow_mut().push(effect);
+        }
     }
 
     fn show_settings(&self) {
@@ -905,6 +928,18 @@ impl App {
         }
         event.prevent_default();
         event.stop_propagation();
+    }
+
+    /// The conversation's pin moved it to `id`. An item with no record has no
+    /// conversation to show; the one open stays.
+    fn follow_chat(&self, id: &str) {
+        if self.workspace.with_untracked(|workspace| workspace.record(id).is_none()) {
+            return;
+        }
+        if !self.chat.visible_signal().with_untracked(|visible| *visible) {
+            self.quiet_chat.set(true);
+        }
+        self.open_chat(id);
     }
 
     fn open_chat(&self, id: &str) {
@@ -1545,6 +1580,8 @@ fn mount(
     saved: Option<Rc<saved::Saved>>,
     collection_data: Option<&collection::Data>,
     #[cfg(feature = "live")] backend: Option<live::Backend>,
+    // A window other than the first: its own arrangement, which is not saved.
+    window: Option<shell::layout::Layout>,
 ) -> (App, ViewHandle) {
     #[cfg(feature = "live")]
     let outline = (backend.is_some() && workspace.collections().next().is_some())
@@ -1572,6 +1609,7 @@ fn mount(
         surface: cx.ui.signal(Surface::Workspace),
         effects: Default::default(),
         shell: Default::default(),
+        quiet_chat: Default::default(),
         palette: cx.ui.signal(None),
         open: cx.ui.signal(false),
         draft: cx.ui.signal(String::new()),
@@ -1745,15 +1783,16 @@ fn mount(
         hosted.iter().map(|host| (host.panel.clone(), host.title.clone())).collect();
     // Views are configuration in the data root (`defaults/views.json` is what a
     // new one starts with). Only the smoke test, with no data root, builds one.
-    let mut views = match &saved {
-        Some(saved) => {
+    let mut views = match (&window, &saved) {
+        (Some(layout), _) => shell::views::Views::new(layout.clone()),
+        (None, Some(saved)) => {
             let write = saved.write.clone();
             saved.views.clone().saving_to(shell::views::Sink(Rc::new(move |all, current| {
                 write(saved::put_views(all, current));
             })))
         }
-        None if has_inspector => shell::views::Views::new(smoke_starter()),
-        None => shell::views::Views::new(shell::layout::Layout::empty()),
+        (None, None) if has_inspector => shell::views::Views::new(smoke_starter()),
+        (None, None) => shell::views::Views::new(shell::layout::Layout::empty()),
     };
     // Why a change to views or collections could not be saved, as it happens.
     if let Some(mut errors) = saved.as_ref().and_then(|saved| saved.errors.borrow_mut().take()) {
@@ -1901,6 +1940,94 @@ fn mount(
     (app, view)
 }
 
+/// What every window of the app is built from.
+struct Env {
+    chat_handle: tokio::runtime::Handle,
+    chat_state: PathBuf,
+    workspace: Workspace,
+    usage_path: Option<PathBuf>,
+    views_path: Option<PathBuf>,
+    saved: Option<Rc<saved::Saved>>,
+    /// Each window reads the collection data for itself.
+    make_data: Rc<dyn Fn() -> Result<collection::Data, Box<dyn std::error::Error>>>,
+    /// How many windows besides the first have been opened.
+    opened: std::cell::Cell<usize>,
+    #[cfg(feature = "live")]
+    backend: Option<live::Backend>,
+}
+
+/// One window's chat and content. The first uses the app's saved views; any
+/// other (`window`: its arrangement) keeps its own, which is not saved, and
+/// its own chat state under the first's.
+fn build_window(
+    cx: &mut WindowContext,
+    env: &Rc<Env>,
+    data: Option<&collection::Data>,
+    window: Option<(shell::layout::Layout, usize)>,
+) -> Result<(App, ViewHandle), String> {
+    let state = match &window {
+        Some((_, number)) => env.chat_state.join("windows").join(number.to_string()),
+        None => env.chat_state.clone(),
+    };
+    let chat = chat::Slot::new(cx, env.chat_handle.clone(), state)?;
+    let own;
+    let data = match (&window, data) {
+        (None, data) => data,
+        (Some(_), _) => {
+            own = (env.make_data)().map_err(|error| format!("Could not read the data for a new window. {error}"))?;
+            Some(&own)
+        }
+    };
+    let (app, view) = mount(
+        cx,
+        chat,
+        env.workspace.clone(),
+        env.usage_path.clone(),
+        env.views_path.clone(),
+        if window.is_some() { None } else { env.saved.clone() },
+        data,
+        #[cfg(feature = "live")]
+        env.backend.clone(),
+        window.as_ref().map(|(layout, _)| layout.clone()),
+    );
+    // New Window and Pop Out Panel open a window from here.
+    let shell = app.shell.borrow().clone().expect("shell attached");
+    let windows = cx.windows.clone();
+    let opener = env.clone();
+    let report = shell.clone();
+    shell.set_window_opener(Rc::new(move |layout| {
+        let number = opener.opened.get() + 1;
+        opener.opened.set(number);
+        let (env, report) = (opener.clone(), report.clone());
+        windows.open(
+            WindowOptions {
+                title: "tod · ZGX".into(),
+                width: 1000.,
+                height: 700.,
+                min_size: Some((640., 400.)),
+                ..Default::default()
+            },
+            move |cx| match build_window(cx, &env, None, Some((layout, number))) {
+                Ok((app, _view)) => {
+                    // The window's content lives in its UI; keep the app with it.
+                    cx.tasks.spawn(async move {
+                        let _app = app;
+                        std::future::pending::<()>().await;
+                    });
+                }
+                Err(error) => {
+                    cx.window.close();
+                    report.state.update(|state| state.error = format!("Could not open the window. {error}"));
+                }
+            },
+        );
+    }));
+    if window.is_some() {
+        shell.toast("This window's arrangement is not kept when it closes.".into());
+    }
+    Ok((app, view))
+}
+
 fn load_usage(path: &Path) -> Result<BTreeMap<String, u32>, Box<dyn std::error::Error>> {
     match std::fs::read(path) {
         Ok(data) => Ok(serde_json::from_slice(&data)?),
@@ -1993,31 +2120,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Some(backend), Some(root)) => Some(Rc::new(saved::open(backend, root)?)),
         _ => None,
     };
-    let collection_data = match (&backend, &saved) {
-        (Some(backend), Some(saved)) => {
-            let (items, decisions) = backend.load_collection()?;
-            let answers = backend.clone();
-            let write = saved.write.clone();
-            Some(collection::Data::from_store(
-                items,
-                decisions,
-                Rc::new(move |id, option| answers.answer_decision(id, option)),
-                saved.configs.clone(),
-                Rc::new(move |config| {
-                    write(tod_store::saved_views::Op::PutCollection { collection: saved::row_of(&config), at: saved::now() });
-                    Ok(())
-                }),
-            )?
-            .following(collection::Refresh {
-                events: backend.changes(),
-                load: {
-                    let backend = backend.clone();
-                    Rc::new(move || backend.reload_collection())
-                },
-            }))
-        }
-        _ => Some(collection::Data::fixture()?),
+    // Each window reads the collection data for itself: its own change feed and
+    // its own copy of the saved collections.
+    let make_data: Rc<dyn Fn() -> Result<collection::Data, Box<dyn std::error::Error>>> = {
+        let (backend, saved) = (backend.clone(), saved.clone());
+        Rc::new(move || match (&backend, &saved) {
+            (Some(backend), Some(saved)) => {
+                let (items, decisions) = backend.load_collection()?;
+                let answers = backend.clone();
+                let write = saved.write.clone();
+                Ok(collection::Data::from_store(
+                    items,
+                    decisions,
+                    Rc::new(move |id, option| answers.answer_decision(id, option)),
+                    saved.configs.clone(),
+                    Rc::new(move |config| {
+                        write(tod_store::saved_views::Op::PutCollection { collection: saved::row_of(&config), at: saved::now() });
+                        Ok(())
+                    }),
+                )?
+                .following(collection::Refresh {
+                    events: backend.changes(),
+                    load: {
+                        let backend = backend.clone();
+                        Rc::new(move || backend.reload_collection())
+                    },
+                }))
+            }
+            _ => Ok(collection::Data::fixture()?),
+        })
     };
+    let collection_data = Some(make_data()?);
     let demo = fixture;
     #[cfg(feature = "agent-socket")]
     let socket = zgx_script::inspect::asked();
@@ -2058,25 +2191,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         })
         .run(move |cx| {
-            let chat = match chat::Slot::new(cx, chat_handle.clone(), chat_state.clone()) {
-                Ok(chat) => chat,
+            let env = Rc::new(Env {
+                chat_handle: chat_handle.clone(),
+                chat_state: chat_state.clone(),
+                workspace: workspace.clone(),
+                usage_path: (!smoke).then(|| path.clone()),
+                views_path: (!smoke).then(|| views_path.clone()),
+                saved: saved.clone(),
+                make_data: make_data.clone(),
+                opened: Default::default(),
+                #[cfg(feature = "live")]
+                backend: backend.clone(),
+            });
+            let (app, view) = match build_window(cx, &env, collection_data.as_ref(), None) {
+                Ok(built) => built,
                 Err(error) => {
                     capture_chat_error.replace(Some(error));
                     cx.window.close();
                     return;
                 }
             };
-            let (app, view) = mount(
-                cx,
-                chat,
-                workspace.clone(),
-                (!smoke).then(|| path.clone()),
-                (!smoke).then(|| views_path.clone()),
-                saved.clone(),
-                collection_data.as_ref(),
-                #[cfg(feature = "live")]
-                backend.clone(),
-            );
             if !smoke {
                 let app = app.clone();
                 let links = window_links.clone();
@@ -2142,6 +2276,137 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Native ZGX smoke test failed".into());
     }
     Ok(())
+}
+
+/// Layout and shell: span, dragging a divider, the floating inspector, Keys kept
+/// in a slot, the conversation's pin, outlining a followed panel, and the window
+/// commands. Each leaves the layout as it found it.
+fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, primary: Modifiers) {
+    use shell::layout::{Dir, Follow, Panel};
+    let shell = app.shell.borrow().clone().expect("shell attached");
+    let start = shell.layout();
+    let history = shell.state.with_untracked(|s| s.history.clone());
+    let ordinary = Modifiers::default();
+    let button = PointerButton::Primary;
+    let centre = |ui: &zgx::widgets::Ui, id: &str| {
+        let node = view.find(id).unwrap_or_else(|| panic!("{id} is on screen"));
+        let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{id} has bounds"));
+        (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.)
+    };
+
+    // Span: offered only where it can be done, one undo step, and the slots still tile.
+    let span = start
+        .slots()
+        .flat_map(|slot| [Dir::Left, Dir::Right, Dir::Up, Dir::Down].map(move |dir| (slot, dir)))
+        .find(|(slot, dir)| {
+            let mut probe = start.clone();
+            probe.set_focus(*slot);
+            probe.can_span(*dir)
+        });
+    let (slot, dir) = span.expect("the starter view has a slot that can span");
+    shell.focus(slot);
+    shell.open_menu(shell::view::Menu::Layout);
+    ui.prepare_frame();
+    let id = |dir| match dir {
+        Dir::Left => "layout-span-left",
+        Dir::Right => "layout-span-right",
+        Dir::Up => "layout-span-up",
+        Dir::Down => "layout-span-down",
+    };
+    for d in [Dir::Left, Dir::Right, Dir::Up, Dir::Down] {
+        assert_eq!(view.find(id(d)).is_some(), shell.layout().can_span(d), "Span {d:?} is offered only where possible");
+    }
+    shell.close_menu();
+    let before = shell.layout();
+    shell.span(dir);
+    ui.prepare_frame();
+    let after = shell.layout();
+    assert_ne!(after.rects(), before.rects(), "the span moved slots");
+    assert_eq!(after.focus(), slot, "focus stays in the spanned slot");
+    let area: f32 = after.rects().values().map(|r| r.w * r.h).sum();
+    assert!((area - 1.).abs() < 1e-3, "the slots still tile the window");
+    shell.undo();
+    ui.prepare_frame();
+    assert_eq!(shell.layout().rects(), before.rects(), "a span undoes in one step");
+    shell.focus(start.focus());
+
+    // Dragging a divider with the mouse: it follows the pointer and is one undo step.
+    let (x, y) = centre(ui, "divider-root");
+    let ratio = |layout: &shell::layout::Layout| layout.dividers()[0].ratio;
+    let before = shell.layout();
+    ui.dispatch(InputEvent::PointerMove { x, y });
+    ui.dispatch(InputEvent::PointerDown { x, y, button });
+    ui.dispatch(InputEvent::PointerMove { x: x - 80., y });
+    ui.dispatch(InputEvent::PointerMove { x: x - 120., y });
+    assert!(ratio(&shell.layout()) < ratio(&before), "the arrangement updates as you drag");
+    ui.dispatch(InputEvent::PointerUp { x: x - 120., y, button });
+    ui.prepare_frame();
+    assert!(shell.state.with_untracked(|s| s.divider.is_none()), "the drag ended");
+    assert!(ratio(&shell.layout()) < ratio(&before));
+    shell.undo();
+    ui.prepare_frame();
+    assert_eq!(shell.layout().rects(), before.rects(), "the whole drag undoes as one step");
+
+    // The floating inspector: an item no inspector shows opens one over the window.
+    shell.focus(0);
+    shell.set_follow(1, Follow::Item("pinned-a".into()));
+    shell.set_follow(4, Follow::Item("pinned-b".into()));
+    shell.show_item("REQ-COLLECTION-01".into());
+    ui.prepare_frame();
+    assert!(view.find("float-inspector").is_some(), "no inspector shows it, so it floats");
+    assert!(shell.layout().float_focused());
+    press(ui, Key::Escape, ordinary);
+    assert!(view.find("float-inspector").is_none(), "Escape closes it");
+    assert_eq!(shell.layout().focus(), 0, "focus returns to where it was");
+    shell.undo();
+    shell.undo();
+    ui.prepare_frame();
+
+    // Keys kept in a slot with Shift+F1, following the focused panel.
+    shell.focus(2);
+    press(ui, Key::Function(1), Modifiers { shift: true, ..ordinary });
+    assert!(view.find("keys-slot").is_some(), "Shift+F1 keeps Keys in a slot");
+    assert_eq!(shell.layout().focus(), 2, "focus stays");
+    press(ui, Key::Function(1), Modifiers { shift: true, ..ordinary });
+    assert!(view.find("keys-slot").is_none(), "again closes it");
+    shell.undo();
+    shell.undo();
+    ui.prepare_frame();
+    assert_eq!(shell.layout().rects(), start.rects());
+
+    // The conversation has a pin, and its menu.
+    assert!(view.find("pin-2").is_some(), "a conversation has a pin");
+    shell.focus(2);
+    press(ui, Key::Character("p".into()), Modifiers { alt: true, ..primary });
+    assert!(view.find("follow-0").is_some(), "Command-Option-P opens the conversation's Follow menu");
+    press(ui, Key::Escape, ordinary);
+    shell.set_follow(2, Follow::Slot(0));
+    ui.prepare_frame();
+    assert_eq!(shell.layout().follow(2), Follow::Slot(0));
+    // Pointing at the pin outlines the panel it follows.
+    let (x, y) = centre(ui, "pin-2");
+    ui.dispatch(InputEvent::PointerMove { x, y });
+    ui.prepare_frame();
+    assert_eq!(shell.state.with_untracked(|s| s.hover_slot), Some(0), "pointing at the name outlines the panel");
+    ui.dispatch(InputEvent::PointerMove { x: 2., y: 2. });
+    ui.prepare_frame();
+    assert_eq!(shell.state.with_untracked(|s| s.hover_slot), None);
+    shell.undo();
+    ui.prepare_frame();
+
+    // New Window and Pop Out Panel hand a layout to whatever opens windows.
+    let opened: Rc<RefCell<Vec<shell::layout::Layout>>> = Default::default();
+    let log = opened.clone();
+    shell.set_window_opener(Rc::new(move |layout| log.borrow_mut().push(layout)));
+    shell.new_window();
+    shell.focus(1);
+    shell.pop_out();
+    let opened = opened.borrow();
+    assert_eq!((opened[0].len(), opened[0].panel(0)), (1, None), "a new window has one empty slot");
+    assert_eq!(opened[1].panel(0), Some(&Panel::Inspector), "a popped-out panel keeps its kind");
+    assert_eq!(shell.layout().panel(1), Some(&Panel::Inspector), "the source keeps its panel");
+    shell.focus(start.focus());
+    shell.state.update(|s| s.history = history);
 }
 
 /// REQ-FOLLOW-01's acceptance: two pairs, each inspector changing only with its
@@ -2424,6 +2689,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         ui.prepare_frame();
         assert_eq!(shell.layout(), before);
     }
+    layout_smoke_test(ui, app, view, primary);
     follow_smoke_test(ui, app, view, primary);
     app.collections.as_ref().unwrap().smoke_reload("verify-keyboard", 1);
 
