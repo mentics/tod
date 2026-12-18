@@ -98,6 +98,34 @@ impl Views {
         Ok(Views { views, current, sink: None })
     }
 
+    /// Take the views another process saved (`rows`, and the `stored_current`
+    /// it shows). The window's current view and its layout stay as they are;
+    /// when that view is gone (deleted or renamed elsewhere) the stored current
+    /// view, else the first, opens instead, and the notice says so. Nothing is
+    /// saved: this is what is already stored.
+    pub fn reload(
+        &mut self,
+        rows: Vec<(String, serde_json::Value)>,
+        stored_current: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let kept = self.current_name().to_string();
+        let kept_layout = self.layout().clone();
+        let mut fresh = Views::from_rows(rows, stored_current)?;
+        match fresh.views.iter().position(|view| view.name == kept) {
+            Some(index) => {
+                fresh.views[index].layout = kept_layout;
+                fresh.current = index;
+                *self = Views { sink: self.sink.take(), ..fresh };
+                Ok(None)
+            }
+            None => {
+                let now = fresh.current_name().to_string();
+                *self = Views { sink: self.sink.take(), ..fresh };
+                Ok(Some(format!("The view {kept} was removed elsewhere. Showing {now}.")))
+            }
+        }
+    }
+
     /// Every view as stored: its name and its layout as the app's JSON.
     pub fn rows(&self) -> Vec<(String, serde_json::Value)> {
         self.views
@@ -282,6 +310,25 @@ mod tests {
         assert_eq!(reread.len(), 4, "the three shipped views and the new one");
         reread.switch(0).unwrap();
         assert_eq!(reread.layout(), &layout);
+    }
+
+    #[test]
+    fn a_reload_keeps_the_current_view_and_replaces_a_deleted_one() {
+        let mut views = Views::shipped();
+        views.switch(2).unwrap();
+        let rows = |names: &[&str]| -> Vec<(String, serde_json::Value)> {
+            names.iter().map(|n| (n.to_string(), serde_json::to_value(Layout::empty()).unwrap())).collect()
+        };
+        let own = views.layout().clone();
+        let notice = views.reload(rows(&["Default", "Shepherding", "New"]), Some("Default")).unwrap();
+        assert_eq!(notice, None);
+        assert_eq!(views.current_name(), "Shepherding");
+        assert_eq!(views.layout(), &own, "the slots stay put");
+        assert_eq!(views.len(), 3);
+        let notice = views.reload(rows(&["Default", "New"]), Some("New")).unwrap();
+        assert!(notice.unwrap().contains("Shepherding"));
+        assert_eq!(views.current_name(), "New");
+        assert!(views.reload(Vec::new(), None).is_err());
     }
 
     #[test]

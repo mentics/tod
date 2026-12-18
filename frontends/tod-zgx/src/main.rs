@@ -1799,6 +1799,10 @@ fn mount(
         Rc::new(move |layout: &shell::layout::Layout, slot| panels.shown(layout, slot)) as shell::view::ShownOf
     });
     let shell = shell::view::Shell::new(cx, views, available, appearance, appearance_path, shown_of);
+    #[cfg(feature = "live")]
+    if let (Some(saved), Some(backend)) = (&saved, &app.backend) {
+        saved::follow(saved, backend.clone(), &cx.tasks, shell.clone(), app.collections.clone(), app.error.clone());
+    }
     if let Some(panels) = &app.collections {
         let state = shell.state.clone();
         let effect = panels.attach_layout(Rc::new(move || state.with(|s| s.views.layout().clone())));

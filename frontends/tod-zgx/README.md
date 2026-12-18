@@ -20,7 +20,7 @@ Views and saved collections are configuration in the root's `tod.db`
 with none gets the shipped ones (`defaults/views.json`, `defaults/collections.json`),
 or what an older build kept in `zgx-views.json` and `zgx-collections.json`, written
 once; then they are the user's to change or delete, and the old files are not read
-again. The app also keeps its own files there (`zgx-appearance.json`, `zgx-chats/`). A node's status is the app's "who is next" answer (Working, Needs a decision, Failed,
+again. `tod-cli collections` (list, show, create, rename, delete) and `tod-cli views` (list, show, delete) read and change them from outside; writes are the user's, refused in an agent session. The window reads them again on each change notice (`saved::follow`): the current view and its slots stay put, a current view deleted elsewhere is replaced with a toast, a collection deleted elsewhere leaves its slot showing an error. The app also keeps its own files there (`zgx-appearance.json`, `zgx-chats/`). A node's status is the app's "who is next" answer (Working, Needs a decision, Failed,
 Stopped, Paused, Not started, Waiting, Done). The collection panels, inspector and decision
 cards follow the data: the app holds one store, as `tod` does, and reloads items,
 statuses and waiting decisions on each of its change notices (`FleetStore::subscribe_changes`,
