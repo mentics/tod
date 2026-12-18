@@ -311,29 +311,55 @@ const LOAD_FAILED: &str = "Could not read relationships and tags. ";
 /// no history.
 pub(super) fn fixture_store() -> Rc<dyn InspectorStore> {
     use tod_core::collection::links::{Effect, Named, RelationshipType};
-    let starter = |name: &str, reverse: &str, effect| RelationshipType {
-        id: uuid::Uuid::new_v4(),
-        name: name.into(),
-        reverse_name: reverse.into(),
-        effect,
-        from_kinds: vec![],
-        to_kinds: vec![],
-    };
+    // The same file the store seeds from (`tod_store::relationships::starters`).
+    #[derive(serde::Deserialize)]
+    struct Starters {
+        types: Vec<StarterType>,
+        tag_effects: Vec<StarterEffect>,
+    }
+    #[derive(serde::Deserialize)]
+    struct StarterType {
+        id: uuid::Uuid,
+        name: String,
+        reverse_name: String,
+        effect: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct StarterEffect {
+        id: uuid::Uuid,
+        tag: String,
+        obligation_id: String,
+        obligation_text: String,
+    }
+    let starters: Starters = serde_json::from_str(include_str!("../../../../crates/tod-store/defaults/relationships.json"))
+        .expect("the shipped relationship starters parse");
     Rc::new(Memory {
-        types: RefCell::new(vec![
-            starter("Exercised by", "Exercises", Effect::None),
-            starter("Owned by", "Owns", Effect::None),
-            starter("Verified by", "Verifies", Effect::None),
-            starter("Blocked by", "Blocks", Effect::Blocks),
-        ]),
+        types: RefCell::new(
+            starters
+                .types
+                .into_iter()
+                .map(|t| RelationshipType {
+                    id: t.id,
+                    name: t.name,
+                    reverse_name: t.reverse_name,
+                    effect: if t.effect == "blocks" { Effect::Blocks } else { Effect::None },
+                    from_kinds: vec![],
+                    to_kinds: vec![],
+                })
+                .collect(),
+        ),
         links: RefCell::new(Vec::<Named>::new()),
-        effects: vec![TagEffect {
-            id: uuid::Uuid::new_v4(),
-            tag: "Keyboard-first".into(),
-            obligation_id: "CON-KEYBOARD-01".into(),
-            obligation_text: "Operate every component by keyboard".into(),
-            applies_to_kinds: vec![],
-        }],
+        effects: starters
+            .tag_effects
+            .into_iter()
+            .map(|e| TagEffect {
+                id: e.id,
+                tag: e.tag,
+                obligation_id: e.obligation_id,
+                obligation_text: e.obligation_text,
+                applies_to_kinds: vec![],
+            })
+            .collect(),
     })
 }
 

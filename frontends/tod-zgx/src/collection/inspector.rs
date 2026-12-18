@@ -92,25 +92,13 @@ fn link(label: &str, other: &Item) -> Link {
 
 fn links(item: &Item, items: &[Item], ctx: &Context<'_>) -> Vec<Link> {
     let mut out = Vec::new();
+    // Outline position is structure, not a relationship: it reads "Part of" /
+    // "Contains" whatever the kinds. Every named relationship is a stored link.
     if let Some(parent) = item.parent.as_ref().and_then(|id| items.iter().find(|other| other.id == *id)) {
-        out.push(link(
-            match (item.kind, parent.kind) {
-                ("Task", "Product component") => "Exercises",
-                ("Requirement", _) => "Owned by",
-                _ => "Part of",
-            },
-            parent,
-        ));
+        out.push(link("Part of", parent));
     }
     for child in items.iter().filter(|other| other.parent.as_ref() == Some(&item.id)) {
-        out.push(link(
-            match (item.kind, child.kind) {
-                ("Product component", "Task") => "Exercised by",
-                ("Product component", "Requirement") => "Owns",
-                _ => "Contains",
-            },
-            child,
-        ));
+        out.push(link("Contains", child));
     }
     // The typed links the user (or an agent) made, read from either end.
     for edge in ctx.taxonomy.links.edges(&item.id) {
@@ -201,10 +189,12 @@ mod tests {
     fn component_links_follow_both_directions() {
         let items = all();
         let facts = facts(get(&items, "collection-panel"), &items, &ctx());
-        assert!(facts.links.iter().any(|l| l.label == "Exercised by" && l.target == "verify-keyboard"));
-        assert!(facts.links.iter().any(|l| l.label == "Owns" && l.target == "REQ-COLLECTION-01"));
+        assert!(facts.links.iter().any(|l| l.label == "Contains" && l.target == "verify-keyboard"));
+        assert!(facts.links.iter().any(|l| l.label == "Contains" && l.target == "REQ-COLLECTION-01"));
+        assert!(facts.links.iter().all(|l| l.stored.is_none()), "outline position is not a stored link");
         let task = super::facts(get(&items, "verify-keyboard"), &items, &ctx());
-        assert!(task.links.iter().any(|l| l.label == "Exercises" && l.target == "collection-panel"));
+        assert!(task.links.iter().any(|l| l.label == "Part of" && l.target == "collection-panel"));
+        assert!(task.links.iter().all(|l| l.label != "Exercises" && l.label != "Owned by"));
     }
 
     #[test]

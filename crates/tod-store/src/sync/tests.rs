@@ -932,3 +932,121 @@ fn confined_context_catalog_requires_an_owned_turn_and_preserves_the_first_sampl
     apply_changes_confined(&mut receiver, &changed, "worker", node).unwrap();
     assert_eq!(context_versions::parts(&receiver, &version).unwrap(), stamp.parts);
 }
+
+/// A store of its own, seeded on its own (not from a snapshot).
+fn alone(tag: &str) -> Side {
+    let root = temp_root(tag);
+    let fleet = FleetStore::open_without_reload(&root).unwrap();
+    fleet.enqueue_outline(OutlineMutation::CreateList { slug: "t".into(), title: "T".into() }).unwrap();
+    fleet.writer().flush().unwrap();
+    let cursor = last_seq(&Connection::open(fleet.paths().db()).unwrap()).unwrap();
+    Side { root, fleet, cursor }
+}
+
+fn type_named(conn: &Connection, name: &str) -> crate::relationships::RelationshipType {
+    crate::relationships::types(conn).unwrap().into_iter().find(|t| t.name == name).unwrap()
+}
+
+fn define_and_link(side: &Side, from: Uuid, to: Uuid) -> Uuid {
+    use crate::relationships::{Effect, Op, run_op};
+    let conn = side.conn();
+    let id = Uuid::new_v4();
+    run_op(&conn, "user", &Op::DefineType {
+        id, name: "Shares interaction with".into(), reverse_name: "Shares interaction with".into(),
+        effect: Effect::None, from_kinds: vec![], to_kinds: vec![], at: 5,
+    })
+    .unwrap();
+    run_op(&conn, "user", &Op::Link { type_id: id, from, to: vec![to], at: 6 }).unwrap();
+    id
+}
+
+#[test]
+fn a_link_and_its_type_sync_between_databases() {
+    let (mut a, mut b) = pair();
+    let from = create_node(&a, None, "from");
+    let to = create_node(&a, None, "to");
+    sync(&mut a, &mut b);
+    let type_id = define_and_link(&a, from, to);
+    let conflicts = sync(&mut a, &mut b);
+    assert!(conflicts.is_empty(), "{conflicts:?}");
+    let conn = b.conn();
+    assert_eq!(type_named(&conn, "Shares interaction with").id, type_id);
+    let links = crate::relationships::links(&conn).unwrap();
+    assert_eq!((links.len(), links[0].from, links[0].to, links[0].type_id), (1, from, to, type_id));
+    // Unlinking on the other side comes back too.
+    conn.execute("DELETE FROM item_links", []).unwrap();
+    sync(&mut a, &mut b);
+    assert!(crate::relationships::links(&a.conn()).unwrap().is_empty());
+    assert_eq!(dump(&a.conn()), dump(&b.conn()));
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn two_databases_that_seed_alone_hold_the_same_starters_and_stay_one_set_after_a_sync() {
+    let (mut a, mut b) = (alone("rel-a"), alone("rel-b"));
+    let (ta, tb) = (crate::relationships::types(&a.conn()).unwrap(), crate::relationships::types(&b.conn()).unwrap());
+    assert_eq!(ta.len(), 4);
+    assert_eq!(ta, tb, "the starters have the same ids in both");
+    assert_eq!(
+        crate::relationships::tag_effects(&a.conn()).unwrap(),
+        crate::relationships::tag_effects(&b.conn()).unwrap()
+    );
+    // What each logged of its own seeding, and the user's type, reach the other.
+    a.cursor = 0;
+    b.cursor = 0;
+    define_and_link_type_only(&a);
+    sync(&mut a, &mut b);
+    assert_eq!(crate::relationships::types(&b.conn()).unwrap().len(), 5);
+    assert_eq!(crate::relationships::types(&a.conn()).unwrap().len(), 5);
+    assert_eq!(dump(&a.conn())["relationship_types"], dump(&b.conn())["relationship_types"]);
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+fn define_and_link_type_only(side: &Side) {
+    use crate::relationships::{Effect, Op, run_op};
+    run_op(&side.conn(), "user", &Op::DefineType {
+        id: Uuid::new_v4(), name: "Mine".into(), reverse_name: "Mine back".into(),
+        effect: Effect::None, from_kinds: vec![], to_kinds: vec![], at: 5,
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_slice_carries_the_links_its_node_starts_and_every_type_and_tag_effect() {
+    let (a, b) = pair();
+    let t = tree(&a);
+    let outgoing = define_and_link(&a, t.node, t.sibling);
+    {
+        use crate::relationships::{Op, run_op};
+        let conn = a.conn();
+        run_op(&conn, "user", &Op::Link { type_id: outgoing, from: t.sibling, to: vec![t.node], at: 7 }).unwrap();
+        run_op(&conn, "user", &Op::Link { type_id: outgoing, from: t.child, to: vec![t.sibling], at: 8 }).unwrap();
+    }
+    let out = a.root.join("slice.db");
+    slice::snapshot_slice(a.fleet.paths().db(), t.node, &out).unwrap();
+    let slice = Connection::open(&out).unwrap();
+    let links = crate::relationships::links(&slice).unwrap();
+    assert_eq!(links.len(), 1, "the link the node starts, not the one that ends at it nor another node's");
+    assert_eq!((links[0].from, links[0].to), (t.node, t.sibling));
+    assert_eq!(crate::relationships::types(&slice).unwrap(), crate::relationships::types(&a.conn()).unwrap());
+    assert_eq!(crate::relationships::tag_effects(&slice).unwrap().len(), 1);
+    // A starter the user deleted stays deleted in a slice cut afterwards.
+    let blocked = type_named(&a.conn(), "Blocked by").id;
+    a.conn().execute("DELETE FROM relationship_types WHERE id = ?1", [blocked.as_bytes().to_vec()]).unwrap();
+    let again = a.root.join("slice2.db");
+    slice::snapshot_slice(a.fleet.paths().db(), t.node, &again).unwrap();
+    assert!(crate::relationships::types(&Connection::open(&again).unwrap()).unwrap().iter().all(|t| t.name != "Blocked by"));
+    // The scoped feed is the same rule.
+    let conn = a.conn();
+    let scope = slice::Scope::for_node(&conn, "", t.node).unwrap();
+    let cursor = last_seq(&conn).unwrap();
+    crate::relationships::run_op(&conn, "user", &crate::relationships::Op::Link { type_id: outgoing, from: t.node, to: vec![t.child], at: 9 }).unwrap();
+    crate::relationships::run_op(&conn, "user", &crate::relationships::Op::Link { type_id: outgoing, from: t.sibling, to: vec![t.child], at: 10 }).unwrap();
+    let feed = export_changes_in(&conn, cursor, None, Some(&scope)).unwrap();
+    let linked: Vec<_> = feed.iter().filter(|c| c.table == "item_links").collect();
+    assert_eq!(linked.len(), 1);
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}

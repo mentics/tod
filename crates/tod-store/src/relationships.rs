@@ -18,10 +18,24 @@
 //! (`tag_effects`): the data behind "Tag Keyboard-first" in an inspector's
 //! effective obligations.
 //!
-//! Machine-local, not synced (no schema version). `item_links` is journaled
+//! Work data, synced like the outline (schema v161; `crate::sync`). `item_links`
+//! is owned by its `from_node`, so a node's slice carries the links the node
+//! starts: what its agents and supervisor read (`Blocked by` blockers, who
+//! owns or verifies it). A link that only ends at the node (its `to_node`) is
+//! the other node's, and is not in this node's slice; the inspector shows
+//! those from the user's own database. `relationship_types`, `tag_effects` and
+//! `relationship_state` belong to no node and go to every copy and every
+//! slice: a link needs its type, and a tag effect decides a node's effective
+//! obligations. `item_links` is journaled
 //! (`journey_changes::item_links_triggers_sql`, one row for each end).
 //! `relationship_types` and `tag_effects` name no node and are left out of
 //! `journey_changes`: they are the user's configuration, like saved views.
+//!
+//! **Seeding converges.** Each starter type and the starter tag effect has a
+//! fixed id (in the shipped `defaults/relationships.json`), so two copies
+//! that seed on their own write the same rows. Whether a copy has seeded is
+//! `relationship_state`, which is synced too, so a starter the user deleted
+//! stays deleted on a copy made later.
 
 use crate::outline::uuid_blob::{blob_to_uuid_sql, uuid_to_blob};
 use anyhow::{Result, bail};
@@ -172,47 +186,149 @@ fn default_effect() -> Effect {
     Effect::None
 }
 
-/// The types and tag effects a new data root starts with.
-const STARTER_TYPES: &[(&str, &str, Effect)] = &[
-    ("Exercised by", "Exercises", Effect::None),
-    ("Owned by", "Owns", Effect::None),
-    ("Verified by", "Verifies", Effect::None),
-    ("Blocked by", "Blocks", Effect::Blocks),
-];
-const STARTER_TAG_EFFECTS: &[(&str, &str, &str)] =
-    &[("Keyboard-first", "CON-KEYBOARD-01", "Operate every component by keyboard")];
+/// The starter types and tag effect, shipped as data with their fixed ids
+/// (`defaults/relationships.json`). Copied into a database once; the user's
+/// after that. No relationship is defined in code: behaviour keys on a type's
+/// stored effect, never its name.
+pub const SHIPPED_STARTERS: &str = include_str!("../defaults/relationships.json");
 
-/// Make the tables and, the first time only, write the starter types and tag
-/// effects; after that they are the user's.
-pub fn ensure(conn: &Connection) -> Result<()> {
+#[derive(Debug, Clone, Deserialize)]
+pub struct StarterType {
+    pub id: Uuid,
+    pub name: String,
+    pub reverse_name: String,
+    pub effect: Effect,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StarterTagEffect {
+    pub id: Uuid,
+    pub tag: String,
+    pub obligation_id: String,
+    pub obligation_text: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Starters {
+    pub types: Vec<StarterType>,
+    pub tag_effects: Vec<StarterTagEffect>,
+}
+
+/// The shipped starters. The file is part of the build, so a parse failure is
+/// a bug caught by this crate's tests.
+pub fn starters() -> Starters {
+    serde_json::from_str(SHIPPED_STARTERS).expect("defaults/relationships.json is a valid set of starters")
+}
+
+/// Make the tables and their journal triggers.
+pub fn create(conn: &Connection) -> Result<()> {
     conn.execute_batch(CREATE_TABLES)?;
     conn.execute_batch(&crate::journey_changes::item_links_triggers_sql())?;
+    Ok(())
+}
+
+/// Schema step 161: the rows that were seeded with random ids take the fixed
+/// ones, and links follow their type. A starter the user renamed or changed
+/// the effect of is theirs and is left alone. The type's foreign key is
+/// `RESTRICT`, so the new row is made, the links repointed, then the old row
+/// removed.
+pub fn rekey_starters(conn: &Connection) -> Result<()> {
+    let starters = starters();
+    for StarterType { id, name, reverse_name: reverse, effect } in &starters.types {
+        let fixed = uuid_to_blob(*id);
+        let old: Vec<(Vec<u8>, String, String, i64)> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, from_kinds, to_kinds, created_at FROM relationship_types
+                 WHERE name = ?1 AND reverse_name = ?2 AND effect = ?3 AND id != ?4",
+            )?;
+            stmt.query_map(params![name, reverse, effect.as_str(), fixed], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        for (old_id, from_kinds, to_kinds, created_at) in old {
+            let has_fixed: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM relationship_types WHERE id = ?1)",
+                params![fixed],
+                |row| row.get(0),
+            )?;
+            if has_fixed {
+                // Never both at once in practice; a link would otherwise
+                // collide with its twin, so the old row's links go.
+                conn.execute(
+                    "DELETE FROM item_links WHERE type_id = ?1 AND EXISTS (
+                         SELECT 1 FROM item_links o WHERE o.type_id = ?2
+                         AND o.from_node = item_links.from_node AND o.to_node = item_links.to_node)",
+                    params![old_id, fixed],
+                )?;
+            } else {
+                // The name is not unique in the table, so the old row stays
+                // until its links are repointed.
+                conn.execute(
+                    "INSERT INTO relationship_types (id, name, reverse_name, effect, from_kinds, to_kinds, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![fixed, name, reverse, effect.as_str(), from_kinds, to_kinds, created_at],
+                )?;
+            }
+            conn.execute("UPDATE item_links SET type_id = ?1 WHERE type_id = ?2", params![fixed, old_id])?;
+            conn.execute("DELETE FROM relationship_types WHERE id = ?1", params![old_id])?;
+        }
+    }
+    for StarterTagEffect { id, tag, obligation_id, .. } in &starters.tag_effects {
+        conn.execute(
+            "UPDATE tag_effects SET id = ?3 WHERE tag = ?1 AND obligation_id = ?2 AND id != ?3",
+            params![tag, obligation_id, uuid_to_blob(*id)],
+        )?;
+    }
+    Ok(())
+}
+
+/// Make the tables and, the first time only, write the starter types and tag
+/// effects; after that they are the user's. The starters have fixed ids and
+/// are written only when absent, so two copies seeding on their own agree.
+pub fn ensure(conn: &Connection) -> Result<()> {
+    create(conn)?;
     let seeded: Option<i64> = conn
         .query_row("SELECT seeded_at FROM relationship_state WHERE id = 1", [], |row| row.get(0))
         .optional()?;
     if seeded.is_some() {
         return Ok(());
     }
-    let at = now_ms();
-    for (name, reverse, effect) in STARTER_TYPES {
-        insert_type(conn, Uuid::new_v4(), name, reverse, *effect, &[], &[], at)?;
+    // Not sent: every copy writes the same rows itself. (A fresh store has
+    // its sync triggers from step 161 on; a slice must start with no log.)
+    let has_state = conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_state'")?
+        .exists([])?;
+    if has_state {
+        conn.execute("UPDATE sync_state SET suppress = 1", [])?;
     }
-    for (tag, id, text) in STARTER_TAG_EFFECTS {
-        conn.execute(
-            "INSERT INTO tag_effects (id, tag, obligation_id, obligation_text, applies_to_kinds, created_at)
-             VALUES (?1, ?2, ?3, ?4, '', ?5)",
-            params![uuid_to_blob(Uuid::new_v4()), tag, id, text, at],
-        )?;
+    let seeded = seed(conn);
+    if has_state {
+        conn.execute("UPDATE sync_state SET suppress = 0", [])?;
     }
-    conn.execute("INSERT INTO relationship_state (id, seeded_at) VALUES (1, ?1)", params![at])?;
-    Ok(())
+    seeded
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+fn seed(conn: &Connection) -> Result<()> {
+    // The same timestamp everywhere: rows two copies write alone must be equal.
+    let at = 0;
+    let starters = starters();
+    for starter in &starters.types {
+        conn.execute(
+            "INSERT OR IGNORE INTO relationship_types (id, name, reverse_name, effect, from_kinds, to_kinds, created_at)
+             VALUES (?1, ?2, ?3, ?4, '', '', ?5)",
+            params![uuid_to_blob(starter.id), starter.name, starter.reverse_name, starter.effect.as_str(), at],
+        )?;
+    }
+    for starter in &starters.tag_effects {
+        conn.execute(
+            "INSERT OR IGNORE INTO tag_effects (id, tag, obligation_id, obligation_text, applies_to_kinds, created_at)
+             VALUES (?1, ?2, ?3, ?4, '', ?5)",
+            params![uuid_to_blob(starter.id), starter.tag, starter.obligation_id, starter.obligation_text, at],
+        )?;
+    }
+    conn.execute("INSERT OR IGNORE INTO relationship_state (id, seeded_at) VALUES (1, ?1)", params![at])?;
+    Ok(())
 }
 
 fn kinds_text(kinds: &[String]) -> String {
@@ -540,6 +656,58 @@ mod tests {
         let effects = fleet.read(tag_effects).unwrap();
         assert_eq!(effects[0].tag, "Keyboard-first");
         assert_eq!(effects[0].obligation_id, "CON-KEYBOARD-01");
+    }
+
+    #[test]
+    fn the_shipped_starters_parse_and_are_what_a_new_store_holds() {
+        let shipped = starters();
+        assert_eq!(shipped.types.len(), 4);
+        let (fleet, _, _root) = store();
+        let held = fleet.read(types).unwrap();
+        for starter in &shipped.types {
+            let found = held.iter().find(|t| t.id == starter.id).expect("starter written with its fixed id");
+            assert_eq!((&found.name, found.effect), (&starter.name, starter.effect));
+        }
+        assert_eq!(held.len(), shipped.types.len());
+        assert_eq!(fleet.read(tag_effects).unwrap()[0].id, shipped.tag_effects[0].id);
+    }
+
+    #[test]
+    fn step_161_gives_randomly_seeded_starters_their_fixed_ids_and_keeps_links_attached() {
+        let (fleet, nodes, root) = store();
+        let blocked = fleet.read(types).unwrap().into_iter().find(|t| t.name == "Blocked by").unwrap();
+        run(&fleet, Op::Link { type_id: blocked.id, from: nodes[0], to: vec![nodes[1]], at: 1 }).unwrap();
+        let (old_type, old_effect) = (Uuid::new_v4(), Uuid::new_v4());
+        let conn = Connection::open(fleet.paths().db()).unwrap();
+        // How a store seeded before 161 looks: the same rows under random ids.
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        conn.execute(
+            "UPDATE relationship_types SET id = ?1 WHERE id = ?2",
+            params![uuid_to_blob(old_type), uuid_to_blob(blocked.id)],
+        )
+        .unwrap();
+        conn.execute("UPDATE item_links SET type_id = ?1", params![uuid_to_blob(old_type)]).unwrap();
+        conn.execute("UPDATE tag_effects SET id = ?1", params![uuid_to_blob(old_effect)]).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        rekey_starters(&conn).unwrap();
+        let held = types(&conn).unwrap();
+        assert_eq!(held.iter().filter(|t| t.name == "Blocked by").count(), 1);
+        assert_eq!(held.iter().find(|t| t.name == "Blocked by").unwrap().id, blocked.id);
+        let all = links(&conn).unwrap();
+        assert_eq!((all.len(), all[0].type_id), (1, blocked.id), "the link followed its type");
+        assert_eq!(tag_effects(&conn).unwrap()[0].id, starters().tag_effects[0].id);
+        // A user-made type keeps its id.
+        let own = Uuid::new_v4();
+        run_op(&conn, "user", &Op::DefineType {
+            id: own, name: "Mine".into(), reverse_name: "Mine back".into(),
+            effect: Effect::None, from_kinds: vec![], to_kinds: vec![], at: 1,
+        })
+        .unwrap();
+        rekey_starters(&conn).unwrap();
+        assert!(types(&conn).unwrap().iter().any(|t| t.id == own));
+        drop(conn);
+        drop(fleet);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

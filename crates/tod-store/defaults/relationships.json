@@ -1,0 +1,36 @@
+{
+  "types": [
+    {
+      "id": "2b9f2a9f-49d6-5f14-9260-879a9d4725fa",
+      "name": "Exercised by",
+      "reverse_name": "Exercises",
+      "effect": "none"
+    },
+    {
+      "id": "c7b6b57e-9551-522d-afd7-470e8e5150e6",
+      "name": "Owned by",
+      "reverse_name": "Owns",
+      "effect": "none"
+    },
+    {
+      "id": "991fcd7c-a578-591e-80f5-7f6c1e49b150",
+      "name": "Verified by",
+      "reverse_name": "Verifies",
+      "effect": "none"
+    },
+    {
+      "id": "10728dce-dbea-573c-961d-d266532d4ebc",
+      "name": "Blocked by",
+      "reverse_name": "Blocks",
+      "effect": "blocks"
+    }
+  ],
+  "tag_effects": [
+    {
+      "id": "5fb727a1-fc35-51af-ae51-0cc0d05a0e76",
+      "tag": "Keyboard-first",
+      "obligation_id": "CON-KEYBOARD-01",
+      "obligation_text": "Operate every component by keyboard"
+    }
+  ]
+}

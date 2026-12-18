@@ -20,7 +20,7 @@
 //! Design: `doc/cloud-sandboxes/node-scoped-copy.md`.
 
 use super::{
-    Change, Row, SYNCED_TABLES, SqlValue, UNOWNED_TABLES, decode_row, json_of, owner_expr, quote, table_info,
+    Change, RELATIONSHIP_CONFIG_TABLES, Row, SYNCED_TABLES, SqlValue, UNOWNED_TABLES, decode_row, json_of, owner_expr, quote, table_info,
     to_sql,
 };
 use anyhow::{Context, Result, bail};
@@ -133,7 +133,7 @@ impl Scope {
                 || (self.ancestors.contains(&owner)
                     && (INHERITED_TABLES.contains(&table) || STRUCTURE_TABLES.contains(&table))));
         }
-        if crate::context_versions::CATALOG_TABLES.contains(&table) {
+        if crate::context_versions::CATALOG_TABLES.contains(&table) || RELATIONSHIP_CONFIG_TABLES.contains(&table) {
             return Ok(true);
         }
         let id = match key.get("id") {
@@ -160,7 +160,8 @@ impl Scope {
     fn admit_sql(&self, table: &str, columns: &[String], schema: &str) -> String {
         let node = blob(&self.node);
         match table {
-            table if crate::context_versions::CATALOG_TABLES.contains(&table) => "1".into(),
+            table if crate::context_versions::CATALOG_TABLES.contains(&table)
+                || RELATIONSHIP_CONFIG_TABLES.contains(&table) => "1".into(),
             crate::patterns::TABLE => format!(
                 "r.id IN (SELECT pattern_id FROM {schema}improvement_lessons WHERE node_id = {node})"
             ),
@@ -220,6 +221,11 @@ pub fn snapshot_slice(db: &Path, node: Uuid, to: &Path) -> Result<SliceInfo> {
             conn.execute_batch(&format!("DROP TRIGGER main.{};", quote(name)))?;
         }
 
+        // The fresh database seeded the starters; the source's copy is the
+        // truth (a starter the user deleted stays deleted).
+        for table in RELATIONSHIP_CONFIG_TABLES {
+            conn.execute_batch(&format!("DELETE FROM main.{};", quote(table)))?;
+        }
         for table in SYNCED_TABLES {
             let (Some(dst), Some(src)) = (table_info(&conn, table)?, src_columns(&conn, table)?) else {
                 continue;

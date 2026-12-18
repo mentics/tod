@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 160;
+pub const CURRENT_USER_VERSION: i32 = 161;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1254,6 +1254,20 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         conn.execute_batch(&crate::journey_changes::draft_briefs_triggers_sql())?;
         conn.pragma_update(None, "user_version", 160)?;
     }
+    if version < 161 {
+        // Typed links, their types and tag effects are work data now: synced
+        // (`crate::relationships`). Starters take their fixed ids, then the
+        // rows that already exist are put in the change log as inserts, so
+        // the other copies get them.
+        crate::relationships::create(conn)?;
+        crate::relationships::rekey_starters(conn)?;
+        crate::sync::install(conn)?;
+        crate::sync::log_existing(
+            conn,
+            &["relationship_types", "item_links", "tag_effects", "relationship_state"],
+        )?;
+        conn.pragma_update(None, "user_version", 161)?;
+    }
     // Other branches (the task panel) numbered their own steps 66–67 at the
     // same time as 66–70 above, so a store may be past a version without
     // having these. Every one is idempotent: make sure of them all.
@@ -1325,8 +1339,9 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch(crate::machine_settings::CREATE_TABLES)?;
     // Workflow improvement proposals: machine-local, no schema version.
     conn.execute_batch(crate::workflow_proposals::CREATE_TABLES)?;
-    // Typed links between items, relationship types and tag effects:
-    // machine-local, no schema version, links journaled (`crate::relationships`).
+    // Typed links between items, relationship types and tag effects: synced
+    // since v161, links journaled (`crate::relationships`). Idempotent, so a
+    // store that skipped 161 for a branch's own has them.
     crate::relationships::ensure(conn)?;
     // Where lessons were captured, analyses and watched metrics: machine-local,
     // no schema version, not journaled (`crate::improvement_local`).
@@ -6062,7 +6077,10 @@ mod tests {
             .exists([])
             .unwrap();
         assert!(!column, "the column is dropped");
-        let logged: i64 = conn.query_row("SELECT COUNT(*) FROM sync_changes", [], |r| r.get(0)).unwrap();
+        // (Step 161 logs the relationship starters this store already held.)
+        let logged: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sync_changes WHERE tbl NOT IN ('relationship_types', 'relationship_state', 'tag_effects', 'item_links')", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(logged, 0, "the copy is not logged");
 
         repo.set_agent_session(opened, Some("session"), None).unwrap();

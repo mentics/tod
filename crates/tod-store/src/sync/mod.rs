@@ -169,6 +169,11 @@ pub const SYNCED_TABLES: &[&str] = &[
     "session_lookups",
     "efficiency_cases",
     "efficiency_reads",
+    // Typed links and what they need (v161): the types before the links.
+    "relationship_types",
+    "relationship_state",
+    "tag_effects",
+    "item_links",
 ];
 
 /// The HTTP header a client names itself by to the orchestrator
@@ -342,6 +347,8 @@ fn node_expr(table: &str, columns: &[String], prefix: &str) -> String {
         "id"
     } else if table == "node_subtree_archives" {
         "root_node_id"
+    } else if table == "item_links" {
+        "from_node"
     } else if columns.iter().any(|c| c == "node_id") {
         "node_id"
     } else {
@@ -399,6 +406,9 @@ pub(crate) fn owner_expr(table: &str, columns: &[String], prefix: &str, schema: 
             "(SELECT node_id FROM {schema}decisions WHERE id = {})",
             col("decision_id")
         ),
+        // A link is its `from` item's: the links a node starts are in its
+        // slice; one that only ends at the node is the other node's.
+        "item_links" => col("from_node"),
         _ if columns.iter().any(|c| c == "node_id") => col("node_id"),
         _ => "NULL".into(),
     }
@@ -408,7 +418,33 @@ pub(crate) fn owner_expr(table: &str, columns: &[String], prefix: &str, schema: 
 /// design, and a node's slice decides on them separately.
 pub(crate) const UNOWNED_TABLES: &[&str] = &[
     "lists", "media_assets", "context_versions", "context_version_parts", crate::patterns::TABLE,
+    "relationship_types", "relationship_state", "tag_effects",
 ];
+
+/// The unowned tables every slice carries whole: a link needs its type, and
+/// a tag effect decides a node's effective obligations (`crate::relationships`).
+pub(crate) const RELATIONSHIP_CONFIG_TABLES: &[&str] = &["relationship_types", "relationship_state", "tag_effects"];
+
+/// Puts every existing row of `tables` in the change log as an insert, for
+/// tables that were not synced before (a migration that makes them synced),
+/// so the other copies receive them. Run after [`install`].
+pub(crate) fn log_existing(conn: &Connection, tables: &[&str]) -> Result<()> {
+    for table in tables {
+        let Some(info) = table_info(conn, table)? else {
+            continue;
+        };
+        conn.execute_batch(&format!(
+            "INSERT INTO sync_changes (node_id, scope_node_id, tbl, row_key, op, old_row)
+             SELECT {node}, {owner}, '{table}', {key}, 'insert', NULL FROM {qt} AS r;",
+            node = node_expr(table, &info.columns, "r"),
+            owner = owner_expr(table, &info.columns, "r", ""),
+            key = json_of("r", &info.key),
+            qt = quote(table),
+        ))
+        .with_context(|| format!("log the existing rows of {table}"))?;
+    }
+    Ok(())
+}
 
 /// Creates the log tables and (re)creates every sync trigger from the live
 /// schema. Idempotent; run by the migration and on every open.

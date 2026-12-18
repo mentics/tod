@@ -242,8 +242,8 @@ or ids separated by commas: type the relationship by either label
 reverse label (and whether it blocks until done), all from the keyboard (Enter
 applies, Esc cancels). Links show from both ends, each followable, with Remove;
 a collection criterion **Relationship is `Exercised by: Query bar`** (either end;
-`any` for any item) selects through them. Types and links are machine-local
-(`tod_store::relationships`; links journaled). The Activity section is the item's
+`any` for any item) selects through them. Types, links and tag effects are synced like the outline (schema v161; a link goes with the item it starts from; starters ship in
+`crates/tod-store/defaults/relationships.json`; `tod_store::relationships`; links journaled). The Activity section is the item's
 own changes (journal, timeline, agent sessions), newest first; **Agent cost** is
 the item's sessions priced at list prices from the recorded usage, left blank when
 none was recorded. `tod-cli relationships` gives agents the same types and links.
