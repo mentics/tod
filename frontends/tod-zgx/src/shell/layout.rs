@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use tod_core::collection::model::Column;
 
 pub type SlotId = u32;
 
@@ -171,6 +172,12 @@ pub struct Layout {
     /// tasks from, by id. Saved and undone with the rest of the layout.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sources: BTreeMap<SlotId, String>,
+    /// The widths the user dragged a collection panel's columns to, in points
+    /// (`doc/ui/shell-redesign.md`: column widths belong to the slot, not the
+    /// saved collection). A column at its default width is not stored. Saved
+    /// and undone with the rest of the layout.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    widths: BTreeMap<SlotId, Vec<(Column, u32)>>,
     /// The floating inspector over the slots, when one is open. It is not a slot
     /// of the tree and is never saved or undone: it is closed by Escape.
     #[serde(skip)]
@@ -245,6 +252,7 @@ impl Layout {
             root: Node::Slot(0),
             panels: BTreeMap::from([(0, None)]),
             sources: BTreeMap::new(),
+            widths: BTreeMap::new(),
             focus: 0,
             next: 1,
             links: BTreeMap::new(),
@@ -256,7 +264,7 @@ impl Layout {
     /// A layout from a tree written as `Node`s, with each slot's panel.
     pub fn from_parts(root: Node, panels: Vec<(SlotId, Option<Panel>)>, focus: SlotId) -> Self {
         let next = panels.iter().map(|(id, _)| id + 1).max().unwrap_or(0);
-        Layout { root, panels: panels.into_iter().collect(), focus, next, links: BTreeMap::new(), sources: BTreeMap::new(), float: None, last_content: 0 }
+        Layout { root, panels: panels.into_iter().collect(), focus, next, links: BTreeMap::new(), sources: BTreeMap::new(), widths: BTreeMap::new(), float: None, last_content: 0 }
     }
 
     /// A two-slot layout: collection and conversation.
@@ -345,6 +353,7 @@ impl Layout {
                 // A source belongs to the panel that chose it.
                 if held.as_ref().map(Panel::kind_name) != panel.as_ref().map(Panel::kind_name) {
                     self.sources.remove(&slot);
+                    self.widths.remove(&slot);
                 }
                 *held = panel;
                 self.repair_links();
@@ -352,6 +361,37 @@ impl Layout {
             }
             _ => false,
         }
+    }
+
+    /// `column`'s width in the collection panel in `slot`: what the user
+    /// dragged it to, else its default.
+    pub fn column_width(&self, slot: SlotId, column: Column) -> f32 {
+        self.widths
+            .get(&slot)
+            .and_then(|widths| widths.iter().find(|(own, _)| *own == column))
+            .map_or_else(|| column.default_width(), |(_, width)| *width as f32)
+    }
+
+    /// Set `column`'s width in `slot`'s collection panel (clamped; the default
+    /// stores nothing). Says whether anything changed.
+    pub fn set_column_width(&mut self, slot: SlotId, column: Column, width: f32) -> bool {
+        if !matches!(self.panel(slot), Some(Panel::Collection(_))) {
+            return false;
+        }
+        let (min, max) = Column::WIDTH_RANGE;
+        let width = width.clamp(min, max).round();
+        if self.column_width(slot, column) == width {
+            return false;
+        }
+        let widths = self.widths.entry(slot).or_default();
+        widths.retain(|(own, _)| *own != column);
+        if width != column.default_width() {
+            widths.push((column, width as u32));
+        }
+        if widths.is_empty() {
+            self.widths.remove(&slot);
+        }
+        true
     }
 
     /// The collection `slot` takes its tasks from, by id.
@@ -499,6 +539,7 @@ impl Layout {
         self.panels.remove(&gone);
         self.links.remove(&gone);
         self.sources.remove(&gone);
+        self.widths.remove(&gone);
         self.repair_links();
         self.focus = sibling.and_then(|node| first_slot(&node)).unwrap_or_else(|| first_slot(&self.root).unwrap());
         true
@@ -683,6 +724,9 @@ impl Layout {
         out.set_panel(0, Some(panel));
         if let Some(source) = self.source(slot) {
             out.set_source(0, source);
+        }
+        if let Some(widths) = self.widths.get(&slot) {
+            out.widths.insert(0, widths.clone());
         }
         if let Follow::Item(item) = self.follow(slot) {
             out.set_follow(0, Follow::Item(item));
@@ -1413,6 +1457,26 @@ mod tests {
         assert_eq!(layout.keys_slot(), None);
         assert_eq!(layout.len(), 4);
         assert_eq!(layout.focus(), 0);
+    }
+
+    #[test]
+    fn column_widths_are_each_slots_own_and_saved_with_the_layout() {
+        let mut layout = Layout::pair("a");
+        let (first, second) = (0, 1);
+        layout.set_panel(second, Some(Panel::Collection("a".into())));
+        assert!(layout.set_column_width(first, Column::Cost, 120.));
+        assert!(!layout.set_column_width(first, Column::Cost, 120.), "no change");
+        assert_eq!(layout.column_width(first, Column::Cost), 120.);
+        assert_eq!(layout.column_width(second, Column::Cost), Column::Cost.default_width(), "another slot keeps its own");
+        assert!(layout.set_column_width(first, Column::Phase, 9000.));
+        assert_eq!(layout.column_width(first, Column::Phase), Column::WIDTH_RANGE.1);
+        let again: Layout = serde_json::from_value(serde_json::to_value(&layout).unwrap()).unwrap();
+        assert_eq!(again.column_width(first, Column::Cost), 120.);
+        assert_eq!(layout.popped_out(first).unwrap().column_width(0, Column::Cost), 120.);
+        layout.set_column_width(first, Column::Cost, Column::Cost.default_width());
+        layout.set_column_width(first, Column::Phase, Column::Phase.default_width());
+        assert!(!serde_json::to_string(&layout).unwrap().contains("widths"), "defaults store nothing");
+        assert!(!layout.set_column_width(2, Column::Cost, 100.), "only a collection panel has widths");
     }
 
     #[test]

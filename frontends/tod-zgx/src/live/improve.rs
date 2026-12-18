@@ -35,7 +35,7 @@ fn configs(conn: &tod_store::rusqlite::Connection, wanted: &[String]) -> anyhow:
         if !wanted.contains(&saved.id) {
             continue;
         }
-        let chips = serde_json::from_value(saved.chips)
+        let chips = tod_core::collection::model::chips_from_value(saved.chips)
             .map_err(|error| anyhow::anyhow!("the saved collection {} cannot be read: {error}", saved.id))?;
         out.insert(saved.id.clone(), Config { id: saved.id, name: saved.name, chips });
     }

@@ -1,14 +1,26 @@
 //! Saved views: a named layout per window. Every change saves itself
-//! (REQ-SAVE-01) to the data root's `saved_views` (`tod_store::saved_views`)
-//! through a [`Sink`], which reports a failure instead of dropping it.
+//! (REQ-SAVE-01) to the data root's `saved_views` (`tod_store::saved_views`),
+//! one view at a time, through a [`Sink`], which reports a failure instead of
+//! dropping it. Every window of a data root writes through one.
 
 use super::layout::Layout;
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path, rc::Rc};
 
-/// Where every change goes: all the views, in order, and the current one's name.
+/// One change to the data root's views.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Write {
+    /// Add the view, or change its layout.
+    Put { name: String, layout: Layout },
+    Delete(String),
+    Rename { from: String, to: String },
+    /// The view a window opens with.
+    Current(String),
+}
+
+/// Where every change goes, in the order made.
 #[derive(Clone)]
-pub struct Sink(pub Rc<dyn Fn(&[SavedView], &str)>);
+pub struct Sink(pub Rc<dyn Fn(Write)>);
 
 impl std::fmt::Debug for Sink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -98,22 +110,33 @@ impl Views {
         Ok(Views { views, current, sink: None })
     }
 
-    /// Take the views another process saved (`rows`, and the `stored_current`
-    /// it shows). The window's current view and its layout stay as they are;
-    /// when that view is gone (deleted or renamed elsewhere) the stored current
+    /// Take the views another process or window saved (`rows`, and the
+    /// `stored_current` it shows). The window's current view stays current;
+    /// its layout is replaced by the stored one only when `adopt` (another
+    /// window changed that view), keeping this window's own focus. When the
+    /// current view is gone (deleted or renamed elsewhere) the stored current
     /// view, else the first, opens instead, and the notice says so. Nothing is
     /// saved: this is what is already stored.
     pub fn reload(
         &mut self,
         rows: Vec<(String, serde_json::Value)>,
         stored_current: Option<&str>,
+        adopt: bool,
     ) -> Result<Option<String>, String> {
         let kept = self.current_name().to_string();
         let kept_layout = self.layout().clone();
         let mut fresh = Views::from_rows(rows, stored_current)?;
         match fresh.views.iter().position(|view| view.name == kept) {
             Some(index) => {
-                fresh.views[index].layout = kept_layout;
+                if !adopt {
+                    fresh.views[index].layout = kept_layout;
+                } else {
+                    let focus = kept_layout.focus();
+                    let layout = &mut fresh.views[index].layout;
+                    if layout.slots().any(|slot| slot == focus) {
+                        layout.set_focus(focus);
+                    }
+                }
                 fresh.current = index;
                 *self = Views { sink: self.sink.take(), ..fresh };
                 Ok(None)
@@ -171,7 +194,12 @@ impl Views {
                 }
             }
         }
-        if self.views != before { self.save() } else { Ok(()) }
+        for (view, old) in self.views.iter().zip(&before) {
+            if view != old {
+                self.put(view);
+            }
+        }
+        Ok(())
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -214,24 +242,42 @@ impl Views {
     pub fn switch(&mut self, index: usize) -> io::Result<()> {
         if index < self.views.len() && index != self.current {
             self.current = index;
-            self.save()?;
+            self.send(Write::Current(self.current_name().to_string()));
         }
         Ok(())
     }
 
     /// New view, empty or a copy of the view at `copy_of`; it becomes current.
     pub fn create(&mut self, name: &str, copy_of: Option<usize>) -> Result<io::Result<()>, NameError> {
-        let name = self.check(name, None)?;
         let layout = copy_of.and_then(|i| self.views.get(i)).map_or_else(Layout::empty, |view| view.layout.clone());
+        self.create_with(name, layout)
+    }
+
+    /// New view with `layout`; it becomes current.
+    pub fn create_with(&mut self, name: &str, layout: Layout) -> Result<io::Result<()>, NameError> {
+        let name = self.check(name, None)?;
         self.views.push(SavedView { name, layout });
         self.current = self.views.len() - 1;
-        Ok(self.save())
+        self.put(&self.views[self.current]);
+        self.send(Write::Current(self.current_name().to_string()));
+        Ok(Ok(()))
+    }
+
+    /// A name no view has: "View 2", "View 3", and so on.
+    pub fn unique_name(&self) -> String {
+        (2..)
+            .map(|n| format!("View {n}"))
+            .find(|name| self.check(name, None).is_ok())
+            .expect("some number is free")
     }
 
     pub fn rename(&mut self, name: &str) -> Result<io::Result<()>, NameError> {
         let name = self.check(name, Some(self.current))?;
-        self.views[self.current].name = name;
-        Ok(self.save())
+        let from = std::mem::replace(&mut self.views[self.current].name, name.clone());
+        if from != name {
+            self.send(Write::Rename { from, to: name });
+        }
+        Ok(Ok(()))
     }
 
     /// Delete the current view; the previous one opens. The last view stays.
@@ -239,9 +285,10 @@ impl Views {
         if self.views.len() < 2 {
             return Ok(false);
         }
-        self.views.remove(self.current);
+        let gone = self.views.remove(self.current).name;
         self.current = self.current.saturating_sub(1);
-        self.save()?;
+        self.send(Write::Delete(gone));
+        self.send(Write::Current(self.current_name().to_string()));
         Ok(true)
     }
 
@@ -258,11 +305,20 @@ impl Views {
         if taken { Err(NameError::Taken) } else { Ok(name.to_string()) }
     }
 
+    /// Save the current view's layout.
     fn save(&self) -> io::Result<()> {
-        if let Some(sink) = &self.sink {
-            (sink.0)(&self.views, &self.views[self.current].name);
-        }
+        self.put(&self.views[self.current]);
         Ok(())
+    }
+
+    fn put(&self, view: &SavedView) {
+        self.send(Write::Put { name: view.name.clone(), layout: view.layout.clone() });
+    }
+
+    fn send(&self, write: Write) {
+        if let Some(sink) = &self.sink {
+            (sink.0)(write);
+        }
     }
 }
 
@@ -319,23 +375,36 @@ mod tests {
     }
 
     #[test]
-    fn every_change_goes_to_the_sink_and_reads_back() {
-        let saved: Rc<std::cell::RefCell<Vec<(Vec<SavedView>, String)>>> = Default::default();
+    fn every_change_goes_to_the_sink_one_view_at_a_time() {
+        let saved: Rc<std::cell::RefCell<Vec<Write>>> = Default::default();
         let log = saved.clone();
-        let mut views = Views::shipped().saving_to(Sink(Rc::new(move |all, current| {
-            log.borrow_mut().push((all.to_vec(), current.to_string()));
-        })));
+        let mut views = Views::shipped().saving_to(Sink(Rc::new(move |write| log.borrow_mut().push(write))));
         let mut layout = views.layout().clone();
         layout.split(super::super::layout::Axis::Vertical);
         views.update(layout.clone()).unwrap();
-        views.create("Second", None).unwrap().unwrap();
-        let (all, current) = saved.borrow().last().cloned().unwrap();
-        assert_eq!(current, "Second");
-        let rows = all.iter().map(|v| (v.name.clone(), serde_json::to_value(&v.layout).unwrap())).collect();
-        let mut reread = Views::from_rows(rows, Some(&current)).unwrap();
-        assert_eq!(reread.len(), 4, "the three shipped views and the new one");
-        reread.switch(0).unwrap();
-        assert_eq!(reread.layout(), &layout);
+        assert_eq!(saved.borrow().as_slice(), [Write::Put { name: "Default".into(), layout: layout.clone() }]);
+        saved.borrow_mut().clear();
+        let name = views.unique_name();
+        assert_eq!(name, "View 2");
+        views.create_with(&name, Layout::empty()).unwrap().unwrap();
+        views.rename("Mine").unwrap().unwrap();
+        views.switch(0).unwrap();
+        assert_eq!(
+            saved.borrow().as_slice(),
+            [
+                Write::Put { name: "View 2".into(), layout: Layout::empty() },
+                Write::Current("View 2".into()),
+                Write::Rename { from: "View 2".into(), to: "Mine".into() },
+                Write::Current("Default".into()),
+            ]
+        );
+        saved.borrow_mut().clear();
+        views.switch(3).unwrap();
+        assert!(views.delete().unwrap());
+        assert_eq!(
+            saved.borrow().as_slice(),
+            [Write::Current("Mine".into()), Write::Delete("Mine".into()), Write::Current("Shepherding".into())]
+        );
     }
 
     #[test]
@@ -346,15 +415,28 @@ mod tests {
             names.iter().map(|n| (n.to_string(), serde_json::to_value(Layout::empty()).unwrap())).collect()
         };
         let own = views.layout().clone();
-        let notice = views.reload(rows(&["Default", "Shepherding", "New"]), Some("Default")).unwrap();
+        let notice = views.reload(rows(&["Default", "Shepherding", "New"]), Some("Default"), false).unwrap();
         assert_eq!(notice, None);
         assert_eq!(views.current_name(), "Shepherding");
         assert_eq!(views.layout(), &own, "the slots stay put");
         assert_eq!(views.len(), 3);
-        let notice = views.reload(rows(&["Default", "New"]), Some("New")).unwrap();
+        let notice = views.reload(rows(&["Default", "New"]), Some("New"), false).unwrap();
         assert!(notice.unwrap().contains("Shepherding"));
         assert_eq!(views.current_name(), "New");
-        assert!(views.reload(Vec::new(), None).is_err());
+        assert!(views.reload(Vec::new(), None, false).is_err());
+    }
+
+    #[test]
+    fn a_reload_adopts_another_windows_change_to_the_current_view() {
+        let mut views = Views::shipped();
+        let mut theirs = views.layout().clone();
+        theirs.split(super::super::layout::Axis::Vertical);
+        let mut rows = views.rows();
+        rows[0].1 = serde_json::to_value(&theirs).unwrap();
+        let kept_focus = views.layout().focus();
+        assert_eq!(views.reload(rows, Some("Default"), true).unwrap(), None);
+        assert_eq!(views.layout().len(), theirs.len(), "the other window's slots show here");
+        assert_eq!(views.layout().focus(), kept_focus, "this window keeps its own focus");
     }
 
     #[test]

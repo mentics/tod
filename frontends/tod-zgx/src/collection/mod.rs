@@ -146,6 +146,9 @@ struct SavedCollection {
     /// The window's layout, once attached: which collection each slot shows,
     /// and each Resolve blockers or Shepherd slot's source.
     layout: Rc<RefCell<Option<LayoutOf>>>,
+    /// Saves a column's width in a slot's collection panel, as one undoable
+    /// step of the window's layout: column widths are the slot's.
+    set_width: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, Column, f32)>>>,
     /// Opens the window's source menu for a slot.
     pick_source: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId)>>>,
     /// Each pane's state, by slot; panes are made when a slot first shows one.
@@ -881,21 +884,30 @@ impl Collection {
     fn column_width(&self, column: Column) -> f32 {
         self.live_widths
             .with(|live| live.get(&column).copied())
-            .unwrap_or_else(|| self.with(|config| config.width(column)))
+            .unwrap_or_else(|| self.saved_width(column))
     }
 
-    /// Save `width` for `column` with the collection, as the user's own step.
+    /// The width of `column` saved with this slot in the view.
+    fn saved_width(&self, column: Column) -> f32 {
+        match self.saved.layout.borrow().as_ref() {
+            Some(layout) => layout().column_width(self.slot.0, column),
+            None => column.default_width(),
+        }
+    }
+
+    /// Save `width` for `column` with this slot, as the user's own step.
     fn set_column_width(&self, column: Column, width: f32) {
         self.live_widths.update(|live| {
             live.remove(&column);
         });
-        let mut config = self.config();
-        if config.width(column) == width.clamp(Column::WIDTH_RANGE.0, Column::WIDTH_RANGE.1).round() {
+        if self.saved_width(column) == width.clamp(Column::WIDTH_RANGE.0, Column::WIDTH_RANGE.1).round() {
             return;
         }
-        config.set_width(column, width);
-        let chip = self.panel.with(|panel| panel.chip);
-        self.edit(config, chip, "Resize column");
+        let set = self.saved.set_width.borrow().clone();
+        match set {
+            Some(set) => set(self.slot.0, column, width),
+            None => self.fail("This window cannot save a column's width."),
+        }
     }
 
     /// Browse the strip's chips: Left, Right, Up, Down, Home, End; Enter
@@ -1855,7 +1867,7 @@ fn column_cell(collection: &Collection, column: Column, label: impl Into<String>
 
 /// A column's header: its label, and at its right edge a handle that drags
 /// to resize it (arrows resize it from the keyboard, a double click puts it
-/// back). The width is saved with the collection.
+/// back). The width is saved with the slot, in its view.
 fn header_cell(collection: &Collection, column: Column, small: bool, named: bool) -> View {
     let slot = collection.slot;
     let width = {
@@ -2862,6 +2874,7 @@ impl Panels {
             recorder: recorder.clone(),
             bind: Default::default(),
             layout: Default::default(),
+            set_width: Default::default(),
             pick_source: Default::default(),
             panels: RefCell::new(BTreeMap::new()),
             discuss: Default::default(),
@@ -2912,6 +2925,11 @@ impl Panels {
                 pane.focus(|focus| focus.list.as_ref());
             }
         })
+    }
+
+    /// How a column's width is saved: the window's layout keeps it for the slot.
+    pub fn set_width(&self, set: Rc<dyn Fn(crate::shell::layout::SlotId, Column, f32)>) {
+        *self.saved.set_width.borrow_mut() = Some(set);
     }
 
     /// How a panel is bound to a collection: the window's layout shows `id` in `slot`.
@@ -4157,20 +4175,22 @@ fn smoke_manage(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewH
         ui.prepare_frame();
     };
 
-    // A column resizes from its header and the width is saved with the collection.
+    // A column resizes from its header and the width is saved with the slot.
     ui.prepare_frame();
     let handle = view.find(&slot.id("column-resize-lifecycle-phase")).expect("a column header has a resize handle");
     assert!(ui.input.focus(&ui.scene, Some(handle)));
     let shown = collection.config().shown_len();
-    assert_eq!(collection.config().width(Column::Phase), 100.);
+    let saved_config = collection.config();
+    assert_eq!(collection.saved_width(Column::Phase), 100.);
     press(ui, Key::ArrowRight, plain);
-    assert_eq!(collection.config().width(Column::Phase), 110.);
+    assert_eq!(collection.saved_width(Column::Phase), 110.);
+    assert_eq!(collection.config(), saved_config, "a width is not part of the collection");
     assert_eq!(collection.config().shown_len(), shown, "a width is not a criterion");
     let header = view.find(&slot.id("column-lifecycle-phase")).unwrap();
     assert_eq!(ui.scene.borrow().bounds(header).width, 110., "the header takes the saved width");
     if recorded {
         undo(ui);
-        assert_eq!(collection.config().width(Column::Phase), 100., "⌘Z undoes a resize");
+        assert_eq!(collection.saved_width(Column::Phase), 100., "⌘Z undoes a resize");
     }
 
     // A removed chip comes back with ⌘Z, selected.

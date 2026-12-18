@@ -74,6 +74,7 @@ impl OutlinePanel {
                 chips: vec![Chip::Show(vec![Column::Kind, Column::Phase, Column::Tags])],
             }] }),
             layout: Default::default(),
+            set_width: Default::default(),
             pick_source: Default::default(),
             unsaved: cx.ui.signal(Default::default()),
             next_unsaved: Cell::new(0),

@@ -169,13 +169,8 @@ pub fn run_views(inv: Invocation, env: Env) -> anyhow::Result<String> {
         "delete" => {
             let name = name()?;
             anyhow::ensure!(all.views.iter().any(|v| v.name == name), "no saved view {name}");
-            anyhow::ensure!(all.views.len() > 1, "the window keeps at least one view");
-            let views: Vec<store::View> = all.views.iter().filter(|v| v.name != name).cloned().collect();
-            let current = match all.current.as_deref() {
-                Some(current) if current != name => current.to_string(),
-                _ => views[0].name.clone(),
-            };
-            write(&inv, "deleting a view", env, Op::PutViews { views, current, at: chrono::Utc::now().timestamp_millis() })
+            anyhow::ensure!(all.views.len() > 1, "the data root keeps at least one view");
+            write(&inv, "deleting a view", env, Op::DeleteView { name })
         }
         other => anyhow::bail!("unknown command `{other}`\n\n{}", VIEWS_USAGE.trim_end()),
     }
