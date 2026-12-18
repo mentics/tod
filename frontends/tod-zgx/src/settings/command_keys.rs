@@ -33,6 +33,8 @@ pub const COMMANDS: &[Command] = &[
     Command { id: "new-view", name: "New view", hint: "Starts from the current one, or empty.", group: "Views and slots" },
     Command { id: "activity", name: "Show Activity", hint: "What you did, to undo or redo.", group: "Panels" },
     Command { id: "new-collection", name: "New collection", hint: "In a collection panel.", group: "Panels" },
+    Command { id: "open-collection", name: "Open collection", hint: "Shows a saved collection in the slot.", group: "Panels" },
+    Command { id: "create-collection-from-selection", name: "Create collection from selection", hint: "A manual list of the marked items.", group: "Panels" },
     Command { id: "pin", name: "Pin task", hint: "A palette command for the selected tasks.", group: "Palette commands" },
     Command { id: "pause", name: "Pause runner", hint: "A palette command for the selected task.", group: "Palette commands" },
     Command { id: "resume", name: "Resume runner", hint: "A palette command for the selected task.", group: "Palette commands" },

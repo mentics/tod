@@ -46,6 +46,8 @@ When closing or replacing a panel with an unsaved config, offer **Save**, **Disc
 
 **Acceptance** — Open the same named config in two slots. Resize columns in one, then rename the config and see the new name in both. Save a modified copy and reopen it from the palette. Delete the original and verify that its open panel still shows its items and can save them under a new name.
 
+**Built (ZGX).** A manual list is one `Members` chip (item ids in the user's order; a Sort chip overrides the order). Switching Source to Query drops it, to Manual list starts one empty, and **Create from selection** starts one from the marked rows as `<unsaved>` in the focused slot; a manual list takes no query criteria. New and Open collection are in Set Panel and the palette; Save/Discard/Cancel covers Remove Slot, Set Panel, New/Open collection and switching or deleting a view.
+
 ## REQ-COLLECTION-03 · Browse and act in the collection pane
 
 Use the existing [item-list interaction](../ui/item-list.md#what-the-component-owns) for flat and grouped collections. Relationship nesting adds expandable item rows with the same focus, marking, and action behavior. Put the item count and the marked count above the rows. Keep the item title and the selected type and status indicators readable in a narrow slot. Move optional fields such as tags and lifecycle phase to row details when space is tight. Keep the config widget and item actions reachable through labeled controls or the panel menu.
