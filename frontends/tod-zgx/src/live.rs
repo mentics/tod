@@ -67,6 +67,18 @@ impl StoreAccess {
     }
 }
 
+/// A handle on the window's store that can move to another thread.
+#[derive(Clone)]
+pub struct FleetAccess(Arc<StoreAccess>);
+
+impl FleetAccess {
+    /// Run `work` with the store and the data root. Blocks: run it off the UI thread.
+    pub fn run<T>(&self, work: impl FnOnce(&FleetStore, &Path) -> Result<T, String>) -> Result<T, String> {
+        let session = self.0.shared().map_err(|error| format!("Could not open the workspace. {error}"))?;
+        work(&session.fleet, &self.0.root)
+    }
+}
+
 /// The `tod-agentd` of this program's build, to start (or replace an older
 /// daemon with): the one installed beside this program, else, for a build in
 /// a checkout (`frontends/tod-zgx/target/`, where nothing builds one), the
@@ -715,6 +727,18 @@ impl Backend {
             };
             load().map_err(|error| format!("Could not load lifecycle details. {error}"))
         })
+    }
+
+    /// The data root this window works in.
+    pub fn root(&self) -> &Path {
+        &self.access.root
+    }
+
+    /// The open store, for Settings' managers to run slow work on a thread of
+    /// their own (the work reads and writes the store, runs git, Docker or the
+    /// network, so never on the UI thread).
+    pub fn fleet_access(&self) -> FleetAccess {
+        FleetAccess(self.access.clone())
     }
 
     pub fn load_improvement_settings(&self) -> tokio::task::JoinHandle<Result<Vec<String>, String>> {

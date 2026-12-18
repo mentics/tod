@@ -151,6 +151,29 @@ not overwritten. The panels follow it too: their colours are zgx theme tokens (`
 restyles every view at once. The lifecycle graph's arrows are drawn on a canvas and
 read the theme when drawn.
 
+**More Settings pages** (`src/settings/`, with a data root): General, Notifications,
+Agents, Accounts (only the storage switch), Locations, Cloud sandboxes, Reviews and
+requests, Pull requests, Workflows (an entry point: the editor calls
+`settings::provide_workflows_editor`), Data and privacy, and Changed from default
+(each with a button that puts its default back). Pages are lists of items
+(`settings::model::Item`) over `tod.yml` (`tod_store::TodSettings`) or, for Cloud
+sandboxes' workspace and image, `sandboxes.toml`. Each change saves at once off the
+UI thread; a bad value is refused beside the field and the saved one stays; folded
+**Advanced** sections say how many were changed. **Locations** is a manager: list,
+add, edit and delete `FilesPlace`s, picking a running container or a sandbox, with
+what a change touches (tasks that picked it, worktrees and sandboxes to remove) shown
+and confirmed first; a location with uncommitted work refuses with its reason
+(commit or discard in the old app). **Notifications** keeps the doc's choices in
+`zgx-notifications.json`; tod has no notification delivery yet, so nothing reads them.
+**Keyboard shortcuts** lists the commands that have no key, each with a field
+(`zgx-command-keys.json`): Change, press the keys, Esc keeps the old, Delete removes,
+a combination in use names its owner. The palette does not run those keys yet.
+Not built: search results with live controls, undo of a setting from anywhere,
+the secret fields, list editors (GitHub tokens, databases, services, presets, review
+bots, check fixes, shipping), Blaxel sign-in and connection check, provider order as an
+ordered list (a menu of presets instead), toggle tags (journey milestones), Test
+sending, adapters, and "tod is in front".
+
 The Views, Layout and Set Panel menus work by keys too (↑/↓, Enter, Esc); **New
 View…** and **Rename View…** ask for a name in place. F1 is a dialog of keycaps
 by section: the focused panel's, Slots, Anywhere.
