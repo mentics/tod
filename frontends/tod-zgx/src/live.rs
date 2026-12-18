@@ -19,6 +19,8 @@ use tod_store::outline::{
 };
 use tod_store::{fleet::FleetStore, lifecycle_config};
 
+mod improve;
+
 use crate::{
     collection::{OutlineData, decision::Decision},
     lifecycle::{Agent, Criterion, Data},
@@ -281,7 +283,10 @@ impl Backend {
         let (_opening, session) = self.access.open()?;
         let standings = tod_core::next_actor::compute(&session.fleet, &self.access.root)?;
         let loaded = session.fleet.read(|conn| {
-            let items = tod_core::collection::items_of(conn, &standings)?;
+            let mut items = tod_core::collection::items_of(conn, &standings)?;
+            // Lessons, patterns, changes, analyses and metrics are items too.
+            let improvement = Self::improvement_items(conn, &items)?;
+            items.extend(improvement);
             let decisions = tod_store::decisions::DecisionRepo::new(conn)
                 .list_open()?
                 .into_iter()
@@ -325,6 +330,8 @@ impl Backend {
     ) -> tokio::task::JoinHandle<Result<(Vec<crate::collection::Item>, Vec<Decision>), String>> {
         let backend = self.clone();
         self.runtime.spawn_blocking(move || {
+            // The scheduled analyses that are due run first, on the fresh matches.
+            backend.run_due_now()?;
             backend.load_collection().map_err(|error| format!("{error:#}"))
         })
     }

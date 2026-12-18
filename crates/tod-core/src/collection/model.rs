@@ -721,7 +721,7 @@ pub fn visible_outline(rows: &[Row], collapsed: &BTreeSet<RowKey>) -> Vec<Row> {
 
 /// Each status's icon (`doc/redesign/visual-language.md`, CON-VISUAL-02): a
 /// shape of its own, so colour is never the only signal. The name goes with it.
-pub const STATUS_ICONS: [(&str, &str); 12] = [
+pub const STATUS_ICONS: [(&str, &str); 25] = [
     ("Working", "◐"),
     ("Needs a decision", "?⃝"),
     ("Ready for you", "✓⃞"),
@@ -734,6 +734,20 @@ pub const STATUS_ICONS: [(&str, &str); 12] = [
     ("Not started", "○"),
     ("Paused", "Ⅱ"),
     ("Deferred", "⏲"),
+    // Self-improvement items (`tod_core::self_improvement::items`).
+    ("New", "✦"),
+    ("Grouped", "▤"),
+    ("Applied", "⎇"),
+    ("Declined", "✕"),
+    ("Open", "✧"),
+    ("Addressed", "⌥"),
+    ("Resolved", "☑"),
+    ("Confirmed", "⊕"),
+    ("No effect", "⊖"),
+    ("Regressed", "▼"),
+    ("Watching", "◉"),
+    ("Alert", "▲"),
+    ("Closed", "▣"),
 ];
 
 /// The icon for `status`, if it has one.

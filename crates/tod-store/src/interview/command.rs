@@ -337,6 +337,9 @@ pub enum InterviewCommand {
     WorkflowProposals(crate::workflow_proposals::Op),
     /// A write of relationship types, links and tag effects (`crate::relationships`).
     Relationships(crate::relationships::Op),
+    /// A write of where lessons came from, analyses and watched metrics
+    /// (`crate::improvement_local`).
+    ImprovementLocal(crate::improvement_local::Op),
     /// Record an open code review finding on a node (`crate::review`).
     AddReviewFinding {
         node_id: Uuid,
@@ -1152,6 +1155,7 @@ pub fn execute(
         InterviewCommand::SavedViews(op) => crate::saved_views::run_op(conn, actor, op),
         InterviewCommand::WorkflowProposals(op) => crate::workflow_proposals::run_op(conn, actor, op),
         InterviewCommand::Relationships(op) => crate::relationships::run_op(conn, actor, op),
+        InterviewCommand::ImprovementLocal(op) => crate::improvement_local::run_op(conn, actor, op),
         InterviewCommand::DraftBrief { node_id, head, summary, diagram } => {
             let brief = crate::draft_briefs::record(conn, actor, *node_id, head, summary, diagram.as_ref())?;
             Ok(json!({ "id": brief.id.to_string(), "head": brief.head }))

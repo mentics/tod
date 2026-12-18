@@ -12,7 +12,6 @@ use std::{
     sync::Arc,
 };
 
-#[cfg(feature = "live")]
 use std::cell::RefCell;
 
 use serde::{Deserialize, Serialize};
@@ -33,6 +32,9 @@ pub(crate) struct Context {
     pub note: Option<String>,
     pub decision_discussion: bool,
     pub preferred_harness: Option<Harness>,
+    /// Open this session of the conversation, when it has it (a lesson's
+    /// evidence leads to the session it was captured in).
+    pub session: Option<Uuid>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -140,6 +142,9 @@ fn history(root: &Path, key: &str) -> io::Result<Vec<Session>> {
     Ok(sessions)
 }
 
+/// Records a lesson captured in a conversation; the answer is the new lesson's item id.
+pub(crate) type ChatImprove = Rc<dyn Fn(crate::collection::improve::Capture) -> crate::collection::draft::Pending<String>>;
+
 #[derive(Clone, PartialEq, Eq)]
 struct Placement {
     context: Context,
@@ -158,6 +163,12 @@ pub(crate) struct Slot {
     problem: Signal<String>,
     updated: Signal<u64>,
     scroll: Signal<f32>,
+    tasks: zgx_desktop::TaskSpawner,
+    /// Records a lesson from this conversation (Improve this).
+    improve: Rc<RefCell<Option<ChatImprove>>>,
+    improving: Signal<bool>,
+    improve_text: Signal<String>,
+    improve_notice: Signal<String>,
     #[cfg(feature = "live")]
     previous: Rc<RefCell<Vec<Session>>>,
 }
@@ -203,9 +214,58 @@ impl Slot {
             problem: cx.ui.signal(String::new()),
             updated,
             scroll: cx.ui.signal(0.),
+            tasks: cx.tasks.clone(),
+            improve: Default::default(),
+            improving: cx.ui.signal(false),
+            improve_text: cx.ui.signal(String::new()),
+            improve_notice: cx.ui.signal(String::new()),
             #[cfg(feature = "live")]
             previous: Default::default(),
         })
+    }
+
+    /// What Improve this does with a lesson written in the conversation.
+    pub fn set_improve(&self, improve: ChatImprove) {
+        *self.improve.borrow_mut() = Some(improve);
+    }
+
+    /// Record the lesson in the box under the title, about the conversation's
+    /// item, with the session and the message it was written at.
+    fn save_lesson(&self, placement: &Placement) {
+        let Some(improve) = self.improve.borrow().clone() else {
+            self.improve_notice.set("Recording lessons is not available here.".into());
+            return;
+        };
+        let words = self.improve_text.get();
+        if words.trim().is_empty() {
+            self.improve_notice.set("Write what should be different first.".into());
+            return;
+        }
+        let (turn, excerpt) = self.bridge.capture_point();
+        let capture = crate::collection::improve::Capture {
+            item: placement.context.key.clone(),
+            text: words,
+            surface: "chat".into(),
+            key: placement.context.key.clone(),
+            session: placement.session.to_string(),
+            turn: Some(turn as i64),
+            excerpt: excerpt.chars().take(400).collect(),
+        };
+        self.improve_notice.set("Recording the lesson…".into());
+        let pending = improve(capture);
+        let slot = self.clone();
+        self.tasks.spawn(async move {
+            match pending.await {
+                Ok(_) => {
+                    slot.improve_text.set(String::new());
+                    slot.improving.set(false);
+                    slot.improve_notice.set("Lesson recorded. Find it under Lessons, with this message as its evidence.".into());
+                }
+                Err(error) => {
+                    slot.improve_notice.set(error);
+                }
+            }
+        });
     }
 
     pub fn can_open(&self, key: &str) -> bool {
@@ -253,10 +313,12 @@ impl Slot {
         self.expanded.set(false);
         self.scroll.set(0.);
         let initial = match history(&self.path, &context.key) {
-            Ok(sessions) => sessions
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| Session::new(context.preferred_harness)),
+            Ok(sessions) => {
+                let wanted = context.session.and_then(|id| sessions.iter().find(|session| session.id == id).cloned());
+                wanted
+                    .or_else(|| sessions.into_iter().next())
+                    .unwrap_or_else(|| Session::new(context.preferred_harness))
+            }
             Err(error) => {
                 let session = Session::new(context.preferred_harness);
                 self.select(context, session, false);
@@ -265,6 +327,13 @@ impl Slot {
                 return;
             }
         };
+        #[cfg(feature = "live")]
+        if let Some(id) = context.session
+            && let Some(wanted) = self.previous.borrow().iter().find(|session| session.id == id).cloned()
+        {
+            self.select(context, wanted, true);
+            return;
+        }
         #[cfg(feature = "live")]
         if initial.updated == 0 && !context.decision_discussion {
             let previous = self.previous.borrow().first().cloned();
@@ -467,6 +536,12 @@ impl Slot {
                                 toggle.update(|value| *value = !*value);
                             }),
                     )
+                    .children(chat.improve.borrow().is_some().then(|| {
+                        let improving = chat.improving.clone();
+                        icon_button("chat-improve", "lightbulb-minimalistic", "Improve this").on_click(move || {
+                            improving.update(|value| *value = !*value);
+                        })
+                    }))
                     .children(placement.context.cwd.is_some().then(|| {
                         icon_button("chat-new", "chat-add", "New conversation").on_click(move || {
                             create.select(context.clone(), Session::new(context.preferred_harness), false);
@@ -489,6 +564,7 @@ impl Slot {
         let empty = self.clone();
         let title = placement.context.title.clone();
         let heading = title.clone();
+        let placement_for_improve = placement.clone();
         column()
             .px(10.)
             .pt(8.)
@@ -524,6 +600,7 @@ impl Slot {
                 move || (expanded.get(), updated.get()),
                 move |(expanded, _), _| expanded.then(|| list.session_list(&placement)),
             ))
+            .child(self.improve_block(&placement_for_improve))
             .child(switch_or_none(
                 move || (empty.updated.get(), empty.bridge.has_messages()),
                 move |(_, has), _| {
@@ -553,6 +630,78 @@ impl Slot {
                     })
                 },
             ))
+    }
+
+    /// Improve this: a short lesson editor under the title, that keeps the
+    /// words and the message they were written at.
+    fn improve_block(&self, placement: &Placement) -> View {
+        let open = self.improving.clone();
+        let notice = self.improve_notice.clone();
+        let slot = self.clone();
+        let placement = placement.clone();
+        switch(
+            move || (open.get(), notice.get()),
+            move |(open, notice), _| {
+                let mut out = column().w_full().gap(6.);
+                if open {
+                    let save = slot.clone();
+                    let cancel = slot.clone();
+                    let on_save = placement.clone();
+                    out = out
+                        .child(
+                            text("What should be different? Your words are kept with this message as their evidence.")
+                                .text_size(12.)
+                                .text_wrap(true)
+                                .text_color(zgx::theme::tok::TEXT_SECONDARY),
+                        )
+                        .child(
+                            zgx::compose::prelude::text_input("What should be different?", slot.improve_text.clone())
+                                .id("chat-improve-text")
+                                .w_full()
+                                .h(32.)
+                                .px(8.)
+                                .border(1.)
+                                .border_color(zgx::theme::tok::ACCENT)
+                                .rounded(5.)
+                                .on_mount(|node| {
+                                    node.focus();
+                                }),
+                        )
+                        .child(
+                            row()
+                                .gap(6.)
+                                .child(
+                                    button()
+                                        .id("chat-improve-save")
+                                        .h(28.)
+                                        .px(10.)
+                                        .rounded(6.)
+                                        .items_center()
+                                        .bg(zgx::theme::tok::BUTTON_BG)
+                                        .child(text("Save lesson").text_size(12.))
+                                        .on_click(move || save.save_lesson(&on_save)),
+                                )
+                                .child(
+                                    button()
+                                        .id("chat-improve-cancel")
+                                        .h(28.)
+                                        .px(10.)
+                                        .rounded(6.)
+                                        .items_center()
+                                        .bg(zgx::theme::tok::BUTTON_BG)
+                                        .child(text("Cancel").text_size(12.))
+                                        .on_click(move || {
+                                            cancel.improving.set(false);
+                                        }),
+                                ),
+                        );
+                }
+                if !notice.is_empty() {
+                    out = out.child(text(notice).id("chat-improve-notice").text_size(12.).text_wrap(true).selectable(true));
+                }
+                out
+            },
+        )
     }
 
     fn session_list(&self, placement: &Placement) -> View {

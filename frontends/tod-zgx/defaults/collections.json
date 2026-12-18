@@ -4,25 +4,189 @@
       "id": "all-items",
       "name": "All items",
       "chips": [
-        { "Sort": { "field": "Name", "descending": false } },
-        { "Group": "Kind" }
+        {
+          "Sort": {
+            "field": "Name",
+            "descending": false
+          }
+        },
+        {
+          "Group": "Kind"
+        }
       ]
     },
     {
       "id": "needs-my-decision",
       "name": "Needs my decision",
       "chips": [
-        { "Filter": { "field": "Status", "operator": "Is", "value": "Needs a decision, Ready for you" } },
-        { "Sort": { "field": "Name", "descending": false } },
-        { "Group": "Status" }
+        {
+          "Filter": {
+            "field": "Status",
+            "operator": "Is",
+            "value": "Needs a decision, Ready for you"
+          }
+        },
+        {
+          "Sort": {
+            "field": "Name",
+            "descending": false
+          }
+        },
+        {
+          "Group": "Status"
+        }
       ]
     },
     {
       "id": "stalled",
       "name": "Stalled",
       "chips": [
-        { "Filter": { "field": "Status", "operator": "Is", "value": "Stalled" } },
-        { "Sort": { "field": "Name", "descending": false } }
+        {
+          "Filter": {
+            "field": "Status",
+            "operator": "Is",
+            "value": "Stalled"
+          }
+        },
+        {
+          "Sort": {
+            "field": "Name",
+            "descending": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "new-lessons",
+      "name": "New lessons",
+      "chips": [
+        {
+          "Filter": {
+            "field": "Kind",
+            "operator": "Is",
+            "value": "Lesson"
+          }
+        },
+        {
+          "Filter": {
+            "field": "Status",
+            "operator": "Is",
+            "value": "New"
+          }
+        },
+        {
+          "Sort": {
+            "field": "Name",
+            "descending": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "lessons-by-status",
+      "name": "Lessons by status",
+      "chips": [
+        {
+          "Filter": {
+            "field": "Kind",
+            "operator": "Is",
+            "value": "Lesson"
+          }
+        },
+        {
+          "Sort": {
+            "field": "Name",
+            "descending": false
+          }
+        },
+        {
+          "Group": "Status"
+        }
+      ]
+    },
+    {
+      "id": "patterns",
+      "name": "Patterns",
+      "chips": [
+        {
+          "Filter": {
+            "field": "Kind",
+            "operator": "Is",
+            "value": "Pattern"
+          }
+        },
+        {
+          "Sort": {
+            "field": "Name",
+            "descending": false
+          }
+        },
+        {
+          "Group": "Status"
+        }
+      ]
+    },
+    {
+      "id": "applied-changes",
+      "name": "Changes and their effect",
+      "chips": [
+        {
+          "Filter": {
+            "field": "Kind",
+            "operator": "Is",
+            "value": "Change"
+          }
+        },
+        {
+          "Sort": {
+            "field": "Name",
+            "descending": false
+          }
+        },
+        {
+          "Group": "Status"
+        }
+      ]
+    },
+    {
+      "id": "analyses",
+      "name": "Analyses",
+      "chips": [
+        {
+          "Filter": {
+            "field": "Kind",
+            "operator": "Is",
+            "value": "Analysis"
+          }
+        },
+        {
+          "Sort": {
+            "field": "Name",
+            "descending": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "metrics-and-alerts",
+      "name": "Metrics and alerts",
+      "chips": [
+        {
+          "Filter": {
+            "field": "Kind",
+            "operator": "Is",
+            "value": "Metric, Alert"
+          }
+        },
+        {
+          "Sort": {
+            "field": "Name",
+            "descending": false
+          }
+        },
+        {
+          "Group": "Status"
+        }
       ]
     }
   ]

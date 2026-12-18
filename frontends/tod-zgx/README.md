@@ -129,6 +129,35 @@ says per panel: open). ⌘Z undoes marks, chip edits, resizes and renames. Not
 built: manual lists, nesting/group editing beyond chips, and New/Open
 collection in the Set Panel menu and palette.
 
+**Self-improvement** (REQ-IMPROVE/ANALYZE/MEASURE-01, `collection/improve.rs`,
+`live/improve.rs`, `tod_core::self_improvement::{items,detail,analysis,metrics}`).
+Lessons, patterns, changes, analyses, metrics and metric alerts are collection
+items (kinds Lesson, Pattern, Change, Analysis, Metric, Alert; ids `lesson:<uuid>`
+and so on), so "New lessons" is a saved collection, not code. A new data root
+gets six (`defaults/collections.json`); an older one adds them with the
+collection config. The inspector of one shows its **evidence**, each line a link
+to the record it came from (the task, the request, the session, the pattern, the
+process-review run, the commit and what it changed with git, the change's
+measured before/after cohorts and other changes within 14 days), and its actions
+(Decline/Reopen a lesson). **Improve this** is in the inspector of every item
+and in the conversation's title bar: a short editor that records the words as a
+lesson on the item's task (`lessons::Op::Add`) and where it was written
+(`tod_store::improvement_local`: the chat's session and message with the agent's
+words, or the item); following the lesson's "Captured in a conversation" line
+reopens that session with a note naming the message (it does not scroll to it).
+**Analyze** in a collection's title bar runs over the marked rows, else the whole
+view, and makes an Analysis item recording its members, window and definitions;
+**Repeat with a later window** keeps the scope and the earlier report, **Repeat on
+fresh matches** re-reads the view, and a daily repeat runs while the app is open
+(not in the daemon). **Watch a metric for this change** (on a Change) picks a
+measure (throughput, cycle time, rework, human interruptions, agent cost), a
+saved view, an alert threshold and the comparison days; the Metric item shows the
+group before and after the version took effect with each group's tasks and
+window, and other changes nearby; a breach makes an Alert item linking the tasks
+behind it (alerts are items, there is no attention queue). Not built: creating
+the improvement task from a finding, and running scheduled analyses in the
+daemon.
+
 **Shell extras.** The shipped **Resolve blockers** and **Shepherding** views
 each have an inspector following the panel. **Layout › Resize Slot…** grows or
 shrinks the focused slot at each edge that has a divider. The status bar counts tasks that need you and

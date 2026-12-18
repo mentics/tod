@@ -5210,6 +5210,7 @@ dependencies = [
 name = "tod-zgx"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
  "block2 0.6.2",
  "chrono",
  "objc2 0.6.4",

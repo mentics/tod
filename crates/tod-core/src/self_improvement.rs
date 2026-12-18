@@ -8,6 +8,10 @@
 //! command cannot disagree. Nothing here writes: the user's decline and reopen
 //! go through `InterviewCommand::Lessons`.
 
+pub mod analysis;
+pub mod detail;
+pub mod items;
+pub mod metrics;
 pub mod reports;
 pub mod settings;
 
