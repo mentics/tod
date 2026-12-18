@@ -8,6 +8,7 @@
 //! the saved one.
 
 use super::jobs;
+use crate::live::FleetAccess;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -16,10 +17,15 @@ use std::{
 use zgx::reactive::Signal;
 use zgx_desktop::{TaskSpawner, WindowContext};
 
-/// A document of settings kept in the data root.
+/// The window's store, for a document kept in `tod.db` rather than a file.
+/// `None` when the window has no store; such a document then says so.
+pub type Store = Option<FleetAccess>;
+
+/// A document of settings kept in the data root (a file in it, or `tod.db`).
+/// Both run off the UI thread.
 pub trait Doc: Clone + PartialEq + Default + Send + 'static {
-    fn load(root: &Path) -> Result<Self, String>;
-    fn save(&self, root: &Path) -> Result<(), String>;
+    fn load(root: &Path, store: &Store) -> Result<Self, String>;
+    fn save(&self, root: &Path, store: &Store) -> Result<(), String>;
     /// Whether the whole document is acceptable once a change is applied.
     fn check(&self) -> Result<(), String> {
         Ok(())
@@ -64,6 +70,7 @@ pub struct Section<S: 'static> {
 
 pub struct Model<S: Doc> {
     root: PathBuf,
+    store: Store,
     tasks: TaskSpawner,
     /// The loaded document; `None` until it is read.
     pub doc: Signal<Option<S>>,
@@ -80,6 +87,7 @@ impl<S: Doc> Clone for Model<S> {
     fn clone(&self) -> Self {
         Self {
             root: self.root.clone(),
+            store: self.store.clone(),
             tasks: self.tasks.clone(),
             doc: self.doc.clone(),
             load_error: self.load_error.clone(),
@@ -91,9 +99,10 @@ impl<S: Doc> Clone for Model<S> {
 }
 
 impl<S: Doc> Model<S> {
-    pub fn new(cx: &WindowContext, root: PathBuf) -> Self {
+    pub fn new(cx: &WindowContext, root: PathBuf, store: Store) -> Self {
         Self {
             root,
+            store,
             tasks: cx.tasks.clone(),
             doc: cx.ui.signal(None),
             load_error: cx.ui.signal(String::new()),
@@ -113,9 +122,9 @@ impl<S: Doc> Model<S> {
 
     pub fn reload(&self) {
         self.loading.set(true);
-        let root = self.root.clone();
+        let (root, store) = (self.root.clone(), self.store.clone());
         let model = self.clone();
-        jobs::run(&self.tasks, move || S::load(&root), move |result| {
+        jobs::run(&self.tasks, move || S::load(&root, &store), move |result| {
             model.loading.set(false);
             match result {
                 Ok(doc) => {
@@ -143,16 +152,16 @@ impl<S: Doc> Model<S> {
         self.errors.update(|errors| {
             errors.remove(item.id);
         });
-        let (root, saving) = (self.root.clone(), self.saving.clone());
+        let (root, store, saving) = (self.root.clone(), self.store.clone(), self.saving.clone());
         let model = self.clone();
         jobs::run(
             &self.tasks,
             move || {
                 let _turn = saving.lock().map_err(|_| "Another save stopped halfway.".to_string())?;
-                let mut fresh = S::load(&root)?;
+                let mut fresh = S::load(&root, &store)?;
                 (item.write)(&mut fresh, &value)?;
                 fresh.check()?;
-                fresh.save(&root)?;
+                fresh.save(&root, &store)?;
                 Ok(fresh)
             },
             move |result| match result {

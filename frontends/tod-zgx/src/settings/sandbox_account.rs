@@ -12,12 +12,12 @@ pub struct Account {
 }
 
 impl Doc for Account {
-    fn load(root: &Path) -> Result<Self, String> {
+    fn load(root: &Path, _store: &super::model::Store) -> Result<Self, String> {
         let (workspace, image) = account_settings(root);
         Ok(Account { workspace, image })
     }
 
-    fn save(&self, root: &Path) -> Result<(), String> {
+    fn save(&self, root: &Path, _store: &super::model::Store) -> Result<(), String> {
         set_account_settings(root, &self.workspace, &self.image).map_err(|error| format!("{error:#}"))
     }
 }

@@ -195,14 +195,18 @@ pub fn of(conn: &Connection, base: &[Item], collection: &dyn Fn(&str) -> Option<
     }
     let analyses = improvement_local::analyses(conn)?;
     let analysis_ids: BTreeSet<&str> = analyses.iter().map(|a| a.id.as_str()).collect();
+    let failures = improvement_local::repeat_failures(conn)?;
     for analysis in &analyses {
         let mut made = item(
             analysis_id(&analysis.id),
             analysis.name.clone(),
             KIND_ANALYSIS,
-            "Done",
+            if failures.contains_key(&analysis.id) { "Failed" } else { "Done" },
             analysis.parent.as_deref().filter(|p| analysis_ids.contains(p)).map(analysis_id),
-            format!("{} items, up to {}", analysis.members.len(), super::detail::when(analysis.window_to)),
+            match failures.get(&analysis.id) {
+                Some((error, at)) => format!("The repeat at {} failed: {error}", super::detail::when(*at)),
+                None => format!("{} items, up to {}", analysis.members.len(), super::detail::when(analysis.window_to)),
+            },
         );
         made.tags = tags([analysis.source.clone()]);
         out.push(made);

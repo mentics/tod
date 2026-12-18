@@ -13,6 +13,7 @@ pub mod detail;
 pub mod items;
 pub mod metrics;
 pub mod reports;
+pub mod schedule;
 pub mod settings;
 
 use anyhow::Result;

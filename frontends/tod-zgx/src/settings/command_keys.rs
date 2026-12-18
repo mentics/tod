@@ -1,14 +1,21 @@
 //! A shortcut for a command that has none (REQ-KEYS-01, Settings side only).
 //!
-//! The assignments are kept in one JSON file in the data root. A combination
+//! The assignments are kept in `tod.db` (`tod_store::machine_settings`), taken
+//! in once from `zgx-command-keys.json` where a data root has that. A combination
 //! already used by another command, or the window's own, is refused and names its
 //! owner. Dispatching the key is the palette's part and is not built here
 //! (`settings.md` marks "from the palette" **Open**).
 
 use crate::appearance::Shortcut;
+use super::model::Store;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path};
+use tod_store::{
+    interview::{ACTOR_USER, InterviewCommand},
+    machine_settings::{self, Key, Op},
+};
 
+/// The legacy file in the data root, from before the keys were in `tod.db`.
 pub const FILE: &str = "zgx-command-keys.json";
 
 /// A command that can be given a key, in the order Settings lists them.
@@ -50,24 +57,64 @@ pub struct CommandKeys {
 }
 
 impl CommandKeys {
-    pub fn load(root: &Path) -> Result<Self, String> {
+    /// The legacy file, if the data root has one; a file that cannot be read is an error.
+    fn legacy(root: &Path) -> Result<Option<Self>, String> {
         let path = root.join(FILE);
         match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|error| format!("Could not read {}. {error}", path.display())),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Ok(text) => serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|error| format!("Could not read {}. {error}", path.display())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!("Could not read {}. {error}", path.display())),
         }
     }
 
-    pub fn save(&self, root: &Path) -> Result<(), String> {
-        let path = root.join(FILE);
-        let write = || -> io::Result<()> {
-            fs::create_dir_all(root)?;
-            let temporary = path.with_extension("json.tmp");
-            fs::write(&temporary, serde_json::to_string_pretty(self).map_err(io::Error::other)?)?;
-            fs::rename(&temporary, &path)
-        };
-        write().map_err(|error| format!("Could not write {}. {error}", path.display()))
+    fn need_store(store: &Store) -> Result<&crate::live::FleetAccess, String> {
+        store.as_ref().ok_or_else(|| "tod has no store to keep the shortcuts in.".to_string())
+    }
+
+    fn to_stored(&self) -> machine_settings::CommandKeys {
+        machine_settings::CommandKeys {
+            keys: self
+                .keys
+                .iter()
+                .map(|(id, s)| (id.clone(), Key { key: s.key, primary: s.primary, alt: s.alt, shift: s.shift }))
+                .collect(),
+        }
+    }
+
+    /// Off the UI thread: the stored shortcuts, taking in the legacy file first when it was not yet.
+    pub fn load(root: &Path, store: &Store) -> Result<Self, String> {
+        Self::need_store(store)?.run(|fleet, _| {
+            let done = fleet.read(|conn| machine_settings::imported(conn, machine_settings::IMPORT_COMMAND_KEYS)).map_err(|e| format!("{e:#}"))?;
+            if !done {
+                let keys = Self::legacy(root)?.map(|k| k.to_stored());
+                fleet
+                    .interview(
+                        ACTOR_USER,
+                        InterviewCommand::MachineSettings(Op::ImportCommandKeys { keys, at: tod_store::outline::now_ms() }),
+                    )
+                    .map_err(|e| format!("Could not take in {FILE}. {e:#}"))?;
+            }
+            let stored = fleet.read(machine_settings::command_keys).map_err(|e| format!("Could not read the shortcuts. {e:#}"))?;
+            Ok(CommandKeys {
+                keys: stored
+                    .keys
+                    .into_iter()
+                    .map(|(id, k)| (id, Shortcut { key: k.key, primary: k.primary, alt: k.alt, shift: k.shift }))
+                    .collect(),
+            })
+        })
+    }
+
+    /// Off the UI thread.
+    pub fn save(&self, store: &Store) -> Result<(), String> {
+        Self::need_store(store)?.run(|fleet, _| {
+            fleet
+                .interview(ACTOR_USER, InterviewCommand::MachineSettings(Op::PutCommandKeys { keys: self.to_stored() }))
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+        })
     }
 
     /// What already uses `shortcut`, other than command `except`.
@@ -129,15 +176,17 @@ mod tests {
     }
 
     #[test]
-    fn saves_reloads_and_refuses_a_broken_file() {
+    fn a_legacy_file_reads_and_a_broken_one_is_refused() {
         let dir = std::env::temp_dir().join(format!("tod-zgx-keys-{}", uuid::Uuid::new_v4()));
-        assert_eq!(CommandKeys::load(&dir).unwrap(), CommandKeys::default());
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(CommandKeys::legacy(&dir).unwrap(), None);
         let mut keys = CommandKeys::default();
         keys.assign("pin", key('j', true, true, false), Shortcut::follow()).unwrap();
-        keys.save(&dir).unwrap();
-        assert_eq!(CommandKeys::load(&dir).unwrap(), keys);
+        fs::write(dir.join(FILE), serde_json::to_string(&keys).unwrap()).unwrap();
+        assert_eq!(CommandKeys::legacy(&dir).unwrap(), Some(keys.clone()));
+        assert_eq!(keys.to_stored().keys["pin"].key, 'j');
         fs::write(dir.join(FILE), "nope").unwrap();
-        assert!(CommandKeys::load(&dir).is_err());
+        assert!(CommandKeys::legacy(&dir).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }

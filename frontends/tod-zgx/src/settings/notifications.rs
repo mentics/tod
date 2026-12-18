@@ -1,115 +1,86 @@
 //! What tod tells you about, and how (REQ-NOTIFY-01, `doc/redesign/settings.md`).
 //!
-//! These are the choices only. tod has no desktop or in-window notification
-//! delivery yet (the one thing it hears is the orchestrator's `cloud_notify`
-//! ping, which is not a notification), so nothing reads them until delivery is
-//! built; turning a kind off never hides the work in any case. Kept as one JSON
-//! file in the data root, next to the app's other files.
+//! These are the choices only. The model and its storage are
+//! `tod_store::machine_settings` (machine-local tables in `tod.db`), where
+//! `tod-agentd` can read them when it delivers notifications; tod has no
+//! desktop or in-window delivery yet, so nothing reads them until it is built.
+//! Turning a kind off never hides the work in any case. A data root that kept
+//! them in `zgx-notifications.json` has that file taken in once, on first open;
+//! the file is left in place and not read again.
 
-use super::model::{Doc, Item, Kind, Section, on_off, parse_int};
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io, path::Path};
+use super::model::{Doc, Item, Kind, Section, Store, on_off, parse_int};
+use std::{fs, io, path::Path};
+use tod_store::{
+    interview::{ACTOR_USER, InterviewCommand},
+    machine_settings::{self, Delivery, Op},
+};
 
+pub use tod_store::machine_settings::Notifications as Prefs;
+
+/// The legacy file in the data root, from before the choices were in `tod.db`.
 pub const FILE: &str = "zgx-notifications.json";
 
-/// Where one kind of event is shown.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Delivery {
-    Off,
-    InTod,
-    Desktop,
-}
-
-impl Delivery {
-    fn key(self) -> &'static str {
-        match self {
-            Delivery::Off => "off",
-            Delivery::InTod => "app",
-            Delivery::Desktop => "desktop",
-        }
+fn key_of(delivery: Delivery) -> &'static str {
+    match delivery {
+        Delivery::Off => "off",
+        Delivery::InTod => "app",
+        Delivery::Desktop => "desktop",
     }
 }
 
 const DELIVERY: &[(&str, &str)] = &[("off", "Off"), ("app", "In tod"), ("desktop", "Desktop")];
 
-/// One kind of event: its key, and where it goes until the user says otherwise.
-pub struct EventKind {
-    pub key: &'static str,
-    pub default: Delivery,
+fn set_delivery(prefs: &mut Prefs, key: &str, value: &str) -> Result<(), String> {
+    let chosen = match value {
+        "off" => Delivery::Off,
+        "app" => Delivery::InTod,
+        "desktop" => Delivery::Desktop,
+        other => return Err(format!("{other} is not a way to be told.")),
+    };
+    prefs.kinds.insert(key.to_string(), chosen);
+    Ok(())
 }
 
-pub const KINDS: [EventKind; 8] = [
-    EventKind { key: "decision", default: Delivery::Desktop },
-    EventKind { key: "stopped", default: Delivery::Desktop },
-    EventKind { key: "incident", default: Delivery::Desktop },
-    EventKind { key: "reply", default: Delivery::Desktop },
-    EventKind { key: "review", default: Delivery::InTod },
-    EventKind { key: "done", default: Delivery::InTod },
-    EventKind { key: "metric", default: Delivery::InTod },
-    EventKind { key: "suggest", default: Delivery::Off },
-];
-
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Prefs {
-    /// Only what differs from a kind's default is stored.
-    pub kinds: BTreeMap<String, Delivery>,
-    pub only_when_away: bool,
-    pub sound: bool,
-    pub badge: bool,
-    pub group_secs: u32,
-    pub quiet: bool,
-    pub quiet_from: u32,
-    pub quiet_to: u32,
-}
-
-impl Default for Prefs {
-    fn default() -> Self {
-        Prefs { kinds: BTreeMap::new(), only_when_away: true, sound: false, badge: true, group_secs: 10, quiet: false, quiet_from: 22, quiet_to: 8 }
+/// The legacy file, if the data root has one; a file that cannot be read is an error.
+fn legacy(root: &Path) -> Result<Option<Prefs>, String> {
+    let path = root.join(FILE);
+    match fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|error| format!("Could not read {}. {error}", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Could not read {}. {error}", path.display())),
     }
 }
 
-impl Prefs {
-    pub fn delivery(&self, key: &str) -> Delivery {
-        self.kinds
-            .get(key)
-            .copied()
-            .or_else(|| KINDS.iter().find(|kind| kind.key == key).map(|kind| kind.default))
-            .unwrap_or(Delivery::Off)
-    }
-
-    fn set_delivery(&mut self, key: &str, value: &str) -> Result<(), String> {
-        let chosen = match value {
-            "off" => Delivery::Off,
-            "app" => Delivery::InTod,
-            "desktop" => Delivery::Desktop,
-            other => return Err(format!("{other} is not a way to be told.")),
-        };
-        self.kinds.insert(key.to_string(), chosen);
-        Ok(())
-    }
+fn need_store(store: &Store) -> Result<&crate::live::FleetAccess, String> {
+    store.as_ref().ok_or_else(|| "tod has no store to keep the notification choices in.".to_string())
 }
 
 impl Doc for Prefs {
-    fn load(root: &Path) -> Result<Self, String> {
-        let path = root.join(FILE);
-        match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|error| format!("Could not read {}. {error}", path.display())),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Prefs::default()),
-            Err(error) => Err(format!("Could not read {}. {error}", path.display())),
-        }
+    fn load(root: &Path, store: &Store) -> Result<Self, String> {
+        need_store(store)?.run(|fleet, _| {
+            let done = fleet.read(|conn| machine_settings::imported(conn, machine_settings::IMPORT_NOTIFICATIONS)).map_err(|e| format!("{e:#}"))?;
+            if !done {
+                let prefs = legacy(root)?;
+                fleet
+                    .interview(
+                        ACTOR_USER,
+                        InterviewCommand::MachineSettings(Op::ImportNotifications { prefs, at: tod_store::outline::now_ms() }),
+                    )
+                    .map_err(|e| format!("Could not take in {FILE}. {e:#}"))?;
+            }
+            fleet.read(machine_settings::notifications).map_err(|e| format!("Could not read the notification choices. {e:#}"))
+        })
     }
 
-    fn save(&self, root: &Path) -> Result<(), String> {
-        let path = root.join(FILE);
-        let write = || -> io::Result<()> {
-            fs::create_dir_all(root)?;
-            let temporary = path.with_extension("json.tmp");
-            fs::write(&temporary, serde_json::to_string_pretty(self).map_err(io::Error::other)?)?;
-            fs::rename(&temporary, &path)
-        };
-        write().map_err(|error| format!("Could not write {}. {error}", path.display()))
+    fn save(&self, _root: &Path, store: &Store) -> Result<(), String> {
+        need_store(store)?.run(|fleet, _| {
+            fleet
+                .interview(ACTOR_USER, InterviewCommand::MachineSettings(Op::PutNotifications { prefs: self.clone(), at: tod_store::outline::now_ms() }))
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+        })
     }
 }
 
@@ -123,8 +94,8 @@ macro_rules! kind_item {
             hint: $hint,
             kind: Kind::Segmented(DELIVERY),
             needs: None,
-            read: |p| p.delivery($key).key().to_string(),
-            write: |p, v| p.set_delivery($key, v),
+            read: |p| key_of(p.delivery($key)).to_string(),
+            write: |p, v| set_delivery(p, $key, v),
         }
     };
 }
@@ -209,6 +180,7 @@ pub static SECTIONS: &[Section<P>] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tod_store::machine_settings::KINDS;
 
     #[test]
     fn each_kind_starts_where_the_doc_says_and_a_choice_is_kept() {
@@ -216,9 +188,9 @@ mod tests {
         assert_eq!(p.delivery("decision"), Delivery::Desktop);
         assert_eq!(p.delivery("done"), Delivery::InTod);
         assert_eq!(p.delivery("suggest"), Delivery::Off);
-        p.set_delivery("suggest", "desktop").unwrap();
+        set_delivery(&mut p, "suggest", "desktop").unwrap();
         assert_eq!(p.delivery("suggest"), Delivery::Desktop);
-        assert!(p.set_delivery("done", "phone").is_err());
+        assert!(set_delivery(&mut p, "done", "phone").is_err());
     }
 
     #[test]
@@ -234,22 +206,21 @@ mod tests {
     }
 
     #[test]
-    fn saves_and_reloads_and_defaults_when_absent_and_refuses_a_broken_file() {
-        let dir = tod_test_scratch();
-        assert_eq!(Prefs::load(&dir).unwrap(), Prefs::default());
-        let mut p = Prefs::default();
-        p.sound = true;
-        p.set_delivery("review", "desktop").unwrap();
-        p.save(&dir).unwrap();
-        assert_eq!(Prefs::load(&dir).unwrap(), p);
-        fs::write(dir.join(FILE), "nope").unwrap();
-        assert!(Prefs::load(&dir).is_err());
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    fn tod_test_scratch() -> std::path::PathBuf {
+    fn a_legacy_file_reads_as_the_old_build_wrote_it_and_a_broken_one_is_refused() {
         let dir = std::env::temp_dir().join(format!("tod-zgx-notify-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
-        dir
+        assert_eq!(legacy(&dir).unwrap(), None);
+        fs::write(
+            dir.join(FILE),
+            r#"{"kinds":{"review":"desktop","done":"off"},"only_when_away":false,"sound":true,"badge":true,"group_secs":5,"quiet":true,"quiet_from":21,"quiet_to":7}"#,
+        )
+        .unwrap();
+        let p = legacy(&dir).unwrap().unwrap();
+        assert_eq!(p.delivery("review"), Delivery::Desktop);
+        assert_eq!(p.delivery("done"), Delivery::Off);
+        assert!(p.sound && p.quiet && !p.only_when_away);
+        fs::write(dir.join(FILE), "nope").unwrap();
+        assert!(legacy(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 }

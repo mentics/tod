@@ -1320,6 +1320,9 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     // Saved views and collections: machine-local, no schema version, not
     // journaled (`crate::saved_views`).
     conn.execute_batch(crate::saved_views::CREATE_TABLES)?;
+    // Notification choices and command shortcuts: machine-local, no schema
+    // version, not journaled (`crate::machine_settings`).
+    conn.execute_batch(crate::machine_settings::CREATE_TABLES)?;
     // Workflow improvement proposals: machine-local, no schema version.
     conn.execute_batch(crate::workflow_proposals::CREATE_TABLES)?;
     // Typed links between items, relationship types and tag effects:
