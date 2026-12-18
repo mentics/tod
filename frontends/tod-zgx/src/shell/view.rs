@@ -75,6 +75,9 @@ pub struct Shell {
     themes: Rc<zgx::theme::Themes>,
     shown_of: Option<ShownOf>,
     tasks: zgx_desktop::TaskSpawner,
+    /// Title bars panels draw themselves, by panel kind (`Window`: a slot's
+    /// title is what it shows).
+    titles: Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Rc<dyn Fn(SlotId) -> View>>>>,
     /// Settings' pages, its own and those other parts of the app own.
     pub(super) pages: Rc<std::cell::RefCell<Vec<super::settings::Page>>>,
     /// The Settings page shown, the page list's search, and where its keys go.
@@ -101,6 +104,7 @@ impl Shell {
         theme::register(&themes, appearance.theme);
         let shell = Shell {
             pages: Default::default(),
+            titles: Default::default(),
             settings_page: cx.ui.signal("Appearance"),
             settings_query: cx.ui.signal(String::new()),
             settings_finding: cx.ui.signal(false),
@@ -240,7 +244,7 @@ impl Shell {
             }
         }
         if let Some(id) = self.shown_of.as_ref().and_then(|shown| shown(layout, slot)) {
-            entries.push((format!("Only this item ({id})"), Follow::Item(id)));
+            entries.push(("Only this item".to_string(), Follow::Item(id)));
         }
         entries
     }
@@ -405,6 +409,11 @@ impl Shell {
     /// Add a section to Settings, after Appearance.
     /// What the status bar counts (`doc/redesign/visual-language.md`: counts
     /// are links).
+    /// Let `panel`'s kind draw its own title bar in each slot that holds it.
+    pub fn set_title(&self, panel: &Panel, title: Rc<dyn Fn(SlotId) -> View>) {
+        self.titles.borrow_mut().insert(panel.kind_name(), title);
+    }
+
     pub fn set_status(&self, counts: Rc<dyn Fn() -> Vec<(String, Panel)>>) {
         *self.status.borrow_mut() = Some(counts);
     }
@@ -755,7 +764,17 @@ impl Shell {
         let click_locate = locate.clone();
         let tab = panel.icon_name();
         let kind = panel.kind_name();
-        let title_view = match title {
+        let own = self.titles.borrow().get(kind).cloned();
+        let title_view = match (own, title) {
+            (Some(own), _) => {
+                let state = self.state.clone();
+                let locate = locate.clone();
+                switch_or_none(
+                    move || state.with(|s| locate(s.views.layout())),
+                    move |slot, _| slot.map(|slot| own(slot).px(4.).min_w(0.).grow()),
+                )
+            }
+            (None, title) => match title {
             Some(title) => text(title).px(10.).text_size(theme::TEXT_MD),
             None => {
                 let state = self.state.clone();
@@ -770,6 +789,7 @@ impl Shell {
                     |name, _| text(name).px(10.).text_size(theme::TEXT_MD),
                 )
             }
+            },
         };
         let pin = (panel == Panel::Inspector && self.shown_of.is_some()).then(|| self.pin(locate.clone()));
         column()
@@ -840,19 +860,37 @@ impl Shell {
         let click = self.clone();
         let id_locate = locate.clone();
         let id = self.state.with_untracked(|s| id_locate(s.views.layout())).map(|slot| format!("pin-{slot}"));
-        let mut pin = bar_button_dynamic(self, move || {
+        // The mockup's pin: grey while it follows any panel, accent once it is
+        // tied to a panel or held on one item. What it follows is its label.
+        let follows = move || {
             state.with(|s| {
                 let layout = s.views.layout();
-                let Some(slot) = label_locate(layout) else { return String::new() };
+                let Some(slot) = label_locate(layout) else { return (String::new(), false) };
                 match layout.follow(slot) {
-                    Follow::Any => "◇ Any panel".into(),
-                    Follow::Slot(target) => format!("◇ {}", layout.panel_name(target).unwrap_or_default()),
-                    Follow::Item(_) => "◆ This item".into(),
+                    Follow::Any => ("Follows any panel".to_string(), false),
+                    Follow::Slot(target) => (format!("Follows {}", layout.panel_name(target).unwrap_or_default()), true),
+                    Follow::Item(_) => ("Holds this item".to_string(), true),
                 }
             })
-        })
+        };
+        let follows = Rc::new(follows);
+        let (colour, label) = (follows.clone(), follows.clone());
+        let mut pin = button()
+            .w(theme::CONTROL_HEIGHT_SM + 2.)
+            .h(theme::CONTROL_HEIGHT_SM + 2.)
+            .rounded(theme::RADIUS_MD)
+            .items_center()
+            .justify_center()
+            .bg(rgba(0))
+            .hover(|style| style.bg(rgba(theme::theme().hover)))
+            .accessible_label("What this panel follows")
+            .reactive_style(move || {
+                let tied = colour().1;
+                Styles::new().text_color(if tied { zgx::theme::tok::ACCENT } else { zgx::theme::tok::TEXT_SECONDARY })
+            })
+            .child(icon("pin", 14.))
+            .child(switch(move || label().0, |label, _| text(label).id("pin-follows").hidden()))
         .mr(6.)
-        .accessible_label("What this panel follows")
         .on_click(move || {
             if let Some(slot) = locate(&click.layout()) {
                 click.focus(slot);
@@ -1060,17 +1098,29 @@ impl Shell {
                     }
                 }
             }
-            Some(
-                column()
-                    .absolute()
-                    .top(8.)
-                    .left(if menu == Menu::Layout { 98. } else { 8. })
-                    .rounded(theme::RADIUS_LG)
-                    .border(1.)
-                    .border_color(rgba(t.border_strong))
-                    .bg(rgba(t.menu))
-                    .child(list),
-            )
+            let panel = column()
+                .absolute()
+                .rounded(theme::RADIUS_LG)
+                .border(1.)
+                .border_color(rgba(t.border_strong))
+                .bg(rgba(t.menu))
+                .child(list);
+            // The Follow menu opens under the focused slot's pin; the others under
+            // their title-bar buttons.
+            if menu == Menu::Follow {
+                let rect = shell.state.with_untracked(|s| {
+                    let layout = s.views.layout();
+                    layout.rects()[&layout.focus()]
+                });
+                return Some(
+                    div()
+                        .absolute()
+                        .style(place(rect))
+                        .pointer_events(false)
+                        .child(panel.top(theme::SLOT_TITLE_HEIGHT - 2.).right(4.).pointer_events(true)),
+                );
+            }
+            Some(panel.top(8.).left(if menu == Menu::Layout { 98. } else { 8. }))
         })
     }
 

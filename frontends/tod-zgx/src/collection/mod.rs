@@ -923,6 +923,7 @@ fn editor_view(collection: &Collection, value_start: usize) -> View {
 }
 
 fn config_view(collection: Collection) -> View {
+    let config = collection.saved.config.clone();
     let keys = collection.clone();
     let strip_focus = collection.focus.clone();
     let select_strip = collection.panel.clone();
@@ -931,7 +932,6 @@ fn config_view(collection: Collection) -> View {
     let action = collection.clone();
     let notice = collection.panel.clone();
     let error = collection.panel.clone();
-    let config = collection.saved.config.clone();
     let saved = config.clone();
     let draft = collection.draft.clone();
     let slot = collection.slot;
@@ -1277,33 +1277,24 @@ fn window_keys(
     }
 }
 
-fn panel_view(
-    collection: Collection,
-    active: Rc<Cell<Option<Slot>>>,
-) -> View {
+/// The collection's title bar (`Window`: the slot's title is what it shows):
+/// the config's name, which opens its chips, and the count.
+fn collection_title(collection: Collection) -> View {
     let slot = collection.slot;
     let config = collection.saved.config.clone();
     let headers = collection.panel.clone();
     let toggle = collection.clone();
     let header_focus = collection.focus.clone();
-    let show_config = collection.panel.clone();
-    let config_builder = collection.clone();
-    let listen = collection.clone();
-    let list_focus = collection.focus.clone();
-    let read_rows = collection.clone();
-    let build_rows = collection.clone();
     let count = collection.clone();
-    let cursor = collection.panel.clone();
-    let display = collection.saved.config.clone();
     let editable = collection.saved.path.is_some();
-    let heading = if editable {
+    if editable {
         row()
             .gap(8.)
             .items_center()
             .child(
                 button()
                     .id(slot.id("config-name"))
-                    .h(28.)
+                    .h(24.)
                     .px(6.)
                     .gap(4.)
                     .rounded(6.)
@@ -1343,12 +1334,28 @@ fn panel_view(
             .child(
                 text_signal(move || config.with(|config| config.name.clone()))
                     .id("saved-outline-name")
-                    .font_bold()
-                    .text_size(15.)
-                    .h(28.),
+                    .font_weight(600)
+                    .text_size(crate::theme::TEXT_MD),
             )
             .child(text_signal(move || format!("{} items", count.total())).text_color(MUTED).text_size(12.))
-    };
+    }
+}
+
+fn panel_view(
+    collection: Collection,
+    active: Rc<Cell<Option<Slot>>>,
+) -> View {
+    let slot = collection.slot;
+    let config = collection.saved.config.clone();
+    let show_config = collection.panel.clone();
+    let config_builder = collection.clone();
+    let listen = collection.clone();
+    let list_focus = collection.focus.clone();
+    let read_rows = collection.clone();
+    let build_rows = collection.clone();
+    let cursor = collection.panel.clone();
+    let display = collection.saved.config.clone();
+    let editable = collection.saved.path.is_some();
     column()
         .grow()
         .flex_basis(0.)
@@ -1362,7 +1369,6 @@ fn panel_view(
                 active.set(Some(slot));
             }
         })
-        .child(heading)
         .child(switch_or_none(
             move || show_config.with(|panel| panel.open),
             move |open, _| open.then(|| config_view(config_builder.clone())),
@@ -1735,14 +1741,6 @@ fn inspect_item(
         .min_h(0.)
         .gap(2.)
         .p(12.)
-        .child(
-            text(item.name.to_string())
-                .id(slot.id("inspector-title"))
-                .accessible_description(item.id.to_string())
-                .font_weight(600)
-                .text_size(15.)
-                .text_wrap(true),
-        )
         .child(
             text(reference.to_string())
                 .id(slot.id("inspector-reference"))
@@ -2491,6 +2489,50 @@ impl Panels {
     }
 
     /// The collection pane in `slot`, with the panel's keys and F1 help.
+    /// The collection slot's title bar.
+    pub fn pane_title(&self, slot: crate::shell::layout::SlotId) -> View {
+        collection_title(self.pane(Slot(slot)))
+    }
+
+    /// The inspector slot's title bar: the shown item's type, status and name.
+    pub fn inspector_title(&self, slot: crate::shell::layout::SlotId) -> View {
+        let saved = self.saved.clone();
+        let layout = self.layout.clone();
+        switch(
+            move || {
+                let layout = layout.borrow().clone()?;
+                let id = saved.selections.with(|selections| selections.shown(&layout(), slot))?;
+                saved.items.with(|items| items.iter().find(|item| item.id.as_ref() == id).cloned())
+            },
+            move |item, _| match item {
+                None => text("Inspector").text_size(crate::theme::TEXT_MD).text_color(MUTED),
+                Some(item) => row()
+                    .min_w(0.)
+                    .gap(6.)
+                    .items_center()
+                    .child(
+                        crate::icons::icon(model::kind_glyph(item.kind), 14.)
+                            .accessible_label(item.kind)
+                            .text_color(zgx::theme::tok::TEXT_TERTIARY),
+                    )
+                    .children(model::status_glyph(item.status).map(|(glyph, color)| {
+                        crate::icons::icon(glyph, 14.)
+                            .accessible_label(item.status)
+                            .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme()))))
+                    }))
+                    .child(
+                        text(item.name.to_string())
+                            .id(Slot(slot).id("inspector-title"))
+                            .accessible_description(item.id.to_string())
+                            .min_w(0.)
+                            .text_size(crate::theme::TEXT_MD)
+                            .font_weight(500)
+                            .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                    ),
+            },
+        )
+    }
+
     pub fn pane_view(&self, slot: crate::shell::layout::SlotId) -> View {
         let pane = self.pane(Slot(slot));
         let active = self.active.clone();

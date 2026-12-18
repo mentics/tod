@@ -1795,6 +1795,10 @@ fn mount(
         let state = shell.state.clone();
         let effect = panels.attach_layout(Rc::new(move || state.with(|s| s.views.layout().clone())));
         app.effects.borrow_mut().push(effect);
+        let titles = panels.clone();
+        shell.set_title(&shell::layout::Panel::Collection(String::new()), Rc::new(move |slot| titles.pane_title(slot)));
+        let titles = panels.clone();
+        shell.set_title(&shell::layout::Panel::Inspector, Rc::new(move |slot| titles.inspector_title(slot)));
         let settings = panels.clone();
         shell.add_settings_page(shell::settings::Page {
             group: "Process",
