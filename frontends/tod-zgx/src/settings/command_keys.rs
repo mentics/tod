@@ -87,7 +87,8 @@ impl CommandKeys {
     pub fn load(root: &Path, store: &Store) -> Result<Self, String> {
         Self::need_store(store)?.run(|fleet, _| {
             let done = fleet.read(|conn| machine_settings::imported(conn, machine_settings::IMPORT_COMMAND_KEYS)).map_err(|e| format!("{e:#}"))?;
-            if !done {
+            // Taking the legacy file in is a write: a read-only window just reads.
+            if !done && !crate::live::read_only() {
                 let keys = Self::legacy(root)?.map(|k| k.to_stored());
                 fleet
                     .interview(

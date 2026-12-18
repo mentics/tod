@@ -408,10 +408,31 @@ impl CommandKeysUi {
             move || (keys.get(), recording.get(), error.get()),
             move |(keys, recording, error), _| {
                 let mut out = column().w_full().gap(8.);
-                if !error.is_empty() {
+                let failed = !error.is_empty();
+                if failed {
                     out = out.child(text(error).id("command-keys-error").selectable(true).text_wrap(true).text_size(theme::TEXT_SM).text_color(tok::DANGER));
                 }
                 let Some(keys) = keys else {
+                    // Never "Loading…" for good: a failed read says so (above) and can be tried again.
+                    if failed {
+                        let again = me.clone();
+                        return out
+                            .child(
+                                button()
+                                    .id("command-keys-retry")
+                                    .h(theme::CONTROL_HEIGHT_SM + 4.)
+                                    .px(10.)
+                                    .rounded(theme::RADIUS_MD)
+                                    .items_center()
+                                    .bg(tok::BUTTON_BG)
+                                    .child(text("Try again").text_size(theme::TEXT_SM))
+                                    .on_click(move || {
+                                        again.error.set(String::new());
+                                        again.load();
+                                    }),
+                            )
+                            .into();
+                    }
                     return out.child(text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY)).into();
                 };
                 let mut group = "";

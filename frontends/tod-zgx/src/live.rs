@@ -37,6 +37,9 @@ pub struct Backend {
 /// background operations would otherwise compete for the same process lock.
 struct StoreAccess {
     root: PathBuf,
+    /// The `tod-agentd` to start again when it is found not running (`None`
+    /// when read-only: nothing then starts or contacts a daemon).
+    executable: Option<PathBuf>,
     opening: Mutex<()>,
     /// The one store this window holds, opened on first use and kept, as `tod`
     /// does: its change notices (`FleetStore::subscribe_changes`) are how the
@@ -63,9 +66,134 @@ impl StoreAccess {
         if let Some(session) = held.as_ref() {
             return Ok(session.clone());
         }
-        let session = Arc::new(Session::open(&self.root)?);
+        let session = Arc::new(self.open_session()?);
         *held = Some(session.clone());
         Ok(session)
+    }
+
+    /// The store as this window uses it. Read-only: a client whose every write
+    /// is refused, with no lock taken and no daemon contacted. Otherwise a
+    /// client of the daemon, which is started when it is not running, and
+    /// whose writer starts it again when it later stops.
+    fn open_session(&self) -> Result<Session, Box<dyn std::error::Error>> {
+        tod_store::paths::set_data_root(self.root.clone());
+        let Some(executable) = &self.executable else {
+            let fleet = FleetStore::open_client(
+                &self.root,
+                Arc::new(RefusingWriter { root: self.root.clone() }),
+                Arc::new(tokio::sync::Notify::new()),
+            )
+            .map_err(|error| format!("Could not open {} for reading. {error}", self.root.display()))?;
+            return Ok(Session { fleet, root: self.root.clone(), daemon: None });
+        };
+        let fleet = tod_agentd_client::remote::open_store(&self.root, Some(executable))
+            .map_err(|error| format!("Could not reach the TOD daemon for {}. {error:#}", self.root.display()))?;
+        Ok(Session { fleet, root: self.root.clone(), daemon: Some(tod_core::runner_operator::AgentDaemon::new(&self.root)) })
+    }
+
+    /// Start `tod-agentd` for the data root (the same `ensure_running` that
+    /// started it at launch). Blocks: run it off the UI thread.
+    fn restart_daemon(&self) -> Result<(), String> {
+        let Some(executable) = &self.executable else {
+            return Err(read_only_message(&self.root));
+        };
+        match tod_agentd_client::client::ensure_running(&self.root, executable) {
+            Ok(_) => Ok(()),
+            Err(error) if error.downcast_ref::<tod_agentd_client::client::DaemonNewer>().is_some() => Ok(()),
+            Err(error) => Err(format!("{error:#}")),
+        }
+    }
+
+    /// Run `work`; when it fails because `tod-agentd` is not running, start it
+    /// again and run `work` once more. A restart that fails is said together
+    /// with the first error.
+    fn with_daemon<T>(&self, mut work: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+        match work() {
+            Err(error) if self.executable.is_some() && daemon_down(&error) => {
+                self.restart_daemon().map_err(|why| {
+                    format!("{error} Starting tod-agentd again for {} failed: {why}", self.root.display())
+                })?;
+                work()
+            }
+            other => other,
+        }
+    }
+}
+
+/// Whether an error says the daemon was not there, rather than refused the work.
+fn daemon_down(error: &str) -> bool {
+    error.contains("tod-agentd is not running") || error.contains("tod-agentd did not answer")
+}
+
+static READ_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this window was started `--read-only`.
+pub fn read_only() -> bool {
+    READ_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn read_only_message(root: &Path) -> String {
+    format!(
+        "This window is read-only (--read-only), so nothing was changed in {}. Start tod-zgx without --read-only to make changes.",
+        root.display()
+    )
+}
+
+/// The one check every write that does not go through the store makes first
+/// (the store's own writes are refused by [`RefusingWriter`]).
+pub fn refuse_write(what: &str) -> Result<(), String> {
+    if read_only() { Err(format!("{what} was not done. This window is read-only (--read-only).")) } else { Ok(()) }
+}
+
+/// `--smoke-test`'s check of read-only mode: every write path says no, and says why.
+pub fn read_only_smoke_check() {
+    use tod_store::fleet::writer::RemoteWriter;
+    assert!(refuse_write("A change").is_ok(), "a window that is not read-only allows writes");
+    READ_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+    let refused = refuse_write("A change").expect_err("a read-only window refuses a write");
+    READ_ONLY.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(refused.contains("read-only"), "{refused}");
+    let writer = RefusingWriter { root: PathBuf::from("/root") };
+    let error = writer
+        .interview(tod_store::interview::ACTOR_USER, tod_store::interview::InterviewCommand::Shepherd(tod_store::shepherd::Op::Enable { on: true, at: 0 }))
+        .expect_err("the store's writer of a read-only window refuses");
+    assert!(format!("{error}").contains("--read-only"), "{error}");
+    assert!(writer.flush().is_err() && writer.undo_last().is_err());
+    assert!(daemon_down("tod-agentd is not running for /x") && !daemon_down("refused"));
+}
+
+/// The writer of a read-only window: every write is refused, saying why.
+struct RefusingWriter {
+    root: PathBuf,
+}
+
+impl RefusingWriter {
+    fn refuse<T>(&self) -> anyhow::Result<T> {
+        Err(anyhow::anyhow!(read_only_message(&self.root)))
+    }
+}
+
+impl tod_store::fleet::writer::RemoteWriter for RefusingWriter {
+    fn enqueue(&self, _: &str, _: tod_store::fleet::writer::FleetMutation) -> anyhow::Result<()> {
+        self.refuse()
+    }
+    fn flush(&self) -> anyhow::Result<()> {
+        self.refuse()
+    }
+    fn interview(&self, _: &str, _: tod_store::interview::InterviewCommand) -> anyhow::Result<serde_json::Value> {
+        self.refuse()
+    }
+    fn undo_last(&self) -> anyhow::Result<Option<String>> {
+        self.refuse()
+    }
+    fn undo_through(&self, _: uuid::Uuid) -> anyhow::Result<Vec<String>> {
+        self.refuse()
+    }
+    fn switch_database(&self, _: &Path) -> anyhow::Result<()> {
+        self.refuse()
+    }
+    fn maintenance(&self, _: tod_store::fleet::maintenance::Maintenance) -> anyhow::Result<serde_json::Value> {
+        self.refuse()
     }
 }
 
@@ -75,9 +203,12 @@ pub struct FleetAccess(Arc<StoreAccess>);
 
 impl FleetAccess {
     /// Run `work` with the store and the data root. Blocks: run it off the UI thread.
-    pub fn run<T>(&self, work: impl FnOnce(&FleetStore, &Path) -> Result<T, String>) -> Result<T, String> {
-        let session = self.0.shared().map_err(|error| format!("Could not open the workspace. {error}"))?;
-        work(&session.fleet, &self.0.root)
+    /// A change that failed because `tod-agentd` was not running is made again once, after it is started.
+    pub fn run<T>(&self, mut work: impl FnMut(&FleetStore, &Path) -> Result<T, String>) -> Result<T, String> {
+        self.0.with_daemon(|| {
+            let session = self.0.shared().map_err(|error| format!("Could not open the workspace. {error}"))?;
+            work(&session.fleet, &self.0.root)
+        })
     }
 }
 
@@ -146,7 +277,7 @@ fn stamp_of(executable: &Path) -> Option<String> {
 }
 
 impl Backend {
-    pub fn open(root: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn open(root: &Path, read_only: bool) -> Result<Self, Box<dyn std::error::Error>> {
         let root = root.canonicalize()?;
         if !root.join("tod.db").is_file() {
             return Err(format!("No TOD data root at {}", root.display()).into());
@@ -155,24 +286,37 @@ impl Backend {
             .worker_threads(2)
             .enable_all()
             .build()?;
-        let paths = tod_agentd_client::Paths::new(&root);
-        if tod_agentd_client::client::connect(&paths)
-            .is_none_or(|connection| connection.info.stamp != tod_agentd_client::BUILD_STAMP)
-        {
+        let executable = if read_only {
+            // Nothing starts or contacts a daemon.
+            READ_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+            None
+        } else {
+            let paths = tod_agentd_client::Paths::new(&root);
             let executable = daemon_executable()?;
-            tod_agentd_client::client::ensure_running(&root, &executable).map_err(|error| {
-                format!("Could not start the TOD daemon for {}: {error:#}", root.display())
-            })?;
-        }
+            if tod_agentd_client::client::connect(&paths)
+                .is_none_or(|connection| connection.info.stamp != tod_agentd_client::BUILD_STAMP)
+            {
+                tod_agentd_client::client::ensure_running(&root, &executable).map_err(|error| {
+                    format!("Could not start the TOD daemon for {}: {error:#}", root.display())
+                })?;
+            }
+            Some(executable)
+        };
         tod_store::set_data_root(root.clone());
         Ok(Self {
             access: Arc::new(StoreAccess {
                 root,
+                executable,
                 opening: Mutex::new(()),
                 session: Mutex::new(None),
             }),
             runtime: Arc::new(runtime),
         })
+    }
+
+    /// Whether this window only reads.
+    pub fn is_read_only(&self) -> bool {
+        self.access.executable.is_none()
     }
 
     /// The saved views and collections (`tod_store::saved_views`), and whether
@@ -550,6 +694,7 @@ impl Backend {
         let access = self.access.clone();
         self.runtime.spawn_blocking(move || {
             let fail = |error: String| format!("The Shepherd refused. {error}");
+            refuse_write("The Shepherd change").map_err(fail)?;
             if let Act::Triage(on) = act {
                 let path = tod_store::paths::TodPaths::at(&access.root).settings_path();
                 let mut settings = tod_store::settings::TodSettings::load_from_path(&path)
@@ -609,8 +754,11 @@ impl Backend {
             let [node] = targets.as_slice() else {
                 return Err("Choose one task to control its runner.".into());
             };
-            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
-            run_runner(&session, node, verb).map_err(|error| format!("{error:#}"))
+            refuse_write("The runner change")?;
+            access.with_daemon(|| {
+                let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+                run_runner(&session, node, verb).map_err(|error| format!("{error:#}"))
+            })
         });
         Some((command, task))
     }
@@ -624,6 +772,7 @@ impl Backend {
 
         let access = self.access.clone();
         self.runtime.spawn_blocking(move || {
+            refuse_write("A chat with an agent")?;
             let load = || -> Result<_, Box<dyn std::error::Error>> {
                 let id = context.key.parse()?;
                 let (_opening, session) = access.open()?;
@@ -675,6 +824,7 @@ impl Backend {
 
         let access = self.access.clone();
         self.runtime.spawn_blocking(move || {
+            refuse_write("A chat with an agent")?;
             let load = || -> Result<_, Box<dyn std::error::Error>> {
                 let task_id = task.parse()?;
                 let (_opening, session) = access.open()?;
@@ -793,6 +943,7 @@ impl Backend {
     ) -> tokio::task::JoinHandle<Result<Vec<String>, String>> {
         let root = self.access.root.clone();
         self.runtime.spawn_blocking(move || {
+            refuse_write("Saving the self-improvement settings")?;
             tod_core::self_improvement::settings::save(&root, &original, &values)
                 .map_err(|error| format!("{error:#}"))
         })

@@ -1188,6 +1188,7 @@ impl Shell {
                 }
             }))
             .child(div().grow())
+            .children(read_only_badge(self))
             .child({
                 let shell = self.clone();
                 button()
@@ -2032,6 +2033,29 @@ fn bar_button(shell: &Shell, label: impl Into<String>) -> View {
         .reactive_style(move || Styles::new().bg(rgba(shell.tk().secondary)))
         .hover(|style| style.bg(rgba(theme::theme().secondary_hover)))
         .child(text(label.into()).text_size(theme::TEXT_SM))
+}
+
+/// "Read-only" in the title bar of a window started `--read-only` (nothing in it can change the data root).
+fn read_only_badge(shell: &Shell) -> Option<View> {
+    #[cfg(feature = "live")]
+    if crate::live::read_only() {
+        let shell = shell.clone();
+        return Some(
+            text("Read-only")
+                .id("read-only-badge")
+                .accessible_label("Read-only: nothing here changes the data")
+                .text_size(theme::TEXT_XS)
+                .px(6.)
+                .rounded(theme::RADIUS_SM)
+                .reactive_style(move || {
+                    let t = shell.tk();
+                    Styles::new().bg(rgba(t.secondary)).text_color(rgba(t.text_secondary))
+                })
+                .into(),
+        );
+    }
+    let _ = shell;
+    None
 }
 
 /// A toolbar button with no fill until hovered (Zeron's ghost button).

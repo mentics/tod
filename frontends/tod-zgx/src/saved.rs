@@ -105,17 +105,29 @@ pub fn open(backend: &crate::live::Backend, root: &std::path::Path) -> Result<Sa
                 configs.collections.push(shipped);
             }
         }
-        backend.write_saved_now(Op::Seed {
-            collections: configs.collections.iter().map(row_of).collect(),
-            views: views
-                .rows()
-                .into_iter()
-                .map(|(name, layout)| tod_store::saved_views::View { name, layout })
-                .collect(),
-            current: Some(views.current_name().to_string()),
-            at: now(),
-        })?;
-        (stored, rows) = backend.saved_config()?;
+        let seeded_views: Vec<tod_store::saved_views::View> = views
+            .rows()
+            .into_iter()
+            .map(|(name, layout)| tod_store::saved_views::View { name, layout })
+            .collect();
+        let seeded_rows: Vec<_> = configs.collections.iter().map(row_of).collect();
+        if backend.is_read_only() {
+            // Nothing is written: the shipped views and collections are shown for this session only.
+            stored = tod_store::saved_views::Views {
+                views: seeded_views,
+                current: Some(views.current_name().to_string()),
+                seeded: true,
+            };
+            rows = seeded_rows;
+        } else {
+            backend.write_saved_now(Op::Seed {
+                collections: seeded_rows,
+                views: seeded_views,
+                current: Some(views.current_name().to_string()),
+                at: now(),
+            })?;
+            (stored, rows) = backend.saved_config()?;
+        }
     }
     let views = Views::from_rows(
         stored.views.into_iter().map(|view| (view.name, view.layout)).collect(),
