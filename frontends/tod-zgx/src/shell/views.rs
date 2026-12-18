@@ -196,6 +196,17 @@ impl Views {
         self.save()
     }
 
+    /// Replace the current view's layout without saving, for the moments of a
+    /// drag; [`Views::flush`] saves where the drag ends.
+    pub fn update_unsaved(&mut self, layout: Layout) {
+        self.views[self.current].layout = layout;
+    }
+
+    /// Save now: the end of a drag.
+    pub fn flush(&self) -> io::Result<()> {
+        self.save()
+    }
+
     pub fn switch(&mut self, index: usize) -> io::Result<()> {
         if index < self.views.len() && index != self.current {
             self.current = index;

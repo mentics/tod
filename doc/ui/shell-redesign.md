@@ -52,7 +52,7 @@ An inspector or a conversation shows one item. The panel that shows the item cho
 
 ## Windows and overlays
 
-**New Window** starts with one empty slot. **Pop Out Panel** opens a window with the source panel's configuration, leaving the source assignment intact. The new window can be split, edited, and saved like any other window. Window switching follows platform conventions. Whole-session restoration is a separate decision.
+**New Window** starts with one empty slot. **Pop Out Panel** opens a window with the source panel's configuration, leaving the source assignment intact. The new window can be split, edited, and saved like any other window. Window switching follows platform conventions. Today a window other than the first keeps its arrangement only while open (saved views are one set for the app); a toast says so. Whole-session restoration is a separate decision.
 
 The palette, pickers, and confirmations return focus predictably when dismissed. Toasts briefly acknowledge completed actions without taking keyboard focus. Errors that require a response stay visible until acted on or dismissed.
 

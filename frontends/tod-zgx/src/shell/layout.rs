@@ -56,6 +56,9 @@ pub enum Panel {
     Shepherd,
     /// What waits on the user, one brief at a time.
     Blockers,
+    /// The F1 keys dialog kept as a slot: it lists the keys of the panel that
+    /// had focus last (`Shift+F1`).
+    Keys,
 }
 
 impl Panel {
@@ -90,6 +93,7 @@ impl Panel {
                 ("R  P", "A draft: reviewer, priority"),
             ],
             Panel::Lifecycle | Panel::Workflows | Panel::Activity => &[("↑ ↓", "Move")],
+            Panel::Keys => &[],
         }
     }
 
@@ -104,6 +108,7 @@ impl Panel {
             Panel::Activity => "Activity",
             Panel::Shepherd => "Shepherd",
             Panel::Blockers => "Resolve blockers",
+            Panel::Keys => "Keys",
         }
     }
 
@@ -119,6 +124,7 @@ impl Panel {
             Panel::Activity => "clock-circle",
             Panel::Shepherd => "users-group-rounded",
             Panel::Blockers => "inbox",
+            Panel::Keys => "keyboard",
         }
     }
 
@@ -165,6 +171,50 @@ pub struct Layout {
     /// tasks from, by id. Saved and undone with the rest of the layout.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sources: BTreeMap<SlotId, String>,
+    /// The floating inspector over the slots, when one is open. It is not a slot
+    /// of the tree and is never saved or undone: it is closed by Escape.
+    #[serde(skip)]
+    float: Option<Float>,
+    /// The last focused slot that was not a Keys slot, whose keys it lists.
+    #[serde(skip)]
+    last_content: SlotId,
+}
+
+/// A floating inspector (REQ-FOLLOW-01, "when no inspector shows the item").
+#[derive(Clone, PartialEq, Debug)]
+pub struct Float {
+    /// Its own id, never one of a slot in the tree.
+    pub slot: SlotId,
+    /// The one item it shows.
+    pub item: String,
+    /// The slot that had focus when it opened, which gets it back.
+    pub from: SlotId,
+}
+
+/// A divider between the two halves of a split, for drawing and dragging it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Divider {
+    /// The split from the root (false: `a`, true: `b`).
+    pub path: Vec<bool>,
+    pub axis: Axis,
+    /// The whole split's rectangle in the unit square.
+    pub split: Rect,
+    pub ratio: f32,
+}
+
+impl Divider {
+    /// A key that names this divider in the interface.
+    pub fn key(&self) -> String {
+        self.path.iter().map(|b| if *b { 'b' } else { 'a' }).collect()
+    }
+
+    /// The ratio a pointer at `(x, y)` in the unit square asks for.
+    pub fn ratio_at(&self, x: f32, y: f32) -> f32 {
+        match self.axis {
+            Axis::Horizontal => (x - self.split.x) / self.split.w,
+            Axis::Vertical => (y - self.split.y) / self.split.h,
+        }
+    }
 }
 
 /// A slot's place in the unit square.
@@ -198,13 +248,15 @@ impl Layout {
             focus: 0,
             next: 1,
             links: BTreeMap::new(),
+            float: None,
+            last_content: 0,
         }
     }
 
     /// A layout from a tree written as `Node`s, with each slot's panel.
     pub fn from_parts(root: Node, panels: Vec<(SlotId, Option<Panel>)>, focus: SlotId) -> Self {
         let next = panels.iter().map(|(id, _)| id + 1).max().unwrap_or(0);
-        Layout { root, panels: panels.into_iter().collect(), focus, next, links: BTreeMap::new(), sources: BTreeMap::new() }
+        Layout { root, panels: panels.into_iter().collect(), focus, next, links: BTreeMap::new(), sources: BTreeMap::new(), float: None, last_content: 0 }
     }
 
     /// A two-slot layout: collection and conversation.
@@ -256,6 +308,10 @@ impl Layout {
     }
 
     pub fn panel(&self, slot: SlotId) -> Option<&Panel> {
+        if self.float.as_ref().is_some_and(|float| float.slot == slot) {
+            static INSPECTOR: Panel = Panel::Inspector;
+            return Some(&INSPECTOR);
+        }
         self.panels.get(&slot)?.as_ref()
     }
 
@@ -268,7 +324,11 @@ impl Layout {
     }
 
     pub fn set_focus(&mut self, slot: SlotId) -> bool {
-        if self.panels.contains_key(&slot) && self.focus != slot {
+        let open = self.panels.contains_key(&slot) || self.float.as_ref().is_some_and(|float| float.slot == slot);
+        if open && self.focus != slot {
+            if self.panel(self.focus) != Some(&Panel::Keys) {
+                self.last_content = self.focus;
+            }
             self.focus = slot;
             true
         } else {
@@ -322,6 +382,9 @@ impl Layout {
 
     /// What `slot` follows.
     pub fn follow(&self, slot: SlotId) -> Follow {
+        if let Some(float) = self.float.as_ref().filter(|float| float.slot == slot) {
+            return Follow::Item(float.item.clone());
+        }
         self.links.get(&slot).cloned().unwrap_or(Follow::Any)
     }
 
@@ -499,6 +562,159 @@ impl Layout {
         has_edge(&self.root, self.focus, dir)
     }
 
+    /// The slot whose keys a Keys slot lists: the focused one, or while a Keys
+    /// slot has focus the one that had it before.
+    pub fn content_focus(&self) -> SlotId {
+        if self.panel(self.focus) != Some(&Panel::Keys) {
+            return self.focus;
+        }
+        let usable = |slot: &SlotId| self.panels.contains_key(slot) && self.panel(*slot) != Some(&Panel::Keys);
+        if usable(&self.last_content) {
+            self.last_content
+        } else {
+            self.slots().find(usable).unwrap_or(self.focus)
+        }
+    }
+
+    /// The first slot that holds the Keys panel.
+    pub fn keys_slot(&self) -> Option<SlotId> {
+        self.slots().find(|slot| self.panel(*slot) == Some(&Panel::Keys))
+    }
+
+    /// Keep the keys dialog in a slot (Shift+F1), or close that slot. The new
+    /// slot goes at the right edge of the window and focus stays where it was.
+    /// A Keys slot that is the window's only one is emptied instead of removed.
+    pub fn toggle_keys(&mut self) -> bool {
+        if let Some(slot) = self.keys_slot() {
+            if self.panels.len() < 2 {
+                self.panels.insert(slot, None);
+                return true;
+            }
+            let focus = self.focus;
+            let was_focused = focus == slot;
+            self.focus = slot;
+            self.remove_focused();
+            if !was_focused && self.panels.contains_key(&focus) {
+                self.focus = focus;
+            }
+            return true;
+        }
+        let new = self.next;
+        self.next += 1;
+        let old = std::mem::replace(&mut self.root, Node::Slot(new));
+        self.root = Node::Split { axis: Axis::Horizontal, ratio: 0.82, a: Box::new(old), b: Box::new(Node::Slot(new)) };
+        self.panels.insert(new, Some(Panel::Keys));
+        true
+    }
+
+    /// The slot's rectangle, the floating inspector's included.
+    pub fn rect(&self, slot: SlotId) -> Option<Rect> {
+        if self.float.as_ref().is_some_and(|float| float.slot == slot) {
+            return Some(Rect { x: 0.17, y: 0.07, w: 0.66, h: 0.84 });
+        }
+        self.rects().get(&slot).copied()
+    }
+
+    pub fn float(&self) -> Option<&Float> {
+        self.float.as_ref()
+    }
+
+    /// Open the floating inspector on `item` and give it focus. An open one
+    /// is reused, so its state stays. Returns its slot id.
+    pub fn open_float(&mut self, item: impl Into<String>) -> SlotId {
+        let item = item.into();
+        if let Some(float) = &mut self.float {
+            float.item = item;
+            let slot = float.slot;
+            self.set_focus(slot);
+            return slot;
+        }
+        let slot = self.next;
+        self.next += 1;
+        let from = self.focus;
+        self.float = Some(Float { slot, item, from });
+        self.set_focus(slot);
+        slot
+    }
+
+    /// Close the floating inspector; focus goes back to the slot it came from.
+    pub fn close_float(&mut self) -> bool {
+        let Some(float) = self.float.take() else { return false };
+        if self.focus == float.slot {
+            self.focus = if self.panels.contains_key(&float.from) {
+                float.from
+            } else {
+                first_slot(&self.root).expect("a layout has a slot")
+            };
+        }
+        true
+    }
+
+    /// Whether the floating inspector has focus.
+    pub fn float_focused(&self) -> bool {
+        self.float.as_ref().is_some_and(|float| float.slot == self.focus)
+    }
+
+    /// This layout as it is saved and undone: with no floating inspector.
+    pub fn without_float(&self) -> Layout {
+        let mut layout = self.clone();
+        layout.close_float();
+        layout
+    }
+
+    /// The inspector an "open" from `from` lands in: one that follows `from`,
+    /// else one that follows any panel (a detail target). `None`: no inspector
+    /// is bound to it, so the item opens in a floating one.
+    pub fn detail_target(&self, from: SlotId) -> Option<SlotId> {
+        let inspectors: Vec<SlotId> = self.slots().filter(|s| self.panel(*s) == Some(&Panel::Inspector)).collect();
+        inspectors
+            .iter()
+            .find(|s| self.follow(**s) == Follow::Slot(from))
+            .or_else(|| inspectors.iter().find(|s| self.follow(**s) == Follow::Any))
+            .copied()
+    }
+
+    /// A one-slot layout holding `slot`'s panel with its configuration (its
+    /// source, an item it is held on), for Pop Out Panel. A link to another
+    /// slot cannot cross windows, so it becomes any panel.
+    pub fn popped_out(&self, slot: SlotId) -> Option<Layout> {
+        let panel = self.panel(slot)?.clone();
+        let mut out = Layout::empty();
+        out.set_panel(0, Some(panel));
+        if let Some(source) = self.source(slot) {
+            out.set_source(0, source);
+        }
+        if let Follow::Item(item) = self.follow(slot) {
+            out.set_follow(0, Follow::Item(item));
+        }
+        Some(out)
+    }
+
+    /// Every divider, outermost first, in the unit square.
+    pub fn dividers(&self) -> Vec<Divider> {
+        let mut out = Vec::new();
+        collect_dividers(&self.root, Rect { x: 0., y: 0., w: 1., h: 1. }, &mut Vec::new(), &mut out);
+        out
+    }
+
+    /// Extend the focused slot across its neighbour on `dir`'s side; the
+    /// neighbour moves beside the rest of the slot's old column (or row).
+    /// False when there is nothing to span.
+    pub fn span(&mut self, dir: Dir) -> bool {
+        match spanned(&self.root, self.focus, dir) {
+            Some(root) => {
+                self.root = root;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether [`Layout::span`] would do anything.
+    pub fn can_span(&self, dir: Dir) -> bool {
+        spanned(&self.root, self.focus, dir).is_some()
+    }
+
     /// Set a split's ratio by dragging its divider. `path` names the split from
     /// the root (false: `a`, true: `b`).
     pub fn set_ratio(&mut self, path: &[bool], ratio: f32) -> bool {
@@ -633,6 +849,106 @@ fn push(node: &mut Node, slot: SlotId, dir: Dir, step: f32) -> Option<bool> {
     }
     *ratio = target;
     Some(true)
+}
+
+fn collect_dividers(node: &Node, rect: Rect, path: &mut Vec<bool>, out: &mut Vec<Divider>) {
+    let Node::Split { axis, ratio, a, b } = node else { return };
+    out.push(Divider { path: path.clone(), axis: *axis, split: rect, ratio: *ratio });
+    let (ra, rb) = match axis {
+        Axis::Horizontal => (
+            Rect { w: rect.w * ratio, ..rect },
+            Rect { x: rect.x + rect.w * ratio, w: rect.w * (1. - ratio), ..rect },
+        ),
+        Axis::Vertical => (
+            Rect { h: rect.h * ratio, ..rect },
+            Rect { y: rect.y + rect.h * ratio, h: rect.h * (1. - ratio), ..rect },
+        ),
+    };
+    path.push(false);
+    collect_dividers(a, ra, path, out);
+    path.pop();
+    path.push(true);
+    collect_dividers(b, rb, path, out);
+    path.pop();
+}
+
+/// A run of same-axis splits flattened: each part with its share of the whole.
+fn run(node: &Node, axis: Axis) -> Vec<(Node, f32)> {
+    match node {
+        Node::Split { axis: own, ratio, a, b } if *own == axis => {
+            let mut parts: Vec<(Node, f32)> = run(a, axis).into_iter().map(|(n, w)| (n, w * ratio)).collect();
+            parts.extend(run(b, axis).into_iter().map(|(n, w)| (n, w * (1. - ratio))));
+            parts
+        }
+        other => vec![(other.clone(), 1.)],
+    }
+}
+
+fn weight(parts: &[(Node, f32)]) -> f32 {
+    parts.iter().map(|(_, w)| w).sum()
+}
+
+fn unrun(parts: &[(Node, f32)], axis: Axis) -> Node {
+    match parts {
+        [(node, _)] => node.clone(),
+        [(first, w), rest @ ..] => Node::Split {
+            axis,
+            ratio: w / (w + weight(rest)),
+            a: Box::new(first.clone()),
+            b: Box::new(unrun(rest, axis)),
+        },
+        [] => unreachable!("a run has a part"),
+    }
+}
+
+/// The tree after `slot` spans across its neighbour on `dir`'s side, working
+/// on runs of same-direction splits so it crosses one neighbour at a time.
+fn spanned(root: &Node, slot: SlotId, dir: Dir) -> Option<Node> {
+    let ax = dir.axis();
+    let cross = match ax {
+        Axis::Horizontal => Axis::Vertical,
+        Axis::Vertical => Axis::Horizontal,
+    };
+    let mut stop = false;
+    let out = span_in(root, slot, ax, cross, dir.forward(), &mut stop);
+    if stop { None } else { out }
+}
+
+fn span_in(node: &Node, slot: SlotId, ax: Axis, cross: Axis, forward: bool, stop: &mut bool) -> Option<Node> {
+    let Node::Split { axis, .. } = node else { return None };
+    let mut parts = run(node, *axis);
+    let i = parts.iter().position(|(n, _)| contains(n, slot))?;
+    let inner = span_in(&parts[i].0, slot, ax, cross, forward, stop);
+    if *stop {
+        return None;
+    }
+    if let Some(inner) = inner {
+        parts[i].0 = inner;
+        return Some(unrun(&parts, *axis));
+    }
+    let j = if forward { i + 1 } else { i.checked_sub(1)? };
+    if *axis != ax || j >= parts.len() {
+        return None;
+    }
+    if !matches!(&parts[i].0, Node::Split { axis, .. } if *axis == cross) {
+        *stop = true;
+        return None;
+    }
+    let mut rows = run(&parts[i].0, cross);
+    let k = rows.iter().position(|(n, _)| contains(n, slot))?;
+    let up = k > 0 && (k + 1 == rows.len() || weight(&rows[..k]) >= weight(&rows[k + 1..]));
+    let group: Vec<(Node, f32)> = if up { rows[..k].to_vec() } else { rows[k + 1..].to_vec() };
+    let mine = (unrun(&group, cross), parts[i].1);
+    let neighbour = parts[j].clone();
+    let pair = (unrun(&if forward { [mine, neighbour] } else { [neighbour, mine] }, ax), weight(&group));
+    rows = if up {
+        std::iter::once(pair).chain(rows[k..].iter().cloned()).collect()
+    } else {
+        rows[..=k].iter().cloned().chain(std::iter::once(pair)).collect()
+    };
+    let merged = (unrun(&rows, cross), parts[i].1 + parts[j].1);
+    parts.splice(i.min(j)..=i.max(j), [merged]);
+    Some(unrun(&parts, ax))
 }
 
 /// An action of the user's outside the layout (a skip, a Shepherd change),
@@ -964,5 +1280,171 @@ mod tests {
         let layout = Layout::pair("design");
         let text = serde_json::to_string(&layout).unwrap();
         assert_eq!(serde_json::from_str::<Layout>(&text).unwrap(), layout);
+    }
+
+    fn h(a: Node, b: Node) -> Node {
+        Node::Split { axis: Axis::Horizontal, ratio: 0.5, a: Box::new(a), b: Box::new(b) }
+    }
+    fn v(a: Node, b: Node) -> Node {
+        Node::Split { axis: Axis::Vertical, ratio: 0.5, a: Box::new(a), b: Box::new(b) }
+    }
+    fn plain(root: Node, n: u32, focus: SlotId) -> Layout {
+        Layout::from_parts(root, (0..n).map(|i| (i, Some(Panel::Inspector))).collect(), focus)
+    }
+
+    #[test]
+    fn a_slot_below_a_column_spans_right_to_run_below_both() {
+        // A over C on the left, B on the right: C spans right.
+        let mut layout = plain(h(v(Node::Slot(0), Node::Slot(2)), Node::Slot(1)), 3, 2);
+        assert!(layout.can_span(Dir::Right));
+        assert!(layout.span(Dir::Right));
+        assert_eq!(layout.root(), &v(h(Node::Slot(0), Node::Slot(1)), Node::Slot(2)));
+        let rects = layout.rects();
+        assert_eq!(rects[&2], Rect { x: 0., y: 0.5, w: 1., h: 0.5 });
+        assert_eq!(rects[&0], Rect { x: 0., y: 0., w: 0.5, h: 0.5 });
+    }
+
+    #[test]
+    fn the_neighbour_moves_beside_the_rest_of_the_old_column() {
+        // Slot 0 spans down over 2: 1 stays on top beside it, 2 moves under.
+        let mut layout = plain(v(h(Node::Slot(0), Node::Slot(1)), Node::Slot(2)), 3, 0);
+        assert!(layout.span(Dir::Down));
+        assert_eq!(layout.root(), &h(Node::Slot(0), v(Node::Slot(1), Node::Slot(2))));
+    }
+
+    #[test]
+    fn span_is_offered_only_where_it_is_possible() {
+        let mut layout = plain(h(Node::Slot(0), Node::Slot(1)), 2, 0);
+        // A plain pair: spanning right would swallow the neighbour's whole column.
+        assert!(!layout.can_span(Dir::Left));
+        assert!(!layout.can_span(Dir::Up));
+        assert!(!layout.span(Dir::Right), "the neighbour is a single slot, with nothing beside it");
+        assert_eq!(layout.root(), &h(Node::Slot(0), Node::Slot(1)));
+    }
+
+    #[test]
+    fn span_keeps_every_slot_and_panel() {
+        let mut layout = plain(h(v(Node::Slot(0), Node::Slot(2)), v(Node::Slot(1), Node::Slot(3))), 4, 2);
+        let before: Vec<_> = layout.slots().collect();
+        assert!(layout.span(Dir::Right));
+        assert_eq!(layout.slots().collect::<Vec<_>>(), before);
+        assert_eq!(layout.rects().len(), 4);
+        assert_eq!(layout.focus(), 2);
+        let rects = layout.rects();
+        assert!((rects[&2].w - 1.).abs() < 1e-4, "slot 2 now runs across the window");
+        let area: f32 = rects.values().map(|r| r.w * r.h).sum();
+        assert!((area - 1.).abs() < 1e-4, "the slots still tile the window");
+    }
+
+    #[test]
+    fn a_span_is_one_undo_step() {
+        let mut layout = plain(h(v(Node::Slot(0), Node::Slot(2)), Node::Slot(1)), 3, 2);
+        let mut history = History::new();
+        let before = layout.clone();
+        assert!(layout.span(Dir::Right));
+        history.record(before.clone());
+        match history.undo(&layout) {
+            Some(Undone::Layout(back)) => assert_eq!(back, before),
+            other => panic!("expected a layout, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dividers_name_every_split_and_turn_a_pointer_into_a_ratio() {
+        let layout = plain(h(Node::Slot(0), v(Node::Slot(1), Node::Slot(2))), 3, 0);
+        let dividers = layout.dividers();
+        assert_eq!(dividers.len(), 2);
+        assert_eq!(dividers[0].key(), "");
+        assert_eq!(dividers[1].key(), "b");
+        assert_eq!(dividers[1].split, Rect { x: 0.5, y: 0., w: 0.5, h: 1. });
+        // Three quarters of the way down the right column.
+        assert!((dividers[1].ratio_at(0.7, 0.75) - 0.75).abs() < 1e-4);
+        let mut layout = layout;
+        assert!(layout.set_ratio(&[true], dividers[1].ratio_at(0.7, 0.25)));
+        assert!((layout.rects()[&1].h - 0.25).abs() < 1e-4);
+        assert!(!layout.set_ratio(&[true, true], 0.5), "a slot has no divider");
+    }
+
+    #[test]
+    fn a_floating_inspector_is_not_a_slot_and_is_never_saved_or_undone() {
+        let mut layout = four();
+        let slot = layout.open_float("task-1");
+        assert!(!layout.slots().any(|s| s == slot), "it is not in the tree");
+        assert_eq!(layout.panel(slot), Some(&Panel::Inspector));
+        assert_eq!(layout.follow(slot), Follow::Item("task-1".into()));
+        assert!(layout.rect(slot).is_some());
+        assert_eq!(layout.focus(), slot);
+        assert!(layout.float_focused());
+        assert_eq!(layout.open_float("task-2"), slot, "an open one is reused");
+        assert_eq!(layout.follow(slot), Follow::Item("task-2".into()));
+        let back = serde_json::from_str::<Layout>(&serde_json::to_string(&layout).unwrap()).unwrap();
+        assert_eq!(back.float(), None);
+        assert!(layout.close_float());
+        assert_eq!(layout.focus(), 0, "focus returns to where it was");
+        assert!(!layout.close_float());
+        assert_eq!(layout.without_float(), layout);
+    }
+
+    #[test]
+    fn a_detail_target_is_the_inspector_that_follows_the_source() {
+        let mut layout = four();
+        assert_eq!(layout.detail_target(0), Some(1), "the first inspector following any panel");
+        layout.set_follow(1, Follow::Slot(2));
+        layout.set_follow(3, Follow::Slot(0));
+        assert_eq!(layout.detail_target(0), Some(3));
+        assert_eq!(layout.detail_target(2), Some(1));
+        layout.set_follow(3, Follow::Item("x".into()));
+        assert_eq!(layout.detail_target(0), None, "none is bound to it: the item floats");
+    }
+
+    #[test]
+    fn keys_are_kept_in_a_slot_and_list_the_slot_focused_before() {
+        let mut layout = four();
+        layout.set_focus(2);
+        assert!(layout.toggle_keys());
+        let keys = layout.keys_slot().expect("a Keys slot");
+        assert_eq!(layout.focus(), 2, "focus stays");
+        assert_eq!(layout.content_focus(), 2);
+        layout.set_focus(keys);
+        assert_eq!(layout.content_focus(), 2, "the Keys slot lists the keys of the slot focus left");
+        layout.set_focus(0);
+        assert_eq!(layout.content_focus(), 0);
+        assert!(layout.toggle_keys());
+        assert_eq!(layout.keys_slot(), None);
+        assert_eq!(layout.len(), 4);
+        assert_eq!(layout.focus(), 0);
+    }
+
+    #[test]
+    fn a_lone_keys_slot_is_emptied() {
+        let mut layout = Layout::empty();
+        layout.toggle_keys();
+        assert_eq!(layout.len(), 2);
+        let keys = layout.keys_slot().unwrap();
+        layout.set_focus(keys);
+        assert!(layout.toggle_keys());
+        assert_eq!(layout.len(), 1);
+    }
+
+    #[test]
+    fn a_conversation_can_follow_a_panel_and_an_item() {
+        let mut layout = Layout::pair("a");
+        assert!(layout.set_follow(1, Follow::Slot(0)));
+        assert_eq!(layout.follow(1), Follow::Slot(0));
+        assert!(layout.set_follow(1, Follow::Item("x".into())));
+        assert!(!layout.set_follow(0, Follow::Any), "a collection has no pin");
+    }
+
+    #[test]
+    fn pop_out_copies_the_panel_with_its_configuration() {
+        let mut layout = four();
+        layout.set_follow(1, Follow::Item("kept".into()));
+        layout.set_follow(3, Follow::Slot(2));
+        let out = layout.popped_out(1).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out.panel(0), Some(&Panel::Inspector));
+        assert_eq!(out.follow(0), Follow::Item("kept".into()));
+        assert_eq!(layout.popped_out(3).unwrap().follow(0), Follow::Any, "a link to a slot cannot cross windows");
+        assert_eq!(layout.panel(1), Some(&Panel::Inspector), "the source keeps its panel");
     }
 }

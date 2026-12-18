@@ -67,9 +67,16 @@ swapped for another; if the followed slot is removed or no longer holds a panel
 that can be followed, the inspector goes back to any panel and a toast says so.
 Links are saved with the view and undone with it. The rules are plain data with
 tests in `shell/layout.rs` (`Follow`, loops, repair) and `shell/selection.rs`
-(what each slot shows). The conversation's pin is not built: it does not follow
-panels yet, and ⌘⌥P there says so. Neither is the floating inspector for an item
-no inspector shows.
+(what each slot shows). The conversation has the same pin: it opens the chat of
+the item it shows as that changes (`App::follow_chat`; an item with no record
+keeps the chat open, and a turn in progress is never switched). Not built: "a
+conversation with an unsent message stays on its item", because the composer's
+draft lives in the Luau chat panel and is not exposed to Rust. A pin that
+follows a panel shows its name beside the pin when the slot is wide enough;
+pointing at it outlines that panel. **Enter** on an item (`Shell::show_item`)
+focuses the inspector that shows it, else the one that follows the source (the
+detail target, `Layout::detail_target`), else opens a **floating inspector**
+over the window (not saved or undone; Esc or its close button closes it).
 
 **Shepherd** (Set Panel › Shepherd; REQ-SHEPHERD-01, `collection/shepherd.rs`)
 shows what `tod-agentd`'s Shepherd (`tod_core::shepherd`) holds, by group, read
@@ -110,7 +117,16 @@ source the same way, or "Every stalled task"; `tod-agentd` honours it.
 each have an inspector following the panel. **Layout › Resize Slot…** grows or
 shrinks the focused slot at each edge that has a divider. The status bar counts tasks that need you and
 tasks being shepherded; each count opens its panel. F1 shows the keys of the
-focused panel plus the Anywhere keys (Esc closes it; ⇧F1's slot is not built).
+focused panel plus the Anywhere keys (Esc closes it). **⇧F1**, or the dialog's
+**Keep in a slot**, keeps it as a **Keys** slot at the right edge that lists the
+keys of the panel focused last (again, or its close button, removes it).
+**Layout** also has **Span Right/Left/Up/Down** (offered only where possible;
+`Layout::span`, one undo step), dividers you drag with the mouse (one undo step
+per drag, saved when it ends), **New Window** and **Pop Out Panel**. Another
+window has its own arrangement that is not saved (the views store replaces all
+views at once, so two windows would overwrite each other); it says so in a toast,
+reads its own copy of the collections and has its own chat state under
+`zgx-chats/windows/`.
 Settings has the ⌘⌥P shortcut (**What a panel follows**): Change, then press the
 new keys. Rows show a status icon beside the status word; **Stalled** is ◌!.
 
