@@ -3176,14 +3176,17 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact
                         button()
                             .id(slot.id(&format!("decision-{id}-option-{}", index + 1)))
                             .accessible_label(format!("{} {}", index + 1, option))
-                            .h(crate::theme::CONTROL_HEIGHT_SM + 4.)
+                            .min_h(crate::theme::CONTROL_HEIGHT_SM + 4.)
                             .px(10.)
+                            .py(4.)
                             .rounded(crate::theme::RADIUS_MD)
                             .items_center()
                             .bg(if primary { tok::TEXT_PRIMARY } else { tok::BUTTON_BG })
                             .hover(move |style| style.bg(if primary { tok::TEXT_SECONDARY } else { tok::BUTTON_HOVER }))
                             .child(
                                 text(option.to_string())
+                                    .text_wrap(true)
+                                    .min_w(0.)
                                     .text_size(crate::theme::TEXT_SM)
                                     .font_weight(500)
                                     .text_color(if primary { tok::SURFACE_SUNKEN } else { tok::TEXT_PRIMARY }),
@@ -3218,8 +3221,15 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact
                     let effect = found.brief.effects.get(index).cloned().flatten();
                     let mut name = row()
                         .gap(8.)
-                        .items_center()
-                        .child(text(option.to_string()).text_size(crate::theme::TEXT_SM).font_weight(500));
+                        .items_start()
+                        .min_w(0.)
+                        .child(
+                            text(option.to_string())
+                                .text_wrap(true)
+                                .min_w(0.)
+                                .text_size(crate::theme::TEXT_SM)
+                                .font_weight(500),
+                        );
                     if recommended {
                         name = name.child(
                             text("Recommended")

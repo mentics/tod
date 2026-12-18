@@ -570,7 +570,7 @@ impl Blockers {
                                 let asked = decision::for_item(&decisions, &item.id)
                                     .into_iter()
                                     .find(|d| d.is_open() || d.trying)
-                                    .map(|d| d.question.to_string());
+                                    .map(|d| tod_core::collection::title::plain_title(&d.question));
                                 let under = if draft {
                                     "Look it over, then pick a reviewer".to_string()
                                 } else {
