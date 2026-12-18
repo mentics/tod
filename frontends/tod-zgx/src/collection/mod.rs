@@ -1079,7 +1079,7 @@ const TITLE_MIN_WIDTH: f32 = 90.;
 fn column_cell(column: Column, label: impl Into<String>) -> View {
     let width = match column {
         Column::Kind => 116.,
-        Column::Status => 65.,
+        Column::Status => 110.,
         Column::Phase => 100.,
         Column::Cost => 65.,
         Column::Tags => 95.,
@@ -1192,23 +1192,10 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
 
 fn window_keys(
     collection: &Collection,
-    help: &Signal<bool>,
     escape_down: &Cell<bool>,
     event: &mut EventContext,
 ) {
     if event.phase == EventPhase::Bubble {
-        return;
-    }
-    if matches!(
-        event.event,
-        InputEvent::KeyDown {
-            key: Key::Function(1),
-            repeat: false,
-            ..
-        }
-    ) {
-        help.update(|shown| *shown = !*shown);
-        event.prevent_default();
         return;
     }
     let (pressed, key, modifiers, repeat) = match &event.event {
@@ -1818,6 +1805,33 @@ impl Panels {
         self.set_drafts(draft::fixture(self.draft_log.clone()));
     }
 
+    /// The status bar's counts: tasks that need the user, and tasks being
+    /// shepherded, each opening its panel.
+    pub fn status_counts(&self) -> Vec<(String, crate::shell::layout::Panel)> {
+        use crate::shell::layout::Panel;
+        let queue = blockers::queue(&self.saved, &BTreeSet::new(), &BTreeSet::new());
+        let need = queue.waiting.len() + queue.later.len();
+        let mut out = vec![(
+            match need {
+                1 => "1 task needs you".to_string(),
+                n => format!("{n} tasks need you"),
+            },
+            Panel::Blockers,
+        )];
+        if let Some(Ok(board)) = self.shepherd.board.get()
+            && board.enabled
+        {
+            let held = board.tasks.iter().filter(|t| t.group == shepherd::SHEPHERDING).count();
+            out.push((format!("{held} being shepherded"), Panel::Shepherd));
+        }
+        out
+    }
+
+    /// How Enter in the Shepherd brings the inspector that follows it into focus.
+    pub fn set_inspect(&self, inspect: Rc<dyn Fn(crate::shell::layout::SlotId)>) {
+        *self.shepherd.inspect.borrow_mut() = Some(inspect);
+    }
+
     /// Where the panels record the user's actions so ⌘Z undoes them.
     pub fn set_recorder(&self, record: Rc<dyn Fn(crate::shell::layout::Action)>) {
         *self.recorder.borrow_mut() = Some(record);
@@ -1891,6 +1905,11 @@ impl Panels {
         ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
         ui.prepare_frame();
         assert_eq!(ui.input.focused(), view.find(&id("shepherd")), "a click puts the keyboard in the panel");
+        press(ui, Key::ArrowLeft);
+        assert!(view.find(&id(&format!("shepherd-{task}"))).is_none(), "← closes the task's group");
+        assert!(view.find(&id("shepherd-group-up_next")).is_some(), "the closed group keeps its header");
+        press(ui, Key::ArrowRight);
+        assert!(view.find(&id(&format!("shepherd-{task}"))).is_some(), "→ opens it again");
         let status = |p: &Self| p.shepherd.board_now().map(|b| b.status());
         press(ui, ch("p"));
         assert_eq!(status(self), Some("Running"), "P turns it on");
@@ -1924,6 +1943,10 @@ impl Panels {
             assert_eq!(&log[5..], ["Leave(\"{task}\")".replace("{task}", &task), "GiveBack(\"{task}\")".replace("{task}", &task)], "{log:?}");
             assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::UP_NEXT, "undone twice");
         }
+        self.shepherd.act(shepherd::Act::Triage(false));
+        assert!(!self.shepherd.board_now().unwrap().triage, "an agent no longer tries first");
+        self.shepherd.act(shepherd::Act::Triage(true));
+        assert!(self.shepherd.board_now().unwrap().triage);
         *self.shepherd_fixture.borrow_mut() = shepherd::Board::default();
         self.shepherd_log.borrow_mut().clear();
         self.shepherd.reload();
@@ -2334,7 +2357,6 @@ impl Panels {
         let pane = self.pane(Slot(slot));
         let active = self.active.clone();
         let help_button = self.help.clone();
-        let help_key = self.help.clone();
         let show_help = self.help.clone();
         let shortcuts = pane.clone();
         let escape_down = Cell::new(false);
@@ -2345,10 +2367,10 @@ impl Panels {
             if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::Focus) {
                 active.set(Some(Slot(slot)));
             }
-            window_keys(&shortcuts, &help_key, &escape_down, event);
+            window_keys(&shortcuts, &escape_down, event);
         })
         .child(row().child(div().grow()).child(
-            control("Keyboard  F1").on_click(move || { help_button.update(|shown| *shown = !*shown); })
+            control("Keyboard").on_click(move || { help_button.update(|shown| *shown = !*shown); })
         ))
         .child(switch_or_none(move || show_help.get(), |show, _| show.then(||
             text("↑ ↓ Browse  ·  ← Parent or collapse  ·  → Expand  ·  Shift+↑ ↓ Mark range  ·  Page Up/Down Page  ·  Enter Select  ·  / Config")
@@ -2375,7 +2397,7 @@ impl Panels {
 fn smoke_test(
     ui: &mut zgx::widgets::Ui,
     collections: &[Collection; 2],
-    help: &Signal<bool>,
+    _help: &Signal<bool>,
     view: &ViewHandle,
 ) {
     let [collection, other] = collections;
@@ -2530,8 +2552,14 @@ fn smoke_test(
     assert_eq!(labels(collection, Stage::Field), ["Sort by"]);
     press(ui, Key::ArrowDown, false);
     assert_eq!(collection.choice.get(), Some(0));
+    let before = ui.input.focused();
     press(ui, Key::Function(1), false);
-    assert!(help.get());
+    assert!(view.find("keys-reference").is_some(), "F1 shows the keys");
+    assert_eq!(ui.input.focused(), before, "the keys take no focus");
+    press(ui, Key::Escape, false);
+    assert!(view.find("keys-reference").is_none(), "Esc closes them");
+    assert_eq!(ui.input.focused(), before, "closing them leaves focus where it was");
+    assert_eq!(collection.choice.get(), Some(0), "the choice is still open");
     press(ui, Key::Escape, false);
     assert_eq!(ui.input.focused(), Some(strip));
     assert!(collection.panel.with(|panel| panel.edit.is_none()));

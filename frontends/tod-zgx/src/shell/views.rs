@@ -19,6 +19,10 @@ pub struct SavedView {
 pub struct Views {
     views: Vec<SavedView>,
     current: usize,
+    /// Starter views already offered: each is added once, so one the user
+    /// deleted is not put back.
+    #[serde(default)]
+    offered: Vec<String>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -41,7 +45,29 @@ impl std::fmt::Display for NameError {
 impl Views {
     /// A store holding only `starter`, named "Default".
     pub fn new(starter: Layout) -> Self {
-        Views { views: vec![SavedView { name: "Default".into(), layout: starter }], current: 0, path: None }
+        Views {
+            views: vec![SavedView { name: "Default".into(), layout: starter }],
+            current: 0,
+            offered: Vec::new(),
+            path: None,
+        }
+    }
+
+    /// Add each of `starters` the store has not offered yet, after its own
+    /// views. Saved when anything was added.
+    pub fn offer(&mut self, starters: Vec<SavedView>) -> io::Result<()> {
+        let mut added = false;
+        for starter in starters {
+            if self.offered.contains(&starter.name) {
+                continue;
+            }
+            self.offered.push(starter.name.clone());
+            if !self.views.iter().any(|view| view.name == starter.name) {
+                self.views.push(starter);
+            }
+            added = true;
+        }
+        if added { self.save() } else { Ok(()) }
     }
 
     /// Load `path` or, when it does not exist yet, start from `starter`. A file that
@@ -152,6 +178,19 @@ mod tests {
 
     fn store() -> Views {
         Views::new(Layout::starter("design"))
+    }
+
+    #[test]
+    fn a_starter_view_is_offered_once() {
+        let mut views = Views::new(Layout::pair("design"));
+        let starter = || vec![SavedView { name: "Shepherding".into(), layout: Layout::empty() }];
+        views.offer(starter()).unwrap();
+        assert_eq!(views.len(), 2);
+        views.offer(starter()).unwrap();
+        assert_eq!(views.len(), 2, "offered once");
+        views.views.pop();
+        views.offer(starter()).unwrap();
+        assert_eq!(views.len(), 1, "a deleted starter view is not put back");
     }
 
     #[test]

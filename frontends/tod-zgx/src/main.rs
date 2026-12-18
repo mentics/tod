@@ -1682,7 +1682,7 @@ fn mount(
             0,
         )
     };
-    let views = match &views_path {
+    let mut views = match &views_path {
         Some(path) => shell::views::Views::open(path, starter)
             .unwrap_or_else(|error| {
                 app.error.set(format!("Could not open saved views. {error}"));
@@ -1690,6 +1690,19 @@ fn mount(
             }),
         None => shell::views::Views::new(starter),
     };
+    // The two supervision views (`doc/redesign/supervision.md`), each offered once.
+    if views_path.is_some() && has_inspector {
+        let followed = |name: &str, panel| shell::views::SavedView {
+            name: name.into(),
+            layout: shell::layout::Layout::followed(panel),
+        };
+        if let Err(error) = views.offer(vec![
+            followed("Resolve blockers", shell::layout::Panel::Blockers),
+            followed("Shepherding", shell::layout::Panel::Shepherd),
+        ]) {
+            app.error.set(format!("Could not save the starter views. {error}"));
+        }
+    }
     let appearance_path = views_path.as_ref().map(|path| path.with_file_name("zgx-appearance.json"));
     let (appearance, appearance_path) = match appearance_path {
         Some(path) => match appearance::Appearance::load(&path) {
@@ -1714,6 +1727,10 @@ fn mount(
         shell.add_settings_section(Rc::new(move || settings.shepherd_settings()));
         let record = shell.clone();
         panels.set_recorder(Rc::new(move |action| record.record_action(action)));
+        let counts = panels.clone();
+        shell.set_status(Rc::new(move || counts.status_counts()));
+        let inspect = shell.clone();
+        panels.set_inspect(Rc::new(move |slot| inspect.focus_follower(slot)));
     }
     app.attach_shell(&shell, cx);
     let open_search = app.clone();
@@ -2186,6 +2203,20 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     ui.dispatch(InputEvent::PointerUp { x, y, button });
     ui.prepare_frame();
     assert_eq!(raised(ui), dark);
+    {
+        // Settings › What a panel follows: Change, then the new keys.
+        let shell = app.shell.borrow().clone().expect("shell attached");
+        let alt = Modifiers { alt: true, ..primary };
+        shell.start_recording();
+        ui.prepare_frame();
+        press(ui, Key::Character("l".into()), alt);
+        assert!(view.find("follow-key-error").is_some(), "a shortcut the window already uses is refused");
+        press(ui, Key::Character("f".into()), alt);
+        assert_eq!(shell.state.with_untracked(|s| s.appearance.follow_key.key), 'f');
+        shell.start_recording();
+        press(ui, Key::Character("p".into()), alt);
+        assert_eq!(shell.state.with_untracked(|s| s.appearance.follow_key.key), 'p', "set back to ⌘⌥P");
+    }
     press(ui, Key::Escape, ordinary);
     assert!(view.find("theme-light").is_none(), "Escape closes Settings");
 
@@ -2204,6 +2235,17 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         ui.prepare_frame();
         app.collections.as_ref().unwrap().smoke_shepherd(ui, view, 4);
         shell.change(|layout| layout.set_panel(4, Some(Panel::Inspector)));
+        ui.prepare_frame();
+        // The status bar's count opens Resolve blockers.
+        let count = view.find("status-count-0").expect("the status bar counts what needs you");
+        let bounds = ui.scene.borrow().visible_bounds(count).expect("the count is on screen");
+        let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+        ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+        ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+        ui.prepare_frame();
+        let layout = shell.layout();
+        assert_eq!(layout.panel(layout.focus()), Some(&Panel::Blockers), "the count opens Resolve blockers");
+        shell.undo();
         ui.prepare_frame();
     }
     follow_smoke_test(ui, app, view, primary);

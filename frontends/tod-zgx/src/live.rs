@@ -322,7 +322,14 @@ impl Backend {
                     ))
                 })
                 .map_err(|e| fail(format!("{e:#}")))?;
+            let triage = tod_store::settings::TodSettings::load_from_path(
+                &tod_store::paths::TodPaths::at(&access.root).settings_path(),
+            )
+            .map_err(|e| format!("Could not read tod's settings. {e:#}"))?
+            .lifecycle
+            .triage;
             Ok(crate::collection::shepherd::Board {
+                triage,
                 enabled: state.enabled,
                 paused: state.paused,
                 slots: state.slots,
@@ -360,6 +367,13 @@ impl Backend {
         let access = self.access.clone();
         self.runtime.spawn_blocking(move || {
             let fail = |error: String| format!("The Shepherd refused. {error}");
+            if let Act::Triage(on) = act {
+                let path = tod_store::paths::TodPaths::at(&access.root).settings_path();
+                let mut settings = tod_store::settings::TodSettings::load_from_path(&path)
+                    .map_err(|e| format!("Could not read tod's settings. {e:#}"))?;
+                settings.lifecycle.triage = on;
+                return settings.save_to_path(&path).map_err(|e| format!("Could not save tod's settings. {e:#}"));
+            }
             let at = chrono::Utc::now().timestamp_millis();
             let node = |id: &str| id.parse::<uuid::Uuid>().map_err(|e| fail(e.to_string()));
             let op = match &act {
@@ -368,6 +382,7 @@ impl Backend {
                 Act::Next(id) => Op::DoNext { node: node(id)?, at },
                 Act::NotNext(id) => Op::NotNext { node: node(id)?, at },
                 Act::Limits(slots, day_limit_usd) => Op::Limits { slots: *slots, day_limit_usd: *day_limit_usd, at },
+                Act::Triage(_) => unreachable!("handled above"),
                 Act::Leave(id) => Op::Leave { node: node(id)?, at },
                 Act::GiveBack(id) => Op::GiveBack { node: node(id)?, at },
             };

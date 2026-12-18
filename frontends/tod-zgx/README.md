@@ -71,8 +71,11 @@ no inspector shows.
 shows what `tod-agentd`'s Shepherd (`tod_core::shepherd`) holds, by group, read
 from `tod_store::shepherd` on every data change. **P** turns it on, then pauses
 and resumes it; **F** puts a task Up next first; **L** leaves a task to you or
-gives a left one back; ↑/↓ move, and the task under the cursor is the selected
-one. Settings › Shepherding turns it on and off.
+gives a left one back; ←/→ close or open a group; Enter focuses the inspector
+that follows the panel (or adds one); ↑/↓ move, and the task under the cursor is
+the selected one. It shows the run's totals and **Fixes to tod**. ⌘Z undoes the
+user's actions. Settings › Shepherding turns it on and off and sets its limits
+and **Let an agent try first** (tod's `lifecycle.triage`).
 
 **Resolve blockers** (Set Panel › Resolve blockers; REQ-BLOCKERS-01,
 `collection/blockers.rs`) queues the collection's tasks that wait on the user:
@@ -87,10 +90,22 @@ the same rule. On a ready draft (`collection/draft.rs`, read off the UI thread t
 suggestions first) and the repository's priority labels, **1** marks it ready
 (`pr_actions::update`: opens it, asks the reviewer, sets the label; noted in
 Activity; can't be undone), and **2** writes a note that Enter sends back to
-implementation as the user's own move. Not built yet: choosing the source
-collection in the title bar (the one saved collection is used), briefs and
-diagrams, "An agent is trying first", free-text
-answers, and undoing an answer or a skip.
+implementation as the user's own move. Enter on a decision writes an answer in
+the user's own words. Requests triage still handles show under **An agent is
+trying first**. The brief (`tod_core::blocker_brief`, no model) shows who asked,
+what each option changes and the one recommended, what was found and the
+requirements; a draft's says why it is ready and any warnings. ⌘Z undoes a skip.
+Not built yet: choosing the source collection in the title bar (the one saved
+collection is used), diagrams, a draft's "what changed", and undoing an answer
+(it has reached the agent).
+
+**Shell extras.** A new views file gets the **Resolve blockers** and
+**Shepherding** starter views, each with an inspector following the panel; a
+file that exists gets each once. The status bar counts tasks that need you and
+tasks being shepherded; each count opens its panel. F1 shows the keys of the
+focused panel plus the Anywhere keys (Esc closes it; ⇧F1's slot is not built).
+Settings has the ⌘⌥P shortcut (**What a panel follows**): Change, then press the
+new keys. Rows show a status icon beside the status word; **Stalled** is ◌!.
 
 The inspector shows an item's fields, relationships you can follow (both
 directions), and its effective obligations once each with every source (owned

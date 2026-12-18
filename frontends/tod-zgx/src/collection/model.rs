@@ -169,7 +169,10 @@ impl Column {
     pub fn value(self, item: &Item) -> String {
         match self {
             Self::Kind => item.kind.into(),
-            Self::Status => item.status.into(),
+            Self::Status => match status_icon(item.status) {
+                Some(icon) => format!("{icon} {}", item.status),
+                None => item.status.into(),
+            },
             Self::Phase => item.phase.to_string(),
             Self::Cost => item
                 .cost
@@ -753,5 +756,39 @@ mod tests {
                 .iter()
                 .any(|row| row.key == RowKey::item("REQ-COLLECTION-01"))
         );
+    }
+}
+
+/// Each status's icon (`doc/redesign/visual-language.md`, CON-VISUAL-02): a
+/// shape of its own, so colour is never the only signal. The name goes with it.
+pub const STATUS_ICONS: [(&str, &str); 12] = [
+    ("Working", "◐"),
+    ("Needs a decision", "?⃝"),
+    ("Ready for you", "✓⃞"),
+    ("Planning", "☰"),
+    ("Waiting", "◷"),
+    ("Done", "✔"),
+    ("Failed", "⊗"),
+    ("Stopped", "⊘"),
+    ("Stalled", "◌!"),
+    ("Not started", "○"),
+    ("Paused", "Ⅱ"),
+    ("Deferred", "⏲"),
+];
+
+/// The icon for `status`, if it has one.
+pub fn status_icon(status: &str) -> Option<&'static str> {
+    STATUS_ICONS.iter().find(|(name, _)| name.eq_ignore_ascii_case(status)).map(|(_, icon)| *icon)
+}
+
+#[cfg(test)]
+mod status_icon_tests {
+    #[test]
+    fn no_two_statuses_share_an_icon() {
+        let mut icons: Vec<&str> = super::STATUS_ICONS.iter().map(|(_, icon)| *icon).collect();
+        icons.sort_unstable();
+        icons.dedup();
+        assert_eq!(icons.len(), super::STATUS_ICONS.len());
+        assert_eq!(super::status_icon("stalled"), Some("◌!"));
     }
 }

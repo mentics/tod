@@ -59,6 +59,40 @@ pub enum Panel {
 }
 
 impl Panel {
+    /// The keys that work in this panel (F1), as (keys, what they do).
+    pub fn keys(&self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Panel::Collection(_) | Panel::Tasks => &[
+                ("↑ ↓", "Browse"),
+                ("← →", "Parent or collapse, expand"),
+                ("⇧↑ ⇧↓", "Mark a range"),
+                ("Page Up/Down", "Page"),
+                ("Enter", "Select"),
+                ("/", "Edit the config"),
+            ],
+            Panel::Inspector => &[("1–9", "Answer the decision")],
+            Panel::Conversation => &[("Enter", "Send"), ("⇧Enter", "New line")],
+            Panel::Shepherd => &[
+                ("↑ ↓", "Move"),
+                ("← →", "Close or open a group"),
+                ("Enter", "Open in the inspector"),
+                ("P", "Turn on, pause, resume"),
+                ("F", "Do it next"),
+                ("L", "Leave it to me, or give it back"),
+            ],
+            Panel::Blockers => &[
+                ("↑ ↓", "Move"),
+                ("1–9", "Answer a decision"),
+                ("Enter", "Write an answer"),
+                ("N", "Skip for now"),
+                ("D", "Discuss"),
+                ("1  2", "A draft: mark ready, send back"),
+                ("R  P", "A draft: reviewer, priority"),
+            ],
+            Panel::Lifecycle | Panel::Workflows | Panel::Activity => &[("↑ ↓", "Move")],
+        }
+    }
+
     pub fn kind_name(&self) -> &'static str {
         match self {
             Panel::Collection(_) => "Collection",
@@ -161,6 +195,17 @@ impl Layout {
             vec![(0, Some(Panel::Collection(collection.into()))), (1, Some(Panel::Conversation))],
             0,
         )
+    }
+
+    /// A specialized panel with an inspector following it.
+    pub fn followed(panel: Panel) -> Self {
+        let mut layout = Layout::from_parts(
+            Node::Split { axis: Axis::Horizontal, ratio: 0.55, a: Box::new(Node::Slot(0)), b: Box::new(Node::Slot(1)) },
+            vec![(0, Some(panel)), (1, Some(Panel::Inspector))],
+            0,
+        );
+        layout.set_follow(1, Follow::Slot(0));
+        layout
     }
 
     /// The starter view: collection, inspector and conversation.

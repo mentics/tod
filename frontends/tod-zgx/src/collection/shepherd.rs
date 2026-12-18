@@ -5,7 +5,7 @@
 //! (`tod_store::shepherd`), reached through [`ShepherdOps`] off the UI thread.
 
 use super::{Slot, control, draft::{self, Pending}, SavedCollection};
-use std::{rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 use zgx::{
     compose::prelude::*,
     input::{EventPhase, InputEvent, Key},
@@ -25,6 +25,7 @@ pub(crate) const GROUPS: [(&str, &str); 7] = [
 ];
 pub(crate) const UP_NEXT: &str = "up_next";
 pub(crate) const LEFT: &str = "left";
+pub(crate) const SHEPHERDING: &str = "shepherding";
 
 fn label(group: &str) -> &str {
     GROUPS.iter().find(|(key, _)| *key == group).map_or(group, |(_, label)| label)
@@ -77,11 +78,24 @@ pub(crate) struct Board {
     pub micros: u64,
     pub tasks: Vec<Held>,
     pub fixes: Vec<Fix>,
+    /// Settings › Shepherding › Let an agent try first: tod's triage
+    /// (`lifecycle.triage`, `doc/lifecycle/triage.md`).
+    pub triage: bool,
 }
 
 impl Default for Board {
     fn default() -> Self {
-        Board { enabled: false, paused: false, slots: 3, day_limit_usd: 40, moved: 0, micros: 0, tasks: Vec::new(), fixes: Vec::new() }
+        Board {
+            enabled: false,
+            paused: false,
+            slots: 3,
+            day_limit_usd: 40,
+            moved: 0,
+            micros: 0,
+            tasks: Vec::new(),
+            fixes: Vec::new(),
+            triage: true,
+        }
     }
 }
 
@@ -114,6 +128,8 @@ pub(crate) enum Act {
     GiveBack(String),
     /// Tasks at once, and the day's limit per task in dollars.
     Limits(i64, i64),
+    /// Let an agent try first (tod's triage).
+    Triage(bool),
 }
 
 impl Act {
@@ -127,6 +143,7 @@ impl Act {
             Act::Leave(id) => (Act::GiveBack(id.clone()), "Left a task to you".into()),
             Act::GiveBack(id) => (Act::Leave(id.clone()), "Gave a task back to the Shepherd".into()),
             Act::Limits(..) => (Act::Limits(before.slots, before.day_limit_usd), "Changed the Shepherd's limits".into()),
+            Act::Triage(on) => (Act::Triage(!on), if *on { "Let an agent try first" } else { "Stopped letting an agent try first" }.into()),
         }
     }
 }
@@ -150,6 +167,8 @@ pub(crate) struct Shared {
     ops: Rc<std::cell::RefCell<Option<ShepherdOps>>>,
     saved: Rc<SavedCollection>,
     recorder: Recorder,
+    /// Brings the inspector that follows a slot into focus (Enter).
+    pub(crate) inspect: Rc<RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId)>>>>,
     /// Settings' fields: tasks at once and the day's limit, as typed.
     slots_text: Signal<String>,
     limit_text: Signal<String>,
@@ -161,6 +180,7 @@ impl Shared {
         let runtime = saved.runtime.clone();
         Self {
             recorder,
+            inspect: Default::default(),
             slots_text: runtime.signal(String::new()),
             limit_text: runtime.signal(String::new()),
             board: runtime.signal(None),
@@ -375,6 +395,30 @@ impl Shared {
                             .child(control("Apply limits").id("shepherd-setting-apply").on_click(move || {
                                 apply.apply_limits(&current);
                             }))
+                            .child({
+                                let triage = board.triage;
+                                let set = shared.clone();
+                                row()
+                                    .gap(16.)
+                                    .items_center()
+                                    .child(
+                                        column()
+                                            .w(200.)
+                                            .gap(2.)
+                                            .child(text("Let an agent try first").text_size(crate::theme::TEXT_MD))
+                                            .child(
+                                                text("A blocker reaches you only if an agent can't clear it")
+                                                    .text_size(crate::theme::TEXT_XS)
+                                                    .text_color(tok::TEXT_TERTIARY),
+                                            ),
+                                    )
+                                    .child(text(if triage { "✓ On" } else { "Off" }).id("shepherd-setting-triage").text_size(crate::theme::TEXT_SM))
+                                    .child(control(if triage { "Turn off" } else { "Turn on" }).id("shepherd-setting-triage-toggle").on_click(
+                                        move || {
+                                            set.act(Act::Triage(!triage));
+                                        },
+                                    ))
+                            })
                             .children((!error.is_empty()).then(|| {
                                 text(error.clone())
                                     .id("shepherd-setting-error")
@@ -398,16 +442,76 @@ pub(super) struct Shepherd {
     slot: Slot,
     shared: Shared,
     cursor: Signal<(Option<Arc<str>>, usize)>,
+    /// Groups closed with ←.
+    folded: Signal<std::collections::BTreeSet<String>>,
+    /// The closed group the cursor is on, if it is on one.
+    header: Signal<Option<String>>,
 }
 
 impl Shepherd {
     pub(super) fn new(slot: Slot, shared: Shared) -> Self {
-        let cursor = shared.saved.runtime.signal((None, 0));
-        Self { slot, shared, cursor }
+        let runtime = shared.saved.runtime.clone();
+        Self {
+            slot,
+            shared,
+            cursor: runtime.signal((None, 0)),
+            folded: runtime.signal(Default::default()),
+            header: runtime.signal(None),
+        }
     }
 
+    /// The tasks in open groups, in order.
     fn all(&self) -> Vec<Held> {
-        self.shared.board_now().map(|b| b.ordered()).unwrap_or_default()
+        let folded = self.folded.get();
+        self.shared
+            .board_now()
+            .map(|b| b.ordered())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|task| !folded.contains(&task.group))
+            .collect()
+    }
+
+    /// ←: close the cursor's group, leaving the cursor on its header.
+    fn fold(&self) -> bool {
+        let Some(task) = self.current().filter(|_| self.header.get().is_none()) else { return false };
+        self.folded.update(|folded| {
+            folded.insert(task.group.clone());
+        });
+        self.header.set(Some(task.group));
+        true
+    }
+
+    /// →: open the closed group the cursor is on.
+    fn unfold(&self) -> bool {
+        let Some(group) = self.header.get() else { return false };
+        self.folded.update(|folded| {
+            folded.remove(&group);
+        });
+        self.header.set(None);
+        if let Some(at) = self.all().iter().position(|task| task.group == group) {
+            let id = self.all()[at].id.clone();
+            self.cursor.set((Some(id.clone()), at));
+            self.shared.saved.select(self.slot, &id);
+        }
+        true
+    }
+
+    /// Off a closed group's header to the task before or after it.
+    fn leave_header(&self, group: &str, by: isize) {
+        let rank = |g: &str| GROUPS.iter().position(|(key, _)| *key == g).unwrap_or(GROUPS.len());
+        let here = rank(group);
+        let all = self.all();
+        let to = if by > 0 {
+            all.iter().position(|task| rank(&task.group) > here)
+        } else {
+            all.iter().rposition(|task| rank(&task.group) < here)
+        };
+        if let Some(to) = to {
+            self.header.set(None);
+            self.cursor.set((Some(all[to].id.clone()), to));
+            self.shared.saved.select(self.slot, &all[to].id);
+        }
     }
 
     pub(super) fn current(&self) -> Option<Held> {
@@ -418,6 +522,9 @@ impl Shepherd {
     }
 
     fn step(&self, by: isize) {
+        if let Some(group) = self.header.get() {
+            return self.leave_header(&group, by);
+        }
         let all = self.all();
         if all.is_empty() {
             return;
@@ -455,6 +562,12 @@ impl Shepherd {
         match key {
             Key::ArrowDown => self.step(1),
             Key::ArrowUp => self.step(-1),
+            Key::ArrowLeft => return self.fold(),
+            Key::ArrowRight => return self.unfold(),
+            Key::Enter => {
+                let Some(inspect) = self.shared.inspect.borrow().clone() else { return false };
+                inspect(self.slot.0);
+            }
             Key::Character(c) if c.eq_ignore_ascii_case("p") => return self.shared.toggle(),
             Key::Character(c) if c.eq_ignore_ascii_case("f") => return self.next(),
             Key::Character(c) if c.eq_ignore_ascii_case("l") => return self.leave(),
@@ -491,8 +604,17 @@ impl Shepherd {
                 }
             })
             .child(switch(
-                move || (read.shared.board.get(), read.shared.error.get(), read.shared.busy.get(), read.current().map(|t| t.id)),
-                move |(board, error, busy, current), _| {
+                move || {
+                    (
+                        read.shared.board.get(),
+                        read.shared.error.get(),
+                        read.shared.busy.get(),
+                        read.current().map(|t| t.id).filter(|_| read.header.get().is_none()),
+                        read.folded.get(),
+                        read.header.get(),
+                    )
+                },
+                move |(board, error, busy, current, folded, header), _| {
                     let toggle = list.shared.clone();
                     let board = match board {
                         None => return text("Reading the Shepherd…").text_size(crate::theme::TEXT_SM),
@@ -538,7 +660,8 @@ impl Shepherd {
                             text(error).id(slot.id("shepherd-message")).text_size(crate::theme::TEXT_SM).text_color(tok::DANGER),
                         );
                     }
-                    let tasks = board.ordered();
+                    let every = board.ordered();
+                    let tasks: Vec<Held> = every.iter().filter(|t| !folded.contains(&t.group)).cloned().collect();
                     let names = list.shared.saved.items.get();
                     let name_of = |id: &Arc<str>| {
                         names.iter().find(|item| item.id == *id).map_or_else(|| id.to_string(), |item| item.name.to_string())
@@ -552,16 +675,24 @@ impl Shepherd {
                         out = out.child(text(empty).id(slot.id("shepherd-empty")).text_size(crate::theme::TEXT_SM).py(6.));
                     }
                     let mut group = String::new();
-                    for task in &tasks {
+                    for task in &every {
                         if task.group != group {
                             group = task.group.clone();
-                            let count = tasks.iter().filter(|t| t.group == task.group).count();
-                            out = out.child(
-                                text(format!("{} · {count}", label(&task.group)))
-                                    .text_size(crate::theme::TEXT_XS)
-                                    .text_color(tok::TEXT_TERTIARY)
-                                    .mt(6.),
-                            );
+                            let count = every.iter().filter(|t| t.group == task.group).count();
+                            let closed = folded.contains(&task.group);
+                            let mut head = text(format!("{} {} · {count}", if closed { "▸" } else { "▾" }, label(&task.group)))
+                                .id(slot.id(&format!("shepherd-group-{}", task.group)))
+                                .text_size(crate::theme::TEXT_XS)
+                                .text_color(tok::TEXT_TERTIARY)
+                                .px(6.)
+                                .mt(6.);
+                            if header.as_deref() == Some(task.group.as_str()) {
+                                head = head.bg(tok::SELECTION);
+                            }
+                            out = out.child(head);
+                        }
+                        if folded.contains(&task.group) {
+                            continue;
                         }
                         let name = name_of(&task.id);
                         let mut detail = task.step.clone();
@@ -607,7 +738,7 @@ impl Shepherd {
                         }
                     }
                     out.child(
-                        text("↑/↓ move · P on, pause, resume · F do next · L leave to you or give back · ⌘Z undoes")
+                        text("↑/↓ move · ←/→ close or open a group · Enter inspect · P on, pause, resume · F do next · L leave to you or give back · ⌘Z undoes")
                             .text_size(crate::theme::TEXT_XS)
                             .text_color(tok::TEXT_TERTIARY)
                             .mt(8.),
@@ -661,6 +792,7 @@ fn apply(board: &mut Board, act: &Act) -> Result<(), String> {
             board.slots = *slots;
             board.day_limit_usd = *limit;
         }
+        Act::Triage(on) => board.triage = *on,
         Act::Leave(id) => {
             let at = find(board, id)?;
             board.tasks[at].group = LEFT.into();

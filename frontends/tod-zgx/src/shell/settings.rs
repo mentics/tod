@@ -103,6 +103,13 @@ fn appearance(shell: &Shell, workspace: std::rc::Rc<dyn Fn()>) -> View {
                 .child(label("Hover delay", "How long before hover information shows"))
                 .child(hover_field(shell)),
         )
+        .child(
+            row()
+                .gap(16.)
+                .items_start()
+                .child(label("What a panel follows", "Keyboard shortcut for an inspector's or conversation's pin"))
+                .child(follow_key_field(shell)),
+        )
         .child(sections)
         .child(
             button()
@@ -191,4 +198,42 @@ fn hover_field(shell: &Shell) -> View {
             move |message, _| text(message).text_size(theme::TEXT_SM).text_color(rgba(t.danger)),
         ))
     })
+}
+
+/// The ⌘⌥P shortcut: shows the combination, and Change waits for a new one.
+fn follow_key_field(shell: &Shell) -> View {
+    let state = shell.state.clone();
+    let shell = shell.clone();
+    switch(
+        move || state.with(|s| (s.appearance.follow_key, s.recording.clone())),
+        move |(current, recording), _| {
+            let start = shell.clone();
+            let t = shell.tk();
+            let shown = match &recording {
+                Some(_) => "Press the new keys…  Esc cancels".to_string(),
+                None => current.label(),
+            };
+            let mut out = column().gap(4.).child(
+                row()
+                    .gap(8.)
+                    .items_center()
+                    .child(text(shown).id("follow-key").text_size(theme::TEXT_MD))
+                    .child(
+                        button()
+                            .id("follow-key-change")
+                            .h(theme::CONTROL_HEIGHT_SM + 4.)
+                            .px(10.)
+                            .rounded(theme::RADIUS_MD)
+                            .items_center()
+                            .bg(rgba(t.secondary))
+                            .child(text("Change").text_size(theme::TEXT_SM))
+                            .on_click(move || start.start_recording()),
+                    ),
+            );
+            if let Some(refused) = recording.filter(|r| !r.is_empty()) {
+                out = out.child(text(refused).id("follow-key-error").text_size(theme::TEXT_SM).text_color(rgba(t.danger)));
+            }
+            out
+        },
+    )
 }

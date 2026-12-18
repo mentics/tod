@@ -72,7 +72,9 @@ tod's draft phase decides this, not either panel, so every view agrees: once not
 
 **Built** — `tod-agentd` runs the Shepherd (`tod_core::shepherd`), off until the user turns it on (the panel's **P**, Settings › Shepherding, or `tod-cli shepherd enable`); then it stays on until paused or turned off. Its state, the tasks it holds and each step are in `tod.db`, machine-local (`tod_store::shepherd`), readable and steerable with `tod-cli shepherd`. No model runs: it starts a task never started and resumes a failed or stopped one through the runner menu's own actions, one try per hold. A task that stalls again, a spent budget, or a refused action is handed to the user as one request (Resolve blockers) and one self-improvement lesson (`lessons`, source `shepherd`); it never changes tod's code itself. Answering the request gives the task back or leaves it to the user.
 
-Not built yet: a model session to diagnose a task before handing it over, "Waiting for a fix to tod" and "Fixes to tod" (they come from the lessons once process review applies them), run totals and spend, undo, and the limits in Settings.
+It moves at most **Tasks at once** (default 3) and hands over a task that spent more than **Set aside a task over** in the last day (default $40); both are in Settings › Shepherding and `tod-cli shepherd limits`. A handed-over task can **Wait for a fix to tod**: it comes back Up next once one of its lessons is applied, and to the user if they are all declined. The panel shows the run's totals (tasks moved, spend) and **Fixes to tod**: each cause, where its fix stands, and the tasks it holds. ⌘Z undoes the user's actions in the panel.
+
+Not built yet: a model session to diagnose a task before handing it over.
 
 **Open** — The skill covers every unfinished task in its scope, not only stalled ones, so it can catch a task before it stalls. The panel starts from stalled tasks.
 
@@ -95,6 +97,12 @@ A priority is one of the repository's priority labels: one that names "priority"
 - A draft appears as **Look it over** in the inspector and in conversations, which opens its brief. Any other decision can be answered wherever it appears.
 - **Discuss** opens the conversation on the task.
 - Answers and skips can be undone. Marking a draft ready can't, because the reviewer has been asked.
+
+**Built** — The brief is built from what is stored, with no model (`tod_core::blocker_brief`): the question (triage's brief when it escalated), what each option changes and the one recommended, who asked, what was found (the evidence cited), and the task's requirements. A draft's brief says why it is ready and what still argues against it. Free-text answers, **An agent is trying first**, skips (undoable with ⌘Z), and the draft actions are built.
+
+Not built yet: the diagrams, a draft's "what changed", and the brief session that would write them.
+
+**Open** — An answer reaches the agent as soon as it is given, so undoing it means another answer, not a reversal. Answers are not undoable for now.
 
 **Acceptance** — From the keyboard, answer a decision, skip one, send a draft back with a note, and mark another ready with a reviewer, without opening GitHub or the task.
 

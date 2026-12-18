@@ -26,6 +26,8 @@ pub enum Menu {
     SetPanel,
     /// What the focused slot follows (REQ-FOLLOW-01).
     Follow,
+    /// F1: the keys that work where focus is.
+    Keys,
 }
 
 #[derive(Clone, PartialEq)]
@@ -45,6 +47,8 @@ pub struct State {
     pub menu_index: usize,
     /// A brief notice that takes no focus; empty when none.
     pub toast: String,
+    /// Settings is waiting for the keys of a new shortcut; what was refused.
+    pub recording: Option<String>,
 }
 
 /// What a slot holds that the shell can show: its panel and the body view.
@@ -72,6 +76,8 @@ pub struct Shell {
     tasks: zgx_desktop::TaskSpawner,
     /// Settings sections other parts of the app own (Shepherding).
     pub(super) sections: Rc<std::cell::RefCell<Vec<Rc<dyn Fn() -> View>>>>,
+    /// The status bar's counts, each with the panel it opens. Read reactively.
+    status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, Panel)>>>>>,
 }
 
 impl Shell {
@@ -88,6 +94,7 @@ impl Shell {
         theme::register(&themes, appearance.theme);
         Shell {
             sections: Default::default(),
+            status: Default::default(),
             themes: themes.clone(),
             state: cx.ui.signal(State {
                 views,
@@ -100,6 +107,7 @@ impl Shell {
                 settings: false,
                 menu_index: 0,
                 toast: String::new(),
+                recording: None,
             }),
             available: Rc::new(available),
             shown_of,
@@ -289,6 +297,28 @@ impl Shell {
         }
     }
 
+    /// Focus the inspector that follows `slot` (else one that follows any
+    /// panel), or put one beside `slot` that follows it.
+    pub fn focus_follower(&self, slot: SlotId) {
+        let layout = self.layout();
+        let inspectors: Vec<SlotId> = layout.slots().filter(|s| layout.panel(*s) == Some(&Panel::Inspector)).collect();
+        let found = inspectors
+            .iter()
+            .find(|s| layout.follow(**s) == Follow::Slot(slot))
+            .or_else(|| inspectors.iter().find(|s| layout.follow(**s) == Follow::Any));
+        match found {
+            Some(inspector) => self.focus(*inspector),
+            None => self.change(move |layout| {
+                layout.set_focus(slot);
+                let added = layout.split(Axis::Horizontal);
+                layout.set_panel(added, Some(Panel::Inspector));
+                layout.set_focus(added);
+                layout.set_follow(added, Follow::Slot(slot));
+                true
+            }),
+        }
+    }
+
     /// Record an action of the user's outside the layout, so ⌘Z undoes it.
     pub fn record_action(&self, action: super::layout::Action) {
         self.state.update(|state| state.history.record_action(action));
@@ -352,6 +382,12 @@ impl Shell {
     }
 
     /// Add a section to Settings, after Appearance.
+    /// What the status bar counts (`doc/redesign/visual-language.md`: counts
+    /// are links).
+    pub fn set_status(&self, counts: Rc<dyn Fn() -> Vec<(String, Panel)>>) {
+        *self.status.borrow_mut() = Some(counts);
+    }
+
     pub fn add_settings_section(&self, section: Rc<dyn Fn() -> View>) {
         self.sections.borrow_mut().push(section);
     }
@@ -387,9 +423,54 @@ impl Shell {
         });
     }
 
+    /// Settings › Keyboard shortcuts: wait for the next combination.
+    pub fn start_recording(&self) {
+        self.state.update(|state| state.recording = Some(String::new()));
+    }
+
+    /// The keys pressed while recording: Esc cancels, a modifier alone waits,
+    /// anything else is set or refused with the reason.
+    fn record_key(&self, key: &Key, modifiers: Modifiers) -> bool {
+        match key {
+            Key::Escape => {
+                self.state.update(|state| state.recording = None);
+            }
+            Key::Character(c) => {
+                match crate::appearance::Shortcut::record(c, modifiers.primary_shortcut(), modifiers.alt, modifiers.shift) {
+                    Ok(shortcut) => {
+                        self.state.update(|state| state.recording = None);
+                        self.set_appearance(|a| a.follow_key = shortcut);
+                    }
+                    Err(refused) => {
+                        self.state.update(|state| state.recording = Some(refused));
+                    }
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
     /// Keys of the shell. True when handled.
     pub fn key(&self, key: &Key, modifiers: Modifiers) -> bool {
         let primary = modifiers.primary_shortcut();
+        if self.state.with_untracked(|state| state.recording.is_some()) {
+            return self.record_key(key, modifiers);
+        }
+        if let Key::Character(c) = key
+            && self.state.with_untracked(|s| s.appearance.follow_key).matches(c, primary, modifiers.alt, modifiers.shift)
+        {
+            self.open_follow();
+            return true;
+        }
+        if matches!(key, Key::Function(1)) && !primary && !modifiers.alt {
+            if self.state.with_untracked(|state| state.menu == Some(Menu::Keys)) {
+                self.close_menu();
+            } else {
+                self.open_menu(Menu::Keys);
+            }
+            return true;
+        }
         if !primary
             && !modifiers.alt
             && self.state.with_untracked(|state| state.menu == Some(Menu::Follow))
@@ -424,7 +505,6 @@ impl Shell {
                 match c.to_ascii_lowercase().as_str() {
                     "l" => self.open_menu(Menu::Layout),
                     "v" => self.open_menu(Menu::Views),
-                    "p" => self.open_follow(),
                     _ => return false,
                 }
                 return true;
@@ -457,6 +537,7 @@ impl Shell {
 
     /// The window chrome around the slot area: title bar, the slots, menus, error.
     pub fn view(&self, hosted: Vec<Hosted>, search: impl Fn() + 'static, workspace_settings: impl Fn() + 'static) -> View {
+        let held: Rc<std::cell::RefCell<Vec<Key>>> = Default::default();
         let shell = self.clone();
         let mut area = overlay().grow().min_w(0.).min_h(0.).relative();
         for host in hosted {
@@ -482,16 +563,41 @@ impl Shell {
                 if event.phase == EventPhase::Bubble {
                     return;
                 }
-                if let InputEvent::KeyDown { key, modifiers, repeat: _ } = &event.event
-                    && shell.key(key, *modifiers)
-                {
-                    event.prevent_default();
-                    event.stop_propagation();
+                // A key the shell handled is the shell's until released: its
+                // release never reaches a panel (which may act on a release).
+                match &event.event {
+                    InputEvent::KeyDown { key, modifiers, repeat: _ } if shell.key(key, *modifiers) => {
+                        held.borrow_mut().push(key.clone());
+                    }
+                    InputEvent::KeyUp { key, .. } if held.borrow().contains(key) => {
+                        held.borrow_mut().retain(|k| k != key);
+                    }
+                    _ => return,
                 }
+                event.prevent_default();
+                event.stop_propagation();
             })
             .child(self.title_bar(search))
             .child(overlay().grow().min_h(0.).child(area.p(8.)).child(self.settings_page(Rc::new(workspace_settings))))
             .child(self.error_bar())
+            .child(self.status_bar())
+    }
+
+    fn status_bar(&self) -> View {
+        let Some(counts) = self.status.borrow().clone() else { return column() };
+        let shell = self.clone();
+        switch(move || counts(), move |counts, _| {
+            let mut bar = row().id("status-bar").w_full().px(8.).py(2.).gap(6.).items_center();
+            for (index, (label, panel)) in counts.into_iter().enumerate() {
+                let open = shell.clone();
+                bar = bar.child(
+                    bar_button(&shell, label)
+                        .id(format!("status-count-{index}"))
+                        .on_click(move || open.reveal(&panel)),
+                );
+            }
+            bar
+        })
     }
 
     fn title_bar(&self, search: impl Fn() + 'static) -> View {
@@ -818,6 +924,36 @@ impl Shell {
                         }));
                     }
                 }
+                Menu::Keys => {
+                    let layout = shell.state.with(|s| s.views.layout().clone());
+                    let panel = layout.panel(layout.focus()).cloned();
+                    list = list.w(340.).id("keys-reference");
+                    let close = shell.clone();
+                    list = list.child(
+                        row()
+                            .items_center()
+                            .child(text("Keys").text_size(theme::TEXT_SM).grow())
+                            .child(menu_item("Close  Esc").id("keys-close").on_click(move || close.close_menu())),
+                    );
+                    let mut group = |title: String, keys: &[(&str, &str)]| {
+                        list = std::mem::replace(&mut list, column()).child(
+                            text(title).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary)).px(8.).mt(4.),
+                        );
+                        for (key, does) in keys {
+                            list = std::mem::replace(&mut list, column()).child(
+                                row()
+                                    .px(8.)
+                                    .gap(8.)
+                                    .child(text(*key).w(110.).text_size(theme::TEXT_SM))
+                                    .child(text(*does).grow().text_wrap(true).text_size(theme::TEXT_SM)),
+                            );
+                        }
+                    };
+                    if let Some(panel) = &panel {
+                        group(panel.kind_name().to_string(), panel.keys());
+                    }
+                    group("Anywhere".into(), ANYWHERE_KEYS);
+                }
                 Menu::Follow => {
                     let (layout, index) = shell.state.with(|s| (s.views.layout().clone(), s.menu_index));
                     let slot = layout.focus();
@@ -985,3 +1121,17 @@ fn menu_item(label: impl Into<String>) -> View {
         .hover(|style| style.bg(rgba(theme::theme().hover)))
         .child(text(label.into()).text_size(theme::TEXT_MD))
 }
+
+/// Keys that work wherever focus is.
+const ANYWHERE_KEYS: &[(&str, &str)] = &[
+    ("⌘K", "Search tod"),
+    ("⌘⌥V", "Views"),
+    ("⌘⌥L", "Layout"),
+    ("⌘P", "Set the panel"),
+    ("⌘⌥P", "What this panel follows"),
+    ("⌘⌥ ←↑→↓", "Focus the next slot"),
+    ("⌘⌥⇧ ←↑→↓", "Push a slot's edge"),
+    ("⌘Z  ⌘⇧Z", "Undo, redo"),
+    ("⌘,", "Settings"),
+    ("F1", "These keys"),
+];
