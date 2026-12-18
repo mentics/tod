@@ -15,7 +15,7 @@ pub(super) use outline::{OutlineData, OutlinePanel, item_of, outline_item};
 use specification::{SpecStore, Specification};
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::PathBuf,
     rc::Rc,
@@ -27,6 +27,7 @@ use zgx::{
     reactive::{Runtime, Signal},
     semantics::Live,
 };
+use crate::shell::{layout::Layout, selection::Selections};
 use zgx_desktop::WindowContext;
 
 const ROW_HEIGHT: f32 = 30.;
@@ -46,7 +47,6 @@ struct Panel {
     range: Option<(usize, BTreeSet<RowKey>)>,
     marked: BTreeSet<RowKey>,
     collapsed: BTreeSet<RowKey>,
-    inspected: Option<Item>,
     error: String,
 }
 
@@ -60,7 +60,6 @@ impl Panel {
             range: None,
             marked: BTreeSet::new(),
             collapsed: BTreeSet::new(),
-            inspected: None,
             error: String::new(),
         }
     }
@@ -72,24 +71,13 @@ struct ChipEdit {
     base: Config,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Slot {
-    Left,
-    Right,
-}
+/// The shell slot a pane or inspector is in: names its elements.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct Slot(pub crate::shell::layout::SlotId);
 
 impl Slot {
-    const ALL: [Self; 2] = [Self::Left, Self::Right];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Left => "Left",
-            Self::Right => "Right",
-        }
-    }
-
     fn id(self, name: &str) -> String {
-        format!("{}-{name}", self.label())
+        format!("s{}-{name}", self.0)
     }
 }
 
@@ -101,8 +89,8 @@ pub(super) type Answerer =
     Rc<dyn Fn(String, usize) -> tokio::task::JoinHandle<Result<(), String>>>;
 
 struct SavedCollection {
-    /// The item the inspector panel shows, and the slot it was opened from.
-    shown: Signal<Option<(Slot, Item)>>,
+    /// What each slot selected; inspectors show items from it by their links.
+    selections: Signal<Selections>,
     /// Every decision, shared by each place that shows one.
     decisions: Signal<Vec<decision::Decision>>,
     /// Every item, shared by both collection slots. Replaced when the data changes.
@@ -114,7 +102,8 @@ struct SavedCollection {
     tasks: zgx_desktop::TaskSpawner,
     config: Signal<Config>,
     path: Option<PathBuf>,
-    panels: Vec<Signal<Panel>>,
+    /// Each pane's state, by slot; panes are made when a slot first shows one.
+    panels: RefCell<BTreeMap<Slot, Signal<Panel>>>,
     runtime: Runtime,
 }
 
@@ -138,12 +127,8 @@ impl SavedCollection {
     fn reload(&self, items: Vec<Item>, mut decisions: Vec<decision::Decision>) {
         let items: Rc<[Item]> = items.into();
         let find = |id: &str| items.iter().find(|item| item.id.as_ref() == id).cloned();
-        self.shown.update(|shown| {
-            *shown = shown.take().and_then(|(slot, item)| find(&item.id).map(|new| (slot, new)));
-        });
-        for panel in &self.panels {
+        for panel in self.panes() {
             panel.update(|panel| {
-                panel.inspected = panel.inspected.take().and_then(|item| find(&item.id));
                 if let Some(RowKey::Item(id)) = &panel.cursor
                     && find(id).is_none()
                 {
@@ -162,8 +147,16 @@ impl SavedCollection {
         self.items.update(|current| *current = items.clone());
     }
 
+    fn panes(&self) -> Vec<Signal<Panel>> {
+        self.panels.borrow().values().cloned().collect()
+    }
+
+    fn select(&self, slot: Slot, id: &str) {
+        self.selections.update(|selections| selections.select(slot.0, id));
+    }
+
     fn refresh_error(&self, message: Option<String>) {
-        for panel in &self.panels {
+        for panel in self.panes() {
             panel.update(|panel| match &message {
                 Some(message) => panel.error = format!("{REFRESH_FAILED}{message}"),
                 None if panel.error.starts_with(REFRESH_FAILED) => panel.error.clear(),
@@ -242,7 +235,6 @@ struct Collection {
     offset: Signal<f32>,
     list_focused: Signal<bool>,
     focus: Rc<RefCell<Focus>>,
-    specs: Option<SpecStore>,
     outline: Option<Signal<Arc<[Row]>>>,
 }
 
@@ -361,7 +353,9 @@ impl Collection {
             .map(|row| row.key)
             .collect();
         self.saved.runtime.batch(|| {
-            for (slot, panel) in Slot::ALL.into_iter().zip(&self.saved.panels) {
+            let panes: Vec<(Slot, Signal<Panel>)> =
+                self.saved.panels.borrow().iter().map(|(slot, panel)| (*slot, panel.clone())).collect();
+            for (slot, panel) in panes {
                 panel.update(|panel| {
                     if slot == self.slot {
                         panel.chip = chip;
@@ -489,9 +483,8 @@ impl Collection {
             self.panel.update(|panel| {
                 panel.cursor = Some(row.key.clone());
                 panel.range = None;
-                panel.inspected = Some(item.clone());
             });
-            self.saved.shown.set(Some((self.slot, item.clone())));
+            self.saved.select(self.slot, &item.id);
         } else {
             self.toggle_branch(row);
         }
@@ -1179,8 +1172,7 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
 }
 
 fn window_keys(
-    collections: &[Collection; 2],
-    active: Option<Slot>,
+    collection: &Collection,
     help: &Signal<bool>,
     escape_down: &Cell<bool>,
     event: &mut EventContext,
@@ -1223,10 +1215,7 @@ fn window_keys(
     } else {
         escape_down.replace(false)
     };
-    let editing = collections.iter().find(|collection| {
-        active.is_none_or(|slot| collection.slot == slot)
-            && collection.panel.with(|panel| panel.edit.is_some())
-    });
+    let editing = collection.panel.with(|panel| panel.edit.is_some()).then_some(collection);
     if editing.is_some() || handled {
         if pressed {
             escape_down.set(true);
@@ -1243,7 +1232,6 @@ fn window_keys(
 }
 
 fn panel_view(
-    cx: &mut WindowContext,
     collection: Collection,
     active: Rc<Cell<Option<Slot>>>,
 ) -> View {
@@ -1272,10 +1260,7 @@ fn panel_view(
                     .px(9.)
                     .rounded(5.)
                     .bg(CONTROL)
-                    .accessible_description(format!(
-                        "Configure {} collection panel",
-                        slot.label().to_lowercase()
-                    ))
+                    .accessible_description("Configure the collection panel")
                     .child(text_signal(move || {
                         headers.with(|panel| {
                             config.with(|config| {
@@ -1289,7 +1274,6 @@ fn panel_view(
                     .on_click(move || toggle.toggle_config()),
             )
             .child(div().grow())
-            .child(text(slot.label()).text_size(12.).text_color(MUTED))
     } else {
         text_signal(move || config.with(|config| config.name.clone()))
             .id("saved-outline-name")
@@ -1339,7 +1323,7 @@ fn panel_view(
                 .h(LIST_HEIGHT)
                 .w_full()
                 .focusable(true)
-                .accessible_label(format!("{} collection rows", slot.label()))
+                .accessible_label("Collection rows")
                 .active_descendant(move || {
                     cursor.with(|panel| panel.cursor.as_ref().map(|key| row_node_id(slot, key)))
                 })
@@ -1395,10 +1379,9 @@ fn panel_view(
 /// The inspector panel's body for `item`, opened from `collection`'s slot.
 /// The decision card: the question, numbered options, and the answer once given.
 /// Answering here answers it everywhere the decision is shown.
-fn decision_card(collection: &Collection, item_id: &str) -> Option<View> {
+fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str) -> Option<View> {
     use zgx::theme::tok;
-    let slot = collection.slot;
-    let decisions = collection.saved.decisions.clone();
+    let decisions = saved.decisions.clone();
     let list = decisions.get();
     let mine: Vec<decision::Decision> =
         decision::for_item(&list, item_id).into_iter().cloned().collect();
@@ -1440,7 +1423,7 @@ fn decision_card(collection: &Collection, item_id: &str) -> Option<View> {
                                 .text_size(crate::theme::TEXT_SM)
                                 .text_color(tok::SUCCESS),
                         )
-                        .children(collection.saved.answerer.is_none().then(|| {
+                        .children(saved.answerer.is_none().then(|| {
                             button()
                                 .id(slot.id(&format!("decision-{id}-reopen")))
                                 .accessible_label("Change the answer")
@@ -1459,7 +1442,7 @@ fn decision_card(collection: &Collection, item_id: &str) -> Option<View> {
             }
             None => {
                 for (index, option) in found.options.iter().enumerate() {
-                    let answer = collection.saved.clone();
+                    let answer = saved.clone();
                     let answer_id = id.clone();
                     one = one.child(
                         button()
@@ -1494,7 +1477,7 @@ fn decision_card(collection: &Collection, item_id: &str) -> Option<View> {
         }
         card = card.child(one);
     }
-    let failure = collection.saved.decision_error.clone();
+    let failure = saved.decision_error.clone();
     card = card.child(switch_or_none(move || failure.get(), move |error, _| {
         (!error.is_empty()).then(|| {
             text(error)
@@ -1508,14 +1491,20 @@ fn decision_card(collection: &Collection, item_id: &str) -> Option<View> {
     Some(card)
 }
 
-fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>) -> View {
-    let slot = collection.slot;
+fn inspect_item(
+    slot: Slot,
+    saved: &Rc<SavedCollection>,
+    specs: &Option<SpecStore>,
+    item: Item,
+    detail_scroll: &Signal<f32>,
+) -> View {
     if item.id.as_ref() == specification::REQUIREMENT
-        && let Some(specs) = &collection.specs
+        && let Some(specs) = specs
     {
-        let open_task = collection.clone();
-        let implementation_label = collection
-            .items()
+        let open_task = saved.clone();
+        let implementation_label = saved
+            .items
+            .get()
             .iter()
             .find(|work| work.id.as_ref() == specification::IMPLEMENTATION)
             .expect("implementation work fixture")
@@ -1525,17 +1514,12 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
             slot,
             item,
             specs.clone(),
-            move |id| {
-                if let Some(item) = open_task.items().iter().find(|item| item.id.as_ref() == id) {
-                    open_task.saved.shown.set(Some((open_task.slot, item.clone())));
-                    open_task.panel.update(|panel| panel.inspected = Some(item.clone()));
-                }
-            },
+            move |id| open_task.select(slot, id),
             implementation_label,
         );
     }
     detail_scroll.set(0.);
-    let facts = inspector::facts(&item, &collection.items());
+    let facts = inspector::facts(&item, &saved.items.get());
     use zgx::theme::tok;
     let label = |text_: &str| {
         text(text_.to_string())
@@ -1544,7 +1528,7 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
             .mt(6.)
     };
     let mut body = column().w_full().gap(4.);
-    if let Some(card) = decision_card(collection, &item.id) {
+    if let Some(card) = decision_card(slot, saved, &item.id) {
         body = body.child(label("Decision")).child(card);
     }
     body = body.child(label("Fields"));
@@ -1562,7 +1546,7 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
         for link in facts.links {
             let shown = if link.label == previous { "" } else { link.label };
             previous = link.label;
-            let open = collection.clone();
+            let open = saved.clone();
             let target = link.target.clone();
             body = body.child(
                 row()
@@ -1580,12 +1564,7 @@ fn inspect_item(collection: &Collection, item: Item, detail_scroll: &Signal<f32>
                             .rounded(crate::theme::RADIUS_SM)
                             .hover(|style| style.bg(tok::HOVER))
                             .child(text(link.name).text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT))
-                            .on_click(move || {
-                                if let Some(found) = open.items().iter().find(|i| i.id.as_ref() == target).cloned() {
-                                    open.saved.shown.set(Some((open.slot, found.clone())));
-                                    open.panel.update(|panel| panel.inspected = Some(found));
-                                }
-                            }),
+                            .on_click(move || open.select(slot, &target)),
                     ),
             );
         }
@@ -1690,11 +1669,21 @@ impl Data {
     }
 }
 
+/// What the layout is now; read in a reactive closure, it follows changes.
+pub(super) type LayoutOf = Rc<dyn Fn() -> Layout>;
+
+/// The collection panes and inspectors, one of each per slot that shows it
+/// (REQ-FOLLOW-01). They share the saved collection; each has its own state.
 #[derive(Clone)]
 pub(super) struct Panels {
-    collections: [Collection; 2],
+    saved: Rc<SavedCollection>,
+    specs: Option<SpecStore>,
+    panes: Rc<RefCell<BTreeMap<Slot, Collection>>>,
+    first_cursor: Option<RowKey>,
+    /// The pane that last had focus.
     active: Rc<Cell<Option<Slot>>>,
     help: Signal<bool>,
+    layout: Rc<RefCell<Option<LayoutOf>>>,
 }
 
 impl Panels {
@@ -1707,15 +1696,11 @@ impl Panels {
                 initial_body.clone(),
             )
         });
-        let cursor = model::rows(&data.items, &data.config, &BTreeSet::new())
+        let first_cursor = model::rows(&data.items, &data.config, &BTreeSet::new())
             .first()
             .map(|row| row.key.clone());
-        let panels = Slot::ALL
-            .into_iter()
-            .map(|_| cx.ui.signal(Panel::new(cursor.clone())))
-            .collect();
         let saved = Rc::new(SavedCollection {
-            shown: cx.ui.signal(None),
+            selections: cx.ui.signal(Selections::default()),
             decisions: cx.ui.signal(data.decisions.clone()),
             items: cx.ui.signal(data.items.clone()),
             answerer: data.answerer.clone(),
@@ -1723,37 +1708,77 @@ impl Panels {
             tasks: cx.tasks.clone(),
             config: cx.ui.signal(data.config.clone()),
             path: Some(data.path.clone()),
-            panels,
+            panels: RefCell::new(BTreeMap::new()),
             runtime: cx.ui.runtime.clone(),
         });
         if let Some(refresh) = data.refresh.borrow_mut().take() {
             saved.follow(refresh);
         }
-        let collections = Slot::ALL.map(|slot| Collection {
-            slot,
-            panel: saved.panels[slot as usize].clone(),
-            saved: saved.clone(),
-            draft: cx.ui.signal(String::new()),
-            completion: cx.ui.signal(None),
-            choice: cx.ui.signal(None),
-            offset: cx.ui.signal(0.),
-            list_focused: cx.ui.signal(false),
-            focus: Default::default(),
-            specs: specs.clone(),
-            outline: None,
-        });
         Self {
-            collections,
+            saved,
+            specs,
+            panes: Default::default(),
+            first_cursor,
             active: Default::default(),
             help: cx.ui.signal(false),
+            layout: Default::default(),
         }
     }
 
+    /// Give the panels the window's layout, which decides what each inspector
+    /// follows. A collection slot that gets the shell's focus gets the keyboard.
+    pub fn attach_layout(&self, layout: LayoutOf) -> zgx::reactive::Effect {
+        *self.layout.borrow_mut() = Some(layout.clone());
+        let panels = self.clone();
+        let last = Cell::new(None);
+        self.saved.runtime.effect(move || {
+            let current = layout();
+            let focus = current.focus();
+            if last.replace(Some(focus)) == Some(focus) {
+                return;
+            }
+            if matches!(current.panel(focus), Some(crate::shell::layout::Panel::Collection(_))) {
+                let pane = panels.pane(Slot(focus));
+                pane.focus(|focus| focus.list.as_ref());
+            }
+        })
+    }
+
+    fn current_layout(&self) -> Option<Layout> {
+        self.layout.borrow().as_ref().map(|layout| layout())
+    }
+
+    /// The pane in `slot`, made the first time it is asked for.
+    fn pane(&self, slot: Slot) -> Collection {
+        if let Some(pane) = self.panes.borrow().get(&slot) {
+            return pane.clone();
+        }
+        let runtime = &self.saved.runtime;
+        let panel = runtime.signal(Panel::new(self.first_cursor.clone()));
+        self.saved.panels.borrow_mut().insert(slot, panel.clone());
+        let pane = Collection {
+            slot,
+            panel,
+            saved: self.saved.clone(),
+            draft: runtime.signal(String::new()),
+            completion: runtime.signal(None),
+            choice: runtime.signal(None),
+            offset: runtime.signal(0.),
+            list_focused: runtime.signal(false),
+            focus: Default::default(),
+            outline: None,
+        };
+        self.panes.borrow_mut().insert(slot, pane.clone());
+        pane
+    }
+
+    /// The item the panel in `slot` shows, by its link in `layout`.
+    pub fn shown(&self, layout: &Layout, slot: crate::shell::layout::SlotId) -> Option<String> {
+        self.saved.selections.with(|selections| selections.shown(layout, slot))
+    }
+
     pub fn name(&self) -> String {
-        self.collections[0]
-            .saved
-            .config
-            .with(|config| config.name.clone())
+        self.saved.config.with(|config| config.name.clone())
     }
 
     pub fn search_items(&self) -> impl Iterator<Item = tod_palette::Item> + '_ {
@@ -1765,8 +1790,9 @@ impl Panels {
             scope: None,
         })
         .chain(
-            self.collections[0]
-                .items()
+            self.saved
+                .items
+                .get()
                 .iter()
                 .filter(|item| item.kind != "Task")
                 .map(|item| Item {
@@ -1781,22 +1807,41 @@ impl Panels {
 
     pub fn contains(&self, id: &str) -> bool {
         id == ID
-            || self.collections[0]
-                .items()
+            || self
+                .saved
+                .items
+                .get()
                 .iter()
                 .any(|item| item.id.as_ref() == id && item.kind != "Task")
     }
 
-    fn active(&self) -> &Collection {
-        &self.collections[self.active.get().unwrap_or(Slot::Left) as usize]
+    /// The pane commands act on: the focused slot's, else the last focused, else
+    /// the first collection slot in the layout.
+    fn active(&self) -> Option<Collection> {
+        let layout = self.current_layout();
+        let is_pane = |slot: crate::shell::layout::SlotId| {
+            layout.as_ref().is_some_and(|layout| {
+                matches!(layout.panel(slot), Some(crate::shell::layout::Panel::Collection(_)))
+            })
+        };
+        let slot = layout
+            .as_ref()
+            .map(|layout| layout.focus())
+            .filter(|slot| is_pane(*slot))
+            .or_else(|| self.active.get().map(|slot| slot.0).filter(|slot| is_pane(*slot)))
+            .or_else(|| layout.as_ref().and_then(|layout| layout.slots().find(|slot| is_pane(*slot))))?;
+        Some(self.pane(Slot(slot)))
     }
 
     pub fn focus(&self) {
-        self.active().focus(|focus| focus.list.as_ref());
+        if let Some(pane) = self.active() {
+            pane.focus(|focus| focus.list.as_ref());
+        }
     }
 
+    /// Select `id` in the active pane, as Enter on its row would.
     pub fn open_item(&self, id: &str) {
-        let collection = self.active();
+        let Some(collection) = self.active() else { return };
         if let Some(item) = collection
             .items()
             .iter()
@@ -1810,32 +1855,39 @@ impl Panels {
             {
                 collection.move_row(&rows, index, index, false);
             }
-            collection.saved.shown.set(Some((collection.slot, item.clone())));
-            collection
-                .panel
-                .update(|panel| panel.inspected = Some(item));
+            self.saved.select(collection.slot, &item.id);
         }
         self.focus();
     }
 
     pub fn open_config(&self) {
-        let collection = self.active();
+        let Some(collection) = self.active() else { return };
         if !collection.panel.with(|panel| panel.open) {
             collection.toggle_config();
         }
         collection.focus(|focus| focus.strip.as_ref());
     }
 
-    /// The inspector panel: the item last opened from either collection slot.
-    pub fn inspector_view(&self, cx: &mut WindowContext) -> View {
-        let shown = self.collections[0].saved.shown.clone();
-        let decisions = self.collections[0].saved.decisions.clone();
-        let key_shown = shown.clone();
-        let key_decisions = decisions.clone();
-        let key_saved = self.collections[0].saved.clone();
-        let collections = self.collections.clone();
-        let scroll = cx.ui.signal(0.);
+    /// The inspector in `slot`: the item its link brings it.
+    pub fn inspector_view(&self, slot: crate::shell::layout::SlotId) -> View {
+        let slot = Slot(slot);
+        let saved = self.saved.clone();
+        let layout = self.layout.clone();
+        let specs = self.specs.clone();
+        let shown_id = {
+            let saved = saved.clone();
+            let layout = layout.clone();
+            move || {
+                let layout = layout.borrow().clone()?;
+                saved.selections.with(|selections| selections.shown(&layout(), slot.0))
+            }
+        };
+        let key_shown = shown_id.clone();
+        let key_saved = saved.clone();
+        let scroll = saved.runtime.signal(0.);
+        let view_saved = saved.clone();
         column()
+            .id(slot.id("inspector"))
             .w_full()
             .h_full()
             .on_event(move |event| {
@@ -1849,9 +1901,9 @@ impl Panels {
                 if modifiers.meta || modifiers.control || modifiers.alt {
                     return;
                 }
-                let Some((_, item)) = key_shown.get() else { return };
-                let all = key_decisions.get();
-                let Some(open) = decision::for_item(&all, &item.id).into_iter().find(|d| d.answer.is_none()) else {
+                let Some(item) = key_shown() else { return };
+                let all = key_saved.decisions.get();
+                let Some(open) = decision::for_item(&all, &item).into_iter().find(|d| d.answer.is_none()) else {
                     return;
                 };
                 if let Some(index) = decision::option_for_key(value, open.options.len()) {
@@ -1861,24 +1913,33 @@ impl Panels {
                 }
             })
             .child(switch(
-                move || (shown.get(), decisions.get()),
-                move |(shown, _), _| match shown {
-                    Some((slot, item)) => inspect_item(&collections[slot as usize], item, &scroll),
-                    None => text("Open an item in a collection to inspect it.").p(12.).text_size(12.),
+                move || {
+                    let id = shown_id();
+                    let item = id.as_ref().and_then(|id| {
+                        view_saved.items.with(|items| items.iter().find(|item| item.id.as_ref() == id).cloned())
+                    });
+                    (id, item, view_saved.decisions.get())
+                },
+                move |(id, item, _), _| match (id, item) {
+                    (_, Some(item)) => inspect_item(slot, &saved, &specs, item, &scroll),
+                    (Some(id), None) => text(format!("{id} is no longer in the data."))
+                        .id(slot.id("inspector-gone"))
+                        .p(12.)
+                        .text_size(12.),
+                    (None, None) => text("Select an item in a collection to inspect it.")
+                        .id(slot.id("inspector-empty"))
+                        .p(12.)
+                        .text_size(12.),
                 },
             ))
     }
 
-    /// Whether an item has been opened for the inspector.
-    pub fn inspected(&self) -> Signal<Option<(Slot, Item)>> {
-        self.collections[0].saved.shown.clone()
-    }
-
     /// Smoke check for following the data: a reload replaces the items, keeps the
-    /// open item current (or closes it when it is gone), and keeps a decision
-    /// answered here shown as answered. The fixture's open item must be `id`.
-    pub fn smoke_reload(&self, id: &str) {
-        let saved = &self.collections[0].saved;
+    /// open item current (or shows it gone), and keeps a decision answered here
+    /// shown as answered. `id` must be open in `inspector`.
+    pub fn smoke_reload(&self, id: &str, inspector: crate::shell::layout::SlotId) {
+        let saved = &self.saved;
+        let layout = self.current_layout().expect("layout attached");
         let mut items: Vec<Item> = saved.items.get().iter().cloned().collect();
         let before = items.len();
         items.iter_mut().filter(|item| item.id.as_ref() == id).for_each(|item| item.status = "Changed outside");
@@ -1888,20 +1949,21 @@ impl Panels {
         });
         saved.reload(items.clone(), Vec::new());
         assert_eq!(saved.items.get().len(), before, "a reload keeps the items");
-        let shown = saved.shown.get().expect("the open item stays open").1;
-        assert_eq!(shown.status, "Changed outside", "the open item shows its new state");
+        assert_eq!(self.shown(&layout, inspector).as_deref(), Some(id), "the open item stays open");
+        let status = saved.items.get().iter().find(|item| item.id.as_ref() == id).unwrap().status;
+        assert_eq!(status, "Changed outside", "the open item shows its new state");
         assert_eq!(saved.decisions.get().len(), 1, "an answered decision stays shown");
         items.retain(|item| item.id.as_ref() != id);
         saved.reload(items, Vec::new());
-        assert!(saved.shown.get().is_none(), "an open item that is gone is closed");
         assert!(saved.items.get().iter().all(|item| item.id.as_ref() != id));
     }
 
-    /// Smoke check for the inspector's decision card. The item must already be open.
-    pub fn smoke_decision(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle) {
-        let slot = self.collections[0].saved.shown.get().expect("an item is open").0;
+    /// Smoke check for the decision card in the inspector in `slot`, which must
+    /// already show the item with the fixture decision.
+    pub fn smoke_decision(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
+        let slot = Slot(slot);
         let id = |name: &str| slot.id(&format!("decision-esc-closes-strip-{name}"));
-        let all = self.collections[0].saved.decisions.clone();
+        let all = self.saved.decisions.clone();
         let answer = || all.get()[0].answer;
         let click = |ui: &mut zgx::widgets::Ui, name: &str| {
             ui.prepare_frame();
@@ -1935,38 +1997,45 @@ impl Panels {
         all.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
     }
 
-    pub fn view(&self, cx: &mut WindowContext) -> View {
+    /// The collection pane in `slot`, with the panel's keys and F1 help.
+    pub fn pane_view(&self, slot: crate::shell::layout::SlotId) -> View {
+        let pane = self.pane(Slot(slot));
         let active = self.active.clone();
-        let panels = self
-            .collections
-            .clone()
-            .map(|collection| panel_view(cx, collection, active.clone()));
         let help_button = self.help.clone();
         let help_key = self.help.clone();
         let show_help = self.help.clone();
-        let shortcuts = self.collections.clone();
+        let shortcuts = pane.clone();
         let escape_down = Cell::new(false);
+        let body = panel_view(pane, Rc::new(Cell::new(None)));
         column().w_full().h_full().gap(8.)
-        .id("collection-panels")
+        .id(Slot(slot).id("collection-panel"))
         .on_event(move |event| {
             if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::Focus) {
-                active.set(None);
+                active.set(Some(Slot(slot)));
             }
-            window_keys(&shortcuts, active.get(), &help_key, &escape_down, event);
+            window_keys(&shortcuts, &help_key, &escape_down, event);
         })
         .child(row().child(div().grow()).child(
             control("Keyboard  F1").on_click(move || { help_button.update(|shown| *shown = !*shown); })
         ))
         .child(switch_or_none(move || show_help.get(), |show, _| show.then(||
-            text("↑ ↓ Browse  ·  ← Parent or collapse  ·  → Expand  ·  Shift+↑ ↓ Mark range  ·  Page Up/Down Page  ·  Enter Inspect  ·  / Config")
+            text("↑ ↓ Browse  ·  ← Parent or collapse  ·  → Expand  ·  Shift+↑ ↓ Mark range  ·  Page Up/Down Page  ·  Enter Select  ·  / Config")
                 .text_size(12.).text_wrap(true).p(7.).bg(CONTROL)
         )))
-        .child(row().grow().min_h(0.).w_full().gap(12.).children(panels))
+        .child(row().grow().min_h(0.).w_full().child(body))
     }
 
-    pub fn smoke_test(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle) {
-        smoke_test(ui, &self.collections, &self.help, view);
-        std::fs::remove_file(self.collections[0].saved.path.as_ref().unwrap())
+    /// Smoke checks over the panes in `left` and `right`, both on screen.
+    pub fn smoke_test(
+        &self,
+        ui: &mut zgx::widgets::Ui,
+        view: &ViewHandle,
+        left: crate::shell::layout::SlotId,
+        right: crate::shell::layout::SlotId,
+    ) {
+        let panes = [self.pane(Slot(left)), self.pane(Slot(right))];
+        smoke_test(ui, &panes, &self.help, view);
+        std::fs::remove_file(self.saved.path.as_ref().unwrap())
             .expect("remove smoke config");
     }
 }
@@ -1978,7 +2047,8 @@ fn smoke_test(
     view: &ViewHandle,
 ) {
     let [collection, other] = collections;
-    let find = |id| view.find(&Slot::Left.id(id));
+    let (left, right) = (collection.slot, other.slot);
+    let find = |id| view.find(&left.id(id));
     fn press(ui: &mut zgx::widgets::Ui, key: Key, shift: bool) {
         let modifiers = Modifiers {
             shift,
@@ -2097,7 +2167,7 @@ fn smoke_test(
     }
     assert_eq!(ui.focused_editor().unwrap().selection(), (6, 6));
     assert_eq!(labels(collection, Stage::Operator), ["is", "is not"]);
-    click(ui, view, &Slot::Left.id("suggestion-1"));
+    click(ui, view, &left.id("suggestion-1"));
     assert!(ui.focused_editor().is_some());
     assert_eq!(collection.draft.get(), "Tag is not Specification");
     assert!(collection.panel.with(|panel| panel.edit.is_some()));
@@ -2156,8 +2226,9 @@ fn smoke_test(
     press(ui, Key::Enter, false);
     assert_eq!(
         collection
-            .panel
-            .with(|panel| panel.inspected.as_ref().map(|item| item.id.to_string())),
+            .saved
+            .selections
+            .with(|selections| selections.selected(collection.slot.0).map(str::to_string)),
         Some("REQ-COLLECTION-01".into())
     );
 
@@ -2235,8 +2306,8 @@ fn smoke_test(
     assert_eq!(collection.draft.get(), "Show Agent cost, Item type, ph");
     press(ui, Key::Enter, false);
     assert!(find("column-status").is_none());
-    assert!(view.find(&Slot::Right.id("column-status")).is_none());
-    assert!(view.find(&Slot::Right.id("column-agent-cost")).is_some());
+    assert!(view.find(&right.id("column-status")).is_none());
+    assert!(view.find(&right.id("column-agent-cost")).is_some());
     assert_eq!(other.offset.get(), other_offset);
     assert_eq!(other.rows(), other_rows);
     other.panel.with(|panel| {
@@ -2254,7 +2325,7 @@ fn smoke_test(
     let column_x = |column: Column| {
         let id = format!("column-{}", column.id());
         let node = view
-            .find(&Slot::Left.id(&id))
+            .find(&left.id(&id))
             .expect("visible column header");
         ui.scene.borrow().transformed_bounds(node).x
     };
@@ -2305,8 +2376,8 @@ fn smoke_test(
     ui.dispatch(InputEvent::Text("Agent cost, Status".into()));
     press(ui, Key::Enter, false);
     assert_eq!(other.draft.get(), "Show Tags");
-    assert!(view.find(&Slot::Right.id("config-error")).is_some());
-    let right_editor = view.find(&Slot::Right.id("chip-editor")).unwrap();
+    assert!(view.find(&right.id("config-error")).is_some());
+    let right_editor = view.find(&right.id("chip-editor")).unwrap();
     assert!(ui.input.focus(&ui.scene, Some(right_editor)));
     press(ui, Key::Enter, false);
     assert_eq!(other.draft.get(), "Show Tags");
@@ -2315,9 +2386,9 @@ fn smoke_test(
         [Column::Cost, Column::Status]
     );
     press(ui, Key::Escape, false);
-    assert!(view.find(&Slot::Right.id("config-error")).is_none());
+    assert!(view.find(&right.id("config-error")).is_none());
     press(ui, Key::Delete, false);
-    for slot in Slot::ALL {
+    for slot in [left, right] {
         assert!(view.find(&slot.id("column-status")).is_some());
         assert!(view.find(&slot.id("column-agent-cost")).is_none());
     }

@@ -87,6 +87,8 @@ struct App {
     outline: Option<collection::OutlinePanel>,
     surface: Signal<Surface>,
     effects: Rc<RefCell<Vec<zgx::reactive::Effect>>>,
+    /// The window's shell, once mounted.
+    shell: Rc<RefCell<Option<shell::view::Shell>>>,
     palette: Signal<Option<Palette>>,
     open: Signal<bool>,
     draft: Signal<String>,
@@ -199,6 +201,7 @@ impl App {
 
     /// Keep the shell showing what the app's surface and chat ask for.
     fn attach_shell(&self, shell: &shell::view::Shell, cx: &mut WindowContext) {
+        *self.shell.borrow_mut() = Some(shell.clone());
         let surface = self.surface.clone();
         let follow = shell.clone();
         let has_collection = self.collections.is_some() || {
@@ -1486,6 +1489,7 @@ fn mount(
         outline,
         surface: cx.ui.signal(Surface::Workspace),
         effects: Default::default(),
+        shell: Default::default(),
         palette: cx.ui.signal(None),
         open: cx.ui.signal(false),
         draft: cx.ui.signal(String::new()),
@@ -1528,17 +1532,17 @@ fn mount(
     hosted.push(shell::view::Hosted {
         panel: shell::layout::Panel::Tasks,
         title: "Tasks".into(),
-        body: workspace_view(&app),
+        body: shell::view::Body::Once(workspace_view(&app)),
     });
     hosted.push(shell::view::Hosted {
         panel: shell::layout::Panel::Lifecycle,
         title: "Lifecycle".into(),
-        body: app.lifecycle.view(&app),
+        body: shell::view::Body::Once(app.lifecycle.view(&app)),
     });
     hosted.push(shell::view::Hosted {
         panel: shell::layout::Panel::Workflows,
         title: "Workflows".into(),
-        body: app.workflow_editor.view(move |event| workflow_actions.workflow_event(event)),
+        body: shell::view::Body::Once(app.workflow_editor.view(move |event| workflow_actions.workflow_event(event))),
     });
     let workflow_run = page_surface(&app, Surface::WorkflowRun, app.workflow_runs.view(&app));
     pages = pages.child(workflow_run);
@@ -1588,40 +1592,41 @@ fn mount(
     });
     #[cfg(not(feature = "live"))]
     let live_screen: Option<View> = None;
-    let collection_screen = app
-        .collections
-        .as_ref()
-        .map(|panels| panels.view(cx))
-        .or(live_screen);
-    let mut collection_body = overlay().w_full().h_full();
-    let mut has_collection = false;
-    if let Some(collection_screen) = collection_screen {
-        has_collection = true;
-        collection_body = collection_body.child(collection_screen);
-    }
-    if has_collection {
+    // Collections and inspectors have their own state in each slot (REQ-FOLLOW-01).
+    let has_collection = app.collections.is_some() || live_screen.is_some();
+    if let Some(panels) = &app.collections {
+        let panes = panels.clone();
         hosted.push(shell::view::Hosted {
             panel: shell::layout::Panel::Collection(COLLECTIONS.into()),
-            title: "Collections".into(),
-            body: collection_body,
+            title: "Collection".into(),
+            body: shell::view::Body::PerSlot(Rc::new(move |slot| panes.pane_view(slot))),
         });
-    }
-    let has_inspector = app.collections.is_some();
-    if let Some(panels) = &app.collections {
+        let inspectors = panels.clone();
         hosted.push(shell::view::Hosted {
             panel: shell::layout::Panel::Inspector,
             title: "Inspector".into(),
-            body: panels.inspector_view(cx),
+            body: shell::view::Body::PerSlot(Rc::new(move |slot| inspectors.inspector_view(slot))),
+        });
+    } else if let Some(live_screen) = live_screen {
+        hosted.push(shell::view::Hosted {
+            panel: shell::layout::Panel::Collection(COLLECTIONS.into()),
+            title: "Collections".into(),
+            body: shell::view::Body::Once(overlay().w_full().h_full().child(live_screen)),
         });
     }
+    let has_inspector = app.collections.is_some();
     hosted.push(shell::view::Hosted {
         panel: shell::layout::Panel::Conversation,
         title: "Conversation".into(),
-        body: app.chat.view(),
+        body: shell::view::Body::Once(app.chat.view()),
     });
     let available: Vec<(shell::layout::Panel, String)> =
         hosted.iter().map(|host| (host.panel.clone(), host.title.clone())).collect();
-    let starter = if has_inspector {
+    // Without a views file (the smoke test) the view holds two pairs to check.
+    let smoke_layout = views_path.is_none();
+    let starter = if smoke_layout && has_inspector {
+        smoke_starter()
+    } else if has_inspector {
         shell::layout::Layout::starter(COLLECTIONS)
     } else if has_collection {
         shell::layout::Layout::pair(COLLECTIONS)
@@ -1660,7 +1665,15 @@ fn mount(
         },
         None => (appearance::Appearance::default(), None),
     };
-    let shell = shell::view::Shell::new(cx, views, available, appearance, appearance_path);
+    let shown_of: Option<shell::view::ShownOf> = app.collections.clone().map(|panels| {
+        Rc::new(move |layout: &shell::layout::Layout, slot| panels.shown(layout, slot)) as shell::view::ShownOf
+    });
+    let shell = shell::view::Shell::new(cx, views, available, appearance, appearance_path, shown_of);
+    if let Some(panels) = &app.collections {
+        let state = shell.state.clone();
+        let effect = panels.attach_layout(Rc::new(move || state.with(|s| s.views.layout().clone())));
+        app.effects.borrow_mut().push(effect);
+    }
     app.attach_shell(&shell, cx);
     let open_search = app.clone();
     let open_settings = app.clone();
@@ -1934,6 +1947,92 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// REQ-FOLLOW-01's acceptance: two pairs, each inspector changing only with its
+/// own collection; removing a collection sends its inspector back to any panel
+/// with a toast; undo brings the pair back. Links are made with the keyboard.
+fn follow_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, primary: Modifiers) {
+    use shell::layout::Follow;
+    let shell = app.shell.borrow().clone().expect("shell attached");
+    let panels = app.collections.clone().expect("collections");
+    let follow_key = Modifiers { alt: true, ..primary };
+    let link = |ui: &mut zgx::widgets::Ui, inspector: u32, collection: u32| {
+        shell.focus(inspector);
+        ui.prepare_frame();
+        press(ui, Key::Character("p".into()), follow_key);
+        ui.prepare_frame();
+        assert!(view.find("follow-0").is_some(), "Command-Option-P opens the Follow menu");
+        let layout = shell.layout();
+        let index = shell
+            .follow_entries(&layout, inspector)
+            .iter()
+            .position(|(_, follow)| *follow == Follow::Slot(collection))
+            .expect("the collection can be followed");
+        press(ui, Key::Character((index + 1).to_string()), Modifiers::default());
+        ui.prepare_frame();
+        assert!(view.find("follow-0").is_none(), "picking closes the menu");
+        assert_eq!(shell.layout().follow(inspector), Follow::Slot(collection));
+    };
+    link(ui, 1, 0);
+    link(ui, 4, 3);
+    let select = |ui: &mut zgx::widgets::Ui, slot: u32, id: &str| {
+        shell.focus(slot);
+        ui.prepare_frame();
+        panels.open_item(id);
+        ui.prepare_frame();
+    };
+    select(ui, 0, "check-focus");
+    select(ui, 3, "REQ-COLLECTION-01");
+    let shown = |slot| panels.shown(&shell.layout(), slot);
+    assert_eq!(shown(1).as_deref(), Some("check-focus"));
+    assert_eq!(shown(4).as_deref(), Some("REQ-COLLECTION-01"), "each inspector shows its own collection's item");
+    select(ui, 0, "verify-keyboard");
+    assert_eq!(shown(1).as_deref(), Some("verify-keyboard"));
+    assert_eq!(shown(4).as_deref(), Some("REQ-COLLECTION-01"), "the other pair is untouched");
+    assert!(view.find("s1-inspector-title").is_some() && view.find("s4-inspector-title").is_some());
+    // Remove the second collection: its inspector goes back to any panel, with a toast.
+    shell.focus(3);
+    shell.change(|layout| layout.remove_focused());
+    ui.prepare_frame();
+    assert_eq!(shell.layout().follow(4), Follow::Any);
+    assert!(view.find("toast").is_some());
+    assert_eq!(
+        shell.state.with_untracked(|state| state.toast.clone()),
+        "Inspector 2 now follows any panel."
+    );
+    press(ui, Key::Character("z".into()), primary);
+    ui.prepare_frame();
+    assert_eq!(shell.layout().follow(4), Follow::Slot(3), "undo brings the pair back");
+    assert_eq!(shell.layout().follow(1), Follow::Slot(0));
+}
+
+/// Smoke test layout: collections in slots 0 and 3, an inspector for each in
+/// slots 1 and 4, and the conversation in slot 2.
+fn smoke_starter() -> shell::layout::Layout {
+    use shell::layout::{Axis, Layout, Node, Panel};
+    let split = |axis, ratio, a, b| Node::Split { axis, ratio, a: Box::new(a), b: Box::new(b) };
+    Layout::from_parts(
+        split(
+            Axis::Horizontal,
+            0.75,
+            split(
+                Axis::Horizontal,
+                0.66,
+                split(Axis::Horizontal, 0.5, Node::Slot(0), Node::Slot(3)),
+                split(Axis::Vertical, 0.5, Node::Slot(1), Node::Slot(4)),
+            ),
+            Node::Slot(2),
+        ),
+        vec![
+            (0, Some(Panel::Collection(COLLECTIONS.into()))),
+            (1, Some(Panel::Inspector)),
+            (2, Some(Panel::Conversation)),
+            (3, Some(Panel::Collection(COLLECTIONS.into()))),
+            (4, Some(Panel::Inspector)),
+        ],
+        0,
+    )
+}
+
 fn live_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
     let item = app.workspace.with(|workspace| {
         workspace
@@ -1971,10 +2070,11 @@ fn press(ui: &mut zgx::widgets::Ui, key: Key, modifiers: Modifiers) {
 
 fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
     // Settings offers the tod:// link button.
+    let before = app.surface.get();
     app.surface.set(Surface::Settings);
     ui.prepare_frame();
     assert!(view.find("register-link-handler").is_some(), "Settings offers the tod:// link button");
-    app.surface.set(Surface::Workspace);
+    app.surface.set(before);
     ui.prepare_frame();
     let primary = Modifiers {
         meta: cfg!(target_os = "macos"),
@@ -1990,7 +2090,8 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         Effect::Open(collection::ID.into())
     );
     press(ui, Key::Enter, ordinary);
-    assert_eq!(ui.input.focused(), view.find("Left-collection-pane"));
+    ui.prepare_frame();
+    assert_eq!(ui.input.focused(), view.find("s0-collection-pane"));
 
     press(ui, Key::Character("k".into()), primary);
     ui.dispatch(InputEvent::Text("edit collection".into()));
@@ -2003,11 +2104,11 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         }
     );
     press(ui, Key::Enter, ordinary);
-    assert_eq!(ui.input.focused(), view.find("Left-chip-strip"));
+    assert_eq!(ui.input.focused(), view.find("s0-chip-strip"));
     press(ui, Key::Escape, ordinary);
     app.show_collections();
     ui.prepare_frame();
-    app.collections.as_ref().unwrap().smoke_test(ui, view);
+    app.collections.as_ref().unwrap().smoke_test(ui, view, 0, 3);
 
     // The shell: view picker, Layout menu, and focus between slots.
     assert!(view.find("view-picker").is_some());
@@ -2050,8 +2151,9 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     // A decision card in the inspector: answered by click or by number key, and reopened.
     app.collections.as_ref().expect("collections").open_item("check-focus");
     ui.prepare_frame();
-    app.collections.as_ref().unwrap().smoke_decision(ui, view);
-    app.collections.as_ref().unwrap().smoke_reload("check-focus");
+    app.collections.as_ref().unwrap().smoke_decision(ui, view, 1);
+    follow_smoke_test(ui, app, view, primary);
+    app.collections.as_ref().unwrap().smoke_reload("verify-keyboard", 1);
 
     // The lifecycle panel follows its node's data, and only its node's.
     #[cfg(feature = "live")]

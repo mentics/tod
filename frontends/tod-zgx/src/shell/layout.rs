@@ -52,6 +52,10 @@ pub enum Panel {
     Lifecycle,
     Workflows,
     Activity,
+    /// Gets stalled tasks moving again (`doc/redesign/supervision.md`).
+    Shepherd,
+    /// What waits on the user, one brief at a time.
+    Blockers,
 }
 
 impl Panel {
@@ -64,8 +68,31 @@ impl Panel {
             Panel::Lifecycle => "Lifecycle",
             Panel::Workflows => "Workflows",
             Panel::Activity => "Activity",
+            Panel::Shepherd => "Shepherd",
+            Panel::Blockers => "Resolve blockers",
         }
     }
+
+    /// A panel whose selection another panel can follow (REQ-FOLLOW-01).
+    pub fn followable(&self) -> bool {
+        matches!(self, Panel::Collection(_) | Panel::Inspector | Panel::Shepherd | Panel::Blockers)
+    }
+
+    /// A panel that shows one item from elsewhere, so it has a pin.
+    pub fn has_pin(&self) -> bool {
+        matches!(self, Panel::Inspector | Panel::Conversation)
+    }
+}
+
+/// What a pinned panel shows (REQ-FOLLOW-01). A slot with no entry follows any panel.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Follow {
+    /// The last item selected in any panel.
+    Any,
+    /// The last item selected in that slot.
+    Slot(SlotId),
+    /// This item, until changed.
+    Item(String),
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -80,6 +107,11 @@ pub struct Layout {
     panels: BTreeMap<SlotId, Option<Panel>>,
     focus: SlotId,
     next: SlotId,
+    /// Each pinned slot's link; a slot not here follows any panel. Saved with the
+    /// view (a copied view keeps the same slot ids, so its links point at its own
+    /// copies), and every change is one undo step with the rest of the layout.
+    #[serde(default)]
+    links: BTreeMap<SlotId, Follow>,
 }
 
 /// A slot's place in the unit square.
@@ -111,13 +143,14 @@ impl Layout {
             panels: BTreeMap::from([(0, None)]),
             focus: 0,
             next: 1,
+            links: BTreeMap::new(),
         }
     }
 
     /// A layout from a tree written as `Node`s, with each slot's panel.
     pub fn from_parts(root: Node, panels: Vec<(SlotId, Option<Panel>)>, focus: SlotId) -> Self {
         let next = panels.iter().map(|(id, _)| id + 1).max().unwrap_or(0);
-        Layout { root, panels: panels.into_iter().collect(), focus, next }
+        Layout { root, panels: panels.into_iter().collect(), focus, next, links: BTreeMap::new() }
     }
 
     /// A two-slot layout: collection and conversation.
@@ -178,15 +211,105 @@ impl Layout {
         }
     }
 
-    /// Put `panel` in `slot`. Other slots keep theirs.
+    /// Put `panel` in `slot`. Other slots keep theirs. A link stays with its slot
+    /// (swapping one collection for another keeps it); links that no longer lead
+    /// anywhere go back to any panel (see [`Layout::broken_links`]).
     pub fn set_panel(&mut self, slot: SlotId, panel: Option<Panel>) -> bool {
         match self.panels.get_mut(&slot) {
             Some(held) if *held != panel => {
                 *held = panel;
+                self.repair_links();
                 true
             }
             _ => false,
         }
+    }
+
+    /// What `slot` follows.
+    pub fn follow(&self, slot: SlotId) -> Follow {
+        self.links.get(&slot).cloned().unwrap_or(Follow::Any)
+    }
+
+    /// Link `slot` to `follow`. Refused (false) when the slot has no pin, the
+    /// followed slot cannot be followed, or the link would form a loop.
+    pub fn set_follow(&mut self, slot: SlotId, follow: Follow) -> bool {
+        if !self.panel(slot).is_some_and(Panel::has_pin) {
+            return false;
+        }
+        if let Follow::Slot(target) = follow
+            && !self.follow_choices(slot).contains(&target)
+        {
+            return false;
+        }
+        if self.follow(slot) == follow {
+            return false;
+        }
+        match follow {
+            Follow::Any => self.links.remove(&slot),
+            follow => self.links.insert(slot, follow),
+        };
+        true
+    }
+
+    /// The slots `slot` can follow: those holding a followable panel, other than
+    /// itself and any that (through their own links) already follow it.
+    pub fn follow_choices(&self, slot: SlotId) -> Vec<SlotId> {
+        self.slots()
+            .filter(|other| *other != slot)
+            .filter(|other| self.panel(*other).is_some_and(Panel::followable))
+            .filter(|other| !self.leads_to(*other, slot))
+            .collect()
+    }
+
+    /// Whether following links from `from` reaches `to`.
+    fn leads_to(&self, from: SlotId, to: SlotId) -> bool {
+        let mut at = from;
+        for _ in 0..=self.panels.len() {
+            match self.links.get(&at) {
+                Some(Follow::Slot(next)) if *next == to => return true,
+                Some(Follow::Slot(next)) => at = *next,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Links that point at a slot that is gone or no longer holds a panel that
+    /// can be followed, and links on slots that no longer have a pin.
+    pub fn broken_links(&self) -> Vec<SlotId> {
+        self.links
+            .iter()
+            .filter(|(slot, follow)| {
+                !self.panel(**slot).is_some_and(Panel::has_pin)
+                    || matches!(follow, Follow::Slot(target) if !self.panel(*target).is_some_and(Panel::followable))
+            })
+            .map(|(slot, _)| *slot)
+            .collect()
+    }
+
+    /// Send every broken link back to any panel; the slots that had one, so the
+    /// user can be told (a toast), never silently.
+    pub fn repair_links(&mut self) -> Vec<SlotId> {
+        let broken = self.broken_links();
+        for slot in &broken {
+            self.links.remove(slot);
+        }
+        broken
+    }
+
+    /// The name a panel is listed by: its kind, numbered when several slots hold
+    /// the same kind ("Inspector 2"), in slot order.
+    pub fn panel_name(&self, slot: SlotId) -> Option<String> {
+        let kind = self.panel(slot)?.kind_name();
+        let same: Vec<SlotId> = self
+            .slots()
+            .filter(|other| self.panel(*other).is_some_and(|panel| panel.kind_name() == kind))
+            .collect();
+        Some(if same.len() > 1 {
+            format!("{kind} {}", same.iter().position(|other| *other == slot).unwrap() + 1)
+        } else {
+            kind.to_string()
+        })
     }
 
     /// Split the focused slot. The source keeps its panel and the new empty slot
@@ -216,6 +339,8 @@ impl Layout {
         let sibling = sibling_of(&self.root, gone);
         remove_slot(&mut self.root, gone);
         self.panels.remove(&gone);
+        self.links.remove(&gone);
+        self.repair_links();
         self.focus = sibling.and_then(|node| first_slot(&node)).unwrap_or_else(|| first_slot(&self.root).unwrap());
         true
     }
@@ -560,6 +685,82 @@ mod tests {
         assert_eq!(redone.len(), 4);
         assert!(history.undo(&redone).is_some());
         assert!(!history.can_undo());
+    }
+
+    fn four() -> Layout {
+        let split = |a, b| Node::Split { axis: Axis::Horizontal, ratio: 0.5, a: Box::new(a), b: Box::new(b) };
+        Layout::from_parts(
+            split(split(Node::Slot(0), Node::Slot(1)), split(Node::Slot(2), Node::Slot(3))),
+            vec![
+                (0, Some(Panel::Collection("a".into()))),
+                (1, Some(Panel::Inspector)),
+                (2, Some(Panel::Collection("b".into()))),
+                (3, Some(Panel::Inspector)),
+            ],
+            0,
+        )
+    }
+
+    #[test]
+    fn pairs_follow_their_own_collection() {
+        let mut layout = four();
+        assert_eq!(layout.follow(1), Follow::Any, "a new slot follows any panel");
+        assert!(layout.set_follow(1, Follow::Slot(0)));
+        assert!(layout.set_follow(3, Follow::Slot(2)));
+        assert_eq!(layout.follow(3), Follow::Slot(2));
+        assert!(!layout.set_follow(0, Follow::Any), "a collection has no pin");
+        assert!(!layout.set_follow(1, Follow::Slot(1)), "a panel cannot follow itself");
+    }
+
+    #[test]
+    fn loops_are_left_out() {
+        let mut layout = four();
+        assert!(layout.set_follow(1, Follow::Slot(3)));
+        assert!(!layout.follow_choices(3).contains(&1), "3 following 1 would loop");
+        assert!(!layout.set_follow(3, Follow::Slot(1)));
+        assert!(layout.follow_choices(3).contains(&0));
+    }
+
+    #[test]
+    fn removing_the_followed_slot_goes_back_to_any_and_undo_restores_it() {
+        let mut layout = four();
+        layout.set_follow(3, Follow::Slot(2));
+        let mut history = History::new();
+        history.record(layout.clone());
+        layout.set_focus(2);
+        assert!(layout.remove_focused());
+        assert_eq!(layout.follow(3), Follow::Any);
+        let restored = history.undo(&layout).unwrap();
+        assert_eq!(restored.follow(3), Follow::Slot(2), "undo brings the pair back");
+    }
+
+    #[test]
+    fn a_link_stays_when_the_followed_collection_is_swapped() {
+        let mut layout = four();
+        layout.set_follow(1, Follow::Slot(0));
+        layout.set_panel(0, Some(Panel::Collection("other".into())));
+        assert_eq!(layout.follow(1), Follow::Slot(0));
+        layout.set_panel(0, Some(Panel::Conversation));
+        assert_eq!(layout.follow(1), Follow::Any, "a conversation cannot be followed");
+    }
+
+    #[test]
+    fn panels_of_one_kind_are_numbered() {
+        let layout = four();
+        assert_eq!(layout.panel_name(1).as_deref(), Some("Inspector 1"));
+        assert_eq!(layout.panel_name(3).as_deref(), Some("Inspector 2"));
+        let starter = Layout::starter("c");
+        assert_eq!(starter.panel_name(1).as_deref(), Some("Inspector"));
+    }
+
+    #[test]
+    fn links_are_saved_with_the_layout() {
+        let mut layout = four();
+        layout.set_follow(1, Follow::Item("node".into()));
+        let text = serde_json::to_string(&layout).unwrap();
+        assert_eq!(serde_json::from_str::<Layout>(&text).unwrap().follow(1), Follow::Item("node".into()));
+        let old = text.replace(r#","links":{"1":{"Item":"node"}}"#, "");
+        assert_eq!(serde_json::from_str::<Layout>(&old).unwrap().follow(1), Follow::Any, "an older file has no links");
     }
 
     #[test]

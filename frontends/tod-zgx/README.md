@@ -50,8 +50,22 @@ panel, **⌘Z / ⌘⇧Z** undo and redo layout changes. Every change saves itsel
 `palette-usage.views.json` (`zgx-views.json` in a live data root). Opening Tasks,
 Lifecycle, Workflows, or a chat from anywhere shows it in its slot.
 
-The starter view has the collection, the **Inspector** (the item last opened from
-either collection slot) and the conversation.
+The starter view has the collection, the **Inspector** and the conversation.
+Collections and inspectors have their own state in each slot, so a view can hold
+several (`Body::PerSlot` in `shell/view.rs`, one instance per slot through zgx
+`keyed`). Selecting is a click or Enter on a row; moving the cursor selects
+nothing. Each inspector shows what its **pin** says (REQ-FOLLOW-01): **Any panel**
+(the last selection anywhere), a panel in this view (**Collection 2**, numbered
+when kinds repeat), or **Only this item**. **⌘⌥P**, the pin, or Layout › Follow…
+opens the menu for the focused slot: ↑/↓ highlight (the followed slot is
+outlined), Enter or 1-9 picks. A link stays when the followed collection is
+swapped for another; if the followed slot is removed or no longer holds a panel
+that can be followed, the inspector goes back to any panel and a toast says so.
+Links are saved with the view and undone with it. The rules are plain data with
+tests in `shell/layout.rs` (`Follow`, loops, repair) and `shell/selection.rs`
+(what each slot shows). The conversation's pin is not built: it does not follow
+panels yet, and ⌘⌥P there says so. Neither is the floating inspector for an item
+no inspector shows.
 
 The inspector shows an item's fields, relationships you can follow (both
 directions), and its effective obligations once each with every source (owned

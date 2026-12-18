@@ -1,6 +1,6 @@
 use super::model::{Chip, Column, Config, Item, Row, RowKey, visible_outline};
 use super::{Collection, Panel, SavedCollection, Slot, panel_view};
-use std::{cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc};
+use std::{cell::{Cell, RefCell}, collections::BTreeSet, rc::Rc, sync::Arc};
 use tod_palette::{Context, Kind};
 use tod_store::outline::types::FlatNodeRow;
 use zgx::{compose::prelude::*, reactive::Signal, semantics::Live};
@@ -94,7 +94,7 @@ impl OutlinePanel {
         let panel = cx.ui.signal(Panel::new(None));
         let rows = cx.ui.signal(Arc::from([]));
         let saved = Rc::new(SavedCollection {
-            shown: cx.ui.signal(None),
+            selections: cx.ui.signal(Default::default()),
             decisions: cx.ui.signal(Vec::new()),
             items: cx.ui.signal(Rc::from([])),
             answerer: None,
@@ -105,12 +105,12 @@ impl OutlinePanel {
                 chips: vec![Chip::Show(vec![Column::Kind, Column::Phase, Column::Tags])],
             }),
             path: None,
-            panels: vec![panel.clone()],
+            panels: RefCell::new([(Slot(0), panel.clone())].into()),
             runtime: cx.ui.runtime.clone(),
         });
         Self {
             collection: Collection {
-                slot: Slot::Left,
+                slot: Slot(0),
                 saved,
                 panel,
                 draft: cx.ui.signal(String::new()),
@@ -119,7 +119,6 @@ impl OutlinePanel {
                 offset: cx.ui.signal(0.),
                 list_focused: cx.ui.signal(false),
                 focus: Default::default(),
-                specs: None,
                 outline: Some(rows.clone()),
             },
             request: Default::default(),
@@ -198,7 +197,7 @@ impl OutlinePanel {
         }))
     }
 
-    pub fn view(&self, cx: &mut WindowContext) -> View {
+    pub fn view(&self, _cx: &mut WindowContext) -> View {
         let message = self.state.clone();
         let body = self.state.clone();
         column()
@@ -219,7 +218,7 @@ impl OutlinePanel {
                 },
             ))
             .child(
-                panel_view(cx, self.collection.clone(), Default::default()).reactive_style(
+                panel_view(self.collection.clone(), Default::default()).reactive_style(
                     move || {
                         if body.with(|state| *state == State::Ready) {
                             Styles::new()

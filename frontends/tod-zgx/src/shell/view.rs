@@ -4,7 +4,7 @@
 //! the arrangement changes.
 
 use super::{
-    layout::{Axis, Dir, History, Layout, PUSH_STEP, Panel, SlotId},
+    layout::{Axis, Dir, Follow, History, Layout, PUSH_STEP, Panel, SlotId},
     views::Views,
 };
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
 };
 use std::{path::PathBuf, rc::Rc, time::Duration};
 use zgx::{
-    compose::{Tooltip, View, button, column, div, overlay, prelude::*, row, switch, switch_or_none, text},
+    compose::{Tooltip, View, button, column, div, keyed, overlay, prelude::*, row, switch, switch_or_none, text},
     input::{EventContext, EventPhase, InputEvent, Key, Modifiers},
     layout::Length,
     reactive::Signal,
@@ -24,6 +24,8 @@ pub enum Menu {
     Layout,
     Views,
     SetPanel,
+    /// What the focused slot follows (REQ-FOLLOW-01).
+    Follow,
 }
 
 #[derive(Clone, PartialEq)]
@@ -39,20 +41,35 @@ pub struct State {
     pub appearance_path: Option<PathBuf>,
     /// Settings cover the slots until closed.
     pub settings: bool,
+    /// The highlighted entry of a menu driven by the keyboard.
+    pub menu_index: usize,
+    /// A brief notice that takes no focus; empty when none.
+    pub toast: String,
 }
 
 /// What a slot holds that the shell can show: its panel and the body view.
 pub struct Hosted {
     pub panel: Panel,
     pub title: String,
-    pub body: View,
+    pub body: Body,
 }
+
+/// A panel shown once (in the first slot that holds it), or once per slot.
+pub enum Body {
+    Once(View),
+    PerSlot(Rc<dyn Fn(SlotId) -> View>),
+}
+
+/// The item a slot's panel shows now, if it shows one.
+pub type ShownOf = Rc<dyn Fn(&Layout, SlotId) -> Option<String>>;
 
 #[derive(Clone)]
 pub struct Shell {
     pub state: Signal<State>,
     pub available: Rc<Vec<(Panel, String)>>,
     themes: Rc<zgx::theme::Themes>,
+    shown_of: Option<ShownOf>,
+    tasks: zgx_desktop::TaskSpawner,
 }
 
 impl Shell {
@@ -62,6 +79,7 @@ impl Shell {
         available: Vec<(Panel, String)>,
         appearance: Appearance,
         appearance_path: Option<PathBuf>,
+        shown_of: Option<ShownOf>,
     ) -> Self {
         theme::set_theme(appearance.theme);
         let themes = cx.ui.theme();
@@ -77,8 +95,12 @@ impl Shell {
                 appearance,
                 appearance_path,
                 settings: false,
+                menu_index: 0,
+                toast: String::new(),
             }),
             available: Rc::new(available),
+            shown_of,
+            tasks: cx.tasks.clone(),
         }
     }
 
@@ -118,19 +140,122 @@ impl Shell {
         self.state.with_untracked(|state| state.views.layout().clone())
     }
 
-    /// Apply `change` to the layout as one undoable, auto-saved step.
+    /// Apply `change` to the layout as one undoable, auto-saved step. A link the
+    /// change broke goes back to any panel, and a toast says so.
     pub fn change(&self, change: impl FnOnce(&mut Layout) -> bool) {
+        let mut lost = Vec::new();
         self.state.update(|state| {
             let before = state.views.layout().clone();
             let mut layout = before.clone();
             if !change(&mut layout) {
                 return;
             }
+            lost = layout
+                .slots()
+                .filter(|slot| {
+                    matches!(before.follow(*slot), Follow::Slot(_))
+                        && layout.follow(*slot) == Follow::Any
+                        && layout.panel(*slot) == before.panel(*slot)
+                })
+                .filter_map(|slot| layout.panel_name(slot))
+                .collect();
             state.history.record(before);
             if let Err(error) = state.views.update(layout) {
                 state.error = format!("Could not save the view: {error}");
             }
         });
+        if !lost.is_empty() {
+            self.toast(format!("{} now follows any panel.", lost.join(" and ")));
+        }
+    }
+
+    /// Link `slot` to `follow`, as one undoable step.
+    pub fn set_follow(&self, slot: SlotId, follow: Follow) {
+        self.state.update(|state| {
+            let before = state.views.layout().clone();
+            let mut layout = before.clone();
+            if layout.set_follow(slot, follow) {
+                state.history.record(before);
+                if let Err(error) = state.views.update(layout) {
+                    state.error = format!("Could not save the view: {error}");
+                }
+            }
+            state.menu = None;
+        });
+    }
+
+    /// Show `message` briefly, without taking focus.
+    pub fn toast(&self, message: String) {
+        self.state.update(|state| state.toast = message.clone());
+        let state = self.state.clone();
+        self.tasks.spawn(async move {
+            zgx::timer::sleep(Duration::from_secs(5)).await;
+            state.update(|state| {
+                if state.toast == message {
+                    state.toast.clear();
+                }
+            });
+        });
+    }
+
+    /// The Follow menu's entries for `slot`: any panel, each panel it can follow,
+    /// and the item it shows now.
+    pub fn follow_entries(&self, layout: &Layout, slot: SlotId) -> Vec<(String, Follow)> {
+        let mut entries = vec![("Any panel".to_string(), Follow::Any)];
+        for target in layout.follow_choices(slot) {
+            if let Some(name) = layout.panel_name(target) {
+                entries.push((name, Follow::Slot(target)));
+            }
+        }
+        if let Some(id) = self.shown_of.as_ref().and_then(|shown| shown(layout, slot)) {
+            entries.push((format!("Only this item ({id})"), Follow::Item(id)));
+        }
+        entries
+    }
+
+    /// Open the Follow menu for the focused slot (Command-Option-P).
+    pub fn open_follow(&self) {
+        let layout = self.layout();
+        let slot = layout.focus();
+        match layout.panel(slot) {
+            Some(Panel::Inspector) if self.shown_of.is_some() => {
+                let current = layout.follow(slot);
+                let index =
+                    self.follow_entries(&layout, slot).iter().position(|(_, follow)| *follow == current).unwrap_or(0);
+                self.state.update(|state| {
+                    state.menu = Some(Menu::Follow);
+                    state.menu_index = index;
+                });
+            }
+            Some(Panel::Conversation) => self.toast("The conversation does not follow panels yet.".into()),
+            _ => self.toast("Only an inspector or a conversation follows a panel.".into()),
+        }
+    }
+
+    /// Keys of the open Follow menu: arrows move, Enter or a number picks.
+    fn follow_key(&self, key: &Key) -> bool {
+        let layout = self.layout();
+        let slot = layout.focus();
+        let entries = self.follow_entries(&layout, slot);
+        let index = self.state.with_untracked(|state| state.menu_index).min(entries.len().saturating_sub(1));
+        let pick = match key {
+            Key::ArrowDown => {
+                self.state.update(|state| state.menu_index = (index + 1) % entries.len());
+                return true;
+            }
+            Key::ArrowUp => {
+                self.state.update(|state| state.menu_index = (index + entries.len() - 1) % entries.len());
+                return true;
+            }
+            Key::Enter => index,
+            Key::Character(c) => match c.parse::<usize>() {
+                Ok(n) if (1..=entries.len()).contains(&n) => n - 1,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        self.set_follow(slot, entries[pick].1.clone());
+        true
     }
 
     pub fn focus(&self, slot: SlotId) {
@@ -184,6 +309,9 @@ impl Shell {
     }
 
     pub fn open_menu(&self, menu: Menu) {
+        if menu == Menu::Follow {
+            return self.open_follow();
+        }
         self.state.update(|state| state.menu = if state.menu == Some(menu) { None } else { Some(menu) });
     }
 
@@ -235,6 +363,13 @@ impl Shell {
     /// Keys of the shell. True when handled.
     pub fn key(&self, key: &Key, modifiers: Modifiers) -> bool {
         let primary = modifiers.primary_shortcut();
+        if !primary
+            && !modifiers.alt
+            && self.state.with_untracked(|state| state.menu == Some(Menu::Follow))
+            && self.follow_key(key)
+        {
+            return true;
+        }
         let arrow = match key {
             Key::ArrowLeft => Some(Dir::Left),
             Key::ArrowRight => Some(Dir::Right),
@@ -262,6 +397,7 @@ impl Shell {
                 match c.to_ascii_lowercase().as_str() {
                     "l" => self.open_menu(Menu::Layout),
                     "v" => self.open_menu(Menu::Views),
+                    "p" => self.open_follow(),
                     _ => return false,
                 }
                 return true;
@@ -301,7 +437,8 @@ impl Shell {
         }
         area = area
             .child(self.empty_slots())
-            .child(self.menus());
+            .child(self.menus())
+            .child(self.toast_view());
         column()
             .takes_unfocused_keys()
             .w_full()
@@ -357,18 +494,80 @@ impl Shell {
             .child(bar_button(self, "Settings  ⌘,").id("open-settings").on_click(move || settings.set_settings(true)))
     }
 
-    /// One mounted panel: its slot's title bar, the body, and the focus edge.
+    /// One hosted panel: mounted once, or once for each slot that holds it.
     fn slot_host(&self, host: Hosted) -> View {
         let Hosted { panel, title, body } = host;
+        match body {
+            Body::Once(body) => {
+                let held = panel.clone();
+                let id = format!("slot-{}", panel.kind_name().to_lowercase());
+                self.frame(Rc::new(move |layout: &Layout| slot_of(layout, &held)), panel, id, Some(title), body)
+            }
+            Body::PerSlot(make) => {
+                let state = self.state.clone();
+                let held = panel.clone();
+                let shell = self.clone();
+                let slots = keyed(
+                    move || {
+                        state.with(|s| {
+                            let layout = s.views.layout();
+                            layout.slots().filter(|slot| layout.panel(*slot) == Some(&held)).collect::<Vec<_>>()
+                        })
+                    },
+                    move |slot, _| {
+                        let held = panel.clone();
+                        let id = format!("slot-{}-{slot}", panel.kind_name().to_lowercase());
+                        shell.frame(
+                            Rc::new(move |layout: &Layout| (layout.panel(slot) == Some(&held)).then_some(slot)),
+                            panel.clone(),
+                            id,
+                            None,
+                            make(slot),
+                        )
+                    },
+                );
+                slots.absolute().top(0.).left(0.).right(0.).bottom(0.)
+            }
+        }
+    }
+
+    /// A panel in its slot: title bar (with the pin where the panel has one), the
+    /// body, and the focus edge. `locate` says which slot it is in now.
+    fn frame(
+        &self,
+        locate: Rc<dyn Fn(&Layout) -> Option<SlotId>>,
+        panel: Panel,
+        id: String,
+        title: Option<String>,
+        body: View,
+    ) -> View {
         let tab_shell = self.clone();
         let tip_shell = self.clone();
         let rect_shell = self.clone();
         let click_shell = self.clone();
-        let rect_panel = panel.clone();
+        let rect_locate = locate.clone();
+        let click_locate = locate.clone();
         let tab = panel.kind_name().chars().next().unwrap_or('?').to_string();
         let kind = panel.kind_name();
+        let title_view = match title {
+            Some(title) => text(title).px(10.).text_size(theme::TEXT_MD),
+            None => {
+                let state = self.state.clone();
+                let locate = locate.clone();
+                switch(
+                    move || {
+                        state.with(|s| {
+                            let layout = s.views.layout();
+                            locate(layout).and_then(|slot| layout.panel_name(slot)).unwrap_or_default()
+                        })
+                    },
+                    |name, _| text(name).px(10.).text_size(theme::TEXT_MD),
+                )
+            }
+        };
+        let pin = (panel == Panel::Inspector && self.shown_of.is_some()).then(|| self.pin(locate.clone()));
         column()
-            .id(format!("slot-{}", kind.to_lowercase()))
+            .id(id)
             .absolute()
             .overflow_hidden()
             .rounded(theme::RADIUS_XL)
@@ -376,12 +575,20 @@ impl Shell {
             .reactive_style(move || {
                 let state = rect_shell.state.get();
                 let layout = state.views.layout();
-                let Some(slot) = slot_of(layout, &rect_panel) else {
+                let Some(slot) = rect_locate(layout) else {
                     return Styles::new().hidden();
                 };
                 let t = state.appearance.theme.tokens();
                 let focused = slot == layout.focus();
-                place(layout.rects()[&slot]).bg(rgba(t.surface_base)).border_color(rgba(if focused && state.active {
+                // The slot the Follow menu highlights is outlined.
+                let highlighted = state.menu == Some(Menu::Follow)
+                    && rect_shell
+                        .follow_entries(layout, layout.focus())
+                        .get(state.menu_index)
+                        .is_some_and(|(_, follow)| *follow == Follow::Slot(slot));
+                place(layout.rects()[&slot]).bg(rgba(t.surface_base)).border_color(rgba(if highlighted {
+                    t.accent
+                } else if focused && state.active {
                     t.focus_edge
                 } else if focused {
                     t.border_strong
@@ -392,7 +599,7 @@ impl Shell {
             .on_event(move |event: &mut EventContext| {
                 if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::PointerDown { .. }) {
                     let layout = click_shell.layout();
-                    if let Some(slot) = slot_of(&layout, &panel) {
+                    if let Some(slot) = click_locate(&layout) {
                         click_shell.focus(slot);
                     }
                 }
@@ -419,9 +626,67 @@ impl Shell {
                                 Styles::new().text_color(rgba(shell.tk().window))
                             }))
                     }))
-                    .child(text(title).px(10.).text_size(theme::TEXT_MD)),
+                    .child(title_view)
+                    .child(div().grow())
+                    .children(pin),
             )
             .child(div().grow().min_h(0.).child(body))
+    }
+
+    /// The pin: what the slot follows. Outline for a panel, filled for one item.
+    fn pin(&self, locate: Rc<dyn Fn(&Layout) -> Option<SlotId>>) -> View {
+        let state = self.state.clone();
+        let label_locate = locate.clone();
+        let click = self.clone();
+        let id_locate = locate.clone();
+        let id = self.state.with_untracked(|s| id_locate(s.views.layout())).map(|slot| format!("pin-{slot}"));
+        let mut pin = bar_button_dynamic(self, move || {
+            state.with(|s| {
+                let layout = s.views.layout();
+                let Some(slot) = label_locate(layout) else { return String::new() };
+                match layout.follow(slot) {
+                    Follow::Any => "◇ Any panel".into(),
+                    Follow::Slot(target) => format!("◇ {}", layout.panel_name(target).unwrap_or_default()),
+                    Follow::Item(_) => "◆ This item".into(),
+                }
+            })
+        })
+        .mr(6.)
+        .accessible_label("What this panel follows")
+        .on_click(move || {
+            if let Some(slot) = locate(&click.layout()) {
+                click.focus(slot);
+                click.open_follow();
+            }
+        });
+        if let Some(id) = id {
+            pin = pin.id(id);
+        }
+        pin
+    }
+
+    fn toast_view(&self) -> View {
+        let state = self.state.clone();
+        switch_or_none(move || state.with(|s| (s.toast.clone(), s.appearance.theme)), |(toast, _), _| {
+            if toast.is_empty() {
+                return None;
+            }
+            let t = theme::theme();
+            Some(
+                div()
+                    .id("toast")
+                    .absolute()
+                    .bottom(16.)
+                    .right(16.)
+                    .px(12.)
+                    .py(8.)
+                    .rounded(theme::RADIUS_LG)
+                    .border(1.)
+                    .border_color(rgba(t.border_strong))
+                    .bg(rgba(t.popover))
+                    .child(text(toast).text_size(theme::TEXT_SM)),
+            )
+        })
     }
 
     /// Empty slots show their title bar and a way to set the panel.
@@ -494,7 +759,7 @@ impl Shell {
     fn menus(&self) -> View {
         let shell = self.clone();
         let state = self.state.clone();
-        switch_or_none(move || state.with(|s| (s.menu, s.appearance.theme)), move |(menu, _), _| {
+        switch_or_none(move || state.with(|s| (s.menu, s.appearance.theme, s.menu_index)), move |(menu, _, _), _| {
             let menu = menu?;
             let t = theme::theme();
             let mut list = column().gap(2.).p(6.).w(240.);
@@ -524,6 +789,28 @@ impl Shell {
                             shell.close_menu();
                             action(&shell);
                         }));
+                    }
+                }
+                Menu::Follow => {
+                    let (layout, index) = shell.state.with(|s| (s.views.layout().clone(), s.menu_index));
+                    let slot = layout.focus();
+                    let current = layout.follow(slot);
+                    list = list.child(
+                        text(format!("{} follows", layout.panel_name(slot).unwrap_or_default()))
+                            .text_size(theme::TEXT_XS)
+                            .text_color(rgba(t.text_tertiary))
+                            .px(8.),
+                    );
+                    for (i, (label, follow)) in shell.follow_entries(&layout, slot).into_iter().enumerate() {
+                        let shell = shell.clone();
+                        let mark = if follow == current { "✓" } else { " " };
+                        let mut item = menu_item(format!("{mark} {}  {label}", i + 1))
+                            .id(format!("follow-{i}"))
+                            .on_click(move || shell.set_follow(slot, follow.clone()));
+                        if i == index {
+                            item = item.bg(rgba(t.selected));
+                        }
+                        list = list.child(item);
                     }
                 }
                 Menu::SetPanel => {
@@ -619,6 +906,7 @@ fn layout_commands() -> Vec<(&'static str, &'static str, fn(&Shell))> {
         ("Split Below", "layout-split-below", |s| s.change(|l| { l.split(Axis::Vertical); true })),
         ("Remove Slot", "layout-remove", |s| s.change(|l| l.remove_focused())),
         ("Set Panel…  ⌘P", "layout-set-panel", |s| s.open_menu(Menu::SetPanel)),
+        ("Follow…  ⌘⌥P", "layout-follow", |s| s.open_follow()),
         ("Undo  ⌘Z", "layout-undo", |s| s.undo()),
         ("Redo  ⌘⇧Z", "layout-redo", |s| s.redo()),
     ]
