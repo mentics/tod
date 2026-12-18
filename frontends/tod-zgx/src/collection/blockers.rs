@@ -88,10 +88,17 @@ pub(super) struct Queue {
 /// What waits on the user, in the collection's order: tasks with an
 /// unanswered decision or a ready draft, then those an agent is trying first,
 /// then those skipped for now.
-pub(super) fn queue(saved: &SavedCollection, skipped: &BTreeSet<Arc<str>>, resolved: &BTreeSet<Arc<str>>) -> Queue {
+/// `source` is the collection the panel takes tasks from; none is every item.
+pub(super) fn queue(
+    saved: &SavedCollection,
+    source: Option<&model::Config>,
+    skipped: &BTreeSet<Arc<str>>,
+    resolved: &BTreeSet<Arc<str>>,
+) -> Queue {
     let items = saved.items.get();
     let decisions = saved.decisions.get();
-    let config = saved.config.get();
+    let every = model::Config { id: String::new(), name: String::new(), chips: Vec::new() };
+    let config = source.unwrap_or(&every).clone();
     let mut seen = BTreeSet::new();
     let mut out = Queue::default();
     for row in model::rows(&items, &config, &BTreeSet::new()) {
@@ -118,6 +125,11 @@ pub(super) fn queue(saved: &SavedCollection, skipped: &BTreeSet<Arc<str>>, resol
 }
 
 impl Blockers {
+    /// The collection this panel takes its tasks from; none is every item.
+    pub(super) fn source(&self) -> Option<model::Config> {
+        self.saved.source_of(self.slot)
+    }
+
     pub(super) fn new(
         slot: Slot,
         saved: Rc<SavedCollection>,
@@ -313,7 +325,7 @@ impl Blockers {
 
     /// Every task in the order shown: waiting, an agent trying first, skipped.
     fn all(&self) -> Vec<Item> {
-        let Queue { mut waiting, trying, later } = queue(&self.saved, &self.skipped.get(), &self.resolved.get());
+        let Queue { mut waiting, trying, later } = queue(&self.saved, self.source().as_ref(), &self.skipped.get(), &self.resolved.get());
         waiting.extend(trying);
         waiting.extend(later);
         waiting
@@ -535,7 +547,7 @@ impl Blockers {
                     .child(switch(
                         move || {
                             let Queue { waiting, trying, later } =
-                                queue(&list.saved, &list.skipped.get(), &list.resolved.get());
+                                queue(&list.saved, list.source().as_ref(), &list.skipped.get(), &list.resolved.get());
                             (waiting, trying, later, list.current().map(|item| item.id))
                         },
                         move |(waiting, trying, later, current), _| {
@@ -879,23 +891,35 @@ impl Blockers {
             .gap(10.)
             .items_center()
             .child(text("Resolve blockers").text_size(13.).font_weight(500))
-            .child(
-                row()
+            .child({
+                // The source collection, chosen here (REQ-BLOCKERS-01).
+                let pick = read.clone();
+                let named = read.clone();
+                button()
+                    .id(self.slot.id("blockers-source"))
+                    .focusable(false)
+                    .h(22.)
+                    .px(6.)
                     .gap(4.)
+                    .rounded(crate::theme::RADIUS_SM)
                     .items_center()
                     .text_color(tok::TEXT_SECONDARY)
+                    .hover(|style| style.bg(tok::SELECTION_ITEM))
                     .child(crate::icons::icon("list", 13.))
                     .child(switch(
-                        {
-                            let config = read.saved.config.clone();
-                            move || config.with(|c| c.name.clone())
-                        },
+                        move || named.source().map_or_else(|| "Every item".to_string(), |c| c.name),
                         |name, _| text(name).text_size(12.).text_color(tok::TEXT_SECONDARY),
-                    )),
-            )
+                    ))
+                    .child(crate::icons::icon("alt-arrow-down", 11.))
+                    .on_click(move || {
+                        if let Some(open) = pick.saved.pick_source.borrow().clone() {
+                            open(pick.slot.0);
+                        }
+                    })
+            })
             .child(div().grow())
             .child(switch(
-                move || queue(&read.saved, &read.skipped.get(), &read.resolved.get()).waiting.len(),
+                move || queue(&read.saved, read.source().as_ref(), &read.skipped.get(), &read.resolved.get()).waiting.len(),
                 |left, _| {
                     text(format!("{left} left"))
                         .id("blockers-left")

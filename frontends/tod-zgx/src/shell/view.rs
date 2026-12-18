@@ -31,7 +31,15 @@ pub enum Menu {
     Keys,
     /// Naming a view: a new copy of this one (`true`), or this one renamed.
     NameView(bool),
+    /// Grow or shrink an edge of the focused slot.
+    Resize,
+    /// Which saved collection a Resolve blockers or Shepherd slot takes its
+    /// tasks from.
+    Source(SlotId),
 }
+
+/// How far one Grow or Shrink moves an edge, as a share of its split.
+const RESIZE_STEP: f32 = 0.08;
 
 /// One entry of a menu driven by the keyboard or the mouse.
 struct Entry {
@@ -103,6 +111,8 @@ pub struct Shell {
     pub(super) settings_list_node: Rc<std::cell::RefCell<Option<zgx::compose::NodeHandle>>>,
     /// The status bar's counts, each with the panel it opens. Read reactively.
     status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, Panel)>>>>>,
+    /// The saved collections a source can be, as (id, name).
+    collections: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, String)>>>>>,
 }
 
 impl Shell {
@@ -128,6 +138,7 @@ impl Shell {
             settings_in_page: cx.ui.signal(false),
             settings_list_node: Default::default(),
             status: Default::default(),
+            collections: Default::default(),
             themes: themes.clone(),
             state: cx.ui.signal(State {
                 views,
@@ -196,13 +207,20 @@ impl Shell {
     /// Apply `change` to the layout as one undoable, auto-saved step. A link the
     /// change broke goes back to any panel, and a toast says so.
     pub fn change(&self, change: impl FnOnce(&mut Layout) -> bool) {
+        self.changed(change);
+    }
+
+    /// [`Shell::change`], saying whether anything changed.
+    pub fn changed(&self, change: impl FnOnce(&mut Layout) -> bool) -> bool {
         let mut lost = Vec::new();
+        let mut moved = false;
         self.state.update(|state| {
             let before = state.views.layout().clone();
             let mut layout = before.clone();
             if !change(&mut layout) {
                 return;
             }
+            moved = true;
             lost = layout
                 .slots()
                 .filter(|slot| {
@@ -220,6 +238,7 @@ impl Shell {
         if !lost.is_empty() {
             self.toast(format!("{} now follows any panel.", lost.join(" and ")));
         }
+        moved
     }
 
     /// Link `slot` to `follow`, as one undoable step.
@@ -406,6 +425,14 @@ impl Shell {
         if menu == Menu::Follow {
             return self.open_follow();
         }
+        if let Menu::Source(_) = menu {
+            let start = self.entries(menu).iter().position(|entry| entry.checked).unwrap_or(0);
+            self.state.update(|state| {
+                state.menu = Some(menu);
+                state.menu_index = start;
+            });
+            return;
+        }
         if let Menu::NameView(rename) = menu {
             let current = if rename { self.state.with_untracked(|s| s.views.current_name().to_string()) } else { String::new() };
             self.name_text.set(current);
@@ -413,8 +440,12 @@ impl Shell {
         }
         self.state.update(|state| {
             state.menu = if state.menu == Some(menu) { None } else { Some(menu) };
-            // The Views menu starts on the current view.
-            state.menu_index = if menu == Menu::Views { state.views.current_index() } else { 0 };
+            // The Views menu starts on the current view; the source menu on the
+            // current source.
+            state.menu_index = match menu {
+                Menu::Views => state.views.current_index(),
+                _ => 0,
+            };
         });
     }
 
@@ -444,6 +475,8 @@ impl Shell {
             }
             Menu::Layout => layout_commands()
                 .into_iter()
+                // Resizing needs another slot to give or take room.
+                .filter(|(_, id, _)| *id != "layout-resize" || self.state.with_untracked(|s| s.views.layout().len() > 1))
                 .map(|(label, id, action)| Entry {
                     divided: id == "layout-follow" || id == "layout-undo",
                     ..entry(
@@ -476,6 +509,60 @@ impl Shell {
                     )
                 })
                 .collect(),
+            Menu::Resize => {
+                let layout = self.state.with_untracked(|s| s.views.layout().clone());
+                let name = layout.panel_name(layout.focus()).unwrap_or_else(|| "Empty slot".into());
+                let mut out = Vec::new();
+                for (grow, verb) in [(true, "Grow"), (false, "Shrink")] {
+                    let first = out.len();
+                    for (dir, side) in [(Dir::Left, "left"), (Dir::Right, "right"), (Dir::Up, "top"), (Dir::Down, "bottom")] {
+                        if !layout.has_edge(dir) {
+                            continue;
+                        }
+                        let name = name.clone();
+                        out.push(Entry {
+                            divided: !grow && out.len() == first && first > 0,
+                            ..entry(
+                                format!("{verb} at the {side} edge"),
+                                format!("resize-{}-{side}", verb.to_lowercase()),
+                                Rc::new(move |s: &Shell| {
+                                    s.close_menu();
+                                    let step = if grow { RESIZE_STEP } else { -RESIZE_STEP };
+                                    if s.changed(|layout| layout.push_edge(dir, step)) {
+                                        s.toast(format!("Resized {name}"));
+                                    } else {
+                                        s.toast(format!("{name} cannot {} further at the {side} edge.", verb.to_lowercase()));
+                                    }
+                                }),
+                            )
+                        });
+                    }
+                }
+                out
+            }
+            Menu::Source(slot) => {
+                let layout = self.state.with_untracked(|s| s.views.layout().clone());
+                let current = layout.source(slot).map(str::to_string);
+                let kind = layout.panel(slot).map(Panel::kind_name).unwrap_or("Panel");
+                let list = self.collections.borrow().clone().map(|list| list()).unwrap_or_default();
+                list.into_iter()
+                    .enumerate()
+                    .map(|(i, (id, name))| Entry {
+                        checked: current.as_deref() == Some(id.as_str()),
+                        ..entry(
+                            name.clone(),
+                            format!("source-{i}"),
+                            Rc::new(move |s: &Shell| {
+                                s.close_menu();
+                                let id = id.clone();
+                                if s.changed(move |layout| layout.set_source(slot, &id)) {
+                                    s.toast(format!("{kind} now takes tasks from {name}"));
+                                }
+                            }),
+                        )
+                    })
+                    .collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -546,6 +633,10 @@ impl Shell {
     /// Let `panel`'s kind draw its own title bar in each slot that holds it.
     pub fn set_title(&self, panel: &Panel, title: Rc<dyn Fn(SlotId) -> View>) {
         self.titles.borrow_mut().insert(panel.kind_name(), title);
+    }
+
+    pub fn set_collections(&self, list: Rc<dyn Fn() -> Vec<(String, String)>>) {
+        *self.collections.borrow_mut() = Some(list);
     }
 
     pub fn set_status(&self, counts: Rc<dyn Fn() -> Vec<(String, Panel)>>) {
@@ -633,7 +724,9 @@ impl Shell {
         }
         if !primary
             && !modifiers.alt
-            && self.state.with_untracked(|state| matches!(state.menu, Some(Menu::Views | Menu::Layout | Menu::SetPanel)))
+            && self.state.with_untracked(|state| {
+                matches!(state.menu, Some(Menu::Views | Menu::Layout | Menu::SetPanel | Menu::Resize | Menu::Source(_)))
+            })
             && self.menu_key(key)
         {
             return true;
@@ -1145,9 +1238,17 @@ impl Shell {
             let t = theme::theme();
             let mut list = column().gap(2.).p(6.).w(240.);
             match menu {
-                Menu::Views | Menu::Layout | Menu::SetPanel => {
+                Menu::Views | Menu::Layout | Menu::SetPanel | Menu::Resize | Menu::Source(_) => {
                     let heading = match menu {
                         Menu::Views => "Views".to_string(),
+                        Menu::Resize => {
+                            let layout = shell.state.with_untracked(|s| s.views.layout().clone());
+                            format!("Resize {}", layout.panel_name(layout.focus()).unwrap_or_else(|| "Empty slot".into()))
+                        }
+                        Menu::Source(slot) => {
+                            let layout = shell.state.with_untracked(|s| s.views.layout().clone());
+                            format!("{} takes tasks from", layout.panel(slot).map(Panel::kind_name).unwrap_or("Panel"))
+                        }
                         Menu::Layout => {
                             let layout = shell.state.with_untracked(|s| s.views.layout().clone());
                             layout.panel_name(layout.focus()).unwrap_or_else(|| "Empty slot".into())
@@ -1165,7 +1266,7 @@ impl Shell {
                         let mut item = menu_item(entry.label)
                             .id(entry.id)
                             .on_click(move || run(&shell));
-                        if menu == Menu::Views {
+                        if matches!(menu, Menu::Views | Menu::Source(_)) {
                             item = item.pl(24.);
                             if entry.checked {
                                 item = item.child(icon("check", 14.).absolute().left(6.));
@@ -1277,6 +1378,18 @@ impl Shell {
                 .border_color(rgba(t.border_strong))
                 .bg(rgba(t.menu))
                 .child(list);
+            // The source menu opens under its slot's title, at the left.
+            if let Menu::Source(slot) = menu
+                && let Some(rect) = shell.state.with_untracked(|s| s.views.layout().rects().get(&slot).copied())
+            {
+                return Some(
+                    div()
+                        .absolute()
+                        .style(place(rect))
+                        .pointer_events(false)
+                        .child(panel.top(theme::SLOT_TITLE_HEIGHT - 2.).left(4.).pointer_events(true)),
+                );
+            }
             // The Follow menu opens under the focused slot's pin; the others under
             // their title-bar buttons.
             if menu == Menu::Follow {
@@ -1371,6 +1484,7 @@ fn layout_commands() -> Vec<(&'static str, &'static str, fn(&Shell))> {
     vec![
         ("Split Right", "layout-split-right", |s| s.change(|l| { l.split(Axis::Horizontal); true })),
         ("Split Below", "layout-split-below", |s| s.change(|l| { l.split(Axis::Vertical); true })),
+        ("Resize Slot…  ⌘⌥⇧ arrows", "layout-resize", |s| s.open_menu(Menu::Resize)),
         ("Remove Slot", "layout-remove", |s| s.change(|l| l.remove_focused())),
         ("Set Panel…  ⌘P", "layout-set-panel", |s| s.open_menu(Menu::SetPanel)),
         ("Follow…  ⌘⌥P", "layout-follow", |s| s.open_follow()),

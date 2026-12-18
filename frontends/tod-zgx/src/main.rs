@@ -217,13 +217,21 @@ impl App {
         };
         let first = std::cell::Cell::new(true);
         let follow = shell.clone();
-        let panel_for = move |surface: Surface| match surface {
+        // The Collections button shows the first saved collection.
+        let first_collection = self
+            .collections
+            .as_ref()
+            .and_then(|panels| panels.collections().into_iter().next().map(|(id, _)| id))
+            .unwrap_or_else(|| COLLECTIONS.to_string());
+        let first_collection: Rc<str> = first_collection.into();
+        let panel_for = Rc::new(move |surface: Surface| match surface {
             Surface::Workspace => Some(shell::layout::Panel::Tasks),
             Surface::Lifecycle => Some(shell::layout::Panel::Lifecycle),
             Surface::Workflows => Some(shell::layout::Panel::Workflows),
-            Surface::Collections if has_collection => Some(shell::layout::Panel::Collection(COLLECTIONS.into())),
+            Surface::Collections if has_collection => Some(shell::layout::Panel::Collection(first_collection.to_string())),
             _ => None,
-        };
+        });
+        let panel_for_effect = panel_for.clone();
         let surface_effect = {
             let surface = surface.clone();
             cx.ui.runtime.effect(move || {
@@ -232,7 +240,7 @@ impl App {
                 if first.replace(false) {
                     return;
                 }
-                if let Some(panel) = panel_for(current) {
+                if let Some(panel) = panel_for_effect(current) {
                     follow.reveal(&panel);
                 }
             })
@@ -1669,7 +1677,9 @@ fn mount(
     if let Some(panels) = &app.collections {
         let panes = panels.clone();
         hosted.push(shell::view::Hosted {
-            panel: shell::layout::Panel::Collection(COLLECTIONS.into()),
+            panel: shell::layout::Panel::Collection(
+                panels.collections().into_iter().next().map_or_else(|| COLLECTIONS.to_string(), |(id, _)| id),
+            ),
             title: "Collection".into(),
             body: shell::view::Body::PerSlot(Rc::new(move |slot| panes.pane_view(slot))),
         });
@@ -1731,48 +1741,36 @@ fn mount(
     });
     let available: Vec<(shell::layout::Panel, String)> =
         hosted.iter().map(|host| (host.panel.clone(), host.title.clone())).collect();
-    // Without a views file (the smoke test) the view holds two pairs to check.
-    let smoke_layout = views_path.is_none();
-    let starter = if smoke_layout && has_inspector {
-        smoke_starter()
-    } else if has_inspector {
-        shell::layout::Layout::starter(COLLECTIONS)
-    } else if has_collection {
-        shell::layout::Layout::pair(COLLECTIONS)
-    } else {
-        shell::layout::Layout::from_parts(
-            shell::layout::Node::Split {
-                axis: shell::layout::Axis::Horizontal,
-                ratio: 0.6,
-                a: Box::new(shell::layout::Node::Slot(0)),
-                b: Box::new(shell::layout::Node::Slot(1)),
-            },
-            vec![
-                (0, Some(shell::layout::Panel::Tasks)),
-                (1, Some(shell::layout::Panel::Conversation)),
-            ],
-            0,
-        )
-    };
+    // Views are configuration in the data root (`defaults/views.json` is what a
+    // new one starts with). Only the smoke test, with no data root, builds one.
     let mut views = match &views_path {
-        Some(path) => shell::views::Views::open(path, starter)
-            .unwrap_or_else(|error| {
-                app.error.set(format!("Could not open saved views. {error}"));
-                shell::views::Views::new(shell::layout::Layout::empty())
-            }),
-        None => shell::views::Views::new(starter),
+        Some(path) => shell::views::Views::open(path).unwrap_or_else(|error| {
+            app.error.set(format!("Could not open saved views. {error}"));
+            shell::views::Views::new(shell::layout::Layout::empty())
+        }),
+        None if has_inspector => shell::views::Views::new(smoke_starter()),
+        None => shell::views::Views::new(shell::layout::Layout::empty()),
     };
-    // The two supervision views (`doc/redesign/supervision.md`), each offered once.
-    if views_path.is_some() && has_inspector {
-        let followed = |name: &str, panel| shell::views::SavedView {
-            name: name.into(),
-            layout: shell::layout::Layout::followed(panel),
+    if views_path.is_some()
+        && let Some(panels) = &app.collections
+    {
+        let known: Vec<String> = panels.collections().into_iter().map(|(id, _)| id).collect();
+        let upgraded = match known.first() {
+            Some(first) => views.upgrade(
+                &known,
+                first,
+                &[
+                    (shell::layout::Panel::Blockers, "needs-my-decision"),
+                    (shell::layout::Panel::Shepherd, "stalled"),
+                ]
+                .into_iter()
+                .filter(|(_, id)| known.iter().any(|own| own == id))
+                .collect::<Vec<_>>(),
+            ),
+            None => Ok(()),
         };
-        if let Err(error) = views.offer(vec![
-            followed("Resolve blockers", shell::layout::Panel::Blockers),
-            followed("Shepherding", shell::layout::Panel::Shepherd),
-        ]) {
-            app.error.set(format!("Could not save the starter views. {error}"));
+        if let Err(error) = upgraded {
+            app.error.set(format!("Could not save the views. {error}"));
         }
     }
     let appearance_path = views_path.as_ref().map(|path| path.with_file_name("zgx-appearance.json"));
@@ -1817,6 +1815,10 @@ fn mount(
         panels.set_recorder(Rc::new(move |action| record.record_action(action)));
         let counts = panels.clone();
         shell.set_status(Rc::new(move || counts.status_counts()));
+        let listed = panels.clone();
+        shell.set_collections(Rc::new(move || listed.collections()));
+        let pick = shell.clone();
+        panels.set_pick_source(Rc::new(move |slot| pick.open_menu(shell::view::Menu::Source(slot))));
         let inspect = shell.clone();
         panels.set_inspect(Rc::new(move |slot| inspect.focus_follower(slot)));
     }
@@ -2381,6 +2383,21 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         ui.prepare_frame();
         assert!(view.find("view-name").is_none());
         assert_eq!(shell.state.with_untracked(|s| s.views.len()), views_before, "a cancelled name makes no view");
+        // Resize Slot…: only edges with a divider, and Enter moves it.
+        let before = shell.layout();
+        shell.open_menu(shell::view::Menu::Resize);
+        ui.prepare_frame();
+        use shell::layout::Dir;
+        for (dir, side) in [(Dir::Left, "left"), (Dir::Right, "right"), (Dir::Up, "top"), (Dir::Down, "bottom")] {
+            let offered = view.find(&format!("resize-grow-{side}")).is_some();
+            assert_eq!(offered, before.has_edge(dir), "only an edge with a divider is offered ({side})");
+        }
+        assert!(shell.key(&Key::Enter, mods));
+        ui.prepare_frame();
+        assert_ne!(shell.layout(), before, "Grow moved the divider");
+        shell.undo();
+        ui.prepare_frame();
+        assert_eq!(shell.layout(), before);
     }
     follow_smoke_test(ui, app, view, primary);
     app.collections.as_ref().unwrap().smoke_reload("verify-keyboard", 1);

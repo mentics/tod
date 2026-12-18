@@ -106,8 +106,15 @@ struct SavedCollection {
     correcting: Signal<Option<String>>,
     correction_text: Signal<String>,
     tasks: zgx_desktop::TaskSpawner,
-    config: Signal<Config>,
+    /// Every saved collection; each pane shows the one its slot names.
+    configs: Signal<model::Configs>,
+    /// Where they are saved.
     path: Option<PathBuf>,
+    /// The window's layout, once attached: which collection each slot shows,
+    /// and each Resolve blockers or Shepherd slot's source.
+    layout: Rc<RefCell<Option<LayoutOf>>>,
+    /// Opens the window's source menu for a slot.
+    pick_source: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId)>>>,
     /// Each pane's state, by slot; panes are made when a slot first shows one.
     panels: RefCell<BTreeMap<Slot, Signal<Panel>>>,
     /// Opens a conversation about an item (`Discuss`), once the shell gives it.
@@ -129,6 +136,27 @@ pub(super) struct Refresh {
 const REFRESH_FAILED: &str = "Could not refresh from the data. ";
 
 impl SavedCollection {
+    /// The id of the collection `slot` shows: its panel's, else (no layout
+    /// yet) the first saved one.
+    fn config_id_of(&self, slot: Slot) -> String {
+        let named = self.layout.borrow().as_ref().and_then(|layout| match layout().panel(slot.0) {
+            Some(crate::shell::layout::Panel::Collection(id)) => Some(id.clone()),
+            _ => None,
+        });
+        named.unwrap_or_else(|| self.configs.with(|c| c.collections.first().map(|c| c.id.clone()).unwrap_or_default()))
+    }
+
+    /// The saved collection `id`, if there is one.
+    fn config_of(&self, id: &str) -> Option<Config> {
+        self.configs.with(|configs| configs.get(id).cloned())
+    }
+
+    /// The source a Resolve blockers or Shepherd slot takes its tasks from.
+    fn source_of(&self, slot: Slot) -> Option<Config> {
+        let id = self.layout.borrow().as_ref().and_then(|layout| layout().source(slot.0).map(str::to_string))?;
+        self.config_of(&id)
+    }
+
     fn discuss_hook(&self) -> Option<Rc<dyn Fn(&str)>> {
         self.discuss.borrow().clone()
     }
@@ -273,6 +301,28 @@ struct Collection {
 }
 
 impl Collection {
+    fn config_id(&self) -> String {
+        self.saved.config_id_of(self.slot)
+    }
+
+    /// Read this pane's collection (tracked, so views follow edits).
+    fn with<R>(&self, read: impl FnOnce(&Config) -> R) -> R {
+        read(&self.config())
+    }
+
+    /// The collection this pane shows. One its slot names that is not saved
+    /// reads as empty, and the pane says so (`missing_config`).
+    fn config(&self) -> Config {
+        let id = self.config_id();
+        self.saved.config_of(&id).unwrap_or_else(|| Config { id: id.clone(), name: id, chips: Vec::new() })
+    }
+
+    /// The id this pane names when no saved collection has it.
+    fn missing_config(&self) -> Option<String> {
+        let id = self.config_id();
+        self.saved.config_of(&id).is_none().then_some(id)
+    }
+
     fn items(&self) -> Rc<[Item]> {
         self.saved.items.get()
     }
@@ -284,21 +334,17 @@ impl Collection {
                     .with(|panel| model::visible_outline(rows, &panel.collapsed))
             });
         }
-        self.saved.config.with(|config| {
-            self.panel
-                .with(|panel| model::rows(&self.items(), config, &panel.collapsed))
-        })
+        let config = self.config();
+        self.panel.with(|panel| model::rows(&self.items(), &config, &panel.collapsed))
     }
 
     fn total(&self) -> usize {
         match &self.outline {
             Some(outline) => outline.with(|rows| rows.len()),
-            None => self.saved.config.with(|config| {
-                model::rows(&self.items(), config, &BTreeSet::new())
-                    .iter()
-                    .filter(|row| row.item.is_some())
-                    .count()
-            }),
+            None => model::rows(&self.items(), &self.config(), &BTreeSet::new())
+                .iter()
+                .filter(|row| row.item.is_some())
+                .count(),
         }
     }
 
@@ -316,7 +362,7 @@ impl Collection {
 
     fn toggle_config(&self) {
         let open = self.panel.with(|panel| panel.open);
-        let config = self.saved.config.get();
+        let config = self.config();
         self.clear_completion();
         self.panel.update(|panel| {
             panel.open = !open;
@@ -331,7 +377,7 @@ impl Collection {
     }
 
     fn start_edit(&self, index: Option<usize>) {
-        let base = self.saved.config.get();
+        let base = self.config();
         self.draft
             .set(index.map(|i| base.chips[i].label()).unwrap_or_default());
         self.panel.update(|panel| {
@@ -342,7 +388,7 @@ impl Collection {
 
     fn cancel_edit(&self) {
         self.clear_completion();
-        let config = self.saved.config.get();
+        let config = self.config();
         self.panel.update(|panel| {
             if let Some(edit) = panel.edit.take() {
                 panel.chip = remap_chip(panel.chip, &edit.base, &config);
@@ -361,7 +407,7 @@ impl Collection {
         let Some(edit) = self.panel.with(|panel| panel.edit.clone()) else {
             return;
         };
-        let mut config = self.saved.config.get();
+        let mut config = self.config();
         if edit.base != config {
             return;
         }
@@ -376,19 +422,29 @@ impl Collection {
         let Some(path) = &self.saved.path else {
             return false;
         };
-        if let Err(error) = config.save(path) {
+        let mut all = self.saved.configs.with_untracked(|configs| configs.clone());
+        all.put(config.clone());
+        if let Err(error) = all.save(path) {
             self.panel
                 .update(|panel| panel.error = format!("Could not save config. {error}"));
             return false;
         }
-        let previous = self.saved.config.get();
+        let previous = self.config();
         let visible: BTreeSet<_> = model::rows(&self.items(), &config, &BTreeSet::new())
             .into_iter()
             .map(|row| row.key)
             .collect();
         self.saved.runtime.batch(|| {
-            let panes: Vec<(Slot, Signal<Panel>)> =
-                self.saved.panels.borrow().iter().map(|(slot, panel)| (*slot, panel.clone())).collect();
+            // Only the panes showing this collection change with it.
+            let mine = self.config_id();
+            let panes: Vec<(Slot, Signal<Panel>)> = self
+                .saved
+                .panels
+                .borrow()
+                .iter()
+                .filter(|(slot, _)| self.saved.config_id_of(**slot) == mine)
+                .map(|(slot, panel)| (*slot, panel.clone()))
+                .collect();
             for (slot, panel) in panes {
                 panel.update(|panel| {
                     if slot == self.slot {
@@ -418,7 +474,7 @@ impl Collection {
                     }
                 });
             }
-            self.saved.config.set(config);
+            self.saved.configs.update(|configs| configs.put(config));
         });
         true
     }
@@ -428,7 +484,7 @@ impl Collection {
         if editing {
             return false;
         }
-        let len = self.saved.config.with(|config| config.chips.len());
+        let len = self.config().chips.len();
         match key {
             Key::ArrowLeft | Key::ArrowUp => {
                 self.panel
@@ -448,7 +504,7 @@ impl Collection {
             Key::Space => self.start_edit(None),
             Key::Enter => self.start_edit((len > 0).then_some(cursor)),
             Key::Delete | Key::Backspace if len > 0 => {
-                let mut config = self.saved.config.get();
+                let mut config = self.config();
                 config.chips.remove(cursor);
                 self.save(config, cursor.min(len.saturating_sub(2)));
             }
@@ -929,7 +985,7 @@ fn editor_view(collection: &Collection, value_start: usize) -> View {
 }
 
 fn config_view(collection: Collection) -> View {
-    let config = collection.saved.config.clone();
+    let config = collection.clone();
     let keys = collection.clone();
     let strip_focus = collection.focus.clone();
     let select_strip = collection.panel.clone();
@@ -1319,7 +1375,7 @@ fn window_keys(
 /// the config's name, which opens its chips, and the count.
 fn collection_title(collection: Collection) -> View {
     let slot = collection.slot;
-    let config = collection.saved.config.clone();
+    let config = collection.clone();
     let headers = collection.panel.clone();
     let toggle = collection.clone();
     let header_focus = collection.focus.clone();
@@ -1354,7 +1410,7 @@ fn collection_title(collection: Collection) -> View {
                 text_signal(move || {
                     count.panel.with(|panel| {
                         let total = count.total();
-                        let chips = count.saved.config.with(|config| config.chips.len());
+                        let chips = count.config().chips.len();
                         let chips = match chips {
                             0 => String::new(),
                             1 => "1 chip · ".into(),
@@ -1397,7 +1453,7 @@ fn panel_view(
     let read_rows = collection.clone();
     let build_rows = collection.clone();
     let cursor = collection.panel.clone();
-    let display = collection.saved.config.clone();
+    let display = collection.clone();
     let editable = collection.saved.path.is_some();
     column()
         .grow()
@@ -1452,8 +1508,6 @@ fn panel_view(
                         (
                             read_rows.rows(),
                             read_rows
-                                .saved
-                                .config
                                 .with(|config| config.columns().to_vec()),
                         )
                     },
@@ -1924,7 +1978,7 @@ fn inspect_item(
 }
 
 pub(super) struct Data {
-    config: Config,
+    configs: model::Configs,
     path: PathBuf,
     items: Rc<[Item]>,
     /// The requirement editor's text and history. Only the fixture has one.
@@ -1943,9 +1997,9 @@ impl Data {
         answerer: Answerer,
         path: PathBuf,
     ) -> io::Result<Self> {
-        let config = Config::load_or(&path, Config::all_items())?;
+        let configs = model::Configs::open(&path, ID)?;
         Ok(Self {
-            config,
+            configs,
             path,
             items: items.into(),
             spec: None,
@@ -1974,7 +2028,7 @@ impl Data {
             .expect("collection requirement fixture");
         let spec = Specification::load(&Specification::path(&path), &initial_body)?;
         Ok(Self {
-            config: Config::default(),
+            configs: model::Configs { collections: vec![Config { id: ID.into(), ..Config::default() }] },
             path,
             items,
             spec: Some((spec, initial_body)),
@@ -2026,7 +2080,7 @@ impl Panels {
                 initial_body.clone(),
             )
         });
-        let first_cursor = model::rows(&data.items, &data.config, &BTreeSet::new())
+        let first_cursor = model::rows(&data.items, data.configs.collections.first().unwrap_or(&Config::default()), &BTreeSet::new())
             .first()
             .map(|row| row.key.clone());
         let saved = Rc::new(SavedCollection {
@@ -2038,8 +2092,10 @@ impl Panels {
             correcting: cx.ui.signal(None),
             correction_text: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
-            config: cx.ui.signal(data.config.clone()),
+            configs: cx.ui.signal(data.configs.clone()),
             path: Some(data.path.clone()),
+            layout: Default::default(),
+            pick_source: Default::default(),
             panels: RefCell::new(BTreeMap::new()),
             discuss: Default::default(),
             runtime: cx.ui.runtime.clone(),
@@ -2072,6 +2128,7 @@ impl Panels {
     /// follows. A collection slot that gets the shell's focus gets the keyboard.
     pub fn attach_layout(&self, layout: LayoutOf) -> zgx::reactive::Effect {
         *self.layout.borrow_mut() = Some(layout.clone());
+        *self.saved.layout.borrow_mut() = Some(layout.clone());
         let panels = self.clone();
         let last = Cell::new(None);
         self.saved.runtime.effect(move || {
@@ -2085,6 +2142,11 @@ impl Panels {
                 pane.focus(|focus| focus.list.as_ref());
             }
         })
+    }
+
+    /// What choosing a Resolve blockers slot's source does: open the window's menu.
+    pub fn set_pick_source(&self, open: Rc<dyn Fn(crate::shell::layout::SlotId)>) {
+        *self.saved.pick_source.borrow_mut() = Some(open);
     }
 
     /// What Discuss does: open the conversation on the task with this id.
@@ -2107,7 +2169,7 @@ impl Panels {
     /// shepherded, each opening its panel.
     pub fn status_counts(&self) -> Vec<(String, crate::shell::layout::Panel)> {
         use crate::shell::layout::Panel;
-        let queue = blockers::queue(&self.saved, &BTreeSet::new(), &BTreeSet::new());
+        let queue = blockers::queue(&self.saved, None, &BTreeSet::new(), &BTreeSet::new());
         let need = queue.waiting.len() + queue.later.len();
         let mut out = vec![(
             match need {
@@ -2313,7 +2375,7 @@ impl Panels {
         assert_eq!(panel.current().map(|item| item.id.to_string()).as_deref(), Some("check-focus"));
         let _ = queued;
         press(ui, Key::Character("n".into()));
-        let queued = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
+        let queued = blockers::queue(&self.saved, panel.source().as_ref(), &panel.skipped_now(), &panel.resolved_now());
         assert!(queued.waiting.iter().all(|item| item.id.as_ref() != "check-focus"), "N skips it");
         assert!(queued.later.iter().any(|item| item.id.as_ref() == "check-focus"), "skipped for now");
         if self.recorder.borrow().is_some() {
@@ -2334,7 +2396,7 @@ impl Panels {
         press(ui, Key::ArrowDown);
         press(ui, Key::Character("2".into()));
         assert_eq!(self.saved.decisions.get()[0].answer, Some(1), "a number answers the decision");
-        let queued = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
+        let queued = blockers::queue(&self.saved, panel.source().as_ref(), &panel.skipped_now(), &panel.resolved_now());
         assert!(queued.waiting.is_empty() && queued.later.is_empty(), "an answered task leaves the queue");
         assert!(view.find(&id("blockers-empty")).is_some());
         self.saved.decisions.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
@@ -2359,7 +2421,7 @@ impl Panels {
         // and number keys don't answer it.
         self.saved.decisions.update(|all| all[0].trying = true);
         ui.prepare_frame();
-        let queued = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
+        let queued = blockers::queue(&self.saved, panel.source().as_ref(), &panel.skipped_now(), &panel.resolved_now());
         assert!(queued.waiting.is_empty() && queued.trying.len() == 1, "an agent is trying first");
         assert!(view.find(&id("blockers-trying")).is_some());
         press(ui, Key::ArrowUp);
@@ -2412,7 +2474,7 @@ impl Panels {
         assert_eq!(log.len(), 2, "one draft sent back, one marked ready: {log:?}");
         assert!(log[0].starts_with("back ") && log[0].ends_with(" Split the paging test"), "{log:?}");
         assert!(log[1].starts_with("ready ") && log[1].ends_with(" reviewer "), "{log:?}");
-        let queued = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
+        let queued = blockers::queue(&self.saved, panel.source().as_ref(), &panel.skipped_now(), &panel.resolved_now());
         assert!(queued.waiting.is_empty(), "both drafts left the queue");
         self.saved.items.set(before);
         self.draft_log.borrow_mut().clear();
@@ -2451,8 +2513,13 @@ impl Panels {
         self.saved.selections.with(|selections| selections.shown(layout, slot))
     }
 
+    /// Every saved collection, as (id, name).
+    pub fn collections(&self) -> Vec<(String, String)> {
+        self.saved.configs.with(|configs| configs.collections.iter().map(|c| (c.id.clone(), c.name.clone())).collect())
+    }
+
     pub fn name(&self) -> String {
-        self.saved.config.with(|config| config.name.clone())
+        self.saved.configs.with(|configs| configs.collections.first().map(|c| c.name.clone()).unwrap_or_default())
     }
 
     pub fn search_items(&self) -> impl Iterator<Item = tod_palette::Item> + '_ {
@@ -2856,8 +2923,6 @@ fn smoke_test(
     assert_eq!(ui.input.focused(), Some(strip));
     assert_eq!(
         collection
-            .saved
-            .config
             .with(|config| config.chips[0].label()),
         "Tag is Specification"
     );
@@ -2893,8 +2958,6 @@ fn smoke_test(
     assert_eq!(ui.input.focused(), Some(strip));
     assert_eq!(
         collection
-            .saved
-            .config
             .with(|config| config.chips[0].label()),
         "Tag is Specification"
     );
@@ -2928,8 +2991,6 @@ fn smoke_test(
     press(ui, Key::Enter, false);
     assert_eq!(
         collection
-            .saved
-            .config
             .with(|config| config.chips.last().cloned()),
         Some(Chip::Nest)
     );
@@ -3058,8 +3119,10 @@ fn smoke_test(
     assert!(scene.transformed_bounds(phase).x < scene.transformed_bounds(cost).x);
     drop(scene);
     assert_eq!(
-        Config::load_or(collection.saved.path.as_ref().unwrap(), Config::default())
+        model::Configs::open(collection.saved.path.as_ref().unwrap(), ID)
             .unwrap()
+            .get(ID)
+            .expect("the pane's collection is saved")
             .columns(),
         [Column::Kind, Column::Phase, Column::Cost]
     );
@@ -3096,7 +3159,7 @@ fn smoke_test(
     press(ui, Key::Enter, false);
     assert_eq!(other.draft.get(), "Show Tags");
     assert_eq!(
-        other.saved.config.with(|config| config.columns().to_vec()),
+        other.config().columns().to_vec(),
         [Column::Cost, Column::Status]
     );
     press(ui, Key::Escape, false);

@@ -1,0 +1,29 @@
+{
+  "collections": [
+    {
+      "id": "all-items",
+      "name": "All items",
+      "chips": [
+        { "Sort": { "field": "Name", "descending": false } },
+        { "Group": "Kind" }
+      ]
+    },
+    {
+      "id": "needs-my-decision",
+      "name": "Needs my decision",
+      "chips": [
+        { "Filter": { "field": "Status", "operator": "Is", "value": "Needs a decision, Ready for you" } },
+        { "Sort": { "field": "Name", "descending": false } },
+        { "Group": "Status" }
+      ]
+    },
+    {
+      "id": "stalled",
+      "name": "Stalled",
+      "chips": [
+        { "Filter": { "field": "Status", "operator": "Is", "value": "Stalled" } },
+        { "Sort": { "field": "Name", "descending": false } }
+      ]
+    }
+  ]
+}

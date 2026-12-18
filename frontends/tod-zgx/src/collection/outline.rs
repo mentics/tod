@@ -103,10 +103,13 @@ impl OutlinePanel {
             correcting: cx.ui.signal(None),
             correction_text: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
-            config: cx.ui.signal(Config {
+            configs: cx.ui.signal(super::model::Configs { collections: vec![Config {
+                id: String::new(),
                 name: String::new(),
                 chips: vec![Chip::Show(vec![Column::Kind, Column::Phase, Column::Tags])],
-            }),
+            }] }),
+            layout: Default::default(),
+            pick_source: Default::default(),
             path: None,
             panels: RefCell::new([(Slot(0), panel.clone())].into()),
             discuss: Default::default(),
@@ -156,10 +159,11 @@ impl OutlinePanel {
         );
         panel.collapsed = outline.collapsed;
         self.collection.saved.runtime.batch(|| {
-            self.collection
-                .saved
-                .config
-                .update(|config| config.name = outline.name);
+            self.collection.saved.configs.update(|configs| {
+                if let Some(config) = configs.collections.first_mut() {
+                    config.name = outline.name;
+                }
+            });
             self.rows.set(outline.rows.into());
             self.collection.panel.set(panel);
             self.collection.offset.set(0.);
@@ -192,11 +196,7 @@ impl OutlinePanel {
             Context {
                 focused: panel.cursor.as_ref().and_then(item_id),
                 selected: panel.marked.iter().filter_map(item_id).collect(),
-                scope: self
-                    .collection
-                    .saved
-                    .config
-                    .with(|config| Some(config.name.clone())),
+                scope: Some(self.collection.config().name),
             }
         }))
     }

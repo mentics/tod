@@ -2,7 +2,9 @@
 
 Two panels for running many tasks at once. The **Shepherd** gets stalled tasks moving again. **Resolve blockers** takes the user through what only they can do. They replace running the [`shepherd-manager`](../../.agents/skills/shepherd-manager/SKILL.md) and [`resolve-blockers`](../../.agents/skills/resolve-blockers/SKILL.md) skills by hand.
 
-Each takes its tasks from a [collection](collection-panel.md), chosen in its title bar. The collection sets the scope; the panel then takes only the tasks that qualify.
+Each takes its tasks from a [collection](collection-panel.md), chosen in its title bar. The collection sets the scope; the panel then takes only the tasks that qualify. The choice is saved with the view, per slot, and undone with it.
+
+**Built** for Resolve blockers. **Not built** for the Shepherd: its tasks are chosen by `tod-agentd`, which cannot read a collection while collections live only in the app's own file.
 
 **Open** — They are panels of their own for now. Once collections and conversations can show the same things, they may become saved views of those.
 

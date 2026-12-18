@@ -9,6 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// What a new data root starts with: shipped configuration, copied once.
+pub const SHIPPED: &str = include_str!("../../defaults/views.json");
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct SavedView {
     pub name: String,
@@ -19,10 +22,6 @@ pub struct SavedView {
 pub struct Views {
     views: Vec<SavedView>,
     current: usize,
-    /// Starter views already offered: each is added once, so one the user
-    /// deleted is not put back.
-    #[serde(default)]
-    offered: Vec<String>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -48,35 +47,24 @@ impl Views {
         Views {
             views: vec![SavedView { name: "Default".into(), layout: starter }],
             current: 0,
-            offered: Vec::new(),
             path: None,
         }
     }
 
-    /// Add each of `starters` the store has not offered yet, after its own
-    /// views. Saved when anything was added.
-    pub fn offer(&mut self, starters: Vec<SavedView>) -> io::Result<()> {
-        let mut added = false;
-        for starter in starters {
-            if self.offered.contains(&starter.name) {
-                continue;
-            }
-            self.offered.push(starter.name.clone());
-            if !self.views.iter().any(|view| view.name == starter.name) {
-                self.views.push(starter);
-            }
-            added = true;
-        }
-        if added { self.save() } else { Ok(()) }
-    }
-
-    /// Load `path` or, when it does not exist yet, start from `starter`. A file that
-    /// exists and cannot be read is an error, never replaced silently.
-    pub fn open(path: &Path, starter: Layout) -> io::Result<Self> {
+    /// Load `path`. The first time there is none, the shipped views
+    /// (`defaults/views.json`) are written there: configuration the user then
+    /// owns, changes and deletes like any other view. A file that exists and
+    /// cannot be read is an error, never replaced silently.
+    pub fn open(path: &Path) -> io::Result<Self> {
         let mut views = match fs::read_to_string(path) {
             Ok(text) => serde_json::from_str::<Views>(&text)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {error}", path.display())))?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Views::new(starter),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut shipped: Views = serde_json::from_str(SHIPPED).map_err(io::Error::other)?;
+                shipped.path = Some(path.to_path_buf());
+                shipped.save()?;
+                shipped
+            }
             Err(error) => return Err(error),
         };
         if views.views.is_empty() {
@@ -85,6 +73,36 @@ impl Views {
         views.current = views.current.min(views.views.len() - 1);
         views.path = Some(path.to_path_buf());
         Ok(views)
+    }
+
+    /// Bring layouts saved before collections had ids of their own up to date:
+    /// a collection id no saved collection has becomes `replacement`, and a
+    /// Resolve blockers or Shepherd slot with no source takes `sources`' one.
+    /// Saved when anything changed.
+    pub fn upgrade(
+        &mut self,
+        known: &[String],
+        replacement: &str,
+        sources: &[(super::layout::Panel, &str)],
+    ) -> io::Result<()> {
+        let before = self.views.clone();
+        for view in &mut self.views {
+            let slots: Vec<_> = view.layout.slots().collect();
+            for slot in slots {
+                match view.layout.panel(slot).cloned() {
+                    Some(super::layout::Panel::Collection(id)) if !known.contains(&id) => {
+                        view.layout.rename_collection(&id, replacement);
+                    }
+                    Some(panel) if view.layout.source(slot).is_none() => {
+                        if let Some((_, id)) = sources.iter().find(|(kind, _)| *kind == panel) {
+                            view.layout.set_source(slot, id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if self.views != before { self.save() } else { Ok(()) }
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -181,16 +199,17 @@ mod tests {
     }
 
     #[test]
-    fn a_starter_view_is_offered_once() {
-        let mut views = Views::new(Layout::pair("design"));
-        let starter = || vec![SavedView { name: "Shepherding".into(), layout: Layout::empty() }];
-        views.offer(starter()).unwrap();
-        assert_eq!(views.len(), 2);
-        views.offer(starter()).unwrap();
-        assert_eq!(views.len(), 2, "offered once");
-        views.views.pop();
-        views.offer(starter()).unwrap();
-        assert_eq!(views.len(), 1, "a deleted starter view is not put back");
+    fn a_new_data_root_gets_the_shipped_views_once() {
+        let dir = tod_scratch();
+        let path = dir.join("views.json");
+        let mut views = Views::open(&path).unwrap();
+        assert_eq!(views.names().collect::<Vec<_>>(), ["Default", "Resolve blockers", "Shepherding"]);
+        assert!(path.exists(), "written into the data root");
+        views.switch(2).unwrap();
+        views.delete().unwrap();
+        let reopened = Views::open(&path).unwrap();
+        assert_eq!(reopened.len(), 2, "a deleted view stays deleted");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -224,14 +243,14 @@ mod tests {
     fn saves_itself_and_reloads() {
         let dir = tod_scratch();
         let path = dir.join("views.json");
-        let mut views = Views::open(&path, Layout::pair("design")).unwrap();
+        let mut views = Views::open(&path).unwrap();
         let mut layout = views.layout().clone();
         layout.split(super::super::layout::Axis::Vertical);
         views.update(layout.clone()).unwrap();
         views.create("Second", None).unwrap().unwrap();
-        let reopened = Views::open(&path, Layout::empty()).unwrap();
+        let reopened = Views::open(&path).unwrap();
         assert_eq!(reopened.current_name(), "Second");
-        assert_eq!(reopened.len(), 2);
+        assert_eq!(reopened.len(), 4, "the three shipped views and the new one");
         let mut reopened = reopened;
         reopened.switch(0).unwrap();
         assert_eq!(reopened.layout(), &layout);
@@ -243,7 +262,7 @@ mod tests {
         let dir = tod_scratch();
         let path = dir.join("views.json");
         std::fs::write(&path, "not json").unwrap();
-        assert!(Views::open(&path, Layout::empty()).is_err());
+        assert!(Views::open(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
         std::fs::remove_dir_all(dir).ok();
     }

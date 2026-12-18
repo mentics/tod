@@ -161,6 +161,10 @@ pub struct Layout {
     /// copies), and every change is one undo step with the rest of the layout.
     #[serde(default)]
     links: BTreeMap<SlotId, Follow>,
+    /// The saved collection each Resolve blockers or Shepherd slot takes its
+    /// tasks from, by id. Saved and undone with the rest of the layout.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sources: BTreeMap<SlotId, String>,
 }
 
 /// A slot's place in the unit square.
@@ -190,6 +194,7 @@ impl Layout {
         Layout {
             root: Node::Slot(0),
             panels: BTreeMap::from([(0, None)]),
+            sources: BTreeMap::new(),
             focus: 0,
             next: 1,
             links: BTreeMap::new(),
@@ -199,7 +204,7 @@ impl Layout {
     /// A layout from a tree written as `Node`s, with each slot's panel.
     pub fn from_parts(root: Node, panels: Vec<(SlotId, Option<Panel>)>, focus: SlotId) -> Self {
         let next = panels.iter().map(|(id, _)| id + 1).max().unwrap_or(0);
-        Layout { root, panels: panels.into_iter().collect(), focus, next, links: BTreeMap::new() }
+        Layout { root, panels: panels.into_iter().collect(), focus, next, links: BTreeMap::new(), sources: BTreeMap::new() }
     }
 
     /// A two-slot layout: collection and conversation.
@@ -277,11 +282,41 @@ impl Layout {
     pub fn set_panel(&mut self, slot: SlotId, panel: Option<Panel>) -> bool {
         match self.panels.get_mut(&slot) {
             Some(held) if *held != panel => {
+                // A source belongs to the panel that chose it.
+                if held.as_ref().map(Panel::kind_name) != panel.as_ref().map(Panel::kind_name) {
+                    self.sources.remove(&slot);
+                }
                 *held = panel;
                 self.repair_links();
                 true
             }
             _ => false,
+        }
+    }
+
+    /// The collection `slot` takes its tasks from, by id.
+    pub fn source(&self, slot: SlotId) -> Option<&str> {
+        self.sources.get(&slot).map(String::as_str)
+    }
+
+    /// Take `slot`'s tasks from the collection `id`. Only Resolve blockers and
+    /// the Shepherd have a source.
+    pub fn set_source(&mut self, slot: SlotId, id: &str) -> bool {
+        if !matches!(self.panel(slot), Some(Panel::Blockers | Panel::Shepherd)) || self.source(slot) == Some(id) {
+            return false;
+        }
+        self.sources.insert(slot, id.to_string());
+        true
+    }
+
+    /// A slot's collection by id, from before collections had ids of their own.
+    pub fn rename_collection(&mut self, from: &str, to: &str) {
+        for panel in self.panels.values_mut().flatten() {
+            if let Panel::Collection(id) = panel
+                && id == from
+            {
+                *id = to.to_string();
+            }
         }
     }
 
@@ -400,6 +435,7 @@ impl Layout {
         remove_slot(&mut self.root, gone);
         self.panels.remove(&gone);
         self.links.remove(&gone);
+        self.sources.remove(&gone);
         self.repair_links();
         self.focus = sibling.and_then(|node| first_slot(&node)).unwrap_or_else(|| first_slot(&self.root).unwrap());
         true
@@ -457,6 +493,12 @@ impl Layout {
         push(&mut self.root, focus, dir, step).unwrap_or(false)
     }
 
+    /// Whether the focused slot has a divider on its `dir` side (a window
+    /// edge has none).
+    pub fn has_edge(&self, dir: Dir) -> bool {
+        has_edge(&self.root, self.focus, dir)
+    }
+
     /// Set a split's ratio by dragging its divider. `path` names the split from
     /// the root (false: `a`, true: `b`).
     pub fn set_ratio(&mut self, path: &[bool], ratio: f32) -> bool {
@@ -477,6 +519,15 @@ impl Layout {
             Node::Slot(_) => false,
         }
     }
+}
+
+fn has_edge(node: &Node, slot: SlotId, dir: Dir) -> bool {
+    let Node::Split { axis, a, b, .. } = node else { return false };
+    let in_a = contains(a, slot);
+    if !in_a && !contains(b, slot) {
+        return false;
+    }
+    (*axis == dir.axis() && in_a == dir.forward()) || has_edge(if in_a { a } else { b }, slot, dir)
 }
 
 fn replace_slot(node: &mut Node, slot: SlotId, with: &mut dyn FnMut(Node) -> Node) -> bool {
@@ -790,6 +841,7 @@ mod tests {
     fn push_edge_moves_shared_divider_and_stops_at_minimum() {
         let mut layout = Layout::starter("design");
         let before = layout.rects()[&0].w;
+        assert!(layout.has_edge(Dir::Right) && !layout.has_edge(Dir::Left));
         assert!(layout.push_edge(Dir::Right, PUSH_STEP));
         assert!(layout.rects()[&0].w > before);
         // Window edges are fixed.

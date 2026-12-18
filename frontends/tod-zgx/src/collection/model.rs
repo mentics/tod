@@ -422,11 +422,13 @@ fn matches_filter(item: &Item, field: Field, operator: Operator, value: &str) ->
             },
         );
     }
+    // "Status is A, B": any of the values.
+    let any = |own: &str| value.split(", ").any(|one| own.eq_ignore_ascii_case(one.trim()));
     let matches = match field {
-        Field::Tag => item.tags.iter().any(|tag| tag.eq_ignore_ascii_case(value)),
-        Field::Kind => item.kind.eq_ignore_ascii_case(value),
-        Field::Status => item.status.eq_ignore_ascii_case(value),
-        Field::Phase => item.phase.eq_ignore_ascii_case(value),
+        Field::Tag => item.tags.iter().any(|tag| any(tag)),
+        Field::Kind => any(item.kind),
+        Field::Status => any(item.status),
+        Field::Phase => any(&item.phase),
         Field::Text => matches_text(item, value),
         _ => return true,
     };
@@ -435,13 +437,70 @@ fn matches_filter(item: &Item, field: Field, operator: Operator, value: &str) ->
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Config {
+    /// What views and panels name it by; never changes once made.
+    #[serde(default)]
+    pub id: String,
     pub name: String,
     pub chips: Vec<Chip>,
+}
+
+/// The saved collections of a data root, as the user's file has them.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Configs {
+    pub collections: Vec<Config>,
+}
+
+/// What a new data root starts with (`defaults/collections.json`): shipped
+/// configuration, copied into the data root once.
+pub const SHIPPED_COLLECTIONS: &str = include_str!("../../defaults/collections.json");
+
+impl Configs {
+    /// The user's saved collections at `path`. The first time there is no file,
+    /// the shipped ones are written there. A file from before collections had
+    /// ids (one config) is read as that one collection under `legacy_id`.
+    pub fn open(path: &Path, legacy_id: &str) -> io::Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => {
+                if let Ok(configs) = serde_json::from_slice::<Configs>(&bytes) {
+                    return Ok(configs);
+                }
+                let mut one: Config = serde_json::from_slice(&bytes)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {error}", path.display())))?;
+                if one.id.is_empty() {
+                    one.id = legacy_id.to_string();
+                }
+                Ok(Configs { collections: vec![one] })
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let shipped: Configs = serde_json::from_str(SHIPPED_COLLECTIONS).map_err(io::Error::other)?;
+                shipped.save(path)?;
+                Ok(shipped)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        save_json(path, self)
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Config> {
+        self.collections.iter().find(|config| config.id == id)
+    }
+
+    /// Put `config` in place of the one with its id.
+    pub fn put(&mut self, config: Config) {
+        match self.collections.iter_mut().find(|own| own.id == config.id) {
+            Some(own) => *own = config,
+            None => self.collections.push(config),
+        }
+    }
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
+            id: String::new(),
             name: "Design work".into(),
             chips: vec![
                 Chip::Tag("Design".into()),
@@ -464,33 +523,6 @@ impl Config {
                 _ => None,
             })
             .unwrap_or(&Column::DEFAULT)
-    }
-
-    /// What a data root starts with: every item, by name, grouped by kind.
-    pub fn all_items() -> Self {
-        Self {
-            name: "All items".into(),
-            chips: vec![
-                Chip::Sort {
-                    field: SortField::Name,
-                    descending: false,
-                },
-                Chip::Group(GroupField::Kind),
-            ],
-        }
-    }
-
-    /// The saved config, or `initial` when none has been saved yet.
-    pub fn load_or(path: &Path, initial: Self) -> io::Result<Self> {
-        match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(initial),
-            Err(error) => Err(error),
-        }
-    }
-
-    pub fn save(&self, path: &Path) -> io::Result<()> {
-        save_json(path, self)
     }
 
     pub fn apply(&mut self, original: Option<usize>, chip: Chip) -> usize {
@@ -747,6 +779,7 @@ mod tests {
                 .any(|item| item.id.as_ref() == "REQ-SPEC-01" && item.detail.is_some())
         );
         let config = Config {
+            id: String::new(),
             name: "Nested".into(),
             chips: vec![Chip::Nest],
         };
@@ -829,5 +862,37 @@ mod status_icon_tests {
         icons.dedup();
         assert_eq!(icons.len(), super::STATUS_ICONS.len());
         assert_eq!(super::status_icon("stalled"), Some("◌!"));
+    }
+}
+
+#[cfg(test)]
+mod configs_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_data_root_gets_the_shipped_collections_and_an_old_file_keeps_its_one() {
+        let dir = std::env::temp_dir().join(format!("zgx-configs-{}", uuid::Uuid::new_v4()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("zgx-collections.json");
+        let shipped = Configs::open(&path, "design-work").unwrap();
+        let ids: Vec<_> = shipped.collections.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["all-items", "needs-my-decision", "stalled"]);
+        assert!(path.exists(), "written into the data root");
+        fs::write(&path, r#"{"name":"Mine","chips":[]}"#).unwrap();
+        let old = Configs::open(&path, "design-work").unwrap();
+        assert_eq!(old.collections.len(), 1);
+        assert_eq!(old.collections[0].id, "design-work");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_filter_matches_any_of_its_values() {
+        let mut item = items().into_iter().next().unwrap();
+        item.status = "Ready for you";
+        let chip = |value: &str| Chip::Filter { field: Field::Status, operator: Operator::Is, value: value.into() };
+        let config = |value| Config { id: String::new(), name: String::new(), chips: vec![chip(value)] };
+        let hit = |c: &Config| rows(std::slice::from_ref(&item), c, &BTreeSet::new()).iter().any(|r| r.item.is_some());
+        assert!(hit(&config("Needs a decision, Ready for you")));
+        assert!(!hit(&config("Stalled")));
     }
 }

@@ -16,7 +16,9 @@ data**: the app reads the outlines and nodes there as collection items, and star
 `tod-agentd` for the root if it is not running, as `tod` does, replacing one of an older build. Run from the checkout, where nothing builds a `tod-agentd` beside it, it uses the checkout's `target/dev-fast/tod-agentd`, first building it and `tod-cli` (`cargo build --profile dev-fast -p tod -p tod-cli`) when it is missing or from other source. For experiments, point
 `--data-root` at a copy (`sqlite3 'file:<root>/tod.db?mode=ro' ".backup <copy>/tod.db"`).
 It also keeps its own files in the root (`zgx-views.json`, `zgx-appearance.json`,
-`zgx-collections.json`, `zgx-chats/`). A node's status is the app's "who is next" answer (Working, Needs a decision, Failed,
+`zgx-collections.json`, `zgx-chats/`). Views and saved collections are configuration:
+a root with none gets the shipped ones (`defaults/views.json`, `defaults/collections.json`),
+copied once and then the user's to change or delete. A node's status is the app's "who is next" answer (Working, Needs a decision, Failed,
 Stopped, Paused, Not started, Waiting, Done). The collection panels, inspector and decision
 cards follow the data: the app holds one store, as `tod` does, and reloads items,
 statuses and waiting decisions on each of its change notices (`FleetStore::subscribe_changes`,
@@ -50,7 +52,7 @@ panel, **⌘Z / ⌘⇧Z** undo and redo layout changes. Every change saves itsel
 `palette-usage.views.json` (`zgx-views.json` in a live data root). Opening Tasks,
 Lifecycle, Workflows, or a chat from anywhere shows it in its slot.
 
-The starter view has the collection, the **Inspector** and the conversation.
+The shipped Default view has the collection, the **Inspector** and the conversation.
 Collections and inspectors have their own state in each slot, so a view can hold
 several (`Body::PerSlot` in `shell/view.rs`, one instance per slot through zgx
 `keyed`). Selecting is a click or Enter on a row; moving the cursor selects
@@ -98,12 +100,12 @@ requirements; a draft's says why it is ready and any warnings. ⌘Z undoes a ski
 A request's diagram (triage's) and a draft's "what changed" with its diagram
 (the pull request agent's) are shown; ←→ chooses a part. An answer can't be
 undone (it has reached the agent); **Correct it** sends the agent what it
-should know now. Not built yet: choosing the source collection in the title
-bar (the one saved collection is used).
+should know now. The source collection is chosen in the title bar and saved
+with the view per slot (⌘Z undoes it).
 
-**Shell extras.** A new views file gets the **Resolve blockers** and
-**Shepherding** starter views, each with an inspector following the panel; a
-file that exists gets each once. The status bar counts tasks that need you and
+**Shell extras.** The shipped **Resolve blockers** and **Shepherding** views
+each have an inspector following the panel. **Layout › Resize Slot…** grows or
+shrinks the focused slot at each edge that has a divider. The status bar counts tasks that need you and
 tasks being shepherded; each count opens its panel. F1 shows the keys of the
 focused panel plus the Anywhere keys (Esc closes it; ⇧F1's slot is not built).
 Settings has the ⌘⌥P shortcut (**What a panel follows**): Change, then press the
@@ -135,7 +137,7 @@ View…** and **Rename View…** ask for a name in place. F1 is a dialog of keyc
 by section: the focused panel's, Slots, Anywhere.
 
 Not built yet: the inspector's history, a collection list that fills its slot,
-span commands, Resize Slot…, divider drag, detail targets, new-window and
+span commands, divider drag, a source for the Shepherd, detail targets, new-window and
 pop-out, and the Activity panel.
 
 ## Links

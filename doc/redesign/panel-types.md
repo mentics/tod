@@ -1,6 +1,6 @@
 # Panel types
 
-A view is a layout of slots, and each slot holds one panel ([slots and views](../ui/shell-redesign.md)). These are the panel types a slot can hold. Set Panel in the [command palette](command-palette.md) offers them, along with every saved collection.
+A view is a layout of slots, and each slot holds one panel ([slots and views](../ui/shell-redesign.md)). Views and saved collections are configuration in the data root, never code: the app ships a few of each (Default, Resolve blockers, Shepherding; All items, Needs my decision, Stalled) and copies them in the first time a data root has none, after which the user changes or deletes them like any other. Panel types are code. These are the panel types a slot can hold. Set Panel in the [command palette](command-palette.md) offers them, along with every saved collection.
 
 | Panel type | Shows |
 |---|---|
