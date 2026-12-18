@@ -59,7 +59,12 @@ pub struct Limits {
     /// Tasks waiting for a fix to tod: `Some(true)` once a lesson of theirs
     /// is applied, `Some(false)` once all are declined, `None` meanwhile.
     pub fixed: HashMap<Uuid, Option<bool>>,
+    /// Now (ms): a diagnosis owed longer than [`DIAGNOSIS_WAIT_MS`] is given up.
+    pub now: i64,
 }
+
+/// How long a diagnosis may take before the task is handed over without one.
+pub const DIAGNOSIS_WAIT_MS: i64 = 30 * 60 * 1000;
 
 /// What to do with one task.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +75,9 @@ pub enum Decision {
     Move { node: Uuid, verb: Verb },
     /// Hand it to the user, with why.
     HandOver { node: Uuid, why: String },
+    /// Before handing it over, diagnose why it stalled: owe a diagnosis and
+    /// start its run with `verb`, whose first step is the diagnosis session.
+    Diagnose { node: Uuid, verb: Verb },
 }
 
 fn stall_words(stall: &Stall) -> String {
@@ -184,10 +192,22 @@ pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>, limits: &L
                 attempts: None,
             }),
             (_, Supervision::Stalled(stall)) if task.group == MOVING && task.attempts >= TRIES => {
-                out.push(Decision::HandOver {
-                    node: task.node_id,
-                    why: format!("it stalled again after the Shepherd moved it. {}", stall_words(stall)),
-                })
+                let words = format!("it stalled again after the Shepherd moved it. {}", stall_words(stall));
+                if let Some(found) = &task.diagnosis {
+                    out.push(Decision::HandOver { node: task.node_id, why: format!("{words}\n\nDiagnosis: {found}") });
+                } else if task.diagnose {
+                    if limits.now - task.updated_at > DIAGNOSIS_WAIT_MS {
+                        out.push(Decision::HandOver {
+                            node: task.node_id,
+                            why: format!("{words}\n\nIts diagnosis did not finish."),
+                        });
+                    }
+                } else {
+                    match verb_for(standing) {
+                        Ok(verb) => out.push(Decision::Diagnose { node: task.node_id, verb }),
+                        Err(_) => out.push(Decision::HandOver { node: task.node_id, why: words }),
+                    }
+                }
             }
             (_, Supervision::Stalled(stall)) if task.group == MOVING => out.push(Decision::Put {
                 node: task.node_id,
@@ -322,7 +342,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// What the pass needs to know beyond the standings: the limits, who spent
 /// too much in the last day, and how the fixes waited for went.
 fn limits(conn: &rusqlite::Connection, state: &store::State, held: &[Task], now: i64) -> Result<Limits> {
-    let mut out = Limits { slots: state.slots.max(1) as usize, ..Default::default() };
+    let mut out = Limits { slots: state.slots.max(1) as usize, now, ..Default::default() };
     let limit_micros = state.day_limit_usd.max(0) as u64 * 1_000_000;
     for task in held {
         if matches!(task.group.as_str(), LEFT | FINISHED | HANDED) {
@@ -436,6 +456,21 @@ pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
                 hand_over(ctx, node, &why, now)?;
                 report.handed.push(node);
             }
+            Decision::Diagnose { node, verb } => {
+                ctx.fleet.interview(ACTOR, InterviewCommand::Shepherd(Op::Diagnose { node, at: now }))?;
+                let who = Who::Shepherd("daemon".into());
+                let started = crate::runner_operator::perform(ctx, node, verb, &Options::default(), &who, &mut |_| {});
+                let failed = match started {
+                    Ok(done) if !done.failed => None,
+                    Ok(done) => Some(done.message),
+                    Err(error) => Some(format!("{error:#}")),
+                };
+                if let Some(error) = failed {
+                    let why = format!("it stalled again, and its diagnosis could not start: {error}");
+                    hand_over(ctx, node, &why, now)?;
+                    report.failed.push((node, why));
+                }
+            }
             Decision::Move { node, verb } => {
                 let attempts = held.iter().find(|t| t.node_id == node).map_or(0, |t| t.attempts);
                 put(ctx, node, store::SHEPHERDING, None, format!("Running \"{}\"", verb.action().label()), None, now)?;
@@ -499,6 +534,8 @@ mod tests {
             first: false,
             entered_at,
             updated_at: entered_at,
+            diagnose: false,
+            diagnosis: None,
         }
     }
 
@@ -540,7 +577,20 @@ mod tests {
         ]);
         let tasks = [held(a, MOVING, 1, 1), held(b, UP_NEXT, 0, 2), held(d, MOVING, 1, 3)];
         let out = decide(&tasks, &standings, &three());
-        assert!(out.iter().any(|x| matches!(x, Decision::HandOver { node, .. } if *node == a)), "{out:?}");
+        // First it is diagnosed: its run starts with the diagnosis session.
+        assert!(out.iter().any(|x| matches!(x, Decision::Diagnose { node, verb: Verb::Resume } if *node == a)), "{out:?}");
+        // While the diagnosis runs, nothing is decided for it.
+        let mut owed = tasks.clone();
+        owed[0].diagnose = true;
+        assert!(!decide(&owed, &standings, &three()).iter().any(|x| matches!(x, Decision::HandOver { node, .. } | Decision::Diagnose { node, .. } if *node == a)));
+        // A diagnosis that takes too long is given up.
+        let late = Limits { now: DIAGNOSIS_WAIT_MS + 10, ..three() };
+        assert!(decide(&owed, &standings, &late).iter().any(|x| matches!(x, Decision::HandOver { node, why } if *node == a && why.contains("did not finish"))));
+        // Once diagnosed, it is handed over with what was found.
+        owed[0].diagnose = false;
+        owed[0].diagnosis = Some("The branch is checked out elsewhere.".into());
+        let out = decide(&owed, &standings, &three());
+        assert!(out.iter().any(|x| matches!(x, Decision::HandOver { node, why } if *node == a && why.contains("checked out elsewhere"))), "{out:?}");
         assert!(out.iter().any(|x| matches!(x, Decision::Put { node, group: MOVING, .. } if *node == b)), "{out:?}");
         assert!(out.iter().any(|x| matches!(x, Decision::Put { node, group: FINISHED, .. } if *node == d)), "{out:?}");
     }
@@ -569,7 +619,7 @@ mod limit_tests {
     use crate::next_actor::YouReason;
 
     fn task(node: Uuid, group: &str) -> Task {
-        Task { node_id: node, group: group.into(), why: String::new(), step: String::new(), attempts: 0, first: false, entered_at: 0, updated_at: 0 }
+        Task { node_id: node, group: group.into(), why: String::new(), step: String::new(), attempts: 0, first: false, entered_at: 0, updated_at: 0, diagnose: false, diagnosis: None }
     }
 
     #[test]
@@ -577,7 +627,7 @@ mod limit_tests {
         let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let stalled = |id| (id, NodeStanding { node_id: id, actor: NextActor::You { why: YouReason::NotStarted, since: 0 }, deferred: None, dependency_detail: None });
         let standings = HashMap::from([stalled(a), stalled(b), stalled(c)]);
-        let limits = Limits { slots: 2, over: HashMap::from([(a, "it spent $50.00".to_string())]), fixed: HashMap::new() };
+        let limits = Limits { slots: 2, over: HashMap::from([(a, "it spent $50.00".to_string())]), fixed: HashMap::new(), now: 0 };
         let out = decide(&[task(a, UP_NEXT), task(b, UP_NEXT), task(c, store::SHEPHERDING)], &standings, &limits);
         assert!(out.iter().any(|d| matches!(d, Decision::HandOver { node, .. } if *node == a)), "{out:?}");
         let moved: Vec<_> = out.iter().filter(|d| matches!(d, Decision::Move { .. })).collect();
@@ -591,6 +641,7 @@ mod limit_tests {
             slots: 3,
             over: HashMap::new(),
             fixed: HashMap::from([(a, Some(true)), (b, Some(false)), (c, None)]),
+            now: 0,
         };
         let out = decide(&[task(a, WAITING_FIX), task(b, WAITING_FIX), task(c, WAITING_FIX)], &HashMap::new(), &limits);
         assert!(out.iter().any(|d| matches!(d, Decision::Put { node, group: UP_NEXT, .. } if *node == a)), "{out:?}");

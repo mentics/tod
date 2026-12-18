@@ -148,6 +148,7 @@ str_enum!(
         ProcessReview => "process_review",
         Attribution => "attribution",
         Efficiency => "efficiency",
+        Diagnose => "shepherd_diagnosis",
     }
 );
 

@@ -24,6 +24,7 @@ COMMANDS:
     not-next   <NODE>
     leave      <NODE>
     give-back  <NODE>
+    diagnosis  <NODE> --cause <TEXT> [--suggest <TEXT>] [--app]
 
 The Shepherd is off until it is enabled; then the daemon (tod-agentd) runs it
 until it is paused or disabled. `status` lists whether it is on and the tasks
@@ -32,7 +33,9 @@ task's steps. `limits` sets how many tasks it moves at once (1-12, default 3)
 and what a task may spend in a day before it comes to you (1-1000 dollars,
 default 40). `next` moves a task Up next to the front and `not-next` undoes it,
 `leave` leaves a task to you (the Shepherd never touches it), and `give-back`
-returns it. Every command but `status` and `show` is the user's.
+returns it. `diagnosis` is the Shepherd's diagnosis session's: why the task
+stalled again, before it is handed to you. Every other command but `status` and
+`show` is the user's.
 ";
 
 pub fn run(inv: Invocation, env: Env) -> anyhow::Result<String> {
@@ -63,6 +66,20 @@ pub fn run(inv: Invocation, env: Env) -> anyhow::Result<String> {
                 out.push_str(&format!("  {} {}\n", step.at, step.text));
             }
             Ok(out.trim_end().to_string())
+        }
+        "diagnosis" => {
+            let op = Op::Diagnosed {
+                node: node(&args)?,
+                cause: args.require("--cause")?.to_string(),
+                suggest: args.get("--suggest").unwrap_or_default().to_string(),
+                tod: args.has("--app"),
+                at: now,
+            };
+            let result = inv.client().interview(InterviewCommand::Shepherd(op))?;
+            if inv.json {
+                return Ok(serde_json::to_string(&result)?);
+            }
+            Ok("ok diagnosis".into())
         }
         verb => {
             let op = match verb {

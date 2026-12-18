@@ -132,6 +132,9 @@ impl Default for Budget {
     }
 }
 
+/// How a run that only diagnosed a stall for the Shepherd ends.
+pub const DIAGNOSED: &str = "diagnosed why it stalled, for the Shepherd";
+
 /// Why the autopilot stopped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1321,6 +1324,11 @@ impl Autopilot {
             if let Some(outcome) = self.incident_step(fleet, agent, hook)? {
                 return Ok(outcome);
             }
+            // A task the Shepherd moved that stalled again is diagnosed before
+            // it is handed to the user; the run does nothing else.
+            if let Some(outcome) = self.diagnosis_step(fleet, agent, hook)? {
+                return Ok(outcome);
+            }
             // A request an agent filed is read by triage before anything below
             // decides the run must stop for the user.
             if let Some(outcome) = self.triage_step(fleet, agent, hook)? {
@@ -1977,6 +1985,42 @@ impl Autopilot {
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
         }
         Ok(None)
+    }
+
+    /// The Shepherd's diagnosis, when one is owed (`crate::conversation::diagnose`):
+    /// one session, then the run ends. A session that records nothing is
+    /// recorded as such, so the Shepherd hands the task over anyway.
+    fn diagnosis_step<A: AgentAccess + ?Sized, H: StepHook + ?Sized>(
+        &mut self,
+        fleet: &FleetStore,
+        agent: &mut A,
+        hook: &mut H,
+    ) -> Result<Option<Outcome>> {
+        let node = self.node;
+        let owed = fleet.read(|conn| Ok(tod_store::shepherd::task(conn, node)?.is_some_and(|t| t.diagnose)))?;
+        if !owed {
+            return Ok(None);
+        }
+        hook.working_on("diagnosing why it stalled");
+        if let Some(outcome) = self.converse_group(fleet, agent, hook, ProtocolKind::Diagnose, None, 0)? {
+            return Ok(Some(outcome));
+        }
+        let still = fleet.read(|conn| Ok(tod_store::shepherd::task(conn, node)?.is_some_and(|t| t.diagnose)))?;
+        if still {
+            fleet
+                .interview(
+                    "autopilot",
+                    InterviewCommand::Shepherd(tod_store::shepherd::Op::Diagnosed {
+                        node,
+                        cause: "The diagnosis session recorded no cause.".into(),
+                        suggest: String::new(),
+                        tod: false,
+                        at: state::now_ms(),
+                    }),
+                )
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
+        Ok(Some(Outcome::Stopped { reason: DIAGNOSED.into() }))
     }
 
     fn wait_for_files(&self, fleet: &FleetStore, what: String) -> Result<Outcome> {

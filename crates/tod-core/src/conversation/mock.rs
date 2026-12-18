@@ -109,6 +109,9 @@ pub fn plan_turn(
         Some(tod_store::conversation::ProtocolKind::Incident) => {
             super::incident::mock_turn(access, node_id, conversation_id)
         }
+        Some(tod_store::conversation::ProtocolKind::Diagnose) => {
+            super::diagnose::mock_turn(access, node_id, conversation_id)
+        }
         Some(tod_store::conversation::ProtocolKind::Triage) => {
             super::triage::mock_turn(access, node_id, conversation_id)
         }

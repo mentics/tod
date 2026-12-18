@@ -14,6 +14,7 @@ pub mod service;
 pub mod slot;
 pub mod fix;
 pub mod guidance;
+pub mod diagnose;
 pub mod incident;
 pub mod handoff;
 pub mod implement;

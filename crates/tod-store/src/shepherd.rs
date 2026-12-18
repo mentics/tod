@@ -38,7 +38,9 @@ pub const CREATE_TABLES: &str = "
         attempts    INTEGER NOT NULL DEFAULT 0,
         first       INTEGER NOT NULL DEFAULT 0,
         entered_at  INTEGER NOT NULL,
-        updated_at  INTEGER NOT NULL
+        updated_at  INTEGER NOT NULL,
+        diagnose    INTEGER NOT NULL DEFAULT 0,
+        diagnosis   TEXT
     );
     CREATE TABLE IF NOT EXISTS shepherd_steps (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -67,6 +69,18 @@ pub fn ensure(conn: &Connection) -> Result<()> {
     ] {
         if !columns.iter().any(|c| c == column) {
             conn.execute_batch(&format!("ALTER TABLE shepherd_state ADD COLUMN {ddl}"))?;
+        }
+    }
+    let mut columns = Vec::new();
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(shepherd_tasks)")?;
+        for name in stmt.query_map([], |row| row.get::<_, String>(1))? {
+            columns.push(name?);
+        }
+    }
+    for (column, ddl) in [("diagnose", "diagnose INTEGER NOT NULL DEFAULT 0"), ("diagnosis", "diagnosis TEXT")] {
+        if !columns.iter().any(|c| c == column) {
+            conn.execute_batch(&format!("ALTER TABLE shepherd_tasks ADD COLUMN {ddl}"))?;
         }
     }
     Ok(())
@@ -134,6 +148,11 @@ pub struct Task {
     pub first: bool,
     pub entered_at: i64,
     pub updated_at: i64,
+    /// A diagnosis is owed: the task's next run starts with the diagnosis
+    /// session (`tod_core::autopilot`), before it is handed to the user.
+    pub diagnose: bool,
+    /// What the diagnosis found, once it has run.
+    pub diagnosis: Option<String>,
 }
 
 /// One step the Shepherd took on a task.
@@ -165,6 +184,46 @@ pub enum Op {
     GiveBack { node: Uuid, at: i64 },
     /// Forget a task (it finished long ago, or left the store).
     Forget { node: Uuid },
+    /// The daemon: before handing the task over, its next run diagnoses why
+    /// it stalled.
+    Diagnose { node: Uuid, at: i64 },
+    /// The diagnosis session (or its run, when the session recorded none):
+    /// what it found. `tod` says the cause is in the app, not the task.
+    Diagnosed { node: Uuid, cause: String, suggest: String, tod: bool, at: i64 },
+}
+
+/// The words a diagnosis is kept and shown in.
+pub fn diagnosis_text(cause: &str, suggest: &str, tod: bool) -> String {
+    let mut out = cause.trim().to_string();
+    if !suggest.trim().is_empty() {
+        out.push_str(&format!(" Suggested: {}", suggest.trim()));
+    }
+    if tod {
+        out.push_str(" (The cause is in the app, not the task.)");
+    }
+    out
+}
+
+/// Apply `op` as `actor`: a diagnosis is recorded only by the diagnosis
+/// session focused on that task, or by its run.
+pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Value> {
+    if let Op::Diagnosed { node, .. } = op {
+        let conversation = crate::conversation::actor_conversation(actor)
+            .or_else(|| crate::conversation::agent_actor_conversation(actor));
+        if let Some(id) = conversation {
+            let found = crate::conversation::ConversationRepo::new(conn).get(id)?;
+            let ok = found.is_some_and(|c| {
+                c.protocol == crate::conversation::ProtocolKind::Diagnose
+                    && c.focus == crate::conversation::Focus::Node(*node)
+            });
+            if !ok {
+                bail!("only the Shepherd's diagnosis session about task {node} records its diagnosis");
+            }
+        } else if actor != "autopilot" {
+            bail!("only the Shepherd's diagnosis session records a diagnosis");
+        }
+    }
+    apply(conn, op)
 }
 
 /// Whether the Shepherd's tables exist. They are made by the store's
@@ -212,10 +271,12 @@ fn task_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         first: row.get(5)?,
         entered_at: row.get(6)?,
         updated_at: row.get(7)?,
+        diagnose: row.get(8)?,
+        diagnosis: row.get(9)?,
     })
 }
 
-const TASK_COLUMNS: &str = "node_id, grp, why, step, attempts, first, entered_at, updated_at";
+const TASK_COLUMNS: &str = "node_id, grp, why, step, attempts, first, entered_at, updated_at, diagnose, diagnosis";
 
 /// Every task it holds, in the panel's order: by group, then the user's
 /// "next" first, then the longest waiting.
@@ -315,6 +376,8 @@ pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
                  VALUES (?1, ?2, COALESCE(?3, ''), ?4, COALESCE(?5, 0), 0, ?6, ?6)
                  ON CONFLICT(node_id) DO UPDATE SET grp = ?2, why = COALESCE(?3, why), step = ?4,
                  attempts = COALESCE(?5, attempts), updated_at = ?6,
+                 diagnose = CASE WHEN ?5 = 0 THEN 0 ELSE diagnose END,
+                 diagnosis = CASE WHEN ?5 = 0 THEN NULL ELSE diagnosis END,
                  entered_at = CASE WHEN grp IN ('finished', 'handed') AND ?2 = 'up_next' THEN ?6 ELSE entered_at END",
                 params![uuid_to_blob(*node), group, why, text, attempts, at],
             )?;
@@ -375,7 +438,8 @@ pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
                 bail!("task {node} is not left to you");
             }
             conn.execute(
-                "UPDATE shepherd_tasks SET grp = 'up_next', step = 'Given back', attempts = 0, entered_at = ?2,
+                "UPDATE shepherd_tasks SET grp = 'up_next', step = 'Given back', attempts = 0, diagnose = 0,
+                 diagnosis = NULL, entered_at = ?2,
                  updated_at = ?2 WHERE node_id = ?1",
                 params![uuid_to_blob(*node), at],
             )?;
@@ -384,6 +448,32 @@ pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
         Op::Forget { node } => {
             conn.execute("DELETE FROM shepherd_steps WHERE node_id = ?1", params![uuid_to_blob(*node)])?;
             conn.execute("DELETE FROM shepherd_tasks WHERE node_id = ?1", params![uuid_to_blob(*node)])?;
+        }
+        Op::Diagnose { node, at } => {
+            if task(conn, *node)?.is_none() {
+                bail!("the Shepherd does not hold task {node}");
+            }
+            conn.execute(
+                "UPDATE shepherd_tasks SET diagnose = 1, diagnosis = NULL, step = 'Diagnosing why it stalled',
+                 updated_at = ?2 WHERE node_id = ?1",
+                params![uuid_to_blob(*node), at],
+            )?;
+            step(conn, *node, *at, "Diagnosing why it stalled")?;
+        }
+        Op::Diagnosed { node, cause, suggest, tod, at } => {
+            let Some(held) = task(conn, *node)? else { bail!("the Shepherd does not hold task {node}") };
+            if !held.diagnose {
+                bail!("no diagnosis of task {node} is owed");
+            }
+            if cause.trim().is_empty() {
+                bail!("say what caused the stall (--cause)");
+            }
+            let text = diagnosis_text(cause, suggest, *tod);
+            conn.execute(
+                "UPDATE shepherd_tasks SET diagnose = 0, diagnosis = ?2, updated_at = ?3 WHERE node_id = ?1",
+                params![uuid_to_blob(*node), text, at],
+            )?;
+            step(conn, *node, *at, &format!("Diagnosed: {text}"))?;
         }
     }
     Ok(serde_json::json!({ "state": state(conn)?, "tasks": tasks(conn)?.len() }))
@@ -487,6 +577,18 @@ mod tests {
         apply(&conn, &Op::Leave { node: a, at: 2 }).unwrap();
         assert!(put(&conn, a, SHEPHERDING, 3).is_err());
         apply(&conn, &Op::GiveBack { node: a, at: 4 }).unwrap();
+        // A diagnosis is owed by the daemon and recorded by its session, or the run.
+        assert!(run_op(&conn, "user", &Op::Diagnosed { node: a, cause: "x".into(), suggest: String::new(), tod: false, at: 5 }).is_err());
+        assert!(apply(&conn, &Op::Diagnosed { node: a, cause: "x".into(), suggest: String::new(), tod: false, at: 5 }).is_err(), "none owed");
+        apply(&conn, &Op::Diagnose { node: a, at: 5 }).unwrap();
+        assert!(task(&conn, a).unwrap().unwrap().diagnose);
+        run_op(&conn, "autopilot", &Op::Diagnosed { node: a, cause: "Stuck.".into(), suggest: "Retry.".into(), tod: true, at: 6 }).unwrap();
+        let held = task(&conn, a).unwrap().unwrap();
+        assert!(!held.diagnose);
+        assert_eq!(held.diagnosis.as_deref(), Some("Stuck. Suggested: Retry. (The cause is in the app, not the task.)"));
+        // A fresh hold forgets it.
+        apply(&conn, &Op::Put { node: a, group: UP_NEXT.into(), why: None, step: "again".into(), attempts: Some(0), at: 7 }).unwrap();
+        assert_eq!(task(&conn, a).unwrap().unwrap().diagnosis, None);
         assert_eq!(task(&conn, a).unwrap().unwrap().group, UP_NEXT);
         assert!(apply(&conn, &Op::GiveBack { node: a, at: 5 }).is_err());
     }
