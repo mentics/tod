@@ -21,7 +21,7 @@ use zgx::{compose::prelude::*, reactive::Signal};
 use zgx_desktop::{Application, FontData, WindowContext};
 use zgx_script::ScriptHost;
 
-use crate::{PANEL, control};
+use crate::control;
 pub(crate) use acp::Harness;
 
 #[derive(Clone, Default, PartialEq, Eq)]

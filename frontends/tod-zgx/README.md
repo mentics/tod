@@ -130,8 +130,13 @@ not overwritten. The panels follow it too: their colours are zgx theme tokens (`
 restyles every view at once. The lifecycle graph's arrows are drawn on a canvas and
 read the theme when drawn.
 
-Not built yet: the inspector's decision card, history and actions, a collection list that fills its slot, span commands, divider drag, detail targets, new-window and pop-out, rename view,
-Activity panel, and Appearance settings.
+The Views, Layout and Set Panel menus work by keys too (↑/↓, Enter, Esc); **New
+View…** and **Rename View…** ask for a name in place. F1 is a dialog of keycaps
+by section: the focused panel's, Slots, Anywhere.
+
+Not built yet: the inspector's history, a collection list that fills its slot,
+span commands, Resize Slot…, divider drag, detail targets, new-window and
+pop-out, and the Activity panel.
 
 ## Links
 

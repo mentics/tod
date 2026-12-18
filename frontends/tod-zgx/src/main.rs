@@ -2364,6 +2364,23 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         assert_eq!(layout.panel(layout.focus()), Some(&Panel::Blockers), "the count opens Resolve blockers");
         shell.undo();
         ui.prepare_frame();
+        // The Views menu by keys: New View… names a copy, Escape cancels, and
+        // the view stays as it was.
+        let views_before = shell.state.with_untracked(|s| s.views.len());
+        shell.open_menu(shell::view::Menu::Views);
+        ui.prepare_frame();
+        assert!(view.find("new-view").is_some(), "the Views menu lists New View…");
+        let mods = zgx::input::Modifiers::default();
+        for _ in 0..views_before {
+            shell.key(&Key::ArrowDown, mods);
+        }
+        assert!(shell.key(&Key::Enter, mods), "Enter picks the highlighted entry");
+        ui.prepare_frame();
+        assert!(view.find("view-name").is_some(), "New View… asks for a name");
+        assert!(shell.key(&Key::Escape, mods), "Escape cancels naming");
+        ui.prepare_frame();
+        assert!(view.find("view-name").is_none());
+        assert_eq!(shell.state.with_untracked(|s| s.views.len()), views_before, "a cancelled name makes no view");
     }
     follow_smoke_test(ui, app, view, primary);
     app.collections.as_ref().unwrap().smoke_reload("verify-keyboard", 1);

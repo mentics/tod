@@ -29,6 +29,18 @@ pub enum Menu {
     Follow,
     /// F1: the keys that work where focus is.
     Keys,
+    /// Naming a view: a new copy of this one (`true`), or this one renamed.
+    NameView(bool),
+}
+
+/// One entry of a menu driven by the keyboard or the mouse.
+struct Entry {
+    label: String,
+    id: String,
+    checked: bool,
+    /// A divider goes above it.
+    divided: bool,
+    run: Rc<dyn Fn(&Shell)>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -83,6 +95,9 @@ pub struct Shell {
     /// The Settings page shown, the page list's search, and where its keys go.
     pub(super) settings_page: Signal<&'static str>,
     pub(super) settings_query: Signal<String>,
+    /// The name being written for a new or renamed view, and why it was refused.
+    name_text: Signal<String>,
+    name_error: Signal<String>,
     pub(super) settings_finding: Signal<bool>,
     pub(super) settings_in_page: Signal<bool>,
     pub(super) settings_list_node: Rc<std::cell::RefCell<Option<zgx::compose::NodeHandle>>>,
@@ -107,6 +122,8 @@ impl Shell {
             titles: Default::default(),
             settings_page: cx.ui.signal("Appearance"),
             settings_query: cx.ui.signal(String::new()),
+            name_text: cx.ui.signal(String::new()),
+            name_error: cx.ui.signal(String::new()),
             settings_finding: cx.ui.signal(false),
             settings_in_page: cx.ui.signal(false),
             settings_list_node: Default::default(),
@@ -389,7 +406,124 @@ impl Shell {
         if menu == Menu::Follow {
             return self.open_follow();
         }
-        self.state.update(|state| state.menu = if state.menu == Some(menu) { None } else { Some(menu) });
+        if let Menu::NameView(rename) = menu {
+            let current = if rename { self.state.with_untracked(|s| s.views.current_name().to_string()) } else { String::new() };
+            self.name_text.set(current);
+            self.name_error.set(String::new());
+        }
+        self.state.update(|state| {
+            state.menu = if state.menu == Some(menu) { None } else { Some(menu) };
+            // The Views menu starts on the current view.
+            state.menu_index = if menu == Menu::Views { state.views.current_index() } else { 0 };
+        });
+    }
+
+    /// The entries of the Views, Layout and Set Panel menus, in order.
+    fn entries(&self, menu: Menu) -> Vec<Entry> {
+        let entry = |label: String, id: String, run: Rc<dyn Fn(&Shell)>| Entry { label, id, checked: false, divided: false, run };
+        match menu {
+            Menu::Views => {
+                let (names, current) = self.state.with_untracked(|s| {
+                    (s.views.names().map(str::to_string).collect::<Vec<_>>(), s.views.current_index())
+                });
+                let mut out: Vec<Entry> = names
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| Entry {
+                        checked: i == current,
+                        ..entry(name, format!("view-{i}"), Rc::new(move |s: &Shell| s.switch_view(i)))
+                    })
+                    .collect();
+                out.push(Entry {
+                    divided: true,
+                    ..entry("New View…".into(), "new-view".into(), Rc::new(|s: &Shell| s.open_menu(Menu::NameView(false))))
+                });
+                out.push(entry("Rename View…".into(), "rename-view".into(), Rc::new(|s: &Shell| s.open_menu(Menu::NameView(true)))));
+                out.push(entry("Delete View".into(), "delete-view".into(), Rc::new(|s: &Shell| s.delete_view())));
+                out
+            }
+            Menu::Layout => layout_commands()
+                .into_iter()
+                .map(|(label, id, action)| Entry {
+                    divided: id == "layout-follow" || id == "layout-undo",
+                    ..entry(
+                        label.to_string(),
+                        id.to_string(),
+                        Rc::new(move |s: &Shell| {
+                            s.close_menu();
+                            action(s);
+                        }),
+                    )
+                })
+                .collect(),
+            Menu::SetPanel => self
+                .available
+                .iter()
+                .filter(|(panel, _)| *panel != Panel::Tasks)
+                .cloned()
+                .map(|(panel, label)| {
+                    entry(
+                        label.clone(),
+                        format!("set-panel-{label}"),
+                        Rc::new(move |s: &Shell| {
+                            s.close_menu();
+                            let panel = panel.clone();
+                            s.change(move |layout| {
+                                let focus = layout.focus();
+                                layout.set_panel(focus, Some(panel))
+                            });
+                        }),
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Keys of an open Views, Layout or Set Panel menu: arrows move, Enter picks.
+    fn menu_key(&self, key: &Key) -> bool {
+        let Some(menu) = self.state.with_untracked(|s| s.menu) else { return false };
+        let entries = self.entries(menu);
+        if entries.is_empty() {
+            return false;
+        }
+        let index = self.state.with_untracked(|s| s.menu_index).min(entries.len() - 1);
+        match key {
+            Key::ArrowDown => {
+                self.state.update(|s| s.menu_index = (index + 1) % entries.len());
+            }
+            Key::ArrowUp => {
+                self.state.update(|s| s.menu_index = (index + entries.len() - 1) % entries.len());
+            }
+            Key::Enter => (entries[index].run)(self),
+            Key::Escape => self.close_menu(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Enter in the view-name field: make the copy or rename the view.
+    fn commit_name(&self, rename: bool) {
+        let name = self.name_text.with_untracked(|n| n.clone());
+        let mut refused = None;
+        self.state.update(|state| {
+            let done = if rename { state.views.rename(&name) } else { state.views.create(&name, Some(state.views.current_index())) };
+            match done {
+                Err(why) => refused = Some(why.to_string()),
+                Ok(saved) => {
+                    state.menu = None;
+                    if !rename {
+                        state.history = History::new();
+                    }
+                    if let Err(error) = saved {
+                        state.error = format!("Could not save the view: {error}");
+                    }
+                }
+            }
+        });
+        if let Some(why) = refused {
+            self.name_error.set(why);
+        }
     }
 
     pub fn close_menu(&self) {
@@ -416,26 +550,6 @@ impl Shell {
 
     pub fn set_status(&self, counts: Rc<dyn Fn() -> Vec<(String, Panel)>>) {
         *self.status.borrow_mut() = Some(counts);
-    }
-
-    pub fn new_view(&self) {
-        self.state.update(|state| {
-            state.menu = None;
-            let mut n = state.views.len() + 1;
-            let current = state.views.current_index();
-            loop {
-                match state.views.create(&format!("View {n}"), Some(current)) {
-                    Err(_) => n += 1,
-                    Ok(saved) => {
-                        if let Err(error) = saved {
-                            state.error = format!("Could not save the view: {error}");
-                        }
-                        state.history = History::new();
-                        break;
-                    }
-                }
-            }
-        });
     }
 
     pub fn delete_view(&self) {
@@ -501,6 +615,26 @@ impl Shell {
             && !modifiers.alt
             && self.state.with_untracked(|state| state.menu == Some(Menu::Follow))
             && self.follow_key(key)
+        {
+            return true;
+        }
+        if let Some(Menu::NameView(rename)) = self.state.with_untracked(|state| state.menu) {
+            match key {
+                Key::Enter => {
+                    self.commit_name(rename);
+                    return true;
+                }
+                Key::Escape => {
+                    self.close_menu();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if !primary
+            && !modifiers.alt
+            && self.state.with_untracked(|state| matches!(state.menu, Some(Menu::Views | Menu::Layout | Menu::SetPanel)))
+            && self.menu_key(key)
         {
             return true;
         }
@@ -613,12 +747,21 @@ impl Shell {
         let Some(counts) = self.status.borrow().clone() else { return column() };
         let shell = self.clone();
         switch(move || counts(), move |counts, _| {
-            let mut bar = row().id("status-bar").w_full().px(8.).py(2.).gap(6.).items_center();
+            // Counts are plain links (`visual-language.md`): no fill, underlined on hover.
+            let mut bar = row().id("status-bar").w_full().h(24.).px(10.).gap(14.).items_center();
             for (index, (label, panel)) in counts.into_iter().enumerate() {
                 let open = shell.clone();
                 bar = bar.child(
-                    bar_button(&shell, label)
+                    button()
                         .id(format!("status-count-{index}"))
+                        .accessible_label(label.clone())
+                        .focusable(false)
+                        .h(20.)
+                        .px(0.)
+                        .bg(rgba(0))
+                        .hover(|style| style.bg(rgba(0)).text_underline(true))
+                        .reactive_style(|| Styles::new().text_color(rgba(theme::theme().accent)))
+                        .child(text(label).text_size(theme::TEXT_SM))
                         .on_click(move || open.reveal(&panel)),
                 );
             }
@@ -1002,62 +1145,107 @@ impl Shell {
             let t = theme::theme();
             let mut list = column().gap(2.).p(6.).w(240.);
             match menu {
-                Menu::Views => {
-                    let (names, current) = shell.state.with(|s| {
-                        (s.views.names().map(str::to_string).collect::<Vec<_>>(), s.views.current_index())
-                    });
-                    for (i, name) in names.into_iter().enumerate() {
+                Menu::Views | Menu::Layout | Menu::SetPanel => {
+                    let heading = match menu {
+                        Menu::Views => "Views".to_string(),
+                        Menu::Layout => {
+                            let layout = shell.state.with_untracked(|s| s.views.layout().clone());
+                            layout.panel_name(layout.focus()).unwrap_or_else(|| "Empty slot".into())
+                        }
+                        _ => "Set panel".to_string(),
+                    };
+                    list = list.child(menu_heading(&heading));
+                    let index = shell.state.with_untracked(|s| s.menu_index);
+                    for (i, entry) in shell.entries(menu).into_iter().enumerate() {
+                        if entry.divided {
+                            list = list.child(div().w_full().h(1.).my(4.).bg(rgba(t.border)));
+                        }
+                        let run = entry.run.clone();
                         let shell = shell.clone();
-                        list = list.child(
-                            menu_item(format!("{}{name}", if i == current { "✓ " } else { "   " }))
-                                .id(format!("view-{i}"))
-                                .on_click(move || shell.switch_view(i)),
-                        );
+                        let mut item = menu_item(entry.label)
+                            .id(entry.id)
+                            .on_click(move || run(&shell));
+                        if menu == Menu::Views {
+                            item = item.pl(24.);
+                            if entry.checked {
+                                item = item.child(icon("check", 14.).absolute().left(6.));
+                            }
+                        }
+                        if i == index {
+                            item = item.bg(rgba(t.hover));
+                        }
+                        list = list.child(item);
                     }
-                    let new = shell.clone();
-                    let del = shell.clone();
-                    list = list
-                        .child(menu_item("New View (copy of this one)").id("new-view").on_click(move || new.new_view()))
-                        .child(menu_item("Delete View").id("delete-view").on_click(move || del.delete_view()));
                 }
-                Menu::Layout => {
-                    for (label, id, action) in layout_commands() {
-                        let shell = shell.clone();
-                        list = list.child(menu_item(label).id(id).on_click(move || {
-                            shell.close_menu();
-                            action(&shell);
+                Menu::NameView(rename) => {
+                    let name = shell.name_text.clone();
+                    let error = shell.name_error.clone();
+                    list = list
+                        .w(280.)
+                        .gap(6.)
+                        .child(menu_heading(if rename { "Rename view" } else { "New view (a copy of this one)" }))
+                        .child(
+                            text_input("Name", name)
+                                .id("view-name")
+                                .w_full()
+                                .h(30.)
+                                .px(8.)
+                                .border(1.)
+                                .border_color(rgba(t.accent))
+                                .rounded(theme::RADIUS_SM)
+                                .on_mount(|node| {
+                                    node.focus();
+                                }),
+                        )
+                        .child(switch(move || error.get(), move |why, _| {
+                            if why.is_empty() {
+                                text("Enter saves · Esc cancels").px(2.).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary))
+                            } else {
+                                text(why).id("view-name-error").px(2.).text_size(theme::TEXT_XS).text_color(rgba(t.danger))
+                            }
                         }));
-                    }
                 }
                 Menu::Keys => {
                     let layout = shell.state.with(|s| s.views.layout().clone());
                     let panel = layout.panel(layout.focus()).cloned();
-                    list = list.w(340.).id("keys-reference");
                     let close = shell.clone();
-                    list = list.child(
+                    list = list.w(520.).p(16.).gap(4.).id("keys-reference").child(
                         row()
                             .items_center()
-                            .child(text("Keys").text_size(theme::TEXT_SM).grow())
-                            .child(menu_item("Close  Esc").id("keys-close").on_click(move || close.close_menu())),
+                            .gap(8.)
+                            .mb(6.)
+                            .child(text("Keys").text_size(theme::TEXT_MD).font_weight(600))
+                            .children(panel.as_ref().map(|panel| {
+                                text(panel.kind_name().to_string()).text_size(theme::TEXT_SM).text_color(rgba(t.text_tertiary))
+                            }))
+                            .child(div().grow())
+                            .child(
+                                icon_button(&shell, "close", "Close")
+                                    .id("keys-close")
+                                    .on_click(move || close.close_menu()),
+                            ),
                     );
-                    let mut group = |title: String, keys: &[(&str, &str)]| {
-                        list = std::mem::replace(&mut list, column()).child(
-                            text(title).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary)).px(8.).mt(4.),
-                        );
+                    let mut group = |title: &str, keys: &[(&str, &str)]| {
+                        list = std::mem::replace(&mut list, column()).child(menu_heading(title).px(0.).mt(8.));
                         for (key, does) in keys {
                             list = std::mem::replace(&mut list, column()).child(
                                 row()
-                                    .px(8.)
-                                    .gap(8.)
-                                    .child(text(*key).w(110.).text_size(theme::TEXT_SM))
+                                    .w_full()
+                                    .py(3.)
+                                    .gap(12.)
+                                    .items_center()
+                                    .child(div().w(140.).shrink_0().child(keycaps(key)))
                                     .child(text(*does).grow().text_wrap(true).text_size(theme::TEXT_SM)),
                             );
                         }
                     };
                     if let Some(panel) = &panel {
-                        group(panel.kind_name().to_string(), panel.keys());
+                        if !panel.keys().is_empty() {
+                            group(panel.kind_name(), panel.keys());
+                        }
                     }
-                    group("Anywhere".into(), ANYWHERE_KEYS);
+                    group("Slots", SLOT_KEYS);
+                    group("Anywhere", ANYWHERE_KEYS);
                 }
                 Menu::Follow => {
                     let (layout, index) = shell.state.with(|s| (s.views.layout().clone(), s.menu_index));
@@ -1081,22 +1269,6 @@ impl Shell {
                         list = list.child(item);
                     }
                 }
-                Menu::SetPanel => {
-                    // Tasks is the old task list: collections replace it.
-                    for (panel, label) in shell.available.iter().filter(|(panel, _)| *panel != Panel::Tasks).cloned() {
-                        let shell = shell.clone();
-                        list = list.child(menu_item(format!("Show {label}")).id(format!("set-panel-{label}")).on_click(
-                            move || {
-                                shell.close_menu();
-                                let panel = panel.clone();
-                                shell.change(move |layout| {
-                                    let focus = layout.focus();
-                                    layout.set_panel(focus, Some(panel))
-                                });
-                            },
-                        ));
-                    }
-                }
             }
             let panel = column()
                 .absolute()
@@ -1118,6 +1290,20 @@ impl Shell {
                         .style(place(rect))
                         .pointer_events(false)
                         .child(panel.top(theme::SLOT_TITLE_HEIGHT - 2.).right(4.).pointer_events(true)),
+                );
+            }
+            if menu == Menu::Keys {
+                return Some(
+                    column()
+                        .absolute()
+                        .top(0.)
+                        .left(0.)
+                        .right(0.)
+                        .bottom(0.)
+                        .items_center()
+                        .justify_center()
+                        .bg(rgba(t.backdrop))
+                        .child(panel.relative()),
                 );
             }
             Some(panel.top(8.).left(if menu == Menu::Layout { 98. } else { 8. }))
@@ -1269,6 +1455,37 @@ pub(super) fn tip(shell: &Shell, text_: &'static str, build: impl Fn() -> View +
     )
 }
 
+/// A menu's heading: small capitals in the tertiary colour.
+fn menu_heading(name: &str) -> View {
+    text(name.to_uppercase())
+        .px(8.)
+        .pt(4.)
+        .pb(2.)
+        .text_size(10.)
+        .font_weight(500)
+        .text_color(rgba(theme::theme().text_tertiary))
+}
+
+/// A key or chord drawn as keycaps (`kbd`).
+fn keycaps(keys: &str) -> View {
+    let t = theme::theme();
+    let mut out = row().gap(3.);
+    for part in keys.split("  ") {
+        out = out.child(
+            text(part.to_string())
+                .px(5.)
+                .h(18.)
+                .rounded(4.)
+                .border(1.)
+                .border_color(rgba(t.border))
+                .bg(rgba(t.secondary))
+                .text_size(11.)
+                .text_color(rgba(t.text_secondary)),
+        );
+    }
+    out
+}
+
 /// A menu entry; a shortcut after two spaces ("Set Panel…  ⌘P") sits at the right.
 fn menu_item(label: impl Into<String>) -> View {
     let label = label.into();
@@ -1294,16 +1511,20 @@ fn menu_item(label: impl Into<String>) -> View {
     item
 }
 
+/// Keys of the slots (`Keys` dialog: SLOTS).
+const SLOT_KEYS: &[(&str, &str)] = &[
+    ("⌘⌥ arrows", "Focus the slot that way"),
+    ("⌘⌥⇧ arrows", "Push this slot's edge that way"),
+    ("⌘P", "Choose this slot's panel"),
+    ("⌘⌥P", "What this panel follows"),
+    ("⌘⌥L", "Layout menu: split, remove, follow"),
+];
+
 /// Keys that work wherever focus is.
 const ANYWHERE_KEYS: &[(&str, &str)] = &[
     ("⌘K", "Search tod"),
-    ("⌘⌥V", "Views"),
-    ("⌘⌥L", "Layout"),
-    ("⌘P", "Set the panel"),
-    ("⌘⌥P", "What this panel follows"),
-    ("⌘⌥ ←↑→↓", "Focus the next slot"),
-    ("⌘⌥⇧ ←↑→↓", "Push a slot's edge"),
+    ("⌘⌥V", "Switch, create, rename views"),
     ("⌘Z  ⌘⇧Z", "Undo, redo"),
     ("⌘,", "Settings"),
-    ("F1", "These keys"),
+    ("F1", "Show keys here"),
 ];
