@@ -1006,6 +1006,10 @@ GPUI views live under `views/` (task list, obligations, agent panels, transcript
 
 [doc/ui-style-guide.yaml](doc/ui-style-guide.yaml) is the source of truth for how the UI looks. Implement each style once, named after its guide entry; views use those implementations, never raw colors, sizes, or spacing.
 
+### Redesign mockup
+
+The interactive mockup of the new ZGX app (`frontends/tod-zgx`) is checked in at [doc/redesign/mockup/](doc/redesign/mockup/README.md): open `index.html` in a browser (self-contained, no server). Edit its sources under `design-system/` (`components/bundle.js`, `bundle.css`, `tokens.json`), then run `python3 doc/redesign/mockup/build.py` and commit both; never edit `index.html` by hand. A design change updates the mockup, the owning `doc/redesign/` document, and the app together ([doc/redesign/README.md](doc/redesign/README.md#keep-the-mockup-and-the-app-in-step)).
+
 ### Lists
 
 Every list-shaped view (obligations, plan steps, findings, the change set, command history) is converging on one item-list component, which owns the cursor, selection, navigation keys, the row menu, drag reordering, and edit mode. It groups to any depth but its *content rows never nest* — that, not grouping depth, is what separates it from the node tree, where nodes own nodes. The node tree and the transcript are out of scope. The same item affords the same actions wherever it is shown. Spec, including the keyboard-focus rules and the migration order: [doc/ui/item-list.md](doc/ui/item-list.md).
