@@ -1,0 +1,11 @@
+<!-- @dsCard group="Status" height=80 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>ChatIcon — preview</title></head>
+<body>
+<div id="root" class="z-demo"></div>
+<script>
+document.getElementById('root').innerHTML=[['seen','Seen'],['working','Agent is replying'],['unseen','New reply']].map(function(s){return '<span class="z-row" style="display:inline-flex;margin-right:12px">'+TodZ.ChatIcon(s[0])+'<span class="z-sm">'+s[1]+'</span></span>'}).join('')+'<span class="z-row" style="display:inline-flex">'+TodZ.TypeIcon({type:'Task',status:'Working'})+'<span class="z-sm">Task</span></span><span class="z-row" style="display:inline-flex">'+TodZ.TypeIcon({type:'Task',status:'Done'})+'<span class="z-sm">Task, done</span></span>';
+</script>
+</body>
+</html>

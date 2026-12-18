@@ -1,0 +1,53 @@
+<!-- @dsCard height=288 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>tod</title>
+<style>
+  html, body { margin:0; height:100%; }
+  body { background:var(--window); color:var(--text-primary); font-family:var(--font-sans); overflow:hidden; }
+  .cover { position:relative; height:288px; overflow:hidden; }
+  .art { position:absolute; top:0; left:480px; width:480px; height:288px; }
+  .art svg { display:block; width:480px; height:288px; }
+  .acc { fill:var(--accent); } .inp { fill:var(--status-input); } .apr { fill:var(--status-approval); } .don { fill:var(--status-done); }
+  .pane { fill:var(--surface-raised); stroke:var(--border); }
+  .chip { fill:var(--secondary); stroke:var(--border-strong); }
+  .row { fill:var(--hover); } .cur { fill:var(--selected); } .mark { fill:var(--accent-wash); }
+  .words { position:absolute; left:32px; bottom:32px; max-width:440px; }
+  .name { margin:0; font-family:var(--font-serif); font-weight:400; font-size:128px; line-height:.85; letter-spacing:-.02em; }
+  .name i { color:var(--accent); }
+  .tag { margin:14px 0 0 4px; font-size:15px; line-height:20px; color:var(--text-secondary); }
+</style>
+</head>
+<body>
+<div class="cover">
+<div class="art" aria-hidden="true">
+<svg viewBox="0 0 480 288" width="480" height="288">
+<rect class="pane" x="16" y="24" width="296" height="288" rx="12"/>
+<rect class="chip" x="32" y="40" width="88" height="24" rx="6"/>
+<rect class="chip" x="128" y="40" width="112" height="24" rx="6" stroke-dasharray="3 3"/>
+<rect class="row" x="32" y="80" width="264" height="24" rx="6"/>
+<rect class="cur" x="32" y="112" width="264" height="24" rx="6"/>
+<rect class="mark" x="32" y="144" width="264" height="24" rx="6"/>
+<rect class="acc" x="32" y="144" width="2" height="24"/>
+<rect class="mark" x="32" y="176" width="264" height="24" rx="6"/>
+<rect class="acc" x="32" y="176" width="2" height="24"/>
+<rect class="row" x="32" y="208" width="264" height="24" rx="6"/>
+<rect class="row" x="32" y="240" width="264" height="24" rx="6"/>
+<circle class="inp" cx="48" cy="124" r="4"/><circle class="apr" cx="48" cy="156" r="4"/><circle class="don" cx="48" cy="92" r="4"/><circle class="don" cx="48" cy="220" r="4"/>
+<rect class="pane" x="328" y="56" width="168" height="160" rx="12"/>
+<rect class="acc" x="344" y="160" width="64" height="24" rx="6"/>
+<rect class="chip" x="416" y="160" width="64" height="24" rx="6"/>
+<rect class="row" x="344" y="80" width="120" height="12" rx="4"/>
+<rect class="row" x="344" y="100" width="136" height="12" rx="4"/>
+<rect class="row" x="344" y="120" width="96" height="12" rx="4"/>
+</svg>
+</div>
+<div class="words">
+<h1 class="name">t<i>o</i>d</h1>
+<p class="tag">The new tod, on ZGX: every item in one place, every decision one keystroke away.</p>
+</div>
+</div>
+</body>
+</html>

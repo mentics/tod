@@ -1,0 +1,11 @@
+<!-- @dsCard group="Collection panel" height=110 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>ConfigStrip — preview</title></head>
+<body>
+<div id="root" style="padding:16px;max-width:620px"></div>
+<script>
+var c=TodZ.CONFIGS['Design work'].slice();c.splice(1,0,{kind:'filter',f:'Agent cost',op:'>',v:'$10'});document.getElementById('root').innerHTML=TodZ.ConfigStrip({chips:c,sel:1});
+</script>
+</body>
+</html>

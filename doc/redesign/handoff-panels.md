@@ -1,6 +1,6 @@
 # Handoff: follow links, Shepherd, and Resolve blockers
 
-Build these three in the [ZGX app](../../frontends/tod-zgx/README.md). They are designed, specified, and working with mock data in the [mockup](https://claude.ai/artifact/KzUzGnQDTNMsfZspe9xkEN). Nothing here is built in the app. Delete this file, and its link in the [README](README.md), when all three are.
+Build these three in the [ZGX app](../../frontends/tod-zgx/README.md). They are designed, specified, and working with mock data in the [mockup](mockup/README.md) (`doc/redesign/mockup/index.html`). Nothing here is built in the app. Delete this file, and its link in the [README](README.md), when all three are.
 
 | Piece | Specification | See it in the mockup |
 |---|---|---|

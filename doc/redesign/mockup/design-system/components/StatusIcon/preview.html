@@ -1,0 +1,11 @@
+<!-- @dsCard group="Status" height=96 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>StatusIcon — preview</title></head>
+<body>
+<div id="root" class="z-demo"></div>
+<script>
+document.getElementById('root').innerHTML=['Working','Needs decision','Approval','Planning','Waiting','Done','Failed','Blocked','Limited'].map(function(s){return '<span style="display:inline-flex;gap:6px;align-items:center;margin-right:14px">'+TodZ.StatusIcon({status:s})+'<span class="z-sm">'+s+'</span></span>'}).join('');
+</script>
+</body>
+</html>

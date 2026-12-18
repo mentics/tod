@@ -1,6 +1,6 @@
 # Visual language and interaction patterns
 
-The rules the redesign's look and shared interactions follow. They are set in the [design mockup](https://claude.ai/artifact/KG4HDYccriEoGR13urnodG) ([full screen](https://claude.ai/artifact/KzUzGnQDTNMsfZspe9xkEN)), which takes its values from Zeron (`frontends/tod-zgx/chat/ui/themes/zeron-{dark,light}.json`, `chat/ds/palette.luau`). Change a rule here first, then the mockup.
+The rules the redesign's look and shared interactions follow. They are set in the [design mockup](mockup/README.md), which takes its values from Zeron (`frontends/tod-zgx/chat/ui/themes/zeron-{dark,light}.json`, `chat/ds/palette.luau`). Change a rule here first, then the mockup.
 
 **Open** — Zeron is assumed to be the direction. The navy constants in `frontends/tod-zgx/src/main.rs` are treated as placeholders.
 

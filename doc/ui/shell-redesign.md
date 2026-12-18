@@ -58,7 +58,7 @@ The palette, pickers, and confirmations return focus predictably when dismissed.
 
 ## Interactive mockup
 
-The [ZGX design mockup](https://claude.ai/artifact/KzUzGnQDTNMsfZspe9xkEN) shows the current design. The prototype below is older: it still has **Set Detail Target…**, which REQ-FOLLOW-01 replaces.
+The [ZGX design mockup](../redesign/mockup/README.md) (`doc/redesign/mockup/index.html`) shows the current design. The prototype below is older: it still has **Set Detail Target…**, which REQ-FOLLOW-01 replaces.
 
 The standalone macOS prototype uses mock data and its own local preferences. It remembers saved views and the main window's latest applied arrangement. Other windows can save their own views. The production shell can be developed alongside Tod's existing UI and connected to shared services when the interaction model is ready.
 

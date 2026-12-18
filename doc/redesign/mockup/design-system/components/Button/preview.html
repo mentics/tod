@@ -1,0 +1,11 @@
+<!-- @dsCard group="Controls" height=110 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Button — preview</title></head>
+<body>
+<div id="root" class="z-demo-col"></div>
+<script>
+var B=TodZ.Button;document.getElementById('root').innerHTML='<div style="display:flex;gap:8px;align-items:center">'+B({label:'Save collection',variant:'primary'})+B({label:'Duplicate'})+B({label:'Preview run',variant:'ghost'})+B({label:'Delete collection',variant:'danger'})+B({label:'Disabled',disabled:true})+'</div><div style="display:flex;gap:8px;align-items:center">'+B({label:'Cost to date',variant:'primary',size:'sm',kbd:'1'})+B({label:'Estimated total',size:'sm',kbd:'2'})+B({icon:'plus',variant:'ghost',size:'sm icon'})+B({icon:'send',variant:'primary',size:'sm icon'})+'<span class="z-kbd">⌘K</span></div>';
+</script>
+</body>
+</html>

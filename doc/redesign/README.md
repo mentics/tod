@@ -15,6 +15,7 @@ Working requirements for the redesign. The workspace should let a user define th
 | [Undo, saving, and activity](undo-and-activity.md) | Undo and redo of every action, automatic saving, the activity list, and never blocking the UI |
 | [Settings](settings.md) | Every setting, how they are grouped, and the control each one uses |
 | [Visual language](visual-language.md) | Colour, status, type and spacing rules, and shared interaction patterns, as set in the design mockup |
+| [Design mockup](mockup/README.md) | The interactive mockup of the ZGX app, checked in and opened from disk |
 | [Interactive prototype](prototype.md) | Mock data, keyboard bindings to try, and walkthroughs |
 
 [Handoff: follow links, Shepherd, and Resolve blockers](handoff-panels.md) lists what to build next, and is deleted once built.
@@ -32,7 +33,7 @@ The [native ZGX frontend](../../frontends/tod-zgx/README.md#collection-panels) o
 
 ## Keep the mockup and the app in step
 
-The [design mockup](https://claude.ai/artifact/KzUzGnQDTNMsfZspe9xkEN) and the [ZGX app](../../frontends/tod-zgx/README.md) show one design. These documents decide when the two differ.
+The [design mockup](mockup/README.md) (open `mockup/index.html` in a browser) and the [ZGX app](../../frontends/tod-zgx/README.md) show one design. These documents decide when the two differ.
 
 - Design changes normally start in the mockup. A change that starts in the app is brought back to the mockup in the same piece of work.
 - Either way, update the document that owns the behavior, and use the same names, wording, keys, and defaults in both.

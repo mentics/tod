@@ -1,0 +1,13 @@
+<!-- @dsCard group="Controls" height=120 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>IntegerField — preview</title></head>
+<body>
+<div id="root" class="z-demo-col"></div>
+<script>
+var r=document.getElementById('root');
+r.innerHTML='<div style="display:flex;gap:16px;align-items:center">'+TodZ.IntegerField({key:'delay',value:500,min:0,max:5000,unit:'ms',label:'Hover delay'})+TodZ.IntegerField({key:'rounds',value:3,min:1,max:10,label:'Review rounds'})+TodZ.IntegerField({key:'budget',value:25,min:0,unit:'$',label:'Budget'})+'</div><div class="z-ter z-sm">Type a number · ↑↓ step 1, ⇧↑↓ step 10 · ↵ commit · esc revert</div>';
+TodZ.bindIntegerFields(r);
+</script>
+</body>
+</html>

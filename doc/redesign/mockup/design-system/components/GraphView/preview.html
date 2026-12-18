@@ -1,0 +1,17 @@
+<!-- @dsCard group="Screens" height=380 subtitle="Drag or scroll to pan, pinch or ⌘-scroll to zoom. No positions given: laid out automatically" -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>GraphView — preview</title></head>
+<body style="margin:0">
+<div id="root" tabindex="0" style="display:flex;height:380px;outline:none"></div>
+<script>
+var r=document.getElementById('root'),views={},g={key:'deps',label:'Blocking tasks',selected:'b',
+nodes:[{id:'a',label:'Query schema',sub:'Done'},{id:'b',label:'Query bar',sub:'Needs decision',here:true},{id:'c',label:'Chip editor',sub:'Working'},{id:'d',label:'Collection panel',sub:'Waiting'},{id:'e',label:'Release',sub:'gate',kind:'gate'}],
+edges:[{from:'a',to:'b',label:'blocks'},{from:'a',to:'c',label:'blocks'},{from:'b',to:'d',label:'blocks'},{from:'c',to:'d',label:'blocks'},{from:'d',to:'e',label:'blocks'}]};
+function sel(id){g.selected=id;draw();}
+function draw(){r.innerHTML=TodZ.GraphView(g);TodZ.bindGraphViews(r,views,sel);}
+r.addEventListener('keydown',function(e){if(TodZ.graphKey(e,g,views,sel))e.preventDefault();});
+draw();
+</script>
+</body>
+</html>

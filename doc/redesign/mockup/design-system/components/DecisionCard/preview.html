@@ -1,0 +1,12 @@
+<!-- @dsCard group="Conversation" height=340 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>DecisionCard — preview</title></head>
+<body>
+<div id="root" class="z-demo-col" style="max-width:520px"></div>
+<script>
+var I=TodZ.seed(),d=I.filter(function(x){return x.id==='WORK-QUERY-PROTOTYPE'})[0].decision;
+document.getElementById('root').innerHTML=TodZ.DecisionCard({decision:d,item:'WORK-QUERY-PROTOTYPE',keys:true})+TodZ.DecisionCard({decision:{q:'Mark the pull request ready for review?',options:['Mark ready','Not yet'],answer:'Mark ready',when:'2m ago'}});
+</script>
+</body>
+</html>

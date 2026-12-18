@@ -1,0 +1,14 @@
+<!-- @dsCard group="Collection panel" height=260 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>CollectionRow — preview</title></head>
+<body>
+<div id="root" style="padding:12px;max-width:640px" class="z-pane focused"></div>
+<script>
+var I=TodZ.seed(),g=function(id){return I.filter(function(x){return x.id===id})[0]},F=['Phase','Agent cost'];
+document.getElementById('root').innerHTML='<div class="z-group">'+TodZ.icon('chevD')+'Task <span class="n">5</span></div>'+
+TodZ.CollectionRow({item:g('WORK-QUERY-PROTOTYPE'),fields:F,cur:true,chat:'seen'})+TodZ.CollectionRow({item:g('WORK-CHIPS'),fields:F,marked:true,chat:'working'})+TodZ.CollectionRow({item:g('WORK-KEYNAV'),fields:F,marked:true})+TodZ.CollectionRow({item:g('WORK-RETRY'),fields:F,chat:'unseen'})+TodZ.CollectionRow({item:g('WORK-PALETTE'),fields:F})+
+'<div class="z-group">'+TodZ.icon('chevR')+'Requirement <span class="n">4</span></div><div class="z-group">'+TodZ.icon('chevD')+'Component <span class="n">1</span></div>'+TodZ.CollectionRow({item:g('C-QUERY'),fields:F});
+</script>
+</body>
+</html>
