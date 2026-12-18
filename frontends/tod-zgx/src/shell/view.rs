@@ -1229,14 +1229,14 @@ impl Shell {
                     move || {
                         state.with(|s| {
                             let layout = s.views.layout();
-                            layout.slots().filter(|slot| layout.panel(*slot) == Some(&held)).collect::<Vec<_>>()
+                            layout.slots().filter(|slot| layout.panel(*slot).map(Panel::kind_name) == Some(held.kind_name())).collect::<Vec<_>>()
                         })
                     },
                     move |slot, _| {
                         let held = panel.clone();
                         let id = format!("slot-{}-{slot}", panel.kind_name().to_lowercase());
                         shell.frame(
-                            Rc::new(move |layout: &Layout| (layout.panel(slot) == Some(&held)).then_some(slot)),
+                            Rc::new(move |layout: &Layout| (layout.panel(slot).map(Panel::kind_name) == Some(held.kind_name())).then_some(slot)),
                             panel.clone(),
                             id,
                             None,

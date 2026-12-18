@@ -212,11 +212,12 @@ impl Backend {
     pub fn saved_writer(
         &self,
         errors: tokio::sync::mpsc::UnboundedSender<String>,
-    ) -> Rc<dyn Fn(tod_store::saved_views::Op)> {
-        let (tx, rx) = std::sync::mpsc::channel::<tod_store::saved_views::Op>();
+    ) -> (Rc<dyn Fn(tod_store::saved_views::Op)>, crate::saved::Asker) {
+        type Reply = Option<tokio::sync::oneshot::Sender<Result<(), String>>>;
+        let (tx, rx) = std::sync::mpsc::channel::<(tod_store::saved_views::Op, Reply)>();
         let access = self.access.clone();
         std::thread::spawn(move || {
-            while let Ok(op) = rx.recv() {
+            while let Ok((op, reply)) = rx.recv() {
                 let what = match &op {
                     tod_store::saved_views::Op::PutViews { .. } => "the views".to_string(),
                     tod_store::saved_views::Op::PutCollection { collection, .. } => format!("the collection {}", collection.name),
@@ -230,16 +231,45 @@ impl Backend {
                         .map(|_| ())
                         .map_err(|error| format!("{error:#}"))
                 });
-                if let Err(error) = written {
-                    // Fails only once the window is gone, with no one left to tell.
-                    let _ = errors.send(format!("Could not save {what}. {error}"));
+                match (written, reply) {
+                    // Asked: the asker is told, and shows it where it was asked.
+                    (result, Some(reply)) => {
+                        // Dropped only when the asker's window is gone.
+                        if reply.send(result.map_err(|error| format!("Could not save {what}. {error}"))).is_err() {
+                            eprintln!("the asker of {what} is gone");
+                        }
+                    }
+                    (Err(error), None) => {
+                        // Fails only once the window is gone, with no one left to tell.
+                        if errors.send(format!("Could not save {what}. {error}")).is_err() {
+                            eprintln!("no one is left to tell that {what} was not saved");
+                        }
+                    }
+                    (Ok(()), None) => {}
                 }
             }
         });
-        Rc::new(move |op| {
-            // The writer thread only ends with the window.
-            let _ = tx.send(op);
-        })
+        let fire = tx.clone();
+        let ask = tx;
+        (
+            Rc::new(move |op| {
+                // The writer thread only ends with the window.
+                if fire.send((op, None)).is_err() {
+                    eprintln!("the saved-views writer has stopped");
+                }
+            }),
+            Rc::new(move |op| {
+                let (reply, answer) = tokio::sync::oneshot::channel();
+                if let Err(failed) = ask.send((op, Some(reply))) {
+                    if let Some(reply) = failed.0.1 {
+                        if reply.send(Err("The saved-views writer has stopped.".into())).is_err() {
+                            eprintln!("the saved-views writer has stopped and its asker is gone");
+                        }
+                    }
+                }
+                answer
+            }),
+        )
     }
 
     /// Every outline and node in the data root as collection items, with each

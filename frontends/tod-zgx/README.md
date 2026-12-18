@@ -113,6 +113,22 @@ should know now. The source collection is chosen in the title bar and saved
 with the view per slot (⌘Z undoes it). The Shepherd's title bar chooses its one
 source the same way, or "Every stalled task"; `tod-agentd` honours it.
 
+**Collection panel** (REQ-COLLECTION-01..04, `collection/mod.rs`). The list fills
+its slot (Page Up/Down move by what shows). `/` or the header opens the config
+widget: chips browse with ←/→/↑/↓ (↑/↓ go to the nearest chip in the adjacent
+visual row; the strip scrolls after four rows), Enter edits, Space adds, Delete
+removes. **New collection** starts `<unsaved>` (in memory; ids `unsaved-N`);
+**Save collection** names it and binds the panel to the saved one; a saved one
+offers **Save a copy**, **Rename collection** and **Delete collection** (it
+says how many panels show it; those keep their definition as `<unsaved>`; the
+store's refusal, such as the Shepherd's source, is shown). A save that fails
+is shown with **Retry**. Column headers resize by dragging the right edge (or
+←/→ on the focused handle, double click resets); widths are saved with the
+collection as a hidden trailing `Widths` chip, not per panel (REQ-COLLECTION-04
+says per panel: open). ⌘Z undoes marks, chip edits, resizes and renames. Not
+built: manual lists, nesting/group editing beyond chips, and New/Open
+collection in the Set Panel menu and palette.
+
 **Shell extras.** The shipped **Resolve blockers** and **Shepherding** views
 each have an inspector following the panel. **Layout › Resize Slot…** grows or
 shrinks the focused slot at each edge that has a divider. The status bar counts tasks that need you and
@@ -178,8 +194,7 @@ The Views, Layout and Set Panel menus work by keys too (↑/↓, Enter, Esc); **
 View…** and **Rename View…** ask for a name in place. F1 is a dialog of keycaps
 by section: the focused panel's, Slots, Anywhere.
 
-Not built yet: the inspector's history, a collection list that fills its slot,
-span commands, divider drag, detail targets, new-window and
+Not built yet: the inspector's history, span commands, divider drag, detail targets, new-window and
 pop-out, and the Activity panel.
 
 ## Links

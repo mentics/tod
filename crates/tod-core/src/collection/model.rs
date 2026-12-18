@@ -40,6 +40,10 @@ pub enum Chip {
     },
     Group(GroupField),
     Nest,
+    /// The widths the user dragged columns to, in points (saved with the
+    /// config). Not a criterion: the chip strip never shows it, and it always
+    /// sits last.
+    Widths(Vec<(Column, u32)>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -54,7 +58,7 @@ pub enum GroupField {
     Status,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum Column {
     Kind,
     Status,
@@ -74,6 +78,20 @@ impl Column {
     /// Type and status are icons in the row's icon area, never also columns
     /// (CON-VISUAL-02), so they are not shown unless a config asks.
     pub const DEFAULT: [Self; 1] = [Self::Phase];
+
+    /// The width a column has until the user drags it.
+    pub fn default_width(self) -> f32 {
+        match self {
+            Self::Kind => 116.,
+            Self::Status => 110.,
+            Self::Phase => 100.,
+            Self::Cost => 65.,
+            Self::Tags => 95.,
+        }
+    }
+
+    /// The narrowest and widest a column is dragged to.
+    pub const WIDTH_RANGE: (f32, f32) = (40., 400.);
 
     pub fn id(self) -> &'static str {
         match self {
@@ -262,6 +280,7 @@ impl Chip {
             Self::Group(GroupField::Kind) => "Group by Item type".to_owned(),
             Self::Group(GroupField::Status) => "Group by Status".to_owned(),
             Self::Nest => "Nest by Part of".to_owned(),
+            Self::Widths(_) => "Column widths".to_owned(),
         }
     }
 
@@ -277,7 +296,13 @@ impl Chip {
             Self::Sort { .. } => "Sort by ".len(),
             Self::Group(_) => "Group by ".len(),
             Self::Nest => "Nest by ".len(),
+            Self::Widths(_) => 0,
         }
+    }
+
+    /// Whether the chip strip shows it (a criterion or an arrangement).
+    pub fn is_shown(&self) -> bool {
+        !matches!(self, Self::Widths(_))
     }
 
     fn rank(&self) -> u8 {
@@ -286,6 +311,7 @@ impl Chip {
             Self::Sort { .. } => 2,
             Self::Group(_) => 3,
             Self::Nest => 4,
+            Self::Widths(_) => 5,
             _ => 0,
         }
     }
@@ -410,6 +436,49 @@ impl Default for Config {
 }
 
 impl Config {
+    /// The chips the strip shows, in order (the stored widths are not one).
+    pub fn shown(&self) -> impl Iterator<Item = &Chip> {
+        self.chips.iter().filter(|chip| chip.is_shown())
+    }
+
+    /// How many chips the strip shows.
+    pub fn shown_len(&self) -> usize {
+        self.shown().count()
+    }
+
+    /// `column`'s width: what the user dragged it to, else its default.
+    pub fn width(&self, column: Column) -> f32 {
+        self.chips
+            .iter()
+            .find_map(|chip| match chip {
+                Chip::Widths(widths) => widths.iter().find(|(own, _)| *own == column).map(|(_, w)| *w as f32),
+                _ => None,
+            })
+            .unwrap_or_else(|| column.default_width())
+    }
+
+    /// Set `column`'s width (clamped); back to the default removes it.
+    pub fn set_width(&mut self, column: Column, width: f32) {
+        let (min, max) = Column::WIDTH_RANGE;
+        let width = width.clamp(min, max).round() as u32;
+        let mut widths: Vec<(Column, u32)> = self
+            .chips
+            .iter()
+            .find_map(|chip| match chip {
+                Chip::Widths(widths) => Some(widths.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        widths.retain(|(own, _)| *own != column);
+        if width as f32 != column.default_width() {
+            widths.push((column, width));
+        }
+        self.chips.retain(|chip| chip.is_shown());
+        if !widths.is_empty() {
+            self.chips.push(Chip::Widths(widths));
+        }
+    }
+
     pub fn columns(&self) -> &[Column] {
         self.chips
             .iter()
@@ -667,6 +736,26 @@ mod tests {
                 "Nest by Part of"
             ]
         );
+    }
+
+    #[test]
+    fn widths_are_saved_with_the_config_and_are_not_criteria() {
+        let mut config = Config::default();
+        let shown = config.shown_len();
+        assert_eq!(config.width(Column::Cost), 65.);
+        config.set_width(Column::Cost, 120.);
+        config.set_width(Column::Phase, 9000.);
+        assert_eq!(config.width(Column::Cost), 120.);
+        assert_eq!(config.width(Column::Phase), Column::WIDTH_RANGE.1);
+        assert_eq!(config.shown_len(), shown, "the strip does not show them");
+        let again: Config = serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        assert_eq!(again, config);
+        // An edit keeps them last.
+        config.apply(None, Chip::Nest);
+        assert!(matches!(config.chips.last(), Some(Chip::Widths(_))));
+        config.set_width(Column::Cost, 65.);
+        config.set_width(Column::Phase, 100.);
+        assert!(config.chips.iter().all(Chip::is_shown), "defaults store nothing");
     }
 
     #[test]

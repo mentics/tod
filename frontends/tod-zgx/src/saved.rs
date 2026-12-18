@@ -10,6 +10,9 @@ use crate::shell::views::Views;
 use tod_core::collection::model::Configs;
 use tod_store::saved_views::Op;
 
+/// Writes one change and answers whether it was saved, in order with the rest.
+pub type Asker = Rc<dyn Fn(Op) -> tokio::sync::oneshot::Receiver<Result<(), String>>>;
+
 pub struct Saved {
     pub views: Views,
     pub configs: Configs,
@@ -18,6 +21,8 @@ pub struct Saved {
     /// When this window last handed a change to the writer: a change notice
     /// soon after is most likely its own write landing, so a reload waits it out.
     pub last_write: Rc<std::cell::Cell<Option<std::time::Instant>>>,
+    /// As `write`, for a change whose refusal is shown where it was made.
+    pub ask: Asker,
     /// Why a change could not be saved, as it happens.
     pub errors: RefCell<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>,
 }
@@ -116,13 +121,18 @@ pub fn open(backend: &crate::live::Backend, root: &std::path::Path) -> Result<Sa
     }
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let last_write: Rc<std::cell::Cell<Option<std::time::Instant>>> = Default::default();
-    let writer = backend.saved_writer(tx);
+    let (writer, asker) = backend.saved_writer(tx);
     let stamp = last_write.clone();
     let write: Rc<dyn Fn(Op)> = Rc::new(move |op| {
         stamp.set(Some(std::time::Instant::now()));
         writer(op)
     });
-    Ok(Saved { views, configs, write, last_write, errors: RefCell::new(Some(rx)) })
+    let stamp = last_write.clone();
+    let ask: Asker = Rc::new(move |op| {
+        stamp.set(Some(std::time::Instant::now()));
+        asker(op)
+    });
+    Ok(Saved { views, configs, write, ask, last_write, errors: RefCell::new(Some(rx)) })
 }
 
 /// What the data root held when last read: every view, the current one's name,

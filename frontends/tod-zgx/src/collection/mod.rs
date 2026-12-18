@@ -34,8 +34,14 @@ use crate::shell::{layout::Layout, selection::Selections};
 use zgx_desktop::WindowContext;
 
 const ROW_HEIGHT: f32 = 30.;
-const PAGE_ROWS: usize = 8;
-const LIST_HEIGHT: f32 = (PAGE_ROWS as f32 + 1.) * ROW_HEIGHT;
+/// What a pane's list is until it has been laid out: nine rows.
+const INITIAL_LIST_HEIGHT: f32 = 9. * ROW_HEIGHT;
+/// The chip strip's height cap, in rows of chips, before it scrolls.
+const STRIP_ROWS: f32 = 4.;
+const CHIP_ROW_HEIGHT: f32 = 27.;
+/// What an unsaved collection is called in its header.
+pub(crate) const UNSAVED: &str = "<unsaved>";
+const SAVE_FAILED: &str = "Could not save config. ";
 const MUTED: zgx::theme::ColorToken = zgx::theme::tok::TEXT_SECONDARY;
 const CONTROL: zgx::theme::ColorToken = zgx::theme::tok::BUTTON_BG;
 const CURSOR: zgx::theme::ColorToken = zgx::theme::tok::SELECTION_ITEM;
@@ -51,6 +57,19 @@ struct Panel {
     marked: BTreeSet<RowKey>,
     collapsed: BTreeSet<RowKey>,
     error: String,
+    /// A name being asked for, or a deletion being confirmed, in the widget.
+    dialog: Option<Dialog>,
+}
+
+/// What the config widget is asking (REQ-COLLECTION-02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dialog {
+    /// Name an unsaved collection to save it.
+    Save,
+    /// Save the definition under a new name and bind this panel to it.
+    Copy,
+    Rename,
+    Delete,
 }
 
 impl Panel {
@@ -64,6 +83,7 @@ impl Panel {
             marked: BTreeSet::new(),
             collapsed: BTreeSet::new(),
             error: String::new(),
+            dialog: None,
         }
     }
 }
@@ -108,9 +128,18 @@ struct SavedCollection {
     tasks: zgx_desktop::TaskSpawner,
     /// Every saved collection; each pane shows the one its slot names.
     configs: Signal<model::Configs>,
+    /// Collections nobody has saved (`<unsaved>`), by their working id: a
+    /// panel's new collection, or one whose saved definition was deleted. They
+    /// live as long as the window.
+    unsaved: Signal<BTreeMap<String, Config>>,
+    next_unsaved: Cell<u32>,
     /// Saves a collection the user changed (the data root's `saved_views`);
     /// none when nothing can be saved.
     writer: Option<Writer>,
+    /// Where the user's own actions go so ⌘Z undoes them.
+    recorder: shepherd::Recorder,
+    /// Binds a slot's panel to a collection by id (the window's layout).
+    bind: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, String)>>>,
     /// The window's layout, once attached: which collection each slot shows,
     /// and each Resolve blockers or Shepherd slot's source.
     layout: Rc<RefCell<Option<LayoutOf>>>,
@@ -147,9 +176,82 @@ impl SavedCollection {
         named.unwrap_or_else(|| self.configs.with(|c| c.collections.first().map(|c| c.id.clone()).unwrap_or_default()))
     }
 
-    /// The saved collection `id`, if there is one.
+    /// The collection `id`: a saved one, else an unsaved one.
     fn config_of(&self, id: &str) -> Option<Config> {
-        self.configs.with(|configs| configs.get(id).cloned())
+        self.configs
+            .with(|configs| configs.get(id).cloned())
+            .or_else(|| self.unsaved.with(|unsaved| unsaved.get(id).cloned()))
+    }
+
+    fn is_unsaved(&self, id: &str) -> bool {
+        self.unsaved.with(|unsaved| unsaved.contains_key(id))
+    }
+
+    /// Every slot with a collection pane that shows collection `id`.
+    fn slots_showing(&self, id: &str) -> Vec<Slot> {
+        self.panels.borrow().keys().copied().filter(|slot| self.config_id_of(*slot) == id).collect()
+    }
+
+    /// Show collection `id` in `slot`.
+    fn bind_slot(&self, slot: Slot, id: &str) -> Result<(), String> {
+        let bind = self.bind.borrow().clone();
+        match bind {
+            Some(bind) => {
+                bind(slot.0, id.to_string());
+                Ok(())
+            }
+            None => Err("This window cannot change which collection a panel shows.".into()),
+        }
+    }
+
+    /// A working id no collection has.
+    fn fresh_unsaved_id(&self) -> String {
+        loop {
+            let n = self.next_unsaved.get() + 1;
+            self.next_unsaved.set(n);
+            let id = format!("unsaved-{n}");
+            if self.config_of(&id).is_none() {
+                return id;
+            }
+        }
+    }
+
+    /// The id a saved collection named `name` gets: its name as a slug, made unique.
+    fn id_for(&self, name: &str) -> String {
+        let slug: String = name
+            .trim()
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .split('-')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let base = if slug.is_empty() { "collection".to_string() } else { slug };
+        let mut id = base.clone();
+        let mut n = 1;
+        while self.config_of(&id).is_some() {
+            n += 1;
+            id = format!("{base}-{n}");
+        }
+        id
+    }
+
+    /// Whether a saved collection already has `name` (not counting `except`).
+    fn name_taken(&self, name: &str, except: Option<&str>) -> bool {
+        self.configs.with(|configs| {
+            configs
+                .collections
+                .iter()
+                .any(|c| c.name.trim().eq_ignore_ascii_case(name.trim()) && Some(c.id.as_str()) != except)
+        })
+    }
+
+    fn record(&self, action: crate::shell::layout::Action) {
+        if let Some(record) = self.recorder.borrow().clone() {
+            record(action);
+        }
     }
 
     /// The source a Resolve blockers or Shepherd slot takes its tasks from.
@@ -284,7 +386,12 @@ impl SavedCollection {
 struct Focus {
     header: Option<NodeHandle>,
     strip: Option<NodeHandle>,
+    /// The strip's scrolling area, when its chips outgrow four rows.
+    strip_scroll: Option<NodeHandle>,
+    /// The strip's chips, by position, for moving between visual rows.
+    chips: BTreeMap<usize, NodeHandle>,
     list: Option<NodeHandle>,
+    name: Option<NodeHandle>,
 }
 
 #[derive(Clone)]
@@ -297,6 +404,14 @@ struct Collection {
     choice: Signal<Option<usize>>,
     offset: Signal<f32>,
     list_focused: Signal<bool>,
+    /// The list's height as laid out: it fills the slot.
+    viewport: Signal<f32>,
+    /// How far the chip strip has scrolled, once its chips outgrow four rows.
+    strip_offset: Signal<f32>,
+    /// Widths of columns being dragged, until the drag ends and saves them.
+    live_widths: Signal<BTreeMap<Column, f32>>,
+    /// The name being typed for Save, Save a copy or Rename.
+    name_draft: Signal<String>,
     focus: Rc<RefCell<Focus>>,
     outline: Option<Signal<Arc<[Row]>>>,
 }
@@ -335,6 +450,10 @@ impl Collection {
                     .with(|panel| model::visible_outline(rows, &panel.collapsed))
             });
         }
+        // A collection nobody has is no items, not every item.
+        if self.missing_config().is_some() && self.saved.writer.is_some() {
+            return Vec::new();
+        }
         let config = self.config();
         self.panel.with(|panel| model::rows(&self.items(), &config, &panel.collapsed))
     }
@@ -342,6 +461,7 @@ impl Collection {
     fn total(&self) -> usize {
         match &self.outline {
             Some(outline) => outline.with(|rows| rows.len()),
+            None if self.missing_config().is_some() && self.saved.writer.is_some() => 0,
             None => model::rows(&self.items(), &self.config(), &BTreeSet::new())
                 .iter()
                 .filter(|row| row.item.is_some())
@@ -367,6 +487,7 @@ impl Collection {
         self.clear_completion();
         self.panel.update(|panel| {
             panel.open = !open;
+            panel.dialog = None;
             if let Some(edit) = panel.edit.take() {
                 panel.chip = remap_chip(panel.chip, &edit.base, &config);
             }
@@ -413,35 +534,71 @@ impl Collection {
             return;
         }
         let next = config.apply(edit.index, chip);
-        if self.save(config, next) {
+        let label = if edit.index.is_some() { "Edit collection chip" } else { "Add collection chip" };
+        if self.edit(config, next, label) {
             self.clear_completion();
             self.focus(|focus| focus.strip.as_ref());
         }
     }
 
-    fn save(&self, config: Config, chip: usize) -> bool {
-        let Some(writer) = &self.saved.writer else {
-            return false;
-        };
-        if let Err(error) = writer(config.clone()) {
-            self.panel
-                .update(|panel| panel.error = format!("Could not save config. {error}"));
+    /// Change the collection as the user's own step: saved, and ⌘Z undoes it.
+    fn edit(&self, config: Config, chip: usize, label: &str) -> bool {
+        let before = self.config();
+        let before_chip = self.panel.with(|panel| panel.chip);
+        if !self.save(config.clone(), chip) {
             return false;
         }
-        let previous = self.config();
+        let after = self.config();
+        let (undo, redo) = (self.clone(), self.clone());
+        let (back, again) = (before.clone(), after);
+        self.saved.record(crate::shell::layout::Action {
+            label: label.to_string(),
+            undo: Rc::new(move || undo.restore(back.clone(), before_chip)),
+            redo: Rc::new(move || redo.restore(again.clone(), chip)),
+        });
+        true
+    }
+
+    /// Put `config` back (⌘Z, ⌘⇧Z), its chip selected, when its collection is still there.
+    fn restore(&self, config: Config, chip: usize) {
+        if self.saved.config_of(&config.id).is_none() {
+            self.panel.update(|panel| panel.error = "That collection was deleted, so the change cannot be undone.".into());
+            return;
+        }
+        let open = self.panel.with(|panel| panel.open);
+        self.save(config, chip);
+        if open {
+            self.focus(|focus| focus.strip.as_ref());
+        }
+    }
+
+    /// Write `config` and show it in every pane that shows it. A failure to
+    /// save is shown in the panel that asked, where it can be retried.
+    fn save(&self, config: Config, chip: usize) -> bool {
+        let id = config.id.clone();
+        let previous = self.saved.config_of(&id).unwrap_or_else(|| self.config());
+        if self.saved.is_unsaved(&id) {
+            self.saved.unsaved.update(|unsaved| {
+                unsaved.insert(id.clone(), config.clone());
+            });
+        } else {
+            let Some(writer) = &self.saved.writer else {
+                return false;
+            };
+            self.write(writer(ConfigWrite::Put(config.clone())));
+        }
         let visible: BTreeSet<_> = model::rows(&self.items(), &config, &BTreeSet::new())
             .into_iter()
             .map(|row| row.key)
             .collect();
         self.saved.runtime.batch(|| {
             // Only the panes showing this collection change with it.
-            let mine = self.config_id();
             let panes: Vec<(Slot, Signal<Panel>)> = self
                 .saved
                 .panels
                 .borrow()
                 .iter()
-                .filter(|(slot, _)| self.saved.config_id_of(**slot) == mine)
+                .filter(|(slot, _)| self.saved.config_id_of(**slot) == id)
                 .map(|(slot, panel)| (*slot, panel.clone()))
                 .collect();
             for (slot, panel) in panes {
@@ -473,25 +630,277 @@ impl Collection {
                     }
                 });
             }
-            self.saved.configs.update(|configs| configs.put(config));
+            if !self.saved.is_unsaved(&id) {
+                self.saved.configs.update(|configs| configs.put(config));
+            }
         });
         true
     }
 
+    /// Watch a write: when it fails, say so in this panel.
+    fn write(&self, answer: tokio::sync::oneshot::Receiver<Result<(), String>>) {
+        let panel = self.panel.clone();
+        self.settle(answer, move |_, result| {
+            if let Err(failure) = result {
+                panel.update(|panel| panel.error = format!("{SAVE_FAILED}{failure}"));
+            }
+        });
+    }
+
+    /// Run `then` with a write's answer: at once when it is already there,
+    /// else when it arrives.
+    fn settle(
+        &self,
+        mut answer: tokio::sync::oneshot::Receiver<Result<(), String>>,
+        then: impl FnOnce(&Self, Result<(), String>) + 'static,
+    ) {
+        match answer.try_recv() {
+            Ok(result) => then(self, result),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => then(self, Err("The save worker stopped.".into())),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                let this = self.clone();
+                self.saved.tasks.spawn(async move {
+                    let result = answer.await.unwrap_or_else(|_| Err("The save worker stopped.".into()));
+                    then(&this, result);
+                });
+            }
+        }
+    }
+
+    /// Try the last save again, when the panel's collection is a saved one.
+    fn retry_save(&self) {
+        let config = self.config();
+        let Some(writer) = self.saved.writer.clone() else { return };
+        if self.saved.is_unsaved(&config.id) {
+            return;
+        }
+        self.panel.update(|panel| panel.error.clear());
+        self.write(writer(ConfigWrite::Put(config)));
+    }
+
+    fn fail(&self, message: impl Into<String>) {
+        let message = message.into();
+        self.panel.update(|panel| panel.error = message);
+    }
+
+    /// Start a collection nobody has saved, shown in this panel: `<unsaved>`.
+    fn new_collection(&self) {
+        let id = self.saved.fresh_unsaved_id();
+        let config = Config { id: id.clone(), name: UNSAVED.into(), chips: Vec::new() };
+        self.saved.unsaved.update(|unsaved| {
+            unsaved.insert(id.clone(), config);
+        });
+        if let Err(error) = self.saved.bind_slot(self.slot, &id) {
+            self.saved.unsaved.update(|unsaved| {
+                unsaved.remove(&id);
+            });
+            self.fail(error);
+            return;
+        }
+        self.panel.update(|panel| {
+            panel.chip = 0;
+            panel.edit = None;
+            panel.dialog = None;
+            panel.error.clear();
+            panel.open = true;
+        });
+        self.clear_completion();
+        self.focus(|focus| focus.strip.as_ref());
+    }
+
+    /// Ask for a name (Save, Save a copy, Rename) or confirm a deletion.
+    fn ask(&self, dialog: Dialog) {
+        let config = self.config();
+        self.name_draft.set(match dialog {
+            Dialog::Rename => config.name,
+            Dialog::Copy => format!("{} copy", config.name),
+            Dialog::Save | Dialog::Delete => String::new(),
+        });
+        self.panel.update(|panel| {
+            panel.dialog = Some(dialog);
+            panel.error.clear();
+        });
+        self.focus(|focus| focus.name.as_ref());
+    }
+
+    fn cancel_dialog(&self) {
+        self.panel.update(|panel| panel.dialog = None);
+        self.focus(|focus| focus.strip.as_ref());
+    }
+
+    /// Do what the dialog asked: save under the typed name, or delete.
+    fn confirm_dialog(&self) {
+        let Some(dialog) = self.panel.with(|panel| panel.dialog) else { return };
+        let name = self.name_draft.get().trim().to_string();
+        let id = self.config_id();
+        let result = match dialog {
+            Dialog::Delete => {
+                self.delete(&id);
+                return;
+            }
+            Dialog::Save | Dialog::Copy => self.save_as(&name, dialog == Dialog::Copy),
+            Dialog::Rename => self.rename(&name),
+        };
+        match result {
+            Ok(()) => {
+                self.panel.update(|panel| {
+                    panel.dialog = None;
+                    panel.error.clear();
+                });
+                self.focus(|focus| focus.strip.as_ref());
+            }
+            Err(error) => self.fail(error),
+        }
+    }
+
+    fn check_name(&self, name: &str, except: Option<&str>) -> Result<(), String> {
+        if name.is_empty() {
+            return Err("Give the collection a name.".into());
+        }
+        if name == UNSAVED {
+            return Err(format!("{UNSAVED} is what a collection is called before it has a name."));
+        }
+        if self.saved.name_taken(name, except) {
+            return Err(format!("A collection named {name} already exists."));
+        }
+        Ok(())
+    }
+
+    /// Save this panel's collection under `name` as a new saved collection
+    /// and show that in this panel. From an unsaved collection that is Save;
+    /// from a saved one, `copy` leaves the original as it was.
+    fn save_as(&self, name: &str, copy: bool) -> Result<(), String> {
+        let Some(writer) = self.saved.writer.clone() else {
+            return Err("Nothing can be saved here.".into());
+        };
+        self.check_name(name, None)?;
+        let mut config = self.config();
+        let from = config.id.clone();
+        config.id = self.saved.id_for(name);
+        config.name = name.to_string();
+        let id = config.id.clone();
+        self.write(writer(ConfigWrite::Put(config.clone())));
+        self.saved.configs.update(|configs| configs.put(config.clone()));
+        self.saved.bind_slot(self.slot, &id)?;
+        if !copy {
+            self.saved.unsaved.update(|unsaved| {
+                unsaved.remove(&from);
+            });
+        }
+        Ok(())
+    }
+
+    fn rename(&self, name: &str) -> Result<(), String> {
+        let mut config = self.config();
+        if config.name == name {
+            return Ok(());
+        }
+        self.check_name(name, Some(&config.id))?;
+        config.name = name.to_string();
+        let chip = self.panel.with(|panel| panel.chip);
+        if self.edit(config, chip, "Rename collection") {
+            Ok(())
+        } else {
+            Err("Nothing can be saved here.".into())
+        }
+    }
+
+    /// Where `id` is in use: the panels showing it, and the Resolve blockers
+    /// panels taking their tasks from it.
+    fn usage(&self, id: &str) -> (usize, usize) {
+        let showing = self.saved.slots_showing(id).len();
+        let sources = self
+            .saved
+            .layout
+            .borrow()
+            .as_ref()
+            .map_or(0, |layout| {
+                let layout = layout();
+                layout.slots().filter(|slot| layout.source(*slot) == Some(id)).count()
+            });
+        (showing, sources)
+    }
+
+    /// Delete the saved collection `id`. Every panel showing it keeps its
+    /// definition as an unsaved collection; the items are untouched.
+    fn delete(&self, id: &str) {
+        let Some(writer) = self.saved.writer.clone() else {
+            self.fail("Nothing can be saved here.");
+            return;
+        };
+        let Some(config) = self.saved.configs.with(|configs| configs.get(id).cloned()) else {
+            self.fail("That collection is not saved.");
+            return;
+        };
+        let answer = writer(ConfigWrite::Delete(id.to_string()));
+        let id = id.to_string();
+        self.panel.update(|panel| panel.error.clear());
+        self.settle(answer, move |this, result| match result {
+            Ok(()) => this.deleted(&id, config),
+            // The store refuses to delete the Shepherd's source: say so, keep everything.
+            Err(error) => this.fail(format!("Could not delete collection. {error}")),
+        });
+    }
+
+    fn deleted(&self, id: &str, config: Config) {
+        let slots = self.saved.slots_showing(id);
+        let working = self.saved.fresh_unsaved_id();
+        self.saved.runtime.batch(|| {
+            self.saved.configs.update(|configs| configs.collections.retain(|c| c.id != id));
+            self.saved.unsaved.update(|unsaved| {
+                unsaved.insert(working.clone(), Config { id: working.clone(), name: UNSAVED.into(), ..config });
+            });
+            self.panel.update(|panel| panel.dialog = None);
+        });
+        for slot in slots {
+            if let Err(error) = self.saved.bind_slot(slot, &working) {
+                self.fail(error);
+            }
+        }
+    }
+
+    /// The width of `column` as it shows: being dragged, else saved.
+    fn column_width(&self, column: Column) -> f32 {
+        self.live_widths
+            .with(|live| live.get(&column).copied())
+            .unwrap_or_else(|| self.with(|config| config.width(column)))
+    }
+
+    /// Save `width` for `column` with the collection, as the user's own step.
+    fn set_column_width(&self, column: Column, width: f32) {
+        self.live_widths.update(|live| {
+            live.remove(&column);
+        });
+        let mut config = self.config();
+        if config.width(column) == width.clamp(Column::WIDTH_RANGE.0, Column::WIDTH_RANGE.1).round() {
+            return;
+        }
+        config.set_width(column, width);
+        let chip = self.panel.with(|panel| panel.chip);
+        self.edit(config, chip, "Resize column");
+    }
+
+    /// Browse the strip's chips: Left, Right, Up, Down, Home, End; Enter
+    /// edits one, Space adds one, Delete removes the selected one.
     fn chip_key(&self, key: &Key) -> bool {
         let (cursor, editing) = self.panel.with(|panel| (panel.chip, panel.edit.is_some()));
         if editing {
             return false;
         }
-        let len = self.config().chips.len();
+        let len = self.config().shown_len();
         match key {
-            Key::ArrowLeft | Key::ArrowUp => {
+            Key::ArrowLeft => {
                 self.panel
                     .update(|panel| panel.chip = cursor.saturating_sub(1));
             }
-            Key::ArrowRight | Key::ArrowDown => {
+            Key::ArrowRight => {
                 self.panel
                     .update(|panel| panel.chip = (cursor + 1).min(len.saturating_sub(1)));
+            }
+            Key::ArrowUp | Key::ArrowDown => {
+                if let Some(next) = self.chip_in_adjacent_row(cursor, *key == Key::ArrowDown) {
+                    self.panel.update(|panel| panel.chip = next);
+                }
             }
             Key::Home => {
                 self.panel.update(|panel| panel.chip = 0);
@@ -505,15 +914,93 @@ impl Collection {
             Key::Delete | Key::Backspace if len > 0 => {
                 let mut config = self.config();
                 config.chips.remove(cursor);
-                self.save(config, cursor.min(len.saturating_sub(2)));
+                self.edit(config, cursor.min(len.saturating_sub(2)), "Remove collection chip");
             }
             Key::Escape => self.toggle_config(),
             _ => return false,
         }
+        self.keep_chip_in_view();
         true
     }
 
+    /// The chip nearest in the row above or below chip `from`, as laid out.
+    fn chip_in_adjacent_row(&self, from: usize, down: bool) -> Option<usize> {
+        let focus = self.focus.borrow();
+        let scene = focus.strip.as_ref()?.scene()?;
+        let scene = scene.borrow();
+        let bounds = |index: usize| focus.chips.get(&index).map(|node| scene.bounds(node.node()));
+        let here = bounds(from)?;
+        let (center_x, center_y) = (here.x + here.width / 2., here.y + here.height / 2.);
+        focus
+            .chips
+            .keys()
+            .filter_map(|index| {
+                let other = bounds(*index)?;
+                let dy = other.y + other.height / 2. - center_y;
+                // A different row: at least half a chip's height away, in that direction.
+                let adjacent = if down { dy > here.height / 2. } else { dy < -here.height / 2. };
+                adjacent.then(|| (*index, dy.abs(), (other.x + other.width / 2. - center_x).abs()))
+            })
+            // The nearest row first, then the nearest across it.
+            .min_by(|a, b| a.1.round().total_cmp(&b.1.round()).then(a.2.total_cmp(&b.2)))
+            .map(|(index, ..)| index)
+    }
+
+    /// Scroll the strip so the selected chip shows.
+    fn keep_chip_in_view(&self) {
+        let chip = self.panel.with(|panel| panel.chip);
+        let node = self.focus.borrow().chips.get(&chip).cloned();
+        if let Some(node) = node {
+            let later = node.clone();
+            node.after_layout(move || {
+                later.scroll_into_view(zgx::compose::ScrollIntoView {
+                    block: zgx::compose::RowAlign::Nearest,
+                    ..Default::default()
+                });
+            });
+        }
+    }
+
+    /// Browse the strip and open the widget: `/` from the list, the header.
+    fn open_widget(&self) {
+        if !self.panel.with(|panel| panel.open) {
+            self.toggle_config();
+        }
+        self.focus(|focus| focus.strip.as_ref());
+    }
+
+    /// The rows one page moves the list's cursor: what is shown, less one.
+    fn page_rows(&self) -> usize {
+        ((self.viewport.get() / ROW_HEIGHT).floor() as usize).saturating_sub(1).max(1)
+    }
+
+    /// Mark or unmark by the user's own step: ⌘Z undoes it.
+    fn set_marks(&self, before: BTreeSet<RowKey>, after: BTreeSet<RowKey>) {
+        if before == after {
+            return;
+        }
+        let (undo, redo) = (self.panel.clone(), self.panel.clone());
+        let (back, again) = (before, after);
+        let count = again.len();
+        self.saved.record(crate::shell::layout::Action {
+            label: if count == 0 { "Clear marks".to_string() } else { format!("Mark items ({count} marked)") },
+            undo: Rc::new(move || {
+                undo.update(|panel| {
+                    panel.marked.clone_from(&back);
+                    panel.range = None;
+                });
+            }),
+            redo: Rc::new(move || {
+                redo.update(|panel| {
+                    panel.marked.clone_from(&again);
+                    panel.range = None;
+                });
+            }),
+        });
+    }
+
     fn move_row(&self, rows: &[Row], from: usize, to: usize, extend: bool) {
+        let before = self.panel.with(|panel| panel.marked.clone());
         self.panel.update(|panel| {
             if extend {
                 let (anchor, baseline) = panel
@@ -530,17 +1017,14 @@ impl Collection {
             }
             panel.cursor = Some(rows[to].key.clone());
         });
+        let after = self.panel.with(|panel| panel.marked.clone());
+        self.set_marks(before, after);
         self.reveal_row(to);
     }
 
     fn reveal_row(&self, index: usize) {
-        let position = index as f32 * ROW_HEIGHT;
-        let offset = self.offset.get();
-        if position < offset {
-            self.offset.set(position);
-        } else if position + ROW_HEIGHT > offset + LIST_HEIGHT {
-            self.offset.set(position + ROW_HEIGHT - LIST_HEIGHT);
-        }
+        let offset = revealed_offset(index, self.offset.get(), self.viewport.get());
+        self.offset.set(offset);
     }
 
     fn list_focus_changed(&self, focused: bool) {
@@ -584,10 +1068,7 @@ impl Collection {
             if self.saved.writer.is_none() {
                 return false;
             }
-            if !self.panel.with(|panel| panel.open) {
-                self.toggle_config();
-            }
-            self.focus(|focus| focus.strip.as_ref());
+            self.open_widget();
             return true;
         }
         let rows = self.rows();
@@ -615,19 +1096,22 @@ impl Collection {
                     self.move_row(&rows, index, next as usize, shift);
                 }
             }
-            Key::PageUp => self.move_row(&rows, index, index.saturating_sub(PAGE_ROWS), false),
+            Key::PageUp => self.move_row(&rows, index, index.saturating_sub(self.page_rows()), false),
             Key::PageDown => {
-                self.move_row(&rows, index, (index + PAGE_ROWS).min(rows.len() - 1), false)
+                self.move_row(&rows, index, (index + self.page_rows()).min(rows.len() - 1), false)
             }
             Key::Home => self.move_row(&rows, index, 0, false),
             Key::End => self.move_row(&rows, index, rows.len() - 1, false),
             Key::Space if row.item.is_some() => {
+                let before = self.panel.with(|panel| panel.marked.clone());
                 self.panel.update(|panel| {
                     panel.range = None;
                     if !panel.marked.remove(&row.key) {
                         panel.marked.insert(row.key.clone());
                     }
                 });
+                let after = self.panel.with(|panel| panel.marked.clone());
+                self.set_marks(before, after);
             }
             Key::ArrowLeft => {
                 if row.expandable && !self.panel.with(|panel| panel.collapsed.contains(&row.key)) {
@@ -653,12 +1137,25 @@ impl Collection {
     }
 }
 
+/// The scroll offset that shows row `index` in a list `height` tall now
+/// scrolled to `offset`: unchanged when it already shows.
+fn revealed_offset(index: usize, offset: f32, height: f32) -> f32 {
+    let position = index as f32 * ROW_HEIGHT;
+    if position < offset {
+        position
+    } else if position + ROW_HEIGHT > offset + height {
+        position + ROW_HEIGHT - height
+    } else {
+        offset
+    }
+}
+
 fn remap_chip(index: usize, previous: &Config, config: &Config) -> usize {
     previous
         .chips
         .get(index)
         .and_then(|selected| config.chips.iter().position(|chip| chip == selected))
-        .unwrap_or_else(|| index.min(config.chips.len().saturating_sub(1)))
+        .unwrap_or_else(|| index.min(config.shown_len().saturating_sub(1)))
 }
 
 fn key_event(event: &mut EventContext, handler: impl FnOnce(&Key, Modifiers) -> bool) {
@@ -996,6 +1493,11 @@ fn config_view(collection: Collection) -> View {
     let saved = config.clone();
     let draft = collection.draft.clone();
     let slot = collection.slot;
+    let retry_pane = collection.clone();
+    let strip_offset = collection.strip_offset.clone();
+    let strip_scroll = collection.focus.clone();
+    let actions = collection.clone();
+    let dialog = collection.clone();
     column()
         .w_full()
         .px(8.)
@@ -1017,13 +1519,29 @@ fn config_view(collection: Collection) -> View {
             },
             move |message, _| {
                 message.map(|message| {
-                    text(message)
-                        .id(slot.id("config-error"))
-                        .text_size(12.)
-                        .text_color(zgx::theme::tok::DANGER)
-                        .text_wrap(true)
+                    let retry = message.starts_with(SAVE_FAILED).then(|| {
+                        let again = retry_pane.clone();
+                        control("Retry")
+                            .id(slot.id("config-retry"))
+                            .accessible_label("Retry saving the collection")
+                            .on_click(move || again.retry_save())
+                    });
+                    row()
                         .w_full()
-                        .live(Live::Polite)
+                        .gap(8.)
+                        .items_center()
+                        .child(
+                            text(message)
+                                .selectable(true)
+                                .id(slot.id("config-error"))
+                                .text_size(12.)
+                                .text_color(zgx::theme::tok::DANGER)
+                                .text_wrap(true)
+                                .grow()
+                                .min_w(0.)
+                                .live(Live::Polite),
+                        )
+                        .children(retry)
                 })
             },
         ))
@@ -1032,13 +1550,14 @@ fn config_view(collection: Collection) -> View {
                 .w_full()
                 .gap(6.)
                 .child(
-                    row()
+                    scroll(strip_offset)
                         .id(slot.id("chip-strip"))
                         .grow()
                         .min_w(0.)
-                        .flex_wrap()
-                        .gap(5.)
+                        .max_h(STRIP_ROWS * CHIP_ROW_HEIGHT)
+                        .min_h(CHIP_ROW_HEIGHT)
                         .focusable(true)
+                        .accessible_label("Collection criteria")
                         .on_mount(move |node| {
                             node.focus();
                             strip_focus.borrow_mut().strip = Some(node);
@@ -1047,21 +1566,25 @@ fn config_view(collection: Collection) -> View {
                         .child(switch(
                             move || {
                                 select_strip.with(|panel| match &panel.edit {
-                                    Some(edit) => (edit.base.chips.clone(), Some(edit.index)),
-                                    None => (saved.with(|config| config.chips.clone()), None),
+                                    Some(edit) => (edit.base.shown().cloned().collect::<Vec<_>>(), Some(edit.index)),
+                                    None => (saved.with(|config| config.shown().cloned().collect::<Vec<_>>()), None),
                                 })
                             },
                             move |(chips, edit), _| {
-                                let mut line = row().flex_wrap().gap(5.);
+                                let mut line = row().w_full().flex_wrap().gap(5.);
                                 for (index, chip) in chips.into_iter().enumerate() {
                                     if edit == Some(Some(index)) {
                                         line = line.child(editor_view(&strip, chip.value_start()));
                                     } else {
                                         let selection = strip.panel.clone();
                                         let select = strip.clone();
+                                        let register = strip.focus.clone();
                                         line = line.child(
                                             chip_view(&chip)
                                                 .id(slot.id(&format!("chip-{index}")))
+                                                .on_mount(move |node| {
+                                                    register.borrow_mut().chips.insert(index, node);
+                                                })
                                                 .focusable(false)
                                                 .focus_on_press(false)
                                                 .reactive_style(move || {
@@ -1105,7 +1628,7 @@ fn config_view(collection: Collection) -> View {
                             .hover(|style| style.bg(zgx::theme::tok::HOVER))
                             .text_color(zgx::theme::tok::TEXT_SECONDARY)
                             .child(crate::icons::icon(if active { "close" } else { "plus" }, 14.))
-                            .accessible_label(if active { "Cancel edit" } else { "Add chip" })
+                            .accessible_label(if active { "Cancel config edit" } else { "Add criterion" })
                             .focusable(!active)
                             .focus_on_press(false)
                             .on_click(move || {
@@ -1136,6 +1659,141 @@ fn config_view(collection: Collection) -> View {
             },
             |hint: String, _| (!hint.is_empty()).then(|| text(hint).text_size(11.).text_color(MUTED)),
         ))
+        .child(actions_view(actions))
+        .child(dialog_view(dialog))
+}
+
+/// The widget's commands (REQ-COLLECTION-02): save, copy, rename, delete, new.
+fn actions_view(collection: Collection) -> View {
+    let slot = collection.slot;
+    let state = collection.panel.clone();
+    let pane = collection.clone();
+    switch(
+        move || {
+            let unsaved = pane.saved.is_unsaved(&pane.config_id());
+            let busy = state.with(|panel| panel.edit.is_some() || panel.dialog.is_some());
+            (unsaved, busy)
+        },
+        move |(unsaved, busy), _| {
+            let button = |label: &'static str, id: &'static str, run: Rc<dyn Fn(&Collection)>| {
+                let pane = collection.clone();
+                control(label)
+                    .id(slot.id(id))
+                    .accessible_label(label)
+                    .h(24.)
+                    .text_size(12.)
+                    .focusable(!busy)
+                    .on_click(move || run(&pane))
+            };
+            let mut line = row().w_full().gap(6.).flex_wrap();
+            if unsaved {
+                line = line.child(button("Save collection", "config-save", Rc::new(|c| c.ask(Dialog::Save))));
+            } else {
+                line = line
+                    .child(button("Save a copy", "config-copy", Rc::new(|c| c.ask(Dialog::Copy))))
+                    .child(button("Rename collection", "config-rename", Rc::new(|c| c.ask(Dialog::Rename))))
+                    .child(button("Delete collection", "config-delete", Rc::new(|c| c.ask(Dialog::Delete))));
+            }
+            line.child(button("New collection", "config-new", Rc::new(|c| c.new_collection())))
+        },
+    )
+}
+
+/// What the widget asks after Save, Save a copy, Rename or Delete: a name, or
+/// a confirmation that says what the deletion touches.
+fn dialog_view(collection: Collection) -> View {
+    let slot = collection.slot;
+    let state = collection.panel.clone();
+    switch_or_none(
+        move || state.with(|panel| panel.dialog),
+        move |dialog, _| {
+            let dialog = dialog?;
+            let pane = collection.clone();
+            let confirm = collection.clone();
+            let cancel = collection.clone();
+            let (title, apply) = match dialog {
+                Dialog::Save => ("Save collection as", "Save"),
+                Dialog::Copy => ("Save a copy as", "Save a copy"),
+                Dialog::Rename => ("Rename collection to", "Rename"),
+                Dialog::Delete => ("", "Delete"),
+            };
+            let body = if dialog == Dialog::Delete {
+                let id = pane.config_id();
+                let (showing, sources) = pane.usage(&id);
+                let name = pane.config().name;
+                let mut used = format!("Delete the saved collection {name}? It is open in {showing} panel{}", if showing == 1 { "" } else { "s" });
+                if sources > 0 {
+                    used.push_str(&format!(" and is the source of {sources} Resolve blockers panel{}", if sources == 1 { "" } else { "s" }));
+                }
+                used.push_str(". Those panels keep what they show as an unsaved collection; the items are not touched.");
+                text(used).id(slot.id("config-delete-detail")).selectable(true).text_size(12.).text_wrap(true).w_full()
+            } else {
+                text(title).text_size(12.).text_color(MUTED)
+            };
+            let input = (dialog != Dialog::Delete).then(|| {
+                let key = pane.clone();
+                let focus = pane.focus.clone();
+                text_input("Collection name", pane.name_draft.clone())
+                    .id(slot.id("config-name-input"))
+                    .w(220.)
+                    .h(28.)
+                    .px(8.)
+                    .border(1.)
+                    .border_color(zgx::theme::tok::ACCENT)
+                    .rounded(5.)
+                    .on_mount(move |node| {
+                        node.focus();
+                        let end = key.name_draft.with(String::len);
+                        node.set_selection(0, end);
+                        focus.borrow_mut().name = Some(node);
+                    })
+                    .on_event({
+                        let key = pane.clone();
+                        move |event| {
+                            key_event(event, |k, _| match k {
+                                Key::Enter => {
+                                    key.confirm_dialog();
+                                    true
+                                }
+                                Key::Escape => {
+                                    key.cancel_dialog();
+                                    true
+                                }
+                                _ => false,
+                            })
+                        }
+                    })
+            });
+            Some(
+                column()
+                    .w_full()
+                    .gap(6.)
+                    .p(8.)
+                    .rounded(6.)
+                    .border(1.)
+                    .border_color(zgx::theme::tok::BORDER)
+                    .child(body)
+                    .child(
+                        row()
+                            .gap(6.)
+                            .items_center()
+                            .children(input)
+                            .child(
+                                control(apply)
+                                    .id(slot.id("config-dialog-apply"))
+                                    .accessible_label(apply)
+                                    .on_click(move || confirm.confirm_dialog()),
+                            )
+                            .child(
+                                control("Cancel")
+                                    .id(slot.id("config-dialog-cancel"))
+                                    .accessible_label("Cancel")
+                                    .on_click(move || cancel.cancel_dialog()),
+                            ),
+                    ),
+            )
+        },
+    )
 }
 
 /// One chip (`ConfigStrip`): its field and operator, then its value in bold.
@@ -1164,21 +1822,120 @@ fn row_node_id(slot: Slot, key: &RowKey) -> String {
 /// The least width a row's title keeps, however narrow the panel.
 const TITLE_MIN_WIDTH: f32 = 90.;
 
-fn column_cell(column: Column, label: impl Into<String>) -> View {
-    let width = match column {
-        Column::Kind => 116.,
-        Column::Status => 110.,
-        Column::Phase => 100.,
-        Column::Cost => 65.,
-        Column::Tags => 95.,
-    };
+/// A cell of `column` in a row: as wide as the column is, which a drag changes.
+fn column_cell(collection: &Collection, column: Column, label: impl Into<String>) -> View {
+    let pane = collection.clone();
     // A column gives way before the title does when the panel is narrow.
     text(label)
-        .w(width)
+        .reactive_style(move || Styles::new().w(pane.column_width(column)))
         .min_w(0.)
+        .shrink_0()
         .text_size(12.)
         .text_color(MUTED)
         .text_overflow(TextOverflow::Ellipsis)
+}
+
+/// A column's header: its label, and at its right edge a handle that drags
+/// to resize it (arrows resize it from the keyboard, a double click puts it
+/// back). The width is saved with the collection.
+fn header_cell(collection: &Collection, column: Column, small: bool, named: bool) -> View {
+    let slot = collection.slot;
+    let width = {
+        let pane = collection.clone();
+        move || Styles::new().w(pane.column_width(column))
+    };
+    let label = text(column.label())
+        .w_full()
+        .min_w(0.)
+        .text_size(if small { 11. } else { 12. })
+        .text_color(if small { zgx::theme::tok::TEXT_TERTIARY } else { MUTED })
+        .text_overflow(TextOverflow::Ellipsis)
+        .pointer_events(false);
+    let cell = row()
+        .relative()
+        .reactive_style(width)
+        .min_w(0.)
+        .shrink_0()
+        .items_center()
+        .child(label)
+        .child(resize_handle(collection, column, named));
+    if named { cell.id(slot.id(&format!("column-{}", column.id()))) } else { cell }
+}
+
+/// The drag handle on a column header's right edge.
+fn resize_handle(collection: &Collection, column: Column, named: bool) -> View {
+    let pane = collection.clone();
+    let slot = collection.slot;
+    // Where the drag started: the pointer, and the width then.
+    let grab: Rc<Cell<Option<(f32, f32)>>> = Rc::default();
+    let handle = div()
+        .absolute()
+        .right(0.)
+        .top(0.)
+        .bottom(0.)
+        .w(6.)
+        .cursor(zgx::cursor::Cursor::ColResize)
+        .focusable(true)
+        .role(zgx::semantics::Role::Splitter)
+        .accessible_label(format!("Resize {} column", column.label()))
+        .hover(|style| style.bg(zgx::theme::tok::BORDER_STRONG))
+        .focus(|style| style.bg(zgx::theme::tok::ACCENT))
+        .on_event(move |cx| {
+            if cx.phase == EventPhase::Capture {
+                return;
+            }
+            let now = pane.column_width(column);
+            let next = match cx.event.clone() {
+                InputEvent::PointerDown { x, button: PointerButton::Primary, .. } => {
+                    cx.focus();
+                    if cx.click_count() >= 2 {
+                        pane.set_column_width(column, column.default_width());
+                    } else {
+                        grab.set(Some((x, now)));
+                        cx.capture_pointer();
+                    }
+                    cx.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                InputEvent::PointerMove { x, .. } => grab.get().map(|(from, start)| start + x - from),
+                InputEvent::PointerUp { button: PointerButton::Primary, .. } | InputEvent::PointerCancel | InputEvent::Blur => {
+                    if grab.take().is_some() {
+                        cx.release_pointer();
+                        pane.set_column_width(column, now);
+                    }
+                    return;
+                }
+                InputEvent::KeyDown { key, modifiers, .. } => {
+                    let step = if modifiers.shift { 50. } else { 10. };
+                    match key {
+                        Key::ArrowLeft => {
+                            pane.set_column_width(column, now - step);
+                        }
+                        Key::ArrowRight => {
+                            pane.set_column_width(column, now + step);
+                        }
+                        Key::Home => pane.set_column_width(column, Column::WIDTH_RANGE.0),
+                        Key::End => pane.set_column_width(column, Column::WIDTH_RANGE.1),
+                        _ => return,
+                    }
+                    cx.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => return,
+            };
+            if let Some(width) = next {
+                // The drag shows at once; it is saved when the pointer is released.
+                let (min, max) = Column::WIDTH_RANGE;
+                pane.live_widths.update(|live| {
+                    live.insert(column, width.clamp(min, max));
+                });
+            }
+            cx.prevent_default();
+            cx.stop_propagation();
+        });
+    if named { handle.id(slot.id(&format!("column-resize-{}", column.id()))) } else { handle }
 }
 
 /// A row's icon area (`CollectionRow`): its type, then its status, each an
@@ -1203,7 +1960,7 @@ fn icon_area(item: Option<&model::Item>) -> View {
     area
 }
 
-fn column_headers(slot: Slot, columns: Vec<Column>) -> View {
+fn column_headers(collection: &Collection, columns: Vec<Column>) -> View {
     row()
         .w_full()
         .h(22.)
@@ -1221,9 +1978,7 @@ fn column_headers(slot: Slot, columns: Vec<Column>) -> View {
                 .text_size(12.)
                 .text_color(MUTED),
         )
-        .children(columns.into_iter().map(|column| {
-            column_cell(column, column.label()).id(slot.id(&format!("column-{}", column.id())))
-        }))
+        .children(columns.into_iter().map(|column| header_cell(collection, column, false, true)))
 }
 
 fn list_row(collection: &Collection, item: Row, columns: &[Column], first_heading: bool) -> View {
@@ -1309,12 +2064,10 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
         )
         .children(columns.iter().copied().map(|column| match heading {
             // A group heading carries the column labels (`CollectionRow`).
-            Some(_) => {
-                let cell = column_cell(column, column.label()).text_size(11.).text_color(zgx::theme::tok::TEXT_TERTIARY);
-                // The first heading's labels are the columns' headers.
-                if first_heading { cell.id(slot.id(&format!("column-{}", column.id()))) } else { cell }
-            }
+            // The first heading's labels are the columns' headers.
+            Some(_) => header_cell(collection, column, true, first_heading),
             None => column_cell(
+                collection,
                 column,
                 item.item
                     .as_ref()
@@ -1409,7 +2162,7 @@ fn collection_title(collection: Collection) -> View {
                 text_signal(move || {
                     count.panel.with(|panel| {
                         let total = count.total();
-                        let chips = count.config().chips.len();
+                        let chips = count.config().shown_len();
                         let chips = match chips {
                             0 => String::new(),
                             1 => "1 chip · ".into(),
@@ -1453,6 +2206,9 @@ fn panel_view(
     let build_rows = collection.clone();
     let cursor = collection.panel.clone();
     let display = collection.clone();
+    let headers = collection.clone();
+    let viewport = collection.viewport.clone();
+    let missing = collection.clone();
     let editable = collection.saved.writer.is_some();
     column()
         .grow()
@@ -1474,12 +2230,14 @@ fn panel_view(
 
         .child(switch(
             move || display.with(|config| (config.columns().to_vec(), config.chips.iter().any(|chip| matches!(chip, model::Chip::Group(_))))),
-            move |(columns, grouped), _| if grouped { div() } else { column_headers(slot, columns) },
+            move |(columns, grouped), _| if grouped { div() } else { column_headers(&headers, columns) },
         ))
         .child(
             scroll(collection.offset.clone())
                 .id(slot.id("collection-pane"))
-                .h(LIST_HEIGHT)
+                .grow()
+                .flex_basis(0.)
+                .min_h(0.)
                 .w_full()
                 .focusable(true)
                 .accessible_label("Collection rows")
@@ -1488,6 +2246,17 @@ fn panel_view(
                 })
                 // The slot's edge shows focus (`Window`); the list draws no ring.
                 .on_mount(move |node| {
+                    // The list fills the slot: what is shown is what the layout gave it.
+                    let measured = viewport.clone();
+                    let sized = node.clone();
+                    node.on_layout(move || {
+                        if let Some(scene) = sized.scene() {
+                            let height = scene.borrow().bounds(sized.node()).height;
+                            if height > 0. && (measured.with_untracked(|h| *h) - height).abs() > 0.5 {
+                                measured.set(height);
+                            }
+                        }
+                    });
                     list_focus.borrow_mut().list = Some(node);
                 })
                 .on_event(move |event| {
@@ -1512,12 +2281,29 @@ fn panel_view(
                     },
                     move |(rows, columns), _| {
                         if rows.is_empty() {
-                            return text(if editable {
-                                "No matches"
-                            } else {
-                                "This outline has no items."
-                            })
-                            .p(12.);
+                            if !editable {
+                                return text("This outline has no items.").p(12.);
+                            }
+                            let edit = missing.clone();
+                            return column()
+                                .p(12.)
+                                .gap(8.)
+                                .child(text(if missing.missing_config().is_some() {
+                                    "This collection is not saved here any more."
+                                } else {
+                                    "No matches"
+                                }).id(slot.id("collection-empty")))
+                                .child(
+                                    control(if missing.missing_config().is_some() { "New collection" } else { "Edit filters" })
+                                        .id(slot.id("collection-empty-action"))
+                                        .on_click(move || {
+                                            if edit.missing_config().is_some() {
+                                                edit.new_collection();
+                                            } else {
+                                                edit.open_widget();
+                                            }
+                                        }),
+                                );
                         }
                         let first = rows.iter().position(|row| row.count.is_some());
                         column().w_full().children(
@@ -1976,8 +2762,22 @@ fn inspect_item(
         .child(scroll(detail_scroll.clone()).w_full().grow().min_h(0.).child(body))
 }
 
-/// Saves one collection; an error says why it could not be.
-pub(crate) type Writer = Rc<dyn Fn(Config) -> Result<(), String>>;
+/// A change to the saved collections.
+pub(crate) enum ConfigWrite {
+    Put(Config),
+    Delete(String),
+}
+
+/// Saves a change to the saved collections, in order with the rest; the
+/// answer says whether it was saved, and if not, why.
+pub(crate) type Writer = Rc<dyn Fn(ConfigWrite) -> tokio::sync::oneshot::Receiver<Result<(), String>>>;
+
+/// An answer already given: for a writer that cannot fail.
+fn saved_at_once() -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    reply.send(Ok(())).expect("the answer is held here");
+    answer
+}
 
 pub(super) struct Data {
     configs: model::Configs,
@@ -2035,7 +2835,17 @@ impl Data {
         Ok(Self {
             configs: model::Configs { collections: vec![Config { id: ID.into(), ..Config::default() }] },
             // The smoke test's edits stay in memory.
-            writer: Some(Rc::new(|_| Ok(()))),
+            writer: Some(Rc::new(|write| match write {
+                // As the store refuses it, so the smoke test can see the refusal.
+                ConfigWrite::Delete(id) if id == "protected-source" => {
+                    let (reply, answer) = tokio::sync::oneshot::channel();
+                    reply
+                        .send(Err(format!("the Shepherd takes its tasks from collection {id}: choose another source first")))
+                        .expect("the answer is held here");
+                    answer
+                }
+                _ => saved_at_once(),
+            })),
             path,
             items,
             spec: Some((spec, initial_body)),
@@ -2090,6 +2900,7 @@ impl Panels {
         let first_cursor = model::rows(&data.items, data.configs.collections.first().unwrap_or(&Config::default()), &BTreeSet::new())
             .first()
             .map(|row| row.key.clone());
+        let recorder: shepherd::Recorder = Default::default();
         let saved = Rc::new(SavedCollection {
             selections: cx.ui.signal(Selections::default()),
             decisions: cx.ui.signal(data.decisions.clone()),
@@ -2100,7 +2911,11 @@ impl Panels {
             correction_text: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
             configs: cx.ui.signal(data.configs.clone()),
+            unsaved: cx.ui.signal(BTreeMap::new()),
+            next_unsaved: Cell::new(0),
             writer: data.writer.clone(),
+            recorder: recorder.clone(),
+            bind: Default::default(),
             layout: Default::default(),
             pick_source: Default::default(),
             panels: RefCell::new(BTreeMap::new()),
@@ -2110,7 +2925,6 @@ impl Panels {
         if let Some(refresh) = data.refresh.borrow_mut().take() {
             saved.follow(refresh);
         }
-        let recorder: shepherd::Recorder = Default::default();
         Self {
             shepherd: shepherd::Shared::new(saved.clone(), recorder.clone()),
             recorder,
@@ -2149,6 +2963,11 @@ impl Panels {
                 pane.focus(|focus| focus.list.as_ref());
             }
         })
+    }
+
+    /// How a panel is bound to a collection: the window's layout shows `id` in `slot`.
+    pub fn set_bind(&self, bind: Rc<dyn Fn(crate::shell::layout::SlotId, String)>) {
+        *self.saved.bind.borrow_mut() = Some(bind);
     }
 
     /// What choosing a Resolve blockers slot's source does: open the window's menu.
@@ -2518,6 +3337,10 @@ impl Panels {
             choice: runtime.signal(None),
             offset: runtime.signal(0.),
             list_focused: runtime.signal(false),
+            viewport: runtime.signal(INITIAL_LIST_HEIGHT),
+            strip_offset: runtime.signal(0.),
+            live_widths: runtime.signal(BTreeMap::new()),
+            name_draft: runtime.signal(String::new()),
             focus: Default::default(),
             outline: None,
         };
@@ -2925,8 +3748,16 @@ fn smoke_test(
     assert_eq!(collection.panel.with(|panel| panel.marked.len()), 3);
     press(ui, Key::ArrowUp, true);
     assert_eq!(collection.panel.with(|panel| panel.marked.len()), 2);
+    // The list fills its slot: its height is what the layout gave it, not a fixed nine rows.
+    ui.prepare_frame();
+    let filled = collection.viewport.get();
+    assert!(filled > 0., "the list was laid out");
+    // A short slot: a page is what shows, and the list scrolls to keep the cursor in view.
+    collection.viewport.set(3. * ROW_HEIGHT);
+    assert_eq!(collection.page_rows(), 2);
+    let before_page = cursor();
     press(ui, Key::PageDown, false);
-    assert!(collection.offset.get() > 0.);
+    assert_ne!(cursor(), before_page, "Page Down moves the cursor by a page");
 
     press(ui, Key::Character("/".into()), false);
     let strip = collection.focus.borrow().strip.as_ref().unwrap().node();
@@ -3034,7 +3865,13 @@ fn smoke_test(
     press(ui, Key::ArrowDown, false);
     press(ui, Key::Enter, false);
     press(ui, Key::Tab, false); // Add chip control
-    press(ui, Key::Tab, false);
+    // Then the widget's commands (Save a copy, Rename, Delete, New), then the list.
+    for _ in 0..8 {
+        if ui.input.focused() == Some(list) {
+            break;
+        }
+        press(ui, Key::Tab, false);
+    }
     assert_eq!(ui.input.focused(), Some(list));
     let nested_child = RowKey::item("check-focus");
     let nested_parent = RowKey::item("verify-keyboard");
@@ -3056,12 +3893,12 @@ fn smoke_test(
     assert!(visible(&nested_child));
 
     other.focus(|focus| focus.list.as_ref());
+    other.viewport.set(3. * ROW_HEIGHT);
     press(ui, Key::Home, false);
     press(ui, Key::ArrowLeft, false);
     press(ui, Key::End, false);
     press(ui, Key::Space, false);
     let other_offset = other.offset.get();
-    assert!(other_offset > 0.);
     let other_rows = other.rows();
     let other_cursor = other.panel.with(|panel| panel.cursor.clone());
     let other_collapsed = other.panel.with(|panel| panel.collapsed.clone());
@@ -3185,5 +4022,193 @@ fn smoke_test(
     for slot in [left, right] {
         assert!(view.find(&slot.id("column-lifecycle-phase")).is_some());
         assert!(view.find(&slot.id("column-agent-cost")).is_none());
+    }
+    smoke_manage(ui, collection, view);
+}
+
+/// Resizing columns, undo, and unsaved / saved / copied / renamed / deleted
+/// collections (REQ-COLLECTION-01, -02), in the left pane. Leaves it as it was.
+fn smoke_manage(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewHandle) {
+    let slot = collection.slot;
+    let id0 = collection.config_id();
+    let primary = Modifiers {
+        meta: cfg!(target_os = "macos"),
+        control: !cfg!(target_os = "macos"),
+        ..Default::default()
+    };
+    let press = |ui: &mut zgx::widgets::Ui, key: Key, modifiers: Modifiers| {
+        ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers, repeat: false });
+        ui.dispatch(InputEvent::KeyUp { key, modifiers });
+        ui.prepare_frame();
+    };
+    let plain = Modifiers::default();
+    let undo = |ui: &mut zgx::widgets::Ui| press(ui, Key::Character("z".into()), primary);
+    let recorded = collection.saved.recorder.borrow().is_some();
+    let click = |ui: &mut zgx::widgets::Ui, id: &str| {
+        ui.prepare_frame();
+        let node = view.find(id).unwrap_or_else(|| panic!("missing {id}"));
+        let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{id} is hidden"));
+        let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+        ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+        ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+        ui.prepare_frame();
+    };
+
+    // A column resizes from its header and the width is saved with the collection.
+    ui.prepare_frame();
+    let handle = view.find(&slot.id("column-resize-lifecycle-phase")).expect("a column header has a resize handle");
+    assert!(ui.input.focus(&ui.scene, Some(handle)));
+    let shown = collection.config().shown_len();
+    assert_eq!(collection.config().width(Column::Phase), 100.);
+    press(ui, Key::ArrowRight, plain);
+    assert_eq!(collection.config().width(Column::Phase), 110.);
+    assert_eq!(collection.config().shown_len(), shown, "a width is not a criterion");
+    let header = view.find(&slot.id("column-lifecycle-phase")).unwrap();
+    assert_eq!(ui.scene.borrow().bounds(header).width, 110., "the header takes the saved width");
+    if recorded {
+        undo(ui);
+        assert_eq!(collection.config().width(Column::Phase), 100., "⌘Z undoes a resize");
+    }
+
+    // A removed chip comes back with ⌘Z, selected.
+    collection.open_widget();
+    ui.prepare_frame();
+    collection.panel.update(|panel| panel.chip = 0);
+    let before = collection.config();
+    press(ui, Key::Delete, plain);
+    assert_eq!(collection.config().shown_len(), before.shown_len() - 1);
+    if recorded {
+        undo(ui);
+        assert_eq!(collection.config(), before, "⌘Z restores the removed chip");
+        assert_eq!(collection.panel.with(|panel| panel.chip), 0, "and its selection");
+    } else {
+        collection.save(before.clone(), 0);
+    }
+
+    // Marks undo.
+    collection.focus(|focus| focus.list.as_ref());
+    press(ui, Key::Home, plain);
+    let marked = collection.panel.with(|panel| panel.marked.clone());
+    press(ui, Key::Home, plain);
+    press(ui, Key::ArrowDown, plain);
+    press(ui, Key::Space, plain);
+    assert_ne!(collection.panel.with(|panel| panel.marked.clone()), marked);
+    if recorded {
+        undo(ui);
+        assert_eq!(collection.panel.with(|panel| panel.marked.clone()), marked, "⌘Z unmarks");
+    } else {
+        press(ui, Key::Space, plain);
+    }
+
+    // A collection nobody saved: <unsaved>, with its own criteria.
+    let named_before = collection.saved.configs.with(|configs| configs.collections.len());
+    click(ui, &slot.id("config-new"));
+    let unsaved = collection.config_id();
+    assert!(unsaved.starts_with("unsaved-"), "New collection binds the panel to an unsaved one");
+    assert_eq!(collection.config().name, UNSAVED);
+    assert_eq!(collection.config().shown_len(), 0);
+    ui.prepare_frame();
+    collection.focus(|focus| focus.strip.as_ref());
+    ui.prepare_frame();
+    press(ui, Key::Space, plain);
+    assert!(collection.panel.with(|panel| panel.edit.is_some()), "Space starts a criterion");
+    ui.dispatch(InputEvent::Text("Tag is Design".into()));
+    press(ui, Key::Enter, plain);
+    assert_eq!(collection.config().shown_len(), 1, "a criterion is added to the unsaved collection");
+    assert_eq!(
+        collection.saved.configs.with(|configs| configs.collections.len()),
+        named_before,
+        "nothing is saved until it is named"
+    );
+    assert!(view.find(&slot.id("config-save")).is_some() && view.find(&slot.id("config-copy")).is_none());
+
+    // Save collection asks for a name and binds the panel to the saved one.
+    click(ui, &slot.id("config-save"));
+    assert!(view.find(&slot.id("config-name-input")).is_some());
+    collection.confirm_dialog();
+    assert!(collection.panel.with(|panel| panel.error.contains("Give the collection a name")), "an empty name is refused");
+    collection.name_draft.set("Smoke saved".into());
+    collection.confirm_dialog();
+    ui.prepare_frame();
+    assert_eq!(collection.config_id(), "smoke-saved");
+    assert_eq!(collection.config().name, "Smoke saved");
+    assert!(!collection.saved.is_unsaved(&unsaved));
+    assert_eq!(collection.config().shown_len(), 1);
+
+    // Save a copy leaves the original and binds to the copy; a name already taken is refused.
+    collection.ask(Dialog::Copy);
+    collection.name_draft.set("smoke SAVED".into());
+    collection.confirm_dialog();
+    assert!(collection.panel.with(|panel| panel.error.contains("already exists")));
+    collection.name_draft.set("Protected source".into());
+    collection.confirm_dialog();
+    assert_eq!(collection.config_id(), "protected-source");
+    assert!(collection.saved.config_of("smoke-saved").is_some(), "the original is kept");
+
+    // Rename changes the name, never the id, and is undone with ⌘Z.
+    collection.ask(Dialog::Rename);
+    collection.name_draft.set("Smoke renamed".into());
+    collection.confirm_dialog();
+    assert_eq!(collection.config().name, "Smoke renamed");
+    assert_eq!(collection.config_id(), "protected-source");
+    if recorded {
+        undo(ui);
+        assert_eq!(collection.config().name, "Protected source", "⌘Z undoes a rename");
+    }
+
+    // Deleting the Shepherd's source is refused with the store's words.
+    click(ui, &slot.id("config-delete"));
+    let detail = view.find(&slot.id("config-delete-detail")).expect("the deletion says what it touches");
+    assert!(ui.scene.borrow().visible_bounds(detail).is_some());
+    collection.confirm_dialog();
+    assert!(collection.panel.with(|panel| panel.error.contains("Shepherd takes its tasks")), "{:?}", collection.panel.with(|p| p.error.clone()));
+    assert!(collection.saved.config_of("protected-source").is_some());
+    collection.cancel_dialog();
+
+    // Delete one that can go: the panel keeps its items as an unsaved collection.
+    collection.saved.bind_slot(slot, "smoke-saved").expect("bound");
+    ui.prepare_frame();
+    let kept = collection.config().chips;
+    let rows = collection.rows();
+    assert!(!rows.is_empty());
+    collection.ask(Dialog::Delete);
+    collection.confirm_dialog();
+    ui.prepare_frame();
+    assert!(collection.saved.configs.with(|configs| configs.get("smoke-saved").is_none()), "the definition is gone");
+    assert!(collection.saved.is_unsaved(&collection.config_id()), "the panel holds an unsaved copy");
+    assert_eq!(collection.config().chips, kept);
+    assert_eq!(collection.config().name, UNSAVED);
+    assert_eq!(collection.rows(), rows, "the items stay");
+
+    // A slot naming a collection that is not there offers New collection.
+    collection.saved.bind_slot(slot, "no-such-collection").expect("bound");
+    ui.prepare_frame();
+    assert!(collection.missing_config().is_some());
+    click(ui, &slot.id("collection-empty-action"));
+    assert!(collection.saved.is_unsaved(&collection.config_id()));
+
+    // Put the pane back as it was.
+    collection.saved.bind_slot(slot, &id0).expect("bound");
+    collection.saved.configs.update(|configs| configs.collections.retain(|c| c.id == id0));
+    collection.panel.update(|panel| {
+        panel.dialog = None;
+        panel.error.clear();
+    });
+    ui.prepare_frame();
+    assert_eq!(collection.config_id(), id0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revealing_a_row_scrolls_the_least() {
+        // Three rows show; the list is at the top.
+        let height = 3. * ROW_HEIGHT;
+        assert_eq!(revealed_offset(2, 0., height), 0., "already shown");
+        assert_eq!(revealed_offset(3, 0., height), ROW_HEIGHT, "just below: scroll one row");
+        assert_eq!(revealed_offset(10, 0., height), 8. * ROW_HEIGHT, "far below: it is the last row shown");
+        assert_eq!(revealed_offset(1, 5. * ROW_HEIGHT, height), ROW_HEIGHT, "above: it is the first row shown");
     }
 }

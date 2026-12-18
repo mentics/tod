@@ -1897,6 +1897,10 @@ fn mount(
                 write.set_shepherd_source(source);
             }),
         );
+        let bind = shell.clone();
+        panels.set_bind(Rc::new(move |slot, id| {
+            bind.change(|layout| layout.set_panel(slot, Some(shell::layout::Panel::Collection(id))))
+        }));
         let pick = shell.clone();
         panels.set_pick_source(Rc::new(move |slot| pick.open_menu(shell::view::Menu::Source(slot))));
         let inspect = shell.clone();
@@ -2165,15 +2169,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             (Some(backend), Some(saved)) => {
                 let (items, decisions) = backend.load_collection()?;
                 let answers = backend.clone();
-                let write = saved.write.clone();
+                let ask = saved.ask.clone();
                 Ok(collection::Data::from_store(
                     items,
                     decisions,
                     Rc::new(move |id, option| answers.answer_decision(id, option)),
                     saved.configs.clone(),
-                    Rc::new(move |config| {
-                        write(tod_store::saved_views::Op::PutCollection { collection: saved::row_of(&config), at: saved::now() });
-                        Ok(())
+                    Rc::new(move |write| {
+                        ask(match write {
+                            collection::ConfigWrite::Put(config) => {
+                                tod_store::saved_views::Op::PutCollection { collection: saved::row_of(&config), at: saved::now() }
+                            }
+                            collection::ConfigWrite::Delete(id) => tod_store::saved_views::Op::DeleteCollection { id },
+                        })
                     }),
                 )?
                 .following(collection::Refresh {
