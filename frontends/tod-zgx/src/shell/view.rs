@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     appearance::Appearance,
+    icons::icon,
     theme::{self, Tokens},
 };
 use std::{path::PathBuf, rc::Rc, time::Duration};
@@ -600,31 +601,87 @@ impl Shell {
         })
     }
 
+    /// The title bar (`Window`): the view picker and the Layout menu on the left;
+    /// Search tod, Settings (a gear) and the keys on the right. Shortcuts show
+    /// on hover, so the bar stays quiet.
     fn title_bar(&self, search: impl Fn() + 'static) -> View {
         let settings = self.clone();
         let picker = self.clone();
         let layout_menu = self.clone();
+        let keys = self.clone();
         let state = self.state.clone();
+        let primary = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
         row()
             .h(theme::TITLEBAR_HEIGHT)
             .w_full()
             .px(12.)
-            .gap(8.)
+            .gap(6.)
             .items_center()
-            .child(
-                bar_button_dynamic(self, move || state.with(|s| format!("{}  ⌘⌥V", s.views.current_name())))
-                    .id("view-picker")
-                    .accessible_label("View picker")
-                    .on_click(move || picker.open_menu(Menu::Views)),
-            )
-            .child(bar_button(self, "Layout  ⌘⌥L").id("layout-menu").tooltip(Tooltip::from("Split, span, resize and set panels").delay(self.hover_delay())).on_click(move || layout_menu.open_menu(Menu::Layout)))
+            .child(tip(self, "Views  ⌘⌥V", {
+                let shell = self.clone();
+                move || {
+                    let picker = picker.clone();
+                    let state = state.clone();
+                    ghost_button(&shell)
+                        .id("view-picker")
+                        .accessible_label("View picker")
+                        .gap(4.)
+                        .child(switch(move || state.with(|s| s.views.current_name().to_string()), |name, _| {
+                            text(name).text_size(theme::TEXT_MD).font_weight(500)
+                        }))
+                        .child(icon("alt-arrow-down", 14.))
+                        .on_click(move || picker.open_menu(Menu::Views))
+                }
+            }))
+            .child(tip(self, "Layout  ⌘⌥L", {
+                let shell = self.clone();
+                move || {
+                    let layout_menu = layout_menu.clone();
+                    icon_button(&shell, "split-columns", "Layout")
+                        .id("layout-menu")
+                        .on_click(move || layout_menu.open_menu(Menu::Layout))
+                }
+            }))
             .child(div().grow())
-            .child(
-                bar_button(self, if cfg!(target_os = "macos") { "Search tod  ⌘K" } else { "Search tod  Ctrl+K" })
+            .child({
+                let shell = self.clone();
+                button()
                     .id("open-palette")
-                    .on_click(search),
-            )
-            .child(bar_button(self, "Settings  ⌘,").id("open-settings").on_click(move || settings.set_settings(true)))
+                    .accessible_label("Search tod")
+                    .h(theme::CONTROL_HEIGHT_SM + 4.)
+                    .w(200.)
+                    .px(8.)
+                    .gap(6.)
+                    .rounded(theme::RADIUS_MD)
+                    .items_center()
+                    .border(1.)
+                    .reactive_style(move || {
+                        let t = shell.tk();
+                        Styles::new().bg(rgba(t.field)).border_color(rgba(t.field_edge)).text_color(rgba(t.text_secondary))
+                    })
+                    .child(icon("magnifer", 14.))
+                    .child(text("Search").text_size(theme::TEXT_SM).grow())
+                    .child(keycap(self, &format!("{primary}K")))
+                    .on_click(search)
+            })
+            .child(tip(self, if cfg!(target_os = "macos") { "Settings  ⌘," } else { "Settings  Ctrl+," }, {
+                let shell = self.clone();
+                move || {
+                    let settings = settings.clone();
+                    icon_button(&shell, "settings", "Settings")
+                        .id("open-settings")
+                        .on_click(move || settings.set_settings(true))
+                }
+            }))
+            .child(tip(self, "Keys  F1", {
+                let shell = self.clone();
+                move || {
+                    let keys = keys.clone();
+                    icon_button(&shell, "keyboard", "Keys")
+                        .id("open-keys")
+                        .on_click(move || keys.open_menu(Menu::Keys))
+                }
+            }))
     }
 
     /// One hosted panel: mounted once, or once for each slot that holds it.
@@ -680,7 +737,7 @@ impl Shell {
         let click_shell = self.clone();
         let rect_locate = locate.clone();
         let click_locate = locate.clone();
-        let tab = panel.kind_name().chars().next().unwrap_or('?').to_string();
+        let tab = panel.icon_name();
         let kind = panel.kind_name();
         let title_view = match title {
             Some(title) => text(title).px(10.).text_size(theme::TEXT_MD),
@@ -744,20 +801,14 @@ impl Shell {
                     .items_center()
                     .child(tip(&tip_shell, kind, move || {
                         let shell = tab_shell.clone();
-                        let tab = tab.clone();
                         div()
-                            .w(28.)
+                            .w(32.)
                             .h_full()
                             .items_center()
                             .justify_center()
                             .accessible_label(kind)
-                            .reactive_style({
-                                let shell = shell.clone();
-                                move || Styles::new().bg(rgba(shell.tk().focus_edge))
-                            })
-                            .child(text(tab).text_size(theme::TEXT_SM).reactive_style(move || {
-                                Styles::new().text_color(rgba(shell.tk().window))
-                            }))
+                            .reactive_style(move || Styles::new().text_color(rgba(shell.tk().text_secondary)))
+                            .child(icon(tab, 16.))
                     }))
                     .child(title_view)
                     .child(div().grow())
@@ -977,7 +1028,8 @@ impl Shell {
                     }
                 }
                 Menu::SetPanel => {
-                    for (panel, label) in shell.available.iter().cloned() {
+                    // Tasks is the old task list: collections replace it.
+                    for (panel, label) in shell.available.iter().filter(|(panel, _)| *panel != Panel::Tasks).cloned() {
                         let shell = shell.clone();
                         list = list.child(menu_item(format!("Show {label}")).id(format!("set-panel-{label}")).on_click(
                             move || {
@@ -996,7 +1048,7 @@ impl Shell {
                 column()
                     .absolute()
                     .top(8.)
-                    .left(if menu == Menu::Layout { 150. } else { 8. })
+                    .left(if menu == Menu::Layout { 98. } else { 8. })
                     .rounded(theme::RADIUS_LG)
                     .border(1.)
                     .border_color(rgba(t.border_strong))
@@ -1087,6 +1139,46 @@ fn bar_button(shell: &Shell, label: impl Into<String>) -> View {
         .child(text(label.into()).text_size(theme::TEXT_SM))
 }
 
+/// A toolbar button with no fill until hovered (Zeron's ghost button).
+fn ghost_button(shell: &Shell) -> View {
+    let shell = shell.clone();
+    button()
+        .h(theme::CONTROL_HEIGHT_SM + 4.)
+        .px(8.)
+        .rounded(theme::RADIUS_MD)
+        .items_center()
+        .reactive_style(move || Styles::new().text_color(rgba(shell.tk().text_primary)))
+        .hover(|style| style.bg(rgba(theme::theme().hover)))
+}
+
+/// A square ghost button holding one icon; `label` is what it says to a screen reader.
+fn icon_button(shell: &Shell, name: &'static str, label: &str) -> View {
+    let shell = shell.clone();
+    button()
+        .w(theme::CONTROL_HEIGHT_SM + 4.)
+        .h(theme::CONTROL_HEIGHT_SM + 4.)
+        .rounded(theme::RADIUS_MD)
+        .items_center()
+        .justify_center()
+        .accessible_label(label)
+        .reactive_style(move || Styles::new().text_color(rgba(shell.tk().text_secondary)))
+        .hover(|style| style.bg(rgba(theme::theme().hover)))
+        .child(icon(name, 16.))
+}
+
+/// A shortcut shown inside a control (`kbd`).
+fn keycap(shell: &Shell, keys: &str) -> View {
+    let shell = shell.clone();
+    text(keys.to_string())
+        .text_size(theme::TEXT_XS)
+        .px(4.)
+        .rounded(theme::RADIUS_SM)
+        .reactive_style(move || {
+            let t = shell.tk();
+            Styles::new().bg(rgba(t.secondary)).text_color(rgba(t.text_tertiary))
+        })
+}
+
 fn bar_button_dynamic(shell: &Shell, label: impl Fn() -> String + 'static) -> View {
     let shell = shell.clone();
     let label = Rc::new(label);
@@ -1111,15 +1203,29 @@ pub(super) fn tip(shell: &Shell, text_: &'static str, build: impl Fn() -> View +
     )
 }
 
+/// A menu entry; a shortcut after two spaces ("Set Panel…  ⌘P") sits at the right.
 fn menu_item(label: impl Into<String>) -> View {
-    button()
+    let label = label.into();
+    let (name, keys) = match label.rsplit_once("  ") {
+        Some((name, keys)) if !keys.is_empty() && !keys.chars().next().is_some_and(char::is_alphanumeric) || keys.starts_with('F') && keys.len() <= 3 => {
+            (name.to_string(), Some(keys.to_string()))
+        }
+        _ => (label, None),
+    };
+    let mut item = button()
         .h(theme::CONTROL_HEIGHT_SM + 4.)
         .w_full()
         .px(8.)
+        .gap(16.)
         .rounded(theme::RADIUS_SM)
         .items_center()
+        .bg(rgba(0))
         .hover(|style| style.bg(rgba(theme::theme().hover)))
-        .child(text(label.into()).text_size(theme::TEXT_MD))
+        .child(text(name).text_size(theme::TEXT_MD).grow());
+    if let Some(keys) = keys {
+        item = item.child(text(keys).text_size(theme::TEXT_SM).text_color(rgba(theme::theme().text_tertiary)));
+    }
+    item
 }
 
 /// Keys that work wherever focus is.

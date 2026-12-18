@@ -107,6 +107,21 @@ impl Panel {
         }
     }
 
+    /// The icon on the slot's kind tab (a Zeron icon name).
+    pub fn icon_name(&self) -> &'static str {
+        match self {
+            Panel::Collection(_) => "list",
+            Panel::Inspector => "info-square",
+            Panel::Conversation => "chat-round-line",
+            Panel::Tasks => "checklist",
+            Panel::Lifecycle => "git-branch",
+            Panel::Workflows => "widget",
+            Panel::Activity => "clock-circle",
+            Panel::Shepherd => "users-group-rounded",
+            Panel::Blockers => "inbox",
+        }
+    }
+
     /// A panel whose selection another panel can follow (REQ-FOLLOW-01).
     pub fn followable(&self) -> bool {
         matches!(self, Panel::Collection(_) | Panel::Inspector | Panel::Shepherd | Panel::Blockers)

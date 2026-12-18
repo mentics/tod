@@ -42,8 +42,8 @@ impl OutlineData {
 /// sits under `root`, the saved outline it was placed in.
 pub(crate) fn item_of(row: &FlatNodeRow, kind: Kind, root: Option<&Arc<str>>) -> Item {
     let detail = match &row.ticket_id {
-        Some(ticket) => format!("Node {} · {ticket}", row.node.slug),
-        None => format!("Node {}", row.node.slug),
+        Some(ticket) => format!("{} · {ticket}", row.node.slug),
+        None => row.node.slug.clone(),
     };
     Item {
         id: row.node.id.to_string().into(),
@@ -69,7 +69,7 @@ pub(crate) fn outline_item(id: &str, title: &str, slug: &str) -> Item {
         tags: Arc::from([]),
         cost: None,
         parent: None,
-        detail: Some(format!("Saved outline · {slug}").into()),
+        detail: Some(slug.into()),
     }
 }
 

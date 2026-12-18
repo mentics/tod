@@ -322,11 +322,14 @@ impl Shared {
                 let shared = shared.clone();
                 let mut out = row().gap(16.).items_center().child(
                     column()
-                        .w(200.)
+                        .w(280.)
+                        .shrink_0()
                         .gap(2.)
                         .child(text("Shepherd").text_size(crate::theme::TEXT_MD))
                         .child(
                             text("Gets stalled tasks moving again, in tod-agentd")
+                                .w_full()
+                                .text_wrap(true)
                                 .text_size(crate::theme::TEXT_XS)
                                 .text_color(tok::TEXT_TERTIARY),
                         ),
@@ -354,11 +357,14 @@ impl Shared {
                                 .items_center()
                                 .child(
                                     column()
-                                        .w(200.)
+                                        .w(280.)
+                        .shrink_0()
                                         .gap(2.)
                                         .child(text(label.to_string()).text_size(crate::theme::TEXT_MD))
                                         .child(
                                             text(hint.to_string())
+                                                .w_full()
+                                                .text_wrap(true)
                                                 .text_size(crate::theme::TEXT_XS)
                                                 .text_color(tok::TEXT_TERTIARY),
                                         ),
@@ -403,12 +409,15 @@ impl Shared {
                                     .items_center()
                                     .child(
                                         column()
-                                            .w(200.)
+                                            .w(280.)
+                        .shrink_0()
                                             .gap(2.)
                                             .child(text("Let an agent try first").text_size(crate::theme::TEXT_MD))
                                             .child(
                                                 text("A blocker reaches you only if an agent can't clear it")
-                                                    .text_size(crate::theme::TEXT_XS)
+                                                    .w_full()
+                                .text_wrap(true)
+                                .text_size(crate::theme::TEXT_XS)
                                                     .text_color(tok::TEXT_TERTIARY),
                                             ),
                                     )
@@ -739,7 +748,9 @@ impl Shepherd {
                     }
                     out.child(
                         text("↑/↓ move · ←/→ close or open a group · Enter inspect · P on, pause, resume · F do next · L leave to you or give back · ⌘Z undoes")
-                            .text_size(crate::theme::TEXT_XS)
+                            .w_full()
+                                .text_wrap(true)
+                                .text_size(crate::theme::TEXT_XS)
                             .text_color(tok::TEXT_TERTIARY)
                             .mt(8.),
                     )

@@ -63,10 +63,11 @@ fn appearance(shell: &Shell, workspace: std::rc::Rc<dyn Fn()>) -> View {
     let current = shell.state.with(|s| s.appearance);
     let label = |name: &str, hint: &str| {
         column()
-            .w(200.)
+            .w(280.)
+            .shrink_0()
             .gap(2.)
             .child(text(name.to_string()).text_size(theme::TEXT_MD))
-            .child(text(hint.to_string()).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary)))
+            .child(text(hint.to_string()).w_full().text_wrap(true).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary)))
     };
     let mut themes = row().gap(6.);
     for id in ThemeId::ALL {

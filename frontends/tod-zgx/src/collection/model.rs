@@ -144,7 +144,9 @@ impl Column {
         Self::Cost,
         Self::Tags,
     ];
-    pub const DEFAULT: [Self; 3] = [Self::Kind, Self::Status, Self::Phase];
+    /// Type and status are icons in the row's icon area, never also columns
+    /// (CON-VISUAL-02), so they are not shown unless a config asks.
+    pub const DEFAULT: [Self; 1] = [Self::Phase];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -775,6 +777,39 @@ pub const STATUS_ICONS: [(&str, &str); 12] = [
     ("Paused", "Ⅱ"),
     ("Deferred", "⏲"),
 ];
+
+/// The Zeron icon each status draws in a row's icon area, and its colour
+/// (`StatusIcon`). Every status has its own shape.
+pub fn status_glyph(status: &str) -> Option<(&'static str, fn(&crate::theme::Tokens) -> u32)> {
+    let found: (&'static str, fn(&crate::theme::Tokens) -> u32) = match status {
+        "Working" => ("status-working", |t| t.status_working),
+        "Needs a decision" => ("status-input", |t| t.status_input),
+        "Ready for you" => ("status-approval", |t| t.status_approval),
+        "Planning" => ("checklist", |t| t.status_plan),
+        "Waiting" => ("clock-circle", |t| t.status_waiting),
+        "Done" => ("status-done", |t| t.status_done),
+        "Failed" => ("status-failed", |t| t.status_failed),
+        "Stopped" => ("stop", |t| t.status_failed),
+        "Stalled" => ("danger-triangle", |t| t.status_limited),
+        "Not started" => ("minus", |t| t.text_tertiary),
+        "Paused" => ("bell", |t| t.status_waiting),
+        "Deferred" => ("calendar", |t| t.status_waiting),
+        _ => return None,
+    };
+    Some(found)
+}
+
+/// The Zeron icon for an item's type.
+pub fn kind_glyph(kind: &str) -> &'static str {
+    match kind {
+        "Outline" => "list",
+        "Requirement" => "flag",
+        "Constraint" => "shield-check",
+        "Component" => "widget",
+        "Lesson" => "lightbulb-minimalistic",
+        _ => "document",
+    }
+}
 
 /// The icon for `status`, if it has one.
 pub fn status_icon(status: &str) -> Option<&'static str> {

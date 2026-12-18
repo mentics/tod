@@ -1,4 +1,5 @@
 mod chat;
+mod icons;
 mod collection;
 mod appearance;
 mod shell;
@@ -27,7 +28,7 @@ use std::{
 };
 use tod_palette::{Context, Effect, Palette, ResultRow};
 use workspace::Workspace;
-use zgx::compose::prelude::rgba;
+use zgx::text_layout::TextOverflow;
 use zgx::{
     compose::{NodeHandle, ViewHandle, prelude::*},
     input::{EventContext, EventPhase, InputEvent, Key, Modifiers, PointerButton},
@@ -48,7 +49,7 @@ const LINE: ColorToken = tok::BORDER;
 /// The selected or active row.
 const ACCENT: ColorToken = tok::SELECTION_ITEM;
 const BLUE: ColorToken = tok::INFO;
-const ROW_HEIGHT: f32 = 44.;
+const ROW_HEIGHT: f32 = 40.;
 const HEADING_HEIGHT: f32 = 26.;
 const RESULTS_HEIGHT: f32 = 319.;
 
@@ -1023,9 +1024,9 @@ fn result(app: &App, index: usize, row: ResultRow, active: bool) -> View {
         .h(ROW_HEIGHT)
         .w_full()
         .px(9.)
-        .rounded(5.)
-        .bg(if active { ACCENT } else { PANEL })
-        .hover(|style| style.bg(ACCENT))
+        .rounded(6.)
+        .reactive_style(move || if active { Styles::new().bg(ACCENT) } else { Styles::new() })
+        .hover(|style| style.bg(tok::HOVER))
         .child(
             zgx::compose::row()
                 .w_full()
@@ -1035,8 +1036,8 @@ fn result(app: &App, index: usize, row: ResultRow, active: bool) -> View {
                     column()
                         .grow()
                         .min_w(0.)
-                        .child(text(row.title))
-                        .child(text(row.detail).text_size(11.).text_color(MUTED)),
+                        .child(text(row.title).text_size(13.).text_overflow(TextOverflow::Ellipsis))
+                        .child(text(row.detail).text_size(11.).text_color(MUTED).text_overflow(TextOverflow::Ellipsis)),
                 )
                 .child(text(row.kind).text_size(11.).text_color(MUTED)),
         )
@@ -1085,11 +1086,27 @@ fn results(app: App) -> View {
                     }
                 }
                 if palette.rows().is_empty() {
-                    list = list.child(text("No matches").p(10.).text_color(MUTED));
+                    let empty = if palette.title().starts_with("Actions for") { "No actions for this item" } else { "No matches" };
+                    list = list.child(text(empty).p(10.).text_color(MUTED));
                 }
                 Some(list)
             },
         ))
+}
+
+/// Search tod opens over a dimmed window (`CommandPalette`).
+fn palette_backdrop(app: &App) -> View {
+    let open = app.open.clone();
+    div()
+        .id("palette-backdrop")
+        .absolute()
+        .top(0.)
+        .left(0.)
+        .right(0.)
+        .bottom(0.)
+        .bg(tok::BACKDROP)
+        .pointer_events(false)
+        .reactive_style(move || if open.get() { Styles::new() } else { Styles::new().hidden() })
 }
 
 fn palette_view(app: &App) -> View {
@@ -1107,11 +1124,12 @@ fn palette_view(app: &App) -> View {
         .w(600.)
         .p(16.)
         .gap(8.)
-        .rounded(10.)
-        .bg(PANEL)
+        .rounded(12.)
+        .bg(tok::MENU_BG)
         .border(1.)
-        .border_color(LINE)
+        .border_color(tok::BORDER_STRONG)
         .text_color(INK)
+        .font_family("Geist")
         .dismiss_on_backdrop(false)
         .on_event(move |event| keys.palette_key(event))
         .child(
@@ -1762,9 +1780,11 @@ fn mount(
                     event.stop_propagation();
                 }
             })
+            .font_family("Geist")
             .child(shell_view)
             .child(pages_layer(pages, app.surface.clone()))
             .child(message_bar(message))
+            .child(palette_backdrop(&app))
             .child(palette_view(&app)),
     );
     (app, view)

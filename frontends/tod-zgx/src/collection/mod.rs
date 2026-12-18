@@ -1102,15 +1102,40 @@ fn column_cell(column: Column, label: impl Into<String>) -> View {
         .text_overflow(TextOverflow::Ellipsis)
 }
 
+/// A row's icon area (`CollectionRow`): its type, then its status, each an
+/// icon with its name for a screen reader and on hover.
+const ICON_AREA_WIDTH: f32 = 40.;
+
+fn icon_area(item: Option<&model::Item>) -> View {
+    let Some(item) = item else { return div().w(ICON_AREA_WIDTH).shrink_0() };
+    let mut area = row().w(ICON_AREA_WIDTH).shrink_0().gap(4.).items_center();
+    area = area.child(
+        crate::icons::icon(model::kind_glyph(item.kind), 14.)
+            .accessible_label(item.kind)
+            .text_color(zgx::theme::tok::TEXT_TERTIARY),
+    );
+    if let Some((glyph, color)) = model::status_glyph(item.status) {
+        area = area.child(
+            crate::icons::icon(glyph, 14.)
+                .accessible_label(item.status)
+                .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme())))),
+        );
+    }
+    area
+}
+
 fn column_headers(slot: Slot, columns: Vec<Column>) -> View {
     row()
         .w_full()
         .h(22.)
         .pl(8.)
         .gap(5.)
-        .child(div().w(24.))
+        .items_center()
+        .child(div().w(24.).shrink_0())
+        .child(div().w(ICON_AREA_WIDTH).shrink_0())
         .child(
             text("Title")
+                .w(0.)
                 .grow()
                 .min_w(TITLE_MIN_WIDTH)
                 .px(4.)
@@ -1139,13 +1164,14 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
             .focusable(false)
             .focus_on_press(false)
             .accessible_label(format!("Toggle {name}"))
-            .child(text_signal(move || {
-                if state.with(|panel| panel.collapsed.contains(&key)) {
-                    "›".into()
-                } else {
-                    "⌄".into()
-                }
-            }))
+            .bg(rgba(0))
+            .items_center()
+            .justify_center()
+            .text_color(MUTED)
+            .child(zgx::compose::switch(
+                move || state.with(|panel| panel.collapsed.contains(&key)),
+                |collapsed, _| crate::icons::icon(if collapsed { "alt-arrow-right" } else { "alt-arrow-down" }, 14.),
+            ))
             .on_click(move || {
                 action.toggle_branch(&branch);
                 action.focus(|focus| focus.list.as_ref());
@@ -1160,6 +1186,8 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
         .h(ROW_HEIGHT)
         .pl(8. + item.depth.min(5) as f32 * 14.)
         .gap(5.)
+        .items_center()
+        .hover(|style| style.bg(zgx::theme::tok::HOVER))
         .reactive_style(move || {
             Styles::new().bg(state.with(|panel| {
                 if focused.get() && panel.cursor.as_ref() == Some(&key) {
@@ -1171,18 +1199,21 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
                 }
             }))
         })
-        .child(disclosure)
+        .child(disclosure.shrink_0())
+        .child(icon_area(item.item.as_ref()))
         .child(
             button()
                 .id(id)
+                .w(0.)
                 .grow()
                 .min_w(TITLE_MIN_WIDTH)
                 .h(ROW_HEIGHT)
                 .px(4.)
+                .items_center()
                 .focusable(false)
                 .focus_on_press(false)
                 .bg(rgba(0))
-                .hover(|style| style.bg(zgx::theme::tok::HOVER))
+                .hover(|style| style.bg(rgba(0)))
                 .child(text(item.name).text_overflow(TextOverflow::Ellipsis))
                 .on_click(move || {
                     action.activate(&activate);
@@ -1268,45 +1299,64 @@ fn panel_view(
     let heading = if editable {
         row()
             .gap(8.)
+            .items_center()
             .child(
                 button()
                     .id(slot.id("config-name"))
-                    .h(32.)
-                    .px(9.)
-                    .rounded(5.)
-                    .bg(CONTROL)
+                    .h(28.)
+                    .px(6.)
+                    .gap(4.)
+                    .rounded(6.)
+                    .items_center()
+                    .bg(rgba(0))
+                    .hover(|style| style.bg(zgx::theme::tok::HOVER))
                     .accessible_description("Configure the collection panel")
-                    .child(text_signal(move || {
-                        headers.with(|panel| {
-                            config.with(|config| {
-                                format!("{}  {}", config.name, if panel.open { "⌃" } else { "⌄" })
-                            })
-                        })
-                    }))
+                    .child(zgx::compose::switch(
+                        move || headers.with(|panel| panel.open),
+                        |open, _| crate::icons::icon(if open { "alt-arrow-down" } else { "alt-arrow-right" }, 14.).text_color(MUTED),
+                    ))
+                    .child(text_signal(move || config.with(|config| config.name.clone())).font_weight(600))
                     .on_mount(move |node| {
                         header_focus.borrow_mut().header = Some(node);
                     })
                     .on_click(move || toggle.toggle_config()),
             )
+            .child(
+                text_signal(move || {
+                    count.panel.with(|panel| {
+                        let total = count.total();
+                        match panel.marked.len() {
+                            0 => format!("{total} items"),
+                            marked => format!("{total} items  ·  {marked} marked"),
+                        }
+                    })
+                })
+                .id(slot.id("collection-count"))
+                .text_color(MUTED)
+                .text_size(12.),
+            )
             .child(div().grow())
     } else {
-        text_signal(move || config.with(|config| config.name.clone()))
-            .id("saved-outline-name")
-            .font_bold()
-            .text_size(18.)
-            .h(32.)
+        row()
+            .gap(8.)
+            .items_center()
+            .child(
+                text_signal(move || config.with(|config| config.name.clone()))
+                    .id("saved-outline-name")
+                    .font_bold()
+                    .text_size(15.)
+                    .h(28.),
+            )
+            .child(text_signal(move || format!("{} items", count.total())).text_color(MUTED).text_size(12.))
     };
     column()
         .grow()
         .flex_basis(0.)
         .min_w(0.)
         .h_full()
-        .p(10.)
-        .gap(7.)
-        .bg(zgx::theme::tok::SURFACE_SUNKEN)
-        .border(1.)
-        .border_color(zgx::theme::tok::BORDER)
-        .rounded(7.)
+        .px(6.)
+        .py(4.)
+        .gap(4.)
         .on_event(move |event| {
             if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::Focus) {
                 active.set(Some(slot));
@@ -1317,17 +1367,7 @@ fn panel_view(
             move || show_config.with(|panel| panel.open),
             move |open, _| open.then(|| config_view(config_builder.clone())),
         ))
-        .child(
-            text_signal(move || {
-                count.panel.with(|panel| {
-                    let total = count.total();
-                    format!("{total} items  ·  {} marked", panel.marked.len())
-                })
-            })
-            .text_color(MUTED)
-            .text_size(12.)
-            .h(18.),
-        )
+
         .child(switch(
             move || display.with(|config| config.columns().to_vec()),
             move |columns, _| column_headers(slot, columns),
@@ -1683,19 +1723,33 @@ fn inspect_item(
             );
         }
     }
-    if let Some(detail) = item.detail.as_deref() {
+    // An outline node's detail is its slug (and ticket): the reference under its
+    // title. Anything else shows its id there, and its detail as a description.
+    let reference_only = matches!(item.kind, "Node" | "Outline");
+    let reference = if reference_only { item.detail.clone().unwrap_or_else(|| item.id.clone()) } else { item.id.clone() };
+    if !reference_only && let Some(detail) = item.detail.as_deref() {
         body = body.child(label("Description")).child(text(detail).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM));
     }
     column()
         .grow()
         .min_h(0.)
-        .gap(5.)
-        .p(9.)
+        .gap(2.)
+        .p(12.)
         .child(
-            text(format!("{}  ·  {}", item.id, item.name))
+            text(item.name.to_string())
                 .id(slot.id("inspector-title"))
-                .font_bold()
-                .h(22.),
+                .accessible_description(item.id.to_string())
+                .font_weight(600)
+                .text_size(15.)
+                .text_wrap(true),
+        )
+        .child(
+            text(reference.to_string())
+                .id(slot.id("inspector-reference"))
+                .font_family("Geist Mono")
+                .text_size(crate::theme::TEXT_XS)
+                .text_color(tok::TEXT_TERTIARY)
+                .mb(6.),
         )
         .child(scroll(detail_scroll.clone()).w_full().grow().min_h(0.).child(body))
 }
@@ -2440,8 +2494,6 @@ impl Panels {
     pub fn pane_view(&self, slot: crate::shell::layout::SlotId) -> View {
         let pane = self.pane(Slot(slot));
         let active = self.active.clone();
-        let help_button = self.help.clone();
-        let show_help = self.help.clone();
         let shortcuts = pane.clone();
         let escape_down = Cell::new(false);
         let body = panel_view(pane, Rc::new(Cell::new(None)));
@@ -2453,13 +2505,6 @@ impl Panels {
             }
             window_keys(&shortcuts, &escape_down, event);
         })
-        .child(row().child(div().grow()).child(
-            control("Keyboard").on_click(move || { help_button.update(|shown| *shown = !*shown); })
-        ))
-        .child(switch_or_none(move || show_help.get(), |show, _| show.then(||
-            text("↑ ↓ Browse  ·  ← Parent or collapse  ·  → Expand  ·  Shift+↑ ↓ Mark range  ·  Page Up/Down Page  ·  Enter Select  ·  / Config")
-                .text_size(12.).text_wrap(true).p(7.).bg(CONTROL)
-        )))
         .child(row().grow().min_h(0.).w_full().child(body))
     }
 
@@ -2833,7 +2878,7 @@ fn smoke_test(
     assert!(view.find(&right.id("config-error")).is_none());
     press(ui, Key::Delete, false);
     for slot in [left, right] {
-        assert!(view.find(&slot.id("column-status")).is_some());
+        assert!(view.find(&slot.id("column-lifecycle-phase")).is_some());
         assert!(view.find(&slot.id("column-agent-cost")).is_none());
     }
 }
