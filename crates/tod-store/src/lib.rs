@@ -22,6 +22,7 @@ pub mod incident_class;
 pub mod incident_misses;
 pub mod quota_stops;
 pub mod incidents;
+pub mod brief_diagram;
 pub mod decisions;
 pub mod failure_signature;
 pub mod done_close;

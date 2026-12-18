@@ -38,6 +38,40 @@ pub struct Brief {
     pub found: Vec<Arc<str>>,
     /// The task's requirements.
     pub requirements: Vec<Arc<str>>,
+    /// What is behind the question, when triage drew it.
+    pub diagram: Option<Diagram>,
+}
+
+/// A brief's diagram (`tod_store::brief_diagram`): parts and the links
+/// between them, each part's state marked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Diagram {
+    pub parts: Vec<Part>,
+    /// From and to, as indexes into `parts`, with what the link means.
+    pub links: Vec<(usize, usize, Option<Arc<str>>)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Part {
+    pub label: Arc<str>,
+    pub value: Option<Arc<str>>,
+    /// ok, failing, changed, affected or unchanged.
+    pub state: Arc<str>,
+    pub why: Option<Arc<str>>,
+    pub code: Option<Arc<str>>,
+}
+
+impl Part {
+    /// The state's mark: a shape of its own, so colour is never the only signal.
+    pub fn mark(&self) -> &'static str {
+        match self.state.as_ref() {
+            "failing" => "⊗",
+            "changed" => "✎",
+            "affected" => "◐",
+            "unchanged" => "○",
+            _ => "✓",
+        }
+    }
 }
 
 /// What the user gave as an answer.
@@ -85,6 +119,25 @@ pub fn fixtures() -> Vec<Decision> {
             triaged: true,
             found: vec!["Requirement: Escape always backs out one level".into()],
             requirements: vec!["Escape always backs out one level".into()],
+            diagram: Some(Diagram {
+                parts: vec![
+                    Part {
+                        label: "Chip editor".into(),
+                        value: Some("Escape closes it".into()),
+                        state: "ok".into(),
+                        why: None,
+                        code: Some("src/collection/mod.rs:1192".into()),
+                    },
+                    Part {
+                        label: "Chip strip".into(),
+                        value: Some("focus lost after cancel".into()),
+                        state: "failing".into(),
+                        why: Some("Focus should come back here after Escape".into()),
+                        code: None,
+                    },
+                ],
+                links: vec![(0, 1, Some("returns focus to".into()))],
+            }),
         },
     }]
 }

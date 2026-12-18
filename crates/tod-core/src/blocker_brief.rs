@@ -30,6 +30,8 @@ pub struct DecisionBrief {
     pub found: Vec<String>,
     /// The task's requirements and constraints.
     pub requirements: Vec<String>,
+    /// What is behind the question, when triage drew it.
+    pub diagram: Option<tod_store::brief_diagram::Diagram>,
 }
 
 fn one(conn: &Connection, sql: &str, id: uuid::Uuid) -> Result<Option<String>> {
@@ -103,6 +105,7 @@ pub fn decision(conn: &Connection, decision: &Decision) -> Result<DecisionBrief>
         triaged: decision.asked.is_some(),
         found,
         requirements,
+        diagram: tod_store::brief_diagram::get(conn, decision.id)?,
     })
 }
 

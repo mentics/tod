@@ -2070,6 +2070,11 @@ impl Panels {
         assert!(view.find(&id("decision-esc-closes-strip-effect-2")).is_some(), "an option says what it changes");
         assert!(view.find(&id("blocker-found")).is_some(), "the brief shows what was found");
         assert!(view.find(&id("blocker-requirements")).is_some(), "the brief shows the requirements");
+        assert!(view.find(&id("blocker-diagram")).is_some(), "the brief draws what is behind it");
+        assert!(view.find(&id("blocker-part-0-detail")).is_some(), "the first part's code shows");
+        press(ui, Key::ArrowRight);
+        assert!(view.find(&id("blocker-part-1-detail")).is_some(), "→ chooses the next part");
+        press(ui, Key::ArrowLeft);
         assert_eq!(panel.current().map(|item| item.id.to_string()).as_deref(), Some("check-focus"));
         let _ = queued;
         press(ui, Key::Character("n".into()));

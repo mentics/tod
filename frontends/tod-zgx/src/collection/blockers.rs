@@ -47,6 +47,8 @@ pub(super) struct Blockers {
     /// The answer being written in the user's own words (Enter on a decision).
     own: Signal<bool>,
     own_text: Signal<String>,
+    /// The diagram's part chosen with ←→.
+    part: Signal<usize>,
     recorder: super::shepherd::Recorder,
     watch: Rc<RefCell<Option<zgx::reactive::Effect>>>,
 }
@@ -129,6 +131,7 @@ impl Blockers {
             resolved: runtime.signal(BTreeSet::new()),
             own: runtime.signal(false),
             own_text: runtime.signal(String::new()),
+            part: runtime.signal(0),
             recorder,
             watch: Rc::default(),
         };
@@ -353,6 +356,7 @@ impl Blockers {
     }
 
     fn step(&self, by: isize) {
+        self.part.set(0);
         let all = self.all();
         if all.is_empty() {
             return;
@@ -446,6 +450,19 @@ impl Blockers {
         match key {
             Key::ArrowDown => self.step(1),
             Key::ArrowUp => self.step(-1),
+            Key::ArrowLeft | Key::ArrowRight => {
+                let parts = self
+                    .current()
+                    .and_then(|item| open_decision(&self.saved, &item.id))
+                    .and_then(|d| d.brief.diagram)
+                    .map_or(0, |d| d.parts.len());
+                if parts == 0 {
+                    return false;
+                }
+                let at = self.part.get().min(parts - 1);
+                let to = if matches!(key, Key::ArrowLeft) { at.saturating_sub(1) } else { (at + 1).min(parts - 1) };
+                self.part.set(to);
+            }
             Key::Enter => return self.write_own(),
             Key::Character(c) if c.eq_ignore_ascii_case("n") => self.skip(),
             Key::Character(c) if c.eq_ignore_ascii_case("d") => match (&self.discuss, self.current()) {
@@ -576,7 +593,7 @@ impl Blockers {
                                 read.current(),
                                 read.saved.decisions.get(),
                                 read.draft.get(),
-                                (read.note.with(Option::is_some), read.own.get()),
+                                (read.note.with(Option::is_some), read.own.get(), read.part.get()),
                                 (read.reviewer.get(), read.priority.get(), read.busy.get(), read.error.get()),
                             )
                         }
@@ -632,6 +649,9 @@ impl Blockers {
             };
             if !open.brief.found.is_empty() {
                 out = out.child(section("What was found", "blocker-found", &open.brief.found));
+            }
+            if let Some(diagram) = &open.brief.diagram {
+                out = out.child(diagram_view(slot, diagram, self.part.get().min(diagram.parts.len().saturating_sub(1))));
             }
             if !open.brief.requirements.is_empty() {
                 out = out.child(section("Requirements it touches", "blocker-requirements", &open.brief.requirements));
@@ -777,4 +797,55 @@ impl Blockers {
         }
         out
     }
+}
+
+/// A brief's diagram: each part with its state mark and value, the links out of
+/// it, and the chosen part's why and code.
+fn diagram_view(slot: Slot, diagram: &decision::Diagram, chosen: usize) -> View {
+    use zgx::theme::tok;
+    let mut out = column().id(slot.id("blocker-diagram")).w_full().gap(4.).child(
+        text("What is behind it  ←→ choose a part")
+            .text_size(crate::theme::TEXT_XS)
+            .text_color(tok::TEXT_TERTIARY)
+            .mt(6.),
+    );
+    for (index, part) in diagram.parts.iter().enumerate() {
+        let mut line = format!("{} {}", part.mark(), part.label);
+        if let Some(value) = &part.value {
+            line.push_str(&format!(" — {value}"));
+        }
+        let mut row_view = column()
+            .id(slot.id(&format!("blocker-part-{index}")))
+            .w_full()
+            .px(6.)
+            .py(3.)
+            .rounded(crate::theme::RADIUS_SM)
+            .border(1.)
+            .border_color(if part.state.as_ref() == "failing" { tok::DANGER } else { tok::BORDER })
+            .child(text(line).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM));
+        for (from, to, label) in &diagram.links {
+            if *from == index && let Some(target) = diagram.parts.get(*to) {
+                let what = label.as_deref().map(|l| format!("{l} ")).unwrap_or_default();
+                row_view = row_view.child(
+                    text(format!("  → {what}{}", target.label))
+                        .text_size(crate::theme::TEXT_XS)
+                        .text_color(tok::TEXT_SECONDARY),
+                );
+            }
+        }
+        if index == chosen {
+            row_view = row_view.bg(tok::SELECTION);
+            for detail in [part.why.as_deref(), part.code.as_deref()].into_iter().flatten() {
+                row_view = row_view.child(
+                    text(detail.to_string())
+                        .id(slot.id(&format!("blocker-part-{index}-detail")))
+                        .w_full()
+                        .text_wrap(true)
+                        .text_size(crate::theme::TEXT_XS),
+                );
+            }
+        }
+        out = out.child(row_view);
+    }
+    out
 }

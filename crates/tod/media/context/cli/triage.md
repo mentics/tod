@@ -7,7 +7,7 @@ its cause, name the first one: what answers or closes it settles the others.
 
 ```
 tod-cli --data-root <DATA_ROOT> triage answer <DECISION_ID> [--option <N>] [--text <TEXT>] --rationale <TEXT>
-tod-cli --data-root <DATA_ROOT> triage escalate <DECISION_ID> --brief <TEXT> [--option <TEXT> (repeatable)] [--recommend <N>]
+tod-cli --data-root <DATA_ROOT> triage escalate <DECISION_ID> --brief <TEXT> [--option <TEXT> (repeatable)] [--recommend <N>] [--diagram <JSON>]
 tod-cli --data-root <DATA_ROOT> triage convert-suggestion <DECISION_ID> --title <TEXT> --body <TEXT> --rationale <TEXT>
 tod-cli --data-root <DATA_ROOT> triage convert-dispute <DECISION_ID> --to <STATE> --reason <TEXT> --obligation <OBLIGATION_ID> (repeatable) [--evidence <KIND>:<ID> (repeatable)]
 tod-cli --data-root <DATA_ROOT> triage settle <DECISION_ID> [--option <N>] [--text <TEXT>] [--rationale <TEXT>]
@@ -24,7 +24,11 @@ tod-cli --data-root <DATA_ROOT> triage lesson <DECISION_ID> --category <CATEGORY
   rewrites an obligation, the count must stay the same. `--recommend` is the
   number (1-based, in the options as the user will see them) of the option you
   recommend; give it whenever you mark one "(recommended)", so the app can measure
-  how often the user simply confirms it.
+  how often the user simply confirms it. `--diagram` draws what is behind the
+  question, as JSON: `{"parts": [{"id", "label", "state", "value"?, "why"?,
+  "code"?}], "links": [{"from", "to", "label"?}]}`. Two to 16 parts; `state` is
+  one of `ok`, `failing`, `changed`, `affected`, `unchanged`; `value` is a real
+  value it holds ("timeout = 30s"); `code` is `path:line`.
 - `convert-suggestion` files the request's point as a suggestion (work for
   later) with a title and a body that stands alone, and closes the request.
 - `convert-dispute` sends the task back to `--to` (before `pr_review`) as a

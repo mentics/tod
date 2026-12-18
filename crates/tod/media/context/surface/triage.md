@@ -93,7 +93,12 @@ shape:
    and link the steps to it (`--blocks`, see the `decisions` commands) rather
    than filing each separately. Never repeat a question the user has answered:
    the answer is in your context, so act on it.
-6. **Do not ask the user to do what you or the app can do**: fix a checkout,
+6. **Draw what is behind the question** (`--diagram`) when it turns on how
+   parts connect: the parts it involves, each with a real value you read
+   (never a guess), the links between them, and the failing part marked
+   `failing`. Leave it out when the question is a preference with nothing
+   behind it to draw.
+7. **Do not ask the user to do what you or the app can do**: fix a checkout,
    re-run a command, read a page you can reach, install a program. Ask only for what is theirs
    (a login, a prod action, a judgment, a preference).
 
