@@ -71,16 +71,56 @@ pub trait Deliver {
     fn deliver(&self, notification: &Notification) -> Result<()>;
 }
 
-/// The operating system's own notification.
+/// The operating system's own notification. On macOS a click opens the task
+/// when `terminal-notifier` is installed (Homebrew); `osascript` otherwise.
 pub struct System;
+
+/// `terminal-notifier` on the `PATH`, else where Homebrew puts it (the daemon
+/// may run with a short `PATH`).
+#[cfg(target_os = "macos")]
+fn terminal_notifier() -> Option<std::path::PathBuf> {
+    let on_path = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>());
+    on_path
+        .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from))
+        .map(|dir| dir.join("terminal-notifier"))
+        .find(|candidate| candidate.is_file())
+}
 
 impl Deliver for System {
     fn deliver(&self, n: &Notification) -> Result<()> {
         #[cfg(target_os = "macos")]
+        if let Some(notifier) = terminal_notifier() {
+            // terminal-notifier can open the task on a click. Its values are
+            // parsed as user defaults, so one starting with `[`, `(`, `{`, `<`,
+            // `"` or `-` is read as something else: a leading backslash keeps
+            // it plain text.
+            let plain = |text: &str| match text.chars().next() {
+                Some('[' | '(' | '{' | '<' | '"' | '-' | '\\') => format!("\\{text}"),
+                _ => text.to_string(),
+            };
+            let mut cmd = std::process::Command::new(&notifier);
+            cmd.arg("-title").arg(plain(&n.title)).arg("-message").arg(plain(&n.body));
+            if let Some(link) = &n.link {
+                cmd.arg("-open").arg(link).arg("-group").arg(link);
+            }
+            if n.sound {
+                cmd.arg("-sound").arg("default");
+            }
+            let out = cmd.output().with_context(|| format!("could not run {} to show a notification", notifier.display()))?;
+            if !out.status.success() {
+                bail!("terminal-notifier could not show the notification: {}", String::from_utf8_lossy(&out.stderr).trim());
+            }
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
         {
+            // Without terminal-notifier there is no click action: the body
+            // names the task instead.
             // The text goes in as arguments, never into the script, so a task's
             // title cannot be read as AppleScript. `display notification` has
-            // no click action: the body names the task instead.
+            // no click action.
             let mut script = vec!["on run argv", "display notification (item 1 of argv) with title (item 2 of argv)"];
             if n.sound {
                 script[1] = "display notification (item 1 of argv) with title (item 2 of argv) sound name \"default\"";
