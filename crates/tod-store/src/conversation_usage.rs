@@ -533,7 +533,7 @@ mod tests {
         assert_eq!(spent.label().as_deref(), Some("39 unpriced turns"));
         assert_eq!(spent.unpriced["gpt-6.2-sol"], UnpricedModel { turns: 37, tokens: 1_200_000 });
         assert_eq!(spent.unpriced[NO_MODEL].turns, 2);
-        assert_eq!(spent.unpriced_lines()[1], "37 turns on gpt-6.2-sol (1.2M tokens) with no known price");
+        assert_eq!(spent.unpriced_lines()[0], "37 turns on gpt-6.2-sol (1.2M tokens) with no known price");
         spent.add_model(Some("opus"), 1, &TokenCounts { input: 1_000_000, ..Default::default() });
         assert_eq!(spent.label().as_deref(), Some("$4.00 + 39 unpriced"));
     }
