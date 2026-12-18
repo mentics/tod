@@ -1,0 +1,98 @@
+//! `tod-cli shepherd` — the Shepherd's state (`tod_store::shepherd`): read it,
+//! turn it on or off, pause and resume it, and steer its tasks. `tod-agentd`
+//! runs it (`tod_core::shepherd`); writes here are the user's, refused in an
+//! agent session.
+
+use crate::Invocation;
+use crate::args::Args;
+use crate::operator::Env;
+use tod_store::interview::{ACTOR_USER, InterviewCommand};
+use tod_store::shepherd::{self as store, Op};
+
+pub(crate) const USAGE: &str = "\
+tod-cli shepherd — the Shepherd, which gets stalled tasks moving again
+
+COMMANDS:
+    status
+    show       <NODE>
+    enable
+    disable
+    pause
+    resume
+    next       <NODE>
+    leave      <NODE>
+    give-back  <NODE>
+
+The Shepherd is off until it is enabled; then the daemon (tod-agentd) runs it
+until it is paused or disabled. `status` lists whether it is on and the tasks
+it holds by group; `show` a task's steps. `next` moves a task Up next to the
+front, `leave` leaves a task to you (the Shepherd never touches it), and
+`give-back` returns it. Every command but `status` and `show` is the user's.
+";
+
+pub fn run(inv: Invocation, env: Env) -> anyhow::Result<String> {
+    let mut rest = inv.rest.clone();
+    if rest.is_empty() || rest.iter().any(|a| a == "-h" || a == "--help") {
+        return Ok(USAGE.trim_end().to_string());
+    }
+    let command = rest.remove(0);
+    let args = Args::parse(&rest)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let node = |args: &Args| -> anyhow::Result<uuid::Uuid> {
+        let Some(raw) = args.positional.first() else {
+            anyhow::bail!("usage: tod-cli shepherd {command} <NODE>");
+        };
+        crate::node::resolve(&inv, raw)
+    };
+    match command.as_str() {
+        "status" => status(&inv),
+        "show" => {
+            let id = node(&args)?;
+            let (task, steps) = inv.client().read(move |conn| Ok((store::task(conn, id)?, store::steps(conn, id)?)))?;
+            if inv.json {
+                return Ok(serde_json::to_string(&serde_json::json!({ "task": task, "steps": steps }))?);
+            }
+            let Some(task) = task else { return Ok(format!("the Shepherd does not hold {id}")) };
+            let mut out = format!("{} · {} · {}\n", task.group, task.why, task.step);
+            for step in steps {
+                out.push_str(&format!("  {} {}\n", step.at, step.text));
+            }
+            Ok(out.trim_end().to_string())
+        }
+        verb => {
+            let op = match verb {
+                "enable" => Op::Enable { on: true, at: now },
+                "disable" => Op::Enable { on: false, at: now },
+                "pause" => Op::Pause { paused: true, at: now },
+                "resume" => Op::Pause { paused: false, at: now },
+                "next" => Op::DoNext { node: node(&args)?, at: now },
+                "leave" => Op::Leave { node: node(&args)?, at: now },
+                "give-back" => Op::GiveBack { node: node(&args)?, at: now },
+                other => anyhow::bail!("unknown command `{other}`\n\n{}", USAGE.trim_end()),
+            };
+            crate::operator::refuse_agent_session("steering the Shepherd", env)?;
+            let client = tod_core::interview::client::InterviewClient::new(&inv.data_root, ACTOR_USER);
+            let result = client.interview(InterviewCommand::Shepherd(op))?;
+            if inv.json {
+                return Ok(serde_json::to_string(&result)?);
+            }
+            Ok(format!("ok {verb}"))
+        }
+    }
+}
+
+fn status(inv: &Invocation) -> anyhow::Result<String> {
+    let (state, tasks) = inv.client().read(|conn| Ok((store::state(conn)?, store::tasks(conn)?)))?;
+    if inv.json {
+        return Ok(serde_json::to_string(&serde_json::json!({ "state": state, "tasks": tasks }))?);
+    }
+    let mut out = match (state.enabled, state.paused) {
+        (false, _) => "Shepherd: off".to_string(),
+        (true, true) => "Shepherd: paused".to_string(),
+        (true, false) => "Shepherd: running".to_string(),
+    };
+    for task in tasks {
+        out.push_str(&format!("\n  {} {} · {}", task.group, task.node_id, task.step));
+    }
+    Ok(out)
+}

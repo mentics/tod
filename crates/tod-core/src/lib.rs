@@ -130,6 +130,7 @@ pub mod runner_menu;
 pub mod direct_store;
 pub mod runner_operator;
 pub mod shepherd_stats;
+pub mod shepherd;
 pub mod shepherd_sessions;
 pub mod egregious;
 pub mod urgent_lessons;

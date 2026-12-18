@@ -1302,6 +1302,9 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     // no schema version, not journaled (`crate::branch_starts`).
     conn.execute_batch(crate::branch_starts::CREATE_TABLE)?;
     crate::branch_starts::ensure_columns(conn)?;
+    // The Shepherd's state: machine-local, no schema version, not journaled
+    // (`crate::shepherd`).
+    conn.execute_batch(crate::shepherd::CREATE_TABLES)?;
     // The user's deferrals of nodes: machine-local, not synced, journaled.
     conn.execute_batch(crate::deferrals::CREATE_TABLE)?;
     conn.execute_batch(&crate::journey_changes::deferrals_triggers_sql())?;

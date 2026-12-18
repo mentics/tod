@@ -665,7 +665,10 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
             Ok(serde_json::json!({ "id": lesson.id }))
         }
         Op::AddShepherdGap { node, text, target, key } => {
-            ensure!(actor == crate::interview::ACTOR_USER, "only the operator records a shepherd gap");
+            ensure!(
+                actor == crate::interview::ACTOR_USER || actor == crate::shepherd::DAEMON_ACTOR,
+                "only the operator or the daemon's Shepherd records a shepherd gap"
+            );
             ensure!(!key.trim().is_empty() && !target.trim().is_empty() && !text.trim().is_empty(),
                 "a shepherd gap needs a stable key, target, and summary");
             let event = format!("shepherd-gap:{node}:{key}");

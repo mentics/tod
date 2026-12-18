@@ -1,0 +1,328 @@
+//! The Shepherd's state (`doc/redesign/supervision.md`, REQ-SHEPHERD-01):
+//! whether it is on, which tasks it holds, the step each is on, and every
+//! step so far. `tod-agentd` runs it (`tod_core::shepherd`); the app and
+//! `tod-cli shepherd` read it and turn it on, pause, resume, and steer it.
+//!
+//! Machine-local, not synced: the daemon on this machine is what shepherds
+//! this machine's runs. Not journaled: what the Shepherd does to a task (a
+//! start, a resume, a request, a lesson) is recorded where it happens, on the
+//! task's Activity and in its own tables, which are.
+
+use anyhow::{Result, bail};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::outline::uuid_blob::{blob_to_uuid_sql, uuid_to_blob};
+
+/// The actor the daemon's Shepherd writes as (`tod_core::shepherd`).
+pub const DAEMON_ACTOR: &str = "shepherd:daemon";
+
+pub const CREATE_TABLES: &str = "
+    CREATE TABLE IF NOT EXISTS shepherd_state (
+        id          INTEGER PRIMARY KEY CHECK (id = 1),
+        enabled     INTEGER NOT NULL DEFAULT 0,
+        paused      INTEGER NOT NULL DEFAULT 0,
+        started_at  INTEGER,
+        updated_at  INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS shepherd_tasks (
+        node_id     BLOB PRIMARY KEY NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        grp         TEXT NOT NULL,
+        why         TEXT NOT NULL DEFAULT '',
+        step        TEXT NOT NULL DEFAULT '',
+        attempts    INTEGER NOT NULL DEFAULT 0,
+        first       INTEGER NOT NULL DEFAULT 0,
+        entered_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS shepherd_steps (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        node_id     BLOB NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        at          INTEGER NOT NULL,
+        text        TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_shepherd_steps_node ON shepherd_steps(node_id, at);
+";
+
+/// The groups of the Shepherd panel, in its order.
+pub const UP_NEXT: &str = "up_next";
+pub const SHEPHERDING: &str = "shepherding";
+pub const MOVING: &str = "moving";
+pub const WAITING_FIX: &str = "waiting_fix";
+pub const HANDED: &str = "handed";
+pub const LEFT: &str = "left";
+pub const FINISHED: &str = "finished";
+pub const GROUPS: [&str; 7] = [SHEPHERDING, UP_NEXT, MOVING, WAITING_FIX, HANDED, LEFT, FINISHED];
+
+/// Whether the Shepherd is on, and paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct State {
+    /// Off until the user turns it on; then on for good, paused or not.
+    pub enabled: bool,
+    pub paused: bool,
+    /// When it was last turned on or resumed (ms).
+    pub started_at: Option<i64>,
+}
+
+impl State {
+    /// It takes and moves tasks now.
+    pub fn running(&self) -> bool {
+        self.enabled && !self.paused
+    }
+}
+
+/// A task the Shepherd holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Task {
+    pub node_id: Uuid,
+    /// One of [`GROUPS`].
+    pub group: String,
+    /// Why it stalled, in words.
+    pub why: String,
+    /// What is happening now, or what happened last.
+    pub step: String,
+    /// How many times the Shepherd got it moving in this hold.
+    pub attempts: i64,
+    /// The user asked for it next.
+    pub first: bool,
+    pub entered_at: i64,
+    pub updated_at: i64,
+}
+
+/// One step the Shepherd took on a task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Step {
+    pub at: i64,
+    pub text: String,
+}
+
+/// A write of the Shepherd's state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    /// Turn it on (running) or off.
+    Enable { on: bool, at: i64 },
+    /// Pause or resume it; refused while it is off.
+    Pause { paused: bool, at: i64 },
+    /// Put a task in a group with what is happening, noted as a step.
+    Put { node: Uuid, group: String, why: Option<String>, step: String, attempts: Option<i64>, at: i64 },
+    /// The user: do this task next.
+    DoNext { node: Uuid, at: i64 },
+    /// The user: leave this task to me.
+    Leave { node: Uuid, at: i64 },
+    /// The user: give it back to the Shepherd.
+    GiveBack { node: Uuid, at: i64 },
+    /// Forget a task (it finished long ago, or left the store).
+    Forget { node: Uuid },
+}
+
+pub fn state(conn: &Connection) -> Result<State> {
+    Ok(conn
+        .query_row("SELECT enabled, paused, started_at FROM shepherd_state WHERE id = 1", [], |row| {
+            Ok(State { enabled: row.get(0)?, paused: row.get(1)?, started_at: row.get(2)? })
+        })
+        .optional()?
+        .unwrap_or_default())
+}
+
+fn task_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
+    Ok(Task {
+        node_id: blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?)?,
+        group: row.get(1)?,
+        why: row.get(2)?,
+        step: row.get(3)?,
+        attempts: row.get(4)?,
+        first: row.get(5)?,
+        entered_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
+const TASK_COLUMNS: &str = "node_id, grp, why, step, attempts, first, entered_at, updated_at";
+
+/// Every task it holds, in the panel's order: by group, then the user's
+/// "next" first, then the longest waiting.
+pub fn tasks(conn: &Connection) -> Result<Vec<Task>> {
+    let mut stmt = conn.prepare(&format!("SELECT {TASK_COLUMNS} FROM shepherd_tasks"))?;
+    let mut out: Vec<Task> = stmt.query_map([], task_of)?.collect::<rusqlite::Result<_>>()?;
+    let rank = |g: &str| GROUPS.iter().position(|x| *x == g).unwrap_or(GROUPS.len());
+    out.sort_by_key(|t| (rank(&t.group), !t.first, t.entered_at));
+    Ok(out)
+}
+
+pub fn task(conn: &Connection, node: Uuid) -> Result<Option<Task>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {TASK_COLUMNS} FROM shepherd_tasks WHERE node_id = ?1"),
+            params![uuid_to_blob(node)],
+            task_of,
+        )
+        .optional()?)
+}
+
+/// The task's steps, oldest first.
+pub fn steps(conn: &Connection, node: Uuid) -> Result<Vec<Step>> {
+    let mut stmt = conn.prepare("SELECT at, text FROM shepherd_steps WHERE node_id = ?1 ORDER BY at, id")?;
+    Ok(stmt
+        .query_map(params![uuid_to_blob(node)], |row| Ok(Step { at: row.get(0)?, text: row.get(1)? }))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn step(conn: &Connection, node: Uuid, at: i64, text: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO shepherd_steps (node_id, at, text) VALUES (?1, ?2, ?3)",
+        params![uuid_to_blob(node), at, text],
+    )?;
+    Ok(())
+}
+
+fn set_group(conn: &Connection, node: Uuid, group: &str, text: &str, at: i64) -> Result<()> {
+    if task(conn, node)?.is_none() {
+        bail!("the Shepherd does not hold task {node}");
+    }
+    conn.execute(
+        "UPDATE shepherd_tasks SET grp = ?2, step = ?3, first = 0, updated_at = ?4 WHERE node_id = ?1",
+        params![uuid_to_blob(node), group, text, at],
+    )?;
+    step(conn, node, at, text)
+}
+
+/// Apply `op`. Returns what it did, as JSON for `tod-cli`.
+pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
+    match op {
+        Op::Enable { on, at } => {
+            conn.execute(
+                "INSERT INTO shepherd_state (id, enabled, paused, started_at, updated_at) VALUES (1, ?1, 0, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET enabled = ?1, paused = 0, started_at = ?2, updated_at = ?3",
+                params![on, on.then_some(*at), at],
+            )?;
+        }
+        Op::Pause { paused, at } => {
+            if !state(conn)?.enabled {
+                bail!("the Shepherd is off: turn it on first (`tod-cli shepherd enable`, or Settings › Shepherding)");
+            }
+            conn.execute(
+                "UPDATE shepherd_state SET paused = ?1, started_at = CASE WHEN ?1 THEN started_at ELSE ?2 END,
+                 updated_at = ?2 WHERE id = 1",
+                params![paused, at],
+            )?;
+        }
+        Op::Put { node, group, why, step: text, attempts, at } => {
+            if !GROUPS.contains(&group.as_str()) {
+                bail!("unknown Shepherd group {group}");
+            }
+            let held = task(conn, *node)?;
+            // A task the user left stays theirs until they give it back.
+            if held.as_ref().is_some_and(|t| t.group == LEFT) && group != LEFT {
+                bail!("task {node} is left to the user");
+            }
+            conn.execute(
+                "INSERT INTO shepherd_tasks (node_id, grp, why, step, attempts, first, entered_at, updated_at)
+                 VALUES (?1, ?2, COALESCE(?3, ''), ?4, COALESCE(?5, 0), 0, ?6, ?6)
+                 ON CONFLICT(node_id) DO UPDATE SET grp = ?2, why = COALESCE(?3, why), step = ?4,
+                 attempts = COALESCE(?5, attempts), updated_at = ?6,
+                 entered_at = CASE WHEN grp IN ('finished', 'handed') AND ?2 = 'up_next' THEN ?6 ELSE entered_at END",
+                params![uuid_to_blob(*node), group, why, text, attempts, at],
+            )?;
+            step(conn, *node, *at, text)?;
+        }
+        Op::DoNext { node, at } => {
+            let Some(held) = task(conn, *node)? else { bail!("the Shepherd does not hold task {node}") };
+            if held.group != UP_NEXT {
+                bail!("only a task Up next can be done next (this one is {})", held.group);
+            }
+            conn.execute(
+                "UPDATE shepherd_tasks SET first = 1, updated_at = ?2 WHERE node_id = ?1",
+                params![uuid_to_blob(*node), at],
+            )?;
+            step(conn, *node, *at, "You asked for it next")?;
+        }
+        Op::Leave { node, at } => {
+            if task(conn, *node)?.is_none() {
+                conn.execute(
+                    "INSERT INTO shepherd_tasks (node_id, grp, entered_at, updated_at) VALUES (?1, 'left', ?2, ?2)",
+                    params![uuid_to_blob(*node), at],
+                )?;
+                step(conn, *node, *at, "Left to you")?;
+            } else {
+                set_group(conn, *node, LEFT, "Left to you", *at)?;
+            }
+        }
+        Op::GiveBack { node, at } => {
+            let Some(held) = task(conn, *node)? else { bail!("the Shepherd does not hold task {node}") };
+            if held.group != LEFT {
+                bail!("task {node} is not left to you");
+            }
+            conn.execute(
+                "UPDATE shepherd_tasks SET grp = 'up_next', step = 'Given back', attempts = 0, entered_at = ?2,
+                 updated_at = ?2 WHERE node_id = ?1",
+                params![uuid_to_blob(*node), at],
+            )?;
+            step(conn, *node, *at, "Given back")?;
+        }
+        Op::Forget { node } => {
+            conn.execute("DELETE FROM shepherd_steps WHERE node_id = ?1", params![uuid_to_blob(*node)])?;
+            conn.execute("DELETE FROM shepherd_tasks WHERE node_id = ?1", params![uuid_to_blob(*node)])?;
+        }
+    }
+    Ok(serde_json::json!({ "state": state(conn)?, "tasks": tasks(conn)?.len() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conn() -> (Connection, Uuid, Uuid) {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE nodes (id BLOB PRIMARY KEY);").unwrap();
+        conn.execute_batch(CREATE_TABLES).unwrap();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        for id in [a, b] {
+            conn.execute("INSERT INTO nodes (id) VALUES (?1)", params![uuid_to_blob(id)]).unwrap();
+        }
+        (conn, a, b)
+    }
+
+    fn put(conn: &Connection, node: Uuid, group: &str, at: i64) -> Result<serde_json::Value> {
+        apply(conn, &Op::Put { node, group: group.into(), why: None, step: group.into(), attempts: None, at })
+    }
+
+    #[test]
+    fn it_is_off_until_turned_on_and_pauses_only_when_on() {
+        let (conn, ..) = conn();
+        assert!(!state(&conn).unwrap().enabled);
+        assert!(apply(&conn, &Op::Pause { paused: true, at: 1 }).is_err());
+        apply(&conn, &Op::Enable { on: true, at: 2 }).unwrap();
+        assert!(state(&conn).unwrap().running());
+        apply(&conn, &Op::Pause { paused: true, at: 3 }).unwrap();
+        let s = state(&conn).unwrap();
+        assert!(s.enabled && s.paused && !s.running());
+        apply(&conn, &Op::Pause { paused: false, at: 4 }).unwrap();
+        assert_eq!(state(&conn).unwrap().started_at, Some(4));
+    }
+
+    #[test]
+    fn tasks_are_in_the_panels_order_and_next_comes_first() {
+        let (conn, a, b) = conn();
+        put(&conn, a, UP_NEXT, 1).unwrap();
+        put(&conn, b, UP_NEXT, 2).unwrap();
+        assert_eq!(tasks(&conn).unwrap()[0].node_id, a);
+        apply(&conn, &Op::DoNext { node: b, at: 3 }).unwrap();
+        assert_eq!(tasks(&conn).unwrap()[0].node_id, b);
+        put(&conn, a, SHEPHERDING, 4).unwrap();
+        assert_eq!(tasks(&conn).unwrap()[0].node_id, a, "being shepherded comes first");
+        assert_eq!(steps(&conn, a).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_task_left_to_the_user_stays_theirs_until_given_back() {
+        let (conn, a, _) = conn();
+        put(&conn, a, UP_NEXT, 1).unwrap();
+        apply(&conn, &Op::Leave { node: a, at: 2 }).unwrap();
+        assert!(put(&conn, a, SHEPHERDING, 3).is_err());
+        apply(&conn, &Op::GiveBack { node: a, at: 4 }).unwrap();
+        assert_eq!(task(&conn, a).unwrap().unwrap().group, UP_NEXT);
+        assert!(apply(&conn, &Op::GiveBack { node: a, at: 5 }).is_err());
+    }
+}

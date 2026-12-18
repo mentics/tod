@@ -74,6 +74,7 @@ pub mod patterns;
 pub mod improvement_changes;
 pub mod improvement_cases;
 pub mod replay_guard;
+pub mod shepherd;
 pub mod shepherd_sessions;
 pub mod egregious;
 pub mod urgent_lessons;

@@ -325,6 +325,9 @@ pub enum InterviewCommand {
     /// A write of the improvement lessons (`crate::lessons`): the user's own
     /// words, declining one, marking some applied.
     Lessons(crate::lessons::Op),
+    /// A write of the Shepherd's state (`crate::shepherd`): on, off, paused,
+    /// the tasks it holds and the user's steering.
+    Shepherd(crate::shepherd::Op),
     /// Record an open code review finding on a node (`crate::review`).
     AddReviewFinding {
         node_id: Uuid,
@@ -1136,6 +1139,7 @@ pub fn execute(
         InterviewCommand::Incident(op) => crate::incidents::run_op(conn, op),
         InterviewCommand::Triage(op) => crate::triage::run_op(conn, actor, op),
         InterviewCommand::Lessons(op) => crate::lessons::run_op(conn, actor, op),
+        InterviewCommand::Shepherd(op) => crate::shepherd::apply(conn, op),
         InterviewCommand::BlockNode { node_id, on, reason } => {
             let block = crate::node_blocks::block(conn, actor, *node_id, *on, reason)?;
             Ok(json!({ "id": block.id.to_string(), "node": node_id.to_string(), "on": on.to_string() }))
