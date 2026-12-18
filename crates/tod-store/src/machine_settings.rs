@@ -5,7 +5,8 @@
 //!
 //! Machine-local: not synced, with no schema version, and not journaled (no
 //! `journey_changes` trigger) because they arrange this machine's windows and
-//! alerts and name no node. Only the user writes them; an agent session is
+//! alerts and name no node (the delivered log names events by key, only so this
+//! machine never tells the user the same thing twice). Only the user writes them; an agent session is
 //! refused.
 //!
 //! A data root used before these lived in `tod.db` has them in
@@ -41,6 +42,20 @@ pub const CREATE_TABLES: &str = "
         primary_key INTEGER NOT NULL,
         alt         INTEGER NOT NULL,
         shift       INTEGER NOT NULL
+    );
+    -- What `tod-agentd` has already told the user, one row per event, so a
+    -- restart never repeats it. `outcome` is `delivered` or `baseline` (true
+    -- when delivery of that kind was first looked at: not told, so turning a
+    -- kind on does not announce everything that already holds).
+    CREATE TABLE IF NOT EXISTS notification_delivered (
+        event_key   TEXT PRIMARY KEY NOT NULL,
+        kind        TEXT NOT NULL,
+        outcome     TEXT NOT NULL CHECK (outcome IN ('delivered', 'baseline')),
+        at          INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS notification_baselines (
+        kind        TEXT PRIMARY KEY NOT NULL,
+        at          INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS machine_settings_imported (
         name        TEXT PRIMARY KEY NOT NULL,
@@ -170,6 +185,10 @@ pub enum Op {
     ImportNotifications { prefs: Option<Notifications>, at: i64 },
     /// As `ImportNotifications`, for `zgx-command-keys.json`.
     ImportCommandKeys { keys: Option<CommandKeys>, at: i64 },
+    /// The daemon's own record (not the user's choice): these events were
+    /// told (`delivered`) or only noted (`baseline`), once each. A kind's
+    /// baseline is recorded with its first batch.
+    RecordDelivered { kind: String, keys: Vec<String>, outcome: String, baseline: bool, at: i64 },
 }
 
 pub const IMPORT_NOTIFICATIONS: &str = "notifications";
@@ -211,6 +230,20 @@ pub fn notifications(conn: &Connection) -> Result<Notifications> {
         out = Notifications { kinds: out.kinds, only_when_away, sound, badge, group_secs, quiet, quiet_from, quiet_to };
     }
     Ok(out)
+}
+
+/// The events already told or noted.
+pub fn delivered_keys(conn: &Connection) -> Result<std::collections::BTreeSet<String>> {
+    let mut stmt = conn.prepare("SELECT event_key FROM notification_delivered")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Kinds whose baseline was taken.
+pub fn baselined_kinds(conn: &Connection) -> Result<std::collections::BTreeSet<String>> {
+    let mut stmt = conn.prepare("SELECT kind FROM notification_baselines")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn command_keys(conn: &Connection) -> Result<CommandKeys> {
@@ -270,6 +303,20 @@ fn mark_imported(conn: &Connection, name: &str, at: i64) -> Result<()> {
 
 /// Apply `op` as `actor`. These are the user's: an agent session cannot change them.
 pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Value> {
+    if let Op::RecordDelivered { kind, keys, outcome, baseline, at } = op {
+        ensure!(KINDS.iter().any(|k| k.key == kind), "{kind} is not a kind of event");
+        ensure!(outcome == "delivered" || outcome == "baseline", "{outcome} is not a delivery outcome");
+        for key in keys {
+            conn.execute(
+                "INSERT OR IGNORE INTO notification_delivered (event_key, kind, outcome, at) VALUES (?1, ?2, ?3, ?4)",
+                params![key, kind, outcome, at],
+            )?;
+        }
+        if *baseline {
+            conn.execute("INSERT OR IGNORE INTO notification_baselines (kind, at) VALUES (?1, ?2)", params![kind, at])?;
+        }
+        return Ok(serde_json::Value::Null);
+    }
     if crate::conversation::actor_conversation(actor).is_some()
         || crate::conversation::agent_actor_conversation(actor).is_some()
     {
@@ -290,6 +337,7 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                 write_command_keys(conn, keys)?;
             }
         }
+        Op::RecordDelivered { .. } => unreachable!("handled above"),
     }
     Ok(serde_json::Value::Null)
 }

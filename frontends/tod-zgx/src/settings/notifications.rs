@@ -2,8 +2,11 @@
 //!
 //! These are the choices only. The model and its storage are
 //! `tod_store::machine_settings` (machine-local tables in `tod.db`), where
-//! `tod-agentd` can read them when it delivers notifications; tod has no
-//! desktop or in-window delivery yet, so nothing reads them until it is built.
+//! `tod-agentd` reads them and delivers the desktop ones as system
+//! notifications (`tod_core::notifications`, macOS only; elsewhere the daemon
+//! logs an error saying so). "In tod" has no in-window delivery yet, and
+//! "Only when tod isn’t in front" is not honored (the daemon cannot see the
+//! app’s focus).
 //! Turning a kind off never hides the work in any case. A data root that kept
 //! them in `zgx-notifications.json` has that file taken in once, on first open;
 //! the file is left in place and not read again.
@@ -110,7 +113,7 @@ const HOURS: &[(&str, &str)] = &[
 pub static SECTIONS: &[Section<P>] = &[
     Section {
         title: "Tell me when",
-        note: "In tod shows a short message in the window. Desktop also reaches you in other apps.",
+        note: "Desktop is a system notification from tod’s background service (macOS). In tod, a message in the window, is not built yet.",
         advanced: false,
         items: &[
             kind_item!("decision", "A decision needs me", "A task can’t go on without your answer."),
