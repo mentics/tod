@@ -70,11 +70,11 @@ tod's draft phase decides this, not either panel, so every view agrees: once not
 
 **Acceptance** — Start with three stalled tasks and watch each go from Up next to Being shepherded to its result without touching the panel. At any moment, name what each shepherd is doing.
 
-**Built** — `tod-agentd` runs the Shepherd (`tod_core::shepherd`), off until the user turns it on (the panel's **P**, Settings › Shepherding, or `tod-cli shepherd enable`); then it stays on until paused or turned off. Its state, the tasks it holds and each step are in `tod.db`, machine-local (`tod_store::shepherd`), readable and steerable with `tod-cli shepherd`. No model runs: it starts a task never started and resumes a failed or stopped one through the runner menu's own actions, one try per hold. A task that stalls again, a spent budget, or a refused action is handed to the user as one request (Resolve blockers) and one self-improvement lesson (`lessons`, source `shepherd`); it never changes tod's code itself. Answering the request gives the task back or leaves it to the user.
+**Built** — `tod-agentd` runs the Shepherd (`tod_core::shepherd`), off until the user turns it on (the panel's **P**, Settings › Shepherding, or `tod-cli shepherd enable`); then it stays on until paused or turned off. Its state, the tasks it holds and each step are in `tod.db`, machine-local (`tod_store::shepherd`), readable and steerable with `tod-cli shepherd`. No model runs to decide: it starts a task never started and resumes a failed or stopped one through the runner menu's own actions, one try per hold. A task that stalls again, a spent budget, or a refused action is handed to the user as one request (Resolve blockers) and one self-improvement lesson (`lessons`, source `shepherd`); it never changes tod's code itself. Answering the request gives the task back or leaves it to the user.
 
 It moves at most **Tasks at once** (default 3) and hands over a task that spent more than **Set aside a task over** in the last day (default $40); both are in Settings › Shepherding and `tod-cli shepherd limits`. A handed-over task can **Wait for a fix to tod**: it comes back Up next once one of its lessons is applied, and to the user if they are all declined. The panel shows the run's totals (tasks moved, spend) and **Fixes to tod**: each cause, where its fix stands, and the tasks it holds. ⌘Z undoes the user's actions in the panel.
 
-Not built yet: a model session to diagnose a task before handing it over.
+A task that stalls again after the Shepherd moved it is diagnosed before it is handed over: the daemon owes a diagnosis and starts the task's run, whose first step is one read-only session (`ProtocolKind::Diagnose`, lifecycle config key `diagnosis`) that records the cause and a suggestion with `tod-cli shepherd diagnosis`; the run then ends. The request and the lesson carry it. A session that records nothing, or takes over 30 minutes, does not hold the hand-over up. The diagnosis runs only where the task's run can see the Shepherd's machine-local state: a task run in a cloud sandbox is handed over without one.
 
 **Open** — The skill covers every unfinished task in its scope, not only stalled ones, so it can catch a task before it stalls. The panel starts from stalled tasks.
 
@@ -92,7 +92,7 @@ A queue on the left, one brief on the right. In a narrow slot the queue moves to
 
 A priority is one of the repository's priority labels: one that names "priority", or `P0` to `P4`. Marking ready opens the pull request, asks the reviewer and sets the label, and notes it in Activity. Sending back is the user's own move to implementation (`active`), with the note as its reason.
 
-- An agent writes each brief when the task arrives. The user can act before it is finished.
+- The brief is built from what is stored, so it is there when the task arrives. Its diagram is triage's, drawn when it escalates the request; a draft's "what changed" is the pull request agent's, written once per head when only marking it ready is left.
 - If an agent may be able to clear the blocker, it tries first. The task shows under **An agent is trying first** and reaches the user only if that fails. These are the requests [triage](../lifecycle/triage.md) is still handling (decision status `triage`).
 - A draft appears as **Look it over** in the inspector and in conversations, which opens its brief. Any other decision can be answered wherever it appears.
 - **Discuss** opens the conversation on the task.
@@ -100,7 +100,7 @@ A priority is one of the repository's priority labels: one that names "priority"
 
 **Built** — The brief is built from what is stored, with no model (`tod_core::blocker_brief`): the question (triage's brief when it escalated), what each option changes and the one recommended, who asked, what was found (the evidence cited), and the task's requirements. A draft's brief says why it is ready and what still argues against it. Free-text answers, **An agent is trying first**, skips (undoable with ⌘Z), and the draft actions are built.
 
-Not built yet: the diagrams, a draft's "what changed", and the brief session that would write them.
+A request's diagram (`decisions.brief_diagram`) shows each part with a real value and its state, the failing part marked; ←→ chooses a part to see why it matters and its code. A draft shows what changed (`draft_briefs`, `tod-cli pr brief`), then the warnings, then its diagram of changed, affected and unchanged parts, then why it is ready, and says when the draft has commits the brief does not cover.
 
 An answer reaches the agent as soon as it is given, so it cannot be undone. **Correct it**, on an answered decision, takes what the agent should know now; it is recorded as a later answer on the same request, and the agent reads it with the option first picked.
 

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 159;
+pub const CURRENT_USER_VERSION: i32 = 160;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1248,6 +1248,12 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         crate::brief_diagram::ensure_column(conn)?;
         conn.pragma_update(None, "user_version", 159)?;
     }
+    if version < 160 {
+        // A draft's brief (`crate::draft_briefs`): synced, journaled.
+        conn.execute_batch(crate::draft_briefs::CREATE_TABLE)?;
+        conn.execute_batch(&crate::journey_changes::draft_briefs_triggers_sql())?;
+        conn.pragma_update(None, "user_version", 160)?;
+    }
     // Other branches (the task panel) numbered their own steps 66–67 at the
     // same time as 66–70 above, so a store may be past a version without
     // having these. Every one is idempotent: make sure of them all.
@@ -1370,6 +1376,8 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     // Idempotent, so a store that skipped 125 still has it.
     conn.execute_batch(crate::node_blocks::CREATE_TABLE)?;
     conn.execute_batch(&crate::journey_changes::node_blocks_triggers_sql())?;
+    conn.execute_batch(crate::draft_briefs::CREATE_TABLE)?;
+    conn.execute_batch(&crate::journey_changes::draft_briefs_triggers_sql())?;
     // Idempotent, so a store that skipped 112 still has them.
     crate::decisions::ensure_triage(conn)?;
     crate::decisions::ensure_cause(conn)?;

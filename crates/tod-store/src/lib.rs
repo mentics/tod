@@ -24,6 +24,7 @@ pub mod quota_stops;
 pub mod incidents;
 pub mod brief_diagram;
 pub mod decisions;
+pub mod draft_briefs;
 pub mod failure_signature;
 pub mod done_close;
 pub mod environment;

@@ -282,6 +282,9 @@ pub enum InterviewCommand {
     /// Record that a node is blocked on another (`tod-cli lifecycle block`,
     /// `crate::node_blocks::block`). Any actor but an evaluator may.
     BlockNode { node_id: Uuid, on: Uuid, reason: String },
+    /// What changed in the node's draft at `head` (`crate::draft_briefs`):
+    /// the PR agent's, once only a person is left.
+    DraftBrief { node_id: Uuid, head: String, summary: String, diagram: Option<crate::brief_diagram::Diagram> },
     RequireRelease { node_id: Uuid, on: Uuid, reason: String },
     SyncLinearPrerequisites {
         node_id: Uuid,
@@ -1140,6 +1143,10 @@ pub fn execute(
         InterviewCommand::Triage(op) => crate::triage::run_op(conn, actor, op),
         InterviewCommand::Lessons(op) => crate::lessons::run_op(conn, actor, op),
         InterviewCommand::Shepherd(op) => crate::shepherd::run_op(conn, actor, op),
+        InterviewCommand::DraftBrief { node_id, head, summary, diagram } => {
+            let brief = crate::draft_briefs::record(conn, actor, *node_id, head, summary, diagram.as_ref())?;
+            Ok(json!({ "id": brief.id.to_string(), "head": brief.head }))
+        }
         InterviewCommand::BlockNode { node_id, on, reason } => {
             let block = crate::node_blocks::block(conn, actor, *node_id, *on, reason)?;
             Ok(json!({ "id": block.id.to_string(), "node": node_id.to_string(), "on": on.to_string() }))

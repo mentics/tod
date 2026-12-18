@@ -146,6 +146,7 @@ pub const SYNCED_TABLES: &[&str] = &[
     "node_guidance_runs",
     "node_suggestions",
     "node_blocks",
+    "draft_briefs",
     "node_quick_fixes",
     "improvement_patterns",
     "improvement_review_runs",

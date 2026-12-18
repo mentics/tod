@@ -147,27 +147,7 @@ impl Backend {
                         triaged: brief.triaged,
                         found: brief.found.into_iter().map(Into::into).collect(),
                         requirements: brief.requirements.into_iter().map(Into::into).collect(),
-                        diagram: brief.diagram.map(|diagram| {
-                            let at = |id: &str| diagram.parts.iter().position(|p| p.id == id);
-                            crate::collection::decision::Diagram {
-                                links: diagram
-                                    .links
-                                    .iter()
-                                    .filter_map(|l| Some((at(&l.from)?, at(&l.to)?, l.label.clone().map(Into::into))))
-                                    .collect(),
-                                parts: diagram
-                                    .parts
-                                    .into_iter()
-                                    .map(|p| crate::collection::decision::Part {
-                                        label: p.label.into(),
-                                        value: p.value.map(Into::into),
-                                        state: p.state.into(),
-                                        why: p.why.map(Into::into),
-                                        code: p.code.map(Into::into),
-                                    })
-                                    .collect(),
-                            }
-                        }),
+                        diagram: brief.diagram.as_ref().map(Into::into),
                     },
                     id: decision.id.to_string().into(),
                     item: decision.node_id.to_string().into(),

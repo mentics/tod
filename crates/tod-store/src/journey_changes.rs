@@ -491,6 +491,11 @@ pub fn suggestions_triggers_sql() -> String {
     simple_id_triggers("node_suggestions")
 }
 
+/// Triggers for `draft_briefs` (`crate::draft_briefs`): rows only inserted.
+pub fn draft_briefs_triggers_sql() -> String {
+    simple_id_triggers("draft_briefs")
+}
+
 /// Triggers for `node_blocks` (`crate::node_blocks`): rows updated in place
 /// (cleared).
 pub fn node_blocks_triggers_sql() -> String {

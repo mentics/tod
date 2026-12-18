@@ -2155,6 +2155,12 @@ impl Panels {
         }
         assert!(view.find(&id("draft-reviewer")).is_some(), "the draft's reviewer is shown");
         assert!(view.find(&id("draft-why")).is_some(), "the brief says why the draft is ready");
+        assert!(view.find(&id("draft-changed")).is_some(), "the draft's brief says what changed");
+        assert!(view.find(&id("draft-changed-stale")).is_some(), "and that the draft moved past it");
+        assert!(view.find(&id("blocker-part-0-detail")).is_some(), "the draft's diagram is drawn");
+        press(ui, Key::ArrowRight);
+        assert!(view.find(&id("blocker-part-1")).is_some() && view.find(&id("blocker-part-0-detail")).is_none(), "→ chooses its next part");
+        press(ui, Key::ArrowLeft);
         assert_eq!(panel.draft_choice().0.as_deref(), Some("reviewer"), "the first reviewer is chosen");
         press(ui, Key::Character("p".into()));
         assert_eq!(panel.draft_choice().1.as_deref(), Some("P1"), "P chooses a priority");

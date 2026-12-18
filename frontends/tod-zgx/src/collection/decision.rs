@@ -61,6 +61,30 @@ pub struct Part {
     pub code: Option<Arc<str>>,
 }
 
+impl From<&tod_core::draft_handoff::BriefDiagram> for Diagram {
+    fn from(diagram: &tod_core::draft_handoff::BriefDiagram) -> Self {
+        let at = |id: &str| diagram.parts.iter().position(|p| p.id == id);
+        Diagram {
+            links: diagram
+                .links
+                .iter()
+                .filter_map(|l| Some((at(&l.from)?, at(&l.to)?, l.label.as_deref().map(Into::into))))
+                .collect(),
+            parts: diagram
+                .parts
+                .iter()
+                .map(|p| Part {
+                    label: p.label.as_str().into(),
+                    value: p.value.as_deref().map(Into::into),
+                    state: p.state.as_str().into(),
+                    why: p.why.as_deref().map(Into::into),
+                    code: p.code.as_deref().map(Into::into),
+                })
+                .collect(),
+        }
+    }
+}
+
 impl Part {
     /// The state's mark: a shape of its own, so colour is never the only signal.
     pub fn mark(&self) -> &'static str {

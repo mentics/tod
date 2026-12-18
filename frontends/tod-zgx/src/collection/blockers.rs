@@ -451,11 +451,15 @@ impl Blockers {
             Key::ArrowDown => self.step(1),
             Key::ArrowUp => self.step(-1),
             Key::ArrowLeft | Key::ArrowRight => {
-                let parts = self
-                    .current()
-                    .and_then(|item| open_decision(&self.saved, &item.id))
-                    .and_then(|d| d.brief.diagram)
-                    .map_or(0, |d| d.parts.len());
+                let parts = if on_draft {
+                    self.draft.get().and_then(|(_, read)| read).and_then(Result::ok).and_then(|d| d.brief).and_then(|b| b.diagram)
+                        .map_or(0, |d| d.parts.len())
+                } else {
+                    self.current()
+                        .and_then(|item| open_decision(&self.saved, &item.id))
+                        .and_then(|d| d.brief.diagram)
+                        .map_or(0, |d| d.parts.len())
+                };
                 if parts == 0 {
                     return false;
                 }
@@ -745,10 +749,36 @@ impl Blockers {
                     },
                 );
                 let priority = self.priority.get().unwrap_or_else(|| "none".into());
-                out = out.child(small(draft.why_ready.clone()).id(slot.id("draft-why")));
+                // What changed, then the warnings, then the diagram, then why it is ready.
+                match &draft.brief {
+                    Some(brief) => {
+                        out = out
+                            .child(text("What changed").text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY))
+                            .child(small(brief.summary.clone()).id(slot.id("draft-changed")));
+                        if draft.brief_stale {
+                            out = out.child(
+                                small("⚠ The draft has commits since this was written.".into())
+                                    .id(slot.id("draft-changed-stale"))
+                                    .text_color(tok::WARNING),
+                            );
+                        }
+                    }
+                    None => {
+                        out = out.child(
+                            small("The pull request agent has not said what changed yet.".into())
+                                .text_color(tok::TEXT_SECONDARY),
+                        );
+                    }
+                }
                 for warning in &draft.warnings {
                     out = out.child(small(format!("⚠ {warning}")).text_color(tok::WARNING));
                 }
+                if let Some(diagram) = draft.brief.as_ref().and_then(|b| b.diagram.as_ref()) {
+                    let diagram = decision::Diagram::from(diagram);
+                    let chosen = self.part.get().min(diagram.parts.len().saturating_sub(1));
+                    out = out.child(diagram_view(slot, &diagram, chosen));
+                }
+                out = out.child(small(draft.why_ready.clone()).id(slot.id("draft-why")));
                 out = out
                     .child(small(draft.url.clone()).text_color(tok::TEXT_SECONDARY))
                     .child(small(format!("Reviewer: {reviewer}   R")).id(slot.id("draft-reviewer")))

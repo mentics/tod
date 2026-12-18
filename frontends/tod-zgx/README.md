@@ -95,9 +95,11 @@ the user's own words. Requests triage still handles show under **An agent is
 trying first**. The brief (`tod_core::blocker_brief`, no model) shows who asked,
 what each option changes and the one recommended, what was found and the
 requirements; a draft's says why it is ready and any warnings. ⌘Z undoes a skip.
-Not built yet: choosing the source collection in the title bar (the one saved
-collection is used), diagrams, a draft's "what changed", and undoing an answer
-(it has reached the agent).
+A request's diagram (triage's) and a draft's "what changed" with its diagram
+(the pull request agent's) are shown; ←→ chooses a part. An answer can't be
+undone (it has reached the agent); **Correct it** sends the agent what it
+should know now. Not built yet: choosing the source collection in the title
+bar (the one saved collection is used).
 
 **Shell extras.** A new views file gets the **Resolve blockers** and
 **Shepherding** starter views, each with an inspector following the panel; a

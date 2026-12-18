@@ -20,6 +20,10 @@ pub struct Reviewer {
     pub label: String,
 }
 
+/// The brief's types, for frontends that reach the store only through here.
+pub use tod_store::brief_diagram::{Diagram as BriefDiagram, Part as BriefPart};
+pub use tod_store::draft_briefs::DraftBrief;
+
 /// A task's open draft, as the user decides on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Draft {
@@ -34,6 +38,10 @@ pub struct Draft {
     pub why_ready: String,
     /// Anything that still argues against marking it ready.
     pub warnings: Vec<String>,
+    /// What changed, as the PR agent wrote it (`tod_store::draft_briefs`).
+    pub brief: Option<tod_store::draft_briefs::DraftBrief>,
+    /// The draft's head has moved past the brief.
+    pub brief_stale: bool,
 }
 
 /// Why the draft is ready, and what still argues against it.
@@ -111,6 +119,9 @@ pub fn read(root: &Path, fleet: &FleetStore, node: Uuid) -> Result<Draft, String
         None => crate::pr_actions::refresh_labels(root, &pr)?,
     };
     reviewers.sort_by_key(|r| !r.suggested);
+    let brief = fleet
+        .read(|conn| tod_store::draft_briefs::latest(conn, node))
+        .map_err(|error| format!("reading the draft's brief: {error}"))?;
     Ok(Draft {
         url: pr.url.clone(),
         reviewers: reviewers
@@ -127,6 +138,11 @@ pub fn read(root: &Path, fleet: &FleetStore, node: Uuid) -> Result<Draft, String
         priority: facts.labels.iter().find(|l| is_priority(l)).cloned(),
         why_ready: readiness(&facts).0,
         warnings: readiness(&facts).1,
+        brief_stale: match (&brief, &facts.head) {
+            (Some(brief), Some(head)) => !tod_store::draft_briefs::covers(brief, head),
+            _ => false,
+        },
+        brief,
     })
 }
 

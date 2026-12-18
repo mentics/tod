@@ -34,6 +34,8 @@ pub struct PrFacts {
     pub outstanding: Vec<String>,
     /// Release prerequisites that keep this PR from human review.
     pub dependency_hold: Option<String>,
+    /// The pull request's head commit, when GitHub gave it.
+    pub head: Option<String>,
 }
 
 impl PrFacts {
@@ -203,6 +205,7 @@ fn facts_with_head(
         requested_reviewers: assessment.requested_reviewers.clone(),
         outstanding: Vec::new(),
         dependency_hold: None,
+        head: snapshot.status.head_sha.clone(),
     }, snapshot.status.head_sha.clone()))
 }
 

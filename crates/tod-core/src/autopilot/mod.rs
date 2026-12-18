@@ -28,6 +28,7 @@ pub(crate) mod github_wait;
 pub use github_wait::record_ci_request_wait;
 pub mod api_work;
 mod attribution;
+mod draft_brief;
 mod process_review;
 mod quick_fix;
 mod triage;
@@ -2240,6 +2241,14 @@ impl Autopilot {
         // it) is never a stopped run: the node waits on that step, after the
         // babysitter has looked once more for work the agent owes (the gate's
         // checks can take long enough for the base to move or conflict).
+        // The person who marks it ready is told what changed, once per head.
+        if !gate.clear()
+            && from == "pr_draft"
+            && gate.failing().all(|c| github_wait::is_person_step(&c.criterion))
+            && let Some(outcome) = self.draft_brief_step(fleet, agent, hook)?
+        {
+            return Ok(Some(outcome));
+        }
         if !gate.clear()
             && from == "pr_draft"
             && gate.failing().all(|c| github_wait::is_person_step(&c.criterion))
