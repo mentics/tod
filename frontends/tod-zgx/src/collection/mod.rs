@@ -1500,10 +1500,10 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact
             .id(slot.id(&format!("decision-{id}-card-1")))
             .focusable(true)
             .w_full()
-            .gap(if compact { 8. } else { 4. })
-            .p(if compact { 12. } else { 8. })
-            .rounded(if compact { crate::theme::RADIUS_LG } else { crate::theme::RADIUS_SM })
-            .border(if compact { 1. } else { 0. })
+            .gap(8.)
+            .p(12.)
+            .rounded(crate::theme::RADIUS_LG)
+            .border(1.)
             .border_color(tok::BORDER_STRONG)
             .bg(tok::SURFACE_RAISED);
         if compact {
@@ -1521,8 +1521,8 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact
                 .id(slot.id(&format!("decision-{id}-question")))
                 .w_full()
                 .text_wrap(true)
-                .font_weight(if compact { 600 } else { 400 })
-                .text_size(if compact { crate::theme::TEXT_MD } else { crate::theme::TEXT_SM }),
+                .font_weight(if compact { 600 } else { 500 })
+                .text_size(if compact { crate::theme::TEXT_MD } else { 15. }),
         );
         match found.answered_option() {
             Some(chosen) => {
@@ -1664,50 +1664,68 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact
                 }
             }
             None => {
+                // Each option a card of its own: its number, its name, whether it
+                // is recommended, and what it changes (`ResolveBlockers`).
                 for (index, option) in found.options.iter().enumerate() {
                     let answer = saved.clone();
                     let answer_id = id.clone();
                     let recommended = found.brief.recommended == Some(index);
-                    let label = if recommended { format!("{option}  · Recommended") } else { option.to_string() };
                     let effect = found.brief.effects.get(index).cloned().flatten();
-                    let option = label;
+                    let mut name = row()
+                        .gap(8.)
+                        .items_center()
+                        .child(text(option.to_string()).text_size(crate::theme::TEXT_SM).font_weight(500));
+                    if recommended {
+                        name = name.child(
+                            text("Recommended")
+                                .px(6.)
+                                .h(18.)
+                                .rounded(4.)
+                                .bg(tok::SELECTION_ITEM)
+                                .text_size(11.)
+                                .text_color(tok::ACCENT),
+                        );
+                    }
                     one = one.child(
                         button()
                             .id(slot.id(&format!("decision-{id}-option-{}", index + 1)))
                             .accessible_label(format!("{} {}", index + 1, option))
                             .w_full()
-                            .min_h(crate::theme::CONTROL_HEIGHT_SM)
-                            .px(6.)
-                            .rounded(crate::theme::RADIUS_SM)
-                            .bg(tok::BUTTON_BG)
-                            .hover(|style| style.bg(tok::BUTTON_HOVER))
+                            .p(10.)
+                            .gap(10.)
+                            .items_start()
+                            .justify_start()
+                            .rounded(crate::theme::RADIUS_MD)
+                            .border(1.)
+                            .border_color(tok::BORDER)
+                            .bg(tok::SURFACE_OVERLAY)
+                            .hover(|style| style.bg(tok::HOVER))
                             .child(
-                                row()
-                                    .gap(8.)
-                                    .child(
-                                        text((index + 1).to_string())
+                                text((index + 1).to_string())
+                                    .w(18.)
+                                    .h(18.)
+                                    .shrink_0()
+                                    .rounded(4.)
+                                    .border(1.)
+                                    .border_color(tok::BORDER)
+                                    .text_align(zgx::text_layout::TextAlign::Center)
+                                    .text_size(11.)
+                                    .text_color(tok::TEXT_TERTIARY),
+                            )
+                            .child(
+                                column()
+                                    .grow()
+                                    .min_w(0.)
+                                    .gap(3.)
+                                    .child(name)
+                                    .children(effect.map(|effect| {
+                                        text(effect.to_string())
+                                            .id(slot.id(&format!("decision-{id}-effect-{}", index + 1)))
+                                            .w_full()
+                                            .text_wrap(true)
                                             .text_size(crate::theme::TEXT_SM)
-                                            .text_color(tok::TEXT_TERTIARY),
-                                    )
-                                    .child(
-                                        column()
-                                            .grow()
-                                            .min_w(0.)
-                                            .child(
-                                                text(option.to_string())
-                                                    .w_full()
-                                                    .text_wrap(true)
-                                                    .text_size(crate::theme::TEXT_SM),
-                                            )
-                                            .children(effect.map(|effect| {
-                                                text(effect.to_string())
-                                                    .id(slot.id(&format!("decision-{id}-effect-{}", index + 1)))
-                                                    .w_full()
-                                                    .text_wrap(true)
-                                                    .text_size(crate::theme::TEXT_XS)
-                                                    .text_color(tok::TEXT_SECONDARY)
-                                            })),
-                                    ),
+                                            .text_color(tok::TEXT_SECONDARY)
+                                    })),
                             )
                             .on_click(move || answer.answer(&answer_id, index)),
                     );
@@ -2246,6 +2264,16 @@ impl Panels {
         );
         self.blockers.borrow_mut().insert(slot, made.clone());
         made
+    }
+
+    /// The Shepherd's title bar in `slot`.
+    pub fn shepherd_title(&self, slot: crate::shell::layout::SlotId) -> View {
+        self.shepherd_panel(Slot(slot)).title_view()
+    }
+
+    /// Resolve blockers' title bar in `slot`.
+    pub fn blockers_title(&self, slot: crate::shell::layout::SlotId) -> View {
+        self.blockers(Slot(slot)).title_view()
     }
 
     /// The Resolve blockers panel in `slot` (REQ-BLOCKERS-01).

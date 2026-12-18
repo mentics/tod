@@ -1800,6 +1800,10 @@ fn mount(
         let titles = panels.clone();
         shell.set_title(&shell::layout::Panel::Collection(String::new()), Rc::new(move |slot| titles.pane_title(slot)));
         let titles = panels.clone();
+        let titles_s = panels.clone();
+        shell.set_title(&shell::layout::Panel::Shepherd, Rc::new(move |slot| titles_s.shepherd_title(slot)));
+        let titles_b = panels.clone();
+        shell.set_title(&shell::layout::Panel::Blockers, Rc::new(move |slot| titles_b.blockers_title(slot)));
         shell.set_title(&shell::layout::Panel::Inspector, Rc::new(move |slot| titles.inspector_title(slot)));
         let settings = panels.clone();
         shell.add_settings_page(shell::settings::Page {

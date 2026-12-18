@@ -44,6 +44,8 @@ pub(super) struct Blockers {
     error: Signal<String>,
     /// Drafts marked ready or sent back here: they leave the queue.
     resolved: Signal<BTreeSet<Arc<str>>>,
+    /// Where the brief is scrolled to.
+    brief_scroll: Signal<f32>,
     /// The answer being written in the user's own words (Enter on a decision).
     own: Signal<bool>,
     own_text: Signal<String>,
@@ -57,6 +59,16 @@ pub(super) struct Blockers {
 fn is_draft(saved: &SavedCollection, item: &Item) -> bool {
     item.status == READY_FOR_YOU
         && !decision::for_item(&saved.decisions.get(), &item.id).iter().any(|d| d.is_open())
+}
+
+/// A task's status as its icon, coloured as in the collection's rows.
+fn status_mark(status: &'static str) -> View {
+    match model::status_glyph(status) {
+        Some((glyph, color)) => crate::icons::icon(glyph, 14.)
+            .accessible_label(status)
+            .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme())))),
+        None => div().w(14.).h(14.),
+    }
 }
 
 /// The task's first decision waiting on the user.
@@ -129,6 +141,7 @@ impl Blockers {
             busy: runtime.signal(None),
             error: runtime.signal(String::new()),
             resolved: runtime.signal(BTreeSet::new()),
+            brief_scroll: runtime.signal(0.),
             own: runtime.signal(false),
             own_text: runtime.signal(String::new()),
             part: runtime.signal(0),
@@ -488,6 +501,8 @@ impl Blockers {
         let slot = self.slot;
         let keys = self.clone();
         let list = self.clone();
+        let decisions = self.saved.decisions.clone();
+        let picker = self.clone();
         let brief = self.clone();
         row()
             .id(slot.id("blockers"))
@@ -511,11 +526,12 @@ impl Blockers {
             .child(
                 column()
                     .id(slot.id("blockers-queue"))
-                    .w(230.)
+                    .w(220.)
+                    .min_w(120.)
+                    .flex_shrink(1.)
                     .h_full()
-                    .p(8.)
-                    .gap(2.)
-                    .border_color(tok::BORDER)
+                    .px(6.)
+                    .pb(6.)
                     .child(switch(
                         move || {
                             let Queue { waiting, trying, later } =
@@ -523,63 +539,102 @@ impl Blockers {
                             (waiting, trying, later, list.current().map(|item| item.id))
                         },
                         move |(waiting, trying, later, current), _| {
-                            let mut out = column().w_full().gap(2.).child(
-                                text(format!("Waiting for you · {}", waiting.len()))
-                                    .text_size(crate::theme::TEXT_XS)
-                                    .text_color(tok::TEXT_TERTIARY),
-                            );
+                            let decisions = decisions.get();
+                            let heading = |name: &str, count: usize, id: &str| {
+                                row()
+                                    .id(slot.id(id))
+                                    .gap(6.)
+                                    .px(6.)
+                                    .pt(10.)
+                                    .pb(4.)
+                                    .child(text(name.to_string()).text_size(12.).text_color(tok::TEXT_SECONDARY))
+                                    .child(text(count.to_string()).text_size(12.).text_color(tok::TEXT_TERTIARY))
+                            };
+                            let row_of = |item: &Item| {
+                                let on = current.as_ref() == Some(&item.id);
+                                let draft = item.status == READY_FOR_YOU;
+                                let asked = decision::for_item(&decisions, &item.id)
+                                    .into_iter()
+                                    .find(|d| d.is_open() || d.trying)
+                                    .map(|d| d.question.to_string());
+                                let under = if draft {
+                                    "Look it over, then pick a reviewer".to_string()
+                                } else {
+                                    asked.unwrap_or_default()
+                                };
+                                let pick = picker.clone();
+                                let picked = item.id.clone();
+                                button()
+                                    .id(slot.id(&format!("blocker-{}", item.id)))
+                                    .accessible_label(item.name.to_string())
+                                    .focusable(false)
+                                    .justify_start()
+                                    .on_click(move || {
+                                        if let Some(at) = pick.all().iter().position(|i| i.id == picked) {
+                                            pick.put(at);
+                                        }
+                                    })
+                                    .w_full()
+                                    .px(6.)
+                                    .py(5.)
+                                    .gap(8.)
+                                    .items_start()
+                                    .rounded(crate::theme::RADIUS_SM)
+                                    .reactive_style(move || if on { Styles::new().bg(tok::SELECTION_ITEM) } else { Styles::new() })
+                                    .child(div().pt(1.).child(status_mark(item.status)))
+                                    .child(
+                                        column()
+                                            .grow()
+                                            .min_w(0.)
+                                            .gap(1.)
+                                            .child(
+                                                text(item.name.to_string())
+                                                    .w_full()
+                                                    .text_size(crate::theme::TEXT_SM)
+                                                    .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                                            )
+                                            .child(
+                                                text(under)
+                                                    .w_full()
+                                                    .text_size(12.)
+                                                    .text_color(tok::TEXT_SECONDARY)
+                                                    .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                                            ),
+                                    )
+                            };
+                            let (drafts, decide): (Vec<&Item>, Vec<&Item>) =
+                                waiting.iter().partition(|item| item.status == READY_FOR_YOU);
+                            let mut out = column().w_full().gap(1.);
                             if waiting.is_empty() {
                                 out = out.child(
                                     text("Nothing waits on you here.")
                                         .id(slot.id("blockers-empty"))
                                         .text_size(crate::theme::TEXT_SM)
-                                        .py(6.),
+                                        .text_color(tok::TEXT_SECONDARY)
+                                        .px(6.)
+                                        .py(10.),
                                 );
                             }
-                            let row_of = |item: &Item| {
-                                let on = current.as_ref() == Some(&item.id);
-                                let reason = if trying.iter().any(|t| t.id == item.id) {
-                                    "An agent is trying"
-                                } else if item.status == READY_FOR_YOU {
-                                    "Draft ready"
-                                } else {
-                                    "Decision"
-                                };
-                                let mut line = column()
-                                    .id(slot.id(&format!("blocker-{}", item.id)))
-                                    .w_full()
-                                    .px(6.)
-                                    .py(4.)
-                                    .rounded(crate::theme::RADIUS_SM)
-                                    .child(text(item.name.to_string()).text_size(crate::theme::TEXT_SM).text_wrap(true))
-                                    .child(text(reason).text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_SECONDARY));
-                                if on {
-                                    line = line.bg(tok::SELECTION);
+                            if !decide.is_empty() {
+                                out = out.child(heading("Decide", decide.len(), "blockers-decide"));
+                                for item in decide {
+                                    out = out.child(row_of(item));
                                 }
-                                line
-                            };
-                            for item in &waiting {
-                                out = out.child(row_of(item));
+                            }
+                            if !drafts.is_empty() {
+                                out = out.child(heading("Look over the draft", drafts.len(), "blockers-drafts"));
+                                for item in drafts {
+                                    out = out.child(row_of(item));
+                                }
                             }
                             if !trying.is_empty() {
-                                out = out.child(
-                                    text(format!("An agent is trying first · {}", trying.len()))
-                                        .id(slot.id("blockers-trying"))
-                                        .text_size(crate::theme::TEXT_XS)
-                                        .text_color(tok::TEXT_TERTIARY)
-                                        .mt(8.),
-                                );
+                                out = out.child(heading("An agent is trying first", trying.len(), "blockers-trying"));
                                 for item in &trying {
                                     out = out.child(row_of(item));
                                 }
                             }
                             if !later.is_empty() {
-                                out = out.child(
-                                    text("Skipped for now")
-                                        .text_size(crate::theme::TEXT_XS)
-                                        .text_color(tok::TEXT_TERTIARY)
-                                        .mt(8.),
-                                );
+                                out = out.child(heading("Skipped for now", later.len(), "blockers-later"));
                                 for item in &later {
                                     out = out.child(row_of(item));
                                 }
@@ -588,8 +643,9 @@ impl Blockers {
                         },
                     )),
             )
+            .child(div().w(1.).h_full().bg(tok::BORDER_SUBTLE))
             .child(
-                column().grow().min_w(0.).h_full().p(10.).gap(6.).child(switch(
+                column().grow().w(320.).flex_shrink(1.).min_w(0.).h_full().child(switch(
                     {
                         let read = brief.clone();
                         move || {
@@ -611,15 +667,39 @@ impl Blockers {
         use zgx::theme::tok;
         let slot = self.slot;
         let Some(item) = item else {
-            return text("Select a task in the queue.").text_size(crate::theme::TEXT_SM);
+            return text("Select a task in the queue.")
+                .p(16.)
+                .text_size(crate::theme::TEXT_SM)
+                .text_color(tok::TEXT_SECONDARY);
         };
         let skip = self.clone();
         let discuss = self.clone();
+        let reference = item.detail.clone().unwrap_or_else(|| item.id.clone());
+        let mut top = row()
+            .flex_wrap()
+            .gap(10.)
+            .items_center()
+            .child(
+                text(reference.to_string())
+                    .font_family("Geist Mono")
+                    .text_size(12.)
+                    .text_color(tok::ACCENT),
+            );
+        if !item.phase.is_empty() {
+            top = top.child(text(item.phase.to_string()).text_size(12.).text_color(tok::TEXT_TERTIARY));
+        }
         let mut out = column()
             .w_full()
-            .gap(6.)
-            .child(text(item.name.to_string()).id(slot.id("blocker-title")).font_bold().text_wrap(true))
-            .child(text(item.id.to_string()).text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY));
+            .gap(10.)
+            .child(top)
+            .child(
+                text(item.name.to_string())
+                    .id(slot.id("blocker-title"))
+                    .w_full()
+                    .font_weight(600)
+                    .text_size(20.)
+                    .text_wrap(true),
+            );
         let mine = decision::for_item(&self.saved.decisions.get(), &item.id).into_iter().cloned().collect::<Vec<_>>();
         if let Some(open) = mine.iter().find(|d| d.is_open() || d.trying) {
             let mut who = Vec::new();
@@ -671,33 +751,64 @@ impl Blockers {
             );
         }
         if mine.iter().any(|d| d.is_open()) {
-            if self.own.get() {
-                out = out
-                    .child(
-                        text("Your answer, in your own words. Enter sends it, Escape cancels.")
-                            .text_size(crate::theme::TEXT_SM)
-                            .text_wrap(true),
-                    )
-                    .child(
-                        zgx::compose::prelude::text_input("Your answer", self.own_text.clone())
-                            .id(slot.id("blocker-own"))
-                            .w_full()
-                            .h(32.)
-                            .px(8.)
-                            .border(1.)
-                            .border_color(tok::ACCENT)
-                            .rounded(5.)
-                            .on_mount(|node| {
-                                node.focus();
-                            }),
-                    );
+            // Or an answer in the user's own words: a field and Answer.
+            let writing = self.own.get();
+            let start = self.clone();
+            let send = self.clone();
+            let field = if writing {
+                zgx::compose::prelude::text_input("Or answer in your own words", self.own_text.clone())
+                    .id(slot.id("blocker-own"))
+                    .grow()
+                    .min_w(0.)
+                    .h(30.)
+                    .px(8.)
+                    .border(1.)
+                    .border_color(tok::ACCENT)
+                    .rounded(crate::theme::RADIUS_SM)
+                    .on_mount(|node| {
+                        node.focus();
+                    })
             } else {
-                out = out.child(
-                    text("1–9 answers · Enter writes an answer in your own words")
-                        .text_size(crate::theme::TEXT_XS)
-                        .text_color(tok::TEXT_TERTIARY),
-                );
-            }
+                button()
+                    .id(slot.id("blocker-own-start"))
+                    .accessible_label("Answer in your own words (Enter)")
+                    .grow()
+                    .min_w(0.)
+                    .h(30.)
+                    .px(8.)
+                    .justify_start()
+                    .items_center()
+                    .border(1.)
+                    .border_color(tok::BORDER)
+                    .rounded(crate::theme::RADIUS_SM)
+                    .bg(tok::SURFACE_SUNKEN)
+                    .child(
+                        text("Or answer in your own words")
+                            .min_w(0.)
+                            .text_overflow(zgx::text_layout::TextOverflow::Ellipsis)
+                            .text_size(crate::theme::TEXT_SM)
+                            .text_color(tok::TEXT_TERTIARY),
+                    )
+                    .on_click(move || {
+                        start.write_own();
+                    })
+            };
+            out = out.child(
+                row()
+                    .w_full()
+                    .gap(6.)
+                    .items_center()
+                    .child(field)
+                    .child(
+                        control("Answer").id(slot.id("blocker-own-send")).on_click(move || {
+                            if send.own.get() {
+                                send.send_own();
+                            } else {
+                                send.write_own();
+                            }
+                        }),
+                    ),
+            );
             let error = self.error.get();
             if !error.is_empty() && !is_draft(&self.saved, &item) {
                 out = out.child(
@@ -711,17 +822,87 @@ impl Blockers {
         if is_draft(&self.saved, &item) {
             out = out.child(self.draft_view());
         }
-        let mut actions = row().gap(6.).child(
-            control("Skip  N").id(slot.id("blocker-skip")).on_click(move || skip.skip()),
-        );
+        let bar_button = |id: &str, label: &str, key: &str| {
+            button()
+                .id(slot.id(id))
+                .accessible_label(label.to_string())
+                .h(28.)
+                .px(8.)
+                .gap(6.)
+                .rounded(crate::theme::RADIUS_SM)
+                .items_center()
+                .bg(rgba(0))
+                .hover(|style| style.bg(tok::HOVER))
+                .child(text(label.to_string()).text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
+                .child(
+                    text(key.to_string())
+                        .px(4.)
+                        .h(16.)
+                        .rounded(3.)
+                        .border(1.)
+                        .border_color(tok::BORDER)
+                        .text_size(10.)
+                        .text_color(tok::TEXT_TERTIARY),
+                )
+        };
+        let mut actions = row().w_full().h(44.).px(12.).gap(4.).items_center().justify_end();
         if self.discuss.is_some() {
-            actions = actions.child(control("Discuss  D").id(slot.id("blocker-discuss")).on_click(move || {
+            actions = actions.child(bar_button("blocker-discuss", "Discuss", "D").on_click(move || {
                 if let (Some(open), Some(item)) = (&discuss.discuss, discuss.current()) {
                     open(&item.id);
                 }
             }));
         }
-        out.child(actions)
+        actions = actions.child(bar_button("blocker-skip", "Skip", "N").on_click(move || skip.skip()));
+        column()
+            .w_full()
+            .h_full()
+            .child(
+                scroll(self.brief_scroll.clone())
+                    .w_full()
+                    .grow()
+                    .min_h(0.)
+                    .child(out.p(16.).max_w(640.)),
+            )
+            .child(div().w_full().h(1.).bg(tok::BORDER_SUBTLE))
+            .child(actions)
+    }
+
+    /// The slot's title bar: the panel, the collection it reads from, and how
+    /// many tasks are left (`ResolveBlockers`).
+    pub(super) fn title_view(&self) -> View {
+        use zgx::theme::tok;
+        let read = self.clone();
+        row()
+            .w_full()
+            .min_w(0.)
+            .gap(10.)
+            .items_center()
+            .child(text("Resolve blockers").text_size(13.).font_weight(500))
+            .child(
+                row()
+                    .gap(4.)
+                    .items_center()
+                    .text_color(tok::TEXT_SECONDARY)
+                    .child(crate::icons::icon("list", 13.))
+                    .child(switch(
+                        {
+                            let config = read.saved.config.clone();
+                            move || config.with(|c| c.name.clone())
+                        },
+                        |name, _| text(name).text_size(12.).text_color(tok::TEXT_SECONDARY),
+                    )),
+            )
+            .child(div().grow())
+            .child(switch(
+                move || queue(&read.saved, &read.skipped.get(), &read.resolved.get()).waiting.len(),
+                |left, _| {
+                    text(format!("{left} left"))
+                        .id("blockers-left")
+                        .text_size(12.)
+                        .text_color(tok::TEXT_TERTIARY)
+                },
+            ))
     }
 
     /// The draft's part of the brief: what GitHub said, the reviewer and

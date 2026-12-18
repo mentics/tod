@@ -528,8 +528,7 @@ impl Shepherd {
             .id(slot.id("shepherd"))
             .w_full()
             .h_full()
-            .p(8.)
-            .gap(6.)
+            .p(4.)
             .focusable(true)
             .accessible_label("Shepherd")
             .on_event(move |event| {
@@ -566,129 +565,222 @@ impl Shepherd {
                         Some(Ok(board)) => board,
                     };
                     let action = match (board.enabled, board.paused) {
-                        (false, _) => "Turn on  P",
-                        (true, true) => "Resume  P",
-                        (true, false) => "Pause  P",
+                        (false, _) => "Turn on",
+                        (true, true) => "Resume",
+                        (true, false) => "Pause",
                     };
-                    let mut out = column().w_full().gap(4.).child(
-                        row()
-                            .gap(8.)
-                            .items_center()
-                            .child(text(format!("Shepherd · {}", board.status())).id(slot.id("shepherd-status")).font_bold())
-                            .child(div().grow())
-                            .child(control(action).id(slot.id("shepherd-toggle")).on_click(move || {
-                                toggle.toggle();
-                            })),
-                    );
+                    let every = board.ordered();
+                    let names = list.shared.saved.items.get();
+                    let item_of = |id: &Arc<str>| names.iter().find(|item| item.id == *id).cloned();
+                    let name_of = |id: &Arc<str>| item_of(id).map_or_else(|| id.to_string(), |item| item.name.to_string());
+                    let active = every.iter().filter(|t| t.group == SHEPHERDING || t.group == UP_NEXT).count();
+                    // The run at a glance (`Shepherd`): what it is doing, and its totals.
+                    let headline = match (board.enabled, board.paused, active) {
+                        (false, ..) => "The Shepherd is off. Turn it on to get stalled tasks moving again.".to_string(),
+                        (true, true, _) => "Paused. Nothing new is taken until you resume.".to_string(),
+                        (true, false, 0) => "Nothing is stalled. Watching for more".to_string(),
+                        (true, false, n) => format!("Shepherding {n} {}", if n == 1 { "task" } else { "tasks" }),
+                    };
+                    let mut summary = column()
+                        .grow()
+                        .min_w(0.)
+                        .gap(2.)
+                        .child(text(headline).id(slot.id("shepherd-status")).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM).font_weight(500));
                     if board.enabled {
-                        out = out.child(
+                        summary = summary.child(
                             text(format!(
-                                "{} at once · ${} a day per task · {} got moving · ${:.2} spent",
+                                "{} got moving · ${:.2} spent by these tasks · {} at once, ${} a day per task",
+                                board.moved,
+                                board.micros as f64 / 1e6,
                                 board.slots,
                                 board.day_limit_usd,
-                                board.moved,
-                                board.micros as f64 / 1e6
                             ))
                             .id(slot.id("shepherd-totals"))
-                            .text_size(crate::theme::TEXT_XS)
+                            .w_full()
+                            .text_wrap(true)
+                            .text_size(12.)
                             .text_color(tok::TEXT_SECONDARY),
                         );
                     }
+                    let mut head = row()
+                        .w_full()
+                        .gap(10.)
+                        .px(8.)
+                        .py(8.)
+                        .items_start()
+                        .child(div().pt(1.).text_color(tok::TEXT_SECONDARY).child(crate::icons::icon("clock-circle", 14.)))
+                        .child(summary);
+                    if !board.enabled {
+                        head = head.child(control(action).id(slot.id("shepherd-toggle")).on_click(move || {
+                            toggle.toggle();
+                        }));
+                    }
+                    let mut out = column().w_full().gap(1.).child(head);
                     if busy {
-                        out = out.child(text("Working…").text_size(crate::theme::TEXT_XS));
+                        out = out.child(text("Working…").px(8.).text_size(12.).text_color(tok::TEXT_TERTIARY));
                     }
                     if !error.is_empty() {
                         out = out.child(
-                            text(error).id(slot.id("shepherd-message")).text_size(crate::theme::TEXT_SM).text_color(tok::DANGER),
+                            text(error).id(slot.id("shepherd-message")).px(8.).text_size(crate::theme::TEXT_SM).text_color(tok::DANGER),
                         );
                     }
-                    let every = board.ordered();
-                    let tasks: Vec<Held> = every.iter().filter(|t| !folded.contains(&t.group)).cloned().collect();
-                    let names = list.shared.saved.items.get();
-                    let name_of = |id: &Arc<str>| {
-                        names.iter().find(|item| item.id == *id).map_or_else(|| id.to_string(), |item| item.name.to_string())
+                    let group_head = |id: String, name: &str, count: usize, closed: bool, chosen: bool| {
+                        let mut line = row()
+                            .id(slot.id(&id))
+                            .w_full()
+                            .h(26.)
+                            .px(8.)
+                            .mt(6.)
+                            .gap(6.)
+                            .items_center()
+                            .rounded(crate::theme::RADIUS_SM)
+                            .child(
+                                div()
+                                    .text_color(tok::TEXT_TERTIARY)
+                                    .child(crate::icons::icon(if closed { "alt-arrow-right" } else { "alt-arrow-down" }, 12.)),
+                            )
+                            .child(text(name.to_string()).text_size(12.).text_color(tok::TEXT_SECONDARY))
+                            .child(text(count.to_string()).text_size(12.).text_color(tok::TEXT_TERTIARY));
+                        if chosen {
+                            line = line.bg(tok::SELECTION_ITEM);
+                        }
+                        line
                     };
-                    if tasks.is_empty() {
-                        let empty = if board.enabled {
-                            "Nothing is stalled."
-                        } else {
-                            "The Shepherd is off. Turn it on to get stalled tasks moving again."
-                        };
-                        out = out.child(text(empty).id(slot.id("shepherd-empty")).text_size(crate::theme::TEXT_SM).py(6.));
-                    }
                     let mut group = String::new();
                     for task in &every {
                         if task.group != group {
                             group = task.group.clone();
                             let count = every.iter().filter(|t| t.group == task.group).count();
-                            let closed = folded.contains(&task.group);
-                            let mut head = text(format!("{} {} · {count}", if closed { "▸" } else { "▾" }, label(&task.group)))
-                                .id(slot.id(&format!("shepherd-group-{}", task.group)))
-                                .text_size(crate::theme::TEXT_XS)
-                                .text_color(tok::TEXT_TERTIARY)
-                                .px(6.)
-                                .mt(6.);
-                            if header.as_deref() == Some(task.group.as_str()) {
-                                head = head.bg(tok::SELECTION);
-                            }
-                            out = out.child(head);
+                            out = out.child(group_head(
+                                format!("shepherd-group-{}", task.group),
+                                label(&task.group),
+                                count,
+                                folded.contains(&task.group),
+                                header.as_deref() == Some(task.group.as_str()),
+                            ));
                         }
                         if folded.contains(&task.group) {
                             continue;
                         }
+                        let item = item_of(&task.id);
                         let name = name_of(&task.id);
                         let mut detail = task.step.clone();
                         if !task.why.is_empty() && task.why != task.step {
                             detail = format!("{} · {detail}", task.why);
                         }
-                        let mut line = column()
-                            .id(slot.id(&format!("shepherd-{}", task.id)))
-                            .w_full()
-                            .px(6.)
-                            .py(4.)
-                            .rounded(crate::theme::RADIUS_SM)
-                            .child(text(if task.first { format!("{name}  (next)") } else { name }).text_size(crate::theme::TEXT_SM).text_wrap(true))
-                            .child(text(detail).text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_SECONDARY).text_wrap(true));
-                        if current.as_ref() == Some(&task.id) {
-                            line = line.bg(tok::SELECTION);
-                        }
-                        out = out.child(line);
+                        let status = item.as_ref().map_or("", |item| item.status);
+                        let phase = item.as_ref().map(|item| item.phase.to_string()).unwrap_or_default();
+                        let on = current.as_ref() == Some(&task.id);
+                        out = out.child(
+                            row()
+                                .id(slot.id(&format!("shepherd-{}", task.id)))
+                                .w_full()
+                                .px(8.)
+                                .py(5.)
+                                .gap(10.)
+                                .items_start()
+                                .rounded(crate::theme::RADIUS_SM)
+                                .reactive_style(move || if on { Styles::new().bg(tok::SELECTION_ITEM) } else { Styles::new() })
+                                .child(div().pt(1.).child(status_mark(status)))
+                                .child(
+                                    column()
+                                        .grow()
+                                        .min_w(0.)
+                                        .gap(1.)
+                                        .child(
+                                            text(if task.first { format!("{name}  · next") } else { name })
+                                                .w_full()
+                                                .text_size(crate::theme::TEXT_SM)
+                                                .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                                        )
+                                        .child(
+                                            text(detail)
+                                                .w_full()
+                                                .text_size(12.)
+                                                .text_color(tok::TEXT_SECONDARY)
+                                                .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                                        ),
+                                )
+                                .child(text(phase).shrink_0().text_size(12.).text_color(tok::TEXT_TERTIARY)),
+                        );
                     }
                     if !board.fixes.is_empty() {
-                        out = out.child(
-                            text(format!("Fixes to tod · {}", board.fixes.len()))
-                                .id(slot.id("shepherd-fixes"))
-                                .text_size(crate::theme::TEXT_XS)
-                                .text_color(tok::TEXT_TERTIARY)
-                                .mt(8.),
-                        );
+                        out = out.child(group_head("shepherd-fixes".into(), "Fixes to tod", board.fixes.len(), false, false));
                         for fix in &board.fixes {
-                            let held: Vec<String> = fix.tasks.iter().map(&name_of).collect();
+                            let held = fix.tasks.len();
                             out = out.child(
-                                column()
+                                row()
                                     .w_full()
-                                    .px(6.)
-                                    .py(4.)
-                                    .child(text(fix.summary.clone()).text_size(crate::theme::TEXT_SM).text_wrap(true))
+                                    .px(8.)
+                                    .py(5.)
+                                    .gap(10.)
+                                    .items_start()
+                                    .child(div().pt(1.).text_color(tok::SUCCESS).child(crate::icons::icon("check", 14.)))
                                     .child(
-                                        text(format!("{} · holds up {}", fix.stage(), held.join(", ")))
-                                            .text_size(crate::theme::TEXT_XS)
-                                            .text_color(tok::TEXT_SECONDARY)
-                                            .text_wrap(true),
-                                    ),
+                                        column()
+                                            .grow()
+                                            .min_w(0.)
+                                            .gap(1.)
+                                            .child(text(fix.summary.clone()).w_full().text_size(crate::theme::TEXT_SM).text_wrap(true))
+                                            .child(
+                                                text(format!("Holds up {held} {}", if held == 1 { "task" } else { "tasks" }))
+                                                    .text_size(12.)
+                                                    .text_color(tok::TEXT_SECONDARY),
+                                            ),
+                                    )
+                                    .child(text(fix.stage()).shrink_0().text_size(12.).text_color(tok::TEXT_TERTIARY)),
                             );
                         }
                     }
-                    out.child(
-                        text("↑/↓ move · ←/→ close or open a group · Enter inspect · P on, pause, resume · F do next · L leave to you or give back · ⌘Z undoes")
-                            .w_full()
-                                .text_wrap(true)
-                                .text_size(crate::theme::TEXT_XS)
-                            .text_color(tok::TEXT_TERTIARY)
-                            .mt(8.),
-                    )
+                    out
                 },
             ))
+    }
+
+    /// The slot's title bar (`Shepherd`): its name, its state, and Pause or
+    /// Resume while it is on.
+    pub(super) fn title_view(&self) -> View {
+        use zgx::theme::tok;
+        let read = self.shared.clone();
+        let act = self.shared.clone();
+        row()
+            .w_full()
+            .min_w(0.)
+            .gap(10.)
+            .items_center()
+            .child(text("Shepherd").text_size(13.).font_weight(500))
+            .child(switch(
+                move || read.board.get().and_then(Result::ok).map(|board| (board.enabled, board.paused)),
+                move |state, _| {
+                    let act = act.clone();
+                    let (word, button_label) = match state {
+                        None | Some((false, _)) => ("Off", None),
+                        Some((true, true)) => ("Paused", Some("Resume")),
+                        Some((true, false)) => ("Running", Some("Pause")),
+                    };
+                    row()
+                        .grow()
+                        .gap(10.)
+                        .items_center()
+                        .child(text(word).text_size(12.).text_color(tok::TEXT_TERTIARY))
+                        .child(div().grow())
+                        .children(button_label.map(|label| {
+                            control(label).id("shepherd-title-toggle").on_click(move || {
+                                act.toggle();
+                            })
+                        }))
+                },
+            ))
+    }
+}
+
+/// A task's status as its icon, coloured as in the collection's rows.
+fn status_mark(status: &'static str) -> View {
+    match super::model::status_glyph(status) {
+        Some((glyph, color)) => crate::icons::icon(glyph, 14.)
+            .accessible_label(status)
+            .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme())))),
+        None => div().w(14.).h(14.),
     }
 }
 
