@@ -10,11 +10,16 @@ use crate::shell::views::Views;
 use tod_core::collection::model::Configs;
 use tod_store::saved_views::Op;
 
+/// Writes one change and answers whether it was saved, in order with the rest.
+pub type Asker = Rc<dyn Fn(Op) -> tokio::sync::oneshot::Receiver<Result<(), String>>>;
+
 pub struct Saved {
     pub views: Views,
     pub configs: Configs,
     /// Where changes go, in order, off the UI thread.
     pub write: Rc<dyn Fn(Op)>,
+    /// As `write`, for a change whose refusal is shown where it was made.
+    pub ask: Asker,
     /// Why a change could not be saved, as it happens.
     pub errors: RefCell<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>,
 }
@@ -112,7 +117,8 @@ pub fn open(backend: &crate::live::Backend, root: &std::path::Path) -> Result<Sa
         configs.collections.push(tod_core::collection::model::Config { id: row.id, name: row.name, chips });
     }
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    Ok(Saved { views, configs, write: backend.saved_writer(tx), errors: RefCell::new(Some(rx)) })
+    let (write, ask) = backend.saved_writer(tx);
+    Ok(Saved { views, configs, write, ask, errors: RefCell::new(Some(rx)) })
 }
 
 #[cfg(test)]
