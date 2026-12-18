@@ -1609,6 +1609,19 @@ fn mount(
         });
         let discuss = app.clone();
         panels.set_discuss(Rc::new(move |id| discuss.open_chat(id)));
+        match app.backend.clone() {
+            Some(backend) => {
+                let (load, ready, back) = (backend.clone(), backend.clone(), backend);
+                panels.set_drafts(collection::draft::Drafts {
+                    load: Rc::new(move |task| collection::draft::joined(load.load_draft(task))),
+                    mark_ready: Rc::new(move |task, reviewer, priority| {
+                        collection::draft::joined(ready.mark_draft_ready(task, reviewer, priority))
+                    }),
+                    send_back: Rc::new(move |task, note| collection::draft::joined(back.send_draft_back(task, note))),
+                });
+            }
+            None => panels.use_fixture_drafts(),
+        }
         let blockers = panels.clone();
         hosted.push(shell::view::Hosted {
             panel: shell::layout::Panel::Blockers,

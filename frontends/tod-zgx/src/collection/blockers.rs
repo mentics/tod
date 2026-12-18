@@ -4,8 +4,12 @@
 //! `tod_core::supervision` says it is for the user (a request, a permission,
 //! a ready draft).
 
-use super::{Item, SavedCollection, Slot, control, decision, decision_card, model};
-use std::{collections::BTreeSet, rc::Rc, sync::Arc};
+use super::{
+    Item, SavedCollection, Slot, control, decision, decision_card,
+    draft::{self, Draft, Drafts},
+    model,
+};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc};
 use zgx::{
     compose::prelude::*,
     input::{EventPhase, InputEvent, Key},
@@ -25,11 +29,37 @@ pub(super) struct Blockers {
     cursor: Signal<(Option<Arc<str>>, usize)>,
     skipped: Signal<BTreeSet<Arc<str>>>,
     discuss: Option<Rc<dyn Fn(&str)>>,
+    drafts: Option<Drafts>,
+    /// The draft under the cursor: its task, and what GitHub said (`None`
+    /// while it is being read).
+    draft: Signal<Option<(Arc<str>, Option<Result<Draft, String>>)>>,
+    /// The reviewer (a login) and priority label chosen for it.
+    reviewer: Signal<Option<String>>,
+    priority: Signal<Option<String>>,
+    /// The note being written to send it back (`None`: not writing).
+    note: Signal<Option<String>>,
+    note_text: Signal<String>,
+    /// What is being sent, and why the last send failed.
+    busy: Signal<Option<&'static str>>,
+    error: Signal<String>,
+    /// Drafts marked ready or sent back here: they leave the queue.
+    resolved: Signal<BTreeSet<Arc<str>>>,
+    watch: Rc<RefCell<Option<zgx::reactive::Effect>>>,
+}
+
+/// Whether the task waits on the user for its draft, not a decision.
+fn is_draft(saved: &SavedCollection, item: &Item) -> bool {
+    item.status == READY_FOR_YOU
+        && !decision::for_item(&saved.decisions.get(), &item.id).iter().any(|d| d.answer.is_none())
 }
 
 /// What waits on the user, in the collection's order: tasks with an
 /// unanswered decision, then ready drafts, then those skipped for now.
-pub(super) fn queue(saved: &SavedCollection, skipped: &BTreeSet<Arc<str>>) -> (Vec<Item>, Vec<Item>) {
+pub(super) fn queue(
+    saved: &SavedCollection,
+    skipped: &BTreeSet<Arc<str>>,
+    resolved: &BTreeSet<Arc<str>>,
+) -> (Vec<Item>, Vec<Item>) {
     let items = saved.items.get();
     let decisions = saved.decisions.get();
     let config = saved.config.get();
@@ -41,7 +71,7 @@ pub(super) fn queue(saved: &SavedCollection, skipped: &BTreeSet<Arc<str>>) -> (V
             continue;
         }
         let asks = decision::for_item(&decisions, &item.id).iter().any(|d| d.answer.is_none());
-        if !asks && item.status != READY_FOR_YOU {
+        if !asks && (item.status != READY_FOR_YOU || resolved.contains(item.id.as_ref())) {
             continue;
         }
         if skipped.contains(item.id.as_ref()) {
@@ -54,24 +84,196 @@ pub(super) fn queue(saved: &SavedCollection, skipped: &BTreeSet<Arc<str>>) -> (V
 }
 
 impl Blockers {
-    pub(super) fn new(slot: Slot, saved: Rc<SavedCollection>, discuss: Option<Rc<dyn Fn(&str)>>) -> Self {
+    pub(super) fn new(
+        slot: Slot,
+        saved: Rc<SavedCollection>,
+        discuss: Option<Rc<dyn Fn(&str)>>,
+        drafts: Option<Drafts>,
+    ) -> Self {
         let runtime = saved.runtime.clone();
-        Self {
+        let made = Self {
             slot,
             saved,
             cursor: runtime.signal((None, 0)),
             skipped: runtime.signal(BTreeSet::new()),
             discuss,
+            drafts,
+            draft: runtime.signal(None),
+            reviewer: runtime.signal(None),
+            priority: runtime.signal(None),
+            note: runtime.signal(None),
+            note_text: runtime.signal(String::new()),
+            busy: runtime.signal(None),
+            error: runtime.signal(String::new()),
+            resolved: runtime.signal(BTreeSet::new()),
+            watch: Rc::default(),
+        };
+        // Read the draft under the cursor from GitHub when it changes.
+        let reader = made.clone();
+        let effect = runtime.effect(move || {
+            let current = reader.current().filter(|item| is_draft(&reader.saved, item)).map(|item| item.id);
+            let shown = reader.draft.with_untracked(|draft| draft.as_ref().map(|(id, _)| id.clone()));
+            if current != shown {
+                reader.load(current);
+            }
+        });
+        *made.watch.borrow_mut() = Some(effect);
+        made
+    }
+
+    /// Start reading `task`'s draft (or forget the one shown).
+    fn load(&self, task: Option<Arc<str>>) {
+        self.reviewer.set(None);
+        self.priority.set(None);
+        self.note.set(None);
+        self.error.set(String::new());
+        let (Some(task), Some(drafts)) = (task, &self.drafts) else {
+            self.draft.set(None);
+            return;
+        };
+        self.draft.set(Some((task.clone(), None)));
+        match draft::now((drafts.load)(task.to_string())) {
+            Ok(read) => self.loaded_draft(task, read),
+            Err(pending) => {
+                let panel = self.clone();
+                self.saved.tasks.spawn(async move {
+                    let read = pending.await;
+                    panel.loaded_draft(task, read);
+                });
+            }
         }
+    }
+
+    fn loaded_draft(&self, task: Arc<str>, read: Result<Draft, String>) {
+        if self.draft.with_untracked(|d| d.as_ref().map(|(id, _)| id.clone())) != Some(task.clone()) {
+            return;
+        }
+        if let Ok(draft) = &read {
+            self.priority.set(draft.priority.clone());
+            self.reviewer.set(draft.reviewers.first().map(|r| r.login.clone()));
+        }
+        self.draft.set(Some((task, Some(read))));
+    }
+
+    /// The draft under the cursor, once read.
+    fn loaded(&self) -> Option<(Arc<str>, Draft)> {
+        self.draft.with(|draft| match draft {
+            Some((id, Some(Ok(draft)))) => Some((id.clone(), draft.clone())),
+            _ => None,
+        })
+    }
+
+    /// R: the next reviewer.
+    fn next_reviewer(&self) -> bool {
+        let Some((_, draft)) = self.loaded() else { return false };
+        let logins: Vec<String> = draft.reviewers.iter().map(|r| r.login.clone()).collect();
+        self.reviewer.set(draft::cycle(&logins, self.reviewer.get().as_deref()).cloned());
+        true
+    }
+
+    /// P: the next priority.
+    fn next_priority(&self) -> bool {
+        let Some((_, draft)) = self.loaded() else { return false };
+        if draft.priorities.is_empty() {
+            self.error.set("This repository has no priority labels.".into());
+            return true;
+        }
+        self.priority.set(draft::cycle(&draft.priorities, self.priority.get().as_deref()).cloned());
+        true
+    }
+
+    /// 1: mark the draft ready with the chosen reviewer and priority.
+    pub(super) fn mark_ready(&self) -> bool {
+        let (Some(drafts), Some((task, _))) = (&self.drafts, self.loaded()) else { return false };
+        let Some(reviewer) = self.reviewer.get() else {
+            self.error.set("Choose a reviewer first: press R.".into());
+            return true;
+        };
+        let pending = (drafts.mark_ready)(task.to_string(), reviewer, self.priority.get());
+        self.send("Marking it ready…", task, pending);
+        true
+    }
+
+    /// 2: start writing the note that sends the draft back.
+    fn write_note(&self) -> bool {
+        if self.drafts.is_none() || self.draft.with(Option::is_none) {
+            return false;
+        }
+        self.note_text.set(String::new());
+        self.note.set(Some(String::new()));
+        true
+    }
+
+    /// Enter in the note: send the draft back with it.
+    pub(super) fn send_back(&self) {
+        let (Some(drafts), Some((task, _))) = (&self.drafts, self.draft.get()) else { return };
+        let note = self.note_text.get().trim().to_string();
+        if note.is_empty() {
+            self.error.set("Say what to change before sending it back.".into());
+            return;
+        }
+        let pending = (drafts.send_back)(task.to_string(), note);
+        self.note.set(None);
+        self.send("Sending it back…", task, pending);
+    }
+
+    fn send(&self, doing: &'static str, task: Arc<str>, pending: draft::Pending<()>) {
+        self.error.set(String::new());
+        match draft::now(pending) {
+            Ok(result) => self.sent(task, result),
+            Err(pending) => {
+                self.busy.set(Some(doing));
+                let panel = self.clone();
+                self.saved.tasks.spawn(async move {
+                    let result = pending.await;
+                    panel.busy.set(None);
+                    panel.sent(task, result);
+                });
+            }
+        }
+    }
+
+    /// The draft was marked ready or sent back (it leaves the queue and the
+    /// next task is under the cursor), or why not.
+    fn sent(&self, task: Arc<str>, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                let at = self.all().iter().position(|i| i.id == task).unwrap_or(0);
+                self.cursor.set((None, at));
+                self.resolved.update(|resolved| {
+                    resolved.insert(task);
+                });
+                if let Some(next) = self.current() {
+                    self.saved.select(self.slot, &next.id);
+                }
+            }
+            Err(error) => {
+                self.error.set(error);
+            }
+        }
+    }
+
+    /// The reviewer and priority chosen, and the panel's message.
+    pub(super) fn draft_choice(&self) -> (Option<String>, Option<String>, String) {
+        (self.reviewer.get(), self.priority.get(), self.error.get())
+    }
+
+    /// The smoke test's typing into the note.
+    pub(super) fn set_note(&self, note: &str) {
+        self.note_text.set(note.into());
     }
 
     pub(super) fn skipped_now(&self) -> BTreeSet<Arc<str>> {
         self.skipped.get()
     }
 
+    pub(super) fn resolved_now(&self) -> BTreeSet<Arc<str>> {
+        self.resolved.get()
+    }
+
     /// Every task in the order shown: waiting, then skipped.
     fn all(&self) -> Vec<Item> {
-        let (mut waiting, later) = queue(&self.saved, &self.skipped.get());
+        let (mut waiting, later) = queue(&self.saved, &self.skipped.get(), &self.resolved.get());
         waiting.extend(later);
         waiting
     }
@@ -136,6 +338,28 @@ impl Blockers {
     }
 
     fn key(&self, key: &Key) -> bool {
+        // While the note is written only Enter and Escape are the panel's.
+        if self.note.with(Option::is_some) {
+            match key {
+                Key::Enter => self.send_back(),
+                Key::Escape => {
+                    self.note.set(None);
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        if self.busy.with(Option::is_some) {
+            return false;
+        }
+        let on_draft = self.current().is_some_and(|item| is_draft(&self.saved, &item));
+        match key {
+            Key::Character(c) if on_draft && c == "1" => return self.mark_ready(),
+            Key::Character(c) if on_draft && c == "2" => return self.write_note(),
+            Key::Character(c) if on_draft && c.eq_ignore_ascii_case("r") => return self.next_reviewer(),
+            Key::Character(c) if on_draft && c.eq_ignore_ascii_case("p") => return self.next_priority(),
+            _ => {}
+        }
         match key {
             Key::ArrowDown => self.step(1),
             Key::ArrowUp => self.step(-1),
@@ -194,7 +418,7 @@ impl Blockers {
                     .border_color(tok::BORDER)
                     .child(switch(
                         move || {
-                            let (waiting, later) = queue(&list.saved, &list.skipped.get());
+                            let (waiting, later) = queue(&list.saved, &list.skipped.get(), &list.resolved.get());
                             (waiting, later, list.current().map(|item| item.id))
                         },
                         move |(waiting, later, current), _| {
@@ -249,9 +473,17 @@ impl Blockers {
                 column().grow().min_w(0.).h_full().p(10.).gap(6.).child(switch(
                     {
                         let read = brief.clone();
-                        move || (read.current(), read.saved.decisions.get())
+                        move || {
+                            (
+                                read.current(),
+                                read.saved.decisions.get(),
+                                read.draft.get(),
+                                read.note.with(Option::is_some),
+                                (read.reviewer.get(), read.priority.get(), read.busy.get(), read.error.get()),
+                            )
+                        }
                     },
-                    move |(current, _), _| brief.brief(current),
+                    move |(current, ..), _| brief.brief(current),
                 )),
             )
     }
@@ -272,15 +504,8 @@ impl Blockers {
         if let Some(card) = decision_card(slot, &self.saved, &item.id) {
             out = out.child(card);
         }
-        if item.status == READY_FOR_YOU {
-            out = out.child(
-                text(
-                    "This draft is ready: nothing is left for an agent or to wait for. Marking it ready and \
-                     choosing a reviewer from here is not built yet; do it on GitHub.",
-                )
-                .text_wrap(true)
-                .text_size(crate::theme::TEXT_SM),
-            );
+        if is_draft(&self.saved, &item) {
+            out = out.child(self.draft_view());
         }
         let mut actions = row().gap(6.).child(
             control("Skip  N").id(slot.id("blocker-skip")).on_click(move || skip.skip()),
@@ -293,5 +518,79 @@ impl Blockers {
             }));
         }
         out.child(actions)
+    }
+
+    /// The draft's part of the brief: what GitHub said, the reviewer and
+    /// priority chosen, and Mark ready / Send back.
+    fn draft_view(&self) -> View {
+        use zgx::theme::tok;
+        let slot = self.slot;
+        let small = |s: String| text(s).text_size(crate::theme::TEXT_SM).text_wrap(true);
+        let mut out = column().w_full().gap(6.).child(small(
+            "This draft is ready: nothing is left for an agent or to wait for.".into(),
+        ));
+        if self.drafts.is_none() {
+            return out.child(small("Drafts can't be marked ready without a data root.".into()));
+        }
+        match self.draft.get().and_then(|(_, read)| read) {
+            None => out = out.child(small("Reading the draft from GitHub…".into()).id(slot.id("draft-loading"))),
+            Some(Err(error)) => {
+                out = out.child(small(error).id(slot.id("draft-error")).text_color(tok::DANGER));
+            }
+            Some(Ok(draft)) => {
+                let reviewer = self.reviewer.get().map_or_else(
+                    || "none".to_string(),
+                    |login| {
+                        draft.reviewers.iter().find(|r| r.login == login).map_or(login, |r| r.label.clone())
+                    },
+                );
+                let priority = self.priority.get().unwrap_or_else(|| "none".into());
+                out = out
+                    .child(small(draft.url.clone()).text_color(tok::TEXT_SECONDARY))
+                    .child(small(format!("Reviewer: {reviewer}   R")).id(slot.id("draft-reviewer")))
+                    .child(small(format!("Priority: {priority}   P")).id(slot.id("draft-priority")));
+                let ready = self.clone();
+                let back = self.clone();
+                out = out.child(
+                    row()
+                        .gap(6.)
+                        .child(control("1  Mark ready").id(slot.id("draft-ready")).on_click(move || {
+                            ready.mark_ready();
+                        }))
+                        .child(control("2  Send back").id(slot.id("draft-back")).on_click(move || {
+                            back.write_note();
+                        })),
+                );
+                out = out.child(
+                    small("Marking it ready asks the reviewer on GitHub, so it can't be undone.".into())
+                        .text_color(tok::TEXT_TERTIARY),
+                );
+            }
+        }
+        if self.note.with(Option::is_some) {
+            out = out
+                .child(small("What should change? Enter sends it back to implementation, Escape cancels.".into()))
+                .child(
+                    zgx::compose::prelude::text_input("Note for sending the draft back", self.note_text.clone())
+                        .id(slot.id("draft-note"))
+                        .w_full()
+                        .h(32.)
+                        .px(8.)
+                        .border(1.)
+                        .border_color(tok::ACCENT)
+                        .rounded(5.)
+                        .on_mount(|node| {
+                            node.focus();
+                        }),
+                );
+        }
+        if let Some(doing) = self.busy.get() {
+            out = out.child(small(doing.into()).id(slot.id("draft-busy")));
+        }
+        let error = self.error.get();
+        if !error.is_empty() {
+            out = out.child(small(error).id(slot.id("draft-message")).text_color(tok::DANGER));
+        }
+        out
     }
 }

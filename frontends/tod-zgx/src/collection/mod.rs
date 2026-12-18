@@ -1,5 +1,6 @@
 mod blockers;
 mod completion;
+pub(crate) mod draft;
 pub(super) mod decision;
 mod inspector;
 #[cfg(feature = "live")]
@@ -1688,6 +1689,9 @@ pub(super) struct Panels {
     blockers: Rc<RefCell<BTreeMap<Slot, blockers::Blockers>>>,
     /// Opens the conversation on a task (Resolve blockers' Discuss).
     discuss: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>>,
+    drafts: Rc<RefCell<Option<draft::Drafts>>>,
+    /// What the smoke test's drafts were asked to do.
+    draft_log: Rc<RefCell<Vec<String>>>,
 }
 
 impl Panels {
@@ -1728,6 +1732,8 @@ impl Panels {
             layout: Default::default(),
             blockers: Default::default(),
             discuss: Default::default(),
+            drafts: Default::default(),
+            draft_log: Default::default(),
         }
     }
 
@@ -1755,11 +1761,26 @@ impl Panels {
         *self.discuss.borrow_mut() = Some(discuss);
     }
 
+    /// How Resolve blockers marks drafts ready and sends them back.
+    pub fn set_drafts(&self, drafts: draft::Drafts) {
+        *self.drafts.borrow_mut() = Some(drafts);
+    }
+
+    /// Drafts that only record what they are asked, for the smoke test.
+    pub fn use_fixture_drafts(&self) {
+        self.set_drafts(draft::fixture(self.draft_log.clone()));
+    }
+
     fn blockers(&self, slot: Slot) -> blockers::Blockers {
         if let Some(found) = self.blockers.borrow().get(&slot) {
             return found.clone();
         }
-        let made = blockers::Blockers::new(slot, self.saved.clone(), self.discuss.borrow().clone());
+        let made = blockers::Blockers::new(
+            slot,
+            self.saved.clone(),
+            self.discuss.borrow().clone(),
+            self.drafts.borrow().clone(),
+        );
         self.blockers.borrow_mut().insert(slot, made.clone());
         made
     }
@@ -1792,16 +1813,56 @@ impl Panels {
         assert_eq!(panel.current().map(|item| item.id.to_string()).as_deref(), Some("check-focus"));
         let _ = queued;
         press(ui, Key::Character("n".into()));
-        let (waiting, later) = blockers::queue(&self.saved, &panel.skipped_now());
+        let (waiting, later) = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
         assert!(waiting.iter().all(|item| item.id.as_ref() != "check-focus"), "N skips it");
         assert!(later.iter().any(|item| item.id.as_ref() == "check-focus"), "skipped for now");
         press(ui, Key::ArrowDown);
         press(ui, Key::Character("2".into()));
         assert_eq!(self.saved.decisions.get()[0].answer, Some(1), "a number answers the decision");
-        let (waiting, later) = blockers::queue(&self.saved, &panel.skipped_now());
+        let (waiting, later) = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
         assert!(waiting.is_empty() && later.is_empty(), "an answered task leaves the queue");
         assert!(view.find(&id("blockers-empty")).is_some());
         self.saved.decisions.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
+
+        // Drafts: R and P choose, 2 writes a note and Enter sends it back, 1
+        // marks the other ready; each leaves the queue.
+        let drafts = ["test-pages", "compare-arrangements"];
+        let before = self.saved.items.get();
+        self.saved.items.set(
+            before
+                .iter()
+                .map(|item| {
+                    let mut item = item.clone();
+                    if drafts.contains(&item.id.as_ref()) {
+                        item.status = blockers::READY_FOR_YOU;
+                    }
+                    item
+                })
+                .collect(),
+        );
+        ui.prepare_frame();
+        press(ui, Key::ArrowUp);
+        assert!(view.find(&id("draft-reviewer")).is_some(), "the draft's reviewer is shown");
+        assert_eq!(panel.draft_choice().0.as_deref(), Some("reviewer"), "the first reviewer is chosen");
+        press(ui, Key::Character("p".into()));
+        assert_eq!(panel.draft_choice().1.as_deref(), Some("P1"), "P chooses a priority");
+        press(ui, Key::Character("2".into()));
+        assert!(view.find(&id("draft-note")).is_some(), "2 opens the note");
+        press(ui, Key::Enter);
+        assert!(view.find(&id("draft-message")).is_some(), "an empty note is refused");
+        assert!(panel.draft_choice().2.contains("Say what to change"));
+        press(ui, Key::Character("2".into()));
+        panel.set_note("Split the paging test");
+        press(ui, Key::Enter);
+        press(ui, Key::Character("1".into()));
+        let log = self.draft_log.borrow().clone();
+        assert_eq!(log.len(), 2, "one draft sent back, one marked ready: {log:?}");
+        assert!(log[0].starts_with("back ") && log[0].ends_with(" Split the paging test"), "{log:?}");
+        assert!(log[1].starts_with("ready ") && log[1].ends_with(" reviewer "), "{log:?}");
+        let (waiting, _) = blockers::queue(&self.saved, &panel.skipped_now(), &panel.resolved_now());
+        assert!(waiting.is_empty(), "both drafts left the queue");
+        self.saved.items.set(before);
+        self.draft_log.borrow_mut().clear();
     }
 
     fn current_layout(&self) -> Option<Layout> {

@@ -75,9 +75,14 @@ inspector can follow the panel. ↑/↓ move, 1-9 answer the decision (the task
 then leaves the queue and the next one is under the cursor), **N** skips it to
 **Skipped for now**, **D** opens the conversation on it. The collection **Status**
 shows **Stalled** (failed, stopped, or never started) and **Ready for you**, by
-the same rule. Not built yet: choosing the source collection in the title bar
-(the one saved collection is used), marking a draft ready with a reviewer or
-sending it back, briefs and diagrams, "An agent is trying first", free-text
+the same rule. On a ready draft (`collection/draft.rs`, read off the UI thread through
+`tod_core::pr_actions`), **R** and **P** step through the reviewers (GitHub's
+suggestions first) and the repository's priority labels, **1** marks it ready
+(`pr_actions::update`: opens it, asks the reviewer, sets the label; noted in
+Activity; can't be undone), and **2** writes a note that Enter sends back to
+implementation as the user's own move. Not built yet: choosing the source
+collection in the title bar (the one saved collection is used), briefs and
+diagrams, "An agent is trying first", free-text
 answers, and undoing an answer or a skip.
 
 The inspector shows an item's fields, relationships you can follow (both

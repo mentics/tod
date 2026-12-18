@@ -84,6 +84,8 @@ A queue on the left, one brief on the right. In a narrow slot the queue moves to
 
 **A draft** shows what changed, then any warnings, then a diagram of changed, affected, and unchanged parts. Selecting a part shows why it matters and its code. Below is why the draft is ready. The user either chooses a reviewer and a priority and marks it ready, or sends it back with a note.
 
+A priority is one of the repository's priority labels: one that names "priority", or `P0` to `P4`. Marking ready opens the pull request, asks the reviewer and sets the label, and notes it in Activity. Sending back is the user's own move to implementation (`active`), with the note as its reason.
+
 - An agent writes each brief when the task arrives. The user can act before it is finished.
 - If an agent may be able to clear the blocker, it tries first. The task shows under **An agent is trying first** and reaches the user only if that fails.
 - A draft appears as **Look it over** in the inspector and in conversations, which opens its brief. Any other decision can be answered wherever it appears.

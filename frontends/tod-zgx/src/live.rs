@@ -238,6 +238,120 @@ impl Backend {
         })
     }
 
+    /// The task's open draft, as Resolve blockers shows it.
+    pub fn load_draft(&self, task: String) -> tokio::task::JoinHandle<Result<crate::collection::draft::Draft, String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let read = || -> Result<_, Box<dyn std::error::Error>> {
+                let node: uuid::Uuid = task.parse()?;
+                let session = access.shared()?;
+                let (pr, facts) = open_draft(&access.root, &session.fleet, node)?;
+                let reviewers = match tod_core::pr_choices::reviewers(&access.root, &pr)? {
+                    Some(list) => list,
+                    None => tod_core::pr_actions::refresh_reviewers(&access.root, &pr)?,
+                };
+                let labels = match tod_core::pr_choices::labels(&access.root, &pr)? {
+                    Some(list) => list,
+                    None => tod_core::pr_actions::refresh_labels(&access.root, &pr)?,
+                };
+                use crate::collection::draft::{Draft, Reviewer, is_priority};
+                let mut reviewers = reviewers;
+                reviewers.sort_by_key(|r| !r.suggested);
+                Ok(Draft {
+                    url: pr.url.clone(),
+                    reviewers: reviewers
+                        .into_iter()
+                        .map(|r| Reviewer {
+                            label: match &r.name {
+                                Some(name) if !name.is_empty() => format!("{name} ({})", r.login),
+                                _ => r.login.clone(),
+                            },
+                            login: r.login,
+                        })
+                        .collect(),
+                    priorities: labels.into_iter().map(|l| l.name).filter(|l| is_priority(l)).collect(),
+                    priority: facts.labels.iter().find(|l| is_priority(l)).cloned(),
+                })
+            };
+            read().map_err(|error| format!("Could not read the draft. {error}"))
+        })
+    }
+
+    /// Mark the task's draft ready on GitHub, ask `reviewer`, and set the
+    /// priority label, as the task panel's Update PR does; then note it on
+    /// the task's activity.
+    pub fn mark_draft_ready(
+        &self,
+        task: String,
+        reviewer: String,
+        priority: Option<String>,
+    ) -> tokio::task::JoinHandle<Result<(), String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let send = || -> Result<(), Box<dyn std::error::Error>> {
+                let node: uuid::Uuid = task.parse()?;
+                let session = access.shared()?;
+                let fleet = &session.fleet;
+                let (pr, facts) = open_draft(&access.root, fleet, node)?;
+                let choice = tod_core::pr_choices::Choice {
+                    labels: Some(crate::collection::draft::with_priority(&facts.labels, priority.as_deref())),
+                    open: Some(true),
+                    reviewer: Some(reviewer.clone()),
+                };
+                tod_core::pr_actions::update(&access.root, fleet, node, &pr, &choice)?;
+                tod_core::pr_readiness::forget_snapshot(&pr);
+                let phase = fleet
+                    .read(|conn| NodeRepo::new(conn).get_lifecycle(node))?
+                    .unwrap_or_default();
+                let mut entry = tod_store::node_timeline::TimelineEntry::new(
+                    node,
+                    tod_store::node_timeline::KIND_NOTE,
+                    &phase,
+                    format!("Marked ready for review and asked {reviewer}"),
+                    false,
+                    match &priority {
+                        Some(label) => format!("{}, priority {label}", pr.url),
+                        None => pr.url.clone(),
+                    },
+                );
+                entry.by_user = true;
+                fleet.enqueue(tod_store::fleet::FleetMutation::RecordTimeline(Box::new(entry)))?;
+                fleet.writer().flush()?;
+                Ok(())
+            };
+            send().map_err(|error| format!("Could not mark the draft ready. {error}"))
+        })
+    }
+
+    /// Send the task back to implementation with the user's note: the
+    /// user's own move, as the phase chip makes it.
+    pub fn send_draft_back(&self, task: String, note: String) -> tokio::task::JoinHandle<Result<(), String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let send = || -> Result<(), Box<dyn std::error::Error>> {
+                let node: uuid::Uuid = task.parse()?;
+                let session = access.shared()?;
+                let fleet = &session.fleet;
+                tod_core::lifecycle::operator::perform_user_move(
+                    node,
+                    "active",
+                    Some(&note),
+                    |mutation| {
+                        fleet.enqueue_outline(mutation)?;
+                        fleet.writer().flush()?;
+                        Ok(())
+                    },
+                    || {
+                        fleet.reload_if_stale()?;
+                        Ok(fleet.read(|conn| NodeRepo::new(conn).get_lifecycle(node))?.unwrap_or_default())
+                    },
+                )?;
+                Ok(())
+            };
+            send().map_err(|error| format!("Could not send the draft back. {error}"))
+        })
+    }
+
     pub fn load(
         &self,
         frequency: BTreeMap<String, u32>,
@@ -1243,5 +1357,29 @@ impl Backend {
             };
             operation().map_err(|error| format!("{error:#}"))
         })
+    }
+}
+
+/// The task's open draft pull request and what tod knows of it.
+fn open_draft(
+    root: &Path,
+    fleet: &FleetStore,
+    node: uuid::Uuid,
+) -> Result<(tod_store::github::NodePr, tod_core::pr_actions::PrFacts), String> {
+    let links = fleet
+        .read(|conn| tod_store::github::NodePrRepo::new(conn).read(node))
+        .map_err(|error| format!("reading the task's pull requests: {error}"))?;
+    let mut failed = Vec::new();
+    for pr in links.prs {
+        match tod_core::pr_actions::load(root, fleet, node, &pr) {
+            Ok(facts) if facts.draft && !facts.merged => return Ok((pr, facts)),
+            Ok(_) => {}
+            Err(error) => failed.push(format!("{}: {error}", pr.url)),
+        }
+    }
+    if failed.is_empty() {
+        Err("This task has no open draft pull request.".into())
+    } else {
+        Err(failed.join("; "))
     }
 }
