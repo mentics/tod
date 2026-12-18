@@ -213,6 +213,7 @@ impl Shell {
                             .h_full()
                             .bg(rgba(0))
                             .border(0.)
+                            .focus(|style| style.border(0.).bg(rgba(0)))
                             .text_size(theme::TEXT_SM)
                             .placeholder("Find a setting")
                             .on_mount(move |node| {

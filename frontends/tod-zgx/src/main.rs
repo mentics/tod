@@ -49,9 +49,9 @@ const LINE: ColorToken = tok::BORDER;
 /// The selected or active row.
 const ACCENT: ColorToken = tok::SELECTION_ITEM;
 const BLUE: ColorToken = tok::INFO;
-const ROW_HEIGHT: f32 = 40.;
-const HEADING_HEIGHT: f32 = 26.;
-const RESULTS_HEIGHT: f32 = 319.;
+const ROW_HEIGHT: f32 = 30.;
+const HEADING_HEIGHT: f32 = 24.;
+const RESULTS_HEIGHT: f32 = 300.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Surface {
@@ -1016,36 +1016,72 @@ fn control(label: impl Into<String>) -> View {
         .child(text(label.into()))
 }
 
+/// The icon a result's kind shows (`CommandPalette`: commands a prompt, items
+/// their type).
+fn result_icon(kind: &str) -> &'static str {
+    match kind {
+        "Command" => "terminal",
+        "Collection" | "Outline" => "list",
+        "Task" => "checklist",
+        "View" => "split-columns",
+        _ => "document",
+    }
+}
+
 fn result(app: &App, index: usize, row: ResultRow, active: bool) -> View {
     let click = app.clone();
+    let detail = (!row.detail.is_empty()).then(|| format!(" · {}", row.detail));
     button()
         .id(format!("palette-result-{index}"))
         .accessible_label(format!("{} {} {}", row.title, row.detail, row.kind))
         .h(ROW_HEIGHT)
         .w_full()
-        .px(9.)
+        .px(8.)
         .rounded(6.)
-        .reactive_style(move || if active { Styles::new().bg(ACCENT) } else { Styles::new() })
-        .hover(|style| style.bg(tok::HOVER))
+        .bg(rgba(0))
+        .reactive_style(move || if active { Styles::new().bg(tok::SELECTION_ITEM) } else { Styles::new() })
+        .hover(move |style| style.bg(if active { tok::SELECTION_ITEM } else { tok::HOVER }))
         .child(
             zgx::compose::row()
                 .w_full()
-                .gap(12.)
+                .gap(10.)
                 .items_center()
+                .child(div().text_color(tok::TEXT_SECONDARY).child(icons::icon(result_icon(row.kind), 14.)))
                 .child(
-                    column()
+                    zgx::compose::row()
                         .grow()
                         .min_w(0.)
-                        .child(text(row.title).text_size(13.).text_overflow(TextOverflow::Ellipsis))
-                        .child(text(row.detail).text_size(11.).text_color(MUTED).text_overflow(TextOverflow::Ellipsis)),
+                        .items_center()
+                        .child(text(row.title).shrink_0().max_w(360.).text_size(13.).text_overflow(TextOverflow::Ellipsis))
+                        .children(detail.map(|detail| {
+                            text(detail).min_w(0.).text_size(13.).text_color(tok::TEXT_TERTIARY).text_overflow(TextOverflow::Ellipsis)
+                        })),
                 )
-                .child(text(row.kind).text_size(11.).text_color(MUTED)),
+                .child(text(row.kind).shrink_0().text_size(11.).text_color(tok::TEXT_TERTIARY)),
         )
         .on_click(move || {
             if let Some(palette) = click.current() {
                 click.commit(palette, index);
             }
         })
+}
+
+/// A key and what it does, in the palette's footer.
+fn key_hint(keys: &str, does: &str) -> View {
+    zgx::compose::row()
+        .gap(5.)
+        .items_center()
+        .child(
+            text(keys.to_string())
+                .px(4.)
+                .h(16.)
+                .rounded(4.)
+                .border(1.)
+                .border_color(tok::BORDER_STRONG)
+                .text_size(10.)
+                .text_color(tok::TEXT_SECONDARY),
+        )
+        .child(text(does.to_string()).text_size(11.).text_color(tok::TEXT_TERTIARY))
 }
 
 fn results(app: App) -> View {
@@ -1062,12 +1098,13 @@ fn results(app: App) -> View {
                 for (section_index, section) in palette.sections().iter().enumerate() {
                     if palette.sections().len() > 1 || palette.title() == "Search tod" {
                         list = list.child(
-                            text(section.heading.clone())
+                            text(section.heading.to_uppercase())
                                 .id(format!("palette-section-{section_index}"))
                                 .h(HEADING_HEIGHT)
                                 .px(8.)
-                                .text_size(12.)
-                                .text_color(MUTED),
+                                .pt(8.)
+                                .text_size(10.)
+                                .text_color(tok::TEXT_TERTIARY),
                         );
                     } else {
                         list = list.child(div().h(HEADING_HEIGHT));
@@ -1115,93 +1152,106 @@ fn palette_view(app: &App) -> View {
     let input = app.input.clone();
     let reset_scroll = app.scroll.clone();
     let keys = app.clone();
-    let back = app.clone();
     let actions = app.clone();
     let show_actions = app.clone();
     let error = app.error.clone();
     modal("Command palette", app.open.clone())
         .id("command-palette")
-        .w(600.)
-        .p(16.)
-        .gap(8.)
+        .modal_placement(zgx::compose::ModalPlacement {
+            x: zgx::compose::PlacementEdge::Center,
+            y: zgx::compose::PlacementEdge::Start,
+            insets: [56., 0., 0., 0.],
+        })
+        .w(560.)
+        .p(0.)
+        .gap(0.)
         .rounded(12.)
+        .overflow_hidden()
         .bg(tok::MENU_BG)
         .border(1.)
         .border_color(tok::BORDER_STRONG)
-        .text_color(INK)
+        .text_color(tok::TEXT_PRIMARY)
         .font_family("Geist")
         .dismiss_on_backdrop(false)
         .on_event(move |event| keys.palette_key(event))
         .child(
             row()
-                .items_center()
+                .h(44.)
+                .px(14.)
                 .gap(10.)
+                .items_center()
+                .child(div().text_color(tok::TEXT_TERTIARY).child(icons::icon("magnifer", 16.)))
+                // Inside an item's actions, the item is named before the field.
+                .child(switch_or_none(
+                    move || title.current().map(|palette| palette.title()).filter(|title| title != "Search tod"),
+                    |title, _| {
+                        title.map(|title| {
+                            text(title)
+                                .id("palette-title")
+                                .shrink_0()
+                                .max_w(220.)
+                                .px(6.)
+                                .h(20.)
+                                .rounded(4.)
+                                .bg(tok::HOVER)
+                                .text_size(12.)
+                                .text_color(tok::TEXT_SECONDARY)
+                                .text_overflow(TextOverflow::Ellipsis)
+                        })
+                    },
+                ))
                 .child(
-                    text_signal(move || {
-                        title
-                            .current()
-                            .map_or(String::new(), |palette| palette.title())
-                    })
-                    .grow()
-                    .text_size(19.),
-                )
-                .child(
-                    control("Esc")
-                        .id("palette-back")
-                        .focusable(false)
-                        .on_click(move || back.escape()),
+                    text_input("Search tod", app.draft.clone())
+                        .id("palette-query")
+                        .grow()
+                        .h_full()
+                        .bg(rgba(0))
+                        .border(0.)
+                        .focus(|style| style.border(0.).bg(rgba(0)))
+                        .text_size(14.)
+                        .placeholder("Search tod")
+                        .active_descendant(move || {
+                            active
+                                .current()?
+                                .active()
+                                .map(|index| format!("palette-result-{index}"))
+                        })
+                        .on_mount(move |node| {
+                            input.replace(Some(node));
+                        })
+                        .on_event(move |event| {
+                            if matches!(
+                                event.event,
+                                InputEvent::Text(_)
+                                    | InputEvent::ImeCommit(_)
+                                    | InputEvent::KeyDown {
+                                        key: Key::Backspace | Key::Delete,
+                                        ..
+                                    }
+                            ) {
+                                reset_scroll.set(0.);
+                            }
+                        }),
                 ),
         )
-        .child(
-            text_input("Search tod", app.draft.clone())
-                .id("palette-query")
-                .w_full()
-                .h(36.)
-                .px(8.)
-                .rounded(5.)
-                .bg(BACKGROUND)
-                .border(1.)
-                .border_color(LINE)
-                .placeholder("Search commands, items, and collections")
-                .active_descendant(move || {
-                    active
-                        .current()?
-                        .active()
-                        .map(|index| format!("palette-result-{index}"))
-                })
-                .on_mount(move |node| {
-                    input.replace(Some(node));
-                })
-                .on_event(move |event| {
-                    if matches!(
-                        event.event,
-                        InputEvent::Text(_)
-                            | InputEvent::ImeCommit(_)
-                            | InputEvent::KeyDown {
-                                key: Key::Backspace | Key::Delete,
-                                ..
-                            }
-                    ) {
-                        reset_scroll.set(0.);
-                    }
-                }),
-        )
-        .child(results(app.clone()))
+        .child(div().w_full().h(1.).bg(tok::BORDER))
+        .child(column().w_full().px(6.).pb(6.).child(results(app.clone())))
         .child(
             text_signal(move || error.get())
+                .px(14.)
                 .text_size(12.)
                 .text_color(zgx::theme::tok::DANGER),
         )
+        .child(div().w_full().h(1.).bg(tok::BORDER))
         .child(
             row()
+                .h(34.)
+                .px(14.)
+                .gap(14.)
                 .items_center()
-                .gap(8.)
-                .child(
-                    text("↑ ↓ Move   ·   Option/Alt ↑ ↓ Section   ·   Enter Open or run")
-                        .grow()
-                        .text_size(12.)
-                        .text_color(MUTED),
-                )
+                .child(key_hint("↑↓", "move"))
+                .child(key_hint("⌥↑↓", "section"))
+                .child(key_hint("↵", "open or run"))
                 .child(switch_or_none(
                     move || {
                         show_actions.current().is_some_and(|palette| {
@@ -1213,12 +1263,16 @@ fn palette_view(app: &App) -> View {
                     move |show, _| {
                         let actions = actions.clone();
                         show.then(|| {
-                            control("Actions…  ⇧Enter")
+                            button()
                                 .id("palette-actions")
+                                .focusable(false)
+                                .bg(rgba(0))
+                                .child(key_hint("⇧↵", "actions"))
                                 .on_click(move || actions.actions())
                         })
                     },
-                )),
+                ))
+                .child(key_hint("esc", "back")),
         )
 }
 
