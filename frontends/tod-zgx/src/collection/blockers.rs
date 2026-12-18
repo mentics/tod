@@ -599,10 +599,44 @@ impl Blockers {
             .gap(6.)
             .child(text(item.name.to_string()).id(slot.id("blocker-title")).font_bold().text_wrap(true))
             .child(text(item.id.to_string()).text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY));
+        let mine = decision::for_item(&self.saved.decisions.get(), &item.id).into_iter().cloned().collect::<Vec<_>>();
+        if let Some(open) = mine.iter().find(|d| d.is_open() || d.trying) {
+            let mut who = Vec::new();
+            if let Some(asked_by) = &open.brief.asked_by {
+                who.push(format!("Asked by the {asked_by} agent"));
+            }
+            if open.brief.triaged {
+                who.push("triage could not clear it".into());
+            }
+            if !who.is_empty() {
+                out = out.child(
+                    text(who.join(" · "))
+                        .id(slot.id("blocker-asked"))
+                        .text_size(crate::theme::TEXT_XS)
+                        .text_color(tok::TEXT_SECONDARY),
+                );
+            }
+        }
         if let Some(card) = decision_card(slot, &self.saved, &item.id) {
             out = out.child(card);
         }
-        let mine = decision::for_item(&self.saved.decisions.get(), &item.id).into_iter().cloned().collect::<Vec<_>>();
+        if let Some(open) = mine.iter().find(|d| d.is_open() || d.trying) {
+            let section = |title: &str, id: &str, lines: &[Arc<str>]| {
+                let mut part = column().w_full().gap(2.).id(slot.id(id)).child(
+                    text(title.to_string()).text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY).mt(6.),
+                );
+                for line in lines {
+                    part = part.child(text(format!("· {line}")).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM));
+                }
+                part
+            };
+            if !open.brief.found.is_empty() {
+                out = out.child(section("What was found", "blocker-found", &open.brief.found));
+            }
+            if !open.brief.requirements.is_empty() {
+                out = out.child(section("Requirements it touches", "blocker-requirements", &open.brief.requirements));
+            }
+        }
         if !mine.iter().any(|d| d.is_open()) && mine.iter().any(|d| d.trying) {
             out = out.child(
                 text("An agent is trying to clear this first. It comes to you only if it can't.")
@@ -691,6 +725,10 @@ impl Blockers {
                     },
                 );
                 let priority = self.priority.get().unwrap_or_else(|| "none".into());
+                out = out.child(small(draft.why_ready.clone()).id(slot.id("draft-why")));
+                for warning in &draft.warnings {
+                    out = out.child(small(format!("⚠ {warning}")).text_color(tok::WARNING));
+                }
                 out = out
                     .child(small(draft.url.clone()).text_color(tok::TEXT_SECONDARY))
                     .child(small(format!("Reviewer: {reviewer}   R")).id(slot.id("draft-reviewer")))

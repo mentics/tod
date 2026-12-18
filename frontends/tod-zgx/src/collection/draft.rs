@@ -58,6 +58,8 @@ pub(crate) fn fixture(log: Rc<std::cell::RefCell<Vec<String>>>) -> Drafts {
                     reviewers: vec![Reviewer { login: "reviewer".into(), label: "Reviewer (reviewer)".into() }],
                     priorities: vec!["P1".into(), "P2".into()],
                     priority: None,
+                    why_ready: "tod's review of its head is clean, its checks pass, and nothing is left for an agent.".into(),
+                    warnings: vec!["It is behind its base; marking it ready merges the base in first.".into()],
                 })
             })
         }),

@@ -134,9 +134,19 @@ impl Backend {
                     decision.status == tod_store::decisions::DECISION_PENDING
                         || decision.status == tod_store::decisions::DECISION_TRIAGE
                 })
-                .map(|decision| Decision {
+                .map(|decision| {
+                    let brief = tod_core::blocker_brief::decision(conn, &decision);
+                    brief.map(|brief| Decision {
                     trying: decision.status == tod_store::decisions::DECISION_TRIAGE,
                     text: None,
+                    brief: crate::collection::decision::Brief {
+                        effects: brief.options.iter().map(|o| o.effect.clone().map(Into::into)).collect(),
+                        recommended: brief.options.iter().position(|o| o.recommended),
+                        asked_by: brief.asked_by.map(Into::into),
+                        triaged: brief.triaged,
+                        found: brief.found.into_iter().map(Into::into).collect(),
+                        requirements: brief.requirements.into_iter().map(Into::into).collect(),
+                    },
                     id: decision.id.to_string().into(),
                     item: decision.node_id.to_string().into(),
                     question: tod_core::request_brief::of(&decision)
@@ -144,8 +154,9 @@ impl Backend {
                         .into(),
                     options: decision.options.into_iter().map(Into::into).collect(),
                     answer: None,
+                    })
                 })
-                .collect();
+                .collect::<Result<Vec<_>, _>>()?;
             Ok((items, decisions))
         })?;
         Ok(loaded)

@@ -1463,6 +1463,10 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str) -> Opti
                 for (index, option) in found.options.iter().enumerate() {
                     let answer = saved.clone();
                     let answer_id = id.clone();
+                    let recommended = found.brief.recommended == Some(index);
+                    let label = if recommended { format!("{option}  · Recommended") } else { option.to_string() };
+                    let effect = found.brief.effects.get(index).cloned().flatten();
+                    let option = label;
                     one = one.child(
                         button()
                             .id(slot.id(&format!("decision-{id}-option-{}", index + 1)))
@@ -1482,11 +1486,23 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str) -> Opti
                                             .text_color(tok::TEXT_TERTIARY),
                                     )
                                     .child(
-                                        text(option.to_string())
+                                        column()
                                             .grow()
                                             .min_w(0.)
-                                            .text_wrap(true)
-                                            .text_size(crate::theme::TEXT_SM),
+                                            .child(
+                                                text(option.to_string())
+                                                    .w_full()
+                                                    .text_wrap(true)
+                                                    .text_size(crate::theme::TEXT_SM),
+                                            )
+                                            .children(effect.map(|effect| {
+                                                text(effect.to_string())
+                                                    .id(slot.id(&format!("decision-{id}-effect-{}", index + 1)))
+                                                    .w_full()
+                                                    .text_wrap(true)
+                                                    .text_size(crate::theme::TEXT_XS)
+                                                    .text_color(tok::TEXT_SECONDARY)
+                                            })),
                                     ),
                             )
                             .on_click(move || answer.answer(&answer_id, index)),
@@ -1954,6 +1970,10 @@ impl Panels {
         ui.prepare_frame();
         assert_eq!(ui.input.focused(), view.find(&id("blockers")), "a click puts the keyboard in the panel");
         assert!(view.find(&id("blocker-title")).is_some(), "the brief shows the task");
+        assert!(view.find(&id("blocker-asked")).is_some(), "the brief says who asked");
+        assert!(view.find(&id("decision-esc-closes-strip-effect-2")).is_some(), "an option says what it changes");
+        assert!(view.find(&id("blocker-found")).is_some(), "the brief shows what was found");
+        assert!(view.find(&id("blocker-requirements")).is_some(), "the brief shows the requirements");
         assert_eq!(panel.current().map(|item| item.id.to_string()).as_deref(), Some("check-focus"));
         let _ = queued;
         press(ui, Key::Character("n".into()));
@@ -2033,6 +2053,7 @@ impl Panels {
             press(ui, Key::ArrowUp);
         }
         assert!(view.find(&id("draft-reviewer")).is_some(), "the draft's reviewer is shown");
+        assert!(view.find(&id("draft-why")).is_some(), "the brief says why the draft is ready");
         assert_eq!(panel.draft_choice().0.as_deref(), Some("reviewer"), "the first reviewer is chosen");
         press(ui, Key::Character("p".into()));
         assert_eq!(panel.draft_choice().1.as_deref(), Some("P1"), "P chooses a priority");

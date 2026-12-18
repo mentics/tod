@@ -17,6 +17,25 @@ pub struct Decision {
     /// Triage is still handling it: an agent tries first, and it reaches the
     /// user only if that fails (`doc/lifecycle/triage.md`).
     pub trying: bool,
+    /// What the brief adds to the question (`tod_core::blocker_brief`).
+    pub brief: Brief,
+}
+
+/// What Resolve blockers shows beside the question and its options.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Brief {
+    /// What each option changes, by option.
+    pub effects: Vec<Option<Arc<str>>>,
+    /// The option recommended (0-based).
+    pub recommended: Option<usize>,
+    /// Who asked, in words.
+    pub asked_by: Option<Arc<str>>,
+    /// Triage read it before it came to the user.
+    pub triaged: bool,
+    /// What the asker cited.
+    pub found: Vec<Arc<str>>,
+    /// The task's requirements.
+    pub requirements: Vec<Arc<str>>,
 }
 
 /// What the user gave as an answer.
@@ -53,6 +72,14 @@ pub fn fixtures() -> Vec<Decision> {
         answer: None,
         text: None,
         trying: false,
+        brief: Brief {
+            effects: vec![None, Some("Closes every chip editor, not only this one".into())],
+            recommended: Some(0),
+            asked_by: Some("implementation".into()),
+            triaged: true,
+            found: vec!["Requirement: Escape always backs out one level".into()],
+            requirements: vec!["Escape always backs out one level".into()],
+        },
     }]
 }
 

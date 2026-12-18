@@ -30,6 +30,31 @@ pub struct Draft {
     pub priorities: Vec<String>,
     /// The priority label the pull request has now.
     pub priority: Option<String>,
+    /// Why it is ready: what tod cleared on its head.
+    pub why_ready: String,
+    /// Anything that still argues against marking it ready.
+    pub warnings: Vec<String>,
+}
+
+/// Why the draft is ready, and what still argues against it.
+fn readiness(facts: &crate::pr_actions::PrFacts) -> (String, Vec<String>) {
+    let mut warnings = Vec::new();
+    if !facts.review_clean && !facts.not_clean_because.trim().is_empty() {
+        warnings.push(facts.not_clean_because.trim().to_string());
+    }
+    warnings.extend(facts.outstanding.iter().map(|o| format!("Not cleared: {o}")));
+    if let Some(hold) = &facts.dependency_hold {
+        warnings.push(format!("Held for: {hold}"));
+    }
+    if facts.only_behind {
+        warnings.push("It is behind its base; marking it ready merges the base in first.".into());
+    }
+    let why = if warnings.is_empty() {
+        "tod's review of its head is clean, its checks pass, and nothing is left for an agent.".to_string()
+    } else {
+        "Nothing is left for an agent, but see the warnings.".to_string()
+    };
+    (why, warnings)
 }
 
 /// Whether a repository label sets a priority: it names "priority", or is
@@ -100,6 +125,8 @@ pub fn read(root: &Path, fleet: &FleetStore, node: Uuid) -> Result<Draft, String
             .collect(),
         priorities: labels.into_iter().map(|l| l.name).filter(|l| is_priority(l)).collect(),
         priority: facts.labels.iter().find(|l| is_priority(l)).cloned(),
+        why_ready: readiness(&facts).0,
+        warnings: readiness(&facts).1,
     })
 }
 
