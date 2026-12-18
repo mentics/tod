@@ -1774,6 +1774,7 @@ impl Shell {
         };
         let mut pin = button()
             .min_w(theme::CONTROL_HEIGHT_SM + 2.)
+            .overflow_hidden()
             .h(theme::CONTROL_HEIGHT_SM + 2.)
             .px(5.)
             .gap(4.)
@@ -1791,7 +1792,12 @@ impl Shell {
             // Pin outline and the panel's name; in a narrow slot the name is
             // left out, and pointing at the pin outlines the panel instead.
             .child(switch(move || named(), |name, _| match name {
-                Some(name) => text(name).id("pin-name").text_size(theme::TEXT_SM),
+                // A name that does not fit ends in an ellipsis; the slot's edge never clips it.
+                Some(name) => text(name)
+                    .id("pin-name")
+                    .min_w(0.)
+                    .text_size(theme::TEXT_SM)
+                    .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
                 None => text(String::new()).hidden(),
             }))
             .child(switch(move || label().0, |label, _| text(label).id("pin-follows").hidden()))

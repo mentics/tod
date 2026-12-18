@@ -365,7 +365,11 @@ impl SavedCollection {
     }
 
     fn select(&self, slot: Slot, id: &str) {
-        self.selections.update(|selections| selections.select(slot.0, id));
+        let layout = self.layout.borrow().as_ref().map(|layout| layout());
+        self.selections.update(|selections| match &layout {
+            Some(layout) => selections.select_in(layout, slot.0, id),
+            None => selections.select(slot.0, id),
+        });
     }
 
     fn refresh_error(&self, message: Option<String>) {
@@ -3137,11 +3141,22 @@ fn inspect_item(
     if let Some(card) = decision_card(slot, saved, &item.id, true) {
         body = body.child(card.mb(4.));
     }
-    // Each section is a region of its own, so a form being typed in is not
-    // rebuilt when something else loads (`inspect_more`).
+    // An outline node's detail is its slug (and ticket): the reference under its
+    // title. A fixture item's detail is its description.
+    let outline_node = item.id.parse::<uuid::Uuid>().is_ok() || matches!(item.kind, "Node" | "Outline");
+    let reference = if outline_node { item.detail.clone().unwrap_or_else(|| item.id.clone()) } else { item.id.clone() };
+    // The mockup's order: decision, fields, description, relationships,
+    // obligations, Activity. Each section is a region of its own, so a form
+    // being typed in is not rebuilt when something else loads (`inspect_more`).
     body = body
         .child(inspect_more::fields(slot, saved, item.clone()))
-        .child(inspect_more::tags_section(slot, saved, item.clone()))
+        .child(inspect_more::tags_section(slot, saved, item.clone()));
+    if !outline_node && let Some(detail) = item.detail.as_deref().filter(|detail| *detail != item.name.as_ref()) {
+        body = body
+            .child(inspect_more::label("Description"))
+            .child(text(detail).id(slot.id("inspector-description")).selectable(true).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM));
+    }
+    body = body
         .child(inspect_more::links_section(slot, saved, item.clone()))
         .child(inspect_more::link_section(slot, saved, item.clone()))
         .child(inspect_more::obligations_section(slot, saved, item.clone()))
@@ -3169,21 +3184,16 @@ fn inspect_item(
             ),
         );
     }
-    // An outline node's detail is its slug (and ticket): the reference under its
-    // title. Anything else shows its id there, and its detail as a description.
-    let reference_only = matches!(item.kind, "Node" | "Outline");
-    let reference = if reference_only { item.detail.clone().unwrap_or_else(|| item.id.clone()) } else { item.id.clone() };
-    if !reference_only && let Some(detail) = item.detail.as_deref() {
-        body = body.child(label("Description")).child(text(detail).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM));
-    }
     column()
         .grow()
         .min_h(0.)
         .gap(2.)
         .p(12.)
+        .child(text(item.name.to_string()).id(slot.id("inspector-heading")).selectable(true).w_full().text_wrap(true).font_weight(500).text_size(crate::theme::TEXT_MD))
         .child(
             text(reference.to_string())
                 .id(slot.id("inspector-reference"))
+                .selectable(true)
                 .font_family("Geist Mono")
                 .text_size(crate::theme::TEXT_XS)
                 .text_color(tok::TEXT_TERTIARY)
@@ -3823,7 +3833,23 @@ impl Panels {
 
     /// The item the panel in `slot` shows, by its link in `layout`.
     pub fn shown(&self, layout: &Layout, slot: crate::shell::layout::SlotId) -> Option<String> {
-        self.saved.selections.with(|selections| selections.shown(layout, slot))
+        self.saved.selections.with(|selections| selections.shown_with(layout, slot, &|slot| self.cursor_item(layout, slot)))
+    }
+
+    /// The task under the cursor of the Shepherd or Resolve blockers panel in
+    /// `slot`, which a panel that follows it shows before anything is selected
+    /// (right after a view switch, the first row is already the cursor's).
+    /// [`Panels::cursor_item`], for the smoke test.
+    pub fn cursor_of(&self, layout: &Layout, slot: crate::shell::layout::SlotId) -> Option<String> {
+        self.cursor_item(layout, slot)
+    }
+
+    fn cursor_item(&self, layout: &Layout, slot: crate::shell::layout::SlotId) -> Option<String> {
+        match layout.panel(slot)? {
+            crate::shell::layout::Panel::Blockers => self.blockers(Slot(slot)).current().map(|item| item.id.to_string()),
+            crate::shell::layout::Panel::Shepherd => self.shepherd_panel(Slot(slot)).current().map(|held| held.id.to_string()),
+            _ => None,
+        }
     }
 
     /// Take the collections another process saved. A slot whose collection is
@@ -4011,11 +4037,11 @@ impl Panels {
         let layout = self.layout.clone();
         let specs = self.specs.clone();
         let shown_id = {
-            let saved = saved.clone();
+            let panels = self.clone();
             let layout = layout.clone();
             move || {
                 let layout = layout.borrow().clone()?;
-                saved.selections.with(|selections| selections.shown(&layout(), slot.0))
+                panels.shown(&layout(), slot.0)
             }
         };
         let key_shown = shown_id.clone();
@@ -4247,6 +4273,15 @@ impl Panels {
         let click = |ui: &mut zgx::widgets::Ui, name: String| {
             ui.prepare_frame();
             let node = view.find(&name).unwrap_or_else(|| panic!("missing {name}"));
+            // The inspector scrolls: wheel it until the control shows.
+            let anchor = view.find(&slot.id("inspector-reference")).and_then(|n| ui.scene.borrow().visible_bounds(n));
+            let mut tries = 0;
+            while ui.scene.borrow().visible_bounds(node).is_none() && tries < 10 {
+                let at = anchor.as_ref().map_or((400., 300.), |b| (b.x + b.width / 2., b.y + b.height / 2.));
+                ui.dispatch(InputEvent::Scroll { x: at.0, y: at.1 + 40., delta_x: 0., delta_y: 200. });
+                ui.prepare_frame();
+                tries += 1;
+            }
             let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{name} is hidden"));
             let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
             let button = PointerButton::Primary;
@@ -4301,10 +4336,11 @@ impl Panels {
     pub fn inspector_title(&self, slot: crate::shell::layout::SlotId) -> View {
         let saved = self.saved.clone();
         let layout = self.layout.clone();
+        let panels = self.clone();
         switch(
             move || {
                 let layout = layout.borrow().clone()?;
-                let id = saved.selections.with(|selections| selections.shown(&layout(), slot))?;
+                let id = panels.shown(&layout(), slot)?;
                 saved.items.with(|items| items.iter().find(|item| item.id.as_ref() == id).cloned())
             },
             move |item, _| match item {

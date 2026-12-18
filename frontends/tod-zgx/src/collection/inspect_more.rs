@@ -509,6 +509,21 @@ pub(super) fn ago(at_ms: i64, now_ms: i64) -> String {
     }
 }
 
+/// When something happened: relative within a week (`25m`, `3d`), then the
+/// date (`Nov 2`, with the year when it is not this one).
+pub(super) fn when(at_ms: i64, now_ms: i64) -> String {
+    if now_ms - at_ms < 7 * 86_400_000 {
+        return ago(at_ms, now_ms);
+    }
+    use chrono::{Datelike, TimeZone};
+    let (Some(at), Some(now)) =
+        (chrono::Local.timestamp_millis_opt(at_ms).single(), chrono::Local.timestamp_millis_opt(now_ms).single())
+    else {
+        return ago(at_ms, now_ms);
+    };
+    at.format(if at.year() == now.year() { "%b %-d" } else { "%b %-d, %Y" }).to_string()
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -588,16 +603,48 @@ fn stamp(saved: &Rc<SavedCollection>) -> impl FnMut() -> (u64, usize) + use<> {
 pub(super) fn fields(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     let (view, extras) = (saved.clone(), saved.extras.clone());
     let mut key = stamp(saved);
+    // Whether the cost line shows the models behind its unpriced turns.
+    let expanded = saved.runtime.signal(false);
+    let tracked = expanded.clone();
     switch(
-        move || key(),
+        move || (key(), tracked.get()),
         move |_, _| {
             let facts = extras.facts(&view, &item);
             let mut out = column().w_full().gap(2.);
             for (name, value) in facts.fields.into_iter().filter(|(name, _)| *name != "Tags") {
-                out = out.child(pair(
-                    name,
-                    text(value).id(slot.id(&format!("field-{}", name.to_lowercase().replace(' ', "-")))).text_wrap(true).text_size(crate::theme::TEXT_SM),
-                ));
+                let id = slot.id(&format!("field-{}", name.to_lowercase().replace(' ', "-")));
+                let shown = text(value).id(id).text_wrap(true).text_size(crate::theme::TEXT_SM);
+                if name != "Agent cost" || facts.unpriced.is_empty() {
+                    out = out.child(pair(name, shown));
+                    continue;
+                }
+                // One line: `$17.17 + 24 unpriced`, opening to the models.
+                let toggle = expanded.clone();
+                let open = expanded.get();
+                let mut value = column().w_full().gap(2.).child(
+                    row().w_full().gap(8.).items_center().child(shown).child(
+                        link_button(
+                            slot.id("field-agent-cost-toggle"),
+                            if open { "Hide" } else { "Details" },
+                            "Show the models with unpriced turns".to_string(),
+                        )
+                        .on_click(move || {
+                            toggle.update(|open| *open = !*open);
+                        }),
+                    ),
+                );
+                if open {
+                    for (n, line) in facts.unpriced.iter().enumerate() {
+                        value = value.child(
+                            text(line.clone())
+                                .id(slot.id(&format!("field-unpriced-{n}")))
+                                .text_wrap(true)
+                                .text_size(crate::theme::TEXT_XS)
+                                .text_color(tok::TEXT_TERTIARY),
+                        );
+                    }
+                }
+                out = out.child(pair(name, value));
             }
             out
         },
@@ -1052,7 +1099,7 @@ pub(super) fn activity_section(slot: Slot, saved: &Rc<SavedCollection>, item: It
                                 .text_size(crate::theme::TEXT_SM)
                                 .text_color(if failed { tok::DANGER } else { tok::TEXT_SECONDARY }),
                         )
-                        .child(text(ago(at, now)).shrink_0().text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY)),
+                        .child(text(when(at, now)).shrink_0().text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY)),
                 );
             }
             body

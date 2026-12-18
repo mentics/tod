@@ -12,6 +12,7 @@ use rusqlite::{Connection, params};
 use tod_store::{
     conversation_usage,
     node_timeline::TimelineRepo,
+    outline::repos::obligations::ObligationRepo,
     outline::uuid_blob::uuid_to_blob,
 };
 use uuid::Uuid;
@@ -35,6 +36,9 @@ pub struct Detail {
     pub unpriced: Vec<String>,
     /// Newest first.
     pub activity: Vec<Line>,
+    /// The node's own obligations, whatever state it is in: `(id, text)`, the
+    /// id being the kind and place (`requirement-2`).
+    pub obligations: Vec<(String, String)>,
 }
 
 /// The most lines shown.
@@ -60,11 +64,106 @@ pub fn load(conn: &Connection, node: Uuid) -> Result<Detail> {
         };
         lines.push(Line { at_ms, text, failed: false });
     }
-    lines.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
-    lines.dedup_by(|a, b| a.text == b.text && (b.at_ms - a.at_ms).abs() < 60_000);
+    let mut lines = ordered(lines);
     lines.truncate(LIMIT);
     let spent = conversation_usage::node_cost(conn, node)?;
-    Ok(Detail { cost: spent.label(), unpriced: spent.unpriced_lines(), activity: lines })
+    let obligations = ObligationRepo::new(conn)
+        .list_for_node(node)?
+        .into_iter()
+        .enumerate()
+        .map(|(n, o)| (format!("{}-{}", o.kind, n + 1), o.body))
+        .collect();
+    Ok(Detail { cost: spent.label(), unpriced: spent.unpriced_lines(), activity: lines, obligations })
+}
+
+/// Milliseconds since the epoch, whichever unit a source recorded: seconds and
+/// microseconds are brought to milliseconds, so sources sort against each other.
+pub fn millis(at: i64) -> i64 {
+    match at {
+        0..100_000_000_000 => at * 1000,
+        100_000_000_000_000.. => at / 1000,
+        _ => at,
+    }
+}
+
+/// `lines` from every source, in one unit, newest first (ties keep their
+/// order), the same change recorded twice within a minute shown once, and the
+/// words people read ("PR", not "Pr") humanized.
+pub fn ordered(mut lines: Vec<Line>) -> Vec<Line> {
+    for line in &mut lines {
+        line.at_ms = millis(line.at_ms);
+        line.text = humanize(&line.text);
+    }
+    lines.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+    let mut out: Vec<Line> = Vec::new();
+    for line in lines {
+        if out.iter().any(|kept| kept.text == line.text && (kept.at_ms - line.at_ms).abs() < 60_000) {
+            continue;
+        }
+        out.push(line);
+    }
+    out
+}
+
+/// Acronyms in capitals and lifecycle state names as words: `Pr agent
+/// finished` reads `PR agent finished`, `pr_draft` reads `PR draft`.
+pub fn humanize(text: &str) -> String {
+    const ACRONYMS: [&str; 6] = ["pr", "ci", "qa", "api", "url", "ui"];
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        if word.is_empty() {
+            return;
+        }
+        let lower = word.to_lowercase();
+        match lower.as_str() {
+            "pr_draft" | "pr_review" => {
+                out.push_str("PR ");
+                out.push_str(&lower[3..]);
+            }
+            other if ACRONYMS.contains(&other) => out.push_str(&other.to_uppercase()),
+            _ => out.push_str(word),
+        }
+        word.clear();
+    };
+    for c in text.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(at_ms: i64, text: &str) -> Line {
+        Line { at_ms, text: text.into(), failed: false }
+    }
+
+    #[test]
+    fn every_source_sorts_together_newest_first() {
+        let ordered = ordered(vec![
+            line(1_700_000_100_000, "journal"),
+            line(1_700_000_200, "seconds"),
+            line(1_700_000_000_000_000, "micros"),
+            line(1_700_000_300_000, "timeline"),
+        ]);
+        let texts: Vec<_> = ordered.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["timeline", "seconds", "journal", "micros"]);
+    }
+
+    #[test]
+    fn labels_say_pr_not_pr() {
+        assert_eq!(humanize("Pr agent finished"), "PR agent finished");
+        assert_eq!(humanize("Moved from active to pr_draft"), "Moved from active to PR draft");
+        assert_eq!(humanize("Sprint review"), "Sprint review");
+    }
 }
 
 /// The item's own changes, from the journal.
