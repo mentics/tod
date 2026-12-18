@@ -3,10 +3,8 @@
 //! selection or a saved view, and watching metrics. All of it runs off the UI
 //! thread; the rules are `tod_core::self_improvement`'s.
 
-use std::collections::HashMap;
-
 use tod_core::{
-    collection::{Config, Item},
+    collection::Item,
     self_improvement::{
         analysis,
         detail::{self, Action, Detail},
@@ -28,38 +26,15 @@ fn now() -> i64 {
     tod_store::outline::now_ms()
 }
 
-/// The saved collections `wanted` names, read as collections.
-fn configs(conn: &tod_store::rusqlite::Connection, wanted: &[String]) -> anyhow::Result<HashMap<String, Config>> {
-    let mut out = HashMap::new();
-    for saved in tod_store::saved_views::collections(conn)? {
-        if !wanted.contains(&saved.id) {
-            continue;
-        }
-        let chips = serde_json::from_value(saved.chips)
-            .map_err(|error| anyhow::anyhow!("the saved collection {} cannot be read: {error}", saved.id))?;
-        out.insert(saved.id.clone(), Config { id: saved.id, name: saved.name, chips });
-    }
-    Ok(out)
-}
+use tod_core::self_improvement::schedule::{base_items as core_base_items, configs, view_members as core_view_members};
 
-/// The data root's own items, as a collection reads them.
 fn base_items(session: &Session, root: &std::path::Path) -> anyhow::Result<Vec<Item>> {
-    let standings = tod_core::next_actor::compute(&session.fleet, root)?;
-    session.fleet.read(|conn| tod_core::collection::items_of(conn, &standings))
+    core_base_items(&session.fleet, root)
 }
 
 /// The item ids the saved collection `view` selects now, tasks and all.
 fn view_members(session: &Session, root: &std::path::Path, view: &str) -> anyhow::Result<Vec<String>> {
-    let base = base_items(session, root)?;
-    session.fleet.read(|conn| {
-        let config = configs(conn, &[view.to_string()])?
-            .remove(view)
-            .ok_or_else(|| anyhow::anyhow!("the saved collection {view} no longer exists"))?;
-        let extra = items::of(conn, &base, &|id| configs(conn, &[id.to_string()]).ok()?.remove(id), now())?;
-        let mut everything = base;
-        everything.extend(extra);
-        Ok(tod_core::collection::selected(&everything, &config).into_iter().map(|id| id.to_string()).collect())
-    })
+    core_view_members(&session.fleet, root, view, now())
 }
 
 impl Backend {
@@ -173,7 +148,7 @@ impl Backend {
                         .ok_or_else(|| fail(format!("analysis {id} is gone")))?;
                     found.every_hours = daily.then_some(24);
                     put(InterviewCommand::ImprovementLocal(improvement_local::Op::PutAnalysis { analysis: found }))?;
-                    Ok(if *daily { "It will repeat every day on the view's fresh matches while this app is open (the daemon does not run it)." } else { "No longer repeated." }.into())
+                    Ok(if *daily { "It will repeat every day on the view's fresh matches in the background, with this app closed too. A repeat that fails is shown on the analysis." } else { "No longer repeated." }.into())
                 }
                 Action::DeleteAnalysis(id) => {
                     put(InterviewCommand::ImprovementLocal(improvement_local::Op::DeleteAnalysis { id: id.clone() }))?;
@@ -273,32 +248,5 @@ impl Backend {
                 .map_err(|e| fail(format!("{e:#}")))?;
             Ok(items::metric_id(&id))
         })
-    }
-
-    /// Run the scheduled analyses (`every_hours`) that are due, each on the
-    /// fresh matches of its view. Returns how many ran. Blocks: off the UI thread.
-    pub(super) fn run_due_now(&self) -> Result<usize, String> {
-        let fail = |error: String| format!("Could not run the scheduled analyses. {error}");
-        let access = &self.access;
-        let session = access.shared().map_err(|e| fail(e.to_string()))?;
-        let at = now();
-        let all = session.fleet.read(|conn| improvement_local::analyses(conn)).map_err(|e| fail(format!("{e:#}")))?;
-        let due: Vec<_> = analysis::due(&all, at).into_iter().cloned().collect();
-        for previous in &due {
-            let fresh = match previous.source.strip_prefix("view:") {
-                Some(view) => Some(view_members(&session, &access.root, view).map_err(|e| fail(format!("{e:#}")))?),
-                None => None,
-            };
-            let next_id = Uuid::new_v4().to_string();
-            let made = session
-                .fleet
-                .read(|conn| analysis::repeat(conn, previous, next_id, fresh, at))
-                .map_err(|e| fail(format!("{e:#}")))?;
-            session
-                .fleet
-                .interview(ACTOR_USER, InterviewCommand::ImprovementLocal(improvement_local::Op::PutAnalysis { analysis: made }))
-                .map_err(|e| fail(format!("{e:#}")))?;
-        }
-        Ok(due.len())
     }
 }

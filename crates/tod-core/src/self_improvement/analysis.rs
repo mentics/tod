@@ -368,14 +368,22 @@ pub fn repeat(conn: &Connection, previous: &Analysis, id: String, members: Optio
     run(conn, id, request, now)
 }
 
+/// How long a scheduled repeat that failed waits before it is tried again.
+pub const RETRY_AFTER_MS: i64 = 3_600_000;
+
 /// The scheduled analyses (`every_hours`) whose latest run is older than
-/// their period: the newest of each chain.
-pub fn due(all: &[Analysis], now: i64) -> Vec<&Analysis> {
+/// their period: the newest of each chain. One whose last repeat failed (in
+/// `failed`: analysis id to when) waits [`RETRY_AFTER_MS`] from that failure.
+pub fn due<'a>(all: &'a [Analysis], failed: &BTreeMap<String, (String, i64)>, now: i64) -> Vec<&'a Analysis> {
     let latest: Vec<&Analysis> = all
         .iter()
         .filter(|a| a.every_hours.is_some() && !all.iter().any(|other| other.parent.as_deref() == Some(a.id.as_str())))
         .collect();
-    latest.into_iter().filter(|a| now - a.created_at >= a.every_hours.unwrap_or(0) * 3_600_000).collect()
+    latest
+        .into_iter()
+        .filter(|a| now - a.created_at >= a.every_hours.unwrap_or(0) * 3_600_000)
+        .filter(|a| failed.get(&a.id).is_none_or(|(_, at)| now - at >= RETRY_AFTER_MS))
+        .collect()
 }
 
 #[cfg(test)]
@@ -443,8 +451,12 @@ mod tests {
             created_at: at,
         };
         let all = vec![base("a", None, 0, Some(1)), base("b", Some("a"), 10, Some(1)), base("c", None, 0, None)];
-        assert_eq!(due(&all, 1_000).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), Vec::<&str>::new(), "b is the newest and b is recent");
-        assert_eq!(due(&all, 10 + 3_600_000).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["b"]);
+        let none = BTreeMap::new();
+        assert_eq!(due(&all, &none, 1_000).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), Vec::<&str>::new(), "b is the newest and b is recent");
+        assert_eq!(due(&all, &none, 10 + 3_600_000).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["b"]);
+        let failed = BTreeMap::from([("b".to_string(), ("why".to_string(), 10 + 3_600_000))]);
+        assert!(due(&all, &failed, 10 + 3_600_000 + 1_000).is_empty(), "a failed repeat waits before trying again");
+        assert_eq!(due(&all, &failed, 10 + 2 * 3_600_000).len(), 1);
     }
 
     #[test]

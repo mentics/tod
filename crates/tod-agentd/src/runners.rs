@@ -794,6 +794,32 @@ impl Runners {
         }
     }
 
+    /// Repeat the scheduled analyses that are due (`tod_core::self_improvement::schedule`),
+    /// so they go on with the app closed. Deterministic, no model. A repeat that
+    /// fails is recorded on its analysis for the user to see; it is also logged.
+    fn analysis_pass(&self) {
+        // Analyses repeat every so many hours: once a minute is plenty.
+        static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+        let now = now_ms();
+        if now - LAST.load(std::sync::atomic::Ordering::Relaxed) < 60_000 {
+            return;
+        }
+        LAST.store(now, std::sync::atomic::Ordering::Relaxed);
+        let store = &self.inner.store;
+        let root = store.paths().root().to_path_buf();
+        match tod_core::self_improvement::schedule::pass(store, &root, now) {
+            Ok(report) => {
+                for id in report.ran {
+                    tracing::info!(analysis = %id, "repeated a scheduled analysis");
+                }
+                for (id, why) in report.failed {
+                    tracing::warn!(analysis = %id, "a scheduled analysis could not repeat: {why}");
+                }
+            }
+            Err(error) => tracing::error!("the scheduled analyses' pass failed: {error:#}"),
+        }
+    }
+
     fn overlay_follow_pass(&self) {
         if let Err(error) = tod_core::overlay_follow::pass(&self.inner.store, now_ms()) {
             tracing::error!("project overlay follow failed: {error:#}");
@@ -1000,6 +1026,7 @@ impl Runners {
         self.blocked_pass();
         self.start_due();
         self.shepherd_pass();
+        self.analysis_pass();
         self.resume_stale_request_waits();
         self.wake_answered_supervisors();
         self.adopt_cut_off_runs();

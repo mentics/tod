@@ -55,7 +55,7 @@ fn keywords<S: 'static>(extra: &str, sections: &[&'static [Section<S>]]) -> &'st
 /// Register every page this module owns. `links` is the General page's `tod://`
 /// link registration (the app's own, which needs the platform).
 pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Option<FleetAccess>, links: Rc<dyn Fn() -> View>) {
-    let tod: Model<TodSettings> = Model::new(cx, root.clone());
+    let tod: Model<TodSettings> = Model::new(cx, root.clone(), access.clone());
     let page = |group: &'static str, name: &'static str, about: &'static str, keywords: &'static str, build: Rc<dyn Fn() -> View>| {
         shell.add_settings_page(Page { group, name, about, keywords, build });
     };
@@ -69,7 +69,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         Rc::new(move || column().w_full().gap(14.).child(view::page_view(&m, tod_items::GENERAL)).child(links()).into()),
     );
 
-    let prefs: Model<notifications::Prefs> = Model::new(cx, root.clone());
+    let prefs: Model<notifications::Prefs> = Model::new(cx, root.clone(), access.clone());
     page(
         "You",
         "Notifications",
@@ -81,7 +81,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
                 .gap(14.)
                 .child(view::page_view(&prefs, notifications::SECTIONS))
                 .child(
-                    text("These choices are saved. tod does not deliver notifications yet, so nothing reads them; the work still counts in the status bar.")
+                    text("These choices are saved in this data root. tod does not deliver notifications yet, so nothing reads them; the work still counts in the status bar.")
                         .id("notify-not-built")
                         .w_full()
                         .text_wrap(true)
@@ -144,7 +144,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         );
     }
 
-    let account: Model<sandbox_account::Account> = Model::new(cx, root.clone());
+    let account: Model<sandbox_account::Account> = Model::new(cx, root.clone(), access.clone());
     let m = tod.clone();
     page(
         "Workspaces",
@@ -211,7 +211,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
     );
 
     // Keyboard shortcuts: the commands that have no key, each with its own field.
-    let keys = CommandKeysUi::new(cx, root, shell.clone());
+    let keys = CommandKeysUi::new(cx, root, access.clone(), shell.clone());
     shell.extend_settings_page("Keyboard shortcuts", Rc::new(move || keys.view()));
 }
 
@@ -295,6 +295,7 @@ fn shown_value(value: &str) -> String {
 #[derive(Clone)]
 struct CommandKeysUi {
     root: PathBuf,
+    store: model::Store,
     shell: Shell,
     keys: Signal<Option<CommandKeys>>,
     /// The command waiting for new keys, and why the last were refused.
@@ -305,9 +306,10 @@ struct CommandKeysUi {
 }
 
 impl CommandKeysUi {
-    fn new(cx: &WindowContext, root: PathBuf, shell: Shell) -> Self {
+    fn new(cx: &WindowContext, root: PathBuf, store: model::Store, shell: Shell) -> Self {
         Self {
             root,
+            store,
             shell,
             keys: cx.ui.signal(None),
             recording: cx.ui.signal(None),
@@ -321,8 +323,8 @@ impl CommandKeysUi {
         if self.keys.with_untracked(Option::is_some) {
             return;
         }
-        let (root, me) = (self.root.clone(), self.clone());
-        jobs::run(&self.tasks, move || CommandKeys::load(&root), move |result| match result {
+        let (root, store, me) = (self.root.clone(), self.store.clone(), self.clone());
+        jobs::run(&self.tasks, move || CommandKeys::load(&root, &store), move |result| match result {
             Ok(keys) => {
                 me.keys.set(Some(keys));
             }
@@ -338,9 +340,9 @@ impl CommandKeysUi {
 
     /// Save `next` off the UI thread; the window shows it once it is written.
     fn write(&self, next: CommandKeys) {
-        let (root, me) = (self.root.clone(), self.clone());
+        let (store, me) = (self.store.clone(), self.clone());
         let _turn = self.saving.clone();
-        jobs::run(&self.tasks, move || next.save(&root).map(|()| next), move |result| match result {
+        jobs::run(&self.tasks, move || next.save(&store).map(|()| next), move |result| match result {
             Ok(saved) => {
                 me.error.set(String::new());
                 me.keys.set(Some(saved));
@@ -489,7 +491,7 @@ pub fn smoke_check() {
             (item.write)(&mut copy, &shown).unwrap_or_else(|error| panic!("{} refused its own value: {error}", item.id));
         }
     }
-    assert_eq!(notifications::Prefs::default().delivery("decision"), notifications::Delivery::Desktop);
+    assert_eq!(notifications::Prefs::default().delivery("decision"), tod_store::machine_settings::Delivery::Desktop);
     let mut keys = CommandKeys::default();
     let key = Shortcut { key: 'j', primary: true, alt: true, shift: false };
     keys.assign("pin", key, Shortcut::follow()).expect("a free combination");

@@ -25,7 +25,7 @@ Every setting the redesign needs, from the [existing app](../../crates/tod-store
 
 **Acceptance** — With tod behind another app, a decision arrives on the desktop. Click it and answer. Ten tasks held up by one outage send one notification.
 
-**Open** — Muting one task. Sending notifications to a phone or Slack. (The choices above are saved in the data root; tod does not deliver notifications yet.)
+**Open** — Muting one task. Sending notifications to a phone or Slack. (The choices above are saved in the data root's `tod.db`, machine-local, where `tod-agentd` will read them; tod does not deliver notifications yet. Command shortcuts are saved there too.)
 
 ## REQ-KEYS-01 · Change any shortcut
 

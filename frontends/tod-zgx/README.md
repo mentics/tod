@@ -148,15 +148,16 @@ reopens that session with a note naming the message (it does not scroll to it).
 **Analyze** in a collection's title bar runs over the marked rows, else the whole
 view, and makes an Analysis item recording its members, window and definitions;
 **Repeat with a later window** keeps the scope and the earlier report, **Repeat on
-fresh matches** re-reads the view, and a daily repeat runs while the app is open
-(not in the daemon). **Watch a metric for this change** (on a Change) picks a
+fresh matches** re-reads the view, and a daily repeat runs in `tod-agentd`
+(`tod_core::self_improvement::schedule`, each minute, no model), with the app
+closed too; a repeat that fails is recorded on the analysis (its item reads
+Failed, its detail names why) and is tried again an hour later. **Watch a metric for this change** (on a Change) picks a
 measure (throughput, cycle time, rework, human interruptions, agent cost), a
 saved view, an alert threshold and the comparison days; the Metric item shows the
 group before and after the version took effect with each group's tasks and
 window, and other changes nearby; a breach makes an Alert item linking the tasks
 behind it (alerts are items, there is no attention queue). Not built: creating
-the improvement task from a finding, and running scheduled analyses in the
-daemon.
+the improvement task from a finding.
 
 **Shell extras.** The shipped **Resolve blockers** and **Shepherding** views
 each have an inspector following the panel. **Layout › Resize Slot…** grows or
@@ -208,11 +209,15 @@ UI thread; a bad value is refused beside the field and the saved one stays; fold
 add, edit and delete `FilesPlace`s, picking a running container or a sandbox, with
 what a change touches (tasks that picked it, worktrees and sandboxes to remove) shown
 and confirmed first; a location with uncommitted work refuses with its reason
-(commit or discard in the old app). **Notifications** keeps the doc's choices in
-`zgx-notifications.json`; tod has no notification delivery yet, so nothing reads them.
+(commit or discard in the old app). **Notifications** keeps the doc's choices in `tod.db`
+(`tod_store::machine_settings`, machine-local tables, so `tod-agentd` can read them
+when delivery is built); tod has no notification delivery yet, so nothing reads them.
 **Keyboard shortcuts** lists the commands that have no key, each with a field
-(`zgx-command-keys.json`): Change, press the keys, Esc keeps the old, Delete removes,
-a combination in use names its owner. The palette does not run those keys yet.
+(also in `tod.db`): Change, press the keys, Esc keeps the old, Delete removes,
+a combination in use names its owner. The palette does not run those keys yet. A data root that
+has `zgx-notifications.json` or `zgx-command-keys.json` from an older build has each
+taken in once on first open (marked in `machine_settings_imported`); the file is left
+in place and never read again.
 Not built: search results with live controls, undo of a setting from anywhere,
 the secret fields, list editors (GitHub tokens, databases, services, presets, review
 bots, check fixes, shipping), Blaxel sign-in and connection check, provider order as an

@@ -418,6 +418,9 @@ fn analysis_detail(conn: &Connection, found: &Analysis) -> Result<Detail> {
     if let Some(hours) = found.every_hours {
         input.push(line("Repeats", format!("every {hours} hours on the view's fresh matches")));
     }
+    if let Some((error, at)) = improvement_local::repeat_failures(conn)?.remove(&found.id) {
+        input.push(line("Last repeat failed", format!("{} ({error}); it is tried again an hour later", when(at))));
+    }
     if let Some(parent) = &found.parent {
         input.push(linked("Repeats", "the earlier analysis, with its report kept", Link::Item(items::analysis_id(parent))));
     }

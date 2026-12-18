@@ -330,8 +330,6 @@ impl Backend {
     ) -> tokio::task::JoinHandle<Result<(Vec<crate::collection::Item>, Vec<Decision>), String>> {
         let backend = self.clone();
         self.runtime.spawn_blocking(move || {
-            // The scheduled analyses that are due run first, on the fresh matches.
-            backend.run_due_now()?;
             backend.load_collection().map_err(|error| format!("{error:#}"))
         })
     }

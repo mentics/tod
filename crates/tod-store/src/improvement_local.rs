@@ -39,6 +39,11 @@ pub const CREATE_TABLES: &str = "
         every_hours INTEGER,
         created_at  INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS analysis_repeat_failures (
+        analysis_id TEXT PRIMARY KEY NOT NULL,
+        error       TEXT NOT NULL,
+        at          INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS watched_metrics (
         id           TEXT PRIMARY KEY NOT NULL,
         name         TEXT NOT NULL,
@@ -119,6 +124,10 @@ pub enum Op {
     RecordOrigin { lesson: Uuid, origin: Origin, at: i64 },
     PutAnalysis { analysis: Analysis },
     DeleteAnalysis { id: String },
+    /// A scheduled repeat of analysis `id` failed: kept on it so the user sees
+    /// why, and so the daemon waits before trying again. Cleared when a repeat
+    /// of it is saved, when it is saved again, or when it is deleted.
+    RepeatFailed { id: String, error: String, at: i64 },
     PutMetric { metric: Metric },
     DeleteMetric { id: String },
     /// Record when the version carrying a change took effect.
@@ -165,6 +174,13 @@ pub fn analyses(conn: &Connection) -> Result<Vec<Analysis>> {
         out.push(analysis_of(row)?);
     }
     Ok(out)
+}
+
+/// Why the last scheduled repeat of each analysis failed, and when: by analysis id.
+pub fn repeat_failures(conn: &Connection) -> Result<std::collections::BTreeMap<String, (String, i64)>> {
+    let mut stmt = conn.prepare("SELECT analysis_id, error, at FROM analysis_repeat_failures")?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, (row.get::<_, String>(1)?, row.get::<_, i64>(2)?))))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn analysis(conn: &Connection, id: &str) -> Result<Option<Analysis>> {
@@ -225,6 +241,10 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
         }
         Op::PutAnalysis { analysis } => {
             ensure!(!analysis.id.trim().is_empty() && !analysis.name.trim().is_empty(), "an analysis needs an id and a name");
+            conn.execute("DELETE FROM analysis_repeat_failures WHERE analysis_id = ?1", [&analysis.id])?;
+            if let Some(parent) = &analysis.parent {
+                conn.execute("DELETE FROM analysis_repeat_failures WHERE analysis_id = ?1", [parent])?;
+            }
             conn.execute(
                 &format!("INSERT OR REPLACE INTO analyses ({ANALYSIS_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
                 params![
@@ -245,6 +265,15 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
         Op::DeleteAnalysis { id } => {
             conn.execute("UPDATE analyses SET parent = NULL WHERE parent = ?1", [id])?;
             conn.execute("DELETE FROM analyses WHERE id = ?1", [id])?;
+            conn.execute("DELETE FROM analysis_repeat_failures WHERE analysis_id = ?1", [id])?;
+        }
+        Op::RepeatFailed { id, error, at } => {
+            ensure!(analysis(conn, id)?.is_some(), "analysis {id} is gone");
+            ensure!(!error.trim().is_empty(), "a failure needs its reason");
+            conn.execute(
+                "INSERT OR REPLACE INTO analysis_repeat_failures (analysis_id, error, at) VALUES (?1, ?2, ?3)",
+                params![id, error, at],
+            )?;
         }
         Op::PutMetric { metric } => {
             ensure!(!metric.id.trim().is_empty() && !metric.name.trim().is_empty(), "a metric needs an id and a name");
@@ -323,6 +352,33 @@ mod tests {
         let left = analyses(&conn).unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].parent, None);
+    }
+
+    #[test]
+    fn a_failed_repeat_is_kept_until_a_repeat_is_saved() {
+        let conn = conn();
+        let first = Analysis {
+            id: "a".into(),
+            name: "First".into(),
+            parent: None,
+            source: "view:v".into(),
+            members: vec![],
+            window_from: None,
+            window_to: 5,
+            definitions: vec![],
+            report: serde_json::json!({}),
+            every_hours: Some(24),
+            created_at: 5,
+        };
+        run_op(&conn, "user", &Op::PutAnalysis { analysis: first.clone() }).unwrap();
+        run_op(&conn, "analysis:daemon", &Op::RepeatFailed { id: "a".into(), error: "the view is gone".into(), at: 9 }).unwrap();
+        assert_eq!(repeat_failures(&conn).unwrap()["a"], ("the view is gone".to_string(), 9));
+        assert!(run_op(&conn, "analysis:daemon", &Op::RepeatFailed { id: "zz".into(), error: "x".into(), at: 9 }).is_err());
+        let mut next = first;
+        next.id = "b".into();
+        next.parent = Some("a".into());
+        run_op(&conn, "user", &Op::PutAnalysis { analysis: next }).unwrap();
+        assert!(repeat_failures(&conn).unwrap().is_empty());
     }
 
     #[test]

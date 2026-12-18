@@ -333,6 +333,9 @@ pub enum InterviewCommand {
     Shepherd(crate::shepherd::Op),
     /// A write of the saved views and collections (`crate::saved_views`).
     SavedViews(crate::saved_views::Op),
+    /// A write of the notification choices and command shortcuts
+    /// (`crate::machine_settings`).
+    MachineSettings(crate::machine_settings::Op),
     /// A write of a workflow improvement proposal (`crate::workflow_proposals`).
     WorkflowProposals(crate::workflow_proposals::Op),
     /// A write of relationship types, links and tag effects (`crate::relationships`).
@@ -1153,6 +1156,7 @@ pub fn execute(
         InterviewCommand::Lessons(op) => crate::lessons::run_op(conn, actor, op),
         InterviewCommand::Shepherd(op) => crate::shepherd::run_op(conn, actor, op),
         InterviewCommand::SavedViews(op) => crate::saved_views::run_op(conn, actor, op),
+        InterviewCommand::MachineSettings(op) => crate::machine_settings::run_op(conn, actor, op),
         InterviewCommand::WorkflowProposals(op) => crate::workflow_proposals::run_op(conn, actor, op),
         InterviewCommand::Relationships(op) => crate::relationships::run_op(conn, actor, op),
         InterviewCommand::ImprovementLocal(op) => crate::improvement_local::run_op(conn, actor, op),

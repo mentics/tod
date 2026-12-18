@@ -11,12 +11,12 @@ use tod_store::{
 };
 
 impl Doc for TodSettings {
-    fn load(root: &Path) -> Result<Self, String> {
+    fn load(root: &Path, _store: &super::model::Store) -> Result<Self, String> {
         TodSettings::load_from_path(&TodPaths::at(root).settings_path())
             .map_err(|error| format!("Could not read the settings. {error:#}"))
     }
 
-    fn save(&self, root: &Path) -> Result<(), String> {
+    fn save(&self, root: &Path, _store: &super::model::Store) -> Result<(), String> {
         let paths = TodPaths::at(root);
         TodSettings::save(self, &paths).map_err(|error| format!("{error:#}"))?;
         self.sync_treehouse_config(&paths).map_err(|error| format!("Saved, but Treehouse's own settings could not be updated. {error:#}"))
