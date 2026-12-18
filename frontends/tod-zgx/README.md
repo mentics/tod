@@ -336,6 +336,25 @@ cargo build --release --locked -p tod-cli -p tod-supervisor
 TOD_PROGRAM_DIR="$PWD/target/release" cargo run --release --locked --manifest-path frontends/tod-zgx/Cargo.toml --features live -- --data-root /path/to/tod/data
 ```
 
+### The daemon, and read-only mode
+
+The window is a client of `tod-agentd`: it reads on its own connection and its
+writes go to the daemon. `tod-agentd` is started at launch and again whenever a
+write or a daemon-backed read finds it not running (it stopped or crashed after
+launch): the store's writer and the runner calls run the same `ensure_running`
+off the UI thread and try once more; a restart that fails is shown where the
+action was taken, with **Try again** on the pages that load (Settings pages never
+sit on "Loading…" after an error).
+
+`--read-only` (or `TOD_ZGX_READ_ONLY=1`) opens the data root for reading only,
+for inspecting a copy of real data: no daemon is started or contacted (the
+store is opened with no lock, as a client whose every write is refused), the
+title bar says **Read-only**, and every write path (answers, the Shepherd,
+settings, saved views and collections, tags, links, locations, chats with an
+agent) is refused with a message instead of attempted. Views and appearance are
+kept for the session only, and the window does not follow later changes to the
+data on disk. `--smoke-test` checks the refusals (`live::read_only_smoke_check`).
+
 ### Linear tickets
 
 The Linear ticket collection panel (assigned-to-me, Accept ticket) was removed:

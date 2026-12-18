@@ -291,6 +291,10 @@ impl Locations {
 
     /// Remove what the change leaves behind (pushing each branch first), then make it.
     fn apply(&self, change: Change, remove: Vec<(String, String)>) {
+        if let Err(refused) = crate::live::refuse_write("Changing the locations") {
+            self.error.set(refused);
+            return;
+        }
         self.busy.set(if remove.is_empty() { "Saving…".into() } else { "Removing, then saving…".into() });
         self.error.set(String::new());
         let (access, me, undone) = (self.access.clone(), self.clone(), change.clone());
@@ -375,10 +379,20 @@ impl Locations {
                     .child(small_button("location-new", "Add location", move || add.begin(None))),
             )
             .child(self.message());
+        let failed = self.error.clone();
+        let retry = self.clone();
         out.child(switch(
-            move || listed.get(),
-            move |places, _| {
+            move || (listed.get(), failed.with(|e| !e.is_empty())),
+            move |(places, failed), _| {
                 let Some(places) = places else {
+                    // Never "Loading…" for good: a failed read says so (above) and can be tried again.
+                    if failed {
+                        let again = retry.clone();
+                        return small_button("locations-retry", "Try again", move || {
+                            again.error.set(String::new());
+                            again.reload();
+                        });
+                    }
                     return text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY).into();
                 };
                 if places.is_empty() {

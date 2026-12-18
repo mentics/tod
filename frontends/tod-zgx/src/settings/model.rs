@@ -149,6 +149,12 @@ impl<S: Doc> Model<S> {
             });
             return;
         }
+        if let Err(refused) = crate::live::refuse_write(&format!("Changing {}", item.name)) {
+            self.errors.update(|errors| {
+                errors.insert(item.id, refused);
+            });
+            return;
+        }
         self.errors.update(|errors| {
             errors.remove(item.id);
         });

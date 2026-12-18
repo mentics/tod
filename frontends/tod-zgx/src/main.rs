@@ -1924,6 +1924,9 @@ fn mount(
             app.error.set(format!("Could not save the views. {error}"));
         }
     }
+    // A read-only window keeps its appearance for the session only: it writes nothing into the data root.
+    #[cfg(feature = "live")]
+    let views_path = views_path.filter(|_| !live::read_only());
     let appearance_path = views_path.as_ref().map(|path| path.with_file_name("zgx-appearance.json"));
     let (appearance, appearance_path) = match appearance_path {
         Some(path) => match appearance::Appearance::load(&path) {
@@ -2211,6 +2214,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut smoke = false;
     let mut data_root: Option<PathBuf> = None;
     let mut chat_state = None;
+    // Read the data root only: no daemon is started or contacted, every write is refused.
+    let mut read_only = std::env::var("TOD_ZGX_READ_ONLY").is_ok_and(|value| !value.is_empty() && value != "0");
     // Links waiting to be shown: from the operating system's open-URL event
     // (which can arrive before the window exists) or from the command line.
     let links: Arc<Mutex<Vec<String>>> = Default::default();
@@ -2223,6 +2228,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             link_handler::register().map_err(|error| format!("Could not register {}:// links. {error}", link::SCHEME))?;
             println!("{}", link_handler::status()?.describe());
             return Ok(());
+        } else if arg == "--read-only" {
+            read_only = true;
         } else if arg == "--data-root" {
             data_root = Some(args.next().ok_or("--data-root needs a directory")?.into());
         } else if arg == "--state" {
@@ -2251,7 +2258,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("No data root. Pass --data-root <dir>, set TOD_DATA_ROOT, or choose one in tod.".into());
         }
     }
-    let backend = data_root.as_deref().map(live::Backend::open).transpose()?;
+    let backend = data_root.as_deref().map(|root| live::Backend::open(root, read_only)).transpose()?;
     let workspace = match &backend {
         Some(backend) => backend.load(frequency)?,
         None => Workspace::local(frequency),
@@ -2712,6 +2719,8 @@ fn press(ui: &mut zgx::widgets::Ui, key: Key, modifiers: Modifiers) {
 fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
     #[cfg(feature = "live")]
     settings::smoke_check();
+    #[cfg(feature = "live")]
+    live::read_only_smoke_check();
     // Settings offers the tod:// link button.
     let before = app.surface.get();
     app.surface.set(Surface::Settings);
