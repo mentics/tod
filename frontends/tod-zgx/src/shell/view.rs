@@ -70,6 +70,8 @@ pub struct Shell {
     themes: Rc<zgx::theme::Themes>,
     shown_of: Option<ShownOf>,
     tasks: zgx_desktop::TaskSpawner,
+    /// Settings sections other parts of the app own (Shepherding).
+    pub(super) sections: Rc<std::cell::RefCell<Vec<Rc<dyn Fn() -> View>>>>,
 }
 
 impl Shell {
@@ -85,6 +87,7 @@ impl Shell {
         let themes = cx.ui.theme();
         theme::register(&themes, appearance.theme);
         Shell {
+            sections: Default::default(),
             themes: themes.clone(),
             state: cx.ui.signal(State {
                 views,
@@ -327,6 +330,11 @@ impl Shell {
                 state.error = format!("Could not save the view: {error}");
             }
         });
+    }
+
+    /// Add a section to Settings, after Appearance.
+    pub fn add_settings_section(&self, section: Rc<dyn Fn() -> View>) {
+        self.sections.borrow_mut().push(section);
     }
 
     pub fn new_view(&self) {

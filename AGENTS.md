@@ -384,6 +384,17 @@ An answer's
 `decided_by` is `user`, `tod` or `triage`; the Answered drawer shows it and
 **Change** offers sending the task back to the phase that asked.
 
+**Shepherd** (`doc/redesign/supervision.md`, REQ-SHEPHERD-01;
+`tod_store::shepherd`, machine-local tables in `tod.db` with no schema version;
+`tod_core::shepherd`). Off until the user turns it on (`tod-cli shepherd enable`,
+the ZGX panel or Settings); then `tod-agentd`'s tick runs `shepherd::pass` every
+30 seconds until it is paused or turned off. No model runs: it takes stalled
+tasks (`tod_core::supervision`), starts or resumes them through
+`runner_operator::perform` as `Who::Shepherd`, one try per hold, and hands a
+task that stalls again, a spent budget or a refusal to the user as one request
+(protocol `shepherd`) plus a lesson (source `shepherd`). It never changes tod's
+code.
+
 **Lessons and process review** (`doc/lifecycle/self-improvement.md` and
 `doc/lifecycle/self-improving-lifecycle.md`). `tod_store::lessons` writes
 evidence once per source event and attaches it to durable patterns. With

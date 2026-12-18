@@ -117,7 +117,21 @@ pub enum Op {
     Forget { node: Uuid },
 }
 
+/// Whether the Shepherd's tables exist. They are made by the store's
+/// ensure step on a write connection; a read of a database nothing has
+/// opened for writing since this build reads as off, holding nothing.
+fn has_tables(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'shepherd_state'",
+        [],
+        |row| row.get::<_, i64>(0),
+    )? > 0)
+}
+
 pub fn state(conn: &Connection) -> Result<State> {
+    if !has_tables(conn)? {
+        return Ok(State::default());
+    }
     Ok(conn
         .query_row("SELECT enabled, paused, started_at FROM shepherd_state WHERE id = 1", [], |row| {
             Ok(State { enabled: row.get(0)?, paused: row.get(1)?, started_at: row.get(2)? })
@@ -144,6 +158,9 @@ const TASK_COLUMNS: &str = "node_id, grp, why, step, attempts, first, entered_at
 /// Every task it holds, in the panel's order: by group, then the user's
 /// "next" first, then the longest waiting.
 pub fn tasks(conn: &Connection) -> Result<Vec<Task>> {
+    if !has_tables(conn)? {
+        return Ok(Vec::new());
+    }
     let mut stmt = conn.prepare(&format!("SELECT {TASK_COLUMNS} FROM shepherd_tasks"))?;
     let mut out: Vec<Task> = stmt.query_map([], task_of)?.collect::<rusqlite::Result<_>>()?;
     let rank = |g: &str| GROUPS.iter().position(|x| *x == g).unwrap_or(GROUPS.len());
@@ -152,6 +169,9 @@ pub fn tasks(conn: &Connection) -> Result<Vec<Task>> {
 }
 
 pub fn task(conn: &Connection, node: Uuid) -> Result<Option<Task>> {
+    if !has_tables(conn)? {
+        return Ok(None);
+    }
     Ok(conn
         .query_row(
             &format!("SELECT {TASK_COLUMNS} FROM shepherd_tasks WHERE node_id = ?1"),
@@ -163,6 +183,9 @@ pub fn task(conn: &Connection, node: Uuid) -> Result<Option<Task>> {
 
 /// The task's steps, oldest first.
 pub fn steps(conn: &Connection, node: Uuid) -> Result<Vec<Step>> {
+    if !has_tables(conn)? {
+        return Ok(Vec::new());
+    }
     let mut stmt = conn.prepare("SELECT at, text FROM shepherd_steps WHERE node_id = ?1 ORDER BY at, id")?;
     Ok(stmt
         .query_map(params![uuid_to_blob(node)], |row| Ok(Step { at: row.get(0)?, text: row.get(1)? }))?
@@ -271,6 +294,14 @@ pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_database_without_the_tables_reads_as_off() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let state = super::state(&conn).unwrap();
+        assert!(!state.enabled && !state.paused);
+        assert!(super::tasks(&conn).unwrap().is_empty());
+    }
+
     use super::*;
 
     fn conn() -> (Connection, Uuid, Uuid) {

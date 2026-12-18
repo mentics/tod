@@ -88,6 +88,10 @@ fn appearance(shell: &Shell, workspace: std::rc::Rc<dyn Fn()>) -> View {
                 .on_click(move || shell.set_appearance(|a| a.theme = id)),
         );
     }
+    let mut sections = column().w_full().gap(20.);
+    for section in shell.sections.borrow().iter() {
+        sections = sections.child(section());
+    }
     column()
         .w_full()
         .gap(20.)
@@ -99,6 +103,7 @@ fn appearance(shell: &Shell, workspace: std::rc::Rc<dyn Fn()>) -> View {
                 .child(label("Hover delay", "How long before hover information shows"))
                 .child(hover_field(shell)),
         )
+        .child(sections)
         .child(
             button()
                 .id("workspace-settings")

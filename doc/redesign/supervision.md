@@ -70,7 +70,9 @@ tod's draft phase decides this, not either panel, so every view agrees: once not
 
 **Acceptance** — Start with three stalled tasks and watch each go from Up next to Being shepherded to its result without touching the panel. At any moment, name what each shepherd is doing.
 
-**WORK-SHEPHERD-STEPS** — The skill's ledger knows which shepherd has which task, why, and the result, but not the step it is on. Shepherds need to record each step as they start it, for the rows and the inspector.
+**Built** — `tod-agentd` runs the Shepherd (`tod_core::shepherd`), off until the user turns it on (the panel's **P**, Settings › Shepherding, or `tod-cli shepherd enable`); then it stays on until paused or turned off. Its state, the tasks it holds and each step are in `tod.db`, machine-local (`tod_store::shepherd`), readable and steerable with `tod-cli shepherd`. No model runs: it starts a task never started and resumes a failed or stopped one through the runner menu's own actions, one try per hold. A task that stalls again, a spent budget, or a refused action is handed to the user as one request (Resolve blockers) and one self-improvement lesson (`lessons`, source `shepherd`); it never changes tod's code itself. Answering the request gives the task back or leaves it to the user.
+
+Not built yet: a model session to diagnose a task before handing it over, "Waiting for a fix to tod" and "Fixes to tod" (they come from the lessons once process review applies them), run totals and spend, undo, and the limits in Settings.
 
 **Open** — The skill covers every unfinished task in its scope, not only stalled ones, so it can catch a task before it stalls. The panel starts from stalled tasks.
 

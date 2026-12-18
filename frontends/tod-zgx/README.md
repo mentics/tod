@@ -67,6 +67,13 @@ tests in `shell/layout.rs` (`Follow`, loops, repair) and `shell/selection.rs`
 panels yet, and ⌘⌥P there says so. Neither is the floating inspector for an item
 no inspector shows.
 
+**Shepherd** (Set Panel › Shepherd; REQ-SHEPHERD-01, `collection/shepherd.rs`)
+shows what `tod-agentd`'s Shepherd (`tod_core::shepherd`) holds, by group, read
+from `tod_store::shepherd` on every data change. **P** turns it on, then pauses
+and resumes it; **F** puts a task Up next first; **L** leaves a task to you or
+gives a left one back; ↑/↓ move, and the task under the cursor is the selected
+one. Settings › Shepherding turns it on and off.
+
 **Resolve blockers** (Set Panel › Resolve blockers; REQ-BLOCKERS-01,
 `collection/blockers.rs`) queues the collection's tasks that wait on the user:
 an unanswered decision, or the status **Ready for you** (a ready draft, from

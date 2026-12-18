@@ -1,4 +1,5 @@
 mod blockers;
+pub(crate) mod shepherd;
 mod completion;
 pub(crate) mod draft;
 pub(super) mod decision;
@@ -1692,6 +1693,12 @@ pub(super) struct Panels {
     drafts: Rc<RefCell<Option<draft::Drafts>>>,
     /// What the smoke test's drafts were asked to do.
     draft_log: Rc<RefCell<Vec<String>>>,
+    /// The Shepherd's state, shared by its panels and Settings.
+    shepherd: shepherd::Shared,
+    shepherds: Rc<RefCell<BTreeMap<Slot, shepherd::Shepherd>>>,
+    /// The smoke test's board, and what it was asked to do.
+    shepherd_fixture: Rc<RefCell<shepherd::Board>>,
+    shepherd_log: Rc<RefCell<Vec<String>>>,
 }
 
 impl Panels {
@@ -1723,6 +1730,10 @@ impl Panels {
             saved.follow(refresh);
         }
         Self {
+            shepherd: shepherd::Shared::new(saved.clone()),
+            shepherds: Default::default(),
+            shepherd_fixture: Default::default(),
+            shepherd_log: Default::default(),
             saved,
             specs,
             panes: Default::default(),
@@ -1769,6 +1780,90 @@ impl Panels {
     /// Drafts that only record what they are asked, for the smoke test.
     pub fn use_fixture_drafts(&self) {
         self.set_drafts(draft::fixture(self.draft_log.clone()));
+    }
+
+    /// How the Shepherd panel and Settings reach the data root.
+    pub fn set_shepherd(&self, ops: shepherd::ShepherdOps) {
+        self.shepherd.set_ops(ops);
+    }
+
+    /// A board in memory, for the smoke test.
+    pub fn use_fixture_shepherd(&self) {
+        self.set_shepherd(shepherd::fixture(self.shepherd_fixture.clone(), self.shepherd_log.clone()));
+    }
+
+    /// Settings › Shepherding.
+    pub fn shepherd_settings(&self) -> View {
+        self.shepherd.settings_view()
+    }
+
+    fn shepherd_panel(&self, slot: Slot) -> shepherd::Shepherd {
+        if let Some(found) = self.shepherds.borrow().get(&slot) {
+            return found.clone();
+        }
+        let made = shepherd::Shepherd::new(slot, self.shepherd.clone());
+        self.shepherds.borrow_mut().insert(slot, made.clone());
+        made
+    }
+
+    /// The Shepherd panel in `slot` (REQ-SHEPHERD-01).
+    pub fn shepherd_view(&self, slot: crate::shell::layout::SlotId) -> View {
+        self.shepherd_panel(Slot(slot)).view()
+    }
+
+    /// Smoke check for the Shepherd panel in `slot`: off it says so; P turns it
+    /// on, then pauses it; F puts the task Up next first; L leaves it to the
+    /// user and L again gives it back. Each is asked of the ops, not done here.
+    pub fn smoke_shepherd(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
+        let id = |name: &str| Slot(slot).id(name);
+        let press = |ui: &mut zgx::widgets::Ui, key: Key| {
+            ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers: Modifiers::default(), repeat: false });
+            ui.dispatch(InputEvent::KeyUp { key, modifiers: Modifiers::default() });
+            ui.prepare_frame();
+        };
+        let ch = |c: &str| Key::Character(c.into());
+        let task: Arc<str> = self.saved.items.get().first().expect("an item").id.clone();
+        *self.shepherd_fixture.borrow_mut() = shepherd::Board {
+            enabled: false,
+            paused: false,
+            tasks: vec![shepherd::Held {
+                id: task.clone(),
+                group: shepherd::UP_NEXT.into(),
+                why: "Failed: the build broke".into(),
+                step: "Stalled: up next".into(),
+                attempts: 0,
+                first: false,
+            }],
+        };
+        self.shepherd.reload();
+        ui.prepare_frame();
+        assert!(view.find(&id("shepherd-status")).is_some(), "the panel shows the Shepherd's state");
+        let row = view.find(&id(&format!("shepherd-{task}"))).expect("the held task is listed");
+        let bounds = ui.scene.borrow().visible_bounds(row).expect("the held task is on screen");
+        let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+        ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+        ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+        ui.prepare_frame();
+        assert_eq!(ui.input.focused(), view.find(&id("shepherd")), "a click puts the keyboard in the panel");
+        let status = |p: &Self| p.shepherd.board_now().map(|b| b.status());
+        press(ui, ch("p"));
+        assert_eq!(status(self), Some("Running"), "P turns it on");
+        press(ui, ch("p"));
+        assert_eq!(status(self), Some("Paused"), "P pauses it");
+        press(ui, Key::ArrowDown);
+        let selected = self.saved.selections.with(|s| s.selected(slot).map(str::to_string));
+        assert_eq!(selected.as_deref(), Some(task.as_ref()), "the cursor's task is selected");
+        press(ui, ch("f"));
+        assert!(self.shepherd.board_now().unwrap().tasks[0].first, "F puts it first");
+        press(ui, ch("l"));
+        assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::LEFT, "L leaves it to you");
+        press(ui, ch("l"));
+        assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::UP_NEXT, "L gives it back");
+        assert_eq!(self.shepherd_log.borrow().len(), 5, "{:?}", self.shepherd_log.borrow());
+        *self.shepherd_fixture.borrow_mut() = shepherd::Board::default();
+        self.shepherd_log.borrow_mut().clear();
+        self.shepherd.reload();
+        ui.prepare_frame();
     }
 
     fn blockers(&self, slot: Slot) -> blockers::Blockers {

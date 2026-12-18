@@ -1622,6 +1622,22 @@ fn mount(
             }
             None => panels.use_fixture_drafts(),
         }
+        match app.backend.clone() {
+            Some(backend) => {
+                let (load, act) = (backend.clone(), backend);
+                panels.set_shepherd(collection::shepherd::ShepherdOps {
+                    load: Rc::new(move || collection::draft::joined(load.load_shepherd())),
+                    act: Rc::new(move |op| collection::draft::joined(act.shepherd_act(op))),
+                });
+            }
+            None => panels.use_fixture_shepherd(),
+        }
+        let shepherds = panels.clone();
+        hosted.push(shell::view::Hosted {
+            panel: shell::layout::Panel::Shepherd,
+            title: "Shepherd".into(),
+            body: shell::view::Body::PerSlot(Rc::new(move |slot| shepherds.shepherd_view(slot))),
+        });
         let blockers = panels.clone();
         hosted.push(shell::view::Hosted {
             panel: shell::layout::Panel::Blockers,
@@ -1694,6 +1710,8 @@ fn mount(
         let state = shell.state.clone();
         let effect = panels.attach_layout(Rc::new(move || state.with(|s| s.views.layout().clone())));
         app.effects.borrow_mut().push(effect);
+        let settings = panels.clone();
+        shell.add_settings_section(Rc::new(move || settings.shepherd_settings()));
     }
     app.attach_shell(&shell, cx);
     let open_search = app.clone();
@@ -2180,6 +2198,9 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         shell.change(|layout| layout.set_panel(4, Some(Panel::Blockers)));
         ui.prepare_frame();
         app.collections.as_ref().unwrap().smoke_blockers(ui, view, 4);
+        shell.change(|layout| layout.set_panel(4, Some(Panel::Shepherd)));
+        ui.prepare_frame();
+        app.collections.as_ref().unwrap().smoke_shepherd(ui, view, 4);
         shell.change(|layout| layout.set_panel(4, Some(Panel::Inspector)));
         ui.prepare_frame();
     }

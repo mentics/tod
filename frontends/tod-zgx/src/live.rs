@@ -277,6 +277,59 @@ impl Backend {
         })
     }
 
+    /// The Shepherd's state and the tasks it holds (`tod_store::shepherd`).
+    pub fn load_shepherd(&self) -> tokio::task::JoinHandle<Result<crate::collection::shepherd::Board, String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let fail = |error: String| format!("Could not read the Shepherd. {error}");
+            let session = access.shared().map_err(|e| fail(e.to_string()))?;
+            let (state, tasks) = session
+                .fleet
+                .read(|conn| Ok((tod_store::shepherd::state(conn)?, tod_store::shepherd::tasks(conn)?)))
+                .map_err(|e| fail(format!("{e:#}")))?;
+            Ok(crate::collection::shepherd::Board {
+                enabled: state.enabled,
+                paused: state.paused,
+                tasks: tasks
+                    .into_iter()
+                    .map(|task| crate::collection::shepherd::Held {
+                        id: task.node_id.to_string().into(),
+                        group: task.group,
+                        why: task.why,
+                        step: task.step,
+                        attempts: task.attempts,
+                        first: task.first,
+                    })
+                    .collect(),
+            })
+        })
+    }
+
+    /// Steer the Shepherd as the user: on or off, pause or resume, a task's turn.
+    pub fn shepherd_act(&self, act: crate::collection::shepherd::Act) -> tokio::task::JoinHandle<Result<(), String>> {
+        use crate::collection::shepherd::Act;
+        use tod_store::shepherd::Op;
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let fail = |error: String| format!("The Shepherd refused. {error}");
+            let at = chrono::Utc::now().timestamp_millis();
+            let node = |id: &str| id.parse::<uuid::Uuid>().map_err(|e| fail(e.to_string()));
+            let op = match &act {
+                Act::Enable(on) => Op::Enable { on: *on, at },
+                Act::Pause(paused) => Op::Pause { paused: *paused, at },
+                Act::Next(id) => Op::DoNext { node: node(id)?, at },
+                Act::Leave(id) => Op::Leave { node: node(id)?, at },
+                Act::GiveBack(id) => Op::GiveBack { node: node(id)?, at },
+            };
+            let session = access.shared().map_err(|e| fail(e.to_string()))?;
+            session
+                .fleet
+                .interview(tod_store::interview::ACTOR_USER, tod_store::interview::InterviewCommand::Shepherd(op))
+                .map(|_| ())
+                .map_err(|e| fail(format!("{e:#}")))
+        })
+    }
+
     pub fn load(
         &self,
         frequency: BTreeMap<String, u32>,
