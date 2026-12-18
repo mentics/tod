@@ -937,10 +937,9 @@ fn config_view(collection: Collection) -> View {
     let slot = collection.slot;
     column()
         .w_full()
-        .p(8.)
-        .gap(6.)
-        .bg(zgx::theme::tok::SURFACE_SUNKEN)
-        .rounded(6.)
+        .px(8.)
+        .pb(4.)
+        .gap(4.)
         .child(switch_or_none(
             move || {
                 error.with(|panel| {
@@ -1000,19 +999,15 @@ fn config_view(collection: Collection) -> View {
                                         let selection = strip.panel.clone();
                                         let select = strip.clone();
                                         line = line.child(
-                                            control(chip.label())
+                                            chip_view(&chip)
+                                                .id(slot.id(&format!("chip-{index}")))
                                                 .focusable(false)
                                                 .focus_on_press(false)
                                                 .reactive_style(move || {
-                                                    Styles::new().bg(
-                                                        if selection
-                                                            .with(|panel| panel.chip == index)
-                                                        {
-                                                            CURSOR
-                                                        } else {
-                                                            CONTROL
-                                                        },
-                                                    )
+                                                    let chosen = selection.with(|panel| panel.chip == index);
+                                                    Styles::new()
+                                                        .bg(if chosen { zgx::theme::tok::HOVER } else { zgx::theme::tok::SURFACE_RAISED })
+                                                        .border_color(if chosen { zgx::theme::tok::FOCUS_RING } else { zgx::theme::tok::BORDER })
                                                 })
                                                 .on_click(move || {
                                                     select.panel.update(|panel| panel.chip = index);
@@ -1039,7 +1034,16 @@ fn config_view(collection: Collection) -> View {
                     move || control_state.with(|panel| panel.edit.is_some()),
                     move |active, _| {
                         let action = action.clone();
-                        control(if active { "⊘" } else { "+" })
+                        button()
+                            .w(22.)
+                            .h(22.)
+                            .rounded(5.)
+                            .items_center()
+                            .justify_center()
+                            .bg(rgba(0))
+                            .hover(|style| style.bg(zgx::theme::tok::HOVER))
+                            .text_color(zgx::theme::tok::TEXT_SECONDARY)
+                            .child(crate::icons::icon(if active { "close" } else { "plus" }, 14.))
                             .accessible_label(if active { "Cancel edit" } else { "Add chip" })
                             .focusable(!active)
                             .focus_on_press(false)
@@ -1053,8 +1057,8 @@ fn config_view(collection: Collection) -> View {
                     },
                 )),
         )
-        .child(
-            text_signal(move || {
+        .child(switch_or_none(
+            move || {
                 notice.with(|panel| {
                     if panel.edit.is_some() {
                         if draft.with(|value| Draft::parse(value).is_show()) {
@@ -1064,14 +1068,28 @@ fn config_view(collection: Collection) -> View {
                             "↑ ↓ Suggestions  ·  Enter Apply  ·  Esc Cancel".into()
                         }
                     } else {
-                        "← → Browse  ·  Enter Edit  ·  Space Add  ·  Delete Remove".into()
+                        // Browsing keys are in F1 (`ConfigStrip`).
+                        String::new()
                     }
                 })
-            })
-            .text_size(12.)
-            .text_color(MUTED)
-            .h(18.),
-        )
+            },
+            |hint: String, _| (!hint.is_empty()).then(|| text(hint).text_size(11.).text_color(MUTED)),
+        ))
+}
+
+/// One chip (`ConfigStrip`): its field and operator, then its value in bold.
+fn chip_view(chip: &model::Chip) -> View {
+    let label = chip.label();
+    let (head, value) = label.split_at(chip.value_start().min(label.len()));
+    button()
+        .h(22.)
+        .px(8.)
+        .rounded(5.)
+        .border(1.)
+        .items_center()
+        .accessible_label(label.clone())
+        .child(text(head.to_string()).text_size(12.).text_color(zgx::theme::tok::TEXT_SECONDARY))
+        .child(text(value.to_string()).text_size(12.).font_weight(600).text_color(zgx::theme::tok::TEXT_PRIMARY))
 }
 
 fn row_node_id(slot: Slot, key: &RowKey) -> String {
@@ -1147,7 +1165,9 @@ fn column_headers(slot: Slot, columns: Vec<Column>) -> View {
         }))
 }
 
-fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
+fn list_row(collection: &Collection, item: Row, columns: &[Column], first_heading: bool) -> View {
+    let heading = item.count;
+    let slot = collection.slot;
     let state = collection.panel.clone();
     let key = item.key.clone();
     let id = row_node_id(collection.slot, &key);
@@ -1189,18 +1209,18 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
         .items_center()
         .hover(|style| style.bg(zgx::theme::tok::HOVER))
         .reactive_style(move || {
-            Styles::new().bg(state.with(|panel| {
+            state.with(|panel| {
                 if focused.get() && panel.cursor.as_ref() == Some(&key) {
-                    CURSOR
+                    Styles::new().bg(CURSOR)
                 } else if panel.marked.contains(&key) {
-                    zgx::theme::tok::SELECTION_ITEM
+                    Styles::new().bg(zgx::theme::tok::SELECTION_ITEM)
                 } else {
-                    zgx::theme::tok::SURFACE_BASE
+                    Styles::new().bg(rgba(0))
                 }
-            }))
+            })
         })
         .child(disclosure.shrink_0())
-        .child(icon_area(item.item.as_ref()))
+        .children(heading.is_none().then(|| icon_area(item.item.as_ref())))
         .child(
             button()
                 .id(id)
@@ -1209,24 +1229,36 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column]) -> View {
                 .min_w(TITLE_MIN_WIDTH)
                 .h(ROW_HEIGHT)
                 .px(4.)
+                .gap(6.)
                 .items_center()
                 .focusable(false)
                 .focus_on_press(false)
                 .bg(rgba(0))
                 .hover(|style| style.bg(rgba(0)))
-                .child(text(item.name).text_overflow(TextOverflow::Ellipsis))
+                .child(match heading {
+                    // A group heading: its name and count, quieter than the rows.
+                    Some(_) => text(item.name).text_size(12.).text_color(zgx::theme::tok::TEXT_SECONDARY),
+                    None => text(item.name).text_overflow(TextOverflow::Ellipsis),
+                })
+                .children(heading.map(|count| text(count.to_string()).text_size(12.).text_color(zgx::theme::tok::TEXT_TERTIARY)))
                 .on_click(move || {
                     action.activate(&activate);
                     action.focus(|focus| focus.list.as_ref());
                 }),
         )
-        .children(columns.iter().copied().map(|column| {
-            column_cell(
+        .children(columns.iter().copied().map(|column| match heading {
+            // A group heading carries the column labels (`CollectionRow`).
+            Some(_) => {
+                let cell = column_cell(column, column.label()).text_size(11.).text_color(zgx::theme::tok::TEXT_TERTIARY);
+                // The first heading's labels are the columns' headers.
+                if first_heading { cell.id(slot.id(&format!("column-{}", column.id()))) } else { cell }
+            }
+            None => column_cell(
                 column,
                 item.item
                     .as_ref()
                     .map_or_else(String::new, |item| column.value(item)),
-            )
+            ),
         }))
 }
 
@@ -1316,9 +1348,15 @@ fn collection_title(collection: Collection) -> View {
                 text_signal(move || {
                     count.panel.with(|panel| {
                         let total = count.total();
+                        let chips = count.saved.config.with(|config| config.chips.len());
+                        let chips = match chips {
+                            0 => String::new(),
+                            1 => "1 chip · ".into(),
+                            n => format!("{n} chips · "),
+                        };
                         match panel.marked.len() {
-                            0 => format!("{total} items"),
-                            marked => format!("{total} items  ·  {marked} marked"),
+                            0 => format!("{chips}{total} items"),
+                            marked => format!("{chips}{total} items · {marked} marked"),
                         }
                     })
                 })
@@ -1346,7 +1384,6 @@ fn panel_view(
     active: Rc<Cell<Option<Slot>>>,
 ) -> View {
     let slot = collection.slot;
-    let config = collection.saved.config.clone();
     let show_config = collection.panel.clone();
     let config_builder = collection.clone();
     let listen = collection.clone();
@@ -1375,8 +1412,8 @@ fn panel_view(
         ))
 
         .child(switch(
-            move || display.with(|config| config.columns().to_vec()),
-            move |columns, _| column_headers(slot, columns),
+            move || display.with(|config| (config.columns().to_vec(), config.chips.iter().any(|chip| matches!(chip, model::Chip::Group(_))))),
+            move |(columns, grouped), _| if grouped { div() } else { column_headers(slot, columns) },
         ))
         .child(
             scroll(collection.offset.clone())
@@ -1388,12 +1425,7 @@ fn panel_view(
                 .active_descendant(move || {
                     cursor.with(|panel| panel.cursor.as_ref().map(|key| row_node_id(slot, key)))
                 })
-                .focus(|style| {
-                    style
-                        .border(1.)
-                        .border_over(true)
-                        .border_color(zgx::theme::tok::ACCENT)
-                })
+                // The slot's edge shows focus (`Window`); the list draws no ring.
                 .on_mount(move |node| {
                     list_focus.borrow_mut().list = Some(node);
                 })
@@ -1428,9 +1460,11 @@ fn panel_view(
                             })
                             .p(12.);
                         }
+                        let first = rows.iter().position(|row| row.count.is_some());
                         column().w_full().children(
                             rows.into_iter()
-                                .map(|row| list_row(&build_rows, row, &columns)),
+                                .enumerate()
+                                .map(|(index, row)| list_row(&build_rows, row, &columns, Some(index) == first)),
                         )
                     },
                 )),

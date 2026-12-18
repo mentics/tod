@@ -31,6 +31,7 @@ impl OutlineData {
         self.rows.push(Row {
             key,
             name: row.node.title.clone(),
+            count: None,
             item: Some(item),
             depth: row.depth,
             expandable: row.has_children,

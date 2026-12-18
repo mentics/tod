@@ -560,6 +560,8 @@ impl RowKey {
 pub struct Row {
     pub key: RowKey,
     pub name: String,
+    /// A group heading's member count.
+    pub count: Option<usize>,
     pub item: Option<Item>,
     pub depth: usize,
     pub expandable: bool,
@@ -622,7 +624,8 @@ pub fn rows(items: &[Item], config: &Config, collapsed: &BTreeSet<RowKey>) -> Ve
             let open = !collapsed.contains(&key);
             output.push(Row {
                 key,
-                name: format!("{group} ({})", members.len()),
+                name: group.to_owned(),
+                count: Some(members.len()),
                 item: None,
                 depth: 0,
                 expandable: true,
@@ -678,6 +681,7 @@ fn append_row(
         output.push(Row {
             key,
             name: item.name.to_string(),
+            count: None,
             item: Some(item.clone()),
             depth,
             expandable: !descendants.is_empty(),
