@@ -41,6 +41,7 @@ pub fn key(actor: &NextActor) -> String {
                 YouReason::Stopped { .. } => "stopped",
                 YouReason::Paused => "paused",
                 YouReason::NotStarted => "not_started",
+                YouReason::DraftReady { .. } => "draft_ready",
             }
         ),
         NextActor::Others { wait } => format!(
@@ -49,7 +50,6 @@ pub fn key(actor: &NextActor) -> String {
                 WaitKind::HumanReview => "human_review",
                 WaitKind::BotReview => "bot_review",
                 WaitKind::Checks => "checks",
-                WaitKind::ReadyForReview => "ready_for_review",
                 WaitKind::Merge => "merge",
                 WaitKind::Release => "release",
                 WaitKind::Other => "other",
@@ -95,6 +95,7 @@ pub fn detail(actor: &NextActor) -> String {
             }
             YouReason::Permission { title, .. } => title.clone(),
             YouReason::Request { count, .. } => format!("{count} open"),
+            YouReason::DraftReady { detail } => detail.clone().unwrap_or_default(),
             YouReason::Paused | YouReason::NotStarted => String::new(),
         },
         NextActor::Others { wait } => {

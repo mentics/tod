@@ -52,6 +52,7 @@ fn shown(actor: &NextActor) -> String {
             YouReason::Stopped { .. } => "stopped".into(),
             YouReason::Paused => "paused".into(),
             YouReason::NotStarted => "not started".into(),
+            YouReason::DraftReady { .. } => "a draft ready to mark ready".into(),
         },
     }
 }

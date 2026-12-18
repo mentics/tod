@@ -1,7 +1,7 @@
 //! A ready draft in Resolve blockers (`doc/redesign/supervision.md`,
 //! REQ-BLOCKERS-01): the user chooses a reviewer and a priority and marks it
-//! ready, or sends it back with a note. The panel only asks; the data root's
-//! side ([`Drafts`]) does it, off the UI thread.
+//! ready, or sends it back with a note. The panel only asks; the work is
+//! `tod_core::draft_handoff`'s, reached through [`Drafts`] off the UI thread.
 
 use std::{future::Future, pin::Pin, rc::Rc};
 
@@ -23,25 +23,7 @@ pub(crate) fn now<T>(mut pending: Pending<T>) -> Result<Result<T, String>, Pendi
     }
 }
 
-/// Someone who can be asked to review the draft.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Reviewer {
-    pub login: String,
-    /// What the menu shows: the name, then the login.
-    pub label: String,
-}
-
-/// What the panel needs to know about a task's draft.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Draft {
-    pub url: String,
-    /// GitHub's suggestions first.
-    pub reviewers: Vec<Reviewer>,
-    /// The repository's priority labels ([`is_priority`]).
-    pub priorities: Vec<String>,
-    /// The priority label the pull request has now.
-    pub priority: Option<String>,
-}
+pub(crate) use tod_core::draft_handoff::{Draft, Reviewer};
 
 /// How the panel reaches the data root.
 #[derive(Clone)]
@@ -53,28 +35,6 @@ pub(crate) struct Drafts {
     pub mark_ready: Rc<dyn Fn(String, String, Option<String>) -> Pending<()>>,
     /// Send the task back to implementation with the user's note.
     pub send_back: Rc<dyn Fn(String, String) -> Pending<()>>,
-}
-
-/// Whether a repository label sets a priority: it names "priority", or is
-/// `P0`–`P4` (alone or followed by a separator, as in `P1 - high`).
-pub(crate) fn is_priority(label: &str) -> bool {
-    let lower = label.trim().to_ascii_lowercase();
-    if lower.contains("priority") {
-        return true;
-    }
-    let mut chars = lower.chars();
-    matches!(
-        (chars.next(), chars.next(), chars.next()),
-        (Some('p'), Some('0'..='4'), None | Some(' ' | '-' | ':' | '_' | '/'))
-    )
-}
-
-/// The pull request's labels with its priority replaced by `priority`
-/// (`None` removes it).
-pub(crate) fn with_priority(labels: &[String], priority: Option<&str>) -> Vec<String> {
-    let mut out: Vec<String> = labels.iter().filter(|label| !is_priority(label)).cloned().collect();
-    out.extend(priority.map(str::to_string));
-    out
 }
 
 /// The next choice after `current` in `choices`, then none, then the first
@@ -115,23 +75,6 @@ pub(crate) fn fixture(log: Rc<std::cell::RefCell<Vec<String>>>) -> Drafts {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn priority_labels_are_recognised() {
-        for label in ["priority: high", "Priority", "P1", "p0", "P2 - medium", "P3: low"] {
-            assert!(is_priority(label), "{label}");
-        }
-        for label in ["bug", "P10", "perf", "Pr", "enhancement"] {
-            assert!(!is_priority(label), "{label}");
-        }
-    }
-
-    #[test]
-    fn setting_a_priority_replaces_the_old_one() {
-        let labels = vec!["bug".to_string(), "P2".to_string()];
-        assert_eq!(with_priority(&labels, Some("P1")), ["bug", "P1"]);
-        assert_eq!(with_priority(&labels, None), ["bug"]);
-    }
 
     #[test]
     fn cycling_goes_through_none() {

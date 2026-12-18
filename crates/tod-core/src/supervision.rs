@@ -15,16 +15,18 @@
 //! | `You`: the run stopped (budget, no progress, an agent stuck) | stalled |
 //! | `You`: not started (work remains, nothing runs, asks or waits) | stalled |
 //! | `You`: paused by the user | neither: the user is holding it |
-//! | `Others`: a draft waiting to be marked ready or given a reviewer, every prerequisite met | for you: a ready draft |
+//! | `You`: a draft ready to be marked ready (`DraftReady`) | for you: a ready draft |
 //! | `Others`: anything else (a review, checks, a bot, a merge, a release, a prerequisite) | neither |
 //!
 //! A draft is ready (CON-DRAFT-READY-01) only when tod's `pr_draft` phase has
 //! nothing left for an agent and nothing left to wait for: it then records the
-//! one wait a person can end ([`WaitKind::ReadyForReview`]). Until then the
-//! draft is agent work, and stalled when its run has ended. A user's deferral
-//! changes neither answer: it only hides a task from the user's list.
+//! one wait a person can end, which `next_actor` answers as the user's turn
+//! ([`YouReason::DraftReady`]). Until then the
+//! draft is agent work, and stalled when its run has ended. A task the user
+//! deferred is in neither panel until the deferral ends: tasks are deferred
+//! for a while, never paused for good.
 
-use crate::next_actor::{NextActor, NodeStanding, WaitKind, YouReason};
+use crate::next_actor::{NextActor, NodeStanding, YouReason};
 
 /// Where a task waits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +62,9 @@ pub enum ForYou {
 impl Supervision {
     /// Where `standing` waits.
     pub fn of(standing: &NodeStanding) -> Self {
+        if standing.deferred.is_some() {
+            return Self::Neither;
+        }
         match &standing.actor {
             NextActor::Working { .. } | NextActor::Done => Self::Neither,
             NextActor::You { why, .. } => match why {
@@ -69,12 +74,8 @@ impl Supervision {
                 YouReason::Stopped { reason } => Self::Stalled(Stall::Stopped { reason: reason.clone() }),
                 YouReason::NotStarted => Self::Stalled(Stall::NotStarted),
                 YouReason::Paused => Self::Neither,
+                YouReason::DraftReady { detail } => Self::ForYou(ForYou::DraftReady { detail: detail.clone() }),
             },
-            NextActor::Others { wait }
-                if wait.kind == WaitKind::ReadyForReview && standing.dependency_detail.is_none() =>
-            {
-                Self::ForYou(ForYou::DraftReady { detail: wait.detail.clone() })
-            }
             NextActor::Others { .. } => Self::Neither,
         }
     }
@@ -106,6 +107,7 @@ pub const READY_FOR_YOU: &str = "Ready for you";
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::next_actor::WaitKind;
     use crate::next_actor::{ExternalWait, Work};
 
     fn standing(actor: NextActor) -> NodeStanding {
@@ -153,18 +155,24 @@ mod tests {
     }
 
     #[test]
-    fn a_ready_draft_is_for_you_only_with_its_prerequisites_met() {
-        let ready = others(WaitKind::ReadyForReview);
+    fn a_deferred_task_is_in_neither_panel() {
+        let mut stalled = you(YouReason::NotStarted);
+        stalled.deferred = Some(crate::next_actor::Deferral { deferred_at: 1, until: Some(2) });
+        assert_eq!(Supervision::of(&stalled), Supervision::Neither);
+    }
+
+    #[test]
+    fn a_ready_draft_is_for_you() {
+        let ready = you(YouReason::DraftReady { detail: None });
         assert_eq!(Supervision::of(&ready).status(), Some(READY_FOR_YOU));
-        let mut blocked = ready;
-        blocked.dependency_detail = Some("waits on another task's release".into());
-        assert_eq!(Supervision::of(&blocked), Supervision::Neither);
+        assert!(!Supervision::of(&ready).is_stalled(), "the shepherd never takes a ready draft");
     }
 
     #[test]
     fn the_ready_wait_is_known_by_its_spec() {
-        assert_eq!(WaitKind::from_spec("github:pr:12:ready_for_review"), WaitKind::ReadyForReview);
-        assert_eq!(WaitKind::from_spec("github:pr:12:review_requested"), WaitKind::ReadyForReview);
+        assert!(crate::next_actor::is_draft_ready_spec("github:pr:12:ready_for_review"));
+        assert!(crate::next_actor::is_draft_ready_spec("github:pr:12:review_requested"));
+        assert!(!crate::next_actor::is_draft_ready_spec("github:pr:12:review"));
         assert_eq!(WaitKind::from_spec("github:pr:12:review"), WaitKind::HumanReview);
     }
 }

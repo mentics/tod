@@ -23,11 +23,13 @@ Each takes its tasks from a [collection](collection-panel.md), chosen in its tit
 | Working (a live lease), or done | Neither |
 | The user: a request or a permission, even when the run also ended | Resolve blockers |
 | The user: the run failed, stopped, or was never started | Stalled |
-| The user: they paused it | Neither: the user is holding it |
-| Others: a draft waiting to be marked ready, every prerequisite released | Resolve blockers (status **Ready for you**) |
+| The user: a draft ready to be marked ready (`DraftReady`) | Resolve blockers (status **Ready for you**) |
+| The user deferred it, until the deferral ends | Neither |
 | Others: anything else (a person's review, a bot, checks, a merge, a release, a prerequisite) | Neither |
 
-**Open** — A paused task is in neither panel. It could instead go to Resolve blockers as "resume or leave it".
+The Shepherd takes only work that should be moving and isn't. A draft waiting for the user isn't that, so the Shepherd never takes it.
+
+Tasks are **deferred** for a while, never paused for good: a deferred task comes back by itself when the deferral ends, and is then in one panel or the other. (The old app's runner Pause is still a "who is next" state; it is in neither panel until it is replaced by a deferral.)
 
 **Acceptance** — No task is stalled and waiting for the user at once. A task leaves one panel in the same moment it enters the other.
 
@@ -42,7 +44,7 @@ A pull request draft is ready when all of these hold. Until then it is agent wor
 - The branch is up to date with its base.
 - Every task it depends on is released.
 
-tod's draft phase decides this, not either panel, so every view agrees: once nothing is left for an agent or to wait for, it records the one wait only a person can end (`WaitKind::ReadyForReview`). A new commit, comment, or failed check makes the draft not ready again. The inspector lists each condition with its current value.
+tod's draft phase decides this, not either panel, so every view agrees: once nothing is left for an agent or to wait for, it records the one wait only a person can end, and `tod_core::next_actor` answers that as the user's turn (`YouReason::DraftReady`), the one place in code the criteria meet. A new commit, comment, or failed check makes the draft not ready again. The inspector lists each condition with its current value.
 
 **Acceptance** — Break any one condition on a ready draft. It leaves Resolve blockers, and the inspector names what is missing.
 
@@ -87,7 +89,7 @@ A queue on the left, one brief on the right. In a narrow slot the queue moves to
 A priority is one of the repository's priority labels: one that names "priority", or `P0` to `P4`. Marking ready opens the pull request, asks the reviewer and sets the label, and notes it in Activity. Sending back is the user's own move to implementation (`active`), with the note as its reason.
 
 - An agent writes each brief when the task arrives. The user can act before it is finished.
-- If an agent may be able to clear the blocker, it tries first. The task shows under **An agent is trying first** and reaches the user only if that fails.
+- If an agent may be able to clear the blocker, it tries first. The task shows under **An agent is trying first** and reaches the user only if that fails. These are the requests [triage](../lifecycle/triage.md) is still handling (decision status `triage`).
 - A draft appears as **Look it over** in the inspector and in conversations, which opens its brief. Any other decision can be answered wherever it appears.
 - **Discuss** opens the conversation on the task.
 - Answers and skips can be undone. Marking a draft ready can't, because the reviewer has been asked.

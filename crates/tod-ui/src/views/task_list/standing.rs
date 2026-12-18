@@ -324,7 +324,6 @@ pub fn wait_kind_label(kind: WaitKind) -> &'static str {
         WaitKind::HumanReview => "A person's review",
         WaitKind::BotReview => "A review bot's review",
         WaitKind::Checks => "The checks",
-        WaitKind::ReadyForReview => "A person to mark the draft ready",
         WaitKind::Merge => "The merge",
         WaitKind::Release => "A release",
         WaitKind::Other => "Something outside",
@@ -372,6 +371,7 @@ pub fn you_reason_label(why: &YouReason) -> String {
         YouReason::Stopped { reason } => format!("stopped: {reason}"),
         YouReason::Paused => "paused".to_string(),
         YouReason::NotStarted => "not started".to_string(),
+        YouReason::DraftReady { .. } => "the draft is ready: mark it ready for review and choose a reviewer".to_string(),
     }
 }
 

@@ -432,6 +432,8 @@ fn ended_how(why: &YouReason) -> RunState {
         YouReason::Stopped { .. } => RunState::Ended(EndedHow::Stopped),
         YouReason::Failed { .. } => RunState::Ended(EndedHow::Failed),
         YouReason::NotStarted => RunState::NeverRun,
+        // Its automatic work is done: only the user's step is left.
+        YouReason::DraftReady { .. } => RunState::Ended(EndedHow::Waiting),
     }
 }
 
