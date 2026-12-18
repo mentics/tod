@@ -76,49 +76,6 @@ pub(crate) struct Ops {
     pub commit: Rc<dyn Fn(Uuid, String) -> Pending<String>>,
 }
 
-/// Ops that only record what they are asked, for the smoke test.
-pub(crate) fn fixture(log: Rc<std::cell::RefCell<Vec<String>>>) -> Ops {
-    use tod_core::self_improvement::detail::Section;
-    let (a, b, c, d, e) = (log.clone(), log.clone(), log.clone(), log.clone(), log);
-    Ops {
-        detail: Rc::new(|id| {
-            Box::pin(async move {
-                Ok(Detail {
-                    sections: vec![Section {
-                        heading: "Evidence".into(),
-                        lines: vec![Line {
-                            label: "Recorded on".into(),
-                            text: format!("the task behind {id}"),
-                            link: Some(Link::Item("verify-keyboard".into())),
-                        }],
-                    }],
-                    actions: vec![Action::Decline(Uuid::nil())],
-                })
-            })
-        }),
-        act: Rc::new(move |action| {
-            a.borrow_mut().push(format!("act {}", action.label()));
-            Box::pin(async { Ok("Done.".into()) })
-        }),
-        capture: Rc::new(move |capture| {
-            b.borrow_mut().push(format!("capture {} {} {}", capture.surface, capture.item, capture.text));
-            Box::pin(async { Ok(items::lesson_id(Uuid::nil())) })
-        }),
-        analyze: Rc::new(move |args| {
-            c.borrow_mut().push(format!("analyze {} {} {}", args.source, args.members.len(), args.name));
-            Box::pin(async { Ok(items::analysis_id("fixture")) })
-        }),
-        watch: Rc::new(move |args| {
-            d.borrow_mut().push(format!("watch {} {} {}", args.measure, args.view, args.threshold));
-            Box::pin(async { Ok(items::metric_id("fixture")) })
-        }),
-        commit: Rc::new(move |node, sha| {
-            e.borrow_mut().push(format!("commit {node} {sha}"));
-            Box::pin(async { Ok("1 file changed".into()) })
-        }),
-    }
-}
-
 /// Do `pending` and then `done`: at once when it needs no worker.
 fn run<T: 'static, R>(saved: &SavedCollection, pending: Pending<T>, done: impl FnOnce(Result<T, String>) -> R + 'static) {
     match draft::now(pending) {

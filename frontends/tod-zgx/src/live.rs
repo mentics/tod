@@ -339,6 +339,23 @@ impl Backend {
         })
     }
 
+    /// A reader of the scratch data root `--smoke-test` seeds: it reads through
+    /// a client that refuses every write, starts and contacts no daemon, and
+    /// does not turn on the process-wide `--read-only` flag (the smoke test
+    /// checks that a window which is not read-only allows writes).
+    pub fn open_scratch(root: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let root = root.canonicalize()?;
+        if !root.join("tod.db").is_file() {
+            return Err(format!("No TOD data root at {}", root.display()).into());
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+        tod_store::set_data_root(root.clone());
+        Ok(Self {
+            access: Arc::new(StoreAccess { root, executable: None, opening: Mutex::new(()), session: Mutex::new(None) }),
+            runtime: Arc::new(runtime),
+        })
+    }
+
     /// Whether this window only reads.
     pub fn is_read_only(&self) -> bool {
         self.access.executable.is_none()

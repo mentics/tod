@@ -119,7 +119,7 @@ struct SavedCollection {
     decisions: Signal<Vec<decision::Decision>>,
     /// Every item, shared by both collection slots. Replaced when the data changes.
     items: Signal<Rc<[Item]>>,
-    /// Records an answer in the data root (decision id, 1-based option). None in the fixture.
+    /// Records an answer in the data root (decision id, 1-based option). None when writes are only recorded (the smoke test).
     answerer: Option<Answerer>,
     /// Why the last answer was not recorded.
     decision_error: Signal<String>,
@@ -3317,7 +3317,7 @@ fn inspect_item(
         body = body.child(card.mb(4.));
     }
     // An outline node's detail is its slug (and ticket): the reference under its
-    // title. A fixture item's detail is its description.
+    // title. An item's detail is its description.
     let outline_node = item.id.parse::<uuid::Uuid>().is_ok() || matches!(item.kind, "Node" | "Outline");
     let reference = if outline_node { item.detail.clone().unwrap_or_else(|| item.id.clone()) } else { item.id.clone() };
     // The mockup's order: decision, fields, description, relationships,
@@ -3387,13 +3387,6 @@ pub(crate) enum ConfigWrite {
 /// answer says whether it was saved, and if not, why.
 pub(crate) type Writer = Rc<dyn Fn(ConfigWrite) -> tokio::sync::oneshot::Receiver<Result<(), String>>>;
 
-/// An answer already given: for a writer that cannot fail.
-fn saved_at_once() -> tokio::sync::oneshot::Receiver<Result<(), String>> {
-    let (reply, answer) = tokio::sync::oneshot::channel();
-    reply.send(Ok(())).expect("the answer is held here");
-    answer
-}
-
 pub(super) struct Data {
     configs: model::Configs,
     writer: Option<Writer>,
@@ -3438,29 +3431,24 @@ impl Data {
         self
     }
 
-    /// Fixed data for the smoke test only. The app never shows it.
-    pub fn fixture() -> io::Result<Self> {
-        let items: Rc<[Item]> = model::items().into();
-        Ok(Self {
+    /// `items` and `decisions` with every write held in memory, for the smoke
+    /// test: `writer` takes the changes to the saved collections, `inspector`
+    /// the tags and links, and an answer is only recorded in the panels.
+    pub(crate) fn recording(
+        items: Vec<Item>,
+        decisions: Vec<decision::Decision>,
+        writer: Writer,
+        inspector: Rc<dyn inspect_more::InspectorStore>,
+    ) -> Self {
+        Self {
             configs: model::Configs { collections: vec![Config { id: ID.into(), ..Config::default() }] },
-            // The smoke test's edits stay in memory.
-            writer: Some(Rc::new(|write| match write {
-                // As the store refuses it, so the smoke test can see the refusal.
-                ConfigWrite::Delete(id) if id == "protected-source" => {
-                    let (reply, answer) = tokio::sync::oneshot::channel();
-                    reply
-                        .send(Err(format!("the Shepherd takes its tasks from collection {id}: choose another source first")))
-                        .expect("the answer is held here");
-                    answer
-                }
-                _ => saved_at_once(),
-            })),
-            items,
-            decisions: decision::fixtures(),
+            writer: Some(writer),
+            items: items.into(),
+            decisions,
             answerer: None,
             refresh: RefCell::new(None),
-            inspector: Some(inspect_more::fixture_store()),
-        })
+            inspector: Some(inspector),
+        }
     }
 }
 
@@ -3482,18 +3470,11 @@ pub(super) struct Panels {
     /// Opens the conversation on a task (Resolve blockers' Discuss).
     discuss: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>>,
     drafts: Rc<RefCell<Option<draft::Drafts>>>,
-    /// What the smoke test's drafts were asked to do.
-    draft_log: Rc<RefCell<Vec<String>>>,
-    /// What the smoke test's improvement ops were asked to do.
-    improve_log: Rc<RefCell<Vec<String>>>,
     /// The Shepherd's state, shared by its panels and Settings.
     shepherd: shepherd::Shared,
     /// Where the user's own actions go so ⌘Z undoes them.
     recorder: shepherd::Recorder,
     shepherds: Rc<RefCell<BTreeMap<Slot, shepherd::Shepherd>>>,
-    /// The smoke test's board, and what it was asked to do.
-    shepherd_fixture: Rc<RefCell<shepherd::Board>>,
-    shepherd_log: Rc<RefCell<Vec<String>>>,
 }
 
 impl Panels {
@@ -3536,8 +3517,6 @@ impl Panels {
             shepherd: shepherd::Shared::new(saved.clone(), recorder.clone()),
             recorder,
             shepherds: Default::default(),
-            shepherd_fixture: Default::default(),
-            shepherd_log: Default::default(),
             saved,
             panes: Default::default(),
             first_cursor,
@@ -3547,8 +3526,6 @@ impl Panels {
             blockers: Default::default(),
             discuss: Default::default(),
             drafts: Default::default(),
-            draft_log: Default::default(),
-            improve_log: Default::default(),
         }
     }
 
@@ -3600,19 +3577,9 @@ impl Panels {
         *self.saved.follow_chat.borrow_mut() = Some(follow);
     }
 
-    /// Ops that only record what they are asked, for the smoke test.
-    pub fn use_fixture_improvement(&self) {
-        self.set_improvement(improve::fixture(self.improve_log.clone()), Rc::new(|_| {}));
-    }
-
     /// How Resolve blockers marks drafts ready and sends them back.
     pub fn set_drafts(&self, drafts: draft::Drafts) {
         *self.drafts.borrow_mut() = Some(drafts);
-    }
-
-    /// Drafts that only record what they are asked, for the smoke test.
-    pub fn use_fixture_drafts(&self) {
-        self.set_drafts(draft::fixture(self.draft_log.clone()));
     }
 
     /// The status bar's counts: tasks that need the user, and tasks being
@@ -3657,11 +3624,6 @@ impl Panels {
         self.shepherd.set_ops(ops);
     }
 
-    /// A board in memory, for the smoke test.
-    pub fn use_fixture_shepherd(&self) {
-        self.set_shepherd(shepherd::fixture(self.shepherd_fixture.clone(), self.shepherd_log.clone()));
-    }
-
     /// Settings › Shepherding.
     pub fn shepherd_settings(&self) -> View {
         self.shepherd.settings_view()
@@ -3693,7 +3655,7 @@ impl Panels {
         };
         let ch = |c: &str| Key::Character(c.into());
         let task: Arc<str> = self.saved.items.get().first().expect("an item").id.clone();
-        *self.shepherd_fixture.borrow_mut() = shepherd::Board {
+        *crate::smoke_support::doubles().shepherd_board.borrow_mut() = shepherd::Board {
             tasks: vec![shepherd::Held {
                 id: task.clone(),
                 group: shepherd::UP_NEXT.into(),
@@ -3739,7 +3701,7 @@ impl Panels {
         assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::LEFT, "L leaves it to you");
         press(ui, ch("l"));
         assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::UP_NEXT, "L gives it back");
-        assert_eq!(self.shepherd_log.borrow().len(), 5, "{:?}", self.shepherd_log.borrow());
+        assert_eq!(crate::smoke_support::doubles().shepherd_log.borrow().len(), 5, "{:?}", crate::smoke_support::doubles().shepherd_log.borrow());
         assert!(view.find(&id("shepherd-totals")).is_some(), "the run's totals are shown");
         assert!(view.find(&id("shepherd-fixes")).is_some(), "the causes in tod are listed");
         // ⌘Z undoes the give-back, then the leave.
@@ -3754,7 +3716,7 @@ impl Panels {
             ui.prepare_frame();
         }
         if self.recorder.borrow().is_some() {
-            let log = self.shepherd_log.borrow().clone();
+            let log = crate::smoke_support::doubles().shepherd_log.borrow().clone();
             assert_eq!(&log[5..], ["Leave(\"{task}\")".replace("{task}", &task), "GiveBack(\"{task}\")".replace("{task}", &task)], "{log:?}");
             assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::UP_NEXT, "undone twice");
         }
@@ -3762,8 +3724,8 @@ impl Panels {
         assert!(!self.shepherd.board_now().unwrap().triage, "an agent no longer tries first");
         self.shepherd.act(shepherd::Act::Triage(true));
         assert!(self.shepherd.board_now().unwrap().triage);
-        *self.shepherd_fixture.borrow_mut() = shepherd::Board::default();
-        self.shepherd_log.borrow_mut().clear();
+        *crate::smoke_support::doubles().shepherd_board.borrow_mut() = shepherd::Board::default();
+        crate::smoke_support::doubles().shepherd_log.borrow_mut().clear();
         self.shepherd.reload();
         ui.prepare_frame();
     }
@@ -3808,7 +3770,7 @@ impl Panels {
         self.blockers(Slot(slot)).view()
     }
 
-    /// Smoke check for Resolve blockers in `slot`, on screen: the fixture's task
+    /// Smoke check for Resolve blockers in `slot`, on screen: the seeded task
     /// with an open decision is queued; N skips it; a number key answers it and
     /// it leaves the queue. Reopens the decision after.
     pub fn smoke_blockers(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
@@ -3820,7 +3782,9 @@ impl Panels {
             ui.prepare_frame();
         };
         ui.prepare_frame();
-        let queued = view.find(&id("blocker-check-focus")).expect("the task with a decision is queued");
+        let task = crate::smoke_support::id(crate::smoke_support::GRANDCHILD);
+        let decision_id = self.saved.decisions.get()[0].id.to_string();
+        let queued = view.find(&id(&format!("blocker-{task}"))).expect("the task with a decision is queued");
         let bounds = ui.scene.borrow().visible_bounds(queued).expect("the queued task is on screen");
         let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
         ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
@@ -3829,7 +3793,7 @@ impl Panels {
         assert_eq!(ui.input.focused(), view.find(&id("blockers")), "a click puts the keyboard in the panel");
         assert!(view.find(&id("blocker-title")).is_some(), "the brief shows the task");
         assert!(view.find(&id("blocker-asked")).is_some(), "the brief says who asked");
-        assert!(view.find(&id("decision-esc-closes-strip-effect-2")).is_some(), "an option says what it changes");
+        assert!(view.find(&id(&format!("decision-{decision_id}-effect-2"))).is_some(), "an option says what it changes");
         assert!(view.find(&id("blocker-found")).is_some(), "the brief shows what was found");
         assert!(view.find(&id("blocker-requirements")).is_some(), "the brief shows the requirements");
         assert!(view.find(&id("blocker-diagram")).is_some(), "the brief draws what is behind it");
@@ -3837,12 +3801,12 @@ impl Panels {
         press(ui, Key::ArrowRight);
         assert!(view.find(&id("blocker-part-1-detail")).is_some(), "→ chooses the next part");
         press(ui, Key::ArrowLeft);
-        assert_eq!(panel.current().map(|item| item.id.to_string()).as_deref(), Some("check-focus"));
+        assert_eq!(panel.current().map(|item| item.id.to_string()).as_deref(), Some(task.as_ref()));
         let _ = queued;
         press(ui, Key::Character("n".into()));
         let queued = blockers::queue(&self.saved, panel.source().as_ref(), &panel.skipped_now(), &panel.resolved_now());
-        assert!(queued.waiting.iter().all(|item| item.id.as_ref() != "check-focus"), "N skips it");
-        assert!(queued.later.iter().any(|item| item.id.as_ref() == "check-focus"), "skipped for now");
+        assert!(queued.waiting.iter().all(|item| item.id.as_ref() != task.as_ref()), "N skips it");
+        assert!(queued.later.iter().any(|item| item.id.as_ref() == task.as_ref()), "skipped for now");
         if self.recorder.borrow().is_some() {
             let primary = Modifiers {
                 meta: cfg!(target_os = "macos"),
@@ -3854,7 +3818,7 @@ impl Panels {
                 ui.dispatch(InputEvent::KeyDown { key: Key::Character("z".into()), modifiers, repeat: false });
                 ui.dispatch(InputEvent::KeyUp { key: Key::Character("z".into()), modifiers });
                 ui.prepare_frame();
-                let skipped = panel.skipped_now().contains("check-focus");
+                let skipped = panel.skipped_now().contains(task.as_ref());
                 assert_eq!(skipped, modifiers.shift, "⌘Z undoes the skip and ⌘⇧Z redoes it");
             }
         }
@@ -3864,7 +3828,7 @@ impl Panels {
         let queued = blockers::queue(&self.saved, panel.source().as_ref(), &panel.skipped_now(), &panel.resolved_now());
         assert!(queued.waiting.is_empty() && queued.later.is_empty(), "an answered task leaves the queue");
         assert!(view.find(&id("blockers-empty")).is_some());
-        self.saved.decisions.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
+        self.saved.decisions.update(|all| decision::set_answer(all, &decision_id, None).unwrap());
 
         // Enter writes an answer in the user's own words; an empty one is refused.
         ui.prepare_frame();
@@ -3880,7 +3844,7 @@ impl Panels {
             Some("Cancel only the edit"),
             "the user's words answer it"
         );
-        self.saved.decisions.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
+        self.saved.decisions.update(|all| decision::set_answer(all, &decision_id, None).unwrap());
 
         // While triage handles it, the task is under "An agent is trying first"
         // and number keys don't answer it.
@@ -3896,14 +3860,14 @@ impl Panels {
 
         // Drafts: R and P choose, 2 writes a note and Enter sends it back, 1
         // marks the other ready; each leaves the queue.
-        let drafts = ["test-pages", "compare-arrangements"];
+        let drafts = [crate::smoke_support::id(crate::smoke_support::CHILD_B), crate::smoke_support::id(crate::smoke_support::CHILD_C)];
         let before = self.saved.items.get();
         self.saved.items.set(
             before
                 .iter()
                 .map(|item| {
                     let mut item = item.clone();
-                    if drafts.contains(&item.id.as_ref()) {
+                    if drafts.contains(&item.id) {
                         item.status = blockers::READY_FOR_YOU;
                     }
                     item
@@ -3935,14 +3899,14 @@ impl Panels {
         panel.set_note("Split the paging test");
         press(ui, Key::Enter);
         press(ui, Key::Character("1".into()));
-        let log = self.draft_log.borrow().clone();
+        let log = crate::smoke_support::doubles().draft_log.borrow().clone();
         assert_eq!(log.len(), 2, "one draft sent back, one marked ready: {log:?}");
         assert!(log[0].starts_with("back ") && log[0].ends_with(" Split the paging test"), "{log:?}");
         assert!(log[1].starts_with("ready ") && log[1].ends_with(" reviewer "), "{log:?}");
         let queued = blockers::queue(&self.saved, panel.source().as_ref(), &panel.skipped_now(), &panel.resolved_now());
         assert!(queued.waiting.is_empty(), "both drafts left the queue");
         self.saved.items.set(before);
-        self.draft_log.borrow_mut().clear();
+        crate::smoke_support::doubles().draft_log.borrow_mut().clear();
     }
 
     fn current_layout(&self) -> Option<Layout> {
@@ -4298,11 +4262,12 @@ impl Panels {
     }
 
     /// Smoke check for the decision card in the inspector in `slot`, which must
-    /// already show the item with the fixture decision.
+    /// already show the item with the seeded decision.
     pub fn smoke_decision(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
         let slot = Slot(slot);
-        let id = |name: &str| slot.id(&format!("decision-esc-closes-strip-{name}"));
         let all = self.saved.decisions.clone();
+        let decision_id = all.get()[0].id.to_string();
+        let id = |name: &str| slot.id(&format!("decision-{decision_id}-{name}"));
         let answer = || all.get()[0].answer;
         let click = |ui: &mut zgx::widgets::Ui, name: &str| {
             ui.prepare_frame();
@@ -4333,7 +4298,7 @@ impl Panels {
         ui.prepare_frame();
         assert_eq!(answer(), Some(0), "number key answers the open decision");
         // Leave it open for the next run of the demo.
-        all.update(|all| decision::set_answer(all, "esc-closes-strip", None).unwrap());
+        all.update(|all| decision::set_answer(all, &decision_id, None).unwrap());
     }
 
     /// Smoke check for the inspector's tags and relationships in `slot`, which
@@ -4369,7 +4334,7 @@ impl Panels {
         // Link…: an unknown relationship asks for its reverse label.
         // The button may be below the fold of a small window: the L key does the same.
         assert!(view.find(&slot.id("link-start")).is_some(), "the inspector offers Link…");
-        let shown = self.saved.items.get().iter().find(|item| item.id.as_ref() == "collection-panel").cloned().unwrap();
+        let shown = self.saved.items.get().iter().find(|item| item.id == crate::smoke_support::id(crate::smoke_support::PARENT)).cloned().unwrap();
         assert!(extras.shortcut("l", &shown), "L opens the link form");
         ui.prepare_frame();
         assert!(view.find(&slot.id("link-label")).is_some(), "Link… opens the form");
@@ -4446,7 +4411,7 @@ impl Panels {
         assert!(view.find(&slot.id("improve-link-0")).is_some(), "a lesson shows its evidence as a link");
         assert!(view.find(&slot.id("improve-action-0")).is_some(), "a lesson can be declined");
         click(ui, slot.id("improve-action-0"));
-        assert!(self.improve_log.borrow().iter().any(|l| l == "act Decline this lesson"), "Decline asks the ops");
+        assert!(crate::smoke_support::doubles().improve_log.borrow().iter().any(|l| l == "act Decline this lesson"), "Decline asks the ops");
         click(ui, slot.id("improve-this"));
         assert!(view.find(&slot.id("improve-text")).is_some(), "Improve this opens the lesson editor");
         let press = |ui: &mut zgx::widgets::Ui, key: Key| {
@@ -4457,7 +4422,7 @@ impl Panels {
         assert!(view.find(&slot.id("improve-save")).is_some());
         press(ui, Key::Enter);
         assert!(view.find(&slot.id("improve-notice")).is_some(), "an empty lesson is refused with a reason");
-        assert!(!self.improve_log.borrow().iter().any(|l| l.starts_with("capture")), "nothing was recorded");
+        assert!(!crate::smoke_support::doubles().improve_log.borrow().iter().any(|l| l.starts_with("capture")), "nothing was recorded");
         press(ui, Key::Escape);
         assert!(view.find(&slot.id("improve-text")).is_none(), "Escape closes the editor");
         click(ui, slot.id("improve-link-0"));
@@ -4468,11 +4433,11 @@ impl Panels {
         let ops = self.saved.improve.borrow().clone().expect("ops");
         improve::analyze(&target, &ops, &result);
         assert!(
-            self.improve_log.borrow().iter().any(|l| l.starts_with("analyze ")),
+            crate::smoke_support::doubles().improve_log.borrow().iter().any(|l| l.starts_with("analyze ")),
             "Analyze asks for an analysis of the marked rows, else the view: {:?}",
-            self.improve_log.borrow()
+            crate::smoke_support::doubles().improve_log.borrow()
         );
-        assert_eq!(result.get(), Some(Ok("analysis:fixture".to_string())), "the finished analysis can be opened");
+        assert_eq!(result.get(), Some(Ok("analysis:recorded".to_string())), "the finished analysis can be opened");
         self.saved.items.update(|items| {
             *items = items.iter().filter(|item| item.id.as_ref() != lesson).cloned().collect::<Vec<_>>().into();
         });
@@ -4531,7 +4496,7 @@ impl Panels {
         let escape_down = Cell::new(false);
         let body = panel_view(pane, Rc::new(Cell::new(None)));
         column().w_full().h_full().gap(8.)
-        .id(Slot(slot).id("collection-panel"))
+        .id(Slot(slot).id("collection-view"))
         .on_event(move |event| {
             if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::Focus) {
                 active.set(Some(Slot(slot)));
@@ -4624,8 +4589,8 @@ fn smoke_test(
 
     let cursor = || collection.panel.with(|panel| panel.cursor.clone());
     let visible = |key: &RowKey| collection.rows().iter().any(|row| &row.key == key);
-    let group = RowKey::Group("Product component".into());
-    let component = RowKey::item("collection-panel");
+    let group = RowKey::Group("Node".into());
+    let component = RowKey::item(crate::smoke_support::id(crate::smoke_support::PARENT));
     press(ui, Key::ArrowDown, false);
     assert_eq!(cursor().as_ref(), Some(&component));
     press(ui, Key::ArrowLeft, false);
@@ -4660,10 +4625,7 @@ fn smoke_test(
     assert_eq!(ui.input.focused(), Some(strip));
     press(ui, Key::Enter, false);
     assert_eq!(ui.focused_editor().unwrap().selection(), (7, 13));
-    assert_eq!(
-        labels(collection, Stage::Value),
-        ["Design", "Keyboard-first", "Specification"]
-    );
+    assert_eq!(labels(collection, Stage::Value), crate::smoke_support::TAGS);
     press(ui, Key::ArrowDown, false);
     press(ui, Key::ArrowDown, false);
     press(ui, Key::ArrowDown, false);
@@ -4677,10 +4639,7 @@ fn smoke_test(
 
     press(ui, Key::Enter, false);
     assert_eq!(ui.focused_editor().unwrap().selection(), (7, 20));
-    assert_eq!(
-        labels(collection, Stage::Value),
-        ["Design", "Keyboard-first", "Specification"]
-    );
+    assert_eq!(labels(collection, Stage::Value), crate::smoke_support::TAGS);
     press(ui, Key::ArrowRight, false);
     assert_eq!(labels(collection, Stage::Value), ["Specification"]);
     for _ in 0..14 {
@@ -4745,14 +4704,15 @@ fn smoke_test(
     assert!(collection.panel.with(|panel| panel.edit.is_none()));
 
     collection.focus(|focus| focus.list.as_ref());
-    navigate_to(ui, collection, &RowKey::item("REQ-COLLECTION-01"));
+    let spec = crate::smoke_support::id(crate::smoke_support::SPEC_1);
+    navigate_to(ui, collection, &RowKey::item(spec.clone()));
     press(ui, Key::Enter, false);
     assert_eq!(
         collection
             .saved
             .selections
             .with(|selections| selections.selected(collection.slot.0).map(str::to_string)),
-        Some("REQ-COLLECTION-01".into())
+        Some(spec.to_string())
     );
 
     press(ui, Key::Character("/".into()), false);
@@ -4769,8 +4729,8 @@ fn smoke_test(
         press(ui, Key::Tab, false);
     }
     assert_eq!(ui.input.focused(), Some(list));
-    let nested_child = RowKey::item("check-focus");
-    let nested_parent = RowKey::item("verify-keyboard");
+    let nested_child = RowKey::item(crate::smoke_support::id(crate::smoke_support::GRANDCHILD));
+    let nested_parent = RowKey::item(crate::smoke_support::id(crate::smoke_support::CHILD_A));
     navigate_to(ui, collection, &nested_child);
     press(ui, Key::Space, false);
     press(ui, Key::ArrowLeft, false);
@@ -5104,7 +5064,7 @@ fn smoke_manage(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewH
     ui.prepare_frame();
     let query_before = collection.config();
     let shown = collection.rows().into_iter().filter_map(|row| row.item).collect::<Vec<_>>();
-    assert!(shown.len() >= 2, "the fixture query shows at least two items");
+    assert!(shown.len() >= 2, "the seeded query shows at least two items");
     // Nothing marked: refused, with what to do.
     click(ui, &slot.id("create-from-selection"));
     assert!(collection.panel.with(|panel| panel.error.contains("Mark items first")));

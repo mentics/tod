@@ -307,133 +307,6 @@ impl Extras {
 
 const LOAD_FAILED: &str = "Could not read relationships and tags. ";
 
-/// The smoke test's store: the starter types and tag effect in memory, with
-/// no history.
-pub(super) fn fixture_store() -> Rc<dyn InspectorStore> {
-    use tod_core::collection::links::{Effect, Named, RelationshipType};
-    // The same file the store seeds from (`tod_store::relationships::starters`).
-    #[derive(serde::Deserialize)]
-    struct Starters {
-        types: Vec<StarterType>,
-        tag_effects: Vec<StarterEffect>,
-    }
-    #[derive(serde::Deserialize)]
-    struct StarterType {
-        id: uuid::Uuid,
-        name: String,
-        reverse_name: String,
-        effect: String,
-    }
-    #[derive(serde::Deserialize)]
-    struct StarterEffect {
-        id: uuid::Uuid,
-        tag: String,
-        obligation_id: String,
-        obligation_text: String,
-    }
-    let starters: Starters = serde_json::from_str(include_str!("../../../../crates/tod-store/defaults/relationships.json"))
-        .expect("the shipped relationship starters parse");
-    Rc::new(Memory {
-        types: RefCell::new(
-            starters
-                .types
-                .into_iter()
-                .map(|t| RelationshipType {
-                    id: t.id,
-                    name: t.name,
-                    reverse_name: t.reverse_name,
-                    effect: if t.effect == "blocks" { Effect::Blocks } else { Effect::None },
-                    from_kinds: vec![],
-                    to_kinds: vec![],
-                })
-                .collect(),
-        ),
-        links: RefCell::new(Vec::<Named>::new()),
-        effects: starters
-            .tag_effects
-            .into_iter()
-            .map(|e| TagEffect {
-                id: e.id,
-                tag: e.tag,
-                obligation_id: e.obligation_id,
-                obligation_text: e.obligation_text,
-                applies_to_kinds: vec![],
-            })
-            .collect(),
-    })
-}
-
-struct Memory {
-    types: RefCell<Vec<tod_core::collection::links::RelationshipType>>,
-    links: RefCell<Vec<tod_core::collection::links::Named>>,
-    effects: Vec<TagEffect>,
-}
-
-impl InspectorStore for Memory {
-    fn taxonomy(&self) -> Job<Taxonomy> {
-        let taxonomy = Taxonomy {
-            links: Links::build_named(self.types.borrow().clone(), &self.links.borrow()),
-            effects: self.effects.clone(),
-        };
-        Box::pin(async move { Ok(taxonomy) })
-    }
-
-    fn detail(&self, _item: &str) -> Job<Detail> {
-        Box::pin(async { Ok(Detail::default()) })
-    }
-
-    fn set_tags(&self, _item: &str, _tags: Vec<String>) -> Job<()> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn link(&self, request: LinkRequest) -> Job<()> {
-        use tod_core::collection::links::{Effect, Named, RelationshipType};
-        let result = (|| {
-            let mut types = self.types.borrow_mut();
-            let id = match types.iter().find(|t| {
-                t.name.eq_ignore_ascii_case(&request.label) || t.reverse_name.eq_ignore_ascii_case(&request.label)
-            }) {
-                Some(kind) => kind.id,
-                None => {
-                    let define = request.define.clone().ok_or_else(|| format!("{} is not a relationship type", request.label))?;
-                    let id = uuid::Uuid::new_v4();
-                    types.push(RelationshipType {
-                        id,
-                        name: request.label.clone(),
-                        reverse_name: define.reverse,
-                        effect: if define.blocks { Effect::Blocks } else { Effect::None },
-                        from_kinds: vec![],
-                        to_kinds: vec![],
-                    });
-                    id
-                }
-            };
-            // Linked by the reverse label, the link runs the other way.
-            let from_end = types.iter().find(|t| t.id == id).is_some_and(|t| t.name.eq_ignore_ascii_case(&request.label));
-            for target in &request.targets {
-                let (from, to) = if from_end { (&request.from, target) } else { (target, &request.from) };
-                let mut links = self.links.borrow_mut();
-                if !links.iter().any(|l| l.type_id == id && l.from == *from && l.to == *to) {
-                    links.push(Named {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        type_id: id,
-                        from: from.clone(),
-                        to: to.clone(),
-                        created_by: "user".into(),
-                    });
-                }
-            }
-            Ok(())
-        })();
-        Box::pin(async move { result })
-    }
-
-    fn unlink(&self, link: &str) -> Job<()> {
-        self.links.borrow_mut().retain(|l| l.id != link);
-        Box::pin(async { Ok(()) })
-    }
-}
-
 // ---- pure rules, tested without a window -----------------------------
 
 /// The items a typed list names: each by id or by exact name (any case).
@@ -1132,23 +1005,23 @@ mod tests {
 
     #[test]
     fn targets_resolve_by_name_or_id_and_refuse_what_is_unclear() {
-        let items = model::items();
-        let ids = resolve_targets(&items, "verify-keyboard, Test paging through a collection", "collection-panel").unwrap();
-        assert_eq!(ids, ["verify-keyboard", "test-pages"]);
+        let items = model::sample_items();
+        let ids = resolve_targets(&items, "task-a, Task C", "parent").unwrap();
+        assert_eq!(ids, ["task-a", "task-c"]);
         assert!(resolve_targets(&items, "nothing like it", "x").unwrap_err().contains("No item is named"));
-        assert!(resolve_targets(&items, "verify-keyboard", "verify-keyboard").unwrap_err().contains("itself"));
+        assert!(resolve_targets(&items, "task-a", "task-a").unwrap_err().contains("itself"));
         assert!(resolve_targets(&items, " , ", "x").unwrap_err().contains("at least one"));
     }
 
     #[test]
     fn a_known_label_links_either_way_and_an_unknown_one_must_be_defined() {
-        let items = model::items();
+        let items = model::sample_items();
         let taxonomy = taxonomy();
-        let known = plan_link(&taxonomy, &items, "collection-panel", "exercises", "", false, "verify-keyboard").unwrap();
+        let known = plan_link(&taxonomy, &items, "parent", "exercises", "", false, "task-a").unwrap();
         assert_eq!(known.define, None);
-        let error = plan_link(&taxonomy, &items, "collection-panel", "Shares interaction with", "", false, "verify-keyboard").unwrap_err();
+        let error = plan_link(&taxonomy, &items, "parent", "Shares interaction with", "", false, "task-a").unwrap_err();
         assert!(error.contains("reverse label"), "{error}");
-        let new = plan_link(&taxonomy, &items, "collection-panel", "Shares interaction with", "Shares interaction with", true, "verify-keyboard, test-pages").unwrap();
+        let new = plan_link(&taxonomy, &items, "parent", "Shares interaction with", "Shares interaction with", true, "task-a, task-c").unwrap();
         assert_eq!(new.define, Some(Definition { reverse: "Shares interaction with".into(), blocks: true }));
         assert_eq!(new.targets.len(), 2);
     }

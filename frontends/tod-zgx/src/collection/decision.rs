@@ -123,49 +123,6 @@ impl Decision {
     }
 }
 
-pub fn fixtures() -> Vec<Decision> {
-    vec![Decision {
-        id: "esc-closes-strip".into(),
-        item: "check-focus".into(),
-        question: "Escape in a chip edit: cancel the edit, or close the whole strip?".into(),
-        options: vec![
-            "Cancel the edit and keep the strip open".into(),
-            "Cancel the edit and close the strip".into(),
-        ],
-        answer: None,
-        text: None,
-        trying: false,
-        corrections: Vec::new(),
-        brief: Brief {
-            effects: vec![None, Some("Closes every chip editor, not only this one".into())],
-            recommended: Some(0),
-            asked_by: Some("implementation".into()),
-            triaged: true,
-            found: vec!["Requirement: Escape always backs out one level".into()],
-            requirements: vec!["Escape always backs out one level".into()],
-            diagram: Some(Diagram {
-                parts: vec![
-                    Part {
-                        label: "Chip editor".into(),
-                        value: Some("Escape closes it".into()),
-                        state: "ok".into(),
-                        why: None,
-                        code: Some("src/collection/mod.rs:1192".into()),
-                    },
-                    Part {
-                        label: "Chip strip".into(),
-                        value: Some("focus lost after cancel".into()),
-                        state: "failing".into(),
-                        why: Some("Focus should come back here after Escape".into()),
-                        code: None,
-                    },
-                ],
-                links: vec![(0, 1, Some("returns focus to".into()))],
-            }),
-        },
-    }]
-}
-
 /// Decisions about one item, unanswered first.
 pub fn for_item<'a>(decisions: &'a [Decision], item: &str) -> Vec<&'a Decision> {
     let mut found: Vec<&Decision> = decisions.iter().filter(|d| d.item.as_ref() == item).collect();
@@ -230,21 +187,36 @@ pub fn option_for_key(key: &str, options: usize) -> Option<usize> {
 mod tests {
     use super::*;
 
+    /// One open decision on `item-a`, with two options.
+    fn sample() -> Vec<Decision> {
+        vec![Decision {
+            id: "decision-a".into(),
+            item: "item-a".into(),
+            question: "Which one?".into(),
+            options: vec!["First option".into(), "Second option".into()],
+            answer: None,
+            text: None,
+            trying: false,
+            corrections: Vec::new(),
+            brief: Brief::default(),
+        }]
+    }
+
     #[test]
     fn answer_and_reopen() {
-        let mut list = fixtures();
+        let mut list = sample();
         assert_eq!(pending(&list), 1);
-        set_answer(&mut list, "esc-closes-strip", Some(1)).unwrap();
+        set_answer(&mut list, "decision-a", Some(1)).unwrap();
         assert_eq!(pending(&list), 0);
-        assert_eq!(list[0].answered_option(), Some("Cancel the edit and close the strip"));
-        set_answer(&mut list, "esc-closes-strip", None).unwrap();
+        assert_eq!(list[0].answered_option(), Some("Second option"));
+        set_answer(&mut list, "decision-a", None).unwrap();
         assert_eq!(pending(&list), 1);
     }
 
     #[test]
     fn bad_option_or_id_is_an_error() {
-        let mut list = fixtures();
-        assert!(set_answer(&mut list, "esc-closes-strip", Some(2)).is_err());
+        let mut list = sample();
+        assert!(set_answer(&mut list, "decision-a", Some(2)).is_err());
         assert!(set_answer(&mut list, "nope", Some(0)).is_err());
         assert_eq!(list[0].answer, None);
     }
@@ -260,15 +232,15 @@ mod tests {
 
     #[test]
     fn unanswered_come_first_per_item() {
-        let mut list = fixtures();
+        let mut list = sample();
         let first = list[0].id.clone();
         assert!(add_correction(&mut list, &first, "x").is_err(), "a correction follows an answer");
         list.push(Decision { id: "b".into(), answer: Some(0), ..list[0].clone() });
         add_correction(&mut list, "b", "  use the other path  ").unwrap();
         assert_eq!(list[1].corrections, vec![Arc::<str>::from("use the other path")]);
         list.push(Decision { id: "c".into(), ..list[0].clone() });
-        let ids: Vec<_> = for_item(&list, "check-focus").iter().map(|d| d.id.to_string()).collect();
-        assert_eq!(ids, ["esc-closes-strip", "c", "b"]);
+        let ids: Vec<_> = for_item(&list, "item-a").iter().map(|d| d.id.to_string()).collect();
+        assert_eq!(ids, ["decision-a", "c", "b"]);
         assert!(for_item(&list, "other").is_empty());
     }
 }

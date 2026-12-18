@@ -823,64 +823,6 @@ fn status_mark(status: &'static str) -> View {
     }
 }
 
-/// Ops for the smoke test: a board in memory; every act is applied to it and
-/// written to `log`.
-pub(crate) fn fixture(board: Rc<std::cell::RefCell<Board>>, log: Rc<std::cell::RefCell<Vec<String>>>) -> ShepherdOps {
-    let read = board.clone();
-    ShepherdOps {
-        load: Rc::new(move || {
-            let board = read.borrow().clone();
-            Box::pin(async move { Ok(board) })
-        }),
-        act: Rc::new(move |act| {
-            log.borrow_mut().push(format!("{act:?}"));
-            let result = apply(&mut board.borrow_mut(), &act);
-            Box::pin(async move { result })
-        }),
-    }
-}
-
-/// The store's rules, for the fixture (`tod_store::shepherd::apply`).
-fn apply(board: &mut Board, act: &Act) -> Result<(), String> {
-    let find = |board: &mut Board, id: &str| -> Result<usize, String> {
-        board.tasks.iter().position(|t| t.id.as_ref() == id).ok_or_else(|| "The Shepherd does not hold that task.".into())
-    };
-    match act {
-        Act::Enable(on) => {
-            board.enabled = *on;
-            board.paused = false;
-        }
-        Act::Pause(_) if !board.enabled => return Err("The Shepherd is off: turn it on first.".into()),
-        Act::Pause(paused) => board.paused = *paused,
-        Act::Next(id) => {
-            let at = find(board, id)?;
-            for task in &mut board.tasks {
-                task.first = false;
-            }
-            board.tasks[at].first = true;
-        }
-        Act::NotNext(id) => {
-            let at = find(board, id)?;
-            board.tasks[at].first = false;
-        }
-        Act::Limits(slots, limit) => {
-            board.slots = *slots;
-            board.day_limit_usd = *limit;
-        }
-        Act::Triage(on) => board.triage = *on,
-        Act::Source(source) => board.source = source.clone(),
-        Act::Leave(id) => {
-            let at = find(board, id)?;
-            board.tasks[at].group = LEFT.into();
-        }
-        Act::GiveBack(id) => {
-            let at = find(board, id)?;
-            board.tasks[at].group = UP_NEXT.into();
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -899,14 +841,5 @@ mod tests {
         let order: Vec<_> = board.ordered().into_iter().map(|t| t.id.to_string()).collect();
         assert_eq!(order, ["c", "b", "a"]);
         assert_eq!(board.status(), "Running");
-    }
-
-    #[test]
-    fn the_fixture_keeps_the_stores_rules() {
-        let mut board = Board::default();
-        assert!(apply(&mut board, &Act::Pause(true)).is_err(), "off: no pause");
-        apply(&mut board, &Act::Enable(true)).unwrap();
-        apply(&mut board, &Act::Pause(true)).unwrap();
-        assert_eq!(board.status(), "Paused");
     }
 }

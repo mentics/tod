@@ -31,14 +31,17 @@ marks stay, and ones on deleted items are dropped). The lifecycle panel shows it
 state in place (selection and scroll stay; nothing changes while a save runs or a field
 is being edited). An open workflow run follows on the same notices, as it did every
 3 seconds before, and only while it has no form open. Without a daemon the
-open store holds the data root's lock, so `tod-cli` waits for the app to close. `--smoke-test` with no data root runs on fixed
-fixture data and touches no data root.
+open store holds the data root's lock, so `tod-cli` waits for the app to close. `--smoke-test` with no data root makes a scratch data root, seeds a small outline into it
+(`tod_store`: a parent with child and grandchild tasks in several lifecycle states, three
+spec items, tags, and one pending decision with a brief), reads it back through the app's own
+loaders (`live::Backend::open_scratch`, read-only: no daemon), and removes it when the run ends.
+It touches no other data root.
 
 Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.
 **Option/Alt+↑/↓** jumps between sections. **Shift+Enter** opens actions.
 **Escape** returns to the previous palette page or workspace focus.
 
-Without a data root the app stops and says so (only `--smoke-test` runs without one, on fixed test data that the app never shows). Command frequency is
+Without a data root the app stops and says so (only `--smoke-test` runs without one, on a scratch root it seeds and removes). Command frequency is
 saved separately from app data. Pass `-- --state <file>` to choose the frequency file.
 
 ## Shell: slots and views
@@ -443,9 +446,13 @@ return to the decision card to record your answer.
 - [collection](src/collection/) owns the collection panel views, shared saved
   config, and per-slot navigation state.
 
-Run the native smoke test with `cargo run --locked -- --smoke-test`.
-For a seeded test data root, combine `--smoke-test` with the live command to
-verify catalog search and navigation. The [design doc](../../doc/ui/command-palette.md)
+Run the native smoke test with `cargo run --locked -- --smoke-test`; it prints
+"Native ZGX palette and collection checks passed". Its writes never reach a store:
+the saved collections' writer, the inspector's tags and links, and the improvement,
+draft and Shepherd ops are in-memory recorders ([smoke_support.rs](src/smoke_support.rs)).
+To check a data root's catalog search and navigation instead, make a seeded one with
+`tod-zgx --seed-smoke-root <new empty dir>` and run
+`tod-zgx --smoke-test --data-root <dir> --read-only` (prints "Native ZGX live palette checks passed"). The [design doc](../../doc/ui/command-palette.md)
 defines the agreed interaction.
 
 ## ZGX inspection socket

@@ -46,63 +46,6 @@ pub(crate) fn cycle<'a>(choices: &'a [String], current: Option<&str>) -> Option<
     }
 }
 
-/// Drafts for the smoke test: one reviewer and two priorities, every send
-/// succeeds and is written to `log`.
-pub(crate) fn fixture(log: Rc<std::cell::RefCell<Vec<String>>>) -> Drafts {
-    let ready = log.clone();
-    Drafts {
-        load: Rc::new(|_| {
-            Box::pin(async {
-                Ok(Draft {
-                    url: "https://github.com/example/repo/pull/1".into(),
-                    reviewers: vec![Reviewer { login: "reviewer".into(), label: "Reviewer (reviewer)".into() }],
-                    priorities: vec!["P1".into(), "P2".into()],
-                    priority: None,
-                    why_ready: "tod's review of its head is clean, its checks pass, and nothing is left for an agent.".into(),
-                    warnings: vec!["It is behind its base; marking it ready merges the base in first.".into()],
-                    brief: Some(tod_core::draft_handoff::DraftBrief {
-                        id: uuid::Uuid::nil(),
-                        node_id: uuid::Uuid::nil(),
-                        head: "abcdef1234".into(),
-                        summary: "Adds retries to the export call.".into(),
-                        diagram: Some(tod_core::draft_handoff::BriefDiagram {
-                            parts: vec![
-                                tod_core::draft_handoff::BriefPart {
-                                    id: "export".into(),
-                                    label: "Export call".into(),
-                                    value: Some("3 retries".into()),
-                                    state: "changed".into(),
-                                    why: Some("Where the retries are added".into()),
-                                    code: Some("src/export.rs:40".into()),
-                                },
-                                tod_core::draft_handoff::BriefPart {
-                                    id: "ui".into(),
-                                    label: "Export button".into(),
-                                    value: None,
-                                    state: "affected".into(),
-                                    why: None,
-                                    code: None,
-                                },
-                            ],
-                            links: Vec::new(),
-                        }),
-                        created_at: 0,
-                    }),
-                    brief_stale: true,
-                })
-            })
-        }),
-        mark_ready: Rc::new(move |task, reviewer, priority| {
-            ready.borrow_mut().push(format!("ready {task} {reviewer} {}", priority.unwrap_or_default()));
-            Box::pin(async { Ok(()) })
-        }),
-        send_back: Rc::new(move |task, note| {
-            log.borrow_mut().push(format!("back {task} {note}"));
-            Box::pin(async { Ok(()) })
-        }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

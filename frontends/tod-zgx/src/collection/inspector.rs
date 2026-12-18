@@ -159,16 +159,9 @@ fn obligations(item: &Item, items: &[Item], taxonomy: &Taxonomy) -> Vec<Obligati
 mod tests {
     use super::*;
     use crate::collection::model;
-    use std::sync::Arc;
 
     fn all() -> Vec<Item> {
-        let mut items = model::items();
-        for item in &mut items {
-            if item.id.as_ref() == "collection-panel" {
-                item.tags = Arc::from(["Design".to_string(), "Keyboard-first".to_string()]);
-            }
-        }
-        items
+        model::sample_items()
     }
 
     fn ctx() -> Context<'static> {
@@ -178,7 +171,7 @@ mod tests {
             effects: vec![tod_core::collection::tags::TagEffect {
                 id: uuid::Uuid::new_v4(),
                 tag: "Keyboard-first".into(),
-                obligation_id: "CON-KEYBOARD-01".into(),
+                obligation_id: "CON-TAG-01".into(),
                 obligation_text: "Operate every component by keyboard".into(),
                 applies_to_kinds: vec![],
             }],
@@ -193,41 +186,41 @@ mod tests {
     #[test]
     fn component_links_follow_both_directions() {
         let items = all();
-        let facts = facts(get(&items, "collection-panel"), &items, &ctx());
-        assert!(facts.links.iter().any(|l| l.label == "Contains" && l.target == "verify-keyboard"));
-        assert!(facts.links.iter().any(|l| l.label == "Contains" && l.target == "REQ-COLLECTION-01"));
+        let facts = facts(get(&items, "parent"), &items, &ctx());
+        assert!(facts.links.iter().any(|l| l.label == "Contains" && l.target == "task-a"));
+        assert!(facts.links.iter().any(|l| l.label == "Contains" && l.target == "req-a"));
         assert!(facts.links.iter().all(|l| l.stored.is_none()), "outline position is not a stored link");
-        let task = super::facts(get(&items, "verify-keyboard"), &items, &ctx());
-        assert!(task.links.iter().any(|l| l.label == "Part of" && l.target == "collection-panel"));
+        let task = super::facts(get(&items, "task-a"), &items, &ctx());
+        assert!(task.links.iter().any(|l| l.label == "Part of" && l.target == "parent"));
         assert!(task.links.iter().all(|l| l.label != "Exercises" && l.label != "Owned by"));
     }
 
     #[test]
     fn a_tag_brings_its_constraint_with_the_tag_as_source() {
         let items = all();
-        let facts = facts(get(&items, "collection-panel"), &items, &ctx());
-        let keyboard = facts.obligations.iter().find(|o| o.id == "CON-KEYBOARD-01").unwrap();
+        let facts = facts(get(&items, "parent"), &items, &ctx());
+        let keyboard = facts.obligations.iter().find(|o| o.id == "CON-TAG-01").unwrap();
         assert_eq!(keyboard.sources, ["Tag Keyboard-first"]);
-        let own = facts.obligations.iter().find(|o| o.id == "REQ-COLLECTION-01").unwrap();
+        let own = facts.obligations.iter().find(|o| o.id == "req-a").unwrap();
         assert_eq!(own.sources, ["Owned directly"]);
     }
 
     #[test]
     fn work_receives_the_product_items_obligations_once_each() {
         let items = all();
-        let facts = facts(get(&items, "verify-keyboard"), &items, &ctx());
-        let keyboard: Vec<_> = facts.obligations.iter().filter(|o| o.id == "CON-KEYBOARD-01").collect();
+        let facts = facts(get(&items, "task-a"), &items, &ctx());
+        let keyboard: Vec<_> = facts.obligations.iter().filter(|o| o.id == "CON-TAG-01").collect();
         assert_eq!(keyboard.len(), 1);
-        assert_eq!(keyboard[0].sources, ["Tag Keyboard-first on Collection panel"]);
+        assert_eq!(keyboard[0].sources, ["Tag Keyboard-first on Parent"]);
     }
 
     #[test]
     fn an_obligation_reached_two_ways_shows_once_with_both_sources() {
         let mut items = all();
         // The requirement owned directly is also named by a tag effect.
-        items.push(Item { id: "CON-KEYBOARD-01".into(), kind: "Requirement", parent: Some("collection-panel".into()), ..get(&items, "REQ-COLLECTION-01").clone() });
-        let facts = facts(get(&items, "collection-panel"), &items, &ctx());
-        let keyboard: Vec<_> = facts.obligations.iter().filter(|o| o.id == "CON-KEYBOARD-01").collect();
+        items.push(Item { id: "CON-TAG-01".into(), kind: "Requirement", parent: Some("parent".into()), ..get(&items, "req-a").clone() });
+        let facts = facts(get(&items, "parent"), &items, &ctx());
+        let keyboard: Vec<_> = facts.obligations.iter().filter(|o| o.id == "CON-TAG-01").collect();
         assert_eq!(keyboard.len(), 1);
         assert_eq!(keyboard[0].sources, ["Owned directly", "Tag Keyboard-first"]);
     }
@@ -238,8 +231,8 @@ mod tests {
         let items = all();
         let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         let mut items = items;
-        items.push(Item { id: a.to_string().into(), name: "A".into(), parent: None, status: "Active", ..get(&items, "verify-keyboard").clone() });
-        items.push(Item { id: b.to_string().into(), name: "B".into(), parent: None, status: "Working", ..get(&items, "verify-keyboard").clone() });
+        items.push(Item { id: a.to_string().into(), name: "A".into(), parent: None, status: "Active", ..get(&items, "task-a").clone() });
+        items.push(Item { id: b.to_string().into(), name: "B".into(), parent: None, status: "Working", ..get(&items, "task-a").clone() });
         let blocked = RelationshipType {
             id: uuid::Uuid::new_v4(),
             name: "Blocked by".into(),
@@ -273,14 +266,14 @@ mod tests {
             obligations: vec![("requirement-1".into(), "It keeps working".into())],
         };
         let ctx = Context { detail: Some(&detail), ..ctx() };
-        let shown = facts(get(&items, "check-focus"), &items, &ctx);
+        let shown = facts(get(&items, "task-b"), &items, &ctx);
         assert!(shown.fields.contains(&("Agent cost", "$1.25 + 37 unpriced".to_string())));
         assert!(shown.fields.iter().all(|(label, _)| *label != "Unpriced"), "one cost line, not a row per model");
         assert!(shown.unpriced[0].contains("gpt-6.2-sol (1.2M tokens)"));
         let own = shown.obligations.iter().find(|o| o.id == "requirement-1").expect("its own obligation shows in any state");
         assert_eq!(own.sources, ["Recorded on this item"]);
         assert_eq!(shown.activity[0].1, "Moved from active to review");
-        let none = facts(get(&items, "collection-panel"), &items, &Context { detail: Some(&Detail::default()), ..self::ctx() });
+        let none = facts(get(&items, "parent"), &items, &Context { detail: Some(&Detail::default()), ..self::ctx() });
         assert!(none.fields.iter().all(|(label, _)| *label != "Agent cost"));
     }
 
@@ -308,7 +301,7 @@ mod tests {
     #[test]
     fn fields_skip_what_the_item_lacks() {
         let items = all();
-        let facts = facts(get(&items, "collection-panel"), &items, &ctx());
+        let facts = facts(get(&items, "parent"), &items, &ctx());
         assert!(facts.fields.iter().all(|(label, _)| *label != "Phase" && *label != "Agent cost"));
     }
 }

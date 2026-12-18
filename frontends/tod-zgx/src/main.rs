@@ -22,6 +22,8 @@ mod workflow_assets;
 #[cfg(feature = "live")]
 mod workflow_proposals;
 mod saved;
+#[cfg(feature = "live")]
+mod smoke_support;
 mod workflow_runs;
 mod workspace;
 
@@ -1906,7 +1908,7 @@ fn mount(
                     follow_chat,
                 );
             }
-            None => panels.use_fixture_improvement(),
+            None => panels.set_improvement(smoke_support::improvement(), Rc::new(|_| {})),
         }
         match app.backend.clone() {
             Some(backend) => {
@@ -1919,7 +1921,7 @@ fn mount(
                     send_back: Rc::new(move |task, note| collection::draft::joined(back.send_draft_back(task, note))),
                 });
             }
-            None => panels.use_fixture_drafts(),
+            None => panels.set_drafts(smoke_support::drafts()),
         }
         match app.backend.clone() {
             Some(backend) => {
@@ -1929,7 +1931,7 @@ fn mount(
                     act: Rc::new(move |op| collection::draft::joined(act.shepherd_act(op))),
                 });
             }
-            None => panels.use_fixture_shepherd(),
+            None => panels.set_shepherd(smoke_support::shepherd()),
         }
         let shepherds = panels.clone();
         hosted.push(shell::view::Hosted {
@@ -2305,6 +2307,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             link_handler::register().map_err(|error| format!("Could not register {}:// links. {error}", link::SCHEME))?;
             println!("{}", link_handler::status()?.describe());
             return Ok(());
+        } else if arg == "--seed-smoke-root" {
+            // Fill a new, empty directory with the smoke test's data, to run
+            // `--smoke-test --data-root <dir>` on, and stop.
+            let dir = PathBuf::from(args.next().ok_or("--seed-smoke-root needs a directory")?);
+            smoke_support::seed_new_root(&dir)?;
+            println!("Seeded {}", dir.display());
+            return Ok(());
         } else if arg == "--read-only" {
             read_only = true;
         } else if arg == "--data-root" {
@@ -2325,9 +2334,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         load_usage(&path)?
     };
-    // The smoke test runs on fixed data unless it is given a data root to check.
-    let fixture = smoke && data_root.is_none();
-    if !fixture && data_root.is_none() {
+    // The smoke test runs on a scratch data root it seeds itself (removed when
+    // the run ends), unless it is given a data root to check.
+    let scratch_run = smoke && data_root.is_none();
+    let scratch = if scratch_run { Some(smoke_support::Scratch::new()?) } else { None };
+    // What the scratch root holds, read back through the app's own loaders.
+    let smoke_loaded = match &scratch {
+        Some(scratch) => {
+            smoke_support::install(smoke_support::seed(scratch.path())?);
+            let reader = live::Backend::open_scratch(scratch.path())?;
+            Some(reader.load_collection()?)
+        }
+        None => None,
+    };
+    if !scratch_run && data_root.is_none() {
         // The same order as the app and `tod-cli`: --data-root, TOD_DATA_ROOT, install.toml.
         // This only reads install.toml; it never writes it.
         data_root = tod_store::paths::resolve_startup_data_root(None);
@@ -2349,6 +2369,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // its own copy of the saved collections.
     let make_data: Rc<dyn Fn() -> Result<collection::Data, Box<dyn std::error::Error>>> = {
         let (backend, saved) = (backend.clone(), saved.clone());
+        let smoke_loaded = smoke_loaded.clone();
         Rc::new(move || match (&backend, &saved) {
             (Some(backend), Some(saved)) => {
                 let (items, decisions) = backend.load_collection()?;
@@ -2377,11 +2398,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 }))
             }
-            _ => Ok(collection::Data::fixture()?),
+            _ => {
+                let (items, decisions) = smoke_loaded.clone().ok_or("No data root to read the collection from.")?;
+                Ok(collection::Data::recording(items, decisions, smoke_support::config_writer(), smoke_support::inspector()))
+            }
         })
     };
     let collection_data = Some(make_data()?);
-    let demo = fixture;
+    let demo = scratch_run;
     #[cfg(feature = "agent-socket")]
     let socket = zgx_script::inspect::asked();
     #[cfg(feature = "agent-socket")]
@@ -2582,7 +2606,9 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     shell.focus(0);
     shell.set_follow(1, Follow::Item("pinned-a".into()));
     shell.set_follow(4, Follow::Item("pinned-b".into()));
-    shell.show_item("REQ-COLLECTION-01".into());
+    let spec = smoke_support::id(smoke_support::SPEC_1);
+    let child = smoke_support::id(smoke_support::CHILD_A);
+    shell.show_item(spec.to_string());
     ui.prepare_frame();
     assert!(view.find("float-inspector").is_some(), "no inspector shows it, so it floats");
     assert!(shell.layout().float_focused());
@@ -2590,11 +2616,11 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     let float_slot = shell.layout().float().expect("open").slot;
     assert_eq!(ui.input.focused(), view.find(&format!("s{float_slot}-inspector")), "the floating inspector takes keyboard focus");
     // A link inside it opens in it; a pinned inspector's link opens the floating one.
-    shell.show_item("collection-panel".into());
+    shell.show_item(smoke_support::id(smoke_support::PARENT).to_string());
     ui.prepare_frame();
     ui.prepare_frame();
-    let first_link = ["verify-keyboard"].iter().map(|t| format!("s{float_slot}-link-{t}")).find(|id| view.find(id).is_some());
-    let link = first_link.expect("the fixture item has a link in the floating inspector");
+    let first_link = [child.clone()].iter().map(|t| format!("s{float_slot}-link-{t}")).find(|id| view.find(id).is_some());
+    let link = first_link.expect("the seeded item has a link in the floating inspector");
     {
         let (x, y) = centre(ui, &link);
         ui.dispatch(InputEvent::PointerDown { x, y, button });
@@ -2602,18 +2628,18 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
         ui.prepare_frame();
         let float = shell.layout().float().cloned().expect("still open");
         assert_eq!(float.slot, float_slot, "a link inside the floating inspector opens in it");
-        assert_eq!(float.item, "verify-keyboard", "it now shows the link's item");
+        assert_eq!(float.item, child.as_ref(), "it now shows the link's item");
         assert_eq!(ui.input.focused(), view.find(&format!("s{float_slot}-inspector")), "and keeps focus");
     }
     shell.close_float();
     ui.prepare_frame();
-    assert!(!shell.link_item(0, "verify-keyboard"), "an inspector that follows a panel leaves a link to its selection");
-    assert!(shell.link_item(1, "verify-keyboard"), "a pinned inspector opens the floating one");
+    assert!(!shell.link_item(0, &child), "an inspector that follows a panel leaves a link to its selection");
+    assert!(shell.link_item(1, &child), "a pinned inspector opens the floating one");
     ui.prepare_frame();
-    assert_eq!(shell.layout().float().map(|f| f.item.clone()).as_deref(), Some("verify-keyboard"));
+    assert_eq!(shell.layout().float().map(|f| f.item.clone()).as_deref(), Some(child.as_ref()));
     shell.close_float();
     ui.prepare_frame();
-    shell.show_item("REQ-COLLECTION-01".into());
+    shell.show_item(spec.to_string());
     ui.prepare_frame();
     press(ui, Key::Escape, ordinary);
     assert!(view.find("float-inspector").is_none(), "Escape closes it");
@@ -2705,14 +2731,19 @@ fn follow_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
         panels.open_item(id);
         ui.prepare_frame();
     };
-    select(ui, 0, "check-focus");
-    select(ui, 3, "REQ-COLLECTION-01");
+    let (grandchild, spec, child) = (
+        smoke_support::id(smoke_support::GRANDCHILD),
+        smoke_support::id(smoke_support::SPEC_1),
+        smoke_support::id(smoke_support::CHILD_A),
+    );
+    select(ui, 0, &grandchild);
+    select(ui, 3, &spec);
     let shown = |slot| panels.shown(&shell.layout(), slot);
-    assert_eq!(shown(1).as_deref(), Some("check-focus"));
-    assert_eq!(shown(4).as_deref(), Some("REQ-COLLECTION-01"), "each inspector shows its own collection's item");
-    select(ui, 0, "verify-keyboard");
-    assert_eq!(shown(1).as_deref(), Some("verify-keyboard"));
-    assert_eq!(shown(4).as_deref(), Some("REQ-COLLECTION-01"), "the other pair is untouched");
+    assert_eq!(shown(1).as_deref(), Some(grandchild.as_ref()));
+    assert_eq!(shown(4).as_deref(), Some(spec.as_ref()), "each inspector shows its own collection's item");
+    select(ui, 0, &child);
+    assert_eq!(shown(1).as_deref(), Some(child.as_ref()));
+    assert_eq!(shown(4).as_deref(), Some(spec.as_ref()), "the other pair is untouched");
     assert!(view.find("s1-inspector-title").is_some() && view.find("s4-inspector-title").is_some());
     // Remove the second collection: its inspector goes back to any panel, with a toast.
     shell.focus(3);
@@ -3068,13 +3099,13 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     assert!(view.find("theme-light").is_none(), "Escape closes Settings");
 
     // A decision card in the inspector: answered by click or by number key, and reopened.
-    app.collections.as_ref().expect("collections").open_item("check-focus");
+    app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::GRANDCHILD));
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_decision(ui, view, 1);
-    app.collections.as_ref().expect("collections").open_item("collection-panel");
+    app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::PARENT));
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_inspector(ui, view, 1);
-    app.collections.as_ref().expect("collections").open_item("check-focus");
+    app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::GRANDCHILD));
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_improvement(ui, view, 0, 1);
     {
@@ -3101,16 +3132,17 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
                 layout.set_follow(4, shell::layout::Follow::Slot(3));
                 true
             });
-            panels.open_item("REQ-COLLECTION-01");
+            let spec = smoke_support::id(smoke_support::SPEC_1);
+            panels.open_item(&spec);
             ui.prepare_frame();
             shell.focus(3);
-            panels.open_item("REQ-COLLECTION-01");
+            panels.open_item(&spec);
             ui.prepare_frame();
             shell.change(|layout| layout.set_panel(3, Some(Panel::Blockers)));
             ui.prepare_frame();
             let cursor = panels.cursor_of(&shell.layout(), 3).expect("the blockers queue's first row is under the cursor");
             assert_eq!(shown().as_deref(), Some(cursor.as_str()), "the inspector shows the queue's first row before anything is selected");
-            assert_ne!(shown().as_deref(), Some("REQ-COLLECTION-01"), "the collection's selection is not the blockers panel's");
+            assert_ne!(shown().as_deref(), Some(spec.as_ref()), "the collection's selection is not the blockers panel's");
             shell.change(|layout| layout.set_panel(3, Some(Panel::Shepherd)));
             ui.prepare_frame();
             assert_ne!(shown().as_deref(), Some(cursor.as_str()), "a view switch does not leave the previous panel's item in the inspector");
@@ -3197,7 +3229,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     ui.prepare_frame();
     assert!(!app.chat.has_unsent(), "clearing it releases the conversation");
     follow_smoke_test(ui, app, view, primary);
-    app.collections.as_ref().unwrap().smoke_reload("verify-keyboard", 1);
+    app.collections.as_ref().unwrap().smoke_reload(&smoke_support::id(smoke_support::CHILD_A), 1);
 
     // The lifecycle panel follows its node's data, and only its node's.
     #[cfg(feature = "live")]

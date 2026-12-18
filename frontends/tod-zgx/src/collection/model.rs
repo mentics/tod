@@ -1,4 +1,4 @@
-use std::{fs, io, path::Path, sync::Arc};
+use std::{fs, io, path::Path};
 
 pub use tod_core::collection::model::*;
 
@@ -19,90 +19,6 @@ pub fn palette_kind(kind: &str) -> tod_palette::Kind {
         // A type the palette has no kind for yet is still a node of the outline.
         _ => Kind::Node,
     }
-}
-
-const COLLECTION_SPEC: &str = include_str!("../../../../doc/redesign/collection-panel.md");
-const PRODUCT_SPEC: &str = include_str!("../../../../doc/redesign/product-definitions.md");
-const COMPONENT: &str = "collection-panel";
-
-pub fn items() -> Vec<Item> {
-    let design: Arc<[String]> = Arc::from(["Design".into()]);
-    let task = Item {
-        id: "verify-keyboard".into(),
-        name: "Verify native keyboard navigation".into(),
-        kind: "Task",
-        status: "Active",
-        phase: "Build".into(),
-        tags: design.clone(),
-        cost: Some(19),
-        unpriced: 0,
-        parent: Some(COMPONENT.into()),
-        detail: None,
-    };
-    let mut items = vec![
-        Item {
-            id: COMPONENT.into(),
-            name: "Collection panel".into(),
-            kind: "Product component",
-            status: "Draft",
-            phase: "".into(),
-            tags: Arc::from(["Design".into(), "Keyboard-first".into()]),
-            cost: None,
-            unpriced: 0,
-            parent: None,
-            detail: None,
-        },
-        task.clone(),
-        Item {
-            id: "check-focus".into(),
-            name: "Check focus after cancelling a chip edit".into(),
-            status: "Blocked",
-            phase: "Review".into(),
-            cost: Some(28),
-            unpriced: 0,
-            parent: Some("verify-keyboard".into()),
-            ..task.clone()
-        },
-        Item {
-            id: "test-pages".into(),
-            name: "Test paging through a collection".into(),
-            cost: Some(11),
-            unpriced: 0,
-            ..task.clone()
-        },
-        Item {
-            id: "compare-arrangements".into(),
-            name: "Compare grouped and nested collections".into(),
-            cost: Some(8),
-            unpriced: 0,
-            ..task
-        },
-    ];
-    items.extend(requirements(COLLECTION_SPEC, Some(COMPONENT)));
-    items.extend(requirements(PRODUCT_SPEC, None).filter(|item| item.id.as_ref() == "REQ-SPEC-01"));
-    items
-}
-
-fn requirements(source: &'static str, parent: Option<&'static str>) -> impl Iterator<Item = Item> {
-    source.split("\n## ").filter_map(move |section| {
-        let (heading, body) = section.split_once('\n')?;
-        let (id, name) = heading.split_once(" · ")?;
-        if !id.starts_with("REQ-") {
-            return None;
-        }
-        Some(Item {
-            id: id.into(),
-            name: name.into(),
-            kind: "Requirement",
-            status: "Draft",
-            phase: "".into(),
-            tags: Arc::from(["Design".into(), "Specification".into()]),
-            cost: None,
-            unpriced: 0,
-            parent: parent.map(Into::into),
-            detail: Some(body.trim().into()),
-        })
-    })
 }
 
 /// The Zeron icon each status draws in a row's icon area, and its colour
@@ -155,18 +71,65 @@ pub fn kind_glyph(kind: &str) -> &'static str {
 
 
 
+/// A small set of items for unit tests: a parent with tasks (one nested a
+/// level down) and requirements under it.
+#[cfg(test)]
+pub(crate) fn sample_items() -> Vec<Item> {
+    use std::sync::Arc;
+    let task = Item {
+        id: "task-a".into(),
+        name: "Task A".into(),
+        kind: "Task",
+        status: "Active",
+        phase: "Build".into(),
+        tags: Arc::from(["Design".to_string()]),
+        cost: Some(19),
+        unpriced: 0,
+        parent: Some("parent".into()),
+        detail: None,
+    };
+    let requirement = |id: &str, name: &str| Item {
+        id: id.into(),
+        name: name.into(),
+        kind: "Requirement",
+        status: "Draft",
+        phase: "".into(),
+        tags: Arc::from(["Design".to_string(), "Specification".to_string()]),
+        cost: None,
+        unpriced: 0,
+        parent: Some("parent".into()),
+        detail: Some("Its text.".into()),
+    };
+    vec![
+        Item {
+            id: "parent".into(),
+            name: "Parent".into(),
+            kind: "Product component",
+            status: "Draft",
+            phase: "".into(),
+            tags: Arc::from(["Design".to_string(), "Keyboard-first".to_string()]),
+            cost: None,
+            unpriced: 0,
+            parent: None,
+            detail: None,
+        },
+        task.clone(),
+        Item { id: "task-b".into(), name: "Task B".into(), status: "Blocked", phase: "Review".into(), cost: Some(28), parent: Some("task-a".into()), ..task.clone() },
+        Item { id: "task-c".into(), name: "Task C".into(), cost: Some(11), ..task.clone() },
+        Item { id: "task-d".into(), name: "Task D".into(), cost: Some(8), ..task },
+        requirement("req-a", "Requirement A"),
+        requirement("req-b", "Requirement B"),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    fn spec_items_use_document_ids_and_nest_under_component() {
-        let items = items();
-        assert!(
-            items
-                .iter()
-                .any(|item| item.id.as_ref() == "REQ-SPEC-01" && item.detail.is_some())
-        );
+    #[test]
+    fn requirements_nest_under_their_parent() {
+        let items = sample_items();
         let config = Config {
             id: String::new(),
             name: "Nested".into(),
@@ -176,14 +139,10 @@ mod tests {
         assert!(
             expanded
                 .iter()
-                .any(|row| row.key == RowKey::item("REQ-COLLECTION-01") && row.depth == 1)
+                .any(|row| row.key == RowKey::item("req-a") && row.depth == 1)
         );
-        let collapsed = rows(&items, &config, &BTreeSet::from([RowKey::item(COMPONENT)]));
-        assert!(
-            !collapsed
-                .iter()
-                .any(|row| row.key == RowKey::item("REQ-COLLECTION-01"))
-        );
+        let collapsed = rows(&items, &config, &BTreeSet::from([RowKey::item("parent")]));
+        assert!(!collapsed.iter().any(|row| row.key == RowKey::item("req-a")));
     }
 }
 

@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn the_active_part_uses_only_the_prefix_before_the_selection() {
         let raw = "Tag is Specification";
-        let items = crate::collection::model::items();
+        let items = crate::collection::model::sample_items();
         let draft = Draft::parse(raw);
         let labels = |selection| {
             let result = draft.complete(selection, true, &items);
@@ -507,7 +507,7 @@ mod tests {
 
     #[test]
     fn arrangement_aliases_and_full_clauses_share_the_editor() {
-        let items = crate::collection::model::items();
+        let items = crate::collection::model::sample_items();
         let field = Draft::parse("order").complete((5, 5), false, &items);
         assert_eq!(field.choices, [Choice::Field(Field::Sort)]);
         let raw = "Order by Agent";

@@ -1,0 +1,604 @@
+//! What `--smoke-test` runs on. None of it is shown to a user.
+//!
+//! The data is a scratch data root, made fresh for the run and removed when it
+//! ends, seeded through `tod_store` (the store APIs the app and `tod-cli` use)
+//! and read back through the app's own loaders (`live::Backend`). The writes
+//! the smoke test makes never reach a store: they go to the recorders below,
+//! which only log what they are asked (the saved collections' writer, the
+//! inspector's tags and links, the improvement, draft and Shepherd ops).
+
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, OnceLock},
+};
+
+use tod_store::{
+    brief_diagram::{Diagram, Link as DiagramLink, Part},
+    decisions::{EvidenceRef, NewDecision, OptionMove},
+    fleet::FleetStore,
+    interview::{ACTOR_AGENT, InterviewCommand, PHASE_REQUIREMENTS},
+    outline::{Capability, CreatePosition, KIND_REQUIREMENT, OutlineMutation},
+};
+use uuid::Uuid;
+
+use crate::collection::{
+    InspectorStore, Job, LinkRequest, Taxonomy,
+    draft::{Draft, Drafts, Reviewer},
+    improve::Ops,
+    shepherd::{Act, Board, ShepherdOps},
+};
+
+type Error = Box<dyn std::error::Error>;
+
+// The seeded items, by name.
+pub const PARENT: &str = "Parent task";
+pub const CHILD_A: &str = "Child task A";
+pub const GRANDCHILD: &str = "Grandchild task";
+pub const CHILD_B: &str = "Child task B";
+pub const CHILD_C: &str = "Child task C";
+pub const SPEC_1: &str = "Spec item 1";
+pub const SPEC_2: &str = "Spec item 2";
+pub const SPEC_3: &str = "Spec item 3";
+
+/// The tags the seeded items carry. The first two are the collection's default
+/// tag and a tag the shipped relationship starters give a tag effect.
+pub const TAGS: [&str; 3] = ["Design", "Keyboard-first", "Specification"];
+
+static SEEDED: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+
+/// The id the store gave the seeded item named `name`.
+pub fn id(name: &str) -> Arc<str> {
+    SEEDED
+        .get()
+        .and_then(|ids| ids.get(name))
+        .unwrap_or_else(|| panic!("{name} was not seeded in this run"))
+        .as_str()
+        .into()
+}
+
+/// A scratch directory, removed when this is dropped, even after a failure.
+pub struct Scratch(PathBuf);
+
+impl Scratch {
+    pub fn new() -> std::io::Result<Self> {
+        let dir = std::env::temp_dir().join(format!("tod-zgx-smoke-{}-{}", std::process::id(), Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("tod-zgx: could not remove the smoke test's scratch directory {}: {error}", self.0.display());
+        }
+    }
+}
+
+/// Seed the smoke test's items and its one pending decision into `root`, an
+/// empty directory. Returns each item's id by name.
+pub fn seed(root: &Path) -> Result<BTreeMap<String, String>, Error> {
+    enum Kind {
+        Node,
+        Spec,
+        Task,
+    }
+    // (name, parent, kind, tags, lifecycle state)
+    let plan: [(&str, Option<&str>, Kind, &[&str], Option<&str>); 8] = [
+        (PARENT, None, Kind::Node, &["Design", "Keyboard-first"], None),
+        (CHILD_A, Some(PARENT), Kind::Task, &["Design"], Some("active")),
+        (GRANDCHILD, Some(CHILD_A), Kind::Task, &["Design"], Some("review")),
+        (CHILD_B, Some(PARENT), Kind::Task, &["Design"], Some("design")),
+        (CHILD_C, Some(PARENT), Kind::Task, &["Design"], Some("proposed")),
+        (SPEC_1, Some(PARENT), Kind::Spec, &["Design", "Specification"], None),
+        (SPEC_2, Some(PARENT), Kind::Spec, &["Design", "Specification"], None),
+        (SPEC_3, Some(PARENT), Kind::Spec, &["Design", "Specification"], None),
+    ];
+    let enqueue = |fleet: &FleetStore, mutation: OutlineMutation| -> Result<(), Error> {
+        fleet.enqueue_outline(mutation).map_err(|error| format!("Could not seed the smoke data. {error:#}"))?;
+        Ok(())
+    };
+    let mut ids: BTreeMap<String, String> = BTreeMap::new();
+    let decision_id = {
+        let fleet = FleetStore::open(root).map_err(|error| format!("Could not open the scratch data root. {error}"))?;
+        enqueue(&fleet, OutlineMutation::CreateList { slug: "smoke-outline".into(), title: "Smoke outline".into() })?;
+        fleet.writer().flush()?;
+        let list_id = fleet
+            .list_outline_lists()?
+            .first()
+            .map(|list| list.id)
+            .ok_or("the seeded outline was not made")?;
+        for (name, parent, kind, tags, state) in plan {
+            let node = Uuid::new_v4();
+            let parent_id = parent.map(|parent| ids[parent].parse::<Uuid>()).transpose()?;
+            enqueue(
+                &fleet,
+                OutlineMutation::CreateNode {
+                    node_id: Some(node),
+                    list_id,
+                    parent_id,
+                    anchor_id: None,
+                    position: if parent_id.is_some() { CreatePosition::Child } else { CreatePosition::Below },
+                    title: name.into(),
+                },
+            )?;
+            let mut capabilities = vec![Capability::Tags];
+            match kind {
+                Kind::Node => {}
+                Kind::Spec => capabilities.push(Capability::Spec),
+                // A task holds requirements, so it has the Spec capability too.
+                Kind::Task => capabilities.extend([Capability::Spec, Capability::Lifecycle, Capability::Agent]),
+            }
+            enqueue(&fleet, OutlineMutation::EnableCapabilities { node_id: node, capabilities })?;
+            // Each write is checked against what the store holds, so the node
+            // and its capabilities are committed before they are used.
+            fleet.writer().flush()?;
+            enqueue(&fleet, OutlineMutation::SetNodeTags { node_id: node, tags: tags.iter().map(|tag| tag.to_string()).collect() })?;
+            if let Some(state) = state {
+                enqueue(&fleet, OutlineMutation::SetLifecycle { node_id: node, state: state.into() })?;
+            }
+            fleet.writer().flush()?;
+            ids.insert(name.to_string(), node.to_string());
+        }
+        // The one request waiting on the user: it cites a requirement of its
+        // task, and its second option sends the task back to design.
+        let task: Uuid = ids[GRANDCHILD].parse()?;
+        let requirement = Uuid::new_v4();
+        enqueue(
+            &fleet,
+            OutlineMutation::CreateObligation {
+                obligation_id: Some(requirement),
+                node_id: task,
+                kind: KIND_REQUIREMENT.into(),
+                after_id: None,
+                before: false,
+                section: None,
+                body: "The item keeps working after an edit is cancelled".into(),
+                phase: PHASE_REQUIREMENTS.into(),
+            },
+        )?;
+        fleet.writer().flush()?;
+        let asked = fleet
+            .interview(
+                ACTOR_AGENT,
+                InterviewCommand::AskDecision {
+                    node_id: task,
+                    conversation_id: None,
+                    protocol: Some("implementation".into()),
+                    decision: NewDecision {
+                        question: "Should the change apply to the whole group or only to this item?".into(),
+                        options: vec!["Only this item".into(), "The whole group".into()],
+                        evidence: vec![EvidenceRef { kind: "obligation".into(), id: requirement }],
+                        moves: vec![OptionMove { option: 2, to: "design".into(), asked_in: None }],
+                        ..Default::default()
+                    },
+                },
+            )
+            .map_err(|error| format!("Could not seed the pending decision. {error:#}"))?;
+        fleet.writer().flush()?;
+        asked["id"].as_str().ok_or("the seeded decision has no id")?.parse::<Uuid>()?
+    };
+    // What triage would draw for it: a store function, so it needs the store
+    // closed first.
+    let conn = tod_store::fleet::schema::open_writer_connection(&root.join("tod.db"))?;
+    tod_store::brief_diagram::set(
+        &conn,
+        decision_id,
+        &Diagram {
+            parts: vec![
+                Part {
+                    id: "a".into(),
+                    label: "Part A".into(),
+                    value: Some("A value it holds".into()),
+                    state: "ok".into(),
+                    why: None,
+                    code: Some("src/example.rs:10".into()),
+                },
+                Part {
+                    id: "b".into(),
+                    label: "Part B".into(),
+                    value: None,
+                    state: "failing".into(),
+                    why: Some("Why it matters to the question".into()),
+                    code: None,
+                },
+            ],
+            links: vec![DiagramLink { from: "a".into(), to: "b".into(), label: Some("feeds".into()) }],
+        },
+    )?;
+    Ok(ids)
+}
+
+/// Seed a directory that does not exist yet or is empty (never a data root in
+/// use), for `--seed-smoke-root`.
+pub fn seed_new_root(dir: &Path) -> Result<(), Error> {
+    if dir.exists() && std::fs::read_dir(dir)?.next().is_some() {
+        return Err(format!("{} is not empty; seed a new directory", dir.display()).into());
+    }
+    std::fs::create_dir_all(dir)?;
+    seed(dir)?;
+    Ok(())
+}
+
+/// Make the seeded ids available to [`id`]. Once per process.
+pub fn install(ids: BTreeMap<String, String>) {
+    SEEDED.set(ids).expect("the smoke data is seeded once per run");
+}
+
+// ---- the recorders -------------------------------------------------------
+
+/// What the smoke test's ops were asked to do, and the Shepherd's board they
+/// keep in memory.
+#[derive(Clone, Default)]
+pub struct Doubles {
+    pub improve_log: Rc<RefCell<Vec<String>>>,
+    pub draft_log: Rc<RefCell<Vec<String>>>,
+    pub shepherd_board: Rc<RefCell<Board>>,
+    pub shepherd_log: Rc<RefCell<Vec<String>>>,
+}
+
+thread_local! {
+    static DOUBLES: Doubles = Doubles::default();
+}
+
+pub fn doubles() -> Doubles {
+    DOUBLES.with(Clone::clone)
+}
+
+/// Improvement ops that only record what they are asked.
+pub fn improvement() -> Ops {
+    use tod_core::self_improvement::{
+        detail::{Action, Detail, Line, Link, Section},
+        items,
+    };
+    let log = doubles().improve_log;
+    let (a, b, c, d, e) = (log.clone(), log.clone(), log.clone(), log.clone(), log);
+    Ops {
+        detail: Rc::new(|id| {
+            Box::pin(async move {
+                Ok(Detail {
+                    sections: vec![Section {
+                        heading: "Evidence".into(),
+                        lines: vec![Line {
+                            label: "Recorded on".into(),
+                            text: format!("the task behind {id}"),
+                            link: Some(Link::Item(id_string(CHILD_A))),
+                        }],
+                    }],
+                    actions: vec![Action::Decline(Uuid::nil())],
+                })
+            })
+        }),
+        act: Rc::new(move |action| {
+            a.borrow_mut().push(format!("act {}", action.label()));
+            Box::pin(async { Ok("Done.".into()) })
+        }),
+        capture: Rc::new(move |capture| {
+            b.borrow_mut().push(format!("capture {} {} {}", capture.surface, capture.item, capture.text));
+            Box::pin(async { Ok(items::lesson_id(Uuid::nil())) })
+        }),
+        analyze: Rc::new(move |args| {
+            c.borrow_mut().push(format!("analyze {} {} {}", args.source, args.members.len(), args.name));
+            Box::pin(async { Ok(items::analysis_id("recorded")) })
+        }),
+        watch: Rc::new(move |args| {
+            d.borrow_mut().push(format!("watch {} {} {}", args.measure, args.view, args.threshold));
+            Box::pin(async { Ok(items::metric_id("recorded")) })
+        }),
+        commit: Rc::new(move |node, sha| {
+            e.borrow_mut().push(format!("commit {node} {sha}"));
+            Box::pin(async { Ok("1 file changed".into()) })
+        }),
+    }
+}
+
+fn id_string(name: &str) -> String {
+    id(name).to_string()
+}
+
+/// Drafts: one reviewer and two priorities; every send succeeds and is logged.
+pub fn drafts() -> Drafts {
+    let log = doubles().draft_log;
+    let ready = log.clone();
+    Drafts {
+        load: Rc::new(|_| {
+            Box::pin(async {
+                Ok(Draft {
+                    url: "https://example.invalid/pull/1".into(),
+                    reviewers: vec![Reviewer { login: "reviewer".into(), label: "Reviewer (reviewer)".into() }],
+                    priorities: vec!["P1".into(), "P2".into()],
+                    priority: None,
+                    why_ready: "The review of its head is clean, its checks pass, and nothing is left for an agent.".into(),
+                    warnings: vec!["It is behind its base; marking it ready merges the base in first.".into()],
+                    brief: Some(tod_core::draft_handoff::DraftBrief {
+                        id: Uuid::nil(),
+                        node_id: Uuid::nil(),
+                        head: "abcdef1234".into(),
+                        summary: "A summary of the change.".into(),
+                        diagram: Some(tod_core::draft_handoff::BriefDiagram {
+                            parts: vec![
+                                tod_core::draft_handoff::BriefPart {
+                                    id: "a".into(),
+                                    label: "Part A".into(),
+                                    value: Some("A value".into()),
+                                    state: "changed".into(),
+                                    why: Some("Where the change is".into()),
+                                    code: Some("src/example.rs:40".into()),
+                                },
+                                tod_core::draft_handoff::BriefPart {
+                                    id: "b".into(),
+                                    label: "Part B".into(),
+                                    value: None,
+                                    state: "affected".into(),
+                                    why: None,
+                                    code: None,
+                                },
+                            ],
+                            links: Vec::new(),
+                        }),
+                        created_at: 0,
+                    }),
+                    brief_stale: true,
+                })
+            })
+        }),
+        mark_ready: Rc::new(move |task, reviewer, priority| {
+            ready.borrow_mut().push(format!("ready {task} {reviewer} {}", priority.unwrap_or_default()));
+            Box::pin(async { Ok(()) })
+        }),
+        send_back: Rc::new(move |task, note| {
+            log.borrow_mut().push(format!("back {task} {note}"));
+            Box::pin(async { Ok(()) })
+        }),
+    }
+}
+
+/// Shepherd ops: a board in memory; every act is applied to it and logged.
+pub fn shepherd() -> ShepherdOps {
+    let Doubles { shepherd_board: board, shepherd_log: log, .. } = doubles();
+    let read = board.clone();
+    ShepherdOps {
+        load: Rc::new(move || {
+            let board = read.borrow().clone();
+            Box::pin(async move { Ok(board) })
+        }),
+        act: Rc::new(move |act| {
+            log.borrow_mut().push(format!("{act:?}"));
+            let result = apply(&mut board.borrow_mut(), &act);
+            Box::pin(async move { result })
+        }),
+    }
+}
+
+/// The store's rules (`tod_store::shepherd::apply`), for the in-memory board.
+fn apply(board: &mut Board, act: &Act) -> Result<(), String> {
+    use crate::collection::shepherd::{LEFT, UP_NEXT};
+    let find = |board: &mut Board, id: &str| -> Result<usize, String> {
+        board.tasks.iter().position(|t| t.id.as_ref() == id).ok_or_else(|| "The Shepherd does not hold that task.".into())
+    };
+    match act {
+        Act::Enable(on) => {
+            board.enabled = *on;
+            board.paused = false;
+        }
+        Act::Pause(_) if !board.enabled => return Err("The Shepherd is off: turn it on first.".into()),
+        Act::Pause(paused) => board.paused = *paused,
+        Act::Next(id) => {
+            let at = find(board, id)?;
+            for task in &mut board.tasks {
+                task.first = false;
+            }
+            board.tasks[at].first = true;
+        }
+        Act::NotNext(id) => {
+            let at = find(board, id)?;
+            board.tasks[at].first = false;
+        }
+        Act::Limits(slots, limit) => {
+            board.slots = *slots;
+            board.day_limit_usd = *limit;
+        }
+        Act::Triage(on) => board.triage = *on,
+        Act::Source(source) => board.source = source.clone(),
+        Act::Leave(id) => {
+            let at = find(board, id)?;
+            board.tasks[at].group = LEFT.into();
+        }
+        Act::GiveBack(id) => {
+            let at = find(board, id)?;
+            board.tasks[at].group = UP_NEXT.into();
+        }
+    }
+    Ok(())
+}
+
+/// The saved collections' writer: a change is accepted at once, except the
+/// deletion of the collection named `protected-source`, which is refused as
+/// the store refuses one the Shepherd takes its tasks from.
+pub fn config_writer() -> crate::collection::Writer {
+    use crate::collection::ConfigWrite;
+    Rc::new(|write| {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let result = match write {
+            ConfigWrite::Delete(id) if id == "protected-source" => {
+                Err(format!("the Shepherd takes its tasks from collection {id}: choose another source first"))
+            }
+            _ => Ok(()),
+        };
+        reply.send(result).expect("the answer is held here");
+        answer
+    })
+}
+
+/// The inspector's store: the starter relationship types and tag effects in
+/// memory, with no history; links and tags are held, not saved.
+pub fn inspector() -> Rc<dyn InspectorStore> {
+    use tod_core::collection::{
+        links::{Effect, Links, Named, RelationshipType},
+        tags::TagEffect,
+    };
+    // The same file the store seeds from (`tod_store::relationships::starters`).
+    #[derive(serde::Deserialize)]
+    struct Starters {
+        types: Vec<StarterType>,
+        tag_effects: Vec<StarterEffect>,
+    }
+    #[derive(serde::Deserialize)]
+    struct StarterType {
+        id: Uuid,
+        name: String,
+        reverse_name: String,
+        effect: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct StarterEffect {
+        id: Uuid,
+        tag: String,
+        obligation_id: String,
+        obligation_text: String,
+    }
+    struct Memory {
+        types: RefCell<Vec<RelationshipType>>,
+        links: RefCell<Vec<Named>>,
+        effects: Vec<TagEffect>,
+    }
+    impl InspectorStore for Memory {
+        fn taxonomy(&self) -> Job<Taxonomy> {
+            let taxonomy = Taxonomy {
+                links: Links::build_named(self.types.borrow().clone(), &self.links.borrow()),
+                effects: self.effects.clone(),
+            };
+            Box::pin(async move { Ok(taxonomy) })
+        }
+
+        fn detail(&self, _item: &str) -> Job<tod_core::collection::detail::Detail> {
+            Box::pin(async { Ok(Default::default()) })
+        }
+
+        fn set_tags(&self, _item: &str, _tags: Vec<String>) -> Job<()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn link(&self, request: LinkRequest) -> Job<()> {
+            let result = (|| {
+                let mut types = self.types.borrow_mut();
+                let id = match types.iter().find(|t| {
+                    t.name.eq_ignore_ascii_case(&request.label) || t.reverse_name.eq_ignore_ascii_case(&request.label)
+                }) {
+                    Some(kind) => kind.id,
+                    None => {
+                        let define = request.define.clone().ok_or_else(|| format!("{} is not a relationship type", request.label))?;
+                        let id = Uuid::new_v4();
+                        types.push(RelationshipType {
+                            id,
+                            name: request.label.clone(),
+                            reverse_name: define.reverse,
+                            effect: if define.blocks { Effect::Blocks } else { Effect::None },
+                            from_kinds: vec![],
+                            to_kinds: vec![],
+                        });
+                        id
+                    }
+                };
+                // Linked by the reverse label, the link runs the other way.
+                let from_end = types.iter().find(|t| t.id == id).is_some_and(|t| t.name.eq_ignore_ascii_case(&request.label));
+                for target in &request.targets {
+                    let (from, to) = if from_end { (&request.from, target) } else { (target, &request.from) };
+                    let mut links = self.links.borrow_mut();
+                    if !links.iter().any(|l| l.type_id == id && l.from == *from && l.to == *to) {
+                        links.push(Named {
+                            id: Uuid::new_v4().to_string(),
+                            type_id: id,
+                            from: from.clone(),
+                            to: to.clone(),
+                            created_by: "user".into(),
+                        });
+                    }
+                }
+                Ok(())
+            })();
+            Box::pin(async move { result })
+        }
+
+        fn unlink(&self, link: &str) -> Job<()> {
+            self.links.borrow_mut().retain(|l| l.id != link);
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let starters: Starters = serde_json::from_str(include_str!("../../../crates/tod-store/defaults/relationships.json"))
+        .expect("the shipped relationship starters parse");
+    Rc::new(Memory {
+        types: RefCell::new(
+            starters
+                .types
+                .into_iter()
+                .map(|t| RelationshipType {
+                    id: t.id,
+                    name: t.name,
+                    reverse_name: t.reverse_name,
+                    effect: if t.effect == "blocks" { Effect::Blocks } else { Effect::None },
+                    from_kinds: vec![],
+                    to_kinds: vec![],
+                })
+                .collect(),
+        ),
+        links: RefCell::new(Vec::new()),
+        effects: starters
+            .tag_effects
+            .into_iter()
+            .map(|e| TagEffect {
+                id: e.id,
+                tag: e.tag,
+                obligation_id: e.obligation_id,
+                obligation_text: e.obligation_text,
+                applies_to_kinds: vec![],
+            })
+            .collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_seeded_root_loads_through_the_apps_loaders() {
+        let scratch = Scratch::new().unwrap();
+        let ids = seed(scratch.path()).unwrap();
+        let backend = crate::live::Backend::open_scratch(scratch.path()).unwrap();
+        let (items, decisions) = backend.load_collection().unwrap();
+        // The outline, the parent with its children, a grandchild and three specs.
+        assert_eq!(items.len(), 9, "{:?}", items.iter().map(|i| (i.name.to_string(), i.kind)).collect::<Vec<_>>());
+        let named = |name: &str| items.iter().find(|item| item.name.as_ref() == name).unwrap_or_else(|| panic!("{name} loads"));
+        assert_eq!(named(PARENT).id.as_ref(), ids[PARENT]);
+        assert_eq!(named(PARENT).kind, "Node");
+        assert_eq!(named(CHILD_A).kind, "Task");
+        assert_eq!(named(SPEC_1).kind, "Product definition");
+        assert_eq!(named(GRANDCHILD).parent.as_deref(), Some(ids[CHILD_A].as_str()));
+        assert_eq!(named(PARENT).tags.to_vec(), ["Design", "Keyboard-first"]);
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].item.as_ref(), ids[GRANDCHILD]);
+        assert!(decisions[0].brief.diagram.is_some() && !decisions[0].brief.found.is_empty() && !decisions[0].brief.requirements.is_empty());
+        assert!(decisions[0].brief.effects[1].is_some(), "the second option says what it changes");
+        drop(backend);
+        let dir = scratch.path().to_path_buf();
+        drop(scratch);
+        assert!(!dir.exists(), "the scratch root is removed");
+    }
+
+    #[test]
+    fn the_board_double_keeps_the_stores_rules() {
+        let mut board = Board::default();
+        assert!(apply(&mut board, &Act::Pause(true)).is_err(), "off: no pause");
+        apply(&mut board, &Act::Enable(true)).unwrap();
+        apply(&mut board, &Act::Pause(true)).unwrap();
+        assert_eq!(board.status(), "Paused");
+    }
+}
