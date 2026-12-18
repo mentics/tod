@@ -86,6 +86,7 @@ impl OutlinePanel {
             extras: super::inspect_more::Extras::new(&cx.ui.runtime, cx.tasks.clone(), None),
             improve: Default::default(),
             follow_chat: Default::default(),
+            open_link: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
         Self {

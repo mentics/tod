@@ -295,9 +295,15 @@ impl App {
                     return;
                 };
                 let Some(id) = panels.shown(&layout, slot) else { return };
-                if last.replace(Some(id.clone())).as_deref() == Some(id.as_str()) {
+                if last.borrow().as_deref() == Some(id.as_str()) {
                     return;
                 }
+                // An unsent message keeps the conversation on its item; it moves
+                // at the next selection once the message is sent or cleared.
+                if app.chat.has_unsent() {
+                    return;
+                }
+                last.replace(Some(id.clone()));
                 let app = app.clone();
                 tasks.spawn(async move { app.follow_chat(&id) });
             });
@@ -1958,6 +1964,8 @@ fn mount(
         }));
         let pick = shell.clone();
         panels.set_pick_source(Rc::new(move |slot| pick.open_menu(shell::view::Menu::Source(slot))));
+        let links = shell.clone();
+        panels.set_open_link(Rc::new(move |slot, id| links.link_item(slot, id)));
         let inspect = shell.clone();
         panels.set_inspect(Rc::new(move |slot| inspect.focus_follower(slot)));
     }
@@ -2454,6 +2462,35 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     ui.prepare_frame();
     assert!(view.find("float-inspector").is_some(), "no inspector shows it, so it floats");
     assert!(shell.layout().float_focused());
+    // Opening it puts keyboard focus in its body, so 1-9 answer without a click.
+    let float_slot = shell.layout().float().expect("open").slot;
+    assert_eq!(ui.input.focused(), view.find(&format!("s{float_slot}-inspector")), "the floating inspector takes keyboard focus");
+    // A link inside it opens in it; a pinned inspector's link opens the floating one.
+    shell.show_item("collection-panel".into());
+    ui.prepare_frame();
+    ui.prepare_frame();
+    let first_link = ["verify-keyboard"].iter().map(|t| format!("s{float_slot}-link-{t}")).find(|id| view.find(id).is_some());
+    let link = first_link.expect("the fixture item has a link in the floating inspector");
+    {
+        let (x, y) = centre(ui, &link);
+        ui.dispatch(InputEvent::PointerDown { x, y, button });
+        ui.dispatch(InputEvent::PointerUp { x, y, button });
+        ui.prepare_frame();
+        let float = shell.layout().float().cloned().expect("still open");
+        assert_eq!(float.slot, float_slot, "a link inside the floating inspector opens in it");
+        assert_eq!(float.item, "verify-keyboard", "it now shows the link's item");
+        assert_eq!(ui.input.focused(), view.find(&format!("s{float_slot}-inspector")), "and keeps focus");
+    }
+    shell.close_float();
+    ui.prepare_frame();
+    assert!(!shell.link_item(0, "verify-keyboard"), "an inspector that follows a panel leaves a link to its selection");
+    assert!(shell.link_item(1, "verify-keyboard"), "a pinned inspector opens the floating one");
+    ui.prepare_frame();
+    assert_eq!(shell.layout().float().map(|f| f.item.clone()).as_deref(), Some("verify-keyboard"));
+    shell.close_float();
+    ui.prepare_frame();
+    shell.show_item("REQ-COLLECTION-01".into());
+    ui.prepare_frame();
     press(ui, Key::Escape, ordinary);
     assert!(view.find("float-inspector").is_none(), "Escape closes it");
     assert_eq!(shell.layout().focus(), 0, "focus returns to where it was");
@@ -2808,6 +2845,14 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         assert_eq!(shell.layout(), before);
     }
     layout_smoke_test(ui, app, view, primary);
+    // The composer's unsent text reaches Rust, for the conversation's follow effect.
+    assert!(!app.chat.has_unsent(), "an empty composer holds nothing unsent");
+    app.chat.set_draft_for_smoke("half a thought");
+    ui.prepare_frame();
+    assert!(app.chat.has_unsent(), "typed text is unsent");
+    app.chat.set_draft_for_smoke("");
+    ui.prepare_frame();
+    assert!(!app.chat.has_unsent(), "clearing it releases the conversation");
     follow_smoke_test(ui, app, view, primary);
     app.collections.as_ref().unwrap().smoke_reload("verify-keyboard", 1);
 

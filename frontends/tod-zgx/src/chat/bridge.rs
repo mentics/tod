@@ -163,6 +163,8 @@ pub(super) struct Chat {
     active: Shared,
     cwd: Shared,
     title: Shared,
+    /// The composer holds a message not yet sent (`tod.chat.unsent`, set by the page).
+    unsent: Shared,
     session: Shared,
     messages: Shared,
     catalog: Shared,
@@ -992,6 +994,13 @@ impl Chat {
     }
 }
 
+impl Chat {
+    /// Whether the composer holds text or attachments not yet sent.
+    pub(super) fn has_unsent(&self) -> bool {
+        self.unsent.with_untracked(|value| value.truthy())
+    }
+}
+
 pub(super) fn install(
     host: &ScriptHost,
     tasks: TaskSpawner,
@@ -1010,6 +1019,7 @@ pub(super) fn install(
         active: host.shared("tod.chat.active", ""),
         cwd: host.shared("app.cwd", ""),
         title: host.shared("tod.chat.title", ""),
+        unsent: host.shared("tod.chat.unsent", false),
         tasks,
         generation: Cell::new(0),
         runtime,

@@ -737,7 +737,7 @@ pub(super) fn links_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item)
                         &link.name,
                         format!("{} {}", link.label, link.name),
                     )
-                    .on_click(move || open.select(slot, &target)),
+                    .on_click(move || open.open_link(slot, &target)),
                 );
                 if let Some(blocking) = &link.blocking {
                     line = line.child(

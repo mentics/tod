@@ -161,6 +161,9 @@ struct SavedCollection {
     /// a conversation opens it (`improve`).
     improve: RefCell<Option<Rc<improve::Ops>>>,
     follow_chat: RefCell<Option<Rc<dyn Fn(improve::ChatLink)>>>,
+    /// Where a link inside an inspector opens (the shell's: the floating inspector
+    /// and a pinned one need it); false when it left the link to `select`.
+    open_link: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, &str) -> bool>>>,
     runtime: Runtime,
 }
 
@@ -313,6 +316,14 @@ impl SavedCollection {
 
     fn panes(&self) -> Vec<Signal<Panel>> {
         self.panels.borrow().values().cloned().collect()
+    }
+
+    /// A link inside the inspector in `slot` (REQ-FOLLOW-01).
+    fn open_link(&self, slot: Slot, id: &str) {
+        let hook = self.open_link.borrow().clone();
+        if !hook.is_some_and(|hook| hook(slot.0, id)) {
+            self.select(slot, id);
+        }
     }
 
     fn select(&self, slot: Slot, id: &str) {
@@ -2881,6 +2892,7 @@ impl Panels {
             extras: inspect_more::Extras::new(&cx.ui.runtime, cx.tasks.clone(), data.inspector.clone()),
             improve: Default::default(),
             follow_chat: Default::default(),
+            open_link: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
         if let Some(refresh) = data.refresh.borrow_mut().take() {
@@ -2990,6 +3002,11 @@ impl Panels {
             out.push((format!("{held} being shepherded"), Panel::Shepherd));
         }
         out
+    }
+
+    /// Where a link in an inspector opens: the hook says whether it took it.
+    pub fn set_open_link(&self, open: Rc<dyn Fn(crate::shell::layout::SlotId, &str) -> bool>) {
+        *self.saved.open_link.borrow_mut() = Some(open);
     }
 
     /// How Enter in the Shepherd brings the inspector that follows it into focus.
@@ -3452,10 +3469,25 @@ impl Panels {
         let key_saved = saved.clone();
         let scroll = saved.runtime.signal(0.);
         let view_saved = saved.clone();
+        // The floating inspector takes keyboard focus when it opens, so 1-9
+        // answer its decision without a click.
+        let floating = {
+            let layout = layout.clone();
+            move || layout.borrow().clone().is_some_and(|layout| layout().float().is_some_and(|float| float.slot == slot.0))
+        };
         column()
             .id(slot.id("inspector"))
             .w_full()
             .h_full()
+            .focusable(true)
+            .on_mount(move |node| {
+                if floating() && !node.focus() {
+                    let later = node.clone();
+                    node.after_layout(move || {
+                        later.focus();
+                    });
+                }
+            })
             .on_event(move |event| {
                 // Number keys answer the open decision, only while focus is in this slot.
                 if event.phase == EventPhase::Bubble {
