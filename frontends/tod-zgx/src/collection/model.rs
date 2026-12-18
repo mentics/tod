@@ -2,6 +2,25 @@ use std::{fs, io, path::Path, sync::Arc};
 
 pub use tod_core::collection::model::*;
 
+/// The palette's kind for an item of collection kind `kind`: its real type,
+/// never one label for everything that is not a task.
+pub fn palette_kind(kind: &str) -> tod_palette::Kind {
+    use tod_core::self_improvement::items::KIND_LESSON;
+    use tod_palette::Kind;
+    match kind {
+        "Task" => Kind::Task,
+        "Node" => Kind::Node,
+        "Product definition" => Kind::ProductDefinition,
+        "Requirement" => Kind::Requirement,
+        "Component" => Kind::Component,
+        "Outline" => Kind::Outline,
+        kind if kind == KIND_LESSON => Kind::Lesson,
+        kind if tod_core::self_improvement::items::is_improvement_kind(kind) => Kind::ProcessImprovement,
+        // A type the palette has no kind for yet is still a node of the outline.
+        _ => Kind::Node,
+    }
+}
+
 const COLLECTION_SPEC: &str = include_str!("../../../../doc/redesign/collection-panel.md");
 const PRODUCT_SPEC: &str = include_str!("../../../../doc/redesign/product-definitions.md");
 const COMPONENT: &str = "collection-panel";

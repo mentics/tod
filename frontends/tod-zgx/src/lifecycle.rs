@@ -698,19 +698,7 @@ fn input(label: &str, value: &Signal<String>) -> View {
 }
 
 fn name(id: &str) -> String {
-    match id {
-        "active" => "Implement".into(),
-        "verifying" => "Verify".into(),
-        "pr" => "Open PR".into(),
-        "pr_draft" => "PR draft".into(),
-        "pr_review" => "PR review".into(),
-        _ => {
-            let mut chars = id.chars();
-            chars.next().map_or(String::new(), |first| {
-                first.to_uppercase().chain(chars).collect()
-            })
-        }
-    }
+    tod_core::collection::model::phase_label(id)
 }
 
 fn position(id: &str) -> (f32, f32) {

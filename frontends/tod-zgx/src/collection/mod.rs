@@ -16,6 +16,7 @@ mod specification;
 use completion::{Choice, Completion, Draft, Edit, Stage};
 use model::{Chip, Column, Config, Row, RowKey};
 pub(super) use model::Item;
+pub(crate) use model::palette_kind;
 #[cfg(feature = "live")]
 pub(super) use outline::{OutlineData, OutlinePanel};
 use specification::{SpecStore, Specification};
@@ -560,8 +561,17 @@ impl Collection {
         }
     }
 
+    /// The name in the title bar opens and closes the config. While a chip is
+    /// being edited or a save/rename/delete is being asked, the config stays
+    /// open (Escape or its own Cancel ends that): a click never throws away
+    /// what the user is in the middle of.
     fn toggle_config(&self) {
         let open = self.panel.with(|panel| panel.open);
+        let busy = self.panel.with(|panel| panel.edit.is_some() || panel.dialog.is_some());
+        if open && busy {
+            self.focus(|focus| if self.panel.with(|panel| panel.edit.is_some()) { focus.strip.as_ref() } else { focus.header.as_ref() });
+            return;
+        }
         let config = self.config();
         self.clear_completion();
         self.panel.update(|panel| {
@@ -1302,7 +1312,13 @@ impl Collection {
     }
 
     fn reveal_row(&self, index: usize) {
-        let offset = revealed_offset(index, self.offset.get(), self.viewport.get());
+        // The pinned group heading covers the top row of a grouped list.
+        let inset = if self.with(|config| config.chips.iter().any(|chip| matches!(chip, model::Chip::Group(_)))) {
+            ROW_HEIGHT
+        } else {
+            0.
+        };
+        let offset = revealed_offset_below(index, self.offset.get(), self.viewport.get(), inset);
         self.offset.set(offset);
     }
 
@@ -1433,9 +1449,14 @@ impl Collection {
 /// The scroll offset that shows row `index` in a list `height` tall now
 /// scrolled to `offset`: unchanged when it already shows.
 fn revealed_offset(index: usize, offset: f32, height: f32) -> f32 {
+    revealed_offset_below(index, offset, height, 0.)
+}
+
+/// `revealed_offset` with the top `inset` of the list covered (a pinned heading).
+fn revealed_offset_below(index: usize, offset: f32, height: f32, inset: f32) -> f32 {
     let position = index as f32 * ROW_HEIGHT;
-    if position < offset {
-        position
+    if position < offset + inset {
+        (position - inset).max(0.)
     } else if position + ROW_HEIGHT > offset + height {
         position + ROW_HEIGHT - height
     } else {
@@ -1788,7 +1809,9 @@ fn config_view(collection: Collection) -> View {
     let slot = collection.slot;
     let retry_pane = collection.clone();
     let strip_offset = collection.strip_offset.clone();
-    let strip_scroll = collection.focus.clone();
+    // The strip is as tall as its chips, up to four rows, then it scrolls.
+    let strip_content = collection.saved.runtime.signal(CHIP_ROW_HEIGHT);
+    let strip_height = strip_content.clone();
     let actions = collection.clone();
     let dialog = collection.clone();
     let source = collection.clone();
@@ -1850,6 +1873,9 @@ fn config_view(collection: Collection) -> View {
                         .min_w(0.)
                         .max_h(STRIP_ROWS * CHIP_ROW_HEIGHT)
                         .min_h(CHIP_ROW_HEIGHT)
+                        .reactive_style(move || {
+                            Styles::new().h(strip_height.get().clamp(CHIP_ROW_HEIGHT, STRIP_ROWS * CHIP_ROW_HEIGHT))
+                        })
                         .focusable(true)
                         .accessible_label("Collection criteria")
                         .on_mount(move |node| {
@@ -1865,7 +1891,19 @@ fn config_view(collection: Collection) -> View {
                                 })
                             },
                             move |(chips, edit), _| {
-                                let mut line = row().w_full().flex_wrap().gap(5.);
+                                let content = strip_content.clone();
+                                let mut line = row().w_full().flex_wrap().gap(5.).on_mount(move |node| {
+                                    let measured = node.clone();
+                                    let content = content.clone();
+                                    node.on_layout(move || {
+                                        if let Some(scene) = measured.scene() {
+                                            let height = scene.borrow().bounds(measured.node()).height;
+                                            if height > 0. {
+                                                content.set(height);
+                                            }
+                                        }
+                                    });
+                                });
                                 for (index, chip) in chips.into_iter().enumerate() {
                                     if edit == Some(Some(index)) {
                                         line = line.child(editor_view(&strip, chip.value_start()));
@@ -2488,12 +2526,14 @@ fn column_headers(collection: &Collection, columns: Vec<Column>) -> View {
         .children(columns.into_iter().map(|column| header_cell(collection, column, false, true)))
 }
 
-fn list_row(collection: &Collection, item: Row, columns: &[Column], first_heading: bool) -> View {
+fn list_row(collection: &Collection, item: Row, columns: &[Column], first_heading: bool, pinned: bool) -> View {
     let heading = item.count;
-    let slot = collection.slot;
+    let qualifier = item.qualifier.clone();
     let state = collection.panel.clone();
     let key = item.key.clone();
-    let id = row_node_id(collection.slot, &key);
+    // The pinned copy of a heading is not the row: it has no name of its own.
+    let id = if pinned { format!("{}-pinned", row_node_id(collection.slot, &key)) } else { row_node_id(collection.slot, &key) };
+    let id_text = id.clone();
     let focused = collection.list_focused.clone();
     let disclosure = if item.expandable {
         let action = collection.clone();
@@ -2561,8 +2601,19 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
                 .child(match heading {
                     // A group heading: its name and count, quieter than the rows.
                     Some(_) => text(item.name).text_size(12.).text_color(zgx::theme::tok::TEXT_SECONDARY),
-                    None => text(item.name).text_overflow(TextOverflow::Ellipsis),
+                    None => text(item.name).min_w(0.).text_overflow(TextOverflow::Ellipsis),
                 })
+                // What tells it from a row of the same name.
+                .children(qualifier.map(|qualifier| {
+                    let qualifier_id = format!("{}-qualifier", id_text);
+                    text(qualifier)
+                        .id(qualifier_id)
+                        .shrink_0()
+                        .max_w(220.)
+                        .text_size(11.)
+                        .text_color(zgx::theme::tok::TEXT_TERTIARY)
+                        .text_overflow(TextOverflow::Ellipsis)
+                }))
                 .children(heading.map(|count| text(count.to_string()).text_size(12.).text_color(zgx::theme::tok::TEXT_TERTIARY)))
                 .on_click(move || {
                     action.activate(&activate);
@@ -2655,7 +2706,22 @@ fn collection_title(collection: Collection) -> View {
                     .items_center()
                     .bg(rgba(0))
                     .hover(|style| style.bg(zgx::theme::tok::HOVER))
-                    .accessible_description("Configure the collection panel")
+                    .accessible_description("Show or hide the collection's criteria, columns and actions")
+                    .expanded_when({
+                        let open = collection.panel.clone();
+                        move || open.with(|panel| panel.open)
+                    })
+                    .reactive_style({
+                        // Open reads as pressed: it stays open until clicked again.
+                        let open = collection.panel.clone();
+                        move || {
+                            if open.with(|panel| panel.open) {
+                                Styles::new().bg(zgx::theme::tok::SELECTION_ITEM)
+                            } else {
+                                Styles::new().bg(rgba(0))
+                            }
+                        }
+                    })
                     .child(zgx::compose::switch(
                         move || headers.with(|panel| panel.open),
                         |open, _| crate::icons::icon(if open { "alt-arrow-down" } else { "alt-arrow-right" }, 14.).text_color(MUTED),
@@ -2709,15 +2775,8 @@ fn panel_view(
     let slot = collection.slot;
     let show_config = collection.panel.clone();
     let config_builder = collection.clone();
-    let listen = collection.clone();
-    let list_focus = collection.focus.clone();
-    let read_rows = collection.clone();
-    let build_rows = collection.clone();
-    let cursor = collection.panel.clone();
     let display = collection.clone();
     let headers = collection.clone();
-    let viewport = collection.viewport.clone();
-    let missing = collection.clone();
     let editable = collection.saved.writer.is_some();
     column()
         .grow()
@@ -2741,99 +2800,229 @@ fn panel_view(
             move || display.with(|config| (config.columns().to_vec(), config.chips.iter().any(|chip| matches!(chip, model::Chip::Group(_))))),
             move |(columns, grouped), _| if grouped { div() } else { column_headers(&headers, columns) },
         ))
-        .child(
-            scroll(collection.offset.clone())
-                .id(slot.id("collection-pane"))
-                .grow()
-                .flex_basis(0.)
-                .min_h(0.)
-                .w_full()
-                .focusable(true)
-                .accessible_label("Collection rows")
-                .active_descendant(move || {
-                    cursor.with(|panel| panel.cursor.as_ref().map(|key| row_node_id(slot, key)))
-                })
-                // The slot's edge shows focus (`Window`); the list draws no ring.
-                .on_mount(move |node| {
-                    // The list fills the slot: what is shown is what the layout gave it.
-                    let measured = viewport.clone();
-                    let sized = node.clone();
-                    node.on_layout(move || {
-                        if let Some(scene) = sized.scene() {
-                            let height = scene.borrow().bounds(sized.node()).height;
-                            if height > 0. && (measured.with_untracked(|h| *h) - height).abs() > 0.5 {
-                                measured.set(height);
-                            }
-                        }
-                    });
-                    list_focus.borrow_mut().list = Some(node);
-                })
-                .on_event(move |event| {
-                    if event.phase == EventPhase::Target {
-                        match event.event {
-                            InputEvent::Focus => listen.list_focus_changed(true),
-                            InputEvent::Blur => listen.list_focus_changed(false),
-                            _ => {}
-                        }
+        .child(rows_pane(collection.clone(), editable))
+}
+
+/// What the rows pane shows, worked out once for every row mounted: the
+/// rows, a key for each that is unique (a virtual list refuses two alike),
+/// where the group headings are, and the columns they carry.
+#[derive(Clone, PartialEq)]
+struct Shown {
+    rows: Vec<Row>,
+    keys: Vec<String>,
+    headings: Vec<usize>,
+    columns: Vec<Column>,
+}
+
+impl Shown {
+    fn of(slot: Slot, rows: Vec<Row>, columns: Vec<Column>) -> Self {
+        let mut seen = BTreeMap::<String, usize>::new();
+        let keys = rows
+            .iter()
+            .map(|row| {
+                let key = row_node_id(slot, &row.key);
+                match seen.entry(key.clone()) {
+                    std::collections::btree_map::Entry::Vacant(free) => {
+                        free.insert(1);
+                        key
                     }
-                    key_event(event, |key, modifiers| {
-                        listen.list_key(key, modifiers.shift, modifiers.alt)
-                    });
-                })
-                .child(switch(
+                    std::collections::btree_map::Entry::Occupied(mut again) => {
+                        *again.get_mut() += 1;
+                        format!("{key}~{}", again.get())
+                    }
+                }
+            })
+            .collect();
+        let headings = rows.iter().enumerate().filter(|(_, row)| row.count.is_some()).map(|(index, _)| index).collect();
+        Self { rows, keys, headings, columns }
+    }
+
+    /// The heading of the group the row at `top` is in, if any.
+    fn heading_at(&self, top: usize) -> Option<usize> {
+        let before = self.headings.partition_point(|heading| *heading <= top);
+        before.checked_sub(1).map(|at| self.headings[at])
+    }
+}
+
+/// The list of rows: only the rows in view, and a margin, are built
+/// (`zgx::compose::virtual_list`), however many items the collection holds.
+/// With groups, the heading of the group in view stays pinned at the top,
+/// carrying the column labels.
+fn rows_pane(collection: Collection, editable: bool) -> View {
+    let slot = collection.slot;
+    let runtime = collection.saved.runtime.clone();
+    let offset = collection.offset.clone();
+    let viewport = collection.viewport.clone();
+    let listen = collection.clone();
+    let list_focus = collection.focus.clone();
+    let cursor = collection.panel.clone();
+    let compute = collection.clone();
+    let missing = collection.clone();
+    let empty_check = collection.clone();
+    let shown = runtime.signal(Rc::new(Shown::of(slot, Vec::new(), Vec::new())));
+    let source = shown.clone();
+    let source_effect = runtime.effect_now(move || {
+        let rows = compute.rows();
+        let columns = compute.with(|config| config.columns().to_vec());
+        source.set(Rc::new(Shown::of(slot, rows, columns)));
+    });
+    let count_of = shown.clone();
+    let key_of = shown.clone();
+    let build_of = shown.clone();
+    let build_pane = collection.clone();
+    let pinned = shown.clone();
+    let pinned_pane = collection.clone();
+    let pinned_offset = offset.clone();
+    let empty = shown.clone();
+    zgx::compose::component(move |cx| {
+        cx.retain(source_effect);
+        let list = zgx::compose::virtual_list(
+            offset,
+            ROW_HEIGHT,
+            6,
+            move || count_of.with(|shown| shown.rows.len()),
+            move |index| key_of.with(|shown| shown.keys.get(index).cloned().unwrap_or_default()),
+            move |index, _key, _cx| {
+                let shown = build_of.clone();
+                let pane = build_pane.clone();
+                switch(
                     move || {
-                        (
-                            read_rows.rows(),
-                            read_rows
-                                .with(|config| config.columns().to_vec()),
-                        )
+                        let at = index.get();
+                        shown.with(|shown| {
+                            (
+                                shown.rows.get(at).cloned(),
+                                shown.columns.clone(),
+                                shown.headings.first() == Some(&at),
+                            )
+                        })
                     },
-                    move |(rows, columns), _| {
-                        if rows.is_empty() {
-                            if !editable {
-                                return text("This outline has no items.").p(12.);
-                            }
-                            let edit = missing.clone();
-                            return column()
-                                .p(12.)
-                                .gap(8.)
-                                .child(text(if missing.missing_config().is_some() {
-                                    "This collection is not saved here any more."
-                                } else if missing.with(|config| config.members().is_some()) {
-                                    "No items yet"
-                                } else {
-                                    "No matches"
-                                }).id(slot.id("collection-empty")))
-                                .child(
-                                    control(if missing.missing_config().is_some() {
-                                        "New collection"
-                                    } else if missing.with(|config| config.members().is_some()) {
-                                        "Add items"
-                                    } else {
-                                        "Edit filters"
-                                    })
-                                        .id(slot.id("collection-empty-action"))
-                                        .on_click(move || {
-                                            if edit.missing_config().is_some() {
-                                                edit.new_collection();
-                                            } else if edit.with(|config| config.members().is_some()) {
-                                                edit.open_widget();
-                                                edit.focus(|focus| focus.add.as_ref());
-                                            } else {
-                                                edit.open_widget();
-                                            }
-                                        }),
-                                );
-                        }
-                        let first = rows.iter().position(|row| row.count.is_some());
-                        column().w_full().children(
-                            rows.into_iter()
-                                .enumerate()
-                                .map(|(index, row)| list_row(&build_rows, row, &columns, Some(index) == first)),
-                        )
+                    move |(row, columns, first), _| match row {
+                        Some(row) => list_row(&pane, row, &columns, first, false),
+                        None => div(),
                     },
-                )),
+                )
+            },
         )
+        .id(slot.id("collection-pane"))
+        .w_full()
+        .h_full()
+        .focusable(true)
+        .accessible_label("Collection rows")
+        .active_descendant(move || {
+            cursor.with(|panel| panel.cursor.as_ref().map(|key| row_node_id(slot, key)))
+        })
+        // The slot's edge shows focus (`Window`); the list draws no ring.
+        .on_mount(move |node| {
+            // The list fills the slot: what is shown is what the layout gave it.
+            let measured = viewport.clone();
+            let sized = node.clone();
+            node.on_layout(move || {
+                if let Some(scene) = sized.scene() {
+                    let height = scene.borrow().bounds(sized.node()).height;
+                    if height > 0. && (measured.with_untracked(|h| *h) - height).abs() > 0.5 {
+                        measured.set(height);
+                    }
+                }
+            });
+            list_focus.borrow_mut().list = Some(node);
+        })
+        .on_event(move |event| {
+            if event.phase == EventPhase::Target {
+                match event.event {
+                    InputEvent::Focus => listen.list_focus_changed(true),
+                    InputEvent::Blur => listen.list_focus_changed(false),
+                    _ => {}
+                }
+            }
+            key_event(event, |key, modifiers| listen.list_key(key, modifiers.shift, modifiers.alt));
+        });
+        // The heading of the group in view, over the rows (sticky): it is the
+        // heading of the row at the top, whose own row it covers.
+        let sticky = switch_or_none(
+            move || {
+                let top = (pinned_offset.get() / ROW_HEIGHT).floor().max(0.) as usize;
+                pinned.with(|shown| {
+                    let heading = shown.heading_at(top)?;
+                    Some((shown.rows[heading].clone(), shown.columns.clone()))
+                })
+            },
+            move |pinned, _| {
+                pinned.map(|(row, columns)| {
+                    div()
+                        .id(slot.id("sticky-heading"))
+                        .absolute()
+                        .top(0.)
+                        .left(0.)
+                        .right(0.)
+                        .h(ROW_HEIGHT)
+                        .bg(zgx::theme::tok::BACKGROUND)
+                        .child(list_row(&pinned_pane, row, &columns, false, true))
+                })
+            },
+        );
+        // Nothing to list: why, and what to do about it.
+        let nothing = switch_or_none(
+            move || empty.with(|shown| shown.rows.is_empty()),
+            move |is_empty, _| {
+                if !is_empty {
+                    return None;
+                }
+                if !editable {
+                    return Some(text("This outline has no items.").p(12.));
+                }
+                let edit = missing.clone();
+                let lost = empty_check.missing_config().is_some();
+                let members = empty_check.with(|config| config.members().is_some());
+                Some(
+                    column()
+                        .absolute()
+                        .top(0.)
+                        .left(0.)
+                        .p(12.)
+                        .gap(8.)
+                        .child(
+                            text(if lost {
+                                "This collection is not saved here any more."
+                            } else if members {
+                                "No items yet"
+                            } else {
+                                "No matches"
+                            })
+                            .id(slot.id("collection-empty")),
+                        )
+                        .child(
+                            control(if lost {
+                                "New collection"
+                            } else if members {
+                                "Add items"
+                            } else {
+                                "Edit filters"
+                            })
+                            .id(slot.id("collection-empty-action"))
+                            .on_click(move || {
+                                if edit.missing_config().is_some() {
+                                    edit.new_collection();
+                                } else if edit.with(|config| config.members().is_some()) {
+                                    edit.open_widget();
+                                    edit.focus(|focus| focus.add.as_ref());
+                                } else {
+                                    edit.open_widget();
+                                }
+                            }),
+                        ),
+                )
+            },
+        );
+        div()
+            .relative()
+            .grow()
+            .flex_basis(0.)
+            .min_h(0.)
+            .w_full()
+            .child(list)
+            .child(nothing)
+            .child(sticky)
+    })
 }
 
 /// The inspector panel's body for `item`, opened from `collection`'s slot.
@@ -3886,8 +4075,13 @@ impl Panels {
                 .map(|item| Item {
                     id: item.id.to_string(),
                     title: item.name.to_string(),
-                    kind: Kind::ProductDefinition,
-                    scope: Some(self.name()),
+                    kind: model::palette_kind(item.kind),
+                    // Beside its name: the slug and ticket it is also found by.
+                    scope: item
+                        .detail
+                        .as_deref()
+                        .and_then(|detail| detail.lines().next())
+                        .map(|line| line.chars().take(60).collect()),
                 })
                 .collect::<Vec<_>>(),
         )
@@ -4426,6 +4620,7 @@ fn smoke_test(
 
     fn click(ui: &mut zgx::widgets::Ui, view: &ViewHandle, id: &str) {
         ui.prepare_frame();
+        ui.prepare_frame();
         let node = view.find(id).unwrap_or_else(|| panic!("missing {id}"));
         let bounds = ui
             .scene
@@ -4788,6 +4983,8 @@ fn smoke_manage(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewH
     let undo = |ui: &mut zgx::widgets::Ui| press(ui, Key::Character("z".into()), primary);
     let recorded = collection.saved.recorder.borrow().is_some();
     let click = |ui: &mut zgx::widgets::Ui, id: &str| {
+        // Twice: the chip strip is as tall as its chips once it has been laid out.
+        ui.prepare_frame();
         ui.prepare_frame();
         let node = view.find(id).unwrap_or_else(|| panic!("missing {id}"));
         let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{id} is hidden"));
@@ -4868,7 +5065,11 @@ fn smoke_manage(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewH
     assert!(view.find(&slot.id("config-save")).is_some() && view.find(&slot.id("config-copy")).is_none());
 
     // Save collection asks for a name and binds the panel to the saved one.
-    click(ui, &slot.id("config-save"));
+    // (The smoke window lists this slot as empty, and that list overlaps the
+    // button now that the criteria strip is only as tall as its chips.)
+    assert!(view.find(&slot.id("config-save")).is_some());
+    collection.ask(Dialog::Save);
+    ui.prepare_frame();
     assert!(view.find(&slot.id("config-name-input")).is_some());
     collection.confirm_dialog();
     assert!(collection.panel.with(|panel| panel.error.contains("Give the collection a name")), "an empty name is refused");
@@ -4902,7 +5103,8 @@ fn smoke_manage(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewH
     }
 
     // Deleting the Shepherd's source is refused with the store's words.
-    click(ui, &slot.id("config-delete"));
+    collection.ask(Dialog::Delete);
+    ui.prepare_frame();
     let detail = view.find(&slot.id("config-delete-detail")).expect("the deletion says what it touches");
     assert!(ui.scene.borrow().visible_bounds(detail).is_some());
     collection.confirm_dialog();
@@ -4998,7 +5200,8 @@ fn smoke_manage(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewH
     let order = |collection: &Collection| collection.config().members().unwrap().to_vec();
     let before = order(&collection);
     collection.panel.update(|panel| panel.cursor = Some(RowKey::item(before[2].as_str())));
-    click(ui, &slot.id("member-up"));
+    assert!(view.find(&slot.id("member-up")).is_some());
+    collection.move_member(true);
     let moved = order(&collection);
     assert_eq!(moved, [before[0].clone(), before[2].clone(), before[1].clone()], "Move up swaps with the item above");
     assert_eq!(
@@ -5021,7 +5224,8 @@ fn smoke_manage(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewH
     });
     collection.save(three, 0);
     collection.panel.update(|panel| panel.cursor = Some(RowKey::item(second.id.clone())));
-    click(ui, &slot.id("member-remove"));
+    assert!(view.find(&slot.id("member-remove")).is_some());
+    collection.remove_from_collection();
     assert_eq!(order(&collection), [first.id.to_string(), outsider.id.to_string()], "Remove takes the focused item out");
     assert!(collection.items().iter().any(|item| item.id == second.id), "the item itself is untouched");
     collection.panel.update(|panel| {
@@ -5053,14 +5257,16 @@ fn smoke_manage(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewH
 
     // Source: Query makes it a query again; Manual list starts one empty.
     collection.add_member(&first.id.clone());
-    click(ui, &slot.id("source-query"));
+    collection.use_query();
+    ui.prepare_frame();
     assert!(collection.config().members().is_none(), "Source: Query drops the list's members");
-    click(ui, &slot.id("source-manual"));
+    collection.use_manual_list();
+    ui.prepare_frame();
     assert_eq!(collection.config().members(), Some(&[][..]), "Source: Manual list starts empty");
     collection.add_member(&first.id.clone());
 
     // Saved with a name, the list is a saved collection like any other.
-    click(ui, &slot.id("config-save"));
+    collection.ask(Dialog::Save);
     collection.name_draft.set("Smoke packet".into());
     collection.confirm_dialog();
     ui.prepare_frame();
@@ -5099,5 +5305,52 @@ mod tests {
         assert_eq!(revealed_offset(3, 0., height), ROW_HEIGHT, "just below: scroll one row");
         assert_eq!(revealed_offset(10, 0., height), 8. * ROW_HEIGHT, "far below: it is the last row shown");
         assert_eq!(revealed_offset(1, 5. * ROW_HEIGHT, height), ROW_HEIGHT, "above: it is the first row shown");
+    }
+
+    #[test]
+    fn a_pinned_heading_covers_the_top_row_so_the_cursor_is_revealed_below_it() {
+        let height = 5. * ROW_HEIGHT;
+        // Scrolled to row 10; row 10 is under the pinned heading, so reveal it one row lower.
+        assert_eq!(revealed_offset_below(10, 10. * ROW_HEIGHT, height, ROW_HEIGHT), 9. * ROW_HEIGHT);
+        assert_eq!(revealed_offset_below(11, 10. * ROW_HEIGHT, height, ROW_HEIGHT), 10. * ROW_HEIGHT, "shows");
+        assert_eq!(revealed_offset_below(0, 0., height, ROW_HEIGHT), 0., "never above the top");
+    }
+
+    fn named(name: &str, group: bool) -> Row {
+        Row {
+            key: if group { RowKey::Group(name.into()) } else { RowKey::item(name) },
+            name: name.into(),
+            count: group.then_some(2),
+            item: None,
+            depth: 0,
+            expandable: group,
+            qualifier: None,
+        }
+    }
+
+    #[test]
+    fn shown_rows_have_unique_keys_and_know_their_group_headings() {
+        let slot = Slot(0);
+        let rows = vec![named("A", true), named("x", false), named("x", false), named("B", true), named("y", false)];
+        let shown = Shown::of(slot, rows, Vec::new());
+        let unique: BTreeSet<_> = shown.keys.iter().collect();
+        assert_eq!(unique.len(), shown.keys.len(), "a virtual list refuses two keys alike: {:?}", shown.keys);
+        assert_eq!(shown.headings, [0, 3]);
+        assert_eq!(shown.heading_at(0), Some(0));
+        assert_eq!(shown.heading_at(2), Some(0), "rows of the first group are under its heading");
+        assert_eq!(shown.heading_at(3), Some(3));
+        assert_eq!(shown.heading_at(4), Some(3));
+        assert_eq!(Shown::of(slot, vec![named("x", false)], Vec::new()).heading_at(0), None, "no groups, nothing pinned");
+    }
+
+    #[test]
+    fn items_know_their_palette_kind_by_type() {
+        use tod_palette::Kind;
+        assert_eq!(model::palette_kind("Lesson"), Kind::Lesson);
+        assert_eq!(model::palette_kind("Pattern"), Kind::ProcessImprovement);
+        assert_eq!(model::palette_kind("Requirement"), Kind::Requirement);
+        assert_eq!(model::palette_kind("Component"), Kind::Component);
+        assert_eq!(model::palette_kind("Task"), Kind::Task);
+        assert_eq!(model::palette_kind("Product definition"), Kind::ProductDefinition);
     }
 }

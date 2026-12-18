@@ -7,4 +7,4 @@ read. Users change, add and delete views and collections
 freely; nothing here is special once copied.
 
 - `views.json`: the views (Default, Resolve blockers, Shepherding) and their layouts.
-- `collections.json`: the saved collections the views and panels name by id.
+- `collections.json`: the saved collections the views and panels name by id. **Tasks** (item type Task, by name, grouped by status) is the Default view's collection; **All items** stays available beside it.
