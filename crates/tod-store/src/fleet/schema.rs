@@ -1320,6 +1320,8 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     // Saved views and collections: machine-local, no schema version, not
     // journaled (`crate::saved_views`).
     conn.execute_batch(crate::saved_views::CREATE_TABLES)?;
+    // Workflow improvement proposals: machine-local, no schema version.
+    conn.execute_batch(crate::workflow_proposals::CREATE_TABLES)?;
     // The user's deferrals of nodes: machine-local, not synced, journaled.
     conn.execute_batch(crate::deferrals::CREATE_TABLE)?;
     conn.execute_batch(&crate::journey_changes::deferrals_triggers_sql())?;

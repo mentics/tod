@@ -100,7 +100,10 @@ impl<'a> Catalog<'a> {
                 action_refs,
             }),
         )?;
-        read_published(serde_json::from_value(row)?)
+        let published = read_published(serde_json::from_value(row)?)?;
+        // Close the proposals this revision answers, linked to it.
+        super::proposal::published(self.fleet, id, published.definition.revision.number)?;
+        Ok(published)
     }
 
     fn validate_action_sources(&self, definition: &Definition) -> Result<Vec<AssetRef>> {

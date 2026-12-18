@@ -33,6 +33,11 @@ impl Shell {
         self.settings_page.set(name);
     }
 
+    /// The name of the page Settings shows, to follow it changing.
+    pub fn settings_page_signal(&self) -> zgx::reactive::Signal<&'static str> {
+        self.settings_page.clone()
+    }
+
     /// Add a page to Settings, listed under `group` in the page list.
     pub fn add_settings_page(&self, page: Page) {
         self.pages.borrow_mut().push(page);
