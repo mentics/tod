@@ -69,14 +69,21 @@ Links are saved with the view and undone with it. The rules are plain data with
 tests in `shell/layout.rs` (`Follow`, loops, repair) and `shell/selection.rs`
 (what each slot shows). The conversation has the same pin: it opens the chat of
 the item it shows as that changes (`App::follow_chat`; an item with no record
-keeps the chat open, and a turn in progress is never switched). Not built: "a
-conversation with an unsent message stays on its item", because the composer's
-draft lives in the Luau chat panel and is not exposed to Rust. A pin that
+keeps the chat open, and a turn in progress is never switched). A conversation
+with an unsent message stays on its item and moves at the next selection once
+the message is sent or cleared: the Luau panel publishes `tod.chat.unsent`
+(composer text or attachments), which `chat::Slot::has_unsent` reads in the
+follow effect. A pin that
 follows a panel shows its name beside the pin when the slot is wide enough;
 pointing at it outlines that panel. **Enter** on an item (`Shell::show_item`)
 focuses the inspector that shows it, else the one that follows the source (the
 detail target, `Layout::detail_target`), else opens a **floating inspector**
-over the window (not saved or undone; Esc or its close button closes it).
+over the window (not saved or undone; Esc or its close button closes it, and
+focus returns where it was). The floating inspector takes keyboard focus when it
+opens, so 1-9 answer its decision. A link inside it opens in it; a link from an
+inspector pinned to an item focuses the inspector already showing the target,
+else opens the floating one (`Shell::link_item`, called from the inspector's
+link click through `Panels::set_open_link`).
 
 **Shepherd** (Set Panel › Shepherd; REQ-SHEPHERD-01, `collection/shepherd.rs`)
 shows what `tod-agentd`'s Shepherd (`tod_core::shepherd`) holds, by group, read

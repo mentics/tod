@@ -181,6 +181,16 @@ impl Slot {
             })
     }
 
+    /// Whether the open conversation's composer holds an unsent message.
+    pub fn has_unsent(&self) -> bool {
+        self.bridge.has_unsent()
+    }
+
+    /// Smoke checks: put `text` in the composer as typing would.
+    pub fn set_draft_for_smoke(&self, text: &str) {
+        self.host.shared("chat.composer.text", "").set(zgx_script::Value::from(text));
+    }
+
     pub fn new(
         cx: &WindowContext,
         runtime: tokio::runtime::Handle,

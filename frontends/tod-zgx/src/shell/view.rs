@@ -425,6 +425,10 @@ impl Shell {
             self.focus(inspector);
             return;
         }
+        self.show_in_float(item);
+    }
+
+    fn show_in_float(&self, item: String) {
         if self.float_body.borrow().is_none() {
             self.toast("This window has no inspector to show it in.".into());
             return;
@@ -435,6 +439,26 @@ impl Shell {
             layout.open_float(item);
             state.views.update_unsaved(layout);
         });
+    }
+
+    /// A link clicked in the inspector in `slot`. In the floating inspector it
+    /// opens there; in one pinned to an item it focuses the inspector already
+    /// showing the target, else opens the floating one. Returns false for any
+    /// other inspector, whose own selection shows it.
+    pub fn link_item(&self, slot: SlotId, item: &str) -> bool {
+        let layout = self.layout();
+        let floating = layout.float().is_some_and(|float| float.slot == slot);
+        if !floating && !matches!(layout.follow(slot), Follow::Item(_)) {
+            return false;
+        }
+        let showing = layout.slots().filter(|s| *s != slot && layout.panel(*s) == Some(&Panel::Inspector)).find(|s| {
+            self.shown_of.as_ref().and_then(|shown| shown(&layout, *s)).as_deref() == Some(item)
+        });
+        match showing.filter(|_| !floating) {
+            Some(inspector) => self.focus(inspector),
+            None => self.show_in_float(item.to_string()),
+        }
+        true
     }
 
     /// Close the floating inspector; focus returns to where it was.
@@ -1571,9 +1595,10 @@ impl Shell {
         let state = self.state.clone();
         let shell = self.clone();
         switch_or_none(
-            move || state.with(|s| s.views.layout().float().map(|f| f.slot)),
-            move |slot, _| {
-                let slot = slot?;
+            // The item is in the key: a new one is a fresh body, which takes focus again.
+            move || state.with(|s| s.views.layout().float().map(|f| (f.slot, f.item.clone()))),
+            move |float, _| {
+                let (slot, _) = float?;
                 let make = shell.float_body.borrow().clone()?;
                 let close = shell.clone();
                 let click = shell.clone();
