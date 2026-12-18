@@ -1795,6 +1795,8 @@ fn mount(
         let state = shell.state.clone();
         let effect = panels.attach_layout(Rc::new(move || state.with(|s| s.views.layout().clone())));
         app.effects.borrow_mut().push(effect);
+        let chat = app.chat.clone();
+        shell.set_title(&shell::layout::Panel::Conversation, Rc::new(move |_| chat.title_view()));
         let titles = panels.clone();
         shell.set_title(&shell::layout::Panel::Collection(String::new()), Rc::new(move |slot| titles.pane_title(slot)));
         let titles = panels.clone();

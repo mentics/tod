@@ -367,7 +367,7 @@ impl Slot {
             .h_full()
             .gap(6.)
             .rounded(7.)
-            .bg(PANEL)
+            .bg(zgx::theme::tok::SURFACE_BASE)
             .reactive_style(move || {
                 if visible.get() {
                     Styles::new()
@@ -416,62 +416,142 @@ impl Slot {
             .child(chat)
     }
 
-    fn header(&self, placement: Placement) -> View {
-        let close = self.visible.clone();
-        let toggle = self.expanded.clone();
-        let create = self.clone();
-        let context = placement.context.clone();
-        let expanded = self.expanded.clone();
-        let updated = self.updated.clone();
-        let list = self.clone();
-        let mut title = row()
-            .items_center()
-            .gap(5.)
-            .child(text(placement.context.title.clone()).text_wrap(true).grow());
-        if placement.context.cwd.is_some() {
-            title = title.child(
-                control("New chat")
-                    .id("chat-new")
-                    .on_click(move || {
-                        create.select(context.clone(), Session::new(context.preferred_harness), false);
-                    }),
-            );
-        }
-        column()
-            .p(8.)
-            .gap(6.)
-            .child(
-                title
+    /// The conversation slot's title bar (`ChatIcon`, `Window`): the
+    /// conversation's name, then its past sessions, a new one, and close.
+    pub fn title_view(&self) -> View {
+        let read = self.clone();
+        let chat = self.clone();
+        switch(
+            move || (read.visible.get(), read.placement.get(), read.updated.get()),
+            move |(visible, placement, _), _| {
+                let (true, Some(placement)) = (visible, placement) else {
+                    return text("Conversation").text_size(13.).text_color(zgx::theme::tok::TEXT_SECONDARY);
+                };
+                let title = if chat.bridge.has_messages() { placement.context.title.clone() } else { "New conversation".into() };
+                let icon_button = |id: &str, icon: &'static str, label: &str| {
+                    button()
+                        .id(id.to_string())
+                        .accessible_label(label.to_string())
+                        .w(24.)
+                        .h(24.)
+                        .rounded(5.)
+                        .items_center()
+                        .justify_center()
+                        .bg(rgba(0))
+                        .hover(|style| style.bg(zgx::theme::tok::HOVER))
+                        .text_color(zgx::theme::tok::TEXT_SECONDARY)
+                        .child(crate::icons::icon(icon, 14.))
+                        .tooltip(zgx::compose::Tooltip::from(label.to_string()))
+                };
+                let toggle = chat.expanded.clone();
+                let close = chat.visible.clone();
+                let create = chat.clone();
+                let context = placement.context.clone();
+                let expanded = chat.expanded.clone();
+                row()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(2.)
+                    .items_center()
                     .child(
-                        control("Sessions")
-                            .id("chat-sessions")
-                            .expanded_when({
-                                let expanded = toggle.clone();
-                                move || expanded.get()
-                            })
+                        text(title)
+                            .grow()
+                            .min_w(0.)
+                            .text_size(13.)
+                            .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                    )
+                    .child(
+                        icon_button("chat-sessions", "clock-circle", "Past conversations")
+                            .expanded_when(move || expanded.get())
                             .on_click(move || {
                                 toggle.update(|value| *value = !*value);
                             }),
                     )
-                    .child(control("Close").id("chat-close").on_click(move || {
+                    .children(placement.context.cwd.is_some().then(|| {
+                        icon_button("chat-new", "chat-add", "New conversation").on_click(move || {
+                            create.select(context.clone(), Session::new(context.preferred_harness), false);
+                        })
+                    }))
+                    .child(icon_button("chat-close", "close", "Close").on_click(move || {
                         close.set(false);
-                    })),
+                    }))
+            },
+        )
+    }
+
+    /// Under the title: what the conversation is about, its notes, and the
+    /// past sessions when asked for. A conversation with nothing said yet
+    /// says what the agent can do (`Conversation` panel's empty state).
+    fn header(&self, placement: Placement) -> View {
+        let expanded = self.expanded.clone();
+        let updated = self.updated.clone();
+        let list = self.clone();
+        let empty = self.clone();
+        let title = placement.context.title.clone();
+        let heading = title.clone();
+        column()
+            .px(10.)
+            .pt(8.)
+            .gap(6.)
+            .child(
+                row()
+                    .gap(6.)
+                    .items_center()
+                    .text_color(zgx::theme::tok::TEXT_TERTIARY)
+                    .child(crate::icons::icon("info-circle", 13.))
+                    .child(text("About").text_size(12.).text_color(zgx::theme::tok::TEXT_TERTIARY))
+                    .child(
+                        text(title)
+                            .min_w(0.)
+                            .text_size(12.)
+                            .text_color(zgx::theme::tok::ACCENT)
+                            .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                    ),
             )
             .children(
                 placement
                     .context
                     .note
                     .clone()
-                    .map(|notice| text(notice).text_wrap(true)),
+                    .map(|notice| text(notice).text_size(12.).text_wrap(true).text_color(zgx::theme::tok::TEXT_SECONDARY)),
             )
             .children(
                 placement
                     .archived
-                    .then(|| text("Saved TOD conversation · Read only").text_wrap(true)),
+                    .then(|| text("Saved TOD conversation · Read only").text_size(12.).text_wrap(true)),
             )
             .child(switch_or_none(
                 move || (expanded.get(), updated.get()),
                 move |(expanded, _), _| expanded.then(|| list.session_list(&placement)),
+            ))
+            .child(switch_or_none(
+                move || (empty.updated.get(), empty.bridge.has_messages()),
+                move |(_, has), _| {
+                    (!has).then(|| {
+                        column()
+                            .id("chat-ask-about")
+                            .w_full()
+                            .pt(40.)
+                            .gap(8.)
+                            .items_center()
+                            .child(
+                                text(format!("Ask about {heading}"))
+                                    .w_full()
+                                    .text_wrap(true)
+                                    .text_align(zgx::text_layout::TextAlign::Center)
+                                    .font_family("Instrument Serif")
+                                    .text_size(26.),
+                            )
+                            .child(
+                                text("The agent gets this item's context. It can answer, decide with you, or change things; every change is reversible.")
+                                    .w_full()
+                                    .text_wrap(true)
+                                    .text_align(zgx::text_layout::TextAlign::Center)
+                                    .text_size(12.)
+                                    .text_color(zgx::theme::tok::TEXT_SECONDARY),
+                            )
+                    })
+                },
             ))
     }
 

@@ -109,6 +109,7 @@ impl OutlinePanel {
             }),
             path: None,
             panels: RefCell::new([(Slot(0), panel.clone())].into()),
+            discuss: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
         Self {

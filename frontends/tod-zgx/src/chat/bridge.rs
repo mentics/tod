@@ -873,6 +873,11 @@ impl Chat {
         self.state.borrow().running
     }
 
+    /// Whether the open conversation has any message yet.
+    pub(super) fn has_messages(&self) -> bool {
+        !self.state.borrow().messages.is_empty()
+    }
+
     pub(super) fn select(self: &Rc<Self>, context: Context, session: Session) {
         let id = session.id;
         let generation = self.generation.get() + 1;

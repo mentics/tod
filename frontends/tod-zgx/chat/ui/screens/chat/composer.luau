@@ -1290,7 +1290,7 @@ local function Composer(): Node
 			end,
 			on_pill_width = shared.pill_teller("waiting", "window"),
 			value = shared.text,
-			placeholder = "Message the agent…",
+			placeholder = "Ask, or tell the agent what to change",
 			expanded = shown_new,
 			snap = snap,
 			menus_below = shown_new,

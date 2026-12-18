@@ -638,7 +638,7 @@ impl Blockers {
                 );
             }
         }
-        if let Some(card) = decision_card(slot, &self.saved, &item.id) {
+        if let Some(card) = decision_card(slot, &self.saved, &item.id, false) {
             out = out.child(card);
         }
         if let Some(open) = mine.iter().find(|d| d.is_open() || d.trying) {

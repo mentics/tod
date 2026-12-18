@@ -110,6 +110,8 @@ struct SavedCollection {
     path: Option<PathBuf>,
     /// Each pane's state, by slot; panes are made when a slot first shows one.
     panels: RefCell<BTreeMap<Slot, Signal<Panel>>>,
+    /// Opens a conversation about an item (`Discuss`), once the shell gives it.
+    discuss: RefCell<Option<Rc<dyn Fn(&str)>>>,
     runtime: Runtime,
 }
 
@@ -127,6 +129,10 @@ pub(super) struct Refresh {
 const REFRESH_FAILED: &str = "Could not refresh from the data. ";
 
 impl SavedCollection {
+    fn discuss_hook(&self) -> Option<Rc<dyn Fn(&str)>> {
+        self.discuss.borrow().clone()
+    }
+
     /// Show what the data root holds now. Open items, cursors and folds stay
     /// where they are; an open item is replaced by its new state, or closed
     /// if it is gone. A decision answered here stays shown as answered.
@@ -1474,7 +1480,10 @@ fn panel_view(
 /// The inspector panel's body for `item`, opened from `collection`'s slot.
 /// The decision card: the question, numbered options, and the answer once given.
 /// Answering here answers it everywhere the decision is shown.
-fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str) -> Option<View> {
+/// A decision on an item. `compact` is the inspector's card (`DecisionCard`):
+/// a header, the question, and the options as one row of buttons; otherwise each
+/// option is numbered with what it changes (Resolve blockers).
+fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact: bool) -> Option<View> {
     use zgx::theme::tok;
     let decisions = saved.decisions.clone();
     let list = decisions.get();
@@ -1486,21 +1495,35 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str) -> Opti
     let mut card = column().w_full().gap(6.);
     for found in mine {
         let id = found.id.to_string();
+        let open = found.answered_option().is_none();
         let mut one = column()
             .id(slot.id(&format!("decision-{id}-card-1")))
             .focusable(true)
             .w_full()
-            .gap(4.)
-            .p(8.)
-            .rounded(crate::theme::RADIUS_SM)
-            .bg(tok::SURFACE_RAISED)
-            .child(
-                text(found.question.to_string())
-                    .id(slot.id(&format!("decision-{id}-question")))
-                    .w_full()
-                    .text_wrap(true)
-                    .text_size(crate::theme::TEXT_SM),
+            .gap(if compact { 8. } else { 4. })
+            .p(if compact { 12. } else { 8. })
+            .rounded(if compact { crate::theme::RADIUS_LG } else { crate::theme::RADIUS_SM })
+            .border(if compact { 1. } else { 0. })
+            .border_color(tok::BORDER_STRONG)
+            .bg(tok::SURFACE_RAISED);
+        if compact {
+            one = one.child(
+                row()
+                    .gap(6.)
+                    .items_center()
+                    .text_color(if open { tok::ACCENT } else { tok::TEXT_TERTIARY })
+                    .child(crate::icons::icon(if open { "status-input" } else { "status-done" }, 14.))
+                    .child(text(if open { "NEEDS YOUR DECISION" } else { "DECIDED" }).text_size(11.).font_weight(500)),
             );
+        }
+        one = one.child(
+            text(found.question.to_string())
+                .id(slot.id(&format!("decision-{id}-question")))
+                .w_full()
+                .text_wrap(true)
+                .font_weight(if compact { 600 } else { 400 })
+                .text_size(if compact { crate::theme::TEXT_MD } else { crate::theme::TEXT_SM }),
+        );
         match found.answered_option() {
             Some(chosen) => {
                 let reopen = decisions.clone();
@@ -1594,6 +1617,49 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str) -> Opti
                                 },
                             ))
                             .child(control("Cancel").on_click(move || { cancel.correcting.set(None); })),
+                    );
+                }
+            }
+            None if compact => {
+                // One row of buttons; the recommended option is the primary one.
+                let mut options = row().w_full().flex_wrap().gap(6.);
+                for (index, option) in found.options.iter().enumerate() {
+                    let answer = saved.clone();
+                    let answer_id = id.clone();
+                    let primary = found.brief.recommended.map_or(index == 0, |r| r == index);
+                    options = options.child(
+                        button()
+                            .id(slot.id(&format!("decision-{id}-option-{}", index + 1)))
+                            .accessible_label(format!("{} {}", index + 1, option))
+                            .h(crate::theme::CONTROL_HEIGHT_SM + 4.)
+                            .px(10.)
+                            .rounded(crate::theme::RADIUS_MD)
+                            .items_center()
+                            .bg(if primary { tok::TEXT_PRIMARY } else { tok::BUTTON_BG })
+                            .hover(move |style| style.bg(if primary { tok::TEXT_SECONDARY } else { tok::BUTTON_HOVER }))
+                            .child(
+                                text(option.to_string())
+                                    .text_size(crate::theme::TEXT_SM)
+                                    .font_weight(500)
+                                    .text_color(if primary { tok::SURFACE_SUNKEN } else { tok::TEXT_PRIMARY }),
+                            )
+                            .on_click(move || answer.answer(&answer_id, index)),
+                    );
+                }
+                one = one.child(options);
+                if let Some(discuss) = saved.discuss_hook() {
+                    let item = item_id.to_string();
+                    one = one.child(
+                        button()
+                            .id(slot.id(&format!("decision-{id}-discuss")))
+                            .h(crate::theme::CONTROL_HEIGHT_SM)
+                            .gap(4.)
+                            .items_center()
+                            .bg(rgba(0))
+                            .text_color(tok::ACCENT)
+                            .child(crate::icons::icon("chat-round-line", 13.))
+                            .child(text("Discuss with an agent").text_size(crate::theme::TEXT_SM))
+                            .on_click(move || discuss(&item)),
                     );
                 }
             }
@@ -1694,74 +1760,127 @@ fn inspect_item(
     detail_scroll.set(0.);
     let facts = inspector::facts(&item, &saved.items.get());
     use zgx::theme::tok;
+    // Section headings in capitals (`Inspector`: EFFECTIVE OBLIGATIONS, ACTIVITY).
     let label = |text_: &str| {
-        text(text_.to_string())
-            .text_size(crate::theme::TEXT_XS)
+        text(text_.to_uppercase())
+            .text_size(10.)
+            .font_weight(500)
             .text_color(tok::TEXT_TERTIARY)
-            .mt(6.)
+            .mt(10.)
+            .mb(2.)
     };
-    let mut body = column().w_full().gap(4.);
-    if let Some(card) = decision_card(slot, saved, &item.id) {
-        body = body.child(label("Decision")).child(card);
+    let pair = |name: &str, value: View| {
+        row()
+            .w_full()
+            .gap(8.)
+            .items_start()
+            .min_h(22.)
+            .child(text(name.to_string()).w(96.).shrink_0().text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
+            .child(value.grow().min_w(0.))
+    };
+    let mut body = column().w_full().gap(2.);
+    if let Some(card) = decision_card(slot, saved, &item.id, true) {
+        body = body.child(card.mb(4.));
     }
-    body = body.child(label("Fields"));
     for (name, value) in facts.fields {
-        body = body.child(
-            row()
-                .gap(8.)
-                .child(text(name).w(78.).text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
-                .child(text(value).grow().min_w(0.).text_wrap(true).text_size(crate::theme::TEXT_SM)),
-        );
+        // Tags are chips, as in the rows' chip strip.
+        let value_view = if name == "Tags" {
+            let mut chips = row().flex_wrap().gap(4.);
+            for tag in value.split(", ").filter(|tag| !tag.is_empty()) {
+                chips = chips.child(
+                    text(tag.to_string())
+                        .px(6.)
+                        .h(18.)
+                        .rounded(4.)
+                        .bg(tok::HOVER)
+                        .text_size(crate::theme::TEXT_XS)
+                        .text_color(tok::TEXT_SECONDARY),
+                );
+            }
+            chips
+        } else {
+            text(value).text_wrap(true).text_size(crate::theme::TEXT_SM)
+        };
+        body = body.child(pair(name, value_view));
     }
-    if !facts.links.is_empty() {
-        body = body.child(label("Relationships"));
-        let mut previous = "";
-        for link in facts.links {
-            let shown = if link.label == previous { "" } else { link.label };
-            previous = link.label;
-            let open = saved.clone();
-            let target = link.target.clone();
-            body = body.child(
-                row()
-                    .gap(8.)
-                    .items_center()
-                    .child(text(shown).w(78.).text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
-                    .child(
-                        button()
-                            .id(slot.id(&format!("link-{}", link.target)))
-                            .accessible_label(format!("{} {}", link.label, link.name))
-                            .grow()
-                            .min_w(0.)
-                            .h(crate::theme::CONTROL_HEIGHT_SM)
-                            .px(6.)
-                            .rounded(crate::theme::RADIUS_SM)
-                            .hover(|style| style.bg(tok::HOVER))
-                            .child(text(link.name).text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT))
-                            .on_click(move || open.select(slot, &target)),
-                    ),
-            );
-        }
+    let mut previous = "";
+    for link in facts.links {
+        let shown = if link.label == previous { "" } else { link.label };
+        previous = link.label;
+        let open = saved.clone();
+        let target = link.target.clone();
+        body = body.child(pair(
+            shown,
+            button()
+                .id(slot.id(&format!("link-{}", link.target)))
+                .accessible_label(format!("{} {}", link.label, link.name))
+                .p(0.)
+                .min_h(0.)
+                .h(18.)
+                .justify_start()
+                .bg(rgba(0))
+                .hover(|style| style.bg(rgba(0)))
+                .child(text(link.name).text_wrap(true).text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT))
+                .on_click(move || open.select(slot, &target)),
+        ));
     }
     if !facts.obligations.is_empty() {
-        body = body.child(label("Obligations"));
+        body = body.child(label("Effective obligations"));
         for obligation in facts.obligations {
+            let mut sources = row().flex_wrap().gap(4.);
+            for source in &obligation.sources {
+                sources = sources.child(
+                    text(source.clone())
+                        .px(6.)
+                        .h(18.)
+                        .rounded(4.)
+                        .bg(tok::HOVER)
+                        .text_size(crate::theme::TEXT_XS)
+                        .text_color(tok::TEXT_SECONDARY),
+                );
+            }
             body = body.child(
-                column()
+                row()
                     .w_full()
-                    .gap(1.)
+                    .gap(8.)
+                    .py(3.)
+                    .items_start()
+                    .child(div().pt(2.).text_color(tok::TEXT_TERTIARY).child(crate::icons::icon("shield-check", 13.)))
                     .child(
-                        row()
-                            .gap(6.)
-                            .child(text(obligation.id).text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
-                            .child(text(obligation.text).grow().min_w(0.).text_wrap(true).text_size(crate::theme::TEXT_SM)),
-                    )
-                    .child(
-                        text(format!("from {}", obligation.sources.join(" · ")))
-                            .text_size(crate::theme::TEXT_XS)
-                            .text_color(tok::TEXT_TERTIARY),
+                        column()
+                            .grow()
+                            .min_w(0.)
+                            .gap(3.)
+                            .child(
+                                text(format!("{}  {}", obligation.text, obligation.id))
+                                    .w_full()
+                                    .text_wrap(true)
+                                    .text_size(crate::theme::TEXT_SM),
+                            )
+                            .child(sources),
                     ),
             );
         }
+    }
+    // The item's actions (`Inspector`): talk to an agent about it.
+    if let Some(discuss) = saved.discuss_hook() {
+        let target = item.id.to_string();
+        body = body.child(
+            row().mt(12.).gap(8.).child(
+                button()
+                    .id(slot.id("inspector-chat"))
+                    .h(crate::theme::CONTROL_HEIGHT_SM + 6.)
+                    .px(10.)
+                    .gap(6.)
+                    .rounded(crate::theme::RADIUS_MD)
+                    .items_center()
+                    .bg(tok::BUTTON_BG)
+                    .hover(|style| style.bg(tok::BUTTON_HOVER))
+                    .child(crate::icons::icon("magic-stick", 13.))
+                    .child(text("Chat with an agent about this").text_size(crate::theme::TEXT_SM))
+                    .on_click(move || discuss(&target)),
+            ),
+        );
     }
     // An outline node's detail is its slug (and ticket): the reference under its
     // title. Anything else shows its id there, and its detail as a description.
@@ -1904,6 +2023,7 @@ impl Panels {
             config: cx.ui.signal(data.config.clone()),
             path: Some(data.path.clone()),
             panels: RefCell::new(BTreeMap::new()),
+            discuss: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
         if let Some(refresh) = data.refresh.borrow_mut().take() {
@@ -1951,6 +2071,7 @@ impl Panels {
 
     /// What Discuss does: open the conversation on the task with this id.
     pub fn set_discuss(&self, discuss: Rc<dyn Fn(&str)>) {
+        *self.saved.discuss.borrow_mut() = Some(discuss.clone());
         *self.discuss.borrow_mut() = Some(discuss);
     }
 
