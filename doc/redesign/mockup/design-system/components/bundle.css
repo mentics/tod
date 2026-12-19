@@ -462,7 +462,9 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
 .z-gnode.m-problem.sel rect { stroke: var(--focus-edge); }
 .z-gnode text.warn { fill: var(--warning); font-weight: 700; }
 .z-gedge.problem { stroke: var(--warning); stroke-width: 1.8; }
-.z-gedge.preview { stroke: var(--focus-edge); stroke-width: 1.8; stroke-dasharray: 3 3; }
+.z-gedge.preview { pointer-events: none; stroke: var(--focus-edge); stroke-width: 1.8; stroke-dasharray: 3 3; }
+.z-gnode.drop rect { stroke: var(--focus-edge); stroke-width: 2.5; }
+.z-graph.linking, .z-graph.linking * { cursor: crosshair; }
 .z-ghandle { fill: var(--focus-edge); stroke: var(--window); stroke-width: 2; cursor: crosshair; }
 .z-ginput { width: 100%; height: 100%; box-sizing: border-box; padding: 0 6px; font: inherit; font-size: 13px; color: var(--text-primary); background: var(--surface-sunken); border: 1px solid var(--focus-edge); border-radius: var(--radius-md); outline: none; }
 .z-gtool { position: absolute; display: flex; gap: 2px; padding: 2px; z-index: 2; background: var(--surface-overlay); border: 1px solid var(--border); border-radius: var(--radius-md); white-space: nowrap; }

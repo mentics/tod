@@ -499,11 +499,11 @@
       '<div class="z-gctl">' + b('out', { icon: 'minus', size: 'sm icon', title: 'Zoom out (−)' }) + b('reset', { label: '100%', size: 'sm', title: 'Actual size (0)' }) + b('in', { icon: 'plus', size: 'sm icon', title: 'Zoom in (+)' }) + b('fit', { label: 'Fit', size: 'sm', title: 'Fit the whole graph (F)' }) + '</div></div>';
   }
   /* views: an object the caller keeps, so pan and zoom survive re-rendering; one entry per graph key */
-  function bindGraphViews(root, views, onSelect) {
+  function bindGraphViews(root, views, onSelect, onLink) {
     root.querySelectorAll('.z-graph').forEach(function (g) {
       var key = g.getAttribute('data-key'), B = g.getAttribute('data-bounds').split(' ').map(Number), sel = g.getAttribute('data-selected'), inline = g.hasAttribute('data-inline'), v = views[key];
       var svg = g.querySelector('.z-gsvg'), world = g.querySelector('.z-gworld'), mini = g.querySelector('.z-gmini'), box = mini.querySelector('.view'), pct = g.querySelector('[data-gcmd=reset]');
-      var bw = B[2] - B[0], bh = B[3] - B[1], moved = false, drag = null;
+      var bw = B[2] - B[0], bh = B[3] - B[1], moved = false, drag = null, link = null;
       function size() { return { w: g.clientWidth || 1, h: g.clientHeight || 1 }; }
       function apply() {
         var z = size();
@@ -545,15 +545,34 @@
         v.touched = true; if (e.ctrlKey || e.metaKey) zoom(v.k * Math.exp(-Math.max(-50, Math.min(50, e.deltaY * u)) * 0.01), e.clientX - r.left, e.clientY - r.top);
         else v.pan(-(e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * u, -(e.shiftKey && !e.deltaX ? 0 : e.deltaY) * u);
       }, { passive: false });
-      svg.addEventListener('pointerdown', function (e) { if (e.button > 1) return; moved = false; drag = { x: e.clientX, y: e.clientY, vx: v.x, vy: v.y }; });
+      /* drag from the selected step's handle to another step: a dashed line follows the pointer, the step under it is ringed, letting go connects (a press that never moves is the click that starts connecting by key) */
+      function worldAt(e) { var m = world.getScreenCTM(); if (!m) return { x: 0, y: 0 }; var p = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse()); return { x: p.x, y: p.y }; }
+      function overNode(e) { var t = document.elementFromPoint(e.clientX, e.clientY), n = t && t.closest && t.closest('.z-gnode'); return n && g.contains(n) ? n : null; }
+      function endLink() { if (link && link.line) link.line.remove(); g.querySelectorAll('.z-gnode.drop').forEach(function (n) { n.classList.remove('drop'); }); g.classList.remove('linking'); link = null; }
+      svg.addEventListener('pointerdown', function (e) {
+        if (e.button > 1) return;
+        var h = e.target.closest && e.target.closest('.z-ghandle');
+        if (h && onLink) { var from = g.getAttribute('data-selected'), nd = g.querySelector('.z-gnode[data-gsel="' + from + '"]'); if (nd) { link = { from: from, x: e.clientX, y: e.clientY, sx: +nd.getAttribute('data-x') + GW / 2, sy: +nd.getAttribute('data-y') + GH, line: null, moved: false, over: null, pid: e.pointerId }; try { svg.setPointerCapture(e.pointerId); } catch (x) { /* pointer already gone */ } e.preventDefault(); return; } }
+        moved = false; drag = { x: e.clientX, y: e.clientY, vx: v.x, vy: v.y };
+      });
       svg.addEventListener('pointermove', function (e) {
+        if (link) {
+          if (!link.moved && Math.abs(e.clientX - link.x) + Math.abs(e.clientY - link.y) < 5) return;
+          if (!link.moved) { link.moved = true; g.classList.add('linking'); link.line = document.createElementNS('http://www.w3.org/2000/svg', 'path'); link.line.setAttribute('class', 'z-gedge preview'); link.line.setAttribute('marker-end', 'url(#z-garrow-' + key + ')'); world.appendChild(link.line); }
+          var w = worldAt(e), o = overNode(e); g.querySelectorAll('.z-gnode.drop').forEach(function (n) { n.classList.remove('drop'); });
+          if (o) { o.classList.add('drop'); link.over = o.getAttribute('data-gsel'); w = { x: +o.getAttribute('data-x') + GW / 2, y: +o.getAttribute('data-y') }; } else link.over = null;
+          link.line.setAttribute('d', 'M' + link.sx + ' ' + link.sy + 'L' + w.x + ' ' + w.y); return;
+        }
         if (!drag) return; if (!(e.buttons & 5)) { drag = null; g.classList.remove('panning'); return; }
         var dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (!moved && Math.abs(dx) + Math.abs(dy) < 5) return;
         if (!moved) { moved = v.touched = true; g.classList.add('panning'); try { svg.setPointerCapture(e.pointerId); } catch (x) { /* pointer already gone */ } }
         v.x = drag.vx + dx; v.y = drag.vy + dy; apply();
       });
-      svg.addEventListener('pointerup', function () { drag = null; g.classList.remove('panning'); });
-      svg.addEventListener('pointercancel', function () { drag = null; g.classList.remove('panning'); });
+      svg.addEventListener('pointerup', function () {
+        if (link) { var l = link; endLink(); if (l.moved) { moved = true; onLink(l.from, l.over); } return; }
+        drag = null; g.classList.remove('panning');
+      });
+      svg.addEventListener('pointercancel', function () { endLink(); drag = null; g.classList.remove('panning'); });
       g.addEventListener('click', function (e) {
         var c = e.target.closest('[data-gcmd]'), n = e.target.closest('[data-gsel]');
         if (c) v.cmd(c.getAttribute('data-gcmd'));
@@ -1744,6 +1763,11 @@
       g.nodes.push({ id: id, label: 'New step', sub: 'phase agent', kind: 'step' }); e.to = id; g.edges.push({ from: id, to: to, label: 'otherwise' });
       lcPlace(g, id, e.from); S.lcSel = id; S.lcMode = { type: 'rename', id: id, val: 'New step', fresh: true }; lcDone(g);
     }
+    function lcLink(from, to) {
+      S.lcMode = { type: 'connect', from: from, target: to || from };
+      if (to) lcConnectTo(to); else toast('Drop the arrow on a step to connect it. Nothing was connected.');
+      if (S.lcMode && S.lcMode.type === 'connect') { S.lcMode = null; render(); }
+    }
     function lcConnectTo(to) {
       var m = S.lcMode, g0 = lcG(); if (!m || m.type !== 'connect') return;
       if (g0.edges.some(function (e) { return e.from === m.from && e.to === to; })) { toast('Those two steps are already connected'); return; }
@@ -2351,7 +2375,7 @@
       else if (focusBlk || (keep && keep.id === 'zw-blk-in')) { var bi = slotEl(S.focus) && slotEl(S.focus).querySelector('#zw-blk-in'); if (bi && (focusBlk || document.contains(bi))) { bi.focus({ preventScroll: true }); if (!focusBlk) bi.setSelectionRange(keep.s, keep.e); else bi.setSelectionRange(bi.value.length, bi.value.length); } focusBlk = false; }
       el.querySelectorAll(SC).forEach(function (n) { var t0 = tops[skey(n)]; if (t0) n.scrollTop = t0; });
       if (!still) el.querySelectorAll('.zw-slot-body').forEach(function (b) { var cur = b.querySelector('.z-row.cur, .z-group.cur, .zo-row.cur'); if (cur && cur.scrollIntoViewIfNeeded) cur.scrollIntoViewIfNeeded(false); });
-      bindGraphViews(el, GV); if (S.surface === 'settings') { bindSettings(); afterSettings(keep, top, navTop); bindLcEdit(); }
+      bindGraphViews(el, GV, null, S.surface === 'settings' ? lcLink : null); if (S.surface === 'settings') { bindSettings(); afterSettings(keep, top, navTop); bindLcEdit(); }
       bindIntegerFields(el, function (key, n) { sPut(key, n); later(); }, function () { el.focus(); });
       keyHints();
       el.querySelectorAll('[title]').forEach(function (n) { n.setAttribute('data-tip', n.getAttribute('title')); n.removeAttribute('title'); });

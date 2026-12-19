@@ -491,7 +491,14 @@ connects), **Enter** renames a step or types an arrow's condition as one line
 **I** inserts a step in an arrow, **E** makes a step the start, **Delete**
 removes a step with its arrows or an arrow, **N** jumps to the next problem,
 **⌘Z** undoes the draft's last edit (one per edit). A small toolbar under the
-selection does the same by pointer. What blocks publishing (a step off the
+selection does the same by pointer, and the handle under a selected step draws
+an arrow: drag it onto another step (a dashed line follows, the step under it is
+ringed; a click on the handle starts connecting by key instead). The graph sits
+in `graph_view::GraphView` (also the run view's diagram): drag the background or
+scroll to pan, pinch or Ctrl and the wheel to zoom, **F** fits the whole graph,
+**0** is 100%, **+** **-** zoom, corner buttons do the same; selecting keeps the
+step in view, and a graph wider than the window is never clipped. Esc leaves a
+name, condition or arrow in progress before it closes Settings. What blocks publishing (a step off the
 start, with no way out, only looping, an arrow without a destination or a
 condition) is outlined on the graph with its reason under it, and Publish
 refuses with the first reason. The operations, problems, layout and navigation
