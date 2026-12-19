@@ -44,6 +44,55 @@ pub enum Kind {
     Integer { unit: &'static str },
     /// Text, checked as it is saved.
     Text { placeholder: &'static str },
+    /// Entries of several fields, edited in place and saved together
+    /// (`settings.md`, "List editor"). The value is the entries as JSON
+    /// ([`encode_rows`]), so the model saves, refuses and resets it as any other.
+    List(&'static ListSpec),
+}
+
+/// One field of a list entry. With `choices` it is picked, otherwise typed.
+pub struct Field {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub placeholder: &'static str,
+    pub choices: &'static [(&'static str, &'static str)],
+}
+
+/// How a list's entries look and what a new one starts as.
+pub struct ListSpec {
+    /// What one entry is called: "review bot".
+    pub noun: &'static str,
+    pub fields: &'static [Field],
+    /// Whether order matters, so entries can be moved.
+    pub ordered: bool,
+    /// One line for a folded entry, from its field values.
+    pub summary: fn(&[String]) -> String,
+    /// The field values of a new entry.
+    pub blank: fn() -> Vec<String>,
+}
+
+/// Entries (each its fields' text, in field order) as the item's value.
+pub fn encode_rows(rows: &[Vec<String>]) -> String {
+    serde_json::to_string(rows).expect("text rows always serialize")
+}
+
+/// The entries of an item's value, or why it is not one.
+pub fn decode_rows(value: &str) -> Result<Vec<Vec<String>>, String> {
+    serde_json::from_str(value).map_err(|error| format!("The list could not be read. {error}"))
+}
+
+impl<S: 'static> Item<S> {
+    /// The value as a person reads it where a list would be unreadable: a count.
+    pub fn describe(&self, value: &str) -> String {
+        match (&self.kind, decode_rows(value)) {
+            (Kind::List(spec), Ok(rows)) => match rows.len() {
+                0 => "empty".to_string(),
+                1 => format!("1 {}", spec.noun),
+                n => format!("{n} {}s", spec.noun),
+            },
+            _ => value.to_string(),
+        }
+    }
 }
 
 /// One setting over the document `S`.

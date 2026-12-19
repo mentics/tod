@@ -31,6 +31,9 @@ pub fn item_row<S: Doc>(model: &Model<S>, item: &'static Item<S>) -> View {
             let Some(value) = value else {
                 return setting_row(item.name, item.hint, text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY).into());
             };
+            if let (Kind::List(spec), None) = (&item.kind, unmet) {
+                return list_row(&build, item, spec, &value);
+            }
             let control = match unmet {
                 Some(say) => text(say).id(format!("{}-needs", item.id)).text_size(theme::TEXT_SM).text_color(tok::TEXT_DISABLED).into(),
                 None => control(&build, item, &value),
@@ -62,7 +65,25 @@ fn control<S: Doc>(model: &Model<S>, item: &'static Item<S>, value: &str) -> Vie
         Kind::Menu(options) => choice(model, item, options, value, true),
         Kind::Integer { unit } => integer(model, item, value, unit),
         Kind::Text { placeholder } => text_field(model, item, value, placeholder),
+        Kind::List(_) => text("Open the list to edit it.").text_size(theme::TEXT_SM).text_color(tok::TEXT_DISABLED).into(),
     }
+}
+
+/// A list setting: its name and description over the whole width, then the editor.
+fn list_row<S: Doc>(model: &Model<S>, item: &'static Item<S>, spec: &'static super::model::ListSpec, value: &str) -> View {
+    column()
+        .w_full()
+        .px(12.)
+        .py(9.)
+        .gap(8.)
+        .child(
+            column()
+                .gap(2.)
+                .child(text(item.name.to_string()).text_size(theme::TEXT_MD))
+                .child(text(item.hint.to_string()).w_full().text_wrap(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY)),
+        )
+        .child(super::list_editor::list_editor(model, item, spec, value))
+        .into()
 }
 
 /// Choices as buttons, the chosen one with a tick as well as a fill (CON-VISUAL-01).

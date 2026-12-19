@@ -296,6 +296,81 @@ fn stamp_of(executable: &Path) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// How often a read-only window looks at the data root's files.
+const WATCH_POLL: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// What a watched file looks like: nothing if it is not there (a WAL file is only
+/// there while a writer has the database open), else its modified time and size.
+type Fingerprint = Option<(std::time::SystemTime, u64)>;
+
+fn fingerprint(path: &Path) -> Result<Fingerprint, String> {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let modified = meta.modified().map_err(|error| format!("Cannot follow changes to {}: {error}", path.display()))?;
+            Ok(Some((modified, meta.len())))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Cannot follow changes to {}: {error}", path.display())),
+    }
+}
+
+fn fingerprints(paths: &[PathBuf]) -> Result<Vec<Fingerprint>, String> {
+    paths.iter().map(|path| fingerprint(path)).collect()
+}
+
+/// Follow `paths` for changes without touching them: a message on `tx` once they
+/// have changed and then stopped changing for `settle` (a burst is one message).
+/// The files as they are now are the starting point, so a change made after this
+/// returns is never missed. A file that cannot be looked at is an error here, and
+/// one that stops being lookable later is sent as an error, which ends the watch.
+/// Ends when `tx` is closed.
+pub(crate) fn watch_files(
+    paths: Vec<PathBuf>,
+    poll: std::time::Duration,
+    settle: std::time::Duration,
+    tx: tokio::sync::mpsc::UnboundedSender<Result<(), String>>,
+) -> Result<(), String> {
+    let mut seen = fingerprints(&paths)?;
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(poll);
+            if tx.is_closed() {
+                return;
+            }
+            let mut now = match fingerprints(&paths) {
+                Ok(now) => now,
+                Err(error) => {
+                    let _ = tx.send(Err(error));
+                    return;
+                }
+            };
+            if now == seen {
+                continue;
+            }
+            // Let the writes settle, then announce once.
+            loop {
+                std::thread::sleep(settle);
+                let later = match fingerprints(&paths) {
+                    Ok(later) => later,
+                    Err(error) => {
+                        let _ = tx.send(Err(error));
+                        return;
+                    }
+                };
+                if later == now {
+                    break;
+                }
+                now = later;
+            }
+            seen = now;
+            if tx.send(Ok(())).is_err() {
+                return;
+            }
+        }
+    });
+    Ok(())
+}
+
 impl Backend {
     pub fn open(root: &Path, read_only: bool) -> Result<Self, Box<dyn std::error::Error>> {
         let root = root.canonicalize()?;
@@ -534,6 +609,16 @@ impl Backend {
         const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let access = self.access.clone();
+        if self.is_read_only() {
+            // No daemon, no commits of our own: the only notice there can be is
+            // the files changing under us. They are only looked at, never written.
+            let db = access.root.join("tod.db");
+            let wal = access.root.join("tod.db-wal");
+            if let Err(error) = watch_files(vec![db, wal], WATCH_POLL, SETTLE, tx.clone()) {
+                let _ = tx.send(Err(error));
+            }
+            return rx;
+        }
         std::thread::spawn(move || {
             let mut changes = match access.shared() {
                 Ok(session) => session.fleet.subscribe_changes(),
@@ -1951,4 +2036,69 @@ impl crate::collection::InspectorStore for Backend {
 /// A blocking job as the future the inspector awaits.
 fn job<T: Send + 'static>(work: tokio::task::JoinHandle<Result<T, String>>) -> crate::collection::Job<T> {
     Box::pin(async move { work.await.map_err(|error| format!("The worker failed. {error}"))? })
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn next(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>, within: Duration) -> Option<Result<(), String>> {
+        let deadline = std::time::Instant::now() + within;
+        while std::time::Instant::now() < deadline {
+            if let Ok(message) = rx.try_recv() {
+                return Some(message);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
+    #[test]
+    fn a_read_only_window_hears_of_changes_on_disk_once_per_burst_and_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!("tod-zgx-watch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tod.db");
+        let wal = dir.join("tod.db-wal");
+        std::fs::write(&db, b"one").unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        watch_files(vec![db.clone(), wal.clone()], Duration::from_millis(30), Duration::from_millis(200), tx).unwrap();
+        let before: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+
+        // Nothing changed: nothing is said.
+        assert!(next(&mut rx, Duration::from_millis(200)).is_none());
+
+        // A writer's burst (the WAL appearing and growing, the database after it) is one message.
+        std::fs::write(&wal, b"a").unwrap();
+        std::fs::write(&wal, b"ab").unwrap();
+        std::fs::write(&db, b"three").unwrap();
+        assert_eq!(next(&mut rx, Duration::from_secs(3)), Some(Ok(())));
+        assert!(next(&mut rx, Duration::from_millis(700)).is_none(), "one message for the burst");
+
+        // The WAL going away (a checkpoint) is a change too.
+        std::fs::remove_file(&wal).unwrap();
+        assert_eq!(next(&mut rx, Duration::from_secs(3)), Some(Ok(())));
+
+        // The watcher itself never wrote or created anything.
+        let mut after: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let mut before = before;
+        before.sort();
+        after.sort();
+        assert_eq!(before, after);
+        assert_eq!(std::fs::read(&db).unwrap(), b"three");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_looked_at_is_an_error_not_silence() {
+        let dir = std::env::temp_dir().join(format!("tod-zgx-watch-bad-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        // `not-a-dir/tod.db` cannot be looked at (its parent is a file).
+        let error = watch_files(vec![file.join("tod.db")], Duration::from_millis(10), Duration::from_millis(10), tx).unwrap_err();
+        assert!(error.contains("Cannot follow changes"), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

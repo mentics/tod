@@ -5222,6 +5222,7 @@ dependencies = [
  "tod-agentd-client",
  "tod-core",
  "tod-palette",
+ "tod-sandbox",
  "tod-store",
  "tokio",
  "uuid",
