@@ -12,6 +12,7 @@
 //! problem; ⌘Z undoes.
 
 use super::*;
+use crate::graph_view::GraphView;
 use std::cell::RefCell;
 use tod_core::lifecycle::workflow::edit::{self, Direction, Layout, Target};
 use zgx::{
@@ -24,10 +25,9 @@ pub(super) const BOX_HEIGHT: f32 = 54.;
 const MARGIN: f32 = 24.;
 const COLUMN_STEP: f32 = 176.;
 pub(super) const ROW_STEP: f32 = 100.;
-const MIN_WIDTH: f32 = 404.;
 const CHIP_HEIGHT: f32 = 18.;
-/// Rows of the graph that show at once, for keeping the selection in view.
-const VIEW_ROWS: f32 = 440.;
+/// Room under a step for its toolbar, kept in view with it.
+const TOOLBAR: f32 = 34.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -64,7 +64,7 @@ pub(super) fn geometry(draft: &Definition) -> Geometry {
         })
         .collect();
     let rail = MARGIN + layout.columns.saturating_sub(1) as f32 * COLUMN_STEP + BOX_WIDTH + 16.;
-    let width = (rail + layout.returns.len().min(8) as f32 * 8. + MARGIN + 40.).max(MIN_WIDTH);
+    let width = rail + layout.returns.len().min(8) as f32 * 8. + MARGIN + 40.;
     let height = MARGIN * 2. + layout.ranks.max(1) as f32 * ROW_STEP + 40.;
     Geometry {
         layout,
@@ -182,6 +182,33 @@ pub(super) struct Paint {
     pub problems: BTreeMap<Target, Vec<String>>,
     /// The step or arrow whose text is being typed, and what it is typed into.
     pub typing: Option<(Selection, Signal<String>)>,
+    /// An arrow being dragged from a step's handle, which only the canvas
+    /// follows: pointer moves repaint the line, never rebuild the graph.
+    pub drag: Option<Signal<Option<Drag>>>,
+}
+
+/// An arrow dragged from a step's handle with the pointer.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Drag {
+    pub from: String,
+    /// Where the press was, in the window: a press that never moves is a
+    /// click, which starts connecting by key and click instead.
+    pub start: (f32, f32),
+    /// The pointer, in the graph's own coordinates.
+    pub at: (f32, f32),
+    /// The step under the pointer.
+    pub over: Option<String>,
+    pub moved: bool,
+}
+
+/// The step whose box holds `point`.
+pub(super) fn node_at(pos: &BTreeMap<String, (f32, f32)>, point: (f32, f32)) -> Option<String> {
+    pos.iter()
+        .find(|(_, (x, y))| {
+            let (x, y) = (*x, *y);
+            point.0 >= x && point.0 <= x + BOX_WIDTH && point.1 >= y && point.1 <= y + BOX_HEIGHT
+        })
+        .map(|(id, _)| id.clone())
 }
 
 impl Paint {
@@ -191,6 +218,7 @@ impl Paint {
             preview: None,
             problems: BTreeMap::new(),
             typing: None,
+            drag: None,
         }
     }
 }
@@ -295,6 +323,7 @@ fn first<'a>(paint: &'a Paint, target: &Target) -> Option<&'a String> {
 /// The graph as an overlay: arrows under, then the arrows' labels and the
 /// steps, then whatever `extras` adds (the selection's toolbar and handle).
 pub(super) fn draw(
+    view: &GraphView,
     draft: &Definition,
     paint: &Paint,
     mut item: impl FnMut(GraphPart) -> View,
@@ -412,6 +441,9 @@ pub(super) fn draw(
         rgba(palette.warning),
         rgba(palette.info),
     );
+    let drag = paint.drag.clone();
+    let positions = g.pos.clone();
+    let ground = view.clone();
     overlay()
         .w(g.width)
         .h(g.height)
@@ -427,12 +459,75 @@ pub(super) fn draw(
                     };
                     arrow(&mut canvas, points, color, width);
                 }
+                if let Some(drag) = drag.as_ref().and_then(|drag| drag.get())
+                    && drag.moved
+                    && let Some(&(fx, fy)) = positions.get(&drag.from)
+                {
+                    let start = (fx + BOX_WIDTH / 2., fy + BOX_HEIGHT);
+                    // Over a step the line lands on it, and the step is ringed.
+                    let end = match drag.over.as_ref().and_then(|over| positions.get(over)) {
+                        Some(&(tx, ty)) => {
+                            ring(&mut canvas, (tx, ty), preview);
+                            (tx + BOX_WIDTH / 2., ty)
+                        }
+                        None => drag.at,
+                    };
+                    dashed(&mut canvas, &[start, end], preview, 1.8);
+                }
                 canvas
             })
+            .on_mount(move |node| ground.ground(node))
             .w_full()
             .h_full(),
         )
         .children_vec(controls)
+}
+
+/// A dashed arrow: the line of an arrow still being drawn.
+fn dashed(canvas: &mut Canvas, points: &[(f32, f32)], color: zgx::scene::Color, width: f32) {
+    let [(a, b), (x, y)] = points[..] else {
+        return;
+    };
+    let (dx, dy) = (x - a, y - b);
+    let length = (dx * dx + dy * dy).sqrt().max(1.);
+    let (ux, uy) = (dx / length, dy / length);
+    let mut path = Path::builder();
+    path.move_to(a, b);
+    path.line_to(x, y);
+    path.move_to(x - 8. * ux + 4. * uy, y - 8. * uy - 4. * ux);
+    path.line_to(x, y);
+    path.line_to(x - 8. * ux - 4. * uy, y - 8. * uy + 4. * ux);
+    if let Ok(path) = path.build() {
+        canvas.stroke(
+            path,
+            color,
+            Stroke {
+                width,
+                dash: vec![6., 4.],
+                ..Stroke::default()
+            },
+        );
+    }
+}
+
+/// A ring round the step a dragged arrow would land on.
+fn ring(canvas: &mut Canvas, (x, y): (f32, f32), color: zgx::scene::Color) {
+    let mut path = Path::builder();
+    path.move_to(x - 3., y - 3.);
+    path.line_to(x + BOX_WIDTH + 3., y - 3.);
+    path.line_to(x + BOX_WIDTH + 3., y + BOX_HEIGHT + 3.);
+    path.line_to(x - 3., y + BOX_HEIGHT + 3.);
+    path.line_to(x - 3., y - 3.);
+    if let Ok(path) = path.build() {
+        canvas.stroke(
+            path,
+            color,
+            Stroke {
+                width: 2.,
+                ..Stroke::default()
+            },
+        );
+    }
 }
 
 pub(super) fn arrow(canvas: &mut Canvas, points: &[(f32, f32)], color: zgx::scene::Color, width: f32) {
@@ -481,11 +576,37 @@ fn tool(label: &str, id: String, run: impl Fn() + 'static) -> View {
         .on_click(run)
 }
 
+/// The graph's size at 100%.
+pub(super) fn content_size(draft: &Definition) -> (f32, f32) {
+    let g = geometry(draft);
+    (g.width, g.height)
+}
+
+/// Bring a step (with its toolbar) or an arrow's label into `view`.
+pub(super) fn reveal_in(view: &GraphView, draft: &Definition, selection: &Selection) {
+    let g = geometry(draft);
+    let rect = match selection {
+        Selection::Node(id) => g
+            .pos
+            .get(id)
+            .map(|&(x, y)| (x, y, BOX_WIDTH, BOX_HEIGHT + TOOLBAR)),
+        Selection::Route { from, route } => edges(draft, &g)
+            .into_iter()
+            .find(|edge| &edge.from == from && &edge.route == route)
+            .map(|edge| (edge.chip.0 - 90., edge.chip.1 - CHIP_HEIGHT / 2., 180., CHIP_HEIGHT + TOOLBAR)),
+        _ => None,
+    };
+    if let Some(rect) = rect {
+        view.reveal(rect);
+    }
+}
+
 impl Editor {
     /// The graph pane: the focusable graph, and under it what the keys do here
     /// and what is wrong with the selection.
     pub(super) fn graph_pane(&self) -> View {
         let mount = self.graph_focus.clone();
+        let escape = self.clone();
         let keys = self.clone();
         let graph = self.clone();
         let source = (
@@ -497,7 +618,7 @@ impl Editor {
         let problems = self.clone();
         column()
             .grow()
-            .min_w(MIN_WIDTH + 16.)
+            .min_w(160.)
             .h_full()
             .gap(6.)
             .child(
@@ -513,21 +634,27 @@ impl Editor {
                     .border_color(LINE)
                     .on_mount(move |node| {
                         crate::undo_scope::claim(node.node());
+                        let escape = escape.clone();
+                        crate::undo_scope::claim_escape(
+                            node.node(),
+                            Rc::new(move || {
+                                escape.mode.get() != Mode::Idle
+                                    || matches!(escape.selection.get(), Selection::Route { .. })
+                            }),
+                        );
                         mount.replace(Some(node));
                     })
                     .on_event(move |event| keys.graph_key(event))
                     .child(
-                        scroll(self.diagram_offset.clone())
-                            .id("workflow-diagram")
-                            .w_full()
-                            .grow()
-                            .min_h(0.)
-                            .child(switch(
+                        self.view.frame(
+                            "workflow-diagram",
+                            switch(
                                 move || (source.0.get(), source.1.get(), source.2.get()),
                                 move |(definition, selection, mode), cx| {
                                     graph.diagram(&definition, selection, mode, cx)
                                 },
-                            )),
+                            ),
+                        ),
                     ),
             )
             .child(
@@ -573,11 +700,13 @@ impl Editor {
             },
             problems,
             typing,
+            drag: Some(self.drag.clone()),
         };
         let editor = self.clone();
         let tools = self.clone();
         let idle = mode == Mode::Idle;
         draw(
+            &self.view,
             draft,
             &paint,
             move |part| {
@@ -632,11 +761,13 @@ impl Editor {
                 );
                 if node.kind != NodeKind::Finish {
                     let handle = self.clone();
+                    let from = id.clone();
                     views.push(
                         button()
                             .id("workflow-handle")
                             .focusable(false)
-                            .accessible_label("Connect from this step")
+                            .focus_on_press(false)
+                            .accessible_label("Connect from this step: drag to another step, or press C")
                             .absolute()
                             .left(x + BOX_WIDTH / 2. - 7.)
                             .top(y + BOX_HEIGHT - 7.)
@@ -644,7 +775,7 @@ impl Editor {
                             .h(14.)
                             .rounded(7.)
                             .bg(BLUE)
-                            .on_click(move || handle.start_connect()),
+                            .on_event(move |event| handle.handle_pointer(&from, event)),
                     );
                 }
             }
@@ -708,10 +839,10 @@ impl Editor {
                 )
             }
             (Mode::Idle, Selection::Node(_)) => {
-                "A add step · C connect · Enter rename · E make start · ] arrows out · ⌫ delete · N next problem · ⌘Z undo".into()
+                "A add step · C connect · Enter rename · E make start · ] arrows out · ⌫ delete · N next problem · F fit · ⌘Z undo".into()
             }
             (Mode::Idle, Selection::Route { .. }) => {
-                "Enter edit condition · O otherwise · I insert step · ⌥← ⌥→ reorder · ↑ ↓ ends · ⌫ delete · ⌘Z undo".into()
+                "Enter edit condition · O otherwise · I insert step · ⌥← ⌥→ reorder · ↑ ↓ ends · ⌫ delete · F fit · ⌘Z undo".into()
             }
             _ => "Select a step or an arrow to edit it here.".into(),
         }
@@ -749,22 +880,79 @@ impl Editor {
         self.reveal(&selection);
     }
 
-    /// Keep the selection on screen.
+    /// Keep the selection on screen: the step with its toolbar, or the arrow's
+    /// label with its.
     fn reveal(&self, selection: &Selection) {
-        let draft = self.definition.get();
-        let g = geometry(&draft);
-        let id = match selection {
-            Selection::Node(id) => id,
-            Selection::Route { from, .. } => from,
+        reveal_in(&self.view, &self.definition.get(), selection);
+    }
+
+    /// A press, drag or release on a step's handle: drag to another step to
+    /// connect them (the line follows, the step under it is ringed); a press
+    /// that never moves starts connecting by click instead.
+    fn handle_pointer(&self, from: &str, event: &mut EventContext) {
+        if event.phase == EventPhase::Capture {
+            return;
+        }
+        let point = |x: f32, y: f32| self.view.content_point((x, y));
+        match event.event.clone() {
+            InputEvent::PointerDown { x, y, button: zgx::input::PointerButton::Primary } => {
+                let at = point(x, y).unwrap_or((x, y));
+                self.drag.set(Some(Drag {
+                    from: from.to_owned(),
+                    start: (x, y),
+                    at,
+                    over: None,
+                    moved: false,
+                }));
+                event.capture_pointer();
+            }
+            InputEvent::PointerMove { x, y } if self.drag.with_untracked(Option::is_some) => {
+                let Some(at) = point(x, y) else {
+                    return;
+                };
+                let over = self.definition.with(|draft| node_at(&geometry(draft).pos, at));
+                self.drag.update(|drag| {
+                    if let Some(drag) = drag {
+                        drag.moved |= (x - drag.start.0).hypot(y - drag.start.1) > 4.;
+                        drag.at = at;
+                        drag.over = over;
+                    }
+                });
+            }
+            InputEvent::PointerUp { .. } if self.drag.with_untracked(Option::is_some) => {
+                let drag = self.drag.get();
+                self.drag.set(None);
+                event.release_pointer();
+                if let Some(drag) = drag {
+                    self.drop_arrow(drag);
+                }
+            }
+            InputEvent::PointerCancel => {
+                self.drag.set(None);
+                event.release_pointer();
+            }
             _ => return,
-        };
-        let Some(&(_, y)) = g.pos.get(id) else {
+        }
+        event.prevent_default();
+        event.stop_propagation();
+    }
+
+    /// The pointer let go: connect to the step it is over, or say that nothing
+    /// was connected.
+    fn drop_arrow(&self, drag: Drag) {
+        if !drag.moved {
+            self.start_connect();
+            return;
+        }
+        let Some(to) = drag.over else {
+            self.message.set("Drop the arrow on a step to connect it. Nothing was connected.".into());
+            self.focus_graph();
             return;
         };
-        let offset = self.diagram_offset.get();
-        if y < offset + 8. || y + BOX_HEIGHT + 40. > offset + VIEW_ROWS {
-            self.diagram_offset.set((y - ROW_STEP).max(0.));
+        if let Some(route) = self.apply(|draft| edit::connect(draft, &drag.from, &to)) {
+            self.select_graph(Selection::Route { from: drag.from, route });
         }
+        self.focus_graph();
     }
 
     pub(super) fn focus_graph(&self) {
@@ -1192,6 +1380,10 @@ impl Editor {
                     "]" => self.step_route(1),
                     "[" => self.step_route(-1),
                     "n" => self.next_problem(),
+                    "f" => self.view.fit(),
+                    "+" | "=" => self.view.zoom_in(),
+                    "-" => self.view.zoom_out(),
+                    "0" => self.view.actual_size(),
                     _ => return false,
                 }
             }

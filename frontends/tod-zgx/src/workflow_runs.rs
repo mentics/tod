@@ -911,7 +911,7 @@ impl Panel {
                 .child(
                     section()
                         .w(430.)
-                        .child(crate::lifecycle_editor::run_diagram(definition, &run.node)),
+                        .child(crate::lifecycle_editor::run_diagram(&self.runtime, definition, &run.node)),
                 )
                 .child(body.grow().min_w(0.));
         }

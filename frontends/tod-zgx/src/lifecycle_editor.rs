@@ -74,7 +74,10 @@ pub struct Editor {
     starter: Signal<Option<Definition>>,
     actions: Signal<Vec<(String, Revision)>>,
     message: Signal<String>,
-    diagram_offset: Signal<f32>,
+    /// The graph's frame: pan, zoom, fit.
+    view: crate::graph_view::GraphView,
+    /// An arrow being dragged from a step's handle.
+    drag: Signal<Option<graph::Drag>>,
     details_offset: Signal<f32>,
     examples: Signal<Observations>,
     preview: Signal<Option<Trace>>,
@@ -96,9 +99,13 @@ impl Editor {
 
     fn in_runtime(runtime: &Runtime) -> Self {
         let definition = blank();
+        let signal = runtime.signal(definition.clone());
+        let size = signal.clone();
         Self {
+            view: crate::graph_view::GraphView::new(runtime, move || size.with_untracked(graph::content_size)),
+            drag: runtime.signal(None),
             selection: runtime.signal(Selection::Node(definition.entry.clone())),
-            definition: runtime.signal(definition),
+            definition: signal,
             title: runtime.signal("Untitled workflow".into()),
             library: runtime.signal(Vec::new()),
             browsing: runtime.signal(false),
@@ -108,7 +115,6 @@ impl Editor {
             starter: runtime.signal(None),
             actions: runtime.signal(Vec::new()),
             message: runtime.signal(String::new()),
-            diagram_offset: runtime.signal(0.),
             details_offset: runtime.signal(0.),
             examples: runtime.signal(BTreeMap::new()),
             preview: runtime.signal(None),
@@ -139,7 +145,7 @@ impl Editor {
         self.title.set(title);
         if !preserve {
             self.select(Selection::Node(definition.entry.clone()));
-            self.diagram_offset.set(0.);
+            self.view.reset();
             self.examples.set(BTreeMap::new());
             self.preview.set(None);
             self.undo.set(Vec::new());
@@ -249,7 +255,7 @@ impl Editor {
     }
 
     fn reset(&self, title: String, definition: Definition) {
-        self.diagram_offset.set(0.);
+        self.view.reset();
         self.examples.set(BTreeMap::new());
         self.preview.set(None);
         self.undo.set(Vec::new());
@@ -1660,8 +1666,15 @@ fn validate(definition: &Definition) -> Definition {
 }
 
 #[cfg(feature = "live")]
-pub fn run_diagram(definition: &Definition, current: &str) -> View {
-    graph::draw(
+pub fn run_diagram(runtime: &Runtime, definition: &Definition, current: &str) -> View {
+    let owned = definition.clone();
+    let view = crate::graph_view::GraphView::new(runtime, move || graph::content_size(&owned));
+    // It opens with the run's current step in view.
+    let selection = Selection::Node(current.to_owned());
+    graph::reveal_in(&view, definition, &selection);
+    let shown = view.clone();
+    let framed = graph::draw(
+        &shown,
         definition,
         &graph::Paint::none(),
         |mut part| {
@@ -1674,7 +1687,8 @@ pub fn run_diagram(definition: &Definition, current: &str) -> View {
                 .border_color(if active { BLUE } else { LINE })
         },
         |_, _| Vec::new(),
-    )
+    );
+    column().w_full().h(320.).child(view.frame("workflow-execution-diagram", framed))
 }
 
 fn kind_label(kind: &NodeKind) -> String {
@@ -1892,6 +1906,99 @@ pub fn smoke_check(ui: &mut zgx::widgets::Ui, view: &zgx::compose::ViewHandle, s
     press(ui, Key::Character("z".into()), primary);
     press(ui, Key::Character("z".into()), primary);
     assert_eq!(counts(editor), (1, 0), "undo goes back through every edit");
+
+    // Dragging from a step's handle to another step connects them.
+    let centre = |ui: &zgx::widgets::Ui, id: &str| {
+        let node = view.find(id).unwrap_or_else(|| panic!("{id} is drawn"));
+        let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{id} shows"));
+        (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.)
+    };
+    let primary_button = zgx::input::PointerButton::Primary;
+    press(ui, Key::Character("a".into()), ordinary);
+    press(ui, Key::Enter, ordinary);
+    editor.select_graph(Selection::Node("start".into()));
+    press(ui, Key::Character("a".into()), ordinary);
+    press(ui, Key::Enter, ordinary);
+    assert_eq!(counts(editor), (3, 2), "two steps after the start");
+    let before = counts(editor);
+    let (hx, hy) = centre(ui, "workflow-handle");
+    let (tx, ty) = centre(ui, "workflow-node-step-1");
+    ui.dispatch(InputEvent::PointerMove { x: hx, y: hy });
+    ui.dispatch(InputEvent::PointerDown { x: hx, y: hy, button: primary_button });
+    ui.dispatch(InputEvent::PointerMove { x: hx + 20., y: hy + 20. });
+    ui.dispatch(InputEvent::PointerMove { x: tx, y: ty });
+    assert!(editor.drag.with_untracked(|d| d.as_ref().is_some_and(|d| d.moved && d.over.as_deref() == Some("step-1"))), "the line follows the pointer and finds the step under it");
+    assert_eq!(counts(editor), before, "nothing is connected until the pointer lets go");
+    ui.dispatch(InputEvent::PointerUp { x: tx, y: ty, button: primary_button });
+    ui.prepare_frame();
+    assert_eq!(counts(editor), (before.0, before.1 + 1), "dropping on a step connected them");
+    assert!(editor.drag.with_untracked(Option::is_none));
+    assert!(view.find("workflow-tool-condition").is_some(), "the new arrow is selected");
+    // Dropping on nothing connects nothing and says so.
+    editor.select_graph(Selection::Node("step-2".into()));
+    ui.prepare_frame();
+    let (hx, hy) = centre(ui, "workflow-handle");
+    ui.dispatch(InputEvent::PointerMove { x: hx, y: hy });
+    ui.dispatch(InputEvent::PointerDown { x: hx, y: hy, button: primary_button });
+    ui.dispatch(InputEvent::PointerMove { x: hx + 400., y: hy + 300. });
+    ui.dispatch(InputEvent::PointerUp { x: hx + 400., y: hy + 300., button: primary_button });
+    ui.prepare_frame();
+    assert_eq!(counts(editor), (before.0, before.1 + 1), "dropping on empty space connects nothing");
+    assert!(editor.message.get().contains("Nothing was connected"), "and says so: {:?}", editor.message.get());
+    // A press on the handle that never moves is a click: it starts connecting.
+    ui.dispatch(InputEvent::PointerDown { x: hx, y: hy, button: primary_button });
+    ui.dispatch(InputEvent::PointerUp { x: hx, y: hy, button: primary_button });
+    ui.prepare_frame();
+    assert!(matches!(editor.mode.get(), Mode::Connect { .. }), "a click on the handle starts connecting by key");
+    press(ui, Key::Escape, ordinary);
+    assert_eq!(editor.mode.get(), Mode::Idle, "Esc stops connecting");
+
+    // A graph wider than the window is never clipped: it pans, zooms and fits.
+    editor.view.reset();
+    for _ in 0..12 {
+        editor.apply(|draft| edit::add_after(draft, "step-2"));
+    }
+    ui.prepare_frame();
+    let viewport = editor.view.size();
+    assert!(viewport.0 > 0., "the viewport has a size");
+    let content = editor.definition.with(graph::content_size);
+    assert!(content.0 > viewport.0, "the graph ({content:?}) is wider than the window ({viewport:?})");
+    // The last step is off to the side; selecting it brings it into view.
+    let last = editor.definition.with(|d| d.nodes.keys().filter(|k| k.starts_with("step-")).max_by_key(|k| k[5..].parse::<u32>().unwrap_or(0)).cloned().unwrap());
+    let rect = editor.definition.with(|d| graph::geometry(d).pos[&last]);
+    editor.select_graph(Selection::Node(last.clone()));
+    ui.prepare_frame();
+    assert!(editor.view.camera().shows((rect.0, rect.1, graph::BOX_WIDTH, graph::BOX_HEIGHT), viewport), "the selection is kept in view");
+    // F fits the whole graph.
+    press(ui, Key::Character("f".into()), ordinary);
+    let camera = editor.view.camera();
+    assert!(camera.zoom < 1., "fit zooms out to show a graph wider than the window: {camera:?} {viewport:?} {content:?} {:?}", editor.mode.get());
+    assert!(camera.shows((0., 0., content.0, content.1), viewport), "fit shows all of it: {camera:?}");
+    press(ui, Key::Character("0".into()), ordinary);
+    assert!((editor.view.camera().zoom - 1.).abs() < 1e-3, "0 returns to 100%");
+    // Dragging the background pans, and the wheel pans.
+    editor.view.reset();
+    ui.prepare_frame();
+    let frame = view.find("workflow-diagram").expect("the graph frame");
+    let bounds = ui.scene.borrow().visible_bounds(frame).expect("the frame shows");
+    let (gx, gy) = (bounds.x + bounds.width - 12., bounds.y + bounds.height - 60.);
+    ui.dispatch(InputEvent::PointerMove { x: gx, y: gy });
+    ui.dispatch(InputEvent::PointerDown { x: gx, y: gy, button: primary_button });
+    ui.dispatch(InputEvent::PointerMove { x: gx - 90., y: gy - 30. });
+    ui.dispatch(InputEvent::PointerUp { x: gx - 90., y: gy - 30., button: primary_button });
+    ui.prepare_frame();
+    assert_eq!(editor.view.camera().pan, (-90., -30.), "dragging the background pans the graph");
+    ui.dispatch(InputEvent::Scroll { x: gx, y: gy, delta_x: 40., delta_y: 0. });
+    ui.prepare_frame();
+    assert_eq!(editor.view.camera().pan.0, -130., "the wheel pans too");
+    editor.view.reset();
+    for _ in 0..40 {
+        if counts(editor).0 == 1 {
+            break;
+        }
+        press(ui, Key::Character("z".into()), primary);
+    }
+    assert_eq!(counts(editor).0, 1, "undo still unwinds the whole session");
 }
 
 #[cfg(test)]
