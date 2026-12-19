@@ -34,7 +34,7 @@ A lifecycle or workflow is edited in the graph itself, never in a form behind a 
 |---|---|---|
 | Move the selection | arrows go to the nearest step that way; `]` `[` step through the arrows out of a step; on an arrow ↑ ↓ go to its two ends and ← → to its siblings | click |
 | Add a step after the selected one | `A` (the new step opens its name) | Add step |
-| Connect two steps | `C`, arrows choose the target, Enter connects, Esc cancels | the handle under the selected step, or Connect, then click the target |
+| Connect two steps | `C`, arrows choose the target, Enter connects, Esc cancels | drag from the handle under the selected step onto another step (a dashed arrow follows the pointer and the step under it is ringed; let go on nothing and nothing is connected, and it says so), or click the handle or Connect, then click the target |
 | Rename | Enter, type, Enter (Esc keeps the old name) | Rename |
 | Condition on an arrow | Enter, type it as one line, like `findings > 0 and approved = false`, or `otherwise` | Condition |
 | Otherwise or conditional | `O` | Make otherwise |
@@ -43,9 +43,10 @@ A lifecycle or workflow is edited in the graph itself, never in a form behind a 
 | Make a step the start, make it an end | `E`; Make it an end in the inspector | |
 | Delete a step (with its arrows) or an arrow | ⌫ | Delete |
 | Next problem | `N` | |
+| Pan, zoom, fit | scroll or drag the background to pan; `+` `-` zoom, `0` is 100%, `F` fits the whole graph | pinch or Ctrl and the wheel zoom about the pointer; the corner buttons zoom, fit and reset |
 
 - **A draft, never the revision.** Editing a published revision makes a draft of it (the first edit says so); later edits update that draft; **Publish** makes the next revision, and **Discard draft** leaves the published one as it was.
-- **Each edit shows at once** and the graph lays out again with the steps sliding to their new places (not with reduced motion; the mockup does this, the ZGX app redraws in place for now); the selection stays in view. A new step goes beside the one it follows and keeps the layout of the rest.
+- **Each edit shows at once** and the graph lays out again with the steps sliding to their new places (not with reduced motion; the mockup does this, the ZGX app redraws in place for now); the selection stays in view (the graph pans to it; it is never clipped, and a graph wider than the window is a pan away or `F`). A new step goes beside the one it follows and keeps the layout of the rest.
 - **One edit, one undo step.** A step added and then named is two. ⌘Z with the keyboard in the graph undoes the draft's own last edit; the draft is the editor's scope, up to 512 edits, and is gone when the draft is saved and reopened. (In the mockup the edits are on the window's one history.)
 - **Wrong is marked where it is.** A step that cannot be reached from the start, has no way out, only loops, or whose condition is empty or reads wrongly is outlined with a `!`; an arrow with no destination or no condition is drawn in the warning colour, with its reason under the graph. **Publish** refuses with the first reason and moves the selection there; a draft may still be saved. Reachability, finish, cycles with no way out and every field and type rule are `tod_core::lifecycle::workflow::edit::problems`, the same check as `Definition::validate` plus the loop rule.
 - A cycle is allowed (rework and retry are cycles) as long as some end stays reachable from every step on it.

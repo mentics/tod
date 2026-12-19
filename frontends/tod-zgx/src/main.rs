@@ -11,6 +11,7 @@ mod link_handler;
 mod link_settings;
 #[cfg(feature = "live")]
 mod settings;
+mod graph_view;
 mod lifecycle_editor;
 mod undo_scope;
 mod lifecycle_settings;

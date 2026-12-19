@@ -2068,6 +2068,9 @@ impl Shell {
                     {
                         return;
                     }
+                    InputEvent::KeyDown { key: Key::Escape, .. } if crate::undo_scope::owns_escape(event.target) => {
+                        return;
+                    }
                     InputEvent::KeyDown { key, modifiers, repeat: _ } if shell.key(key, *modifiers) => {
                         held.borrow_mut().push(key.clone());
                     }
