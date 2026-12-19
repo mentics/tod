@@ -474,6 +474,18 @@ fn execute(shared: &Shared, command: Command) -> Response {
             Ok(labels) => Response::value(serde_json::json!(labels)),
             Err(err) => failed(&err),
         },
+        Command::UndoEntry { entry_id } => match store.undo_entry(entry_id) {
+            Ok(label) => Response::value(serde_json::json!(label)),
+            Err(err) => failed(&err),
+        },
+        Command::RedoLast => match store.redo_last() {
+            Ok(label) => Response::value(serde_json::json!(label)),
+            Err(err) => failed(&err),
+        },
+        Command::RedoEntry { entry_id } => match store.redo_entry(entry_id) {
+            Ok(label) => Response::value(serde_json::json!(label)),
+            Err(err) => failed(&err),
+        },
         Command::SwitchDatabase { path } => match store.writer().switch_database(path) {
             Ok(()) => Response::ok(),
             Err(err) => failed(&err),

@@ -318,7 +318,9 @@ impl FleetStore {
     /// Undo the most recent command-log entry.
     pub fn undo_last(&self) -> Result<Option<String>, FleetWriterError> {
         if let Some(remote) = self.writer.remote_backend() {
-            return Ok(remote.undo_last()?);
+            let label = remote.undo_last()?;
+            self.mirror_history(remote)?;
+            return Ok(label);
         }
         let entry = self
             .command_log
@@ -328,14 +330,17 @@ impl FleetStore {
         let Some(entry) = entry else {
             return Ok(None);
         };
-        self.apply_undo_entry(&entry)?;
-        Ok(Some(entry.label))
+        let label = entry.label.clone();
+        self.apply_undo_entry(entry)?;
+        Ok(Some(label))
     }
 
     /// Undo back through `entry_id` (inclusive), returning labels undone newest-first.
     pub fn undo_through(&self, entry_id: uuid::Uuid) -> Result<Vec<String>, FleetWriterError> {
         if let Some(remote) = self.writer.remote_backend() {
-            return Ok(remote.undo_through(entry_id)?);
+            let labels = remote.undo_through(entry_id)?;
+            self.mirror_history(remote)?;
+            return Ok(labels);
         }
         let entries = self
             .command_log
@@ -346,15 +351,84 @@ impl FleetStore {
             return Ok(Vec::new());
         }
         let labels: Vec<String> = entries.iter().map(|e| e.label.clone()).collect();
-        for entry in entries {
-            self.apply_undo_entry(&entry)?;
+        let mut entries = entries.into_iter();
+        while let Some(entry) = entries.next() {
+            if let Err(error) = self.apply_undo_entry(entry) {
+                // What was not reached is still done: put it back, oldest first.
+                let mut log = self.command_log.lock().expect("command log mutex");
+                for rest in entries.rev() {
+                    log.restore(rest);
+                }
+                return Err(error);
+            }
         }
         Ok(labels)
     }
 
+    /// Undo exactly `entry_id`, which must be the newest change on the undo
+    /// stack: anything done after it (in another window, or by `tod-cli`) is
+    /// named and has to be undone first. Its label.
+    pub fn undo_entry(&self, entry_id: uuid::Uuid) -> Result<String, FleetWriterError> {
+        if let Some(remote) = self.writer.remote_backend() {
+            let label = remote.undo_entry(entry_id)?;
+            self.mirror_history(remote)?;
+            return Ok(label);
+        }
+        let popped = self.command_log.lock().expect("command log mutex").pop_if_last(entry_id);
+        let entry = popped.map_err(|newer| not_next("undone", newer))?;
+        let label = entry.label.clone();
+        self.apply_undo_entry(entry)?;
+        Ok(label)
+    }
+
+    /// Redo the most recently undone change. Its label, or `None` when
+    /// nothing is undone.
+    pub fn redo_last(&self) -> Result<Option<String>, FleetWriterError> {
+        if let Some(remote) = self.writer.remote_backend() {
+            let label = remote.redo_last()?;
+            self.mirror_history(remote)?;
+            return Ok(label);
+        }
+        let popped = self.command_log.lock().expect("command log mutex").pop_undone();
+        let Some(undone) = popped else {
+            return Ok(None);
+        };
+        let label = undone.entry.label.clone();
+        self.apply_redo_entry(undone)?;
+        Ok(Some(label))
+    }
+
+    /// Redo exactly `entry_id`, which must be the most recently undone
+    /// change. Its label.
+    pub fn redo_entry(&self, entry_id: uuid::Uuid) -> Result<String, FleetWriterError> {
+        if let Some(remote) = self.writer.remote_backend() {
+            let label = remote.redo_entry(entry_id)?;
+            self.mirror_history(remote)?;
+            return Ok(label);
+        }
+        let popped = self.command_log.lock().expect("command log mutex").pop_undone_if_last(entry_id);
+        let undone = popped.map_err(|newer| not_next("redone", newer))?;
+        let label = undone.entry.label.clone();
+        self.apply_redo_entry(undone)?;
+        Ok(label)
+    }
+
+    /// A client's copy of the daemon's undo and redo stacks, read again after
+    /// it changed them.
+    fn mirror_history(&self, remote: &Arc<dyn crate::fleet::writer::RemoteWriter>) -> Result<(), FleetWriterError> {
+        let summaries = remote.history()?;
+        self.command_log
+            .lock()
+            .expect("command log mutex")
+            .replace_with_summaries(summaries);
+        Ok(())
+    }
+
+    /// Apply a popped undo entry and move it to the redo stack. When it
+    /// fails nothing was changed, and it goes back on the undo stack.
     fn apply_undo_entry(
         &self,
-        entry: &crate::fleet::command_log::CommandEntry,
+        entry: crate::fleet::command_log::CommandEntry,
     ) -> Result<(), FleetWriterError> {
         self.command_log
             .lock()
@@ -363,11 +437,44 @@ impl FleetStore {
         let applied = self
             .writer
             .apply_undo(entry.inverses.clone(), entry.action_id);
+        let mut log = self.command_log.lock().expect("command log mutex");
+        log.set_suppressed(false);
+        match applied {
+            Ok(replay) => log.push_undone(entry, replay.inverses, crate::outline::uuid_blob::now_ms()),
+            Err(error) => {
+                log.restore(entry);
+                return Err(error);
+            }
+        }
+        drop(log);
+        self.reload_after_undo()
+    }
+
+    /// Apply a popped redo entry and move it back to the undo stack. When it
+    /// fails nothing was changed, and it goes back on the redo stack.
+    fn apply_redo_entry(
+        &self,
+        undone: crate::fleet::command_log::UndoneEntry,
+    ) -> Result<(), FleetWriterError> {
         self.command_log
             .lock()
             .expect("command log mutex")
-            .set_suppressed(false);
-        applied?;
+            .set_suppressed(true);
+        let applied = self.writer.apply_redo(undone.entry.inverses.clone());
+        let mut log = self.command_log.lock().expect("command log mutex");
+        log.set_suppressed(false);
+        match applied {
+            Ok(replay) => log.push_redone(undone.entry, replay.inverses, replay.action_id),
+            Err(error) => {
+                log.restore_undone(undone);
+                return Err(error);
+            }
+        }
+        drop(log);
+        self.reload_after_undo()
+    }
+
+    fn reload_after_undo(&self) -> Result<(), FleetWriterError> {
         self.projection
             .lock()
             .expect("fleet projection mutex")
@@ -1244,4 +1351,14 @@ mod tests {
         drop(store);
         let _ = fs::remove_dir_all(root);
     }
+}
+
+/// Why an undo or redo of a given entry was refused: it is not the next one.
+fn not_next(done: &str, newer: Option<String>) -> FleetWriterError {
+    FleetWriterError::Write(match newer {
+        Some(label) => anyhow::anyhow!(
+            "That change cannot be {done} yet: \"{label}\" came after it and has to be {done} first."
+        ),
+        None => anyhow::anyhow!("There is nothing to be {done}: that change is no longer on the stack."),
+    })
 }
