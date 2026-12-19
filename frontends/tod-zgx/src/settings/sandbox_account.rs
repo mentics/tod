@@ -1,26 +1,42 @@
 //! The cloud sandbox account: the Blaxel workspace and the default image, kept in
 //! the data root's `sandboxes.toml` (`tod_store::fleet::sandbox`), not `tod.yml`.
 
-use super::model::{Doc, Item, Kind, Section};
+use super::model::{Doc, Field, Item, Kind, ListSpec, Section, decode_rows, encode_rows};
 use std::path::Path;
-use tod_store::fleet::sandbox::{account_settings, set_account_settings};
+use tod_store::fleet::sandbox::{account_settings, command_redirects, set_account_settings, set_command_redirects};
 
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct Account {
     pub workspace: String,
     pub image: String,
+    /// `COMMAND=PATH` entries joined by `; `, as the store keeps them.
+    pub redirects: String,
 }
 
 impl Doc for Account {
     fn load(root: &Path, _store: &super::model::Store) -> Result<Self, String> {
         let (workspace, image) = account_settings(root);
-        Ok(Account { workspace, image })
+        Ok(Account { workspace, image, redirects: command_redirects(root) })
     }
 
     fn save(&self, root: &Path, _store: &super::model::Store) -> Result<(), String> {
-        set_account_settings(root, &self.workspace, &self.image).map_err(|error| format!("{error:#}"))
+        set_account_settings(root, &self.workspace, &self.image).map_err(|error| format!("{error:#}"))?;
+        set_command_redirects(root, &self.redirects).map(|_| ()).map_err(|error| format!("{error:#}"))
     }
 }
+
+static REDIRECT_FIELDS: &[Field] = &[
+    Field { id: "command", label: "Command", placeholder: "db-query", choices: &[] },
+    Field { id: "path", label: "Run instead", placeholder: "/usr/local/bin/db-query", choices: &[] },
+];
+
+static REDIRECTS: ListSpec = ListSpec {
+    noun: "replaced command",
+    fields: REDIRECT_FIELDS,
+    ordered: false,
+    summary: |v| format!("{} → {}", if v[0].is_empty() { "New command" } else { &v[0] }, v[1]),
+    blank: || vec!["".into(), "".into()],
+};
 
 pub static SECTIONS: &[Section<Account>] = &[
     Section {
@@ -53,6 +69,41 @@ pub static SECTIONS: &[Section<Account>] = &[
             read: |a| a.image.clone(),
             write: |a, v| {
                 a.image = v.trim().to_string();
+                Ok(())
+            },
+        }],
+    },
+    Section {
+        title: "Replaced commands",
+        note: "An agent that runs the first is told to run the second. Only a sandbox made from a golden remade after this has them.",
+        advanced: false,
+        items: &[Item {
+            id: "command_redirects",
+            name: "Replaced commands",
+            hint: "A command an agent is turned away from in a sandbox, and the one to run instead.",
+            kind: Kind::List(&REDIRECTS),
+            needs: Some((|a| !a.workspace.is_empty(), "Set a workspace first")),
+            read: |a| {
+                let rows: Vec<Vec<String>> = a
+                    .redirects
+                    .split([';', '\n'])
+                    .map(str::trim)
+                    .filter(|e| !e.is_empty())
+                    .map(|e| match e.split_once('=') {
+                        Some((c, p)) => vec![c.trim().to_string(), p.trim().to_string()],
+                        None => vec![e.to_string(), String::new()],
+                    })
+                    .collect();
+                encode_rows(&rows)
+            },
+            write: |a, v| {
+                let mut specs = Vec::new();
+                for (index, row) in decode_rows(v)?.into_iter().enumerate() {
+                    let spec = format!("{}={}", row[0].trim(), row[1].trim());
+                    tod_sandbox::config::CommandRedirect::parse(&spec).map_err(|error| format!("Replaced command {}: {error:#}", index + 1))?;
+                    specs.push(spec);
+                }
+                a.redirects = specs.join("; ");
                 Ok(())
             },
         }],

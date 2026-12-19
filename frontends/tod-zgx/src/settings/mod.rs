@@ -7,11 +7,14 @@
 //! and the workflow editor (`lifecycle_settings`).
 
 pub mod command_keys;
+mod databases;
 mod jobs;
+mod list_editor;
 mod locations;
 pub mod model;
 mod notifications;
 mod sandbox_account;
+mod secrets;
 mod tod_items;
 mod view;
 
@@ -100,24 +103,29 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         keywords("provider model effort claude codex sessions context budget", &[tod_items::AGENTS]),
         Rc::new(move || view::page_view(&m, tod_items::AGENTS)),
     );
+    let secrets = Rc::new(secrets::Secrets::new(cx, root.clone(), access.clone()));
     let m = tod.clone();
+    let s = secrets.clone();
     page(
         "Agents",
         "Accounts",
         "Every sign-in and key in one place. Secrets are kept in the system keychain, can be replaced or removed, and are never shown again.",
-        keywords("keychain secret token key linear github", &[tod_items::ACCOUNTS]),
+        keywords("keychain secret token key linear github claude codex openai", &[tod_items::ACCOUNTS]),
         Rc::new(move || {
             column()
                 .w_full()
                 .gap(14.)
+                .child(section("Work tracking and code"))
+                .child(card(secrets::rows(&s, &[&secrets::LINEAR, &secrets::GITHUB])))
+                .child(section("Agents in the cloud"))
                 .child(
-                    text("Adding, replacing and removing keys and tokens is not built in this app yet.")
-                        .id("accounts-not-built")
+                    text("Agents on this computer use their own sign-in.")
                         .w_full()
                         .text_wrap(true)
                         .text_size(theme::TEXT_SM)
                         .text_color(tok::TEXT_TERTIARY),
                 )
+                .child(card(secrets::rows(&s, &[&secrets::CLAUDE, &secrets::CODEX_SUBSCRIPTION, &secrets::CODEX_API])))
                 .child(view::page_view(&m, tod_items::ACCOUNTS))
                 .into()
         }),
@@ -145,6 +153,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
     }
 
     let account: Model<sandbox_account::Account> = Model::new(cx, root.clone(), access.clone());
+    let blaxel = secrets.clone();
     let m = tod.clone();
     page(
         "Workspaces",
@@ -156,7 +165,32 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
                 .w_full()
                 .gap(14.)
                 .child(view::page_view(&account, sandbox_account::SECTIONS))
+                .child(section("API key"))
+                .child(card(secrets::rows(&blaxel, &[&secrets::BLAXEL])))
                 .child(view::page_view(&m, tod_items::SANDBOX_IDLE))
+                .into()
+        }),
+    );
+
+    let databases: Model<databases::Databases> = Model::new(cx, root.clone(), access.clone());
+    page(
+        "Workspaces",
+        "Databases and services",
+        "What agents in the cloud can reach through this computer. Nothing here is stored in a sandbox.",
+        keywords("database postgres aws rds login", &[databases::SECTIONS]),
+        Rc::new(move || {
+            column()
+                .w_full()
+                .gap(14.)
+                .child(view::page_view(&databases, databases::SECTIONS))
+                .child(
+                    text("Services (Hatchet, Redis or a web API, read-only) are set up with tod-sandbox; this app does not edit them yet.")
+                        .id("services-not-built")
+                        .w_full()
+                        .text_wrap(true)
+                        .text_size(theme::TEXT_SM)
+                        .text_color(tok::TEXT_TERTIARY),
+                )
                 .into()
         }),
     );
@@ -259,8 +293,8 @@ fn changed_page(model: &Model<TodSettings>) -> View {
                 .into_iter()
                 .map(|item| {
                     let reset = model.clone();
-                    let now = (item.read)(&doc);
-                    let was = (item.read)(&default);
+                    let now = item.describe(&(item.read)(&doc));
+                    let was = item.describe(&(item.read)(&default));
                     setting_row(
                         item.name,
                         &format!("Now {}. Default {}.", shown_value(&now), shown_value(&was)),
@@ -504,6 +538,7 @@ impl CommandKeysUi {
 /// The window's smoke checks for Settings' data: every item reads and writes its own
 /// value, notification defaults are the doc's, and a shortcut in use names its owner.
 pub fn smoke_check() {
+    secrets_smoke();
     let defaults = TodSettings::default();
     for section in all_tod_sections() {
         for item in section.items {
@@ -517,4 +552,13 @@ pub fn smoke_check() {
     let key = Shortcut { key: 'j', primary: true, alt: true, shift: false };
     keys.assign("pin", key, Shortcut::follow()).expect("a free combination");
     assert!(keys.assign("pause", key, Shortcut::follow()).unwrap_err().contains("Pin task"));
+}
+
+/// Every secret the Accounts page offers has its own id, and a value with a space is refused before it is sent.
+fn secrets_smoke() {
+    let mut seen = std::collections::BTreeSet::new();
+    for spec in secrets::ALL {
+        assert!(seen.insert(spec.id), "{} is listed twice", spec.id);
+    }
+    assert!(secrets::check_value("a b").is_err());
 }

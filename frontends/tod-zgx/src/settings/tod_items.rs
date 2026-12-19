@@ -2,7 +2,7 @@
 //! items. Each reads and writes one field the existing app already has; nothing
 //! here invents a setting (`doc/redesign/settings.md`).
 
-use super::model::{Doc, Item, Kind, Section, on_off, parse_int};
+use super::model::{Doc, Field, Item, Kind, ListSpec, Section, decode_rows, encode_rows, on_off, parse_int};
 use std::path::{Path, PathBuf};
 use tod_store::{
     TodPaths, TodSettings,
@@ -360,7 +360,208 @@ const HOURS: &[(&str, &str)] = &[
     ("24", "24:00"),
 ];
 
+// ---- List settings ---------------------------------------------------------
+
+/// Each list's refusals are the store's own: `PrReadinessSettings::validate`,
+/// `RepoProfileSetting`'s repository rule, and the checks `Model` runs on the
+/// whole document before it saves.
+fn minutes(text: &str, what: &str, min: u64) -> Result<u64, String> {
+    parse_int(text, min, 100_000, "").map_err(|error| format!("{what}: {error}"))
+}
+
+fn optional(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+static BOT_FIELDS: &[Field] = &[
+    Field { id: "name", label: "Bot", placeholder: "greptile", choices: &[] },
+    Field { id: "score", label: "Lowest passing score", placeholder: "1 to 5", choices: &[] },
+    Field { id: "drafts", label: "Reviews drafts", placeholder: "", choices: &[("auto", "Find out"), ("yes", "Yes"), ("no", "No")] },
+    Field { id: "ask", label: "Ask for a review with", placeholder: "The bot’s own words; empty uses its default", choices: &[] },
+    Field { id: "wait", label: "Wait before asking (min)", placeholder: "10", choices: &[] },
+    Field { id: "every", label: "Ask again after (min)", placeholder: "30", choices: &[] },
+    Field { id: "asks", label: "Times to ask", placeholder: "3", choices: &[] },
+    Field { id: "silent", label: "If it never answers", placeholder: "", choices: &[("proceed", "Go on without it"), ("ask", "Ask me"), ("own_review", "Use tod’s own review")] },
+    Field { id: "exhausted", label: "Out of reviews when it says", placeholder: "A pattern (regular expression); empty for none", choices: &[] },
+];
+
+static BOTS: ListSpec = ListSpec {
+    noun: "review bot",
+    fields: BOT_FIELDS,
+    ordered: false,
+    summary: |v| format!("{}, passes at {}", if v[0].is_empty() { "New bot" } else { &v[0] }, v[1]),
+    blank: || vec!["".into(), "4".into(), "auto".into(), "".into(), "10".into(), "30".into(), "3".into(), "proceed".into(), "".into()],
+};
+
+fn read_bots(s: &S) -> String {
+    let rows: Vec<Vec<String>> = s
+        .pr_readiness
+        .bots
+        .iter()
+        .map(|b| {
+            vec![
+                b.name.clone(),
+                b.min_score.to_string(),
+                match b.reviews_drafts {
+                    None => "auto",
+                    Some(true) => "yes",
+                    Some(false) => "no",
+                }
+                .into(),
+                b.ask.clone().unwrap_or_default(),
+                b.rerun_after_minutes.to_string(),
+                b.ask_every_minutes.to_string(),
+                b.max_asks.to_string(),
+                match (b.fallback, b.on_silence) {
+                    (Some(_), _) => "own_review",
+                    (None, tod_store::settings::OnSilence::Ask) => "ask",
+                    (None, tod_store::settings::OnSilence::Proceed) => "proceed",
+                }
+                .into(),
+                b.exhausted_pattern.as_ref().map(|p| p.as_str().to_string()).unwrap_or_default(),
+            ]
+        })
+        .collect();
+    encode_rows(&rows)
+}
+
+fn write_bots(s: &mut S, value: &str) -> Result<(), String> {
+    use tod_store::settings::{BotFallback, ExhaustedPattern, OnSilence, PrReviewBotSettings};
+    let mut out: Vec<PrReviewBotSettings> = Vec::new();
+    for (index, v) in decode_rows(value)?.into_iter().enumerate() {
+        let n = index + 1;
+        let at = |what: &str| format!("Bot {n}, {what}");
+        let name = v[0].trim();
+        if name.is_empty() {
+            return Err(format!("Bot {n} has no name."));
+        }
+        if out.iter().any(|b| b.name.eq_ignore_ascii_case(name)) {
+            return Err(format!("\"{name}\" is listed twice."));
+        }
+        let score = parse_int(&v[1], 1, 5, "").map_err(|e| format!("{}: {e}", at("lowest passing score")))? as u8;
+        // The rest of an existing bot (what the list does not show) stays as it was.
+        let mut bot = s
+            .pr_readiness
+            .bots
+            .iter()
+            .find(|b| b.name.eq_ignore_ascii_case(name))
+            .cloned()
+            .unwrap_or_else(|| PrReviewBotSettings::new(name, score, 10));
+        bot.name = name.to_string();
+        bot.min_score = score;
+        bot.reviews_drafts = match v[2].as_str() {
+            "yes" => Some(true),
+            "no" => Some(false),
+            _ => None,
+        };
+        bot.ask = optional(&v[3]);
+        bot.rerun_after_minutes = minutes(&v[4], &at("wait before asking"), 0)?;
+        bot.ask_every_minutes = minutes(&v[5], &at("ask again after"), 1)?;
+        bot.max_asks = minutes(&v[6], &at("times to ask"), 1)? as u32;
+        match v[7].as_str() {
+            "own_review" => bot.fallback = Some(BotFallback::OwnReview),
+            "ask" => {
+                bot.fallback = None;
+                bot.on_silence = OnSilence::Ask;
+            }
+            _ => {
+                bot.fallback = None;
+                bot.on_silence = OnSilence::Proceed;
+            }
+        }
+        if bot.fallback.is_none() {
+            bot.silent_after_minutes = None;
+        }
+        bot.exhausted_pattern = match optional(&v[8]) {
+            Some(pattern) => Some(ExhaustedPattern::new(&pattern).map_err(|e| format!("{}: {e:#}", at("out of reviews")))?),
+            None => None,
+        };
+        out.push(bot);
+    }
+    s.pr_readiness.bots = out;
+    Ok(())
+}
+
+static FIX_FIELDS: &[Field] = &[
+    Field { id: "check", label: "Check", placeholder: "As GitHub names it", choices: &[] },
+    Field { id: "fix", label: "Command", placeholder: "cargo fmt --all", choices: &[] },
+];
+
+static CHECK_FIXES: ListSpec = ListSpec {
+    noun: "fix",
+    fields: FIX_FIELDS,
+    ordered: false,
+    summary: |v| format!("{}: {}", if v[0].is_empty() { "New check" } else { &v[0] }, v[1]),
+    blank: || vec!["".into(), "".into()],
+};
+
+fn write_check_fixes(s: &mut S, value: &str) -> Result<(), String> {
+    let mut out: Vec<tod_store::settings::CiCheckFix> = Vec::new();
+    for (index, v) in decode_rows(value)?.into_iter().enumerate() {
+        let (check, fix) = (v[0].trim(), v[1].trim());
+        if check.is_empty() || fix.is_empty() {
+            return Err(format!("Fix {} needs both a check and a command.", index + 1));
+        }
+        if out.iter().any(|f| f.check == check) {
+            return Err(format!("\"{check}\" already has a command."));
+        }
+        out.push(tod_store::settings::CiCheckFix { check: check.to_string(), fix: fix.to_string() });
+    }
+    s.pr_readiness.check_fixes = out;
+    Ok(())
+}
+
+static PROFILE_FIELDS: &[Field] = &[
+    Field { id: "repo", label: "Repository", placeholder: "owner/repo, owner/* or *", choices: &[] },
+    Field {
+        id: "profile",
+        label: "Released by",
+        placeholder: "",
+        choices: &[("release", "A GitHub release"), ("merge", "The merge"), ("deploy", "A production deploy")],
+    },
+];
+
+static REPO_PROFILES: ListSpec = ListSpec {
+    noun: "repository",
+    fields: PROFILE_FIELDS,
+    // The first entry that matches a repository applies.
+    ordered: true,
+    summary: |v| format!("{}: {}", if v[0].is_empty() { "New repository" } else { &v[0] }, v[1]),
+    blank: || vec!["".into(), "release".into()],
+};
+
+fn write_repo_profiles(s: &mut S, value: &str) -> Result<(), String> {
+    // The store's own parser decides what a repository pattern and a profile are.
+    let text = decode_rows(value)?
+        .into_iter()
+        .map(|v| {
+            if v[0].trim().is_empty() {
+                return Err("A repository needs a name.".to_string());
+            }
+            Ok(format!("{}={}", v[0].trim(), v[1]))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .join(", ");
+    s.lifecycle.repo_profiles = tod_store::settings::RepoProfileSetting::parse_list(&text)?;
+    Ok(())
+}
+
 pub static PULL_REQUESTS: &[Section<S>] = &[
+    Section {
+        title: "Review bots",
+        note: "A pull request waits for each of these.",
+        advanced: false,
+        items: &[Item {
+            id: "review_bots",
+            name: "Review bots",
+            hint: "Who must review, and what to do if they stay silent.",
+            kind: Kind::List(&BOTS),
+            needs: None,
+            read: read_bots,
+            write: write_bots,
+        }],
+    },
     Section {
         title: "Limits",
         note: "",
@@ -375,18 +576,61 @@ pub static PULL_REQUESTS: &[Section<S>] = &[
         title: "CI checks",
         note: "",
         advanced: false,
-        items: &[Item {
-            id: "skip_quick_fix",
-            name: "Skip the quick fix for",
-            hint: "Checks that go straight to a full fix, as GitHub names them, separated by commas.",
-            kind: Kind::Text { placeholder: "None" },
-            needs: None,
-            read: |s| s.pr_readiness.skip_quick_fix.join(", "),
-            write: |s, v| {
-                s.pr_readiness.skip_quick_fix =
-                    v.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_string).collect();
-                Ok(())
+        items: &[
+            Item {
+                id: "check_fixes",
+                name: "Commands that fix a check",
+                hint: "tod runs the command and commits the result, with no agent.",
+                kind: Kind::List(&CHECK_FIXES),
+                needs: None,
+                read: |s| {
+                    encode_rows(&s.pr_readiness.check_fixes.iter().map(|f| vec![f.check.clone(), f.fix.clone()]).collect::<Vec<_>>())
+                },
+                write: write_check_fixes,
             },
+            Item {
+                id: "skip_quick_fix",
+                name: "Skip the quick fix for",
+                hint: "Checks that go straight to a full fix, as GitHub names them, separated by commas.",
+                kind: Kind::Text { placeholder: "None" },
+                needs: None,
+                read: |s| s.pr_readiness.skip_quick_fix.join(", "),
+                write: |s, v| {
+                    s.pr_readiness.skip_quick_fix =
+                        v.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_string).collect();
+                    Ok(())
+                },
+            },
+        ],
+    },
+    Section {
+        title: "Shipping",
+        note: "",
+        advanced: false,
+        items: &[Item {
+            id: "repo_profiles",
+            name: "How repositories ship",
+            hint: "When a merged change counts as released. The first match applies; others wait for a GitHub release.",
+            kind: Kind::List(&REPO_PROFILES),
+            needs: None,
+            read: |s| {
+                use tod_store::settings::RepoProfile;
+                encode_rows(
+                    &s.lifecycle
+                        .repo_profiles
+                        .iter()
+                        .map(|p| {
+                            let profile = match p.profile {
+                                RepoProfile::Release => "release",
+                                RepoProfile::Merge => "merge",
+                                RepoProfile::Deploy => "deploy",
+                            };
+                            vec![p.repo.clone(), profile.to_string()]
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            },
+            write: write_repo_profiles,
         }],
     },
     Section {

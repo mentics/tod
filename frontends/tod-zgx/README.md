@@ -232,14 +232,14 @@ restyles every view at once. The lifecycle graph's arrows are drawn on a canvas 
 read the theme when drawn.
 
 **More Settings pages** (`src/settings/`, with a data root): General, Notifications,
-Agents, Accounts (only the storage switch), Locations, Cloud sandboxes, Reviews and
+Agents, Accounts, Locations, Databases and services, Cloud sandboxes, Reviews and
 requests, Pull requests, Workflows (an entry point: the editor calls
 `settings::provide_workflows_editor`), Data and privacy, and Changed from default
 (each with a button that puts its default back). Pages are lists of items
 (`settings::model::Item`) over `tod.yml` (`tod_store::TodSettings`) or, for Cloud
 sandboxes' workspace and image, `sandboxes.toml`. Each change saves at once off the
 UI thread; a bad value is refused beside the field and the saved one stays; folded
-**Advanced** sections say how many were changed. **Locations** is a manager: list,
+**Advanced** sections say how many were changed. **Secret fields** (`settings/secrets.rs`: Linear, GitHub, Claude subscription, Codex subscription and API key on Accounts; Blaxel on Cloud sandboxes) show whether a key is set and where (system keychain, encrypted file, or the environment) and never the value: Add/Replace takes it through a masked field, Remove asks first, and everything goes through `tod_store::credentials::CredentialStore` off the UI thread, with errors under the field (a Codex change is also sent to the existing sandboxes, as the old app did). **List editors** (`settings/list_editor.rs`, an item of `Kind::List`: the entries are the item's value as JSON, so the model saves, refuses and resets them like any item) cover review bots (`pr_readiness.bots`, every field the old app's text list lacked), commands that fix a check, how repositories ship (ordered), replaced commands (`sandboxes.toml`) and databases (`[[database]]` in `sandboxes.toml`, checked by `Database::validate`); entries fold to a line, **Save list** writes them all and the store's refusal shows under the list. Not built: per-owner GitHub tokens (the old app has one token; routes live on the orchestrator), Cloudflare Access sites, and database Services. **Locations** is a manager: list,
 add, edit and delete `FilesPlace`s, picking a running container or a sandbox, with
 what a change touches (tasks that picked it, worktrees and sandboxes to remove) shown
 and confirmed first; a location with uncommitted work refuses with its reason
@@ -346,8 +346,10 @@ store is opened with no lock, as a client whose every write is refused), the
 title bar says **Read-only**, and every write path (answers, the Shepherd,
 settings, saved views and collections, tags, links, locations, chats with an
 agent) is refused with a message instead of attempted. Views and appearance are
-kept for the session only, and the window does not follow later changes to the
-data on disk. It never migrates: a root whose schema is older than this build's (or that lacks a table the build reads) is refused at launch with "This data root is at schema N; this build reads M. Open it once without --read-only (or restart tod-agentd) to upgrade it." (`tod_store::fleet::schema::check_readable_as_is`). `--smoke-test` checks the refusals (`live::read_only_smoke_check`).
+kept for the session only. With no daemon there are no change notices, so the window
+watches `tod.db` and `tod.db-wal` (`live::watch_files`: looks at their modified time and
+size every 400 ms, one message once a burst has settled) and reloads through the same
+refresh path as the live mode; it only looks and never writes. It never migrates: a root whose schema is older than this build's (or that lacks a table the build reads) is refused at launch with "This data root is at schema N; this build reads M. Open it once without --read-only (or restart tod-agentd) to upgrade it." (`tod_store::fleet::schema::check_readable_as_is`). `--smoke-test` checks the refusals (`live::read_only_smoke_check`).
 
 ### Linear tickets
 

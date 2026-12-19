@@ -40,6 +40,8 @@ Every setting the redesign needs, from the [existing app](../../crates/tod-store
 
 **Open** — Giving a shortcut to any palette command, from the palette. (Settings lists commands that have no key and records one for each; the palette does not run it yet.)
 
+**Built** — Secret fields (Linear, GitHub, Claude and Codex subscriptions, Codex API key, Blaxel) go through the credential store, masked, never read back; Remove asks first. List editors (Review bots, Commands that fix a check, How repositories ship, Replaced commands, Databases) fold each entry to a line, open it in place and save the whole list, showing the store's refusal under it. **Not built:** a GitHub token for each repository or owner (one token for all repositories; the per-repository routes belong to the orchestrator), Sites behind Cloudflare Access, Services, Environment presets; recording a secret change in Activity. A read-only window follows changes made to the data root by watching its database files.
+
 ## Controls
 
 | Control | For | Keys |
