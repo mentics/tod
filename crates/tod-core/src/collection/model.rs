@@ -29,6 +29,33 @@ pub struct Item {
     /// When it happened, in milliseconds since the epoch: an Activity entry's
     /// time (`activity`). `0` for an item that has no time of its own.
     pub at: i64,
+    /// What an agent session item (`sessions`) knows beyond the common fields.
+    pub session: Option<Arc<Session>>,
+}
+
+/// The fields only a running agent session has (`collection::sessions`): its
+/// model and the task it works on. Its start is the item's `at`, its cost the
+/// item's `cost`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Session {
+    pub model: String,
+    /// The task's id and name; the id opens it.
+    pub task: Arc<str>,
+    pub task_name: String,
+}
+
+/// `12m`, `1h 05m`, `3d 2h`: how long something has run, from `since` to `now` (ms).
+pub fn running_text(since: i64, now: i64) -> String {
+    if since <= 0 || now < since {
+        return String::new();
+    }
+    let minutes = (now - since) / 60_000;
+    match minutes {
+        0 => "under 1m".into(),
+        1..=59 => format!("{minutes}m"),
+        60..=1439 => format!("{}h {:02}m", minutes / 60, minutes % 60),
+        _ => format!("{}d {}h", minutes / 1440, (minutes % 1440) / 60),
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -78,7 +105,7 @@ pub fn when_text(at: i64) -> String {
 /// The kinds of the Activity entries (`activity`). They are opt-in: a
 /// collection lists them only when one of its Item type criteria names one,
 /// so the thousands of entries never crowd "All items" or a task query.
-pub const ACTIVITY_KINDS: [&str; 3] = ["Edit", "Event", "Session"];
+pub const ACTIVITY_KINDS: [&str; 4] = ["Edit", "Event", "Session", "Agent session"];
 
 /// What a lifecycle phase is called wherever it is shown: a row's Phase
 /// column, the inspector, the lifecycle panel. The raw id (`pr_draft`) is
@@ -112,16 +139,25 @@ pub enum Column {
     Cost,
     Tags,
     When,
+    /// An agent session's model.
+    Model,
+    /// How long an agent session has been running.
+    Running,
+    /// The task an agent session works on.
+    Task,
 }
 
 impl Column {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::Kind,
         Self::Status,
         Self::Phase,
         Self::Cost,
         Self::Tags,
         Self::When,
+        Self::Model,
+        Self::Running,
+        Self::Task,
     ];
     /// Type and status are icons in the row's icon area, never also columns
     /// (CON-VISUAL-02), so they are not shown unless a config asks.
@@ -136,6 +172,9 @@ impl Column {
             Self::Cost => 65.,
             Self::Tags => 95.,
             Self::When => 120.,
+            Self::Model => 130.,
+            Self::Running => 90.,
+            Self::Task => 220.,
         }
     }
 
@@ -150,6 +189,9 @@ impl Column {
             Self::Cost => "agent-cost",
             Self::Tags => "tags",
             Self::When => "when",
+            Self::Model => "model",
+            Self::Running => "running-time",
+            Self::Task => "task",
         }
     }
 
@@ -161,6 +203,9 @@ impl Column {
             Self::Cost => Field::Cost.label(),
             Self::Tags => "Tags",
             Self::When => "When",
+            Self::Model => "Model",
+            Self::Running => "Running",
+            Self::Task => "Task",
         }
     }
 
@@ -175,6 +220,12 @@ impl Column {
             Self::Cost => cost_text(item.cost, item.unpriced),
             Self::Tags => item.tags.join(", "),
             Self::When => when_text(item.at),
+            Self::Model => item.session.as_ref().map(|s| s.model.clone()).unwrap_or_default(),
+            Self::Running => match &item.session {
+                Some(_) => running_text(item.at, now_ms()),
+                None => String::new(),
+            },
+            Self::Task => item.session.as_ref().map(|s| s.task_name.clone()).unwrap_or_default(),
         }
     }
 
@@ -949,6 +1000,7 @@ mod tests {
             tags: Arc::from(["Design".to_string()]),
             cost: None,
             unpriced: 0,
+            session: None,
             at: 0,
             parent: None,
             detail: None,
@@ -995,6 +1047,7 @@ mod tests {
             tags: Arc::from(["User".to_string()]),
             cost: None,
             unpriced: 0,
+            session: None,
             at,
             parent: None,
             detail: None,
@@ -1065,6 +1118,7 @@ mod tests {
             tags: Arc::from([]),
             cost: None,
             unpriced: 0,
+            session: None,
             at: 0,
             parent: None,
             detail: None,
@@ -1106,6 +1160,7 @@ mod tests {
             tags: tags.iter().map(|tag| tag.to_string()).collect::<Vec<_>>().into(),
             cost: None,
             unpriced: 0,
+            session: None,
             at: 0,
             parent: None,
             detail: None,
@@ -1132,6 +1187,10 @@ mod tests {
 
 /// An item's cost cell: whole dollars, `$4 + 37 unpriced` when some turns have
 /// no known price, `37 unpriced turns` when all do, blank when nothing was recorded.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 pub fn cost_text(cost: Option<u32>, unpriced: u32) -> String {
     match (cost, unpriced) {
         (None, 0) => String::new(),

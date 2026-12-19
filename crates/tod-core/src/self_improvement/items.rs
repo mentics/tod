@@ -135,6 +135,7 @@ fn item(id: String, name: String, kind: &'static str, status: &'static str, pare
         tags: Arc::from([]),
         cost: None,
         unpriced: 0,
+        session: None,
         at: 0,
         parent: parent.map(Into::into),
         detail: (!detail.is_empty()).then(|| detail.into()),

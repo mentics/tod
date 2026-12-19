@@ -242,8 +242,7 @@
           "Group": "Status"
         }
       ]
-    }
-  ,
+    },
     {
       "id": "activity",
       "name": "Activity",
@@ -266,6 +265,33 @@
           "Sort": {
             "field": "When",
             "descending": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "running-sessions",
+      "name": "Agent sessions running",
+      "chips": [
+        {
+          "Filter": {
+            "field": "Kind",
+            "operator": "Is",
+            "value": "Agent session"
+          }
+        },
+        {
+          "Show": [
+            "Model",
+            "Cost",
+            "Running",
+            "Task"
+          ]
+        },
+        {
+          "Sort": {
+            "field": "When",
+            "descending": false
           }
         }
       ]

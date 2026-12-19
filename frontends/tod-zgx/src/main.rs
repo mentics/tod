@@ -2102,8 +2102,8 @@ fn mount(
         let guard = shell.clone();
         panels.set_guard(Rc::new(move |slots, then| guard.guarded(slots, Rc::new(move |_| then()))));
         {
-            let (unsaved, save, discard, new, open, selection, active) =
-                (panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone());
+            let (unsaved, save, discard, new, open, selection, active, unsaved_chips) =
+                (panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone());
             shell.set_collection_ops(shell::view::CollectionOps {
                 unsaved: Rc::new(move |slot, closing| unsaved.shows_unsaved(slot, closing)),
                 save: Rc::new(move |slot, name| save.save_unsaved(slot, name)),
@@ -2111,6 +2111,7 @@ fn mount(
                 new_collection: Rc::new(move |slot| new.new_collection(slot)),
                 open_collection: Rc::new(move |slot, id| open.open_collection(slot, id)),
                 from_selection: Rc::new(move |slot| selection.create_from_selection(slot)),
+                open_unsaved: Rc::new(move |slot, chips| unsaved_chips.open_unsaved(slot, chips)),
                 active: Rc::new(move || active.active_slot()),
             });
         }

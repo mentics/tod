@@ -103,6 +103,14 @@ pub struct PaletteOffer {
     pub pages: Vec<(&'static str, &'static str)>,
 }
 
+/// What a status-bar count opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CountTarget {
+    Panel(Panel),
+    /// A collection that is not saved on this data root: shown `<unsaved>`.
+    Chips(Vec<tod_core::collection::model::Chip>),
+}
+
 /// What the shell asks the collection panels, for the collection commands and
 /// for the question before an `<unsaved>` collection is closed.
 #[derive(Clone)]
@@ -117,6 +125,8 @@ pub struct CollectionOps {
     pub new_collection: Rc<dyn Fn(SlotId)>,
     pub open_collection: Rc<dyn Fn(SlotId, &str)>,
     pub from_selection: Rc<dyn Fn(SlotId)>,
+    /// Show a new `<unsaved>` collection with these chips in `slot`.
+    pub open_unsaved: Rc<dyn Fn(SlotId, Vec<tod_core::collection::model::Chip>)>,
     /// The collection panel commands act on when the focus is elsewhere.
     pub active: Rc<dyn Fn() -> Option<SlotId>>,
 }
@@ -209,7 +219,7 @@ pub struct Shell {
     key_hook: Rc<std::cell::RefCell<Option<Rc<dyn Fn(&Key, Modifiers) -> bool>>>>,
     pub(super) settings_list_node: Rc<std::cell::RefCell<Option<zgx::compose::NodeHandle>>>,
     /// The status bar's counts, each with the panel it opens. Read reactively.
-    status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, Panel)>>>>>,
+    status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, CountTarget)>>>>>,
     /// The notices the status bar counts and lists.
     notices: Rc<std::cell::RefCell<Option<NoticesHook>>>,
     /// The saved collections a source can be, as (id, name).
@@ -498,6 +508,50 @@ impl Shell {
                 });
             }
         }
+    }
+
+    /// What a status-bar count opens (REQ-STATUS-01). A panel the view already
+    /// shows is focused. Otherwise the panel opens in another slot (the next
+    /// empty one, else a new one to the right) and the slot that had focus is
+    /// left as it was: one undo step. A collection that is not saved opens
+    /// `<unsaved>`, as Create from selection does.
+    pub fn open_count(&self, target: &CountTarget) {
+        match target {
+            CountTarget::Panel(panel) => self.open_panel_beside(panel),
+            CountTarget::Chips(chips) => {
+                let ops = self.collection_ops.borrow().clone();
+                let Some(ops) = ops else {
+                    self.state.update(|s| s.error = "This window has no collections to open.".into());
+                    return;
+                };
+                let Some(slot) = self.slot_beside(self.layout().focus()) else { return };
+                (ops.open_unsaved)(slot, chips.clone());
+            }
+        }
+    }
+
+    /// Focus `panel` where it is shown, else open it beside the focused slot.
+    pub fn open_panel_beside(&self, panel: &Panel) {
+        let layout = self.layout();
+        if let Some(slot) = slot_of(&layout, panel) {
+            self.focus(slot);
+            return;
+        }
+        let panel = panel.clone();
+        self.change(move |layout| {
+            let source = layout.focus();
+            let order: Vec<SlotId> = layout.slots().collect();
+            let start = order.iter().position(|slot| *slot == source).unwrap_or(0);
+            let empty = (1..=order.len())
+                .map(|step| order[(start + step) % order.len()])
+                .find(|slot| *slot != source && layout.panel(*slot).is_none());
+            let slot = match empty {
+                Some(slot) => slot,
+                None => layout.split(Axis::Horizontal),
+            };
+            layout.set_focus(slot);
+            layout.set_panel(slot, Some(panel))
+        });
     }
 
     /// Enter on the item selected in `slot`: focus the inspector that shows it,
@@ -1502,7 +1556,7 @@ impl Shell {
         *self.notices.borrow_mut() = Some(hook);
     }
 
-    pub fn set_status(&self, counts: Rc<dyn Fn() -> Vec<(String, Panel)>>) {
+    pub fn set_status(&self, counts: Rc<dyn Fn() -> Vec<(String, CountTarget)>>) {
         *self.status.borrow_mut() = Some(counts);
     }
 
@@ -1768,7 +1822,7 @@ impl Shell {
         switch(move || (counts(), unread.as_ref().map(|unread| unread())), move |(counts, unread), _| {
             // Counts are plain links (`visual-language.md`): no fill, underlined on hover.
             let mut bar = row().id("status-bar").w_full().h(24.).px(10.).gap(14.).items_center();
-            for (index, (label, panel)) in counts.into_iter().enumerate() {
+            for (index, (label, target)) in counts.into_iter().enumerate() {
                 let open = shell.clone();
                 bar = bar.child(
                     button()
@@ -1781,7 +1835,7 @@ impl Shell {
                         .hover(|style| style.bg(rgba(0)).text_underline(true))
                         .reactive_style(|| Styles::new().text_color(rgba(theme::theme().accent)))
                         .child(text(label).text_size(theme::TEXT_SM))
-                        .on_click(move || open.reveal(&panel)),
+                        .on_click(move || open.open_count(&target)),
                 );
             }
             if let Some(unread) = unread {
