@@ -216,8 +216,9 @@ beside the one the finding is about, with Spec and Lifecycle and the finding as
 its details (`tod_core::self_improvement::detail::create_task`, no model); the
 link is kept (`tod_store::improvement_local`, `improvement_tasks`) and the
 finding lists the tasks made from it. A lesson's conversation link reopens its
-session and scrolls the transcript to the message it was captured at
-(`tod.chat.focus`, answered in `chat/ds/transcript.luau`). Agent cost never adds
+session, scrolls the transcript to the message it was captured at and marks
+it for three seconds (`tod.chat.focus`, answered in `chat/ds/transcript.luau`;
+`--smoke-test` checks the scroll, `chat_focus_smoke_test`). Agent cost never adds
 a turn with no known price to the total: it counts them and shows their tokens by
 model.
 
@@ -514,9 +515,12 @@ Run the native smoke test with `cargo run --locked -- --smoke-test`; it prints
 "Native ZGX palette and collection checks passed". Its writes never reach a store:
 the saved collections' writer, the inspector's tags and links, and the improvement,
 draft and Shepherd ops are in-memory recorders ([smoke_support.rs](src/smoke_support.rs)).
-To check a data root's catalog search and navigation instead, make a seeded one with
+The checks that need a data root (Settings' provider order list and journey milestone
+tags, and giving a palette command a key with Shift+Enter, then running it by that key) run in the
+same command: when it ends, it seeds a second scratch root (`--seed-smoke-root`) and runs
+`--smoke-test --data-root <it> --read-only` in a new process, removing the root afterwards. To check a data root's catalog search and navigation instead, make a seeded one with
 `tod-zgx --seed-smoke-root <new empty dir>` and run
-`tod-zgx --smoke-test --data-root <dir> --read-only` (prints "Native ZGX live palette checks passed"). The [design doc](../../doc/ui/command-palette.md)
+`tod-zgx --smoke-test --data-root <dir> --read-only` (prints "Native ZGX live palette checks passed"; a root made this way also holds a long conversation on Child task A and a lesson captured at its message 31, to try the conversation link by hand in a window that is not read-only). The [design doc](../../doc/ui/command-palette.md)
 defines the agreed interaction.
 
 ## ZGX inspection socket

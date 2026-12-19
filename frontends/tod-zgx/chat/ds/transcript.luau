@@ -1374,6 +1374,9 @@ local function Transcript(props: Props): Node
 	-- foot reporting when it showed; a virtualized row going out of view
 	-- didn't always say so, and the way back never appeared.)
 	local at_end = ui.state(`transcript_at_end{kept}`, true)
+	-- The message `tod.chat.focus` brought into view, marked for a few
+	-- seconds so the eye finds it (its id; empty when none).
+	local marked = ui.state(`transcript_marked{kept}`, "")
 	-- A find's: each text's marks, and its current match brought into view
 	-- (its message scrolled to, if it's away; then the block holding it).
 	local find_for: ((key: string) -> any)? = nil
@@ -1733,7 +1736,17 @@ local function Transcript(props: Props): Node
 				local el = list:peek()
 				local n = messages:len()
 				if el and n > 0 and el.height and el.height > 0 then
-					el:scroll_to_row(math.clamp(ask.row, 1, n), { align = "center" })
+					local at = math.clamp(ask.row, 1, n)
+					el:scroll_to_row(at, { align = "center" })
+					local target = messages:at(at)
+					if target then
+						marked:set(target.id)
+						ui.after(3000, function()
+							if marked:peek() == target.id then
+								marked:set("")
+							end
+						end)
+					end
 					wanted:set(nil)
 				elseif tries > 0 then
 					ui.after(100, function()
@@ -2382,6 +2395,7 @@ local function Transcript(props: Props): Node
 			min_h = need,
 			ui.column {
 				ref = inner,
+				id = `message-{m.id}`,
 				-- A prompt's own height (its words, and the room above it, not
 				-- the runway it may hold): what its reply's runway leaves it.
 				-- Last, or its reply under it: a prompt sent alone (its reply
@@ -2396,6 +2410,11 @@ local function Transcript(props: Props): Node
 				w_full = true,
 				max_w = measure,
 				min_w = 0,
+				-- The message a lesson's link led to (`tod.chat.focus`), marked.
+				rounded = "$radius.md",
+				bg = function()
+					return if marked:get() == m.id then "$zeron.selected.flat.bg" else "#00000000"
+				end,
 				-- Anywhere on a message shows its lane (Zeron's entry hover).
 				on_hover = if m.role == "switch"
 					then nil

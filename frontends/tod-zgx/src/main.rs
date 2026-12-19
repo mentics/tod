@@ -2704,8 +2704,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if socket {
         zgx_script::inspect::prepare();
     }
-    let chat_state = chat_state.unwrap_or_else(|| {
-        data_root.as_ref().map_or_else(|| path.with_extension("chats"), |root| root.join("zgx-chats"))
+    let chat_state = chat_state.unwrap_or_else(|| match (&data_root, &scratch) {
+        (Some(root), _) => root.join("zgx-chats"),
+        // The smoke test's conversations are part of its scratch data.
+        (None, Some(scratch)) => scratch.path().join("zgx-chats"),
+        (None, None) => path.with_extension("chats"),
     });
     let views_path = data_root
         .as_ref()
@@ -2794,6 +2797,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }))
                     .is_ok();
+                    #[cfg(feature = "live")]
+                    if passed && demo {
+                        passed = chat_focus_smoke_test(&ui, &app, &view).await;
+                    }
                     if passed {
                         passed = second_window_smoke_test(&env, &ui, &app, &view).await;
                     }
@@ -2859,6 +2866,47 @@ impl Drop for RemoveOnDrop {
 #[cfg(feature = "live")]
 fn scopeguard_remove(dir: PathBuf) -> RemoveOnDrop {
     RemoveOnDrop(dir)
+}
+
+/// A lesson's conversation link (`open_chat_at` with a message): the chat opens
+/// that conversation and its transcript scrolls to the named message
+/// (`tod.chat.focus`, answered in `chat/ds/transcript.luau`), which is mounted
+/// and on screen while the first message is not.
+#[cfg(feature = "live")]
+async fn chat_focus_smoke_test(ui: &zgx::widgets::WeakUi, app: &App, view: &ViewHandle) -> bool {
+    const KEY_TURNS: usize = 60;
+    const WANTED: i64 = 45;
+    // (The demo workspace has no records for `open_chat_at` to find, so this
+    // opens the chat as it does, with the same context, on an archived
+    // session as the store's arrive: no agent is started.)
+    let item = "smoke-conversation".to_string();
+    let session = chat::Slot::archived_session_for_smoke(KEY_TURNS);
+    let context = chat::Context { key: item.clone(), title: "A conversation".into(), session: Some(chat::Slot::session_id(&session)), focus_turn: Some(WANTED), ..Default::default() };
+    app.chat.open(context, vec![session]);
+    let message = |n: i64| format!("message-turn-{n}");
+    let shown = |ui: &mut zgx::widgets::Ui, n: i64| {
+        ui.prepare_frame();
+        view.find(&message(n)).is_some_and(|node| ui.scene.borrow().visible_bounds(node).is_some_and(|bounds| bounds.height > 0.))
+    };
+    let mut waited = 0;
+    loop {
+        zgx::timer::sleep(Duration::from_millis(100)).await;
+        waited += 1;
+        let Some(mut ui) = ui.upgrade() else { return false };
+        if shown(&mut ui, WANTED) || waited >= 50 {
+            break;
+        }
+    }
+    let Some(mut ui) = ui.upgrade() else { return false };
+    let on_screen = shown(&mut ui, WANTED);
+    let first_on_screen = shown(&mut ui, 1);
+    if !on_screen || first_on_screen {
+        let present: Vec<i64> = (1..=KEY_TURNS as i64).filter(|n| view.find(&message(*n)).is_some()).collect();
+        eprintln!("mounted messages: {present:?}; chat open: {}", app.chat.visible_signal().with_untracked(|v| *v));
+        eprintln!("The transcript did not scroll to message {WANTED}: it is {}on screen and message 1 is {}.", if on_screen { "" } else { "not " }, if first_on_screen { "on screen" } else { "not" });
+        return false;
+    }
+    true
 }
 
 /// A second window, opened as the user would (Layout › New Window), shows the
