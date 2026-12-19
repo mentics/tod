@@ -1,0 +1,33 @@
+# Status bar
+
+The status bar runs along the bottom of every window. It holds counts of what needs attention, the notices list, and open incidents. It is shell chrome, not a panel, and every window on a data root shows the same counts.
+
+## REQ-STATUS-01 · Counts are links
+
+A count ("3 tasks need you", "2 agents working", "3 being shepherded") opens what is behind it. A count is never only a number: clicking it, or choosing it from the palette, shows the items it counted.
+
+| Count | Opens |
+|---|---|
+| Tasks that need you | The Resolve blockers panel ([supervision](supervision.md)) |
+| Tasks being shepherded | The Shepherding panel ([supervision](supervision.md)) |
+| Agents working | A collection of the running agent sessions (REQ-STATUS-02) |
+
+**Where it opens.** A panel that the view already shows is focused. Otherwise the panel or collection opens in another slot, the next empty one, else a new one to the right, and the slot that had focus is left as it was. This is the same rule as **Create from selection** and the inspector's **Show all** ([collection panel](collection-panel.md)). A collection opened this way is `<unsaved>` until the user saves it. There are no modals or separate windows for it.
+
+## REQ-STATUS-02 · Agents working
+
+The agents count opens a collection whose items are agent sessions now running. Each row shows the agent's model, the session, its cost so far and how long it has been running, and the task it is working on. The inspector follows the selected session. From a row the user can open the session's conversation or the task.
+
+The collection is ordinary data and configuration: its query ("sessions that are running") ships as a default saved collection, so the user can change its columns, sort it, or save a variant like any other.
+
+**Acceptance** — With two agents running, click "2 agents working". A collection opens beside the focused slot listing both sessions with model, cost and running time. Select one: the inspector shows the session, and Enter on its task opens the task.
+
+**Open** — Agent sessions are not yet items a collection can list. Making them items (with model, cost, running time and task as fields) is the work this needs.
+
+## Notices
+
+Every notification event of a kind that is not Off is also a **notice** listed at the right of the status bar, with an unread count ([settings](settings.md#notifications)). A row opens its task in an inspector and marks it read; **Mark all read** clears the count; a notice whose matter is settled turns grey and says "(settled)".
+
+## Incidents
+
+Open incidents (`doc/lifecycle/incidents.md`) are listed in the status bar, each naming its signature and the tasks it parked.

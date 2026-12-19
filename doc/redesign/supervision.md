@@ -121,4 +121,4 @@ An answer reaches the agent as soon as it is given, so it cannot be undone. **Co
 
 An inspector or conversation can [follow](../ui/shell-redesign.md#req-follow-01--choose-what-a-panel-follows) either panel.
 
-The status bar's counts ("3 tasks need you", "3 being shepherded") open the two panels.
+The status bar's counts open the two panels ([status bar](status-bar.md)).

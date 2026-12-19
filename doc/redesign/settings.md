@@ -21,7 +21,7 @@ Every setting the redesign needs, from the [existing app](../../crates/tod-store
 - Each kind of event is off, shown in tod, or sent to the desktop.
 - A notification names the task and what is wanted. Clicking it opens that item.
 - One event sends one notification. It clears by itself when the matter is settled anywhere.
-- Turning a kind off never hides the work: it still counts in the status bar and the attention queue.
+- Turning a kind off never hides the work: it still counts in the [status bar](status-bar.md).
 
 **Acceptance** — With tod behind another app, a decision arrives on the desktop. Click it and answer. Ten tasks held up by one outage send one notification.
 

@@ -20,7 +20,18 @@ A **requirement** describes an outcome to deliver or demonstrate. A **constraint
 
 **Acceptance** — Apply **Keyboard-first** to **Query bar**. Its inspector shows the keyboard constraint, the originating tag, the product item's direct requirements, and links to any evidence. When one obligation reaches the item through multiple paths, the inspector shows it once with each source available.
 
-**Open** — When a work item implements a product item, should it receive linked obligations automatically, or should the user choose which ones apply to that change? Start by showing the product obligations in the work item and making any effect on its gates explicit.
+## REQ-PRODUCT-02 · Choose what a task implements
+
+A work item that implements a product item receives none of its obligations automatically: a task implements a change to the product, not all of it. The user chooses which obligations the task takes, and the choice leads with what is new or changed.
+
+- Each product obligation keeps its revisions (REQ-SPEC-01), and a passing verdict records the revision it checked. So for each obligation the product item knows whether it is **not implemented** (no passing verdict at any revision), **changed** (its current revision is newer than the last one verified) or **current**.
+- The picker on the task groups the product's obligations that way. Changed ones show the difference since the verified revision, and current ones are collapsed but can still be chosen for deliberate rework.
+- **Take the change set** chooses every not-implemented and changed obligation at once; the user then removes what this task will not cover.
+- A chosen obligation is linked by id, not copied, as a tag carries one. The task's gates count it, and its verdicts reach the product item.
+- The product item lists the not-implemented and changed obligations that no open task has chosen, so none is lost.
+- The link records which revision of each obligation the task implemented, which is the version REQ-PRODUCT-01 shows from the work item.
+
+**Acceptance** — Revise one requirement of **Query bar** and add another. Create a task that implements it: the picker shows the new one as not implemented and the revised one as changed with its difference, and the rest as current. Take the change set, remove one, and run the task to a passing verification. The product item then shows the taken obligations as current at their new revisions and lists the removed one as not yet implemented.
 
 ## CON-KEYBOARD-01 · Operate every component by keyboard
 
