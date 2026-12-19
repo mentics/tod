@@ -303,7 +303,8 @@ pub(super) fn graph_item(view: View, part: GraphPart, prefix: &str) -> View {
         })
         .px(4.)
         .child(body);
-    if part.problem.is_some() {
+    if let Some(problem) = &part.problem {
+        view = view.tooltip(problem.clone());
         view = view.child(
             text("!")
                 .text_size(11.)
@@ -560,6 +561,26 @@ pub(super) fn arrow(canvas: &mut Canvas, points: &[(f32, f32)], color: zgx::scen
     }
 }
 
+/// Why the selected step or arrow cannot be published, in words under it.
+fn reason(draft: &Definition, target: Target, x: f32, y: f32) -> Option<View> {
+    let message = edit::problems(draft)
+        .into_iter()
+        .find(|problem| problem.target == target)?
+        .message;
+    Some(
+        text(message)
+            .id("workflow-problem-reason")
+            .text_size(10.)
+            .text_color(WARNING)
+            .text_wrap(true)
+            .absolute()
+            .left(x)
+            .top(y)
+            .w(260.)
+            .live(Live::Polite),
+    )
+}
+
 fn tool(label: &str, id: String, run: impl Fn() + 'static) -> View {
     button()
         .id(id)
@@ -768,6 +789,7 @@ impl Editor {
                         .gap(4.)
                         .children_vec(buttons),
                 );
+                views.extend(reason(&draft, Target::Node(id.clone()), x, y + BOX_HEIGHT + 34.));
                 if node.kind != NodeKind::Finish {
                     let handle = self.clone();
                     let from = id.clone();
@@ -824,6 +846,12 @@ impl Editor {
                         .gap(4.)
                         .children_vec(buttons),
                 );
+                views.extend(reason(
+                    &draft,
+                    Target::Route { from: from.clone(), route: route.clone() },
+                    (edge.chip.0 - 40.).clamp(4., (g.width - 330.).max(4.)),
+                    edge.chip.1 + CHIP_HEIGHT / 2. + 32.,
+                ));
             }
             _ => {}
         }
@@ -848,10 +876,10 @@ impl Editor {
                 )
             }
             (Mode::Idle, Selection::Node(_)) => {
-                "A add step · C connect · Enter rename · E make start · ] arrows out · ⌫ delete · N next problem · F fit · ⌘Z undo".into()
+                "A add step · C connect · Enter rename · E make start · ] arrows out · ⌫ delete · N next problem · F fit · ⌘Z undo · ⇧⌘Z redo".into()
             }
             (Mode::Idle, Selection::Route { .. }) => {
-                "Enter edit condition · O otherwise · I insert step · ⌥← ⌥→ reorder · ↑ ↓ ends · ⌫ delete · F fit · ⌘Z undo".into()
+                "Enter edit condition · O otherwise · I insert step · ⌥← ⌥→ reorder · ↑ ↓ ends · ⌫ delete · F fit · ⌘Z undo · ⇧⌘Z redo".into()
             }
             _ => "Select a step or an arrow to edit it here.".into(),
         }
@@ -1327,12 +1355,21 @@ impl Editor {
     ) -> bool {
         if modifiers.primary_shortcut() {
             if let Key::Character(c) = key
-                && c.eq_ignore_ascii_case("z")
-                && !modifiers.shift
                 && !repeat
             {
-                self.undo();
-                return true;
+                if c.eq_ignore_ascii_case("z") {
+                    if modifiers.shift {
+                        self.redo();
+                    } else {
+                        self.undo();
+                    }
+                    return true;
+                }
+                // Ctrl+Y redoes where that is the habit.
+                if c.eq_ignore_ascii_case("y") && modifiers.control && !modifiers.shift {
+                    self.redo();
+                    return true;
+                }
             }
             return false;
         }

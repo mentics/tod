@@ -499,7 +499,7 @@ in `graph_view::GraphView` (also the run view's diagram): drag the background or
 scroll to pan, pinch or Ctrl and the wheel to zoom, **F** fits the whole graph (a small overview in the corner shows the whole graph and the visible part while some is out of view; press or drag in it to move the view),
 **0** is 100%, **+** **-** zoom, corner buttons do the same; selecting keeps the
 step in view, and a graph wider than the window is never clipped. Esc leaves a
-name, condition or arrow in progress before it closes Settings. What blocks publishing (a step off the
+name, condition or arrow in progress before it closes Settings. **⇧⌘Z** (Ctrl+Y) redoes what undo took back (the same 512 steps; a new edit clears it), and the toolbar has Undo and Redo. `GraphView` and the graph editing here are deliberately small: they are expected to be replaced by a real graph editor component when one is adopted (steps do not slide when an edit moves them, for one). What blocks publishing (a step off the
 start, with no way out, only looping, an arrow without a destination or a
 condition) is outlined on the graph with its reason under it, and Publish
 refuses with the first reason. The operations, problems, layout and navigation
