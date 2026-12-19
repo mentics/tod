@@ -19,6 +19,22 @@
         },
         {
           "Group": "Status"
+        },
+        {
+          "GroupOrder": [
+            "Needs a decision",
+            "Ready for you",
+            "Failed",
+            "Stalled",
+            "Stopped",
+            "Working",
+            "Waiting",
+            "Planning",
+            "Paused",
+            "Not started",
+            "Deferred",
+            "Done"
+          ]
         }
       ]
     },
@@ -56,6 +72,22 @@
         },
         {
           "Group": "Status"
+        },
+        {
+          "GroupOrder": [
+            "Needs a decision",
+            "Ready for you",
+            "Failed",
+            "Stalled",
+            "Stopped",
+            "Working",
+            "Waiting",
+            "Planning",
+            "Paused",
+            "Not started",
+            "Deferred",
+            "Done"
+          ]
         }
       ]
     },

@@ -81,6 +81,8 @@ impl OutlinePanel {
             next_unsaved: Cell::new(0),
             recorder: Default::default(),
             bind: Default::default(),
+            open_beside: Default::default(),
+            pick_collection: Default::default(),
             guard: Default::default(),
             writer: None,
             panels: RefCell::new([(Slot(0), panel.clone())].into()),

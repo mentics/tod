@@ -143,7 +143,7 @@ the focused slot; the palette also opens a saved collection by searching its
 name). Closing or replacing a panel whose collection is `<unsaved>` asks **Save**
 (names it), **Discard** or **Cancel** (↑/↓ choose, Enter, Esc cancels): Remove
 Slot, Set Panel, New/Open collection and switching or deleting a view
-(`Shell::guarded`; `Pop Out Panel` and undo do not ask). **Manual lists**: Source
+and Pop Out Panel (Save first: another window cannot read an `<unsaved>` collection) and a layout undo or redo that removes or replaces such a panel (`Shell::guarded`). A slot whose collection was deleted offers Open collection and New collection. A `GroupOrder` chip (data; the shipped Tasks collection puts "Needs a decision" first and "Done" last) names the groups that come first, the rest following alphabetically. **Manual lists**: Source
 in the config widget switches Query / Manual list, a list's members are one
 `Members` chip (`tod_core::collection::model`, saved like any chip in
 `tod.db`'s collection, evaluated by `rows_in`, so `tod-agentd` and `tod-cli` read
@@ -151,7 +151,7 @@ it alike); Add items searches by name, type or tag (Enter adds the highlighted
 result), **Remove from collection** (Delete) and **Move up/down** (Alt+↑/↓) act
 on the marked items, else the focused one, a member no item has any more is
 listed to be removed, and a list is in its own order unless a Sort chip says
-otherwise. **Create from selection** (widget, Set Panel menu, palette) starts an
+otherwise. **Create from selection** (widget, Set Panel menu, palette) opens, in another slot (the next empty one, else a new one to the right; the source is untouched), an
 `<unsaved>` manual list of the marked rows in the focused slot. A manual list takes no
 criteria. Not built: nesting/group editing beyond chips.
 
