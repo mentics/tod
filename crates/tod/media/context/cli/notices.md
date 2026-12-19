@@ -1,6 +1,6 @@
 ## `tod-cli notices`
 
-What tod told the user about (the notices their app lists) and the tasks they
+What the app told the user about (the notices their app lists) and the tasks they
 muted. An agent may read them; marking one read and muting or unmuting a task
 are the user's, refused in an agent session.
 

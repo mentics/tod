@@ -527,13 +527,13 @@ mod tests {
     fn unpriced_turns_are_counted_by_model_and_never_priced() {
         let mut spent = Spent::default();
         let counts = TokenCounts { requests: 1, input: 600_000, output: 600_000, ..Default::default() };
-        spent.add_model(Some("gpt-6.2-sol (6.2 Sol)"), 37, &counts);
+        spent.add_model(Some("mystery-model (Mystery)"), 37, &counts);
         spent.add_model(None, 2, &TokenCounts::default());
         assert_eq!(spent.micros, 0);
         assert_eq!(spent.label().as_deref(), Some("39 unpriced turns"));
-        assert_eq!(spent.unpriced["gpt-6.2-sol"], UnpricedModel { turns: 37, tokens: 1_200_000 });
+        assert_eq!(spent.unpriced["mystery-model"], UnpricedModel { turns: 37, tokens: 1_200_000 });
         assert_eq!(spent.unpriced[NO_MODEL].turns, 2);
-        assert_eq!(spent.unpriced_lines()[0], "37 turns on gpt-6.2-sol (1.2M tokens) with no known price");
+        assert_eq!(spent.unpriced_lines()[0], "37 turns on mystery-model (1.2M tokens) with no known price");
         spent.add_model(Some("opus"), 1, &TokenCounts { input: 1_000_000, ..Default::default() });
         assert_eq!(spent.label().as_deref(), Some("$4.00 + 39 unpriced"));
     }

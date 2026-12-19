@@ -444,7 +444,7 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!((items[0].cost.turns, items[0].cost.micros), (2, 3_000_000));
         assert_eq!((items[1].cost.turns, items[1].cost.micros, items[1].cost.unpriced_turns), (2, 4_000_000, 1));
-        assert_eq!(items[1].cost.label().as_deref(), Some("$4.00+"));
+        assert_eq!(items[1].cost.label().as_deref(), Some("$4.00 + 1 unpriced"));
         // Uncut: the whole of it.
         let whole = session_items(id, "PR", None, 10, 600_000, &turns, &[], &costs);
         assert_eq!((whole[0].cost.turns, whole[0].cost.micros), (4, 7_000_000));
