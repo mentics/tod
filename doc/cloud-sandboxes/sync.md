@@ -185,19 +185,13 @@ machines did at schema 162.
 | `session_lookups` | (conversation, session, kind, lookup_key) | local row deleted | yes (163) | `session_lookup_id` |
 | `efficiency_cases` | (lesson, conversation, first_turn, last_turn) | local row deleted | yes (163) | `efficiency_case_id` |
 | `efficiency_reads` | primary key is the reading conversation; (source, session, observed_at) | same | same | the key holds ids that only one machine makes |
-| `relationship_types` | de-facto name and reverse label (checked in code, not in the database) | two types of one name, no reject | unchanged (proposed: see below) | the caller of `DefineType` picks the id |
+| `relationship_types` | de-facto name and reverse label (checked in code, not in the database) | two types of one name, no reject | id derived from the lowercased name (`relationships::type_id`) for new types | existing types keep their ids |
 | `relationship_state` | primary key singleton id 1 | yes | same | the key is the natural key: the same row on both machines |
 | `tag_effects` | (tag nocase, obligation_id) | no (conflict on arrival) | yes (162) | `relationships::tag_effect_id` |
 | `item_links` | (type, from, to) | no (conflict on arrival) | yes (162) | `relationships::link_id` |
 
 ### Not done, and why
 
-- **`relationship_types`**: two machines defining a type of the same name each
-  make one, and both survive (no reject; links point at either). Fix: derive
-  the id from the lowercased name and have `DefineType` callers use it. It
-  changes the contract `frontends/tod-zgx/src/live.rs` relies on (it picks the
-  id with `Uuid::new_v4()` and links with it), so it is left for the ZGX side:
-  call `relationships::type_id(name)` there (add it next to `link_id`).
 - **`node_guidance`**: a selected item per (node, kind, item) while live, kept as
   history afterwards, so the id cannot derive from the key; two machines
   selecting one item leave two live rows. Fix: when a live row for the item

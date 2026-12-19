@@ -62,7 +62,7 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
         }
         "define" => {
             let op = Op::DefineType {
-                id: Uuid::new_v4(),
+                id: tod_store::relationships::type_id(args.require("--name")?),
                 name: args.require("--name")?.to_string(),
                 reverse_name: args.require("--reverse")?.to_string(),
                 effect: if args.has("--blocks") { Effect::Blocks } else { Effect::None },

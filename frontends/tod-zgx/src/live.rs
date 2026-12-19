@@ -1985,7 +1985,7 @@ impl crate::collection::InspectorStore for Backend {
                         .define
                         .as_ref()
                         .ok_or_else(|| format!("{} is not a relationship type", request.label))?;
-                    let id = uuid::Uuid::new_v4();
+                    let id = tod_store::relationships::type_id(&request.label);
                     run(Op::DefineType {
                         id,
                         name: request.label.clone(),

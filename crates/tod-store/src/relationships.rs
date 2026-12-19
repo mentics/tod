@@ -227,6 +227,12 @@ pub fn link_id(type_id: Uuid, from: Uuid, to: Uuid) -> Uuid {
     derived_id(b"tod:item_link", &[type_id.as_bytes(), from.as_bytes(), to.as_bytes()])
 }
 
+/// A user-defined relationship type's id, a function of its name (compared
+/// case-insensitively), so two machines defining the same type make one row.
+pub fn type_id(name: &str) -> Uuid {
+    derived_id(b"tod:relationship_type", &[name.trim().to_lowercase().as_bytes()])
+}
+
 /// A tag effect's id, likewise a function of (tag, obligation id); the tag
 /// compares case-insensitively, as the table's unique key does.
 pub fn tag_effect_id(tag: &str, obligation_id: &str) -> Uuid {
