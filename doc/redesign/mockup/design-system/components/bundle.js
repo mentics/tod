@@ -471,16 +471,22 @@
     var routes = p.edges.map(function (e) { var r = graphRoute(e, p.edges, at); y0 = Math.min(y0, r.y - 20);
       var w = (e.label || '').length * 6.2, lx = r.anchor === 'start' ? r.x : r.anchor === 'end' ? r.x - w : r.x - w / 2; /* labels count towards the size too */
       x0 = Math.min(x0, lx - 12); x1 = Math.max(x1, lx + w + 12); return r; });
-    var lines = p.edges.map(function (e, i) { var id = 'e' + i, c = (e.back ? ' back' : '') + (p.selected === id ? ' sel' : ''); return '<path class="z-gedge' + c + '" d="' + routes[i].d + '" marker-end="url(#z-garrow-' + esc(p.key) + ')"/><path class="z-ghit"' + attr(id) + ' d="' + routes[i].d + '"/>'; }).join('');
-    var labels = p.edges.map(function (e, i) { var r = routes[i]; return e.label ? '<text class="z-glabel' + (p.selected === 'e' + i ? ' sel' : '') + '"' + attr('e' + i) + ' x="' + r.x + '" y="' + r.y + '" text-anchor="' + r.anchor + '">' + esc(e.label) + '</text>' : ''; }).join('');
+    var lines = p.edges.map(function (e, i) { var id = 'e' + i, c = (e.back ? ' back' : '') + (e.problem ? ' problem' : '') + (p.selected === id ? ' sel' : ''); return '<path class="z-gedge' + c + '" d="' + routes[i].d + '" marker-end="url(#z-garrow-' + esc(p.key) + ')"/><path class="z-ghit"' + attr(id) + ' d="' + routes[i].d + '"/>'; }).join('');
+    var labels = p.edges.map(function (e, i) { var r = routes[i];
+      if (e.edit) return '<foreignObject x="' + (r.x - 90) + '" y="' + (r.y - 17) + '" width="180" height="26"><input id="zw-lc-in" class="z-ginput" data-lcedit="edge" aria-label="Condition" value="' + esc(e.edit.val) + '" spellcheck="false"/></foreignObject>';
+      return e.label || e.problem ? '<text class="z-glabel' + (p.selected === 'e' + i ? ' sel' : '') + '"' + attr('e' + i) + ' x="' + r.x + '" y="' + r.y + '" text-anchor="' + r.anchor + '">' + esc(e.label || '?') + '</text>' : ''; }).join('');
     var nodes = p.nodes.map(function (n) {
       var a = at[n.id];
-      return '<g class="z-gnode' + (n.kind === 'gate' ? ' gate' : '') + (n.mark ? ' m-' + n.mark : '') + (p.selected === n.id ? ' sel' : '') + '"' + attr(n.id) + ' data-x="' + a.x + '" data-y="' + a.y + '"><rect x="' + a.x + '" y="' + a.y + '" width="' + GW + '" height="' + GH + '" rx="8"/><text x="' + (a.x + 12) + '" y="' + (a.y + (n.sub ? 22 : 30)) + '">' + esc(n.label) + '</text>' + (n.sub ? '<text class="sub" x="' + (a.x + 12) + '" y="' + (a.y + 39) + '">' + esc(n.sub) + '</text>' : '') + (n.here ? '<path class="here" d="M' + (a.x + GW - 22) + ' ' + (a.y - 9) + 'h12v11l-6 6l-6-6z"/>' : '') + '</g>';
+      return '<g class="z-gnode' + (n.kind === 'gate' ? ' gate' : '') + (n.mark ? ' m-' + n.mark : '') + (n.problem ? ' m-problem' : '') + (p.selected === n.id || (p.preview && p.preview.to === n.id) ? ' sel' : '') + '"' + attr(n.id) + ' data-x="' + a.x + '" data-y="' + a.y + '"><rect x="' + a.x + '" y="' + a.y + '" width="' + GW + '" height="' + GH + '" rx="8"/>' + (n.edit ? '<foreignObject x="' + (a.x + 6) + '" y="' + (a.y + 8) + '" width="' + (GW - 12) + '" height="26"><input id="zw-lc-in" class="z-ginput" data-lcedit="node" aria-label="Step name" value="' + esc(n.edit.val) + '" spellcheck="false"/></foreignObject>' : '<text x="' + (a.x + 12) + '" y="' + (a.y + (n.sub ? 22 : 30)) + '">' + esc(n.label) + '</text>') + (n.problem ? '<text class="warn" x="' + (a.x + GW - 16) + '" y="' + (a.y + 18) + '">!</text><title>' + esc(n.problem) + '</title>' : '') + (n.sub ? '<text class="sub" x="' + (a.x + 12) + '" y="' + (a.y + 39) + '">' + esc(n.sub) + '</text>' : '') + (n.here ? '<path class="here" d="M' + (a.x + GW - 22) + ' ' + (a.y - 9) + 'h12v11l-6 6l-6-6z"/>' : '') + '</g>';
     }).join('');
+    var extra = '';
+    if (p.preview && at[p.preview.from] && at[p.preview.to]) { var pr = graphRoute({ from: p.preview.from, to: p.preview.to }, p.edges, at); extra += '<path class="z-gedge preview" d="' + pr.d + '" marker-end="url(#z-garrow-' + esc(p.key) + ')"/>'; }
+    if (p.handle && at[p.selected]) extra += '<circle class="z-ghandle" cx="' + (at[p.selected].x + GW / 2) + '" cy="' + (at[p.selected].y + GH) + '" r="6" data-act="lcconnect" role="button" aria-label="Connect from this step"><title>Connect (C)</title></circle>';
+    var tools = p.tools && p.tools.length ? '<div class="z-gtool" role="toolbar" aria-label="Edit the selection">' + p.tools.map(function (t) { return Button({ label: t.label, size: 'sm', variant: 'ghost', act: t.act, arg: t.arg, hint: t.key }); }).join('') + '</div>' : '';
     var mini = p.nodes.map(function (n) { var a = at[n.id]; return '<rect class="' + (p.selected === n.id ? 'sel' : '') + '" x="' + a.x + '" y="' + a.y + '" width="' + GW + '" height="' + GH + '" rx="10"/>'; }).join('');
     var b = function (g, o) { o.variant = 'ghost'; return Button(o).replace('<button', '<button data-gcmd="' + g + '"'); };
     return '<div class="z-graph" data-key="' + esc(p.key) + '" data-bounds="' + [x0, y0, x1, y1].join(' ') + '" data-selected="' + esc(p.selected || '') + '"' + (p.inline ? ' data-inline="1"' : '') + '>' +
-      '<svg class="z-gsvg" role="group" aria-label="' + esc(p.label || 'Graph') + '"><defs><marker id="z-garrow-' + esc(p.key) + '" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z" class="z-garrow"/></marker></defs><g class="z-gworld">' + lines + nodes + labels + '</g></svg>' +
+      '<svg class="z-gsvg" role="group" aria-label="' + esc(p.label || 'Graph') + '"><defs><marker id="z-garrow-' + esc(p.key) + '" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z" class="z-garrow"/></marker></defs><g class="z-gworld">' + lines + extra + nodes + labels + '</g></svg>' + tools +
       '<svg class="z-gmini" aria-hidden="true" viewBox="' + [x0, y0, x1 - x0, y1 - y0].join(' ') + '">' + mini + '<rect class="view"/></svg>' +
       '<div class="z-gctl">' + b('out', { icon: 'minus', size: 'sm icon', title: 'Zoom out (−)' }) + b('reset', { label: '100%', size: 'sm', title: 'Actual size (0)' }) + b('in', { icon: 'plus', size: 'sm icon', title: 'Zoom in (+)' }) + b('fit', { label: 'Fit', size: 'sm', title: 'Fit the whole graph (F)' }) + '</div></div>';
   }
@@ -497,6 +503,8 @@
         v.x = Math.min(z.w - 60 - B[0] * v.k, Math.max(60 - B[2] * v.k, v.x)); v.y = Math.min(z.h - 60 - B[1] * v.k, Math.max(60 - B[3] * v.k, v.y));
         world.setAttribute('transform', 'translate(' + v.x.toFixed(1) + ' ' + v.y.toFixed(1) + ') scale(' + v.k.toFixed(4) + ')');
         pct.textContent = Math.round(v.k * 100) + '%';
+        var tl = g.querySelector('.z-gtool'), tg = tl && (g.querySelector('.z-gnode.sel') || g.querySelector('.z-glabel.sel') || g.querySelector('.z-gedge.sel'));
+        if (tl && tg) { var bb = tg.getBBox(), tx = bb.x * v.k + v.x, ty = (bb.y + bb.height) * v.k + v.y + 8; tl.style.left = Math.max(4, Math.min(z.w - tl.offsetWidth - 4, tx)) + 'px'; tl.style.top = Math.max(4, Math.min(z.h - tl.offsetHeight - 4, ty)) + 'px'; }
         mini.style.display = !inline && (bw * v.k > z.w + 1 || bh * v.k > z.h + 1 || v.x + B[0] * v.k < -1 || v.y + B[1] * v.k < -1 || v.x + B[2] * v.k > z.w + 1 || v.y + B[3] * v.k > z.h + 1) ? '' : 'none';
         var l = Math.max(B[0], -v.x / v.k), t = Math.max(B[1], -v.y / v.k), rr = Math.min(B[2], (z.w - v.x) / v.k), bb = Math.min(B[3], (z.h - v.y) / v.k);
         box.setAttribute('x', l); box.setAttribute('y', t); box.setAttribute('width', Math.max(0, rr - l)); box.setAttribute('height', Math.max(0, bb - t));
@@ -514,6 +522,11 @@
         v = views[key] = { x: 0, y: 0, k: 1, sel: sel }; fit(1);
         if (v.k < (inline ? 0 : 1)) { var fy = bh <= size().h; v.k = 1; v.x = -B[0]; v.y = fy ? (size().h - bh) / 2 - B[1] : -B[1]; reveal(); }
       } else if (inline && !v.touched) { v.sel = sel; fit(1); } else if (v.sel !== sel) { v.sel = sel; reveal(); }
+      /* an edit that moves steps moves them smoothly: each slides from where it was (not with reduced motion) */
+      var was = v.at || {}, now = {}, slid = false;
+      g.querySelectorAll('.z-gnode').forEach(function (n) { var id = n.getAttribute('data-gsel'), x = +n.getAttribute('data-x'), y = +n.getAttribute('data-y'); now[id] = [x, y]; if (was[id] && (was[id][0] !== x || was[id][1] !== y) && n.animate && !(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) { slid = true; n.animate([{ transform: 'translate(' + (was[id][0] - x) + 'px,' + (was[id][1] - y) + 'px)' }, { transform: 'none' }], { duration: 180, easing: 'ease-out' }); } });
+      if (slid) g.querySelectorAll('.z-gedge,.z-glabel').forEach(function (n) { n.animate([{ opacity: 0.25 }, { opacity: 1 }], { duration: 180 }); });
+      v.at = now;
       v.cmd = function (c) { v.touched = c !== 'fit'; if (c === 'in') zoom(v.k * 1.25); else if (c === 'out') zoom(v.k / 1.25); else if (c === 'reset') zoom(1); else if (c === 'fit') { fit(3); if (v.k > 1) { fit(1); } apply(); } };
       v.pan = function (dx, dy) { v.touched = true; v.x += dx; v.y += dy; apply(); };
       apply();
@@ -1542,10 +1555,10 @@
     }
     /* lifecycle surface */
     /* nodes: id, label, sub, column, row */
-    function lcGraph(nodes, edges) { return { nodes: nodes.map(function (n) { return { id: n[0], label: n[1], sub: n[2], col: n[3], row: n[4], kind: n[2].indexOf('gate') === 0 ? 'gate' : 'step' }; }), edges: edges.map(function (e) { return { from: e[0], to: e[1], label: e[2], back: !!e[3] }; }) }; }
+    function lcGraph(nodes, edges) { return { nodes: nodes.map(function (n) { return { id: n[0], label: n[1], sub: n[2], col: n[3], row: n[4], kind: n[2].indexOf('gate') === 0 ? 'gate' : 'step', end: n[2] === 'end' || !!n[5] }; }), edges: edges.map(function (e) { return { from: e[0], to: e[1], label: e[2], back: !!e[3] }; }) }; }
     var LC = lcGraph(
       [['proposed', 'Proposed', 'operator', 0, 0], ['design', 'Design', 'phase agent', 1, 0], ['planning', 'Planning', 'phase agent', 2, 0], ['implement', 'Implement', 'agent', 3, 0], ['verify', 'Verify', 'agent', 4, 0],
-        ['fix', 'Fix findings', 'agent', 3, 1], ['review', 'Run review', 'agent ×2', 4, 1], ['pr', 'Open pull request', 'agent', 5, 1], ['merge', 'Merge', 'gate · GitHub', 5, 2], ['release', 'Release', 'gate · GitHub', 4, 2], ['learn', 'Learn', 'phase agent', 3, 2]],
+        ['fix', 'Fix findings', 'agent', 3, 1], ['review', 'Run review', 'agent ×2', 4, 1], ['pr', 'Open pull request', 'agent', 5, 1], ['merge', 'Merge', 'gate · GitHub', 5, 2], ['release', 'Release', 'gate · GitHub', 4, 2], ['learn', 'Learn', 'phase agent', 3, 2, true]],
       [['proposed', 'design', 'Approved'], ['design', 'planning', 'Certified'], ['planning', 'implement', 'Certified'], ['implement', 'verify', 'Tests green'], ['verify', 'review', 'All verified'], ['review', 'pr', 'Clean'], ['review', 'fix', 'Open findings'], ['fix', 'review', 'Fix recorded', 1],
         ['review', 'design', 'Redesign required', 1], ['verify', 'implement', 'Failed', 1], ['pr', 'merge', 'Approved, checks pass'], ['merge', 'release', 'Merged'], ['release', 'learn', 'Released']]);
     var LC_INFO = {
@@ -1560,9 +1573,182 @@
     function curFlow() { return flows().filter(function (f) { return f.id === S.flow; })[0] || flows()[0]; }
     function openFlow(id) { S.flow = id; LC = curFlow().g; S.lcSel = LC.nodes[0].id; }
     function addDraft(name, g) { var id = 'd' + flows().length; S.flows.push({ id: id, name: name, rev: null, g: g }); openFlow(id); }
-    function lcView() { var fl = curFlow(); return { key: fl.id, label: fl.name + ' workflow', act: 'lcsel', selected: S.lcSel, edges: fl.g.edges, nodes: fl.g.nodes.map(function (n) { var c = clone(n); c.here = fl.id === 'default' && n.id === 'review'; return c; }) }; }
+    function lcG() { var fl = curFlow(); return fl.dg || fl.g; }
+    /* ---------- editing the graph in place ----------
+       Select a step or an arrow and act on it by key or pointer. A published revision is never edited: the first edit makes a draft of it,
+       later edits update that draft, and Publish makes the next revision. What is wrong is marked where it is, and Publish names it. */
+    var lcN = 0;
+    function lcBack(g) { /* a route back to a step already on the way here is a return */
+      var out = {}, st = {}; g.edges.forEach(function (e) { (out[e.from] = out[e.from] || []).push(e); });
+      function walk(id) { st[id] = 1; (out[id] || []).forEach(function (e) { e.back = st[e.to] === 1; if (!st[e.to]) walk(e.to); }); st[id] = 2; }
+      if (g.nodes.length) walk(g.nodes[0].id); g.nodes.forEach(function (n) { if (!st[n.id]) walk(n.id); });
+    }
+    function lcProblems(g) {
+      var pn = {}, pe = {}, list = [], out = {}, byId = {}, seen = {}, fin = {}, st = g.nodes.length ? [g.nodes[0].id] : [], ch = true;
+      g.nodes.forEach(function (n) { byId[n.id] = n; if (n.end) fin[n.id] = 1; });
+      g.edges.forEach(function (e, i) { (out[e.from] = out[e.from] || []).push(i); });
+      while (st.length) { var id = st.pop(); if (seen[id]) continue; seen[id] = 1; (out[id] || []).forEach(function (i) { st.push(g.edges[i].to); }); }
+      while (ch) { ch = false; g.edges.forEach(function (e) { if (fin[e.to] && !fin[e.from]) { fin[e.from] = 1; ch = true; } }); }
+      function node(id, m) { if (!pn[id]) { pn[id] = m; list.push({ sel: id, msg: byId[id].label + ': ' + m }); } }
+      g.nodes.forEach(function (n) {
+        var o = (out[n.id] || []).length;
+        if (!seen[n.id]) node(n.id, 'Connect this step to the start.');
+        else if (n.end && o) node(n.id, 'An end step has no routes out.');
+        else if (!n.end && !o) node(n.id, 'Give this step a way out, or make it an end.');
+        else if (!n.end && !fin[n.id]) node(n.id, 'Nothing from here reaches an end: it runs in a loop.');
+      });
+      g.edges.forEach(function (e, i) {
+        var w = byId[e.from].label + ' → ' + byId[e.to].label;
+        if (!e.label) { pe[i] = 'Give this route a condition.'; list.push({ sel: 'e' + i, msg: w + ': ' + pe[i] }); }
+        else if (e.label === 'otherwise' && (out[e.from] || []).some(function (j) { return j < i && g.edges[j].label === 'otherwise'; })) { pe[i] = 'Only one route out of a step can be otherwise.'; list.push({ sel: 'e' + i, msg: w + ': ' + pe[i] }); }
+      });
+      if (!g.nodes.some(function (n) { return n.end && seen[n.id]; })) list.push({ sel: null, msg: 'Add an end step the start can reach.' });
+      return { node: pn, edge: pe, list: list };
+    }
+    function lcNear(g, id, D) {
+      var at = graphLayout(g.nodes, g.edges), c = at[id], best = null, bs = 1e9; if (!c) return null;
+      g.nodes.forEach(function (n) { if (n.id === id) return; var a = at[n.id], along = (a.x - c.x) * D[0] + (a.y - c.y) * D[1], off = Math.abs((a.x - c.x) * D[1]) + Math.abs((a.y - c.y) * D[0]); if (along > 0 && off <= along * 2 && along + off * 2 < bs) { bs = along + off * 2; best = n.id; } });
+      return best;
+    }
+    function lcIsEdge(id) { return /^e\d+$/.test(id || ''); }
+    function lcView() {
+      var fl = curFlow(), g = lcG(), P = lcProblems(g), m = S.lcMode, sel = S.lcSel, tools = [], nd;
+      if ((!lcIsEdge(sel) && !g.nodes.some(function (n) { return n.id === sel; })) || (lcIsEdge(sel) && !g.edges[+sel.slice(1)])) sel = S.lcSel = g.nodes[0].id;
+      nd = g.nodes.filter(function (n) { return n.id === sel; })[0];
+      if (!m && lcIsEdge(sel)) tools = [{ label: 'Insert step', act: 'lctool', arg: 'insert', key: 'I' }, { label: 'Condition', act: 'lctool', arg: 'cond', key: '↵' }, { label: g.edges[+sel.slice(1)].label === 'otherwise' ? 'Make conditional' : 'Make otherwise', act: 'lctool', arg: 'other', key: 'O' }, { label: 'Delete', act: 'lctool', arg: 'del', key: '⌫' }];
+      else if (!m) tools = (nd.end ? [] : [{ label: 'Add step', act: 'lctool', arg: 'add', key: 'A' }, { label: 'Connect', act: 'lctool', arg: 'connect', key: 'C' }]).concat([{ label: 'Rename', act: 'lctool', arg: 'rename', key: '↵' }, { label: 'Delete', act: 'lctool', arg: 'del', key: '⌫' }]);
+      return { key: fl.id, label: fl.name + ' workflow', act: 'lcsel', selected: sel, tools: tools, handle: !m && !lcIsEdge(sel) && !nd.end, preview: m && m.type === 'connect' ? { from: m.from, to: m.target } : null,
+        edges: g.edges.map(function (e, i) { var c = clone(e); if (P.edge[i]) c.problem = P.edge[i]; if (m && m.type === 'cond' && m.i === i) c.edit = { val: m.val }; return c; }),
+        nodes: g.nodes.map(function (n) { var c = clone(n); c.here = fl.id === 'default' && n.id === 'review'; if (P.node[n.id]) c.problem = P.node[n.id]; if (m && m.type === 'rename' && m.id === n.id) c.edit = { val: m.val }; return c; }) };
+    }
+    function lcEdit(label) {
+      var fl = curFlow(); if (fl.rev && !fl.dg) { fl.dg = clone(fl.g); S.lcToast = 'Editing a draft: revision ' + fl.rev + ' stays published until you publish'; }
+      var g = fl.dg || fl.g; hint = label; return g;
+    }
+    /* a new step goes beside the one it follows, in the first free place; the rest of the layout stays where it is */
+    function lcPlace(g, id, near) {
+      var n = g.nodes.filter(function (x) { return x.id === id; })[0], f = g.nodes.filter(function (x) { return x.id === near; })[0];
+      if (!n || !f || f.col == null) return; var col = f.col + 1, row = f.row;
+      while (g.nodes.some(function (x) { return x !== n && x.col === col && x.row === row; })) row++;
+      n.col = col; n.row = row;
+    }
+    function lcDone(g) { lcBack(g); if (S.lcToast) { var t = S.lcToast; S.lcToast = null; toast(t); } else render(); }
+    function lcSet(g) { var fl = curFlow(); if (fl.dg) fl.dg = g; else fl.g = g; }
+    function lcNewId(g) { var id; do { id = 's' + (++lcN); } while (g.nodes.some(function (n) { return n.id === id; })); return id; }
+    function lcAdd() {
+      if (lcIsEdge(S.lcSel)) return lcInsert();
+      var g0 = lcG(), from = g0.nodes.filter(function (n) { return n.id === S.lcSel; })[0]; if (!from) return;
+      if (from.end) { toast('An end step has nothing after it'); return; }
+      var g = lcEdit('Added a step after ' + from.label), id = lcNewId(g);
+      g.nodes.push({ id: id, label: 'New step', sub: 'phase agent', kind: 'step' });
+      g.edges.push({ from: from.id, to: id, label: g.edges.some(function (e) { return e.from === from.id; }) ? '' : 'otherwise' });
+      lcPlace(g, id, from.id); S.lcSel = id; S.lcMode = { type: 'rename', id: id, val: 'New step', fresh: true }; lcDone(g);
+    }
+    function lcInsert() {
+      var i = +S.lcSel.slice(1), e0 = lcG().edges[i]; if (!e0) return;
+      var g = lcEdit('Inserted a step in a route'), e = g.edges[i], id = lcNewId(g), to = e.to;
+      g.nodes.push({ id: id, label: 'New step', sub: 'phase agent', kind: 'step' }); e.to = id; g.edges.push({ from: id, to: to, label: 'otherwise' });
+      lcPlace(g, id, e.from); S.lcSel = id; S.lcMode = { type: 'rename', id: id, val: 'New step', fresh: true }; lcDone(g);
+    }
+    function lcConnectTo(to) {
+      var m = S.lcMode, g0 = lcG(); if (!m || m.type !== 'connect') return;
+      if (g0.edges.some(function (e) { return e.from === m.from && e.to === to; })) { toast('Those two steps are already connected'); return; }
+      var name = function (id) { return g0.nodes.filter(function (n) { return n.id === id; })[0].label; };
+      var g = lcEdit('Connected ' + name(m.from) + ' to ' + name(to));
+      g.edges.push({ from: m.from, to: to, label: g.edges.some(function (e) { return e.from === m.from; }) ? '' : 'otherwise' });
+      S.lcMode = null; S.lcSel = 'e' + (g.edges.length - 1); lcDone(g);
+    }
+    function lcDelete() {
+      var g0 = lcG(), sel = S.lcSel;
+      if (lcIsEdge(sel)) { var g = lcEdit('Deleted a route'), e = g.edges.splice(+sel.slice(1), 1)[0]; S.lcSel = e.from; lcDone(g); return; }
+      if (g0.nodes.length < 2) { toast('A workflow needs at least one step'); return; }
+      var n = g0.nodes.filter(function (x) { return x.id === sel; })[0]; if (!n) return;
+      var g2 = lcEdit('Deleted the step ' + n.label); g2.nodes = g2.nodes.filter(function (x) { return x.id !== sel; }); g2.edges = g2.edges.filter(function (e) { return e.from !== sel && e.to !== sel; });
+      lcSet(g2); S.lcSel = g2.nodes[0].id; lcDone(g2);
+    }
+    function lcStart(type) {
+      var g = lcG(); if (type === 'rename') { var n = g.nodes.filter(function (x) { return x.id === S.lcSel; })[0]; if (n) S.lcMode = { type: 'rename', id: n.id, val: n.label, fresh: true }; }
+      else if (lcIsEdge(S.lcSel)) S.lcMode = { type: 'cond', i: +S.lcSel.slice(1), val: g.edges[+S.lcSel.slice(1)].label, fresh: true };
+      else if (type === 'connect') { var f = g.nodes.filter(function (x) { return x.id === S.lcSel; })[0]; if (f && !f.end) S.lcMode = { type: 'connect', from: f.id, target: lcNear(g, f.id, [0, 1]) || lcNear(g, f.id, [1, 0]) || lcNear(g, f.id, [0, -1]) || f.id }; }
+      render();
+    }
+    function lcCommit() {
+      var m = S.lcMode, g0 = lcG(), val = (m.val || '').trim();
+      if (m.type === 'rename') {
+        if (!val) { toast('A step needs a name'); return; }
+        var n0 = g0.nodes.filter(function (x) { return x.id === m.id; })[0]; S.lcMode = null;
+        if (n0 && n0.label !== val) { var g = lcEdit('Renamed ' + n0.label + ' to ' + val); g.nodes.filter(function (x) { return x.id === m.id; })[0].label = val; lcDone(g); } else render();
+      } else if (m.type === 'cond') {
+        var e0 = g0.edges[m.i], to = !val || val.toLowerCase() === 'otherwise' ? 'otherwise' : val;
+        if (to === 'otherwise' && g0.edges.some(function (e, j) { return j !== m.i && e.from === e0.from && e.label === 'otherwise'; })) { toast('That step already has an otherwise route'); return; }
+        S.lcMode = null;
+        if (e0.label !== to) { var g1 = lcEdit('Changed a condition to ' + to); g1.edges[m.i].label = to; lcDone(g1); } else render();
+      }
+      el.focus();
+    }
+    function lcOther(i) {
+      var g0 = lcG(), e0 = g0.edges[i]; if (!e0) return;
+      if (e0.label !== 'otherwise' && g0.edges.some(function (e, j) { return j !== i && e.from === e0.from && e.label === 'otherwise'; })) { toast('That step already has an otherwise route'); return; }
+      var g = lcEdit(e0.label === 'otherwise' ? 'Made a route conditional' : 'Made a route otherwise'); g.edges[i].label = e0.label === 'otherwise' ? '' : 'otherwise'; lcDone(g);
+    }
+    function lcMoveEdge(i, by) {
+      var g0 = lcG(), e = g0.edges[i], sib = g0.edges.map(function (x, j) { return x.from === e.from ? j : -1; }).filter(function (j) { return j >= 0; }), nx = sib[sib.indexOf(i) + by];
+      if (nx == null) return; var g = lcEdit('Moved a route ' + (by < 0 ? 'earlier' : 'later')), t = g.edges[i]; g.edges[i] = g.edges[nx]; g.edges[nx] = t; S.lcSel = 'e' + nx; lcDone(g);
+    }
+    function lcEntry() {
+      var g0 = lcG(), n = g0.nodes.filter(function (x) { return x.id === S.lcSel; })[0]; if (!n || g0.nodes[0] === n) return;
+      var g = lcEdit('Made ' + n.label + ' the start'); g.nodes = [g.nodes.filter(function (x) { return x.id === S.lcSel; })[0]].concat(g.nodes.filter(function (x) { return x.id !== S.lcSel; }));
+      lcSet(g); lcDone(g);
+    }
+    function lcEndToggle() {
+      var g0 = lcG(), n0 = g0.nodes.filter(function (x) { return x.id === S.lcSel; })[0]; if (!n0) return;
+      var g = lcEdit(n0.end ? n0.label + ' is no longer an end' : n0.label + ' ends the workflow'), n = g.nodes.filter(function (x) { return x.id === S.lcSel; })[0];
+      n.end = !n.end; if (n.end) g.edges = g.edges.filter(function (e) { return e.from !== n.id; }); lcDone(g);
+    }
+    function lcNextProblem() {
+      var P = lcProblems(lcG()).list.filter(function (x) { return x.sel; }); if (!P.length) { toast('No problems'); return; }
+      S.lcSel = P[(P.map(function (x) { return x.sel; }).indexOf(S.lcSel) + 1) % P.length].sel;
+    }
+    function lcPublish() {
+      var fl = curFlow(), g = fl.dg || fl.g, P = lcProblems(g).list;
+      if (!fl.dg && fl.rev) { toast('Revision ' + fl.rev + ' is published; edit it to make a draft'); return; }
+      if (P.length) { if (P[0].sel) S.lcSel = P[0].sel; toast('Not published: ' + P[0].msg + (P.length > 1 ? ' (+' + (P.length - 1) + ' more, marked on the graph)' : '')); return; }
+      hint = 'Published ' + fl.name + ' revision ' + ((fl.rev || 0) + 1); if (fl.dg) { fl.g = fl.dg; fl.dg = null; } fl.rev = (fl.rev || 0) + 1; toast('Published revision ' + fl.rev);
+    }
+    function lcDiscard() { var fl = curFlow(); if (!fl.dg) return; hint = 'Discarded the draft of ' + fl.name; fl.dg = null; S.lcMode = null; S.lcSel = fl.g.nodes[0].id; render(); }
+    function lcKey(e) {
+      var k = e.key, g = lcG(), m = S.lcMode, sel = S.lcSel, ed = lcIsEdge(sel), D = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[k], lk = k.length === 1 ? k.toLowerCase() : k;
+      if (m && m.type === 'connect') {
+        if (D) { var nx = lcNear(g, m.target, D); if (nx) m.target = nx; render(); } else if (k === 'Enter') lcConnectTo(m.target); else if (k === 'Escape') { S.lcMode = null; render(); }
+        return true;
+      }
+      if (e.metaKey || e.ctrlKey) return false;
+      if (ed) {
+        var ei = +sel.slice(1), edg = g.edges[ei]; if (!edg) return false;
+        if (e.altKey && (k === 'ArrowLeft' || k === 'ArrowRight')) { lcMoveEdge(ei, k === 'ArrowLeft' ? -1 : 1); return true; }
+        if (e.altKey || (e.shiftKey && D)) return false;
+        var sib = g.edges.map(function (x, j) { return x.from === edg.from ? j : -1; }).filter(function (j) { return j >= 0; }), at = sib.indexOf(ei);
+        if (k === 'ArrowUp' || k === 'Escape') S.lcSel = edg.from; else if (k === 'ArrowDown') S.lcSel = edg.to;
+        else if (k === 'ArrowLeft' || lk === '[') S.lcSel = 'e' + sib[Math.max(0, at - 1)]; else if (k === 'ArrowRight' || lk === ']') S.lcSel = 'e' + sib[Math.min(sib.length - 1, at + 1)];
+        else if (k === 'Enter') { lcStart('cond'); return true; } else if (k === 'Delete' || k === 'Backspace') { lcDelete(); return true; } else if (lk === 'o') { lcOther(ei); return true; } else if (lk === 'i') { lcInsert(); return true; } else if (lk === 'n') lcNextProblem();
+        else return false;
+        render(); return true;
+      }
+      if (e.altKey) return false;
+      var out = g.edges.map(function (x, j) { return x.from === sel ? j : -1; }).filter(function (j) { return j >= 0; });
+      if (lk === 'a') lcAdd(); else if (lk === 'c') lcStart('connect'); else if (k === 'Enter') lcStart('rename'); else if (k === 'Delete' || k === 'Backspace') lcDelete(); else if (lk === 'e') lcEntry();
+      else if (lk === ']' && out.length) { S.lcSel = 'e' + out[0]; render(); } else if (lk === '[' && out.length) { S.lcSel = 'e' + out[out.length - 1]; render(); } else if (lk === 'n') { lcNextProblem(); render(); }
+      else return false;
+      return true;
+    }
+    function bindLcEdit() {
+      var m = S.lcMode, inp = m && (m.type === 'rename' || m.type === 'cond') ? el.querySelector('[data-lcedit]') : null; if (!inp) return;
+      inp.focus(); if (m.fresh) { inp.select(); m.fresh = false; } else inp.setSelectionRange(inp.value.length, inp.value.length);
+      inp.addEventListener('input', function () { m.val = inp.value; });
+      inp.addEventListener('keydown', function (e) { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); lcCommit(); } else if (e.key === 'Escape') { e.preventDefault(); S.lcMode = null; render(); el.focus(); } });
+    }
     function renderLifecycle() {
-      var fl = curFlow(); LC = fl.g;
+      var fl = curFlow(), cur = lcG(), PR = lcProblems(cur); LC = cur;
       function pos(id) { return LC.nodes.filter(function (n) { return n.id === id; })[0]; }
       var sel = S.lcSel, info, lcTitle;
       if (/^e\d+$/.test(sel)) {
@@ -1570,16 +1756,19 @@
         lcTitle = 'Route: ' + e.label;
         info = '<div class="z-label">Route</div><div class="z-sec z-sm">' + esc(pos(e.from).label) + ' → ' + esc(pos(e.to).label) + '</div>' +
           '<div class="z-label" style="margin-top:8px">Condition · All of</div>' + (e.label === 'Clean' ? [['Run review · disposition', 'equals', 'Clean'], ['Run review · reviewed commit', 'equals', 'Current change · commit'], ['Review findings · open count', 'equals', '0']] : [[pos(e.from).label + ' · result', 'equals', e.label]]).map(function (c) { return '<div class="z-strip" style="padding:6px"><span class="z-chip"><span class="f">' + esc(c[0]) + '</span><span class="op">' + esc(c[1]) + '</span>' + esc(c[2]) + '</span></div>'; }).join('') +
-          '<div class="z-sm z-sec">Preview: <span class="z-badge success">true</span> on the last recorded observation</div>' + Button({ label: 'Add clause', size: 'sm', icon: 'plus', act: 'toast', arg: 'Field and operator pickers come from the source schema' });
+          '<div class="z-sm z-sec">Preview: <span class="z-badge success">true</span> on the last recorded observation</div>' + Button({ label: 'Add clause', size: 'sm', icon: 'plus', act: 'toast', arg: 'Field and operator pickers come from the source schema' }) + '<div class="z-sec z-sm" style="margin-top:8px">On the graph, ↵ types this condition as one line, like findings &gt; 0 and approved = false. Groups and nots are edited here.</div>';
       } else {
         var n = pos(sel) || LC.nodes[0], x = LC_INFO[n.id] || { kind: n.kind === 'gate' ? 'Gate' : 'Phase', lines: [['Agent', n.sub], ['Model', 'inherited']] };
         lcTitle = n.label;
         info = '<div class="z-label">' + esc(x.kind) + '</div>' + (fl.id === 'default' && n.id === 'review' ? Badge({ label: 'Current: Exercise the query bar', tone: 'accent' }) : '') +
           '<dl class="zi-fields">' + x.lines.map(function (l) { return '<dt>' + esc(l[0]) + '</dt><dd>' + esc(l[1]) + '</dd>'; }).join('') + '</dl>' +
-          '<div class="z-label" style="margin-top:8px">Leaves by</div>' + LC.edges.filter(function (e) { return e.from === n.id; }).map(function (e) { return '<div class="z-sm"><span class="z-link" data-act="lcsel" data-arg="e' + LC.edges.indexOf(e) + '">' + esc(e.label) + '</span> → ' + esc(pos(e.to).label) + '</div>'; }).join('');
+          '<div class="z-label" style="margin-top:8px">Leaves by</div>' + (LC.edges.filter(function (e) { return e.from === n.id; }).map(function (e) { return '<div class="z-sm"><span class="z-link" data-act="lcsel" data-arg="e' + LC.edges.indexOf(e) + '">' + esc(e.label || 'no condition yet') + '</span> → ' + esc(pos(e.to).label) + '</div>'; }).join('') || '<div class="z-sm z-ter">' + (n.end ? 'Nothing: it ends the workflow' : 'Nowhere yet') + '</div>') +
+          '<div style="margin-top:8px;display:flex;gap:6px">' + Button({ label: n.end ? 'Not an end' : 'Make it an end', size: 'sm', act: 'lctool', arg: 'end' }) + (LC.nodes[0] === n ? '' : Button({ label: 'Make it the start', size: 'sm', act: 'lctool', arg: 'entry', hint: 'E' })) + '</div>';
       }
       var slot = function (i, style) { return '<div class="zw-slot' + (S.sf === i ? ' focused' : '') + '" data-act="sfocus" data-arg="' + i + '" style="' + style + '"><div class="zw-slot-head">'; };
-      return slot(1, 'flex:1') + slotTitle('lifecycle', fl.name) + '<span class="z-ter z-sm">' + (fl.rev ? 'Revision ' + fl.rev + ' · Published' : 'Draft') + '</span><span class="sp"></span>' + Button({ label: 'Duplicate', size: 'sm', act: 'flowdup' }) + Button({ label: 'Preview run', size: 'sm', variant: 'ghost', act: 'toast', arg: 'Walks the graph on recorded observations' }) + '</div>' + GraphView(lcView()) + '</div>' +
+      var m = S.lcMode, hintText = m && m.type === 'rename' ? 'Type the name · ↵ keeps it · Esc leaves it as it was' : m && m.type === 'cond' ? 'Type the condition, like findings > 0 and approved = false, or otherwise · ↵ keeps it · Esc cancels' : m && m.type === 'connect' ? 'Connecting: arrows or a click choose where it goes · ↵ connects · Esc cancels' : lcIsEdge(sel) ? '↵ edit condition · O otherwise · I insert step · ⌥← ⌥→ reorder · ↑ ↓ ends · ⌫ delete · ⌘Z undo' : 'A add step · C connect · ↵ rename · E make start · ] arrows out · ⌫ delete · N next problem · ⌘Z undo',
+        here = PR.list.filter(function (x) { return x.sel === sel; })[0] || PR.list[0], note = '<div class="z-gnote"><span class="z-ter z-sm">' + esc(hintText) + '</span>' + (here ? '<span class="z-sm warn" role="status">' + esc(here.msg) + (PR.list.length > 1 ? ' (+' + (PR.list.length - 1) + ' more, N jumps to the next)' : '') + ' Publishing waits until ' + (PR.list.length === 1 ? 'it is fixed' : 'they are fixed') + '.</span>' : '') + '</div>';
+      return slot(1, 'flex:1') + slotTitle('lifecycle', fl.name) + '<span class="z-ter z-sm">' + (fl.dg ? 'Draft on revision ' + fl.rev : fl.rev ? 'Revision ' + fl.rev + ' · Published' : 'Draft') + '</span><span class="sp"></span>' + (fl.dg ? Button({ label: 'Discard draft', size: 'sm', variant: 'ghost', act: 'lcdiscard' }) : '') + Button({ label: 'Duplicate', size: 'sm', act: 'flowdup' }) + Button({ label: 'Publish', size: 'sm', variant: fl.dg || !fl.rev ? 'primary' : '', act: 'lcpub' }) + Button({ label: 'Preview run', size: 'sm', variant: 'ghost', act: 'toast', arg: 'Walks the graph on recorded observations' }) + '</div>' + GraphView(lcView()) + note + '</div>' +
         slot(2, 'flex:0 0 280px') + slotTitle('inspector', lcTitle) + '</div><div class="zw-slot-body" style="padding:12px">' + info + '</div></div>';
     }
     /* ---------- Settings page, drawn from SETTINGS ----------
@@ -1746,7 +1935,7 @@
       var nav = '<div class="zs-find">' + icon('search') + '<input id="zw-set-q" type="text" placeholder="Find a setting" aria-label="Find a setting" autocomplete="off" spellcheck="false" value="' + esc(S.setQ || '') + '">' + (S.setQ ? '' : '<span class="z-kbd">/</span>') + '</div>' +
         SETTINGS.map(function (p) {
           var h = p.group !== group ? '<div class="zs-head z-label">' + p.group + '</div>' : ''; group = p.group;
-          if (p.flows) return h + '<div class="zs-sub"><span>Workflows</span><span class="sp"></span>' + Button({ icon: 'plus', variant: 'ghost', size: 'sm icon', act: 'flownew', title: 'New workflow' }) + '</div>' + flows().map(function (f) { return '<div class="zs-nav in' + (flow && f === curFlow() ? ' on' : '') + '" data-act="page" data-arg="flow:' + f.id + '"><span class="ttl">' + esc(f.name) + '</span><span class="z-ter z-sm">' + (f.rev ? 'Rev ' + f.rev : 'Draft') + '</span></div>'; }).join('');
+          if (p.flows) return h + '<div class="zs-sub"><span>Workflows</span><span class="sp"></span>' + Button({ icon: 'plus', variant: 'ghost', size: 'sm icon', act: 'flownew', title: 'New workflow' }) + '</div>' + flows().map(function (f) { return '<div class="zs-nav in' + (flow && f === curFlow() ? ' on' : '') + '" data-act="page" data-arg="flow:' + f.id + '"><span class="ttl">' + esc(f.name) + '</span><span class="z-ter z-sm">' + (f.dg ? 'Rev ' + f.rev + ' · draft' : f.rev ? 'Rev ' + f.rev : 'Draft') + '</span></div>'; }).join('');
           var n = hits ? hits.filter(function (r) { return r.page === p; }).length : 0;
           return h + '<div class="zs-nav' + (!hits && S.page === p.id ? ' on' : '') + (hits && !n ? ' dim' : '') + '" data-act="page" data-arg="' + p.id + '"><span class="ttl">' + p.title + '</span>' + (n ? '<span class="z-ter z-sm">' + n + '</span>' : '') + '</div>';
         }).join('') + '<div class="z-sep"></div><div class="zs-nav' + (!hits && S.page === 'changed' ? ' on' : '') + '" data-act="page" data-arg="changed"><span class="ttl">Changed from default</span><span class="z-ter z-sm">' + nc + '</span></div>';
@@ -1836,6 +2025,8 @@
     }
     function pickStop(id) { S.sf = 1; S.setSel = id; var s = STOPS.filter(function (x) { return x.id === id; })[0]; if (s && s.kind === 'item') S.setOpen = S.setOpen === id ? null : id; if (s && s.kind === 'adv') { S.setAdv = S.setAdv || {}; S.setAdv[id.slice(1)] = !S.setAdv[id.slice(1)]; } }
     function settingsKey(e, k, id) {
+      /* Esc inside the graph steps back (connecting, an arrow) before it closes Settings */
+      if (k === 'Escape' && S.page === 'flow' && S.sf === 1 && !S.setQ && (S.lcMode || lcIsEdge(S.lcSel))) { e.preventDefault(); lcKey(e); return; }
       if (k === '/') { e.preventDefault(); S.sf = 0; render(); el.querySelector('#zw-set-q').focus(); return; }
       if (k === 'Escape') { e.preventDefault(); if (S.secEdit || S.secDel) S.secEdit = S.secDel = null; else if (S.setOpen) { S.setSel = S.setOpen; S.setOpen = null; } else if (S.setQ) S.setQ = ''; else { closeSettings(); } render(); el.focus(); return; }
       if (k === '?') { S.help = true; render(); return; }
@@ -1844,7 +2035,7 @@
         else if (k === 'ArrowRight' || k === 'Enter') { e.preventDefault(); S.sf = 1; render(); }
         return;
       }
-      if (S.page === 'flow' && !S.setQ) { if (S.sf === 1 && graphKey(e, lcView(), GV, function (n) { S.lcSel = n; render(); })) e.preventDefault(); return; }
+      if (S.page === 'flow' && !S.setQ) { if (S.sf === 1 && (lcKey(e) || graphKey(e, lcView(), GV, function (n) { S.lcSel = n; render(); }))) e.preventDefault(); return; }
       var i = STOPS.findIndex(function (s) { return s.id === S.setSel; }), s = STOPS[i]; if (!s) return;
       if (s.kind === 'prov' && e.shiftKey && (k === 'ArrowUp' || k === 'ArrowDown')) { e.preventDefault(); settingsAct('smove', s.id + '|' + (k === 'ArrowUp' ? -1 : 1)); render(); return; }
       if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); var n = STOPS[i + (k === 'ArrowDown' ? 1 : -1)]; if (n) S.setSel = n.id; render(); return; }
@@ -1863,7 +2054,7 @@
     }
     function settingsHelp(sec) {
       if (S.sf === 0) { sec('Pages', [['↑ ↓', 'Previous or next page'], ['→', 'Go to its settings'], ['/', 'Find a setting']]); return 'pages'; }
-      if (S.page === 'flow' && !S.setQ) { sec(S.sf === 1 ? 'Graph' : 'Step', S.sf === 1 ? [['← → ↑ ↓', 'Go to the step that way'], ['+ / −', 'Zoom in or out'], ['0', 'Actual size'], ['F', 'Fit the whole graph'], ['⇧ arrows', 'Pan']] : []); return S.sf === 1 ? 'graph' : 'step'; }
+      if (S.page === 'flow' && !S.setQ) { sec(S.sf === 1 ? 'Graph' : 'Step', S.sf === 1 ? (lcIsEdge(S.lcSel) ? [['↵', 'Type its condition'], ['O', 'Otherwise, or a condition'], ['I', 'Insert a step in it'], ['⌥← / ⌥→', 'Try it earlier or later'], ['↑ / ↓', 'To its start or its end'], ['⌫', 'Delete the route']] : [['A', 'Add a step after this one'], ['C', 'Connect it (arrows, then ↵)'], ['↵', 'Rename'], ['E', 'Make it the start'], ['] [', 'Select its routes out'], ['⌫', 'Delete the step']]).concat([['N', 'Next problem'], ['← → ↑ ↓', 'Go to the step that way'], ['+ / −', 'Zoom'], ['F', 'Fit the whole graph'], ['⇧ arrows', 'Pan']]) : []); return S.sf === 1 ? 'graph' : 'step'; }
       var s = STOPS.filter(function (x) { return x.id === S.setSel; })[0] || {}, d = s.id && DEFS[s.id] || (s.id && sPath(s.id).length > 2 && sDef(s.id)) || null, name = d ? d.l : s.kind === 'item' ? 'List entry' : s.kind === 'prov' ? 'Provider' : s.kind === 'adv' ? 'More settings' : 'Setting';
       var enter = { switch: 'Turn on or off', seg: 'Next choice', select: 'Open the choices', agent: 'Choose the provider', int: 'Edit the number', text: 'Edit the text', path: 'Edit the path', secret: 'Add or replace it', action: 'Run it', keys: 'Record a new shortcut', item: 'Open or close it', adv: 'Show or hide them', add: 'Add one', addprov: 'Add the first one', del: 'Remove it', info: 'Show the folder' }[s.kind];
       sec(name, [['↑ ↓', 'Previous or next setting'], s.kind === 'seg' ? ['← →', 'Change the choice'] : s.kind === 'item' || s.kind === 'adv' ? ['→ / ←', 'Open or close'] : ['←', 'Back to the pages'], enter ? ['↵', enter] : null, s.kind === 'prov' ? ['⇧↑ / ⇧↓', 'Move it up or down'] : null, s.kind === 'prov' ? ['⌫', 'Stop using it'] : s.kind === 'item' ? ['⌫', 'Remove it'] : s.kind === 'keys' ? ['⌫', 'Remove the shortcut'] : null, ['/', 'Find a setting']]);
@@ -2064,7 +2255,7 @@
       else if (focusBlk || (keep && keep.id === 'zw-blk-in')) { var bi = slotEl(S.focus) && slotEl(S.focus).querySelector('#zw-blk-in'); if (bi && (focusBlk || document.contains(bi))) { bi.focus({ preventScroll: true }); if (!focusBlk) bi.setSelectionRange(keep.s, keep.e); else bi.setSelectionRange(bi.value.length, bi.value.length); } focusBlk = false; }
       el.querySelectorAll(SC).forEach(function (n) { var t0 = tops[skey(n)]; if (t0) n.scrollTop = t0; });
       if (!still) el.querySelectorAll('.zw-slot-body').forEach(function (b) { var cur = b.querySelector('.z-row.cur, .z-group.cur, .zo-row.cur'); if (cur && cur.scrollIntoViewIfNeeded) cur.scrollIntoViewIfNeeded(false); });
-      bindGraphViews(el, GV); if (S.surface === 'settings') { bindSettings(); afterSettings(keep, top, navTop); }
+      bindGraphViews(el, GV); if (S.surface === 'settings') { bindSettings(); afterSettings(keep, top, navTop); bindLcEdit(); }
       bindIntegerFields(el, function (key, n) { sPut(key, n); later(); }, function () { el.focus(); });
       keyHints();
       el.querySelectorAll('[title]').forEach(function (n) { n.setAttribute('data-tip', n.getAttribute('title')); n.removeAttribute('title'); });
@@ -2190,9 +2381,13 @@
         case 'cmdrun': openConfig(arg); break;
         case 'palclose': S.palette = null; break;
         case 'palrun': S.palette.i = +arg; runPalette(false); return;
-        case 'lcsel': S.lcSel = arg; S.sf = 1; break;
+        case 'lcsel': if (S.lcMode && S.lcMode.type === 'connect' && !lcIsEdge(arg)) { lcConnectTo(arg); S.sf = 1; return; } if (S.lcMode && S.lcMode.type !== 'connect') { lcCommit(); if (S.lcMode) { S.sf = 1; break; } } S.lcSel = arg; S.sf = 1; break;
+        case 'lctool': S.sf = 1; ({ add: lcAdd, insert: lcInsert, connect: function () { lcStart('connect'); }, rename: function () { lcStart('rename'); }, cond: function () { lcStart('cond'); }, del: lcDelete, other: function () { lcOther(+S.lcSel.slice(1)); }, end: lcEndToggle, entry: lcEntry }[arg])(); return;
+        case 'lcconnect': S.sf = 1; lcStart('connect'); return;
+        case 'lcpub': lcPublish(); return;
+        case 'lcdiscard': lcDiscard(); return;
         case 'flownew': S.page = 'flow'; addDraft('Untitled workflow', lcGraph([['start', 'First step', 'operator', 0, 0]], [])); break;
-        case 'flowdup': addDraft(curFlow().name + ' copy', curFlow().g); toast('Draft created'); break;
+        case 'flowdup': addDraft(curFlow().name + ' copy', clone(lcG())); toast('Draft created'); break;
       }
       render();
     }
@@ -2213,6 +2408,7 @@
     }
 
     el.addEventListener('click', function (e) {
+      if (e.target.closest && e.target.closest('[data-lcedit]')) return;
       var was = S.menu && S.menu.kind; if (S.menu && !e.target.closest('.z-menu')) S.menu = null;
       var t = e.target.closest('[data-act]'), sl = e.target.closest('[data-slot]');
       if (sl && S.surface === 'view') setFocus(sl.getAttribute('data-slot'));
@@ -2221,7 +2417,7 @@
       var a = t.getAttribute('data-act');
       if (a === 'focus' && e.target !== t && e.target.closest('textarea,input')) { render(); return; }
       e.stopPropagation(); act(a, t, e);
-      if (!document.activeElement || !/^(zw-chat-in$|zw-chip-in$|zw-pal$|zw-set-q$|zw-blk-in$|zw-st-|zw-int-)/.test(document.activeElement.id)) el.focus();
+      if (!document.activeElement || !/^(zw-lc-in$|zw-chat-in$|zw-chip-in$|zw-pal$|zw-set-q$|zw-blk-in$|zw-st-|zw-int-)/.test(document.activeElement.id)) el.focus();
     });
     el.addEventListener('mouseover', function (e) {
       var mi = e.target.closest('.z-menu .it'), src = e.target.closest('[data-src]'); if (!S.menu && !src && !el.querySelector('.zw-slot.aim')) return; if (S.menu && !mi) return;
