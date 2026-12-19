@@ -70,7 +70,7 @@ The complete list, in the order the page list shows. Every page is a palette res
 | Agents | Agents | Providers; Coding agent; Chat agent; Limits |
 | Agents | Accounts | Work tracking and code; A token for each repository or owner; Sites behind Cloudflare Access; Agents in the cloud; Storage |
 | Workspaces | Locations | Locations; Branches and worktrees; Treehouse |
-| Workspaces | Cloud sandboxes | Workspace; API key; New sandboxes; Replaced commands; Golden sandboxes; When idle |
+| Workspaces | Cloud sandboxes | Workspace; API key; New sandboxes; Commit author; Replaced commands; Golden sandboxes; When idle; Machine and orchestrator |
 | Workspaces | Databases and services | Databases; Services; Service credentials |
 | Workspaces | Environment presets | Presets |
 | Process | Workflows | none |
@@ -82,9 +82,9 @@ The complete list, in the order the page list shows. Every page is a palette res
 | Data | Data and privacy | Journeys; Journey details; Files; Folders |
 | Data | Changed from default | none |
 
-Workflows is the lifecycle workflow editor and Lifecycle is the focused task's lifecycle; each is its own editor and has no sections. Self-improvement is the lessons panel. **Not built:** the Machine and orchestrator section of Cloud sandboxes.
+Workflows is the lifecycle workflow editor and Lifecycle is the focused task's lifecycle; each is its own editor and has no sections. Self-improvement is the lessons panel.
 
-**Cloud sandboxes** — *Connection* checks the sign-in on **Check** and again by itself a moment after the workspace, the way to sign in or the API key is changed (a burst of changes is one check; it runs in the background and the page keeps working). *Golden sandboxes* has a **Refresh** button that does what `tod-sandbox golden refresh` does, in the background, showing each step as it goes and the real error if one fails. *Commit as* and *Commit email* are the author of commits made in a sandbox, kept in the data root's `tod.db` (seeded once from this computer's Git name and email); both are needed, and changing them applies to sandboxes made from then on.
+**Cloud sandboxes** — *Connection* checks the sign-in on **Check** and again by itself a moment after the workspace, the way to sign in or the API key is changed (a burst of changes is one check; it runs in the background and the page keeps working). *Golden sandboxes* has a **Refresh** button that does what `tod-sandbox golden refresh` does, in the background, showing each step as it goes and the real error if one fails. *Commit as* and *Commit email* (the Commit author section) are the author of commits made in a sandbox, kept in the data root's `tod.db` (seeded once from this computer's Git name and email); both are needed, and changing them applies to sandboxes made from then on. A change goes on the data undo stack: ⌘Z puts the old author back and opens the page at that section.
 
 ## Controls
 
@@ -246,22 +246,26 @@ Sandboxes that run tasks in the cloud. Each task gets its own.
 | **Workspace** |  | | |
 | Blaxel workspace | Your team shares one. Empty turns cloud sandboxes off. | Text; off | Text field |
 | Sign in with | How this computer signs in to the workspace. | Blaxel CLI / API key; Blaxel CLI | Segmented choice |
-| Blaxel API key | Used when signing in with a key. Shown when Sign in with is API key. | Secret | Secret field |
-| Connection | Tests the sign-in. | Nothing to set | Button with status |
+| **API key** |  | | |
+| Blaxel API key | Used when signing in with a key. | Secret | Secret field |
+| Connection | Tests the sign-in; runs again by itself after the workspace, sign-in or key changes. | Nothing to set | Button with status |
 | **New sandboxes** |  | | |
 | Default image | Used when a location names none. | Text; tod’s image | Text field |
+| **Commit author** | *What every commit made in a sandbox is authored as.* | | |
 | Commit as | Author name on commits made in a sandbox. | Text; This computer’s Git name | Text field |
 | Commit email | Author email on those commits. | Text; This computer’s Git email | Text field |
+| **Replaced commands** | *An agent that runs the first is told to run the second.* | | |
 | Replaced commands | An agent that runs the first is told to run the second. | Command, run instead | List editor |
+| **Golden sandboxes** |  | | |
 | Golden sandboxes | New sandboxes are copies of their repository’s golden. Remake them to apply changes made here. | Nothing to set | Button with status |
 | **When idle** | *An open connection keeps a sandbox awake and billed. Reconnecting takes under a second.* | | |
 | Disconnect a terminal after | A running command keeps it open. 0 never disconnects. | 0–86,400 s; 3 | Integer field |
 | Disconnect Zed after | 0 never disconnects. | 0–86,400 s; 10 | Integer field |
 | Disconnect an agent after | Counts from the end of its turn. | 0–86,400 s; 3 | Integer field |
 | **Machine and orchestrator** · advanced |  | | |
-| Region | Where sandboxes run. | A Blaxel region; us-was-1 | Menu |
+| Region | Where sandboxes run: a Blaxel region. | Text; us-was-1 | Text field |
 | Memory | For each new sandbox. | 1,024–32,768 MB; 4,096 | Integer field |
-| Owner label | Shows whose sandbox is whose in a shared workspace. | Text; None | Text field |
+| Owner label | Shows whose sandbox is whose in a shared workspace. | Text; this computer’s user name | Text field |
 | Wake sandboxes with | What resumes a task that is waiting. | Orchestrator / Blaxel; Orchestrator | Segmented choice |
 | Orchestrator | The sandbox that coordinates the others. | Text; `tod-orchestrator` | Text field |
 | Orchestrator volume | Keeps its data if the sandbox is remade. | Text; None: its own disk | Text field |

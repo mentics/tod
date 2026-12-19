@@ -700,16 +700,24 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
     { id: 'cloud', group: 'Workspaces', title: 'Cloud sandboxes', about: 'Sandboxes that run tasks in the cloud. Each task gets its own.', sections: [
       { title: 'Workspace', rows: [
         { k: 'blWorkspace', l: 'Blaxel workspace', h: 'Your team shares one. Empty turns cloud sandboxes off.', t: 'text', d: '', v: 'acme', ph: 'Off' },
-        { k: 'blAuth', l: 'Sign in with', h: 'How this computer signs in to the workspace.', t: 'seg', o: ['Blaxel CLI', 'API key'], d: 'Blaxel CLI', need: ['blWorkspace', 'Set a workspace first'] },
+        { k: 'blAuth', l: 'Sign in with', h: 'How this computer signs in to the workspace.', t: 'seg', o: ['Blaxel CLI', 'API key'], d: 'Blaxel CLI', need: ['blWorkspace', 'Set a workspace first'] }
+      ] },
+      { title: 'API key', need: ['blWorkspace', 'Set a workspace first'], rows: [
         { k: 'blKey', l: 'Blaxel API key', h: 'Used when signing in with a key.', t: 'secret', show: ['blAuth', 'API key'] },
         { k: 'blCheck', l: 'Connection', h: 'Tests the sign-in.', t: 'action', b: 'Check', busy: 'Checking…', done: 'Signed in to acme · 9 sandboxes', st: 'Signed in to acme · 9 sandboxes', need: ['blWorkspace', 'Set a workspace first'] }
       ] },
       { title: 'New sandboxes', need: ['blWorkspace', 'Set a workspace first'], rows: [
-        { k: 'image', l: 'Default image', h: 'Used when a location names none.', t: 'text', ph: 'tod’s image', d: '' },
+        { k: 'image', l: 'Default image', h: 'Used when a location names none.', t: 'text', ph: 'tod’s image', d: '' }
+      ] },
+      { title: 'Commit author', need: ['blWorkspace', 'Set a workspace first'], note: 'What every commit made in a sandbox is authored as.', rows: [
         { k: 'gitName', l: 'Commit as', h: 'Author name on commits made in a sandbox.', t: 'text', d: '', v: 'Sam Rivera', ph: 'This computer’s Git name' },
-        { k: 'gitEmail', l: 'Commit email', h: 'Author email on those commits.', t: 'text', d: '', v: 'sam@acme.com', ph: 'This computer’s Git email', re: '^$|^\\S+@\\S+$', msg: 'Enter an email address' },
-        { k: 'redirects', l: 'Replaced commands', h: 'An agent that runs the first is told to run the second.', t: 'list', one: 'command', name: 'cmd', sum: ['use'], d: [], v: [{ cmd: 'db-query', use: '/usr/local/bin/db-query' }], f: [ { k: 'cmd', l: 'Command', t: 'text', ph: 'db-query' }, { k: 'use', l: 'Run instead', t: 'text', ph: '/usr/local/bin/db-query' } ] },
-        { k: 'golden', l: 'Golden sandboxes', h: 'New sandboxes are copies of their repository’s golden. Remake them to apply changes made here.', t: 'action', b: 'Remake', busy: 'Remaking 2 sandboxes…', done: 'Remade just now', st: 'Made 3 days ago', log: 'Remade golden sandboxes' }
+        { k: 'gitEmail', l: 'Commit email', h: 'Author email on those commits.', t: 'text', d: '', v: 'sam@acme.com', ph: 'This computer’s Git email', re: '^$|^\\S+@\\S+$', msg: 'Enter an email address' }
+      ] },
+      { title: 'Replaced commands', need: ['blWorkspace', 'Set a workspace first'], note: 'An agent that runs the first is told to run the second. Only a sandbox made from a golden remade after this has them.', rows: [
+        { k: 'redirects', l: 'Replaced commands', h: 'An agent that runs the first is told to run the second.', t: 'list', one: 'command', name: 'cmd', sum: ['use'], d: [], v: [{ cmd: 'db-query', use: '/usr/local/bin/db-query' }], f: [ { k: 'cmd', l: 'Command', t: 'text', ph: 'db-query' }, { k: 'use', l: 'Run instead', t: 'text', ph: '/usr/local/bin/db-query' } ] }
+      ] },
+      { title: 'Golden sandboxes', need: ['blWorkspace', 'Set a workspace first'], rows: [
+        { k: 'golden', l: 'Golden sandboxes', h: 'New sandboxes are copies of their repository’s golden. Remake them to apply changes made here. It takes a few minutes.', t: 'action', b: 'Refresh', busy: 'Making acme/widget’s golden again…', done: 'Done: tod-golden-acme-widget-2. New sandboxes have the change.', st: '', log: 'Refreshed golden sandboxes' }
       ] },
       { title: 'When idle', note: 'An open connection keeps a sandbox awake and billed. Reconnecting takes under a second.', need: ['blWorkspace', 'Set a workspace first'], rows: [
         { k: 'parkTerm', l: 'Disconnect a terminal after', h: 'A running command keeps it open. 0 never disconnects.', t: 'int', d: 3, min: 0, max: 86400, u: 's' },
@@ -717,7 +725,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
         { k: 'parkAgent', l: 'Disconnect an agent after', h: 'Counts from the end of its turn.', t: 'int', d: 3, min: 0, max: 86400, u: 's' }
       ] },
       { title: 'Machine and orchestrator', adv: true, need: ['blWorkspace', 'Set a workspace first'], rows: [
-        { k: 'region', l: 'Region', h: 'Where sandboxes run.', t: 'select', o: ['us-was-1', 'us-pdx-1', 'eu-lon-1'], d: 'us-was-1' },
+        { k: 'region', l: 'Region', h: 'Where sandboxes run: a Blaxel region.', t: 'text', ph: 'us-was-1', d: 'us-was-1' },
         { k: 'memory', l: 'Memory', h: 'For each new sandbox.', t: 'int', d: 4096, min: 1024, max: 32768, u: 'MB' },
         { k: 'owner', l: 'Owner label', h: 'Shows whose sandbox is whose in a shared workspace.', t: 'text', d: '', v: 'sam', ph: 'None' },
         { k: 'scheduler', l: 'Wake sandboxes with', h: 'What resumes a task that is waiting.', t: 'seg', o: ['Orchestrator', 'Blaxel'], d: 'Orchestrator' },

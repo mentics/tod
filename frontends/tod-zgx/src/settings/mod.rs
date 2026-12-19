@@ -169,7 +169,7 @@ fn with(mut first: Vec<&'static str>, more: &[&'static str]) -> Vec<&'static str
 /// The sections of the Cloud sandboxes page, in page order: the account's
 /// (`sandbox_account::SECTIONS`) with the API key after the workspace and the
 /// golden refresh after them, then the idle limits.
-pub const CLOUD_SANDBOX_SECTIONS: &[&str] = &["Workspace", "API key", "New sandboxes", "Replaced commands", "Golden sandboxes", "When idle"];
+pub const CLOUD_SANDBOX_SECTIONS: &[&str] = &["Workspace", "API key", "New sandboxes", "Commit author", "Replaced commands", "Golden sandboxes", "When idle", "Machine and orchestrator"];
 
 /// Register every page this module owns. `links` is the General page's `tod://`
 /// link registration (the app's own, which needs the platform).
@@ -344,9 +344,10 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
                     rows.push(connection.row());
                     rows
                 }).into()]))
-                .child(view::page_view(&account, &sandbox_account::SECTIONS[1..]))
+                .child(view::page_view(&account, &sandbox_account::SECTIONS[1..4]))
                 .child(section_block("Golden sandboxes", vec![card(vec![golden.row()]).into()]))
                 .child(view::page_view(&m, tod_items::SANDBOX_IDLE))
+                .child(view::page_view(&account, &sandbox_account::SECTIONS[4..]))
                 .into()
         }),
     );
@@ -946,7 +947,7 @@ mod tests {
         assert_eq!(sections("Data and privacy")[..3], as_strings(titles(&[tod_items::DATA]))[..]);
         // The account's own sections are the page's, with the API key after the first and the rest after it.
         let account = titles(&[sandbox_account::SECTIONS]);
-        assert_eq!(account, ["Workspace", "New sandboxes", "Replaced commands"]);
+        assert_eq!(account, ["Workspace", "New sandboxes", "Commit author", "Replaced commands", "Machine and orchestrator"]);
         assert_eq!(titles(&[tod_items::SANDBOX_IDLE]), ["When idle"]);
     }
 
