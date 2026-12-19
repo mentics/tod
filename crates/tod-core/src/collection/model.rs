@@ -42,6 +42,9 @@ pub struct Session {
     /// The task's id and name; the id opens it.
     pub task: Arc<str>,
     pub task_name: String,
+    /// The session runs in a cloud sandbox (its lease is there; it is listed
+    /// from what the supervisor syncs).
+    pub cloud: bool,
 }
 
 /// `12m`, `1h 05m`, `3d 2h`: how long something has run, from `since` to `now` (ms).
@@ -228,7 +231,11 @@ impl Column {
             Self::Cost => cost_text(item.cost, item.unpriced),
             Self::Tags => item.tags.join(", "),
             Self::When => when_text(item.at),
-            Self::Model => item.session.as_ref().map(|s| s.model.clone()).unwrap_or_default(),
+            Self::Model => item.session.as_ref().map_or_else(String::new, |s| match (s.cloud, s.model.is_empty()) {
+                (false, _) => s.model.clone(),
+                (true, true) => "cloud".to_string(),
+                (true, false) => format!("{} · cloud", s.model),
+            }),
             Self::Running => match &item.session {
                 Some(_) => running_text(item.at, now_ms()),
                 None => String::new(),

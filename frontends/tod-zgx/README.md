@@ -169,15 +169,20 @@ under the first item in the group it is that relationship to, a parent outside
 the group leaves the child at the group's top level, and a cycle is entered at
 its first member and never repeats a row (`tod_core::collection::model::rows_in`).
 `Group by Lifecycle phase` joins Item type and Status, and items with no value
-sit under **No value**. An item with several parents shows once, under the first;
-one row per placement is not built. **Agent sessions** (`tod_core::collection::sessions`):
+sit under **No value**. An item with several parents shows one row under each parent
+(`RowKey::Placed` for every placement after the first, so a row's key and element id
+are its own; marking marks the item, so it reads marked on each row). **Agent sessions** (`tod_core::collection::sessions`):
 the type **Agent session** is opt-in like Activity; each live `chat` or
 `protocol:*` activity lease is an item with Model, Running (time) and Task columns
 and its cost so far; the shipped **Agent sessions running** collection lists them,
 and the status bar's **N agents working** opens it (or the same query `<unsaved>`
 when the root has deleted it) beside the focused slot. A count opens its panel in
 the next empty slot, else a new one to the right (`Shell::open_count`). The running
-time is read when the list loads, so it advances on the next change notice.
+time advances every second while a session is listed (`SavedCollection::clock`, a once-a-second
+signal the Running cells read; no storage read). A session in a cloud sandbox is listed too,
+from the node's synced `conversation_live` row (schema v166 adds the turn's start and the
+conversation's cost so far, which the supervisor writes) while its `cloud_activity` beat is
+fresh; the Model column says **cloud**, and it appears with the turn's first output.
 **Blocked by** holds the item's next transition until each target is released or
 done (`tod_core::relationship_hold`, a gate criterion on every move; rule from the
 type's stored effect); the inspector shows the held transition, the rule and one

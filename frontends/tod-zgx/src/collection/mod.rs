@@ -200,18 +200,23 @@ pub(super) struct Refresh {
 
 const REFRESH_FAILED: &str = "Could not refresh from the data. ";
 
+/// The wall clock in milliseconds.
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
 impl SavedCollection {
     /// Advances [`Self::clock`] once a second while any listed item has a
     /// running time. It reads no storage and holds nothing but two signals,
     /// so it never blocks the UI thread and ends with the window.
     fn run_clock(&self) {
         let (clock, items) = (self.clock.clone(), self.items.clone());
-        clock.set(tod_core::collection::model::now_ms());
+        clock.set(wall_ms());
         self.tasks.spawn(async move {
             loop {
                 zgx::timer::sleep(std::time::Duration::from_secs(1)).await;
                 if items.with(|items| items.iter().any(|item| item.session.is_some())) {
-                    clock.set(tod_core::collection::model::now_ms());
+                    clock.set(wall_ms());
                 }
             }
         });
