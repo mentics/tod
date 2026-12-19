@@ -81,6 +81,11 @@ pub fn run(data_root: &Path) -> Result<bool> {
             .map_err(|err| anyhow::anyhow!("open the store at {}: {err}", data_root.display()))?,
     );
 
+    // The user's undo and redo stacks survive this daemon restarting: loaded
+    // now, saved after each change (`command_log::persist`).
+    tod_store::fleet::command_log::persist::start(&store.command_log(), store.paths().db())
+        .map_err(|err| anyhow::anyhow!("keep the undo stack at {}: {err:#}", data_root.display()))?;
+
     // Before anything can start an agent. Only the holder of the daemon lock
     // gets here, so nobody else replaces the copy.
     match pinned_cli::pin(&tod_store::fleet::cli_relay::installed_tod_cli(), &paths.cli(), BUILD_STAMP) {
@@ -184,6 +189,10 @@ pub fn run(data_root: &Path) -> Result<bool> {
     // daemon starts from everything this one accepted.
     if let Err(err) = shared.store.flush_on_quit() {
         eprintln!("tod-agentd: flush on quit failed: {err:#}");
+    }
+    // The undo stack's last change is saved before the daemon is gone.
+    if let Err(err) = tod_store::fleet::command_log::persist::save_now(&shared.store.command_log(), shared.store.paths().db()) {
+        eprintln!("tod-agentd: could not save the undo stack on quit: {err:#}");
     }
     let _ = std::fs::remove_file(paths.info());
     let stamp = shared.info.stamp.clone();
@@ -484,6 +493,14 @@ fn execute(shared: &Shared, command: Command) -> Response {
         },
         Command::RedoEntry { entry_id } => match store.redo_entry(entry_id) {
             Ok(label) => Response::value(serde_json::json!(label)),
+            Err(err) => failed(&err),
+        },
+        Command::StepEntry { entry_id, back, resolution } => match store.step_entry(entry_id, back, resolution) {
+            Ok(outcome) => Response::value(serde_json::to_value(outcome).unwrap_or_default()),
+            Err(err) => failed(&err),
+        },
+        Command::RecordUndo { entry } => match store.record_undo(entry) {
+            Ok(()) => Response::ok(),
             Err(err) => failed(&err),
         },
         Command::SwitchDatabase { path } => match store.writer().switch_database(path) {

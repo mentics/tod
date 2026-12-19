@@ -32,6 +32,8 @@ pub fn capture_inverse_before(
                 label: format!("Renamed task to \"{title}\""),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::UpdateTaskTitle {
                     id: id.clone(),
                     title: old.unwrap_or_default(),
@@ -51,6 +53,8 @@ pub fn capture_inverse_before(
                 label: "Updated notes".into(),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::UpdateTaskNotes {
                     id: id.clone(),
                     notes: old,
@@ -67,6 +71,8 @@ pub fn capture_inverse_before(
                 label: "Updated repository".into(),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::UpdateTaskRepo {
                     id: id.clone(),
                     repo: old,
@@ -83,6 +89,8 @@ pub fn capture_inverse_before(
                 label: "Updated branch".into(),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::UpdateTaskBranch {
                     id: id.clone(),
                     branch: old,
@@ -99,6 +107,8 @@ pub fn capture_inverse_before(
                 label: "Updated tags".into(),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::UpdateTaskTags {
                     id: id.clone(),
                     tags: old.unwrap_or_default(),
@@ -115,6 +125,8 @@ pub fn capture_inverse_before(
                 label: "Updated ticket".into(),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::UpdateTaskTicket {
                     id: id.clone(),
                     ticket: old,
@@ -131,11 +143,38 @@ pub fn capture_inverse_before(
                 label: "Updated linked PRs".into(),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::UpdateTaskLinkedPrs {
                     id: id.clone(),
                     linked_prs: old.unwrap_or_default(),
                 }],
             }))
+        }
+        // Putting rows or a file back is undone by putting back what is there.
+        FleetMutation::RestoreRows { table, put, remove } => {
+            let FleetMutation::RestoreRows { table: _, put: back_put, remove: back_remove } =
+                crate::fleet::row_undo::restore_inverse(conn, table, put, remove)?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(CommandEntry::new(
+                "Put rows back",
+                vec![FleetMutation::RestoreRows { table: table.clone(), put: back_put, remove: back_remove }],
+                None,
+            )))
+        }
+        FleetMutation::RestoreFile { path, content: _ } => {
+            let now = match std::fs::read_to_string(path) {
+                Ok(text) => Some(text),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
+            Ok(Some(CommandEntry::new(
+                "Put a file back",
+                vec![FleetMutation::RestoreFile { path: path.clone(), content: now }],
+                None,
+            )))
         }
         _ => Ok(None),
     }
@@ -159,6 +198,8 @@ pub fn capture_inverse_after_delete(
         label,
         created_at: crate::outline::uuid_blob::now_ms(),
         action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
         inverses: vec![FleetMutation::Outline(
             OutlineMutation::RestoreNodeSubtree {
                 archive_id,
@@ -183,6 +224,8 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 label: format!("Renamed \"{old}\" to \"{title}\""),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::Outline(OutlineMutation::UpdateNodeTitle {
                     node_id: *node_id,
                     title: old,
@@ -196,6 +239,8 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 label: format!("Created \"{title}\""),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::Outline(OutlineMutation::DeleteNode {
                     node_id: id,
                 })],
@@ -255,6 +300,8 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 label: format!("Moved \"{title}\""),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: inverses.into_iter().map(FleetMutation::Outline).collect(),
             }))
         }
@@ -278,6 +325,8 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 label: format!("Reparented \"{title}\""),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::Outline(OutlineMutation::ReparentNode {
                     node_id: *node_id,
                     parent_id: old_parent,
@@ -305,6 +354,8 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 label,
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::Outline(OutlineMutation::SetNodeCollapsed {
                     node_id: *node_id,
                     collapsed: old,
@@ -331,6 +382,8 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 label: "Updated obligation".into(),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::Outline(
                     OutlineMutation::UpdateObligationBody {
                         obligation_id: *obligation_id,
@@ -356,6 +409,8 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 label: "Updated visual design".into(),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::Outline(
                     OutlineMutation::UpdateObligationVisualDesign {
                         obligation_id: *obligation_id,
@@ -393,6 +448,8 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 label: format!("Deleted obligation"),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::Outline(OutlineMutation::CreateObligation {
                     obligation_id: Some(*obligation_id),
                     node_id,
@@ -430,6 +487,8 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 label: "Moved obligation".into(),
                 created_at: crate::outline::uuid_blob::now_ms(),
                 action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
                 inverses: vec![FleetMutation::Outline(OutlineMutation::MoveObligation {
                     obligation_id: *obligation_id,
                     target_node_id: old_node_id,
@@ -528,6 +587,8 @@ pub fn capture_inverse_after_restore(
         label,
         created_at: crate::outline::uuid_blob::now_ms(),
         action_id: None,
+                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
+                target: None,
         inverses: vec![FleetMutation::Outline(OutlineMutation::DeleteNode {
             node_id: root_id,
         })],

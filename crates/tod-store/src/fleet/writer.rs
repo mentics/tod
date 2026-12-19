@@ -29,6 +29,19 @@ pub const DEBOUNCE_INTERVAL: Duration = Duration::from_secs(2);
 /// Fleet-state mutation enqueued to the single async writer.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum FleetMutation {
+    // --- Undo: put rows or a file back (`crate::fleet::row_undo`) ---
+    /// Put these rows into `table` (replacing rows with the same key) and
+    /// remove those keys. Only ever an undo or redo's.
+    RestoreRows {
+        table: String,
+        put: Vec<crate::fleet::row_undo::Row>,
+        remove: Vec<crate::fleet::row_undo::Row>,
+    },
+    /// Write `content` to the file `path`, or remove it when `None`.
+    RestoreFile {
+        path: String,
+        content: Option<String>,
+    },
     // --- Task (debounced) ---
     UpdateTaskTitle {
         id: String,
@@ -313,7 +326,9 @@ impl FleetMutation {
         }
         matches!(
             self,
-            FleetMutation::DeleteTask { .. }
+            FleetMutation::RestoreRows { .. }
+                | FleetMutation::RestoreFile { .. }
+                | FleetMutation::DeleteTask { .. }
                 | FleetMutation::CacheAssignedLinearIssues { .. }
                 | FleetMutation::CacheLinearIssue(_)
                 | FleetMutation::AcceptLinearIssue { .. }
@@ -374,6 +389,12 @@ impl FleetMutation {
 
     fn execute_inner(&self, conn: &Connection, _media_root: &Path) -> Result<()> {
         match self {
+            FleetMutation::RestoreRows { table, put, remove } => {
+                crate::fleet::row_undo::restore(conn, table, put, remove)?;
+            }
+            FleetMutation::RestoreFile { path, content } => {
+                crate::fleet::row_undo::restore_file(path, content)?;
+            }
             FleetMutation::UpdateTaskTitle { id, title } => {
                 TaskRepo::new(conn).update_title(id, title)?;
             }
@@ -703,6 +724,16 @@ pub trait RemoteWriter: Send + Sync {
     fn redo_last(&self) -> Result<Option<String>>;
     /// Redo exactly `entry_id`, refused unless it was undone most recently; its label.
     fn redo_entry(&self, entry_id: Uuid) -> Result<String>;
+    /// Undo (`back`) or redo `entry_id`, or the conflict it meets
+    /// ([`crate::fleet::command_log::Conflict`]); with a resolution, carry it out.
+    fn step_entry(
+        &self,
+        entry_id: Uuid,
+        back: bool,
+        resolution: Option<crate::fleet::command_log::Resolution>,
+    ) -> Result<crate::fleet::command_log::StepOutcome>;
+    /// Put a change of the user's on the undo stack with its captured inverse.
+    fn record_undo(&self, entry: crate::fleet::command_log::CommandEntry) -> Result<()>;
     /// The undo stack, oldest first, then the redo stack.
     fn history(&self) -> Result<Vec<crate::fleet::command_log::EntrySummary>>;
     fn switch_database(&self, path: &Path) -> Result<()>;
@@ -1184,6 +1215,14 @@ fn flush_batch_inner(
         } else {
             capture_inverse_before(&guard, mutation)?
         };
+        // A write that is rows in tables is undone by what it changed.
+        let tracked = match (suppressed || actor != ACTOR_USER, crate::fleet::row_undo::tracked_mutation(mutation)) {
+            (false, Some(tracked)) => {
+                let before = crate::fleet::row_undo::snapshot(&guard, tracked.tables)?;
+                Some((tracked, before))
+            }
+            _ => None,
+        };
         let delete_root = match mutation {
             FleetMutation::Outline(crate::outline::OutlineMutation::DeleteNode { node_id }) => {
                 Some(*node_id)
@@ -1216,6 +1255,9 @@ fn flush_batch_inner(
         }
         let entry = if let Some(entry) = pre_undo {
             Some(entry)
+        } else if let Some((tracked, before)) = tracked {
+            let after = crate::fleet::row_undo::snapshot(&guard, tracked.tables)?;
+            crate::fleet::row_undo::entry(tracked, &before, &after)
         } else if let (Some(archive_id), Some(root_id)) = (applied.archive_id, delete_root) {
             capture_inverse_after_delete(&guard, archive_id, root_id)?
         } else if let Some(root_id) = restore_root {
@@ -1223,12 +1265,9 @@ fn flush_batch_inner(
         } else {
             None
         };
-        if let Some(entry) = entry {
-            command_log.lock().expect("command log mutex").push_for_action(
-                entry.label,
-                entry.inverses,
-                applied.action_id,
-            );
+        if let Some(mut entry) = entry {
+            entry.action_id = applied.action_id;
+            command_log.lock().expect("command log mutex").push_entry(entry);
         }
     }
     Ok(())
@@ -1337,11 +1376,30 @@ fn run_interview(
         return run_user_outline(conn, media_root, mutation, command_log);
     }
     let guard = conn.lock().expect("fleet writer connection mutex");
+    // The user's own writes of rows (relationships, settings, notices, workflow
+    // runs) are undone by what they changed.
+    let tracked = if actor == ACTOR_USER && !command_log.lock().expect("command log mutex").is_suppressed() {
+        match crate::fleet::row_undo::tracked_command(command) {
+            Some(tracked) => {
+                let before = crate::fleet::row_undo::snapshot(&guard, tracked.tables)?;
+                Some((tracked, before))
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
     let tx = guard.unchecked_transaction()?;
     set_actor(&guard, actor)?;
     let value = crate::interview::execute(&guard, media_root, actor, command)?;
     set_actor(&guard, ACTOR_USER)?;
     tx.commit()?;
+    if let Some((tracked, before)) = tracked {
+        let after = crate::fleet::row_undo::snapshot(&guard, tracked.tables)?;
+        if let Some(entry) = crate::fleet::row_undo::entry(tracked, &before, &after) {
+            command_log.lock().expect("command log mutex").push_entry(entry);
+        }
+    }
     Ok(value)
 }
 
@@ -1378,12 +1436,9 @@ fn run_user_outline(
         }
         _ => None,
     };
-    if let Some(entry) = entry {
-        command_log.lock().expect("command log mutex").push_for_action(
-            entry.label,
-            entry.inverses,
-            applied.action_id,
-        );
+    if let Some(mut entry) = entry {
+        entry.action_id = applied.action_id;
+        command_log.lock().expect("command log mutex").push_entry(entry);
     }
     Ok(serde_json::json!({}))
 }
