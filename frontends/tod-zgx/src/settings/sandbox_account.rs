@@ -1,9 +1,10 @@
 //! The cloud sandbox account: the Blaxel workspace and the default image, kept in
 //! the data root's `sandboxes.toml` (`tod_store::fleet::sandbox`), not `tod.yml`.
 
-use super::model::{Doc, Field, Item, Kind, ListSpec, Section, decode_rows, encode_rows};
+use super::model::{Doc, Field, Item, Kind, ListSpec, Section, decode_rows, encode_rows, parse_int};
+use tod_sandbox::config::{ClaudeTokenVia, SchedulerKind};
 use std::path::Path;
-use tod_store::fleet::sandbox::{AuthMode, account_settings, command_redirects, set_account_settings, set_command_redirects, set_sign_in, sign_in_mode};
+use tod_store::fleet::sandbox::{AuthMode, Machine, machine_settings, set_machine_settings, account_settings, command_redirects, set_account_settings, set_command_redirects, set_sign_in, sign_in_mode};
 
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct Account {
@@ -17,6 +18,8 @@ pub struct Account {
     /// `tod_store::git_identity`): empty when this computer has none set.
     pub git_name: String,
     pub git_email: String,
+    /// Where and how sandboxes run, and the orchestrator (`sandboxes.toml`).
+    pub machine: Machine,
 }
 
 /// The stored identity, read off the UI thread.
@@ -38,6 +41,7 @@ impl Doc for Account {
             auth: sign_in_mode(root),
             git_name: identity.as_ref().map(|i| i.name.clone()).unwrap_or_default(),
             git_email: identity.map(|i| i.email).unwrap_or_default(),
+            machine: machine_settings(root),
         })
     }
 
@@ -55,6 +59,9 @@ impl Doc for Account {
         // Changing how to sign in forgets the cached sign-in, so only a real change writes it.
         if self.auth != sign_in_mode(root) {
             set_sign_in(root, self.auth, None).map_err(|error| format!("{error:#}"))?;
+        }
+        if self.machine != machine_settings(root) {
+            set_machine_settings(root, &self.machine).map_err(|error| format!("{error:#}"))?;
         }
         set_command_redirects(root, &self.redirects).map(|_| ()).map_err(|error| format!("{error:#}"))
     }
@@ -160,7 +167,13 @@ pub static SECTIONS: &[Section<Account>] = &[
                 a.image = v.trim().to_string();
                 Ok(())
             },
-        },
+        }],
+    },
+    Section {
+        title: "Commit author",
+        note: "What every commit made in a sandbox is authored as.",
+        advanced: false,
+        items: &[
         Item {
             id: "git_name",
             name: "Commit as",
@@ -220,5 +233,110 @@ pub static SECTIONS: &[Section<Account>] = &[
                 Ok(())
             },
         }],
+    },
+    Section {
+        title: "Machine and orchestrator",
+        note: "",
+        advanced: true,
+        items: &[
+            Item {
+                id: "sandbox_region",
+                name: "Region",
+                hint: "Where sandboxes run: a Blaxel region.",
+                kind: Kind::Text { placeholder: "us-was-1" },
+                needs: Some((|a| !a.workspace.is_empty(), "Set a workspace first")),
+                read: |a| a.machine.region.clone(),
+                write: |a, v| {
+                    if v.trim().is_empty() {
+                        return Err("Enter a Blaxel region such as us-was-1.".into());
+                    }
+                    a.machine.region = v.trim().to_string();
+                    Ok(())
+                },
+            },
+            Item {
+                id: "sandbox_memory",
+                name: "Memory",
+                hint: "For each new sandbox.",
+                kind: Kind::Integer { unit: "MB" },
+                needs: Some((|a| !a.workspace.is_empty(), "Set a workspace first")),
+                read: |a| a.machine.memory_mb.to_string(),
+                write: |a, v| {
+                    a.machine.memory_mb = parse_int(v, 1024, 32768, "MB")? as u32;
+                    Ok(())
+                },
+            },
+            Item {
+                id: "sandbox_owner",
+                name: "Owner label",
+                hint: "Shows whose sandbox is whose in a shared workspace.",
+                kind: Kind::Text { placeholder: "None" },
+                needs: Some((|a| !a.workspace.is_empty(), "Set a workspace first")),
+                read: |a| a.machine.owner.clone(),
+                write: |a, v| {
+                    a.machine.owner = v.trim().to_string();
+                    Ok(())
+                },
+            },
+            Item {
+                id: "sandbox_wake",
+                name: "Wake sandboxes with",
+                hint: "What resumes a task that is waiting.",
+                kind: Kind::Segmented(&[("orchestrator", "Orchestrator"), ("blaxel", "Blaxel")]),
+                needs: Some((|a| !a.workspace.is_empty(), "Set a workspace first")),
+                read: |a| a.machine.scheduler.as_str().to_string(),
+                write: |a, v| {
+                    a.machine.scheduler = SchedulerKind::parse(v).ok_or_else(|| format!("{v:?} is not a way to wake sandboxes."))?;
+                    Ok(())
+                },
+            },
+            Item {
+                id: "sandbox_orchestrator",
+                name: "Orchestrator",
+                hint: "The sandbox that coordinates the others.",
+                kind: Kind::Text { placeholder: "tod-orchestrator" },
+                needs: Some((|a| !a.workspace.is_empty(), "Set a workspace first")),
+                read: |a| a.machine.orchestrator.clone(),
+                write: |a, v| {
+                    if v.trim().is_empty() {
+                        return Err("The orchestrator needs a name.".into());
+                    }
+                    a.machine.orchestrator = v.trim().to_string();
+                    Ok(())
+                },
+            },
+            Item {
+                id: "sandbox_orchestrator_volume",
+                name: "Orchestrator volume",
+                hint: "Keeps its data if the sandbox is remade. Empty: its own disk.",
+                kind: Kind::Text { placeholder: "None: its own disk" },
+                needs: Some((|a| !a.workspace.is_empty(), "Set a workspace first")),
+                read: |a| a.machine.orchestrator_volume.clone(),
+                write: |a, v| {
+                    a.machine.orchestrator_volume = v.trim().to_string();
+                    Ok(())
+                },
+            },
+            Item {
+                id: "sandbox_claude_token",
+                name: "Give Claude its token by",
+                hint: "The proxy keeps it out of the sandbox.",
+                kind: Kind::Segmented(&[("proxy", "Proxy"), ("env", "Environment")]),
+                needs: Some((|a| !a.workspace.is_empty(), "Set a workspace first")),
+                read: |a| match a.machine.claude_token_via {
+                    ClaudeTokenVia::Proxy => "proxy",
+                    ClaudeTokenVia::Env => "env",
+                }
+                .to_string(),
+                write: |a, v| {
+                    a.machine.claude_token_via = match v {
+                        "proxy" => ClaudeTokenVia::Proxy,
+                        "env" => ClaudeTokenVia::Env,
+                        other => return Err(format!("{other:?} is not a way to give Claude its token.")),
+                    };
+                    Ok(())
+                },
+            },
+        ],
     },
 ];

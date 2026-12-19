@@ -948,9 +948,15 @@ impl Shell {
                 }
                 self.show_item(id.clone());
             }
-            "setting" => {
-                self.open_settings_page(id);
-            }
+            // `Page#Section`: the page, scrolled to the section with its field focused.
+            "setting" => match id.split_once('#') {
+                Some((page, section)) => {
+                    self.open_settings_section(page, section);
+                }
+                None => {
+                    self.open_settings_page(id);
+                }
+            },
             "location" => {
                 self.open_settings_page("Locations");
             }

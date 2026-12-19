@@ -223,6 +223,7 @@ const SETTINGS_TABLES: &[&str] = &["notification_kinds", "notification_settings"
 const NOTICE_TABLES: &[&str] = &["notices"];
 const MUTE_TABLES: &[&str] = &["notification_muted"];
 const PLACE_TABLES: &[&str] = &["files_places", "node_files"];
+const GIT_IDENTITY_TABLES: &[&str] = &["git_identity"];
 const WORKFLOW_TABLES: &[&str] = &["workflow_runs", "workflow_visits", "workflow_traces"];
 
 /// Where a relationship change happened. A link goes to the item it is from,
@@ -286,6 +287,12 @@ pub fn tracked_mutation(mutation: &FleetMutation) -> Option<Tracked> {
             tables: PLACE_TABLES,
             label: format!("Saved the location {}", place.name),
             target: Some(Target::new("location", &place.id)),
+        }),
+        FleetMutation::SetGitIdentity { .. } => Some(Tracked {
+            tables: GIT_IDENTITY_TABLES,
+            label: "Changed Commit as".into(),
+            // Settings → Cloud sandboxes, at the section holding the two fields.
+            target: Some(Target { kind: "setting".into(), id: "Cloud sandboxes#Commit author".into() }),
         }),
         FleetMutation::DeleteFilesPlace { id } => Some(Tracked {
             tables: PLACE_TABLES,
@@ -354,6 +361,25 @@ mod tests {
         let FleetMutation::RestoreRows { table, put, remove } = inverse(&before, &after).remove(0) else { panic!() };
         restore(&conn, &table, &put, &remove).unwrap();
         assert_eq!(dump(&conn), vec![("x".into(), Some(1)), ("y".into(), Some(5))]);
+    }
+
+    #[test]
+    fn a_changed_commit_author_is_undone_and_goes_to_its_section() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::git_identity::CREATE_TABLE).unwrap();
+        let who = |name: &str| crate::git_identity::GitIdentity { name: name.into(), email: format!("{name}@example.com") };
+        crate::git_identity::set(&conn, &who("ada")).unwrap();
+        let mutation = FleetMutation::SetGitIdentity { name: "grace".into(), email: "grace@example.com".into() };
+        let tracked = tracked_mutation(&mutation).expect("the commit author is undoable");
+        let before = snapshot(&conn, tracked.tables).unwrap();
+        crate::git_identity::set(&conn, &who("grace")).unwrap();
+        let after = snapshot(&conn, tracked.tables).unwrap();
+        let entry = entry(tracked, &before, &after).expect("a changed row is an entry");
+        let target = entry.target.clone().expect("it says where it was");
+        assert_eq!((target.kind.as_str(), target.id.as_str()), ("setting", "Cloud sandboxes#Commit author"));
+        let FleetMutation::RestoreRows { table, put, remove } = inverse(&before, &after).remove(0) else { panic!() };
+        restore(&conn, &table, &put, &remove).unwrap();
+        assert_eq!(crate::git_identity::get(&conn).unwrap(), Some(who("ada")));
     }
 
     #[test]
