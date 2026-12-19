@@ -152,7 +152,7 @@ result), **Remove from collection** (Delete) and **Move up/down** (Alt+↑/↓) 
 on the marked items, else the focused one, a member no item has any more is
 listed to be removed, and a list is in its own order unless a Sort chip says
 otherwise. **Create from selection** (widget, Set Panel menu, palette) opens, in another slot (the next empty one, else a new one to the right; the source is untouched), an
-`<unsaved>` manual list of the marked rows in the focused slot. A manual list takes no
+`<unsaved>` manual list of the marked rows. A manual list takes no
 criteria. Not built: nesting/group editing beyond chips.
 
 **Self-improvement** (REQ-IMPROVE/ANALYZE/MEASURE-01, `collection/improve.rs`,
