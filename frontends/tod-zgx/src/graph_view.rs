@@ -8,6 +8,9 @@
 //! The geometry is a plain [`Camera`], tested without a window. [`GraphView`]
 //! holds it as a signal and frames the content: the content is laid out once,
 //! at 100%, and drawn through the camera (`left`/`top` and `scale`).
+//!
+//! A stand-in: when tod adopts a real graph editor component (animated
+//! re-layout and the rest), it replaces this module (see visual-language.md).
 
 use std::{cell::RefCell, rc::Rc};
 use zgx::{
