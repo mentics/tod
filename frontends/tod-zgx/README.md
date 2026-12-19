@@ -208,8 +208,8 @@ new keys. Rows show a status icon beside the status word; **Stalled** is ◌!.
 The inspector shows, in the mockup's order, the title, its slug and ticket, the
 decision card, fields, description, relationships you can follow (both
 directions), its effective obligations once each with every source (owned
-directly, recorded on the item in any state, a tag such as **Keyboard-first**, or
-the product item a task exercises), and Activity last (newest first across the
+directly, recorded on the item in any state, or a tag such as **Keyboard-first**;
+nothing is inherited through the outline or a relationship), and Activity last (newest first across the
 journal, timeline and sessions; relative within a week, a date after). **Agent
 cost** is one line (`$17.17 + 24 unpriced`) whose Details opens the models with
 unpriced turns. The pin's panel name ends in an ellipsis when the slot is narrow.

@@ -220,6 +220,64 @@ pub fn starters() -> Starters {
     serde_json::from_str(SHIPPED_STARTERS).expect("defaults/relationships.json is a valid set of starters")
 }
 
+/// A link's id is a function of what it joins, so the same link made on two
+/// machines is the same row (`UNIQUE (type_id, from_node, to_node)` would
+/// otherwise make the second a conflict on arrival). Stable and name-free.
+pub fn link_id(type_id: Uuid, from: Uuid, to: Uuid) -> Uuid {
+    derived_id(b"tod:item_link", &[type_id.as_bytes(), from.as_bytes(), to.as_bytes()])
+}
+
+/// A tag effect's id, likewise a function of (tag, obligation id); the tag
+/// compares case-insensitively, as the table's unique key does.
+pub fn tag_effect_id(tag: &str, obligation_id: &str) -> Uuid {
+    derived_id(b"tod:tag_effect", &[tag.trim().to_lowercase().as_bytes(), obligation_id.trim().as_bytes()])
+}
+
+fn derived_id(namespace: &[u8], parts: &[&[u8]]) -> Uuid {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(namespace);
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
+    }
+    let digest = hash.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+/// Schema step 162: links and tag effects take the ids derived from what they
+/// join, so two machines that made the same one agree on its row. Each was
+/// unique already, so the rewrite never collides; the change log sends the
+/// old key's delete and the new key's insert, and every copy follows.
+pub fn migrate_162(conn: &Connection) -> Result<()> {
+    let links: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)> = {
+        let mut stmt = conn.prepare("SELECT id, type_id, from_node, to_node FROM item_links")?;
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for (id, type_id, from, to) in links {
+        let wanted = uuid_to_blob(link_id(blob_to_uuid_sql(&type_id)?, blob_to_uuid_sql(&from)?, blob_to_uuid_sql(&to)?));
+        if wanted != id {
+            conn.execute("UPDATE item_links SET id = ?1 WHERE id = ?2", params![wanted, id])?;
+        }
+    }
+    let effects: Vec<(Vec<u8>, String, String)> = {
+        let mut stmt = conn.prepare("SELECT id, tag, obligation_id FROM tag_effects")?;
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, tag, obligation) in effects {
+        let wanted = uuid_to_blob(tag_effect_id(&tag, &obligation));
+        if wanted != id {
+            conn.execute("UPDATE tag_effects SET id = ?1 WHERE id = ?2", params![wanted, id])?;
+        }
+    }
+    Ok(())
+}
+
 /// Make the tables and their journal triggers.
 pub fn create(conn: &Connection) -> Result<()> {
     conn.execute_batch(CREATE_TABLES)?;
@@ -564,7 +622,7 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                 if !kind.to_kinds.is_empty() && !kind.to_kinds.iter().any(|k| k.eq_ignore_ascii_case(to_kind)) {
                     bail!("{} cannot end at a {to_kind} (it takes {})", kind.name, kind.to_kinds.join(" or "));
                 }
-                let id = Uuid::new_v4();
+                let id = link_id(*type_id, *from, *target);
                 let inserted = conn.execute(
                     "INSERT OR IGNORE INTO item_links (id, type_id, from_node, to_node, created_by, created_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -590,7 +648,7 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                  ON CONFLICT(tag, obligation_id) DO UPDATE SET
                      obligation_text = excluded.obligation_text, applies_to_kinds = excluded.applies_to_kinds",
                 params![
-                    uuid_to_blob(Uuid::new_v4()),
+                    uuid_to_blob(tag_effect_id(tag, obligation_id)),
                     tag.trim(),
                     obligation_id.trim(),
                     obligation_text.trim(),

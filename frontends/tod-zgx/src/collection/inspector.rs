@@ -142,16 +142,6 @@ fn obligations(item: &Item, items: &[Item], taxonomy: &Taxonomy) -> Vec<Obligati
     for carried in tags::carried(&taxonomy.effects, &item.tags, item.kind) {
         add(&carried.id, &carried.text, format!("Tag {}", carried.tag));
     }
-    // Work receives the obligations of the product item it exercises.
-    if item.kind == "Task"
-        && let Some(component) = item.parent.as_ref().and_then(|id| items.iter().find(|other| other.id == *id))
-    {
-        for inherited in obligations(component, items, taxonomy) {
-            for source in inherited.sources {
-                add(&inherited.id, &inherited.text, format!("{source} on {}", component.name));
-            }
-        }
-    }
     out
 }
 
@@ -206,12 +196,18 @@ mod tests {
     }
 
     #[test]
-    fn work_receives_the_product_items_obligations_once_each() {
+    fn nothing_is_inherited_through_the_outline() {
         let items = all();
-        let facts = facts(get(&items, "task-a"), &items, &ctx());
-        let keyboard: Vec<_> = facts.obligations.iter().filter(|o| o.id == "CON-TAG-01").collect();
-        assert_eq!(keyboard.len(), 1);
-        assert_eq!(keyboard[0].sources, ["Tag Keyboard-first on Parent"]);
+        let task = facts(get(&items, "task-a"), &items, &ctx());
+        assert!(task.obligations.iter().all(|o| o.id != "CON-TAG-01"), "a task under a tagged component does not receive its constraint");
+        assert!(task.obligations.iter().all(|o| o.id != "req-a"));
+        // An item tagged itself does receive the tag's.
+        let mut items = items;
+        let tagged = Item { id: "tagged".into(), tags: std::sync::Arc::from(["Keyboard-first".to_string()]), ..get(&items, "task-a").clone() };
+        items.push(tagged);
+        let shown = facts(get(&items, "tagged"), &items, &ctx());
+        let keyboard = shown.obligations.iter().find(|o| o.id == "CON-TAG-01").unwrap();
+        assert_eq!(keyboard.sources, ["Tag Keyboard-first"]);
     }
 
     #[test]
