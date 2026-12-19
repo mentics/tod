@@ -41,8 +41,7 @@ Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.
 **Option/Alt+↑/↓** jumps between sections. **Shift+Enter** opens actions.
 **Escape** returns to the previous palette page or workspace focus.
 
-Without a data root the app stops and says so (only `--smoke-test` runs without one, on a scratch root it seeds and removes). Command frequency is
-saved separately from app data. Pass `-- --state <file>` to choose the frequency file.
+Without a data root the app stops and says so (only `--smoke-test` runs without one, on a scratch root it seeds and removes). Command frequency is kept in the data root's `tod.db` (`tod_store::machine_settings`, table `command_uses`, machine-local like the command shortcuts), read when the app starts and added to off the UI thread as commands run (each window adds only what it counted). A `--state <file>` from an older build is taken in once on first open (marked in `machine_settings_imported`) and then never read; a window with no data root, and `--read-only`, keep their counts for the session only or in that file.
 
 ## Shell: slots and views
 
@@ -268,11 +267,24 @@ not overwritten. The panels follow it too: their colours are zgx theme tokens (`
 restyles every view at once. The lifecycle graph's arrows are drawn on a canvas and
 read the theme when drawn.
 
+**Pages and sections.** The one list of every Settings page and its sections is the table in
+`doc/redesign/settings.md` ("Pages and sections"); `--smoke-test` checks the window's pages against it
+(`settings::smoke_index`) and `cargo test` checks the page order and the sections drawn from settings lists. A page lists its
+section titles (`shell::settings::Page::sections`) and marks each heading with `shell::settings::section_block`
+(or `anchored`). Every page and every section is a palette result (`Shell::palette_offer`; a section's id is
+`settings:<page>#<section>`, `tod_palette::Kind::SettingsSection`, found by searching, not listed for an empty query):
+choosing it runs `Shell::open_settings_section`, which opens Settings in the focused slot, shows the page, scrolls to the
+section and focuses its first control (waiting for a page that is still loading its document).
+
 **More Settings pages** (`src/settings/`, with a data root): General, Notifications,
-Agents, Accounts, Locations, Databases and services, Cloud sandboxes, Reviews and
+Agents, Accounts, Locations, Databases and services, Cloud sandboxes, Environment presets, Reviews and
 requests, Pull requests, Workflows (an entry point: the editor calls
 `settings::provide_workflows_editor`), Data and privacy, and Changed from default
-(each with a button that puts its default back). Pages are lists of items
+(each with a button that puts its default back). **Cloud sandboxes** also has the Blaxel **Connection** check, which runs by itself
+(debounced, off the UI thread) after the workspace, the way to sign in or the API key changes
+(`settings/blaxel_check.rs`), a **Golden sandboxes** Refresh button that runs `refresh_all_goldens` (what `tod-sandbox golden refresh`
+runs) off the UI thread with each step shown and the real error on failure (`settings/golden_refresh.rs`), and **Commit as** /
+**Commit email**, the author of sandbox commits kept in `tod.db` (`tod_store::git_identity`). Pages are lists of items
 (`settings::model::Item`) over `tod.yml` (`tod_store::TodSettings`) or, for Cloud
 sandboxes' workspace and image, `sandboxes.toml`. Each change saves at once off the
 UI thread; a bad value is refused beside the field and the saved one stays; folded

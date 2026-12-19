@@ -209,7 +209,7 @@ impl Tools {
                             .into(),
                     ));
                 }
-                column().w_full().gap(8.).child(crate::shell::settings::section("Desktop delivery")).child(card(rows)).into()
+                crate::shell::settings::section_block("Desktop delivery", vec![card(rows).into()])
             },
         )
     }

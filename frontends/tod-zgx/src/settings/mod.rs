@@ -7,6 +7,7 @@
 //! and the workflow editor (`lifecycle_settings`).
 
 pub mod command_keys;
+pub mod golden_refresh;
 mod blaxel_check;
 mod cloudflare;
 mod chips;
@@ -30,7 +31,7 @@ use crate::{
     appearance::Shortcut,
     live::FleetAccess,
     shell::{
-        settings::{Page, card, section, setting_row},
+        settings::{Page, card, section_block, setting_row},
         view::Shell,
     },
     theme,
@@ -154,6 +155,22 @@ fn entries<S: model::Doc>(page: &'static str, model: &Model<S>, sections: &'stat
     out
 }
 
+/// The titles of the sections of `lists`, in order (a section with none is not one a person can name).
+fn titles<S: 'static>(lists: &[&'static [Section<S>]]) -> Vec<&'static str> {
+    lists.iter().flat_map(|sections| sections.iter()).map(|section| section.title).filter(|title| !title.is_empty()).collect()
+}
+
+/// `first` and then `more`.
+fn with(mut first: Vec<&'static str>, more: &[&'static str]) -> Vec<&'static str> {
+    first.extend_from_slice(more);
+    first
+}
+
+/// The sections of the Cloud sandboxes page, in page order: the account's
+/// (`sandbox_account::SECTIONS`) with the API key after the workspace and the
+/// golden refresh after them, then the idle limits.
+pub const CLOUD_SANDBOX_SECTIONS: &[&str] = &["Workspace", "API key", "New sandboxes", "Replaced commands", "Golden sandboxes", "When idle"];
+
 /// Register every page this module owns. `links` is the General page's `tod://`
 /// link registration (the app's own, which needs the platform).
 pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Option<FleetAccess>, links: Rc<dyn Fn() -> View>) -> CommandKeysUi {
@@ -169,8 +186,8 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
     found.extend(entries("Reviews and requests", &tod, tod_items::REVIEWS));
     found.extend(entries("Pull requests", &tod, tod_items::PULL_REQUESTS));
     found.extend(entries("Data and privacy", &tod, tod_items::DATA));
-    let page = |group: &'static str, name: &'static str, about: &'static str, keywords: &'static str, build: Rc<dyn Fn() -> View>| {
-        shell.add_settings_page(Page { group, name, about, keywords, build });
+    let page = |group: &'static str, name: &'static str, about: &'static str, keywords: &'static str, sections: Vec<&'static str>, build: Rc<dyn Fn() -> View>| {
+        shell.add_settings_page(Page { group, name, about, keywords, sections, build });
     };
 
     let m = tod.clone();
@@ -179,6 +196,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         "General",
         "The window, and the apps tod hands things to.",
         keywords("link tod:// scheme open", &[tod_items::GENERAL]),
+        with(titles(&[tod_items::GENERAL]), &["Links"]),
         Rc::new(move || column().w_full().gap(14.).child(view::page_view(&m, tod_items::GENERAL)).child(links()).into()),
     );
 
@@ -190,6 +208,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         "Notifications",
         "What tod tells you about, and how. A notification names the task, and clicking it opens it.",
         keywords("desktop alert quiet hours sound badge", &[notifications::SECTIONS]),
+        with(titles(&[notifications::SECTIONS]), &["Desktop delivery"]),
         Rc::new(move || {
             column()
                 .w_full()
@@ -214,6 +233,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         "Agents",
         "Which agents do the work, and how many at once. A task or a workflow step can override the agent.",
         keywords("provider model effort claude codex sessions context budget", &[tod_items::AGENTS]),
+        titles(&[tod_items::AGENTS]),
         Rc::new(move || view::page_view(&m, tod_items::AGENTS)),
     );
     let secrets = Rc::new(secrets::Secrets::new(cx, root.clone(), access.clone()));
@@ -235,6 +255,10 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
             )
             .into_boxed_str(),
         ),
+        with(
+            vec!["Work tracking and code"],
+            &["A token for each repository or owner", "Sites behind Cloudflare Access", "Agents in the cloud", "Storage"],
+        ),
         Rc::new(move || {
             github.ensure_loaded();
             token_rows.refresh();
@@ -254,22 +278,23 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
             column()
                 .w_full()
                 .gap(14.)
-                .child(section("Work tracking and code"))
-                .child(card(secrets::rows(&s, &[&secrets::LINEAR, &secrets::GITHUB])))
+                .child(section_block("Work tracking and code", vec![card(secrets::rows(&s, &[&secrets::LINEAR, &secrets::GITHUB])).into()]))
                 .child(view::page_view(&github_model, github_tokens::SECTIONS))
                 .child(tokens)
                 .child(tools)
-                .child(section("Sites behind Cloudflare Access"))
-                .child(sites_view)
-                .child(section("Agents in the cloud"))
-                .child(
-                    text("Agents on this computer use their own sign-in.")
-                        .w_full()
-                        .text_wrap(true)
-                        .text_size(theme::TEXT_SM)
-                        .text_color(tok::TEXT_TERTIARY),
-                )
-                .child(card(secrets::rows(&s, &[&secrets::CLAUDE, &secrets::CODEX_SUBSCRIPTION, &secrets::CODEX_API])))
+                .child(section_block("Sites behind Cloudflare Access", vec![sites_view]))
+                .child(section_block(
+                    "Agents in the cloud",
+                    vec![
+                        text("Agents on this computer use their own sign-in.")
+                            .w_full()
+                            .text_wrap(true)
+                            .text_size(theme::TEXT_SM)
+                            .text_color(tok::TEXT_TERTIARY)
+                            .into(),
+                        card(secrets::rows(&s, &[&secrets::CLAUDE, &secrets::CODEX_SUBSCRIPTION, &secrets::CODEX_API])).into(),
+                    ],
+                ))
                 .child(view::page_view(&m, tod_items::ACCOUNTS))
                 .into()
         }),
@@ -283,13 +308,13 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
             "Locations",
             "Where a task’s files come from. A task picks one, and everything under it inherits the choice.",
             keywords("files worktree container sandbox repository branch treehouse", &[tod_items::LOCATION_SETTINGS]),
+            with(vec!["Locations"], &titles(&[tod_items::LOCATION_SETTINGS])),
             Rc::new(move || {
                 places.reload();
                 column()
                     .w_full()
                     .gap(14.)
-                    .child(section("Locations"))
-                    .child(places.view())
+                    .child(section_block("Locations", vec![places.view()]))
                     .child(view::page_view(&m, tod_items::LOCATION_SETTINGS))
                     .into()
             }),
@@ -298,6 +323,8 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
 
     let account: Model<sandbox_account::Account> = Model::new(cx, root.clone(), access.clone());
     let connection = blaxel_check::Connection::new(cx, root.clone());
+    connection.watch(cx, &account, &secrets);
+    let golden = golden_refresh::Golden::new(cx, root.clone());
     found.extend(entries("Cloud sandboxes", &account, sandbox_account::SECTIONS));
     let blaxel = secrets.clone();
     let m = tod.clone();
@@ -305,18 +332,20 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         "Workspaces",
         "Cloud sandboxes",
         "Sandboxes that run tasks in the cloud. Each task gets its own.",
-        Box::leak(format!("{} {}", keywords("blaxel workspace image", &[sandbox_account::SECTIONS]), keywords("idle disconnect terminal zed", &[tod_items::SANDBOX_IDLE])).into_boxed_str()),
+        Box::leak(format!("{} {}", keywords("blaxel workspace image commit author email golden refresh remake", &[sandbox_account::SECTIONS]), keywords("idle disconnect terminal zed", &[tod_items::SANDBOX_IDLE])).into_boxed_str()),
+        CLOUD_SANDBOX_SECTIONS.to_vec(),
         Rc::new(move || {
             column()
                 .w_full()
                 .gap(14.)
-                .child(view::page_view(&account, sandbox_account::SECTIONS))
-                .child(section("API key"))
-                .child(card({
+                .child(view::page_view(&account, &sandbox_account::SECTIONS[..1]))
+                .child(section_block("API key", vec![card({
                     let mut rows = secrets::rows(&blaxel, &[&secrets::BLAXEL]);
                     rows.push(connection.row());
                     rows
-                }))
+                }).into()]))
+                .child(view::page_view(&account, &sandbox_account::SECTIONS[1..]))
+                .child(section_block("Golden sandboxes", vec![card(vec![golden.row()]).into()]))
                 .child(view::page_view(&m, tod_items::SANDBOX_IDLE))
                 .into()
         }),
@@ -338,6 +367,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
             )
             .into_boxed_str(),
         ),
+        with(with(titles(&[databases::SECTIONS]), &titles(&[services::SECTIONS])), &["Service credentials"]),
         Rc::new(move || {
             services.ensure_loaded();
             let (watch, rows) = (services.clone(), service_rows.clone());
@@ -353,8 +383,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
                 .gap(14.)
                 .child(view::page_view(&databases, databases::SECTIONS))
                 .child(view::page_view(&services, services::SECTIONS))
-                .child(section("Service credentials"))
-                .child(credentials)
+                .child(section_block("Service credentials", vec![credentials]))
                 .into()
         }),
     );
@@ -365,6 +394,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         "Environment presets",
         "Ready-made services to add to a task’s environment. The secret itself is entered on the task.",
         keywords("environment variable host header bearer basic test service", &[presets::SECTIONS]),
+        titles(&[presets::SECTIONS]),
         Rc::new(move || {
             column()
                 .w_full()
@@ -389,6 +419,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         "Reviews and requests",
         "How work is judged, and what reaches you. Checks, skills and agents belong to each workflow step.",
         keywords("review rounds quick fix triage evaluate", &[tod_items::REVIEWS]),
+        titles(&[tod_items::REVIEWS]),
         Rc::new(move || view::page_view(&m, tod_items::REVIEWS)),
     );
     let m = tod.clone();
@@ -397,6 +428,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         "Pull requests",
         "What makes a pull request ready, and how long tod keeps working on it.",
         keywords("review bots feedback rounds ci reruns working day", &[tod_items::PULL_REQUESTS]),
+        titles(&[tod_items::PULL_REQUESTS]),
         Rc::new(move || view::page_view(&m, tod_items::PULL_REQUESTS)),
     );
 
@@ -406,6 +438,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         "Data and privacy",
         "What tod keeps on this computer, and what leaves it.",
         keywords("journeys relay transcripts logs storage privacy", &[tod_items::DATA]),
+        with(titles(&[tod_items::DATA]), &["Folders"]),
         Rc::new({
             let root = root.clone();
             move || {
@@ -413,11 +446,10 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
                     .w_full()
                     .gap(14.)
                     .child(view::page_view(&m, tod_items::DATA))
-                    .child(section("Folders"))
-                    .child(card(vec![
+                    .child(section_block("Folders", vec![card(vec![
                         setting_row("Data folder", "Tasks, settings and history. Chosen when tod starts.", path_text("data-folder", &root)),
                         setting_row("Log folder", "Diagnostic logs.", path_text("log-folder", &tod_store::TodPaths::at(&root).log_dir())),
-                    ]))
+                    ]).into()]))
                     .into()
             }
         }),
@@ -429,6 +461,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         "Changed from default",
         "Every setting you have moved off its default, wherever it lives.",
         "reset default changed modified",
+        Vec::new(),
         Rc::new(move || changed_page(&m)),
     );
 
@@ -699,26 +732,22 @@ impl CommandKeysUi {
                     }
                     return out.child(text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY)).into();
                 };
-                let mut group = "";
-                let mut rows: Vec<View> = Vec::new();
+                // Each group of commands is a section of its own.
+                let mut groups: Vec<(&'static str, Vec<View>)> = Vec::new();
                 for command in COMMANDS {
-                    if command.group != group {
-                        if !rows.is_empty() {
-                            out = out.child(card(std::mem::take(&mut rows)));
-                        }
-                        group = command.group;
-                        out = out.child(section(group));
+                    let row = me.command_row(command, keys.keys.get(command.id).copied(), recording.as_ref().filter(|(id, _)| *id == command.id).map(|(_, say)| say.clone()));
+                    match groups.last_mut() {
+                        Some((group, rows)) if *group == command.group => rows.push(row),
+                        _ => groups.push((command.group, vec![row])),
                     }
-                    rows.push(me.command_row(command, keys.keys.get(command.id).copied(), recording.as_ref().filter(|(id, _)| *id == command.id).map(|(_, say)| say.clone())));
                 }
-                if !rows.is_empty() {
-                    out = out.child(card(rows));
+                for (group, rows) in groups {
+                    out = out.child(section_block(group, vec![card(rows).into()]));
                 }
                 // Keys given from the palette to commands this page does not list.
                 let others: Vec<String> = keys.keys.keys().filter(|id| !COMMANDS.iter().any(|c| c.id == id.as_str())).cloned().collect();
                 if !others.is_empty() {
                     let offered = me.shell.palette_offer().commands;
-                    out = out.child(section("Other palette commands"));
                     let rows = others
                         .iter()
                         .map(|id| {
@@ -730,24 +759,23 @@ impl CommandKeysUi {
                             me.command_row(command, keys.keys.get(id).copied(), recording.as_ref().filter(|(r, _)| *r == command.id).map(|(_, say)| say.clone()))
                         })
                         .collect();
-                    out = out.child(card(rows));
+                    out = out.child(section_block("Other palette commands", vec![card(rows).into()]));
                 }
                 out.into()
             },
         );
-        column()
-            .w_full()
-            .gap(8.)
-            .child(section("Commands you can give a key"))
-            .child(
+        section_block(
+            "Commands you can give a key",
+            vec![
                 text("A command with no key can be given one here. Enter on Change, then press the keys; Esc keeps the old one, Delete removes it. Any other palette command can be given a key from the palette: highlight it and press Shift+Enter. The palette runs a command by its key.")
                     .w_full()
                     .text_wrap(true)
                     .text_size(theme::TEXT_SM)
-                    .text_color(tok::TEXT_TERTIARY),
-            )
-            .child(body)
-            .into()
+                    .text_color(tok::TEXT_TERTIARY)
+                    .into(),
+                body,
+            ],
+        )
     }
 
     fn command_row(&self, command: &'static command_keys::Command, key: Option<Shortcut>, recording: Option<String>) -> View {
@@ -803,6 +831,48 @@ pub fn smoke_check() {
     assert!(keys.assign("pause", key, Shortcut::follow()).unwrap_err().contains("Pin task"));
 }
 
+/// The settings document: the one list of pages and sections.
+const SETTINGS_DOC: &str = include_str!("../../../../doc/redesign/settings.md");
+
+/// The pages `settings.md` lists under "Pages and sections", each with its group
+/// and sections, in the document's order.
+pub fn documented_index(text: &str) -> Vec<(String, String, Vec<String>)> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        if line.starts_with("## ") {
+            inside = line.trim() == "## Pages and sections";
+            continue;
+        }
+        if !inside || !line.starts_with('|') {
+            continue;
+        }
+        let cells: Vec<&str> = line.trim().trim_matches('|').split('|').map(str::trim).collect();
+        let [group, page, sections] = cells[..] else { continue };
+        if group == "Group" || group.starts_with('-') {
+            continue;
+        }
+        let sections = if sections == "none" { Vec::new() } else { sections.split(';').map(|s| s.trim().to_string()).collect() };
+        out.push((group.to_string(), page.to_string(), sections));
+    }
+    out
+}
+
+/// The window's pages and sections are the ones `settings.md` lists, in its order.
+pub fn smoke_index(shell: &Shell) {
+    let documented = documented_index(SETTINGS_DOC);
+    let built: Vec<(String, String, Vec<String>)> = shell
+        .settings_index()
+        .into_iter()
+        .map(|(group, page, sections)| (group.to_string(), page.to_string(), sections.into_iter().map(str::to_string).collect()))
+        .collect();
+    assert_eq!(built, documented, "the Settings pages and sections are the list in doc/redesign/settings.md");
+    // Every one is a palette result that opens it.
+    let offer = shell.palette_offer();
+    assert_eq!(offer.pages.len(), documented.len());
+    assert_eq!(offer.sections.len(), documented.iter().map(|(_, _, s)| s.len()).sum::<usize>());
+}
+
 /// Each list the account and environment pages edit reads its own empty value back, and the
 /// words of an expiry and of the Blaxel sign-in choice are the ones the doc names.
 fn account_lists_smoke() {
@@ -849,4 +919,44 @@ fn secrets_smoke() {
         assert!(seen.insert(spec.id), "{} is listed twice", spec.id);
     }
     assert!(secrets::check_value("a b").is_err());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_documented_pages_are_the_page_order_and_the_sections_of_the_pages_drawn_from_settings_lists() {
+        let documented = documented_index(SETTINGS_DOC);
+        let names: Vec<&str> = documented.iter().map(|(_, page, _)| page.as_str()).collect();
+        assert_eq!(names, crate::shell::settings::PAGE_ORDER, "the page list shows the pages in the document's order");
+        let groups: Vec<&str> = documented.iter().map(|(group, ..)| group.as_str()).collect();
+        assert!(groups.windows(2).all(|w| ["You", "Agents", "Workspaces", "Process", "Data"].iter().position(|g| *g == w[0]) <= ["You", "Agents", "Workspaces", "Process", "Data"].iter().position(|g| *g == w[1])));
+        let sections = |page: &str| documented.iter().find(|(_, p, _)| p == page).map(|(_, _, s)| s.clone()).unwrap_or_else(|| panic!("{page} is not documented"));
+        let as_strings = |titles: Vec<&'static str>| titles.into_iter().map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(sections("General")[..2], as_strings(titles(&[tod_items::GENERAL]))[..]);
+        assert_eq!(sections("Agents"), as_strings(titles(&[tod_items::AGENTS])));
+        assert_eq!(sections("Notifications")[..3], as_strings(titles(&[notifications::SECTIONS]))[..]);
+        assert_eq!(sections("Locations")[1..], as_strings(titles(&[tod_items::LOCATION_SETTINGS]))[..]);
+        assert_eq!(sections("Cloud sandboxes"), CLOUD_SANDBOX_SECTIONS);
+        assert_eq!(sections("Databases and services")[..2], as_strings(with(titles(&[databases::SECTIONS]), &titles(&[services::SECTIONS])))[..]);
+        assert_eq!(sections("Environment presets"), as_strings(titles(&[presets::SECTIONS])));
+        assert_eq!(sections("Reviews and requests"), as_strings(titles(&[tod_items::REVIEWS])));
+        assert_eq!(sections("Pull requests"), as_strings(titles(&[tod_items::PULL_REQUESTS])));
+        assert_eq!(sections("Data and privacy")[..3], as_strings(titles(&[tod_items::DATA]))[..]);
+        // The account's own sections are the page's, with the API key after the first and the rest after it.
+        let account = titles(&[sandbox_account::SECTIONS]);
+        assert_eq!(account, ["Workspace", "New sandboxes", "Replaced commands"]);
+        assert_eq!(titles(&[tod_items::SANDBOX_IDLE]), ["When idle"]);
+    }
+
+    #[test]
+    fn every_section_title_of_a_page_is_unique_on_it() {
+        for (_, page, sections) in documented_index(SETTINGS_DOC) {
+            let mut seen = std::collections::BTreeSet::new();
+            for section in sections {
+                assert!(seen.insert(crate::shell::settings::section_key(&section)), "{page} has {section} twice");
+            }
+        }
+    }
 }
