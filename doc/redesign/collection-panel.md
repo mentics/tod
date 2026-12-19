@@ -46,7 +46,7 @@ When closing or replacing a panel with an unsaved config, offer **Save**, **Disc
 
 **Acceptance** — Open the same named config in two slots. Resize columns in one, then rename the config and see the new name in both. Save a modified copy and reopen it from the palette. Delete the original and verify that its open panel still shows its items and can save them under a new name.
 
-**Built (ZGX).** A manual list is one `Members` chip (item ids in the user's order; a Sort chip overrides the order). Switching Source to Query drops it, to Manual list starts one empty, and **Create from selection** starts one from the marked rows as `<unsaved>` in the focused slot; a manual list takes no query criteria. New and Open collection are in Set Panel and the palette; Save/Discard/Cancel covers Remove Slot, Set Panel, New/Open collection and switching or deleting a view.
+**Built (ZGX).** A manual list is one `Members` chip (item ids in the user's order; a Sort chip overrides the order). Switching Source to Query drops it, to Manual list starts one empty, and **Create from selection** starts one from the marked rows as `<unsaved>` in another slot (the next empty one, else a new one), leaving the source panel as it was; a manual list takes no query criteria. New and Open collection are in Set Panel and the palette; Save/Discard/Cancel covers Remove Slot, Set Panel, New/Open collection and switching or deleting a view, Pop Out and a layout undo that removes the panel. A `GroupOrder` chip lists the group names that come first.
 
 ## REQ-COLLECTION-03 · Browse and act in the collection pane
 

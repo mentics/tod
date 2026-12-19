@@ -2065,6 +2065,13 @@ fn mount(
         panels.set_bind(Rc::new(move |slot, id| {
             bind.change(|layout| layout.set_panel(slot, Some(shell::layout::Panel::Collection(id))))
         }));
+        let beside = shell.clone();
+        panels.set_beside(Rc::new(move |slot| beside.slot_beside(slot)));
+        let pick_collection = shell.clone();
+        panels.set_pick_collection(Rc::new(move |slot| {
+            pick_collection.focus(slot);
+            pick_collection.open_menu(shell::view::Menu::OpenCollection);
+        }));
         let guard = shell.clone();
         panels.set_guard(Rc::new(move |slots, then| guard.guarded(slots, Rc::new(move |_| then()))));
         {
@@ -2166,6 +2173,14 @@ fn mount(
     (app, view)
 }
 
+/// A window the smoke test opened and drives.
+struct Observed {
+    app: App,
+    view: ViewHandle,
+    ui: zgx::widgets::WeakUi,
+    window: zgx_desktop::WindowHandle,
+}
+
 /// What every window of the app is built from.
 struct Env {
     chat_handle: tokio::runtime::Handle,
@@ -2178,6 +2193,9 @@ struct Env {
     make_data: Rc<dyn Fn() -> Result<collection::Data, Box<dyn std::error::Error>>>,
     /// How many windows besides the first have been opened.
     opened: std::cell::Cell<usize>,
+    /// The windows opened besides the first, kept for the smoke test to
+    /// drive (`None` outside it).
+    observed: Option<RefCell<Vec<Observed>>>,
     #[cfg(feature = "live")]
     backend: Option<live::Backend>,
 }
@@ -2234,7 +2252,10 @@ fn build_window(
                 ..Default::default()
             },
             move |cx| match build_window(cx, &env, None, Some((views, number))) {
-                Ok((app, _view)) => {
+                Ok((app, view)) => {
+                    if let Some(observed) = &env.observed {
+                        observed.borrow_mut().push(Observed { app: app.clone(), view, ui: cx.ui.downgrade(), window: cx.window.clone() });
+                    }
                     // The window's content lives in its UI; keep the app with it.
                     cx.tasks.spawn(async move {
                         let _app = app;
@@ -2454,6 +2475,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 saved: saved.clone(),
                 make_data: make_data.clone(),
                 opened: Default::default(),
+                observed: smoke.then(Default::default),
                 #[cfg(feature = "live")]
                 backend: backend.clone(),
             });
@@ -2493,9 +2515,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let window = cx.window.clone();
                 let ui = cx.ui.downgrade();
                 let result = result.clone();
+                let env = env.clone();
                 cx.tasks.spawn(async move {
                     zgx::timer::sleep(Duration::from_millis(350)).await;
-                    let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let ui = &mut ui.upgrade().expect("native ZGX window");
                         if demo {
                             combined_smoke_test(ui, &app, &view);
@@ -2504,6 +2527,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }))
                     .is_ok();
+                    if passed {
+                        passed = second_window_smoke_test(&env, &ui, &app, &view).await;
+                    }
                     result.set(passed);
                     if passed {
                         println!(
@@ -2530,6 +2556,109 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Native ZGX smoke test failed".into());
     }
     Ok(())
+}
+
+/// A second window, opened as the user would (Layout › New Window), shows the
+/// same data root with a layout of its own, can be acted in, and closes.
+/// Fails by returning false (the panic's message is printed by the harness).
+async fn second_window_smoke_test(env: &Rc<Env>, ui: &zgx::widgets::WeakUi, app: &App, view: &ViewHandle) -> bool {
+    let run = |check: &mut dyn FnMut()| std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).is_ok();
+    let click = |ui: &mut zgx::widgets::Ui, view: &ViewHandle, id: &str| {
+        ui.prepare_frame();
+        let node = view.find(id).unwrap_or_else(|| panic!("missing {id}"));
+        let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{id} is hidden"));
+        let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+        let button = PointerButton::Primary;
+        ui.dispatch(InputEvent::PointerDown { x, y, button });
+        ui.dispatch(InputEvent::PointerUp { x, y, button });
+        ui.prepare_frame();
+    };
+    let primary = Modifiers {
+        meta: cfg!(target_os = "macos"),
+        control: !cfg!(target_os = "macos"),
+        ..Default::default()
+    };
+    let shell = app.shell.borrow().clone().expect("shell attached");
+    let layout_of = |shell: &shell::view::Shell| {
+        let layout = shell.layout();
+        layout.slots().map(|slot| (slot, layout.panel(slot).cloned())).collect::<Vec<_>>()
+    };
+    let before = layout_of(&shell);
+    let first_view = shell.state.with_untracked(|s| s.views.current_name().to_string());
+    // As the user: the Layout menu's New Window.
+    if !run(&mut || {
+        let ui = &mut ui.upgrade().expect("native ZGX window");
+        shell.close_menu();
+        press(ui, Key::Character("l".into()), Modifiers { alt: true, ..primary });
+        click(ui, view, "layout-new-window");
+    }) {
+        return false;
+    }
+    let mut waited = 0;
+    while env.observed.as_ref().is_some_and(|list| list.borrow().is_empty()) && waited < 100 {
+        zgx::timer::sleep(Duration::from_millis(50)).await;
+        waited += 1;
+    }
+    let Some(second) = env.observed.as_ref().and_then(|list| list.borrow_mut().pop()) else {
+        eprintln!("New Window opened no window");
+        return false;
+    };
+    zgx::timer::sleep(Duration::from_millis(300)).await;
+    let ok = run(&mut || {
+        let ui2 = &mut second.ui.upgrade().expect("the second window's UI");
+        ui2.prepare_frame();
+        let shell2 = second.app.shell.borrow().clone().expect("the second window has a shell");
+        // Its own layout and view; the first window's is untouched.
+        assert_eq!(shell2.layout().len(), 1, "a new window starts with one empty slot");
+        assert_eq!(shell2.layout().panel(0), None);
+        assert_ne!(shell2.state.with_untracked(|s| s.views.current_name().to_string()), first_view, "on a view of its own");
+        assert_eq!(layout_of(&shell), before, "opening it changed nothing in the first window");
+        // The same data root: it reads the same items and collections, and the same standing.
+        let (one, two) = (app.collections.as_ref().expect("collections"), second.app.collections.as_ref().expect("collections"));
+        // A saved collection is in the data root's tod.db, so a window on a
+        // data root sees what this one saved; the scratch run keeps them in memory.
+        #[cfg(feature = "live")]
+        if app.backend.is_some() {
+            assert_eq!(one.collections(), two.collections(), "the same saved collections");
+        }
+        assert!(one.smoke_item_count() > 0 && two.smoke_item_count() > 0, "both read items");
+        #[cfg(feature = "live")]
+        if app.backend.is_some() {
+            assert_eq!(one.smoke_item_count(), two.smoke_item_count(), "the same items");
+            assert_eq!(one.status_counts().into_iter().map(|(label, _)| label).collect::<Vec<_>>(), two.status_counts().into_iter().map(|(label, _)| label).collect::<Vec<_>>(), "the same counts");
+        }
+        #[cfg(feature = "live")]
+        assert_eq!(
+            app.backend.as_ref().map(|b| b.root().to_path_buf()),
+            second.app.backend.as_ref().map(|b| b.root().to_path_buf()),
+            "the same data root"
+        );
+        // Act in it: open a saved collection in its slot (⌘P, Open collection).
+        press(ui2, Key::Character("p".into()), primary);
+        click(ui2, &second.view, "set-panel-open-collection");
+        click(ui2, &second.view, "open-collection-0");
+        assert!(
+            matches!(shell2.layout().panel(0), Some(shell::layout::Panel::Collection(_))),
+            "the slot shows the collection: {:?} {:?} {:?}",
+            shell2.layout().panel(0),
+            two.smoke_error(0),
+            shell2.state.with_untracked(|s| (s.error.clone(), s.menu.is_some()))
+        );
+        assert!(second.view.find("s0-collection-pane").is_some(), "and its list is on screen");
+        assert_eq!(layout_of(&shell), before, "what it did stayed in it");
+    });
+    // Close it, as the window's own close does.
+    second.window.close();
+    let mut waited = 0;
+    while !second.window.is_closed() && waited < 100 {
+        zgx::timer::sleep(Duration::from_millis(50)).await;
+        waited += 1;
+    }
+    if !second.window.is_closed() {
+        eprintln!("the second window did not close");
+        return false;
+    }
+    ok
 }
 
 /// Layout and shell: span, dragging a divider, the floating inspector, Keys kept
@@ -2683,6 +2812,7 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     // New Window and Pop Out Panel hand a layout to whatever opens windows.
     let opened: Rc<RefCell<Vec<shell::views::Views>>> = Default::default();
     let log = opened.clone();
+    let real_opener = shell.window_opener();
     shell.set_window_opener(Rc::new(move |views| log.borrow_mut().push(views)));
     shell.new_window();
     shell.focus(1);
@@ -2694,6 +2824,9 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     assert_eq!(opened[1].current_name(), "View 2", "named from this window's own views, which are not changed");
     assert_eq!(shell.state.with_untracked(|s| s.views.len()), start_views, "the source window keeps its views");
     assert_eq!(shell.layout().panel(1), Some(&Panel::Inspector), "the source keeps its panel");
+    if let Some(real) = real_opener {
+        shell.set_window_opener(real);
+    }
     shell.focus(start.focus());
     shell.state.update(|s| s.history = history);
 }
@@ -3003,6 +3136,130 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         shell.focus(3);
         shell.change(|layout| layout.set_panel(3, Some(Panel::Collection(COLLECTIONS.into()))));
         ui.prepare_frame();
+
+        // Pop Out, layout undo and switching views ask about an <unsaved>
+        // collection as closing a panel does.
+        {
+            let log: Rc<RefCell<Vec<shell::views::Views>>> = Default::default();
+            let sink = log.clone();
+            let real_opener = shell.window_opener();
+            shell.set_window_opener(Rc::new(move |views| sink.borrow_mut().push(views)));
+            let reset = |ui: &mut zgx::widgets::Ui| {
+                shell.focus(3);
+                shell.change(|layout| layout.set_panel(3, Some(Panel::Collection(COLLECTIONS.into()))));
+                ui.prepare_frame();
+            };
+            let start_history = shell.state.with_untracked(|s| s.history.clone());
+            let new_unsaved = |ui: &mut zgx::widgets::Ui| {
+                press(ui, Key::Character("p".into()), primary);
+                click_id(ui, "set-panel-new-collection");
+                assert!(unsaved_in(3), "New collection binds slot 3 to an <unsaved> one");
+            };
+            // Pop Out: Cancel keeps everything; Discard pops nothing out; Save pops the saved list out.
+            new_unsaved(ui);
+            shell.pop_out();
+            ui.prepare_frame();
+            assert!(view.find("unsaved-dialog").is_some(), "Pop Out on an unsaved collection asks");
+            click_id(ui, "unsaved-cancel");
+            assert!(unsaved_in(3) && log.borrow().is_empty(), "Cancel opens no window");
+            shell.pop_out();
+            click_id(ui, "unsaved-discard");
+            assert!(log.borrow().is_empty(), "a discarded collection is not popped out");
+            reset(ui);
+            new_unsaved(ui);
+            shell.pop_out();
+            ui.prepare_frame();
+            ui.dispatch(InputEvent::Text("Smoke popped".into()));
+            press(ui, Key::Enter, ordinary);
+            ui.prepare_frame();
+            assert!(panels.has_collection("smoke-popped"), "Save names the collection");
+            assert_eq!(
+                log.borrow().first().and_then(|views| views.layout().panel(0).cloned()),
+                Some(Panel::Collection("smoke-popped".into())),
+                "after Save the window opens on the saved collection"
+            );
+            assert_eq!(shell.layout().panel(3), Some(&Panel::Collection("smoke-popped".into())), "the source keeps its panel");
+            reset(ui);
+
+            // Undo that would remove or replace it asks; Cancel leaves the layout alone.
+            new_unsaved(ui);
+            shell.undo();
+            ui.prepare_frame();
+            assert!(view.find("unsaved-dialog").is_some(), "undo that replaces an unsaved collection asks");
+            click_id(ui, "unsaved-cancel");
+            assert!(unsaved_in(3), "Cancel keeps the collection");
+            shell.undo();
+            click_id(ui, "unsaved-discard");
+            assert!(!unsaved_in(3), "Discard lets the undo go through");
+            reset(ui);
+
+            // Switching views asks, with the unsaved collection in the view left.
+            let original = shell.state.with_untracked(|s| s.views.current_index());
+            new_unsaved(ui);
+            shell.state.update(|s| {
+                let _ = s.views.create("Smoke copy", Some(original));
+            });
+            ui.prepare_frame();
+            let copy = shell.state.with_untracked(|s| s.views.current_index());
+            shell.switch_view(original);
+            ui.prepare_frame();
+            assert!(view.find("unsaved-dialog").is_some(), "switching views on an unsaved collection asks");
+            click_id(ui, "unsaved-cancel");
+            assert_eq!(shell.state.with_untracked(|s| s.views.current_index()), copy, "Cancel stays in the view");
+            shell.switch_view(original);
+            click_id(ui, "unsaved-discard");
+            assert_eq!(shell.state.with_untracked(|s| s.views.current_index()), original, "Discard switches");
+            shell.switch_view(copy);
+            shell.delete_view();
+            ui.prepare_frame();
+            assert_eq!(shell.state.with_untracked(|s| s.views.current_index()), original, "the copy is gone again");
+
+            // Create from selection opens the new list in another slot, leaving the source as it was.
+            shell.focus(0);
+            ui.prepare_frame();
+            let slots_before = shell.layout().slots().count();
+            // An empty slot takes the list; with none, a new slot opens.
+            let had_empty = shell.layout().slots().any(|slot| slot != 0 && shell.layout().panel(slot).is_none());
+            assert_eq!(panels.smoke_mark(0, 2), 2, "two items to mark");
+            press(ui, Key::Character("p".into()), primary);
+            click_id(ui, "set-panel-create-from-selection");
+            ui.prepare_frame();
+            let layout = shell.layout();
+            assert_eq!(layout.slots().count(), slots_before + usize::from(!had_empty), "a new slot opens for the list unless one is empty");
+            assert_eq!(layout.panel(0), Some(&Panel::Collection(COLLECTIONS.into())), "the source panel is as it was");
+            assert!(unsaved_in(layout.focus()) && layout.focus() != 0, "the list is in the new slot, which has focus");
+            let list_slot = layout.focus();
+            // Two undo steps (the list, then the slot): the first asks about the list.
+            shell.undo();
+            ui.prepare_frame();
+            assert!(view.find("unsaved-dialog").is_some(), "undoing the list asks");
+            click_id(ui, "unsaved-discard");
+            shell.undo();
+            ui.prepare_frame();
+            assert!(had_empty || !shell.layout().slots().any(|slot| slot == list_slot), "the new slot is gone again");
+            assert_eq!(shell.layout().slots().count(), slots_before);
+
+            // A slot whose collection was deleted offers Open collection and New collection.
+            shell.focus(3);
+            shell.change(|layout| layout.set_panel(3, Some(Panel::Collection("deleted-elsewhere".into()))));
+            ui.prepare_frame();
+            assert!(view.find("s3-collection-empty").is_some(), "a deleted collection's slot says so");
+            assert!(view.find("s3-collection-empty-open").is_some(), "and offers Open collection");
+            assert!(view.find("s3-collection-empty-action").is_some(), "and New collection");
+            click_id(ui, "s3-collection-empty-open");
+            assert!(view.find("open-collection-0").is_some(), "Open collection lists the saved collections");
+            click_id(ui, "open-collection-0");
+            assert!(
+                matches!(shell.layout().panel(3), Some(Panel::Collection(id)) if id != "deleted-elsewhere"),
+                "picking one shows it in that slot"
+            );
+
+            if let Some(real) = real_opener {
+                shell.set_window_opener(real);
+            }
+            shell.state.update(|s| s.history = start_history);
+            reset(ui);
+        }
 
         // The palette has New collection and Open collection.
         press(ui, Key::Character("k".into()), primary);

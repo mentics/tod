@@ -1087,6 +1087,15 @@ impl History {
         })
     }
 
+    /// The layout an undo (`back`) or redo would show, when the next step is
+    /// a layout (an action leaves the layout as it is).
+    pub fn next_layout(&self, back: bool) -> Option<&Layout> {
+        match if back { self.past.last() } else { self.future.last() }? {
+            Step::Layout(layout) => Some(layout),
+            Step::Action(_) => None,
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.past.is_empty()
     }

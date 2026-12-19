@@ -44,6 +44,10 @@ pub enum Chip {
         descending: bool,
     },
     Group(GroupField),
+    /// The order of the groups the `Group` chip makes, by name: those listed
+    /// come first, in this order, then the rest alphabetically. Without it
+    /// every group is alphabetical. Data only: the strip shows and removes it.
+    GroupOrder(Vec<String>),
     Nest,
     /// A manual list (REQ-COLLECTION-01): the members are these items, by
     /// identity, in the user's order. Not a query: a new item that would match
@@ -305,6 +309,7 @@ impl Chip {
             ),
             Self::Group(GroupField::Kind) => "Group by Item type".to_owned(),
             Self::Group(GroupField::Status) => "Group by Status".to_owned(),
+            Self::GroupOrder(names) => format!("Group order {}", names.join(", ")),
             Self::Nest => "Nest by Part of".to_owned(),
             Self::Members(ids) => format!("Manual list of {} item{}", ids.len(), if ids.len() == 1 { "" } else { "s" }),
         }
@@ -321,6 +326,7 @@ impl Chip {
             Self::Show(_) => "Show ".len(),
             Self::Sort { .. } => "Sort by ".len(),
             Self::Group(_) => "Group by ".len(),
+            Self::GroupOrder(_) => "Group order ".len(),
             Self::Nest => "Nest by ".len(),
             Self::Members(_) => "Manual list of ".len(),
         }
@@ -337,6 +343,7 @@ impl Chip {
             Self::Show(_) => 1,
             Self::Sort { .. } => 2,
             Self::Group(_) => 3,
+            Self::GroupOrder(_) => 3,
             Self::Nest => 4,
             _ => 0,
         }
@@ -665,6 +672,16 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
         buckets.entry(group).or_default().push(item);
     }
 
+    // Alphabetical, unless a `GroupOrder` chip names some groups first.
+    let mut buckets: Vec<(&str, Vec<&Item>)> = buckets.into_iter().collect();
+    if let Some(order) = config.chips.iter().find_map(|chip| match chip {
+        Chip::GroupOrder(names) => Some(names),
+        _ => None,
+    }) {
+        buckets.sort_by_key(|(group, _)| {
+            order.iter().position(|name| name.trim().eq_ignore_ascii_case(group)).unwrap_or(usize::MAX)
+        });
+    }
     let mut output = Vec::new();
     for (group, mut members) in buckets {
         members.sort_by(|a, b| {
@@ -925,6 +942,24 @@ mod tests {
         // It survives storage as the saved collection's chips.
         let stored = serde_json::to_value(&gone).unwrap();
         assert_eq!(serde_json::from_value::<Config>(stored).unwrap(), gone);
+    }
+
+    #[test]
+    fn a_group_order_chip_puts_the_named_groups_first_and_the_rest_alphabetical() {
+        let mut items = [item("a", "A"), item("b", "B"), item("c", "C"), item("d", "D")];
+        items[0].status = "Done";
+        items[1].status = "Needs a decision";
+        items[2].status = "Working";
+        items[3].status = "Zzz";
+        let groups = |config: &Config| {
+            rows(&items, config, &BTreeSet::new()).into_iter().filter(|r| r.item.is_none()).map(|r| r.name).collect::<Vec<_>>()
+        };
+        let mut config = Config { id: "t".into(), name: "T".into(), chips: vec![Chip::Group(GroupField::Status)] };
+        assert_eq!(groups(&config), ["Done", "Needs a decision", "Working", "Zzz"]);
+        config.chips.push(Chip::GroupOrder(vec!["needs a decision".into(), "Working".into(), "Done".into()]));
+        assert_eq!(groups(&config), ["Needs a decision", "Working", "Done", "Zzz"]);
+        let stored = serde_json::to_value(&config).unwrap();
+        assert_eq!(serde_json::from_value::<Config>(stored).unwrap(), config);
     }
 
     #[test]

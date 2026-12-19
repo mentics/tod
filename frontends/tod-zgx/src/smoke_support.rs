@@ -174,7 +174,7 @@ pub fn seed(root: &Path) -> Result<BTreeMap<String, String>, Error> {
                     protocol: Some("implementation".into()),
                     decision: NewDecision {
                         question: "Should the change apply to the whole group or only to this item?".into(),
-                        options: vec!["Only this item".into(), "The whole group".into()],
+                        options: vec!["Only this item".into(), "The whole group, with every other task under the same parent and everything that depends on them, so that one answer settles the lot at once".into()],
                         evidence: vec![EvidenceRef { kind: "obligation".into(), id: requirement }],
                         moves: vec![OptionMove { option: 2, to: "design".into(), asked_in: None }],
                         ..Default::default()

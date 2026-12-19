@@ -559,6 +559,11 @@ impl Shell {
         *self.windows.borrow_mut() = Some(open);
     }
 
+    /// What opens a window, to put back after a test replaced it.
+    pub fn window_opener(&self) -> Option<Rc<dyn Fn(Views)>> {
+        self.windows.borrow().clone()
+    }
+
     /// Make a view named for the window with `layout` (saved like any other
     /// view, through this window's sink) and open a window on it.
     fn open_window(&self, layout: Layout, said: String) {
@@ -591,7 +596,21 @@ impl Shell {
     /// A new window on a new view holding the focused slot's panel; the source
     /// keeps its own.
     pub fn pop_out(&self) {
+        // An `<unsaved>` collection exists only in this window: it is saved
+        // (so the new window can read it) or discarded first.
+        let focus = self.layout().focus();
+        self.guarded(vec![focus], Rc::new(|s: &Shell| s.pop_out_now()));
+    }
+
+    fn pop_out_now(&self) {
         let layout = self.layout();
+        // A collection the user just discarded is no longer anywhere to pop out.
+        if let Some(Panel::Collection(id)) = layout.panel(layout.focus())
+            && !self.collections.borrow().clone().is_some_and(|list| list().iter().any(|(saved, _)| saved == id))
+        {
+            self.toast("That collection was discarded, so there is nothing to pop out.".into());
+            return;
+        }
         match layout.popped_out(layout.focus()) {
             Some(out) => {
                 let name = layout.panel_name(layout.focus()).unwrap_or_default();
@@ -656,11 +675,24 @@ impl Shell {
     }
 
     pub fn undo(&self) {
-        self.step(true);
+        self.guarded_step(true);
     }
 
     pub fn redo(&self) {
-        self.step(false);
+        self.guarded_step(false);
+    }
+
+    /// An undo or redo that removes or replaces a panel holding an `<unsaved>`
+    /// collection asks first, as closing it does.
+    fn guarded_step(&self, back: bool) {
+        let changing: Vec<SlotId> = self.state.with_untracked(|state| {
+            let current = state.views.layout();
+            match state.history.next_layout(back) {
+                Some(target) => current.slots().filter(|slot| target.panel(*slot) != current.panel(*slot)).collect(),
+                None => Vec::new(),
+            }
+        });
+        self.guarded(changing, Rc::new(move |s: &Shell| s.step(back)));
     }
 
     fn step(&self, back: bool) {
@@ -1126,8 +1158,35 @@ impl Shell {
         }
     }
 
+    /// The slot a new panel opened from `source` goes in, leaving `source` as
+    /// it is: the next slot after it with no panel, else a new one split to
+    /// its right. One undo step. Never replaces a panel.
+    pub fn slot_beside(&self, source: SlotId) -> Option<SlotId> {
+        let found = std::cell::Cell::new(None);
+        self.changed(|layout| {
+            let order: Vec<SlotId> = layout.slots().collect();
+            let start = order.iter().position(|slot| *slot == source).unwrap_or(0);
+            let empty = (1..=order.len())
+                .map(|step| order[(start + step) % order.len()])
+                .find(|slot| *slot != source && layout.panel(*slot).is_none());
+            match empty {
+                Some(slot) => {
+                    found.set(Some(slot));
+                    layout.set_focus(slot);
+                }
+                None => {
+                    layout.set_focus(source);
+                    found.set(Some(layout.split(Axis::Horizontal)));
+                }
+            }
+            true
+        });
+        found.get()
+    }
+
     /// Create from selection: the marked items of the focused collection
-    /// panel (else the one last used) as a manual list in that slot.
+    /// panel (else the one last used) as a manual list in another slot (the
+    /// next empty one, else a new one); the source panel stays as it was.
     pub fn create_from_selection(&self) {
         let ops = self.collection_ops.borrow().clone();
         let focus = self.layout().focus();

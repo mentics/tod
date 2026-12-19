@@ -141,6 +141,9 @@ struct SavedCollection {
     recorder: shepherd::Recorder,
     /// Binds a slot's panel to a collection by id (the window's layout).
     bind: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, String)>>>,
+    /// Opens a new `<unsaved>` collection with these chips in another slot
+    /// than the given one (Create from selection); false when it could not.
+    open_beside: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, Vec<Chip>) -> bool>>>,
     /// Asks what to do with an `<unsaved>` collection before its panel is
     /// replaced (the window's Save, Discard, Cancel): runs the step at once
     /// when there is nothing to ask.
@@ -153,6 +156,8 @@ struct SavedCollection {
     set_width: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, Column, f32)>>>,
     /// Opens the window's source menu for a slot.
     pick_source: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId)>>>,
+    /// Opens the window's Open collection menu for a slot.
+    pick_collection: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId)>>>,
     /// Each pane's state, by slot; panes are made when a slot first shows one.
     panels: RefCell<BTreeMap<Slot, Signal<Panel>>>,
     /// Opens a conversation about an item (`Discuss`), once the shell gives it.
@@ -793,7 +798,12 @@ impl Collection {
 
     /// Show the saved collection `id` in this panel.
     fn open_collection(&self, id: &str, edit: bool) {
-        if self.config_id() == id {
+        // An empty slot reads as the first collection without showing it, so
+        // only a slot whose panel names it already has it open.
+        let shows = self.saved.layout.borrow().as_ref().is_some_and(|layout| {
+            matches!(layout().panel(self.slot.0), Some(crate::shell::layout::Panel::Collection(own)) if own == id)
+        });
+        if shows || (self.saved.layout.borrow().is_none() && self.config_id() == id) {
             if edit {
                 self.open_widget();
             } else {
@@ -844,13 +854,21 @@ impl Collection {
             self.fail("Mark items first (Space on a row), then choose Create from selection.");
             return;
         }
-        self.guarded(move |this| {
-            this.start_unsaved(vec![Chip::Members(ids.clone())]);
-            this.panel.update(|panel| {
+        // The new list opens in another slot; this panel stays as it was
+        // (its marks go, as the items are now in the list).
+        let open = self.saved.open_beside.borrow().clone();
+        let Some(open) = open else {
+            self.fail("This window cannot open another slot for the list.");
+            return;
+        };
+        if open(self.slot.0, vec![Chip::Members(ids)]) {
+            self.panel.update(|panel| {
                 panel.marked.clear();
                 panel.range = None;
             });
-        });
+        } else {
+            self.fail("Could not open the list in another slot.");
+        }
     }
 
     fn start_unsaved(&self, chips: Vec<Chip>) {
@@ -2979,7 +2997,7 @@ fn rows_pane(collection: Collection, editable: bool) -> View {
                         .gap(8.)
                         .child(
                             text(if lost {
-                                "This collection is not saved here any more."
+                                "This collection was deleted. Open another, or start a new one."
                             } else if members {
                                 "No items yet"
                             } else {
@@ -2988,6 +3006,17 @@ fn rows_pane(collection: Collection, editable: bool) -> View {
                             .id(slot.id("collection-empty")),
                         )
                         .child(
+                            row().gap(8.).children(lost.then(|| {
+                                let pick = missing.clone();
+                                control("Open collection")
+                                    .id(slot.id("collection-empty-open"))
+                                    .on_click(move || {
+                                        if let Some(open) = pick.saved.pick_collection.borrow().clone() {
+                                            open(pick.slot.0);
+                                        }
+                                    })
+                            }))
+                            .child(
                             control(if lost {
                                 "New collection"
                             } else if members {
@@ -3006,6 +3035,7 @@ fn rows_pane(collection: Collection, editable: bool) -> View {
                                     edit.open_widget();
                                 }
                             }),
+                            ),
                         ),
                 )
             },
@@ -3498,10 +3528,12 @@ impl Panels {
             writer: data.writer.clone(),
             recorder: recorder.clone(),
             bind: Default::default(),
+            open_beside: Default::default(),
             guard: Default::default(),
             layout: Default::default(),
             set_width: Default::default(),
             pick_source: Default::default(),
+            pick_collection: Default::default(),
             panels: RefCell::new(BTreeMap::new()),
             discuss: Default::default(),
             extras: inspect_more::Extras::new(&cx.ui.runtime, cx.tasks.clone(), data.inspector.clone()),
@@ -3559,7 +3591,26 @@ impl Panels {
         *self.saved.bind.borrow_mut() = Some(bind);
     }
 
+    /// Where Create from selection puts its list: `beside` gives the slot
+    /// next to the given one that takes it (an empty one, else a new one).
+    pub fn set_beside(&self, beside: Rc<dyn Fn(crate::shell::layout::SlotId) -> Option<crate::shell::layout::SlotId>>) {
+        let panels = self.clone();
+        *self.saved.open_beside.borrow_mut() = Some(Rc::new(move |source, chips| match beside(source) {
+            Some(target) => {
+                panels.pane(Slot(target)).start_unsaved(chips);
+                true
+            }
+            None => false,
+        }));
+    }
+
     /// What choosing a Resolve blockers slot's source does: open the window's menu.
+    /// What Open collection does in an empty slot's panel: open the window's
+    /// menu of saved collections for the slot.
+    pub fn set_pick_collection(&self, open: Rc<dyn Fn(crate::shell::layout::SlotId)>) {
+        *self.saved.pick_collection.borrow_mut() = Some(open);
+    }
+
     pub fn set_pick_source(&self, open: Rc<dyn Fn(crate::shell::layout::SlotId)>) {
         *self.saved.pick_source.borrow_mut() = Some(open);
     }
@@ -3794,6 +3845,7 @@ impl Panels {
         assert!(view.find(&id("blocker-title")).is_some(), "the brief shows the task");
         assert!(view.find(&id("blocker-asked")).is_some(), "the brief says who asked");
         assert!(view.find(&id(&format!("decision-{decision_id}-effect-2"))).is_some(), "an option says what it changes");
+        self.assert_options_wrap(ui, view, Slot(slot), &decision_id);
         assert!(view.find(&id("blocker-found")).is_some(), "the brief shows what was found");
         assert!(view.find(&id("blocker-requirements")).is_some(), "the brief shows the requirements");
         assert!(view.find(&id("blocker-diagram")).is_some(), "the brief draws what is behind it");
@@ -4134,6 +4186,26 @@ impl Panels {
         self.pane(Slot(slot)).create_from_selection();
     }
 
+    /// Smoke test: mark the first `count` item rows of `slot`'s collection;
+    /// how many were marked.
+    pub fn smoke_mark(&self, slot: crate::shell::layout::SlotId, count: usize) -> usize {
+        let pane = self.pane(Slot(slot));
+        let keys: Vec<RowKey> = pane.rows().into_iter().filter(|row| row.item.is_some()).take(count).map(|row| row.key).collect();
+        let marked = keys.len();
+        pane.panel.update(|panel| panel.marked.extend(keys));
+        marked
+    }
+
+    /// Smoke test: the error a collection panel in `slot` shows.
+    pub fn smoke_error(&self, slot: crate::shell::layout::SlotId) -> String {
+        self.pane(Slot(slot)).panel.with(|panel| panel.error.clone())
+    }
+
+    /// Smoke test: how many items this window has read.
+    pub fn smoke_item_count(&self) -> usize {
+        self.saved.items.get().len()
+    }
+
     /// The collection panel commands act on, if any.
     pub fn active_slot(&self) -> Option<crate::shell::layout::SlotId> {
         self.active().map(|pane| pane.slot.0)
@@ -4261,6 +4333,30 @@ impl Panels {
         assert!(saved.items.get().iter().all(|item| item.id.as_ref() != id));
     }
 
+    /// A long option label wraps: its button grows taller than a short one's and
+    /// stays inside the decision card, in both the inspector's card and Resolve
+    /// blockers' (REQ-BLOCKERS-01). Reads the laid-out bounds.
+    fn assert_options_wrap(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: Slot, decision_id: &str) {
+        ui.prepare_frame();
+        let bounds = |name: &str| {
+            let id = slot.id(&format!("decision-{decision_id}-{name}"));
+            let node = view.find(&id).unwrap_or_else(|| panic!("missing {id}"));
+            // As laid out, scrolled out of view or not.
+            ui.scene.borrow().bounds(node)
+        };
+        let (short, long, card) = (bounds("option-1"), bounds("option-2"), bounds("card-1"));
+        assert!(
+            long.height >= short.height + 14.,
+            "a long option wraps onto more lines ({} against {} high)",
+            long.height,
+            short.height
+        );
+        assert!(
+            long.x + long.width <= card.x + card.width + 0.5 && long.y + long.height <= card.y + card.height + 0.5,
+            "a long option stays inside its card, nothing is clipped"
+        );
+    }
+
     /// Smoke check for the decision card in the inspector in `slot`, which must
     /// already show the item with the seeded decision.
     pub fn smoke_decision(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
@@ -4280,6 +4376,7 @@ impl Panels {
             ui.prepare_frame();
         };
         ui.prepare_frame();
+        self.assert_options_wrap(ui, view, slot, &decision_id);
         assert!(view.find(&id("question")).is_some(), "the card shows the question");
         assert!(view.find(&id("option-2")).is_some() && view.find(&id("option-3")).is_none());
         assert_eq!(answer(), None);
@@ -5065,6 +5162,14 @@ fn smoke_manage(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewH
     let query_before = collection.config();
     let shown = collection.rows().into_iter().filter_map(|row| row.item).collect::<Vec<_>>();
     assert!(shown.len() >= 2, "the seeded query shows at least two items");
+    // Where the list opens is the window's choice (the main smoke test checks
+    // it opens beside); here the hook starts it in this pane, to read it.
+    let target = collection.clone();
+    let window_hook = collection.saved.open_beside.borrow().clone();
+    *collection.saved.open_beside.borrow_mut() = Some(Rc::new(move |_source, chips| {
+        target.start_unsaved(chips);
+        true
+    }));
     // Nothing marked: refused, with what to do.
     click(ui, &slot.id("create-from-selection"));
     assert!(collection.panel.with(|panel| panel.error.contains("Mark items first")));
@@ -5085,6 +5190,7 @@ fn smoke_manage(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewH
     assert!(members.contains(&first.id.to_string()) && members.contains(&second.id.to_string()));
     assert_eq!(collection.total(), 2, "the list shows only the marked items");
     assert!(collection.panel.with(|panel| panel.marked.is_empty()), "the marks were used up");
+    *collection.saved.open_beside.borrow_mut() = window_hook;
     ui.prepare_frame();
     assert!(view.find(&slot.id("member-search")).is_some() && view.find(&slot.id("members-count")).is_some());
     // The same evaluator the Shepherd's source and the CLI use reads it alike.
