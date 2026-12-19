@@ -1076,7 +1076,8 @@ impl Backend {
 
         let access = self.access.clone();
         self.runtime.spawn_blocking(move || {
-            refuse_write("A chat with an agent")?;
+            // Reading a conversation writes nothing; a read-only window shows it
+            // and never starts an agent or sends a turn (`Context::read_only`).
             let load = || -> Result<_, Box<dyn std::error::Error>> {
                 let id = context.key.parse()?;
                 let (_opening, session) = access.open()?;
@@ -1105,7 +1106,11 @@ impl Backend {
                         context.description.push_str(&format!("\n\n{label}\n{}", lines.join("\n")));
                     }
                 }
-                if context.cwd.is_none() {
+                if read_only() {
+                    context.read_only = true;
+                    context.cwd = None;
+                    context.note = Some("This window is read-only (--read-only): the conversation can be read, not continued.".into());
+                } else if context.cwd.is_none() {
                     context.note = Some("This item has no local checkout. The agent can discuss its TOD context.".into());
                 }
                 Ok((context, previous))

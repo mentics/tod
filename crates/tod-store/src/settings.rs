@@ -1434,7 +1434,9 @@ pub struct TodSettings {
     /// Never use the OS keyring: every credential is read from and written to
     /// the encrypted files under `credentials/`. `TOD_CREDENTIALS_BACKEND`
     /// still overrides it.
-    #[serde(default)]
+    /// On unless a root turns it off: a root with no `tod.yml` (a scratch or
+    /// test root) never asks for the keychain.
+    #[serde(default = "default_true")]
     pub credentials_file_only: bool,
     /// The name of the branch a node works on, with `{variables}` filled in
     /// from the node (`crate::branch_name::BRANCH_VARIABLES`). Used for a node
@@ -1471,7 +1473,7 @@ impl Default for TodSettings {
             process_review: ProcessReviewSettings::default(),
             attribution: AttributionSettings::default(),
             sandbox_idle: SandboxIdleSettings::default(),
-            credentials_file_only: false,
+            credentials_file_only: true,
             branch_template: default_branch_template(),
         }
     }

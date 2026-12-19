@@ -38,6 +38,9 @@ pub(crate) struct Context {
     /// Scroll the open session to this message (1-based, as a lesson's
     /// `turn` counts them) once it is shown.
     pub focus_turn: Option<i64>,
+    /// A read-only window (`--read-only`): the conversation can be read, never
+    /// continued, so no agent is started and the composer is closed.
+    pub read_only: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -322,7 +325,7 @@ impl Slot {
         if !self.can_open(&context.key) {
             return;
         }
-        if context.cwd.is_none() {
+        if context.cwd.is_none() && !context.read_only {
             let working = folder(&self.path.join("work"), &context.key);
             match fs::create_dir_all(&working).and_then(|()| working.canonicalize()) {
                 Ok(path) => context.cwd = Some(path),
@@ -390,9 +393,9 @@ impl Slot {
         let id = session.id;
         self.host
             .shared("tod.chat.writable", false)
-            .set(zgx_script::Value::Bool(!archived && context.cwd.is_some()));
+            .set(zgx_script::Value::Bool(!archived && !context.read_only && context.cwd.is_some()));
         let mut launch = context.clone();
-        if archived {
+        if archived || context.read_only {
             launch.cwd = None;
         }
         self.bridge.select(launch, session);

@@ -219,7 +219,7 @@ Every sign-in and key in one place. Secrets are kept in the system keychain, can
 | **Sites behind Cloudflare Access** |  | | |
 | Sites | Agents in the cloud can open these as you. | Address | List editor |
 | **Storage** · advanced |  | | |
-| Keep secrets in encrypted files | Instead of the system keychain. | On or off; off | Switch |
+| Keep secrets in encrypted files | Instead of the system keychain. | On or off; on | Switch |
 
 ## Workspaces
 

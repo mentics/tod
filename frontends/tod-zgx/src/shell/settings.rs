@@ -68,12 +68,13 @@ pub fn anchored(title: &str, view: View) -> View {
     let mount_key = key.clone();
     view.id(format!("settings-section-{key}")).on_mount(move |node| {
         ANCHORS.with(|anchors| anchors.borrow_mut().insert((page.to_string(), mount_key.clone()), node.clone()));
+        // The jump stays pending for its whole wait, not only the first mount: a
+        // page opened for the first time builds again when its data arrives,
+        // and the section it scrolled to is then a new node.
         let waiting = JUMP.with(|jump| {
-            let mut jump = jump.borrow_mut();
-            let hit = jump.as_ref().is_some_and(|j| j.page == page && j.key == mount_key && j.at.elapsed() < JUMP_WAIT);
-            if hit { jump.take() } else { None }
+            jump.borrow().as_ref().is_some_and(|j| j.page == page && j.key == mount_key && j.at.elapsed() < JUMP_WAIT)
         });
-        if waiting.is_some() {
+        if waiting {
             arrive(&node);
         }
     })
@@ -84,11 +85,32 @@ fn arrive(node: &zgx::compose::NodeHandle) {
     let node = node.clone();
     let later = node.clone();
     node.after_layout(move || {
-        later.scroll_into_view(zgx::compose::ScrollIntoView::default());
+        later.scroll_into_view(JUMP_SCROLL);
         // A section with nothing to focus (a note) stays where it scrolled to.
         later.focus_with(false);
     });
+    // A page opened for the first time is still loading: rows that arrive above
+    // the section push it off screen. Keep it in view while the page settles.
+    // Only layout changes run this, never the user's own scrolling.
+    let settling = node.clone();
+    let until = std::time::Instant::now() + SETTLE_AFTER_JUMP;
+    node.on_layout(move || {
+        if std::time::Instant::now() < until {
+            settling.scroll_into_view(JUMP_SCROLL);
+        }
+    });
 }
+
+/// A jump lands at once: an eased scroll still moving when the page's data
+/// arrives would end short of the section, or past it.
+const JUMP_SCROLL: zgx::compose::ScrollIntoView = zgx::compose::ScrollIntoView {
+    block: zgx::compose::RowAlign::Start,
+    inline: zgx::compose::RowAlign::Nearest,
+    animate: Some(false),
+};
+
+/// How long a jump keeps its section in view while the page is still loading.
+const SETTLE_AFTER_JUMP: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A titled section of a page: its heading over `children`, which a palette
 /// result can jump to.
@@ -155,15 +177,20 @@ impl Shell {
         let found = self.pages.borrow().iter().find(|p| p.name == page).and_then(|p| p.sections.iter().find(|s| **s == section).map(|s| (p.name, *s)));
         let Some((page, section)) = found else { return false };
         let key = section_key(section);
+        // Recorded before Settings opens: opening it builds the page at once,
+        // and each section looks for the jump as it mounts. It stays pending
+        // for its wait, so a section built again when the page's data arrives
+        // is scrolled to as well.
+        JUMP.with(|jump| *jump.borrow_mut() = Some(Jump { page: page.to_string(), key: key.clone(), at: std::time::Instant::now() }));
+        let already = self.state.with_untracked(|state| state.settings) && self.settings_page.with_untracked(|p| *p == page);
         self.set_settings(true);
         // A search would show its results instead of the page.
         self.settings_query.set(String::new());
-        let already = self.settings_page.with_untracked(|p| *p == page);
         self.show_settings_page(page);
-        let on_screen = already.then(|| ANCHORS.with(|a| a.borrow().get(&(page.to_string(), key.clone())).cloned())).flatten().filter(|n| n.is_mounted());
-        match on_screen {
-            Some(node) => arrive(&node),
-            None => JUMP.with(|jump| *jump.borrow_mut() = Some(Jump { page: page.to_string(), key, at: std::time::Instant::now() })),
+        // A section of the page already on screen mounts no more: go to it.
+        // (Any other page builds now, and its section finds the jump.)
+        if already && let Some(node) = ANCHORS.with(|a| a.borrow().get(&(page.to_string(), key)).cloned()).filter(|n| n.is_mounted()) {
+            arrive(&node);
         }
         true
     }
@@ -416,7 +443,9 @@ impl Shell {
                             .id("settings-find")
                             .grow()
                             .min_w(0.)
-                            .h_full()
+                            // A fixed height: `h_full` under `items_center` measured the
+                            // field at its text's 18px and clipped the glyphs.
+                            .h(theme::CONTROL_HEIGHT_SM)
                             .bg(rgba(0))
                             .border(0.)
                             .focus(|style| style.border(0.).bg(rgba(0)))
