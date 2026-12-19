@@ -82,6 +82,8 @@ pub struct Editor {
     examples: Signal<Observations>,
     preview: Signal<Option<Trace>>,
     undo: Signal<Vec<Definition>>,
+    /// What undo took back, for redo; a new edit empties it.
+    redo: Signal<Vec<Definition>>,
     /// What the graph is doing besides showing: typing a name or a condition,
     /// or drawing an arrow.
     mode: Signal<Mode>,
@@ -104,8 +106,8 @@ impl Editor {
         Self {
             view: {
                 let boxes = signal.clone();
-                crate::graph_view::GraphView::new(runtime, move || size.with_untracked(graph::content_size))
-                    .with_boxes(move || boxes.with_untracked(graph::step_boxes))
+                crate::graph_view::GraphView::new(runtime, move || size.with(graph::content_size))
+                    .with_boxes(move || boxes.with(graph::step_boxes))
             },
             drag: runtime.signal(None),
             selection: runtime.signal(Selection::Node(definition.entry.clone())),
@@ -123,6 +125,7 @@ impl Editor {
             examples: runtime.signal(BTreeMap::new()),
             preview: runtime.signal(None),
             undo: runtime.signal(Vec::new()),
+            redo: runtime.signal(Vec::new()),
             mode: runtime.signal(Mode::Idle),
             typed: runtime.signal(String::new()),
             graph_focus: GraphFocus::default(),
@@ -153,6 +156,7 @@ impl Editor {
             self.examples.set(BTreeMap::new());
             self.preview.set(None);
             self.undo.set(Vec::new());
+            self.redo.set(Vec::new());
             self.mode.set(Mode::Idle);
         }
         self.definition.set(definition);
@@ -208,6 +212,8 @@ impl Editor {
 
     /// One step on the draft's own undo stack, the last `UNDO_LIMIT` kept.
     fn remember(&self, previous: Definition) {
+        // A new edit ends what could have been redone.
+        self.redo.set(Vec::new());
         self.undo.update(|history| {
             history.push(previous);
             if history.len() > UNDO_LIMIT {
@@ -230,13 +236,44 @@ impl Editor {
 
     fn undo(&self) {
         let mut history = self.undo.get();
-        let Some(mut previous) = history.pop() else {
+        let Some(previous) = history.pop() else {
             return;
         };
-        // Saving can install the catalog's identity while the undo stack
-        // still contains edits made on an unsaved draft.
-        previous.revision = self.definition.with(|draft| draft.revision.clone());
         self.undo.set(history);
+        let current = self.definition.get();
+        self.redo.update(|redo| {
+            redo.push(current);
+            if redo.len() > UNDO_LIMIT {
+                redo.remove(0);
+            }
+        });
+        self.restore(previous);
+        self.status("Undid the last edit.".into());
+    }
+
+    fn redo(&self) {
+        let mut redo = self.redo.get();
+        let Some(next) = redo.pop() else {
+            return;
+        };
+        self.redo.set(redo);
+        let current = self.definition.get();
+        self.undo.update(|history| {
+            history.push(current);
+            if history.len() > UNDO_LIMIT {
+                history.remove(0);
+            }
+        });
+        self.restore(next);
+        self.status("Redid the edit.".into());
+    }
+
+    /// Put a draft from either stack back, keeping what is selected if it
+    /// is still there.
+    fn restore(&self, mut previous: Definition) {
+        // Saving can install the catalog's identity while the stacks still
+        // contain edits made on an unsaved draft.
+        previous.revision = self.definition.with(|draft| draft.revision.clone());
         let kept = match self.selection.get() {
             Selection::Node(id) if previous.nodes.contains_key(&id) => Selection::Node(id),
             Selection::Route { from, route }
@@ -255,7 +292,6 @@ impl Editor {
         self.select(kept);
         self.definition.set(previous);
         self.preview.set(None);
-        self.status("Undid the last edit.".into());
     }
 
     fn reset(&self, title: String, definition: Definition) {
@@ -263,6 +299,7 @@ impl Editor {
         self.examples.set(BTreeMap::new());
         self.preview.set(None);
         self.undo.set(Vec::new());
+        self.redo.set(Vec::new());
         self.mode.set(Mode::Idle);
         self.select(Selection::Node(definition.entry.clone()));
         self.title.set(title);
@@ -391,6 +428,8 @@ impl Editor {
         let add = self.clone();
         let undo = self.clone();
         let history = self.undo.clone();
+        let redo = self.clone();
+        let redone = self.redo.clone();
         let editor = self.clone();
         let save = dispatch.clone();
         let saving = self.busy.clone();
@@ -433,6 +472,12 @@ impl Editor {
                     .id("workflow-undo")
                     .disabled_when(move || history.with(Vec::is_empty))
                     .on_click(move || undo.undo()),
+            )
+            .child(
+                control("Redo")
+                    .id("workflow-redo")
+                    .disabled_when(move || redone.with(Vec::is_empty))
+                    .on_click(move || redo.redo()),
             )
             .child(self.tab("Data sources", Selection::Fields))
             .child(
@@ -1884,6 +1929,31 @@ pub fn smoke_check(ui: &mut zgx::widgets::Ui, view: &zgx::compose::ViewHandle, s
     let graph = view.find("workflow-graph").expect("the Workflows page shows the graph");
     assert!(view.find("workflow-node-start").is_some(), "the start step is drawn");
     assert!(ui.input.focus(&ui.scene, Some(graph)), "the graph takes the keyboard");
+    let centre = |ui: &zgx::widgets::Ui, id: &str| {
+        let node = view.find(id).unwrap_or_else(|| panic!("{id} is drawn"));
+        let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{id} shows"));
+        (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.)
+    };
+    let primary_button = zgx::input::PointerButton::Primary;
+    assert_eq!(counts(editor), (1, 0));
+    assert!(!editor.view.minimap_shown(), "one step fits the pane: the overview is hidden");
+    let seen = editor.view.camera().visible(editor.view.size());
+    let size = editor.view.size();
+    assert!((seen.2 / seen.3 - size.0 / size.1).abs() < 1e-3, "the visible rectangle has the pane's own shape");
+
+    // The toolbar's Add step by pointer: the name is typed straight in, and adding and naming are two undo steps.
+    let (ax, ay) = centre(ui, "workflow-tool-add");
+    ui.dispatch(InputEvent::PointerMove { x: ax, y: ay });
+    ui.dispatch(InputEvent::PointerDown { x: ax, y: ay, button: primary_button });
+    ui.dispatch(InputEvent::PointerUp { x: ax, y: ay, button: primary_button });
+    ui.prepare_frame();
+    assert!(view.find("workflow-node-step-1-input").is_some(), "Add step opens the name");
+    ui.dispatch(InputEvent::Text("Review".into()));
+    press(ui, Key::Enter, ordinary);
+    assert_eq!(editor.definition.with(|d| d.nodes["step-1"].label.clone()), "Review", "typing after Add step names the step");
+    assert_eq!(editor.undo.get().len(), 2, "adding and naming are separate undo steps");
+    press(ui, Key::Character("z".into()), primary);
+    press(ui, Key::Character("z".into()), primary);
     assert_eq!(counts(editor), (1, 0));
 
     // A adds a step after the selected one and opens its name in the box.
@@ -1908,18 +1978,18 @@ pub fn smoke_check(ui: &mut zgx::widgets::Ui, view: &zgx::compose::ViewHandle, s
     assert_eq!(counts(editor), (2, 1), "Delete removed the arrow");
     press(ui, Key::Character("z".into()), primary);
     assert_eq!(counts(editor), (2, 2), "undo brought it back");
+    let redo = Modifiers { shift: true, ..primary };
+    press(ui, Key::Character("z".into()), redo);
+    assert_eq!(counts(editor), (2, 1), "Shift+undo redoes the delete");
+    assert!(view.find("workflow-redo").is_some(), "the Redo button is beside Undo");
+    press(ui, Key::Character("z".into()), primary);
+    assert_eq!(counts(editor), (2, 2), "and undo brings it back again");
     press(ui, Key::Character("z".into()), primary);
     press(ui, Key::Character("z".into()), primary);
     press(ui, Key::Character("z".into()), primary);
     assert_eq!(counts(editor), (1, 0), "undo goes back through every edit");
 
     // Dragging from a step's handle to another step connects them.
-    let centre = |ui: &zgx::widgets::Ui, id: &str| {
-        let node = view.find(id).unwrap_or_else(|| panic!("{id} is drawn"));
-        let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{id} shows"));
-        (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.)
-    };
-    let primary_button = zgx::input::PointerButton::Primary;
     press(ui, Key::Character("a".into()), ordinary);
     press(ui, Key::Enter, ordinary);
     editor.select_graph(Selection::Node("start".into()));
@@ -2155,6 +2225,19 @@ mod tests {
         assert_eq!(draft.nodes[&second].routes[0].to, "start");
         assert!(editor.key(&Key::Character("z".into()), undo, false));
         assert_eq!(editor.definition.with(|d| d.nodes[&second].routes.len()), 0);
+
+        // Redo (Shift+undo) replays them in order; a new edit ends the chain.
+        let redo = Modifiers { shift: true, ..undo };
+        assert!(editor.key(&Key::Character("z".into()), redo, false));
+        assert_eq!(editor.definition.with(|d| d.nodes[&second].routes.len()), 1);
+        assert!(editor.key(&Key::Character("z".into()), redo, false));
+        assert!(!editor.definition.with(|d| d.nodes.contains_key(&second)));
+        assert!(editor.redo.get().is_empty(), "nothing is left to redo");
+        assert!(editor.key(&Key::Character("z".into()), undo, false));
+        assert_eq!(editor.redo.get().len(), 1);
+        editor.change(|draft| draft.nodes.get_mut("start").unwrap().label = "Begin".into());
+        assert!(editor.redo.get().is_empty(), "a new edit clears redo");
+        assert!(editor.key(&Key::Character("y".into()), Modifiers { control: true, ..Modifiers::default() }, false) || cfg!(target_os = "macos"));
     }
 
     #[test]

@@ -2064,7 +2064,7 @@ impl Shell {
                 match &event.event {
                     // A surface with its own undo (the workflow graph) keeps ⌘Z.
                     InputEvent::KeyDown { key: Key::Character(c), modifiers, .. }
-                        if modifiers.primary_shortcut() && c.eq_ignore_ascii_case("z") && crate::undo_scope::owns(event.target) =>
+                        if modifiers.primary_shortcut() && (c.eq_ignore_ascii_case("z") || c.eq_ignore_ascii_case("y")) && crate::undo_scope::owns(event.target) =>
                     {
                         return;
                     }

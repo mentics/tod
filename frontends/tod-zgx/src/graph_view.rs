@@ -192,7 +192,9 @@ pub struct GraphView {
     camera: Signal<Camera>,
     viewport: Rc<RefCell<Option<NodeHandle>>>,
     /// The viewport's size, republished by each layout that changes it.
-    extent: Rc<RefCell<Option<Signal<(f32, f32)>>>>,
+    extent: Signal<(f32, f32)>,
+    runtime: Runtime,
+    follow: Rc<RefCell<Option<zgx::reactive::Effect>>>,
     /// The graph's size at 100%, asked when it matters.
     content: Rc<dyn Fn() -> (f32, f32)>,
     /// The background (the canvas under the steps), which a drag pans from.
@@ -209,7 +211,9 @@ impl GraphView {
         Self {
             camera: runtime.signal(Camera::default()),
             viewport: Rc::default(),
-            extent: Rc::default(),
+            extent: runtime.signal((0., 0.)),
+            runtime: runtime.clone(),
+            follow: Rc::default(),
             content: Rc::new(content),
             ground: Rc::default(),
             panning: Rc::default(),
@@ -226,7 +230,7 @@ impl GraphView {
     }
 
     pub fn minimap_shown(&self) -> bool {
-        self.camera.get().needs_minimap((self.content)(), self.size())
+        self.camera.get().needs_minimap((self.content)(), self.size_tracked())
     }
 
     /// Move the view so the overview point `local` is centred.
@@ -244,10 +248,12 @@ impl GraphView {
 
     /// The viewport's size, or zero before it is laid out.
     pub fn size(&self) -> (f32, f32) {
-        self.extent
-            .borrow()
-            .as_ref()
-            .map_or((0., 0.), |size| size.with_untracked(|s| *s))
+        self.extent.with_untracked(|s| *s)
+    }
+
+    /// `size`, for what is drawn from it: it follows the viewport.
+    fn size_tracked(&self) -> (f32, f32) {
+        self.extent.get()
     }
 
     /// Back to 100% from the top left.
@@ -327,6 +333,8 @@ impl GraphView {
     pub fn frame(&self, id: &str, content: View) -> View {
         let mount = self.viewport.clone();
         let extent = self.extent.clone();
+        let runtime = self.runtime.clone();
+        let follow = self.follow.clone();
         let events = self.clone();
         let placed = self.placement();
         div()
@@ -338,7 +346,12 @@ impl GraphView {
             .min_w(0.)
             .overflow_hidden()
             .on_mount(move |node| {
-                extent.replace(node.observe_size());
+                if let Some(size) = node.observe_size() {
+                    let extent = extent.clone();
+                    follow.replace(Some(runtime.effect(move || {
+                        extent.set(size.get());
+                    })));
+                }
                 mount.replace(Some(node));
             })
             .on_event(move |event: &mut EventContext| events.pointer(event))
@@ -376,7 +389,7 @@ impl GraphView {
                 let r = map.rect(step);
                 canvas.fill(rectangle((r.0, r.1, r.2.max(2.), r.3.max(2.))), rgba(palette.text_tertiary));
             }
-            let view = draw.camera.get().visible(draw.size());
+            let view = draw.camera.get().visible(draw.size_tracked());
             let r = map.rect(view);
             let r = (r.0.max(0.), r.1.max(0.), r.2.min(MINI.0 - r.0.max(0.)), r.3.min(MINI.1 - r.1.max(0.)));
             canvas.stroke(
