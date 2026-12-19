@@ -1,5 +1,6 @@
-//! The incoming-changes queue: recorded changes a node inherits and has not
-//! yet been checked against (`doc/conversation/incoming-changes.md` §2, §4).
+//! The incoming-changes queue: recorded changes to what a node receives (an
+//! obligation item one of its tags carries, a component it references) that
+//! it has not yet been checked against (`doc/conversation/incoming-changes.md` §2, §4).
 //!
 //! Entries are written in the same transaction as the action they point at
 //! ([`fan_out`], called from the one place an action row is inserted) and
@@ -8,8 +9,7 @@
 //! queue changes like any other store change.
 
 use crate::conversation::{ConversationRepo, Entity, EntitySnapshot, NetOp};
-use crate::outline::KIND_CONSTRAINT;
-use crate::outline::references::{referrer_node_ids, subtree_node_ids};
+use crate::outline::references::referrer_node_ids;
 use crate::outline::types::Capability;
 use crate::outline::uuid_blob::{blob_to_uuid, blob_to_uuid_sql, uuid_to_blob};
 use anyhow::Result;
@@ -38,8 +38,12 @@ pub const COMMITTED_STATES: [&str; 12] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Via {
+    /// Recorded before schema 164, when an ancestor's constraints reached
+    /// every descendant. Kept so old entries read; nothing writes it now.
     Ancestor,
     Reference,
+    /// An obligation item one of the node's own tags carries.
+    Tag,
 }
 
 impl Via {
@@ -47,6 +51,7 @@ impl Via {
         match self {
             Via::Ancestor => "ancestor",
             Via::Reference => "reference",
+            Via::Tag => "tag",
         }
     }
 
@@ -54,6 +59,7 @@ impl Via {
         match s {
             "ancestor" => Ok(Via::Ancestor),
             "reference" => Ok(Via::Reference),
+            "tag" => Ok(Via::Tag),
             other => anyhow::bail!("unknown incoming via {other:?}"),
         }
     }
@@ -87,15 +93,20 @@ pub struct PendingChange {
     pub action_ids: Vec<i64>,
 }
 
-/// Queue action `action_id` for every node it could affect (§2): a
-/// constraint-kind obligation on a Spec node (added, reworded, re-kinded to or
-/// from constraint, deleted) reaches each strict Spec descendant, and any
-/// obligation change on a node reaches every node with a `[[slug]]` reference
-/// edge to it. Targets are filtered to Spec nodes in `ready` or later.
+/// Queue action `action_id` for every node it could affect (§2): a change to
+/// an obligation item one of a node's own tags carries (reworded, re-kinded,
+/// deleted; for a tag that holds an item's constraints, any constraint of
+/// that item added, reworded, re-kinded or deleted) reaches every node
+/// carrying that tag, and any obligation change
+/// on a node reaches every node with a `[[slug]]` reference edge to it.
+/// Being under the changed node reaches nothing: obligations are not
+/// inherited through the outline. Targets are filtered to Spec nodes in
+/// `ready` or later.
 pub(crate) fn fan_out(
     conn: &Connection,
     action_id: i64,
     entity: Entity,
+    entity_id: Uuid,
     before: Option<&EntitySnapshot>,
     after: Option<&EntitySnapshot>,
     now: i64,
@@ -114,27 +125,33 @@ pub(crate) fn fan_out(
     };
     let (b, a) = (parts(before), parts(after));
     if b == a {
-        // Moves within the node, section or phase changes: not inherited.
+        // Moves within the node, section or phase changes: nothing a tag
+        // carries changed.
         return Ok(());
     }
-    let mut sources = Vec::new();
-    for (node, kind, _) in [&b, &a].into_iter().flatten() {
-        if kind == KIND_CONSTRAINT && !sources.contains(node) {
-            sources.push(*node);
+    if let Some((source, _, _)) = a.as_ref().or(b.as_ref()) {
+        let mut tags = crate::relationships::tags_carrying(conn, entity_id)?;
+        // A tag holding the node's constraints carries this one when it is
+        // (or was) a constraint.
+        if [&b, &a].into_iter().flatten().any(|(_, kind, _)| kind == crate::outline::KIND_CONSTRAINT) {
+            for node in [&b, &a].into_iter().flatten().map(|(node, _, _)| *node) {
+                for tag in crate::relationships::tags_holding(conn, node)? {
+                    if !tags.iter().any(|held| held.eq_ignore_ascii_case(&tag)) {
+                        tags.push(tag);
+                    }
+                }
+            }
         }
-    }
-    for source in sources {
-        if !has_spec(conn, source)? {
-            continue;
-        }
-        for target in subtree_node_ids(conn, source)? {
-            enqueue(conn, target, action_id, Via::Ancestor, source, now)?;
+        for tag in tags {
+            for target in crate::relationships::nodes_with_tag(conn, &tag)? {
+                enqueue(conn, target, action_id, Via::Tag, *source, now)?;
+            }
         }
     }
     // Any obligation change on a component reaches the nodes that reference
-    // it. Ancestor rows went in first, and the queue keys on (node, action),
-    // so a node that both descends from and references the source keeps its
-    // `ancestor` row.
+    // it. Tag rows went in first, and the queue keys on (node, action), so a
+    // node that both carries the tag and references the source keeps its
+    // `tag` row.
     let mut components = Vec::new();
     for (node, _, _) in [&b, &a].into_iter().flatten() {
         if !components.contains(node) {
@@ -173,6 +190,37 @@ fn enqueue(
             uuid_to_blob(source),
             now
         ],
+    )?;
+    Ok(())
+}
+
+/// Schema step 164: `via` may be `tag`. SQLite cannot alter a CHECK, so the
+/// table (machine-local, not synced) is rebuilt with its rows.
+pub(crate) fn widen_via(conn: &Connection) -> Result<()> {
+    let sql: Option<String> = conn
+        .query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'incoming_changes'", [], |r| r.get(0))
+        .optional()?;
+    let Some(sql) = sql else {
+        return Ok(());
+    };
+    if sql.contains("'tag'") {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "CREATE TABLE incoming_changes_164 (
+            node_id     BLOB NOT NULL,
+            action_id   INTEGER NOT NULL,
+            via         TEXT NOT NULL CHECK (via IN ('ancestor','reference','tag')),
+            source_node BLOB NOT NULL,
+            queued_at   INTEGER NOT NULL,
+            PRIMARY KEY (node_id, action_id)
+        );
+        INSERT INTO incoming_changes_164 (node_id, action_id, via, source_node, queued_at)
+            SELECT node_id, action_id, via, source_node, queued_at FROM incoming_changes;
+        DROP TABLE incoming_changes;
+        ALTER TABLE incoming_changes_164 RENAME TO incoming_changes;
+        CREATE INDEX IF NOT EXISTS incoming_changes_node ON incoming_changes(node_id);
+        CREATE INDEX IF NOT EXISTS incoming_changes_action ON incoming_changes(action_id);",
     )?;
     Ok(())
 }
@@ -516,7 +564,7 @@ impl<'a> IncomingRepo<'a> {
                 (None, None) => continue,
                 (None, Some(_)) => NetOp::Added,
                 (Some(_), None) => NetOp::Deleted,
-                (Some(b), Some(a)) if same_inherited(b, a) => continue,
+                (Some(b), Some(a)) if same_received(b, a) => continue,
                 (Some(_), Some(_)) => NetOp::Edited,
             };
             out.push(change);
@@ -525,8 +573,8 @@ impl<'a> IncomingRepo<'a> {
     }
 }
 
-/// Whether two snapshots agree on everything a descendant inherits.
-fn same_inherited(a: &EntitySnapshot, b: &EntitySnapshot) -> bool {
+/// Whether two snapshots agree on everything a node receives of them.
+fn same_received(a: &EntitySnapshot, b: &EntitySnapshot) -> bool {
     match (a, b) {
         (
             EntitySnapshot::Obligation {

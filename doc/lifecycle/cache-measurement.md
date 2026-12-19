@@ -15,7 +15,7 @@ exhaustive, so a new block must be placed):
 |---|---|
 | 0 | Databases, WorkingDirectory, DataRoot |
 | 1 | Node, NodeProcessFields, Focus, Environment, Workspace |
-| 2 | SelectedObligation, NodeObligations, AncestorContext |
+| 2 | SelectedObligation, NodeObligations, TagContext |
 | 3 | ConfiguredSkills |
 | 4 | Plan |
 | 5 | PullRequests, ObligationVerdicts, ReviewFindings, WorkHistory, IncomingChanges, VisualDesign |

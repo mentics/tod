@@ -198,6 +198,7 @@ pub const AUDIT: &[Audited] = &[
         resolution: Resolution::SingleWriter,
     },
     Audited { table: "tag_effects", natural_key: "tag (nocase), obligation_id", resolution: Resolution::DerivedId },
+    Audited { table: "tags", natural_key: "name (nocase)", resolution: Resolution::DerivedId },
     Audited { table: "item_links", natural_key: "type_id, from_node, to_node", resolution: Resolution::DerivedId },
 ];
 

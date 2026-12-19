@@ -88,7 +88,7 @@ pub struct VisualDesignState {
     pub differs: bool,
 }
 
-/// One change a node inherits and has not been checked against, as an agent
+/// One change to what a node receives that it has not been checked against, as an agent
 /// is shown it. Built by `crate::incoming::describe`; the block renders it
 /// without knowing where it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +97,7 @@ pub struct IncomingChangeItem {
     pub headline: String,
     /// The node the change was made on.
     pub source_title: String,
-    /// `ancestor` or `reference`.
+    /// `tag`, `reference`, or `ancestor` (recorded before schema 164).
     pub via: String,
     pub before: Option<String>,
     pub after: Option<String>,
@@ -118,11 +118,11 @@ pub enum DynamicBlock {
     /// or needs no remark.
     SelectedObligation { fallback: &'static str },
     /// This node's own obligations. `note` explains how this surface should
-    /// read them relative to the inherited ones.
+    /// read them relative to those its tags carry.
     NodeObligations { note: &'static str },
-    /// Pre-rendered ancestor context — what the node inherits (see
-    /// `crate::node_context::render_inherited_context`). Omitted when empty.
-    AncestorContext,
+    /// Pre-rendered tag context — what the node's own tags give it (see
+    /// `crate::node_context::render_tag_context`). Omitted when empty.
+    TagContext,
     /// This node's plan steps with their dependency and `satisfies` links.
     Plan,
     /// Verification's current verdict on each obligation it has ruled on,
@@ -140,7 +140,7 @@ pub enum DynamicBlock {
     /// The directory the agent was launched in, for a surface whose code
     /// work must stay there.
     WorkingDirectory,
-    /// The changes a node inherits and has not been checked against, each
+    /// The changes to what a node receives that it has not been checked against, each
     /// with its before and after text, the node it was made on, and how it
     /// reached this one.
     IncomingChanges,
@@ -200,7 +200,7 @@ impl DynamicBlock {
             Self::NodeProcessFields => "node_process_fields",
             Self::SelectedObligation { .. } => "selected_obligation",
             Self::NodeObligations { .. } => "node_obligations",
-            Self::AncestorContext => "ancestor_context",
+            Self::TagContext => "tag_context",
             Self::Plan => "plan",
             Self::ObligationVerdicts => "obligation_verdicts",
             Self::WorkHistory => "work_history",
@@ -239,7 +239,7 @@ pub struct DynamicContext<'a> {
     pub process_fields: Option<(&'a str, &'a str)>,
     pub obligation: Option<&'a ObligationSelection>,
     pub obligations: &'a [NodeObligation],
-    pub ancestor_context: &'a str,
+    pub tag_context: &'a str,
     pub plan_steps: &'a [PlanStepWithLinks],
     pub verdicts: &'a [ObligationVerdict],
     pub work_history: &'a str,
@@ -548,9 +548,9 @@ pub(crate) fn render_block(block: DynamicBlock, ctx: &DynamicContext<'_>, out: &
             }
         }
 
-        DynamicBlock::AncestorContext => {
-            if !ctx.ancestor_context.is_empty() {
-                out.push_str(ctx.ancestor_context);
+        DynamicBlock::TagContext => {
+            if !ctx.tag_context.is_empty() {
+                out.push_str(ctx.tag_context);
             }
         }
 
@@ -772,19 +772,19 @@ mod tests {
         let ctx = DynamicContext {
             data_root: Some(Path::new("/data/tod")),
             node: Some(&node),
-            ancestor_context: "\n## Inherited context (ancestors)\n",
+            tag_context: "\n## Tags\n",
             ..Default::default()
         };
         let text = render(
             &[
                 DynamicBlock::DataRoot,
-                DynamicBlock::AncestorContext,
+                DynamicBlock::TagContext,
                 DynamicBlock::Node,
             ],
             &ctx,
         );
         let root = text.find("Data root").unwrap();
-        let ancestors = text.find("## Inherited context").unwrap();
+        let ancestors = text.find("## Tags").unwrap();
         let node_idx = text.find("## Selected node").unwrap();
         assert!(root < ancestors && ancestors < node_idx);
         assert!(text.contains(&Uuid::nil().to_string()));
@@ -844,7 +844,7 @@ mod tests {
         let text = render(
             &[
                 DynamicBlock::DataRoot,
-                DynamicBlock::AncestorContext,
+                DynamicBlock::TagContext,
                 DynamicBlock::Focus,
             ],
             &DynamicContext::default(),

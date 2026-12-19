@@ -20,9 +20,9 @@ turn:
 
 - **The plan** for this task — its plan steps, in order, with their dependency
   and `--satisfies` links to obligations.
-- **The obligation hierarchy for this task** — this task's own requirements and
+- **The obligations for this task** — this task's own requirements and
   constraints in full (they define what "done" means for this session), plus
-  each ancestor's generated summary and constraints, most general first.
+  each of its tags: the tag's description and the obligations it carries.
 
 Treat both blocks as a snapshot taken when this session started. They do not
 update as you work.
@@ -33,8 +33,7 @@ The plan's `--satisfies` / `--depends-on` links refer to obligations by id.
 Most of what a plan step references is already inlined above — check there
 first. Reach for `tod-cli` only when:
 
-- a reference points outside this task's own subtree (an ancestor obligation
-  not covered by the inlined hierarchy, or a sibling task's), or
+- a reference points at an obligation not inlined above (another task's), or
 - you need to re-check current state, since obligations can change after this
   session started and the inlined copy will not reflect that.
 

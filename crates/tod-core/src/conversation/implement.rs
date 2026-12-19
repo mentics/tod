@@ -209,16 +209,16 @@ impl Protocol for ImplementationProtocol {
         let body = fleet.read(|conn| crate::node_context::task_details(conn, node_id))?;
         let plan_steps = open_plan_steps(implement_steps(fleet, node_id));
         let obligations = fleet.list_obligations_for_node(node_id).context("could not read the node's obligations")?;
-        let ancestor_context = fleet
+        let tag_context = fleet
             .read(|conn| {
-                crate::node_context::render_inherited_context(
+                crate::node_context::render_tag_context(
                     conn,
                     &NodeRepo::new(conn),
                     node_id,
                     None,
                 )
             })
-            .context("could not read the inherited context")?;
+            .context("could not read the tag context")?;
         let lifecycle = Some(node.lifecycle.clone());
         let cwd = self.cwd(env)?;
         let working_dir = PathBuf::from(cwd.path_text());
@@ -238,7 +238,7 @@ impl Protocol for ImplementationProtocol {
                 },
                 plan_steps,
                 obligations,
-                ancestor_context,
+                tag_context,
                 verdicts: super::verify::current_verdicts(fleet, node_id),
                 skills,
                 pull_requests: crate::pr_context::for_node(fleet, node_id),

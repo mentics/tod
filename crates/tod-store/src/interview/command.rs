@@ -340,6 +340,10 @@ pub enum InterviewCommand {
     WorkflowProposals(crate::workflow_proposals::Op),
     /// A write of relationship types, links and tag effects (`crate::relationships`).
     Relationships(crate::relationships::Op),
+    /// Turn every ancestor that passed obligations down into a tag and apply
+    /// it where they reached (`crate::tag_migration`). Planned again here, so
+    /// what is applied is what the database holds at that moment.
+    TagsFromAncestors { at: i64 },
     /// A write of where lessons came from, analyses and watched metrics
     /// (`crate::improvement_local`).
     ImprovementLocal(crate::improvement_local::Op),
@@ -1159,6 +1163,14 @@ pub fn execute(
         InterviewCommand::MachineSettings(op) => crate::machine_settings::run_op(conn, actor, op),
         InterviewCommand::WorkflowProposals(op) => crate::workflow_proposals::run_op(conn, actor, op),
         InterviewCommand::Relationships(op) => crate::relationships::run_op(conn, actor, op),
+        InterviewCommand::TagsFromAncestors { at } => {
+            if actor != ACTOR_USER {
+                anyhow::bail!("only the user turns ancestors into tags (`tod-cli tags from-ancestors --apply`)");
+            }
+            let plan = crate::tag_migration::plan(conn)?;
+            let applied = crate::tag_migration::apply(conn, &plan, *at)?;
+            Ok(json!({ "plan": plan, "applied": applied }))
+        }
         InterviewCommand::ImprovementLocal(op) => crate::improvement_local::run_op(conn, actor, op),
         InterviewCommand::DraftBrief { node_id, head, summary, diagram } => {
             let brief = crate::draft_briefs::record(conn, actor, *node_id, head, summary, diagram.as_ref())?;

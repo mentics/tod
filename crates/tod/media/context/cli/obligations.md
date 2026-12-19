@@ -4,7 +4,7 @@ Requirements and constraints on a node. Obligation ids may be given in full or
 as the 8-character prefix shown in listings.
 
 ```
-tod-cli --data-root <DATA_ROOT> obligations list       [--node <UUID>] [--search <TEXT>] [--kind requirement|constraint] [--inherited]
+tod-cli --data-root <DATA_ROOT> obligations list       [--node <UUID>] [--search <TEXT>] [--kind requirement|constraint] [--from-tags]
 tod-cli --data-root <DATA_ROOT> obligations show       <ID>
 tod-cli --data-root <DATA_ROOT> obligations add        --node <UUID> --kind requirement|constraint --body <TEXT> --phase requirements|design [--acts-in design|active|verifying|pr|merged|released] [--code-only <REASON>] [--section <NAME>] [--after <ID>] [--before]
 tod-cli --data-root <DATA_ROOT> obligations update     <ID> [--body <TEXT>] [--section <NAME>] [--phase requirements|design|unknown] [--acts-in design|active|verifying|pr|merged|released] [--code-only <REASON> | --live] [--reason <TEXT>]
@@ -19,7 +19,8 @@ tod-cli --data-root <DATA_ROOT> obligations check-refs [--node <UUID>]
 `list` needs `--node` or `--search`. Without `--node` it searches every node's
 obligations, best match first, and each line names the obligation's node as
 `on <slug>` — use this to find duplicates, contradictions, and references
-anywhere in the project before or after a change. `--inherited` needs `--node`.
+anywhere in the project before or after a change. `--from-tags` (with `--node`)
+adds what the node's own tags carry, each marked `[from tag "<name>"]`.
 
 `add` appends to the end of its kind group by default. Pass `--after` to place
 it after a specific obligation, and add `--before` to place it before that one

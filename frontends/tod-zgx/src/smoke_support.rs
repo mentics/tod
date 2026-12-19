@@ -552,12 +552,14 @@ pub fn inspector() -> Rc<dyn InspectorStore> {
         types: RefCell<Vec<RelationshipType>>,
         links: RefCell<Vec<Named>>,
         effects: Vec<TagEffect>,
+        tags: RefCell<Vec<tod_core::collection::tags::Tag>>,
     }
     impl InspectorStore for Memory {
         fn taxonomy(&self) -> Job<Taxonomy> {
             let taxonomy = Taxonomy {
                 links: Links::build_named(self.types.borrow().clone(), &self.links.borrow()),
                 effects: self.effects.clone(),
+                tags: self.tags.borrow().clone(),
             };
             Box::pin(async move { Ok(taxonomy) })
         }
@@ -615,6 +617,20 @@ pub fn inspector() -> Rc<dyn InspectorStore> {
             self.links.borrow_mut().retain(|l| l.id != link);
             Box::pin(async { Ok(()) })
         }
+
+        fn describe_tag(&self, tag: &str, description: &str) -> Job<()> {
+            let mut tags = self.tags.borrow_mut();
+            match tags.iter_mut().find(|t| t.name.eq_ignore_ascii_case(tag)) {
+                Some(held) => held.description = description.to_string(),
+                None => tags.push(tod_core::collection::tags::Tag {
+                    id: tod_core::collection::tags::tag_id(tag),
+                    name: tag.to_string(),
+                    description: description.to_string(),
+                    holds: None,
+                }),
+            }
+            Box::pin(async { Ok(()) })
+        }
     }
     let starters: Starters = serde_json::from_str(include_str!("../../../crates/tod-store/defaults/relationships.json"))
         .expect("the shipped relationship starters parse");
@@ -643,8 +659,12 @@ pub fn inspector() -> Rc<dyn InspectorStore> {
                 obligation_id: e.obligation_id,
                 obligation_text: e.obligation_text,
                 applies_to_kinds: vec![],
+                obligation_ref: None,
+                kind: "constraint".into(),
+                phase: "unknown".into(),
             })
             .collect(),
+        tags: RefCell::new(Vec::new()),
     })
 }
 

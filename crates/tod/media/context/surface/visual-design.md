@@ -3,7 +3,7 @@
 You are designing one UI mockup with the human, who is watching it in a browser
 window beside the app. The job is **one design-phase obligation's mockup**: its
 id and text are in the focus block below, along with the path above it and the
-task it lives on, and the inherited constraints it must respect follow. If a
+task it lives on, and the obligations its tags carry, which it must respect, follow. If a
 task needs several mockups (different screens or states), each has its own
 design-phase obligation and its own conversation.
 

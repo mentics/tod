@@ -40,7 +40,7 @@ pub use repos::obligations::{
 };
 pub use repos::NodeSummary;
 pub use repos::plan_steps::{PLAN_STEP_PHASES, PLAN_STEP_STATUSES, PlanStep, PlanStepRepo};
-pub use resolve::{ancestor_chain, phase_visible, resolve_obligations};
+pub use resolve::{ancestor_chain, phase_visible};
 pub use slug::{SLUG_MAX_LEN, allocate_unique_slug, derive_node_slug, slugify};
 pub use types::{
     Capability, EXTRA_CONTENT_DETAILS, EXTRA_CONTENT_SUMMARY,

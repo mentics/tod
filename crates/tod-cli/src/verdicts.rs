@@ -32,7 +32,7 @@ COMMANDS:
 
 `list` shows the node's own obligations with where each stands: unchecked,
 verified, failed, or reopened (verified once, but the code changed since).
-`record` rules on one obligation, the node's own or an inherited constraint:
+`record` rules on one obligation, the node's own or one its tags carry:
 --evidence says what you ran and what you saw (use `--evidence -` and a heredoc
 for anything long), and is required for verified as much as for failed.
 --method says how you showed it, and is required for verified: live (the

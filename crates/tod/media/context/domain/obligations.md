@@ -35,23 +35,20 @@ beside any repository, so it cannot link to or name a file (a repo doc, a
 relative markdown link, a local path) — state what the file says instead. Such
 text is refused. URLs and `[[slug]]` task references are fine.
 
-## Inheritance
+## Tags
 
-The two kinds inherit differently down the outline, and the difference matters:
-
-- An ancestor's **requirements** define that ancestor's own scope. They are
-  settled and out of bounds for a descendant — a child does not re-satisfy or
-  renegotiate them.
-- An ancestor's **constraints** bound everything beneath it. They apply in full
-  at every level of the subtree.
-
-So when you are given an ancestor's context, expect its constraints in full and
-only a summary of its requirements. That is deliberate, not truncation.
+A task receives obligations only through its own tags, never from the tasks
+above it in the outline, and never through another tag. A tag has a
+**description**, its scope, settled and out of bounds for a task carrying it,
+and carries obligations: ones written on the tag itself, obligation items of
+other tasks, or every constraint of one item it holds. Each one binds every
+task that carries the tag. Only the task's own obligations define what "done"
+means for it; a gap in a tag's scope belongs on the tag, not on the task.
 
 ## References
 
 A `[[slug]]` in an obligation names another task, usually a reusable
-component this task uses. A referenced task is not inherited: none of its
+component this task uses. A referenced task gives nothing on its own: none of its
 obligations are in your context. When you need them, most often when
 planning, since the component's requirements and constraints can call for plan
 steps here, look the task up by its slug and list its obligations with

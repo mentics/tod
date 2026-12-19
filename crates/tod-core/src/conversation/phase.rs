@@ -70,11 +70,11 @@ fn build_request<'a>(
         .get_node(&node.to_string())?
         .ok_or_else(|| anyhow::anyhow!("node {node} not found"))?;
     let obligations = fleet.list_obligations_for_node(node).context("could not read the node's obligations")?;
-    let ancestor_context = fleet
+    let tag_context = fleet
         .read(|conn| {
-            crate::node_context::render_inherited_context(conn, &NodeRepo::new(conn), node, None)
+            crate::node_context::render_tag_context(conn, &NodeRepo::new(conn), node, None)
         })
-        .context("could not read the inherited context")?;
+        .context("could not read the tag context")?;
     let plan_steps = fleet
         .list_plan_steps_for_node(node)
         .context("could not read the plan")?
@@ -112,7 +112,7 @@ fn build_request<'a>(
         node_lifecycle: from.to_string(),
         node_body: fleet.read(|conn| crate::node_context::task_details(conn, node))?,
         obligations,
-        ancestor_context,
+        tag_context,
         plan_steps,
         work_history,
         // The phase agent's skills are how it does the work; the evaluator

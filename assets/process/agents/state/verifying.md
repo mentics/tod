@@ -6,14 +6,14 @@
 
 This runs as the task's verification conversation, which the runner starts.
 
-1. Read lifecycle state, resolved obligations (including inherited and design-phase) and plan steps, implementation, and evidence from `active`.
+1. Read lifecycle state, its own obligations (including design-phase) and those its tags carry and plan steps, implementation, and evidence from `active`.
 2. Ship-with-code tests should already exist from `active`.
 3. **Verify every obligation and record the verdict on the obligation itself**, through the `verdicts` noun, with the evidence. The plan exists to satisfy the obligations, so they — not the steps — are what verification rules on: a plan whose every step checks out can still add up to work that does not run.
    - Exercise each obligation (success criteria when present, otherwise the measurable statement) end to end in the running work, the way its user would meet it. Code reading and unit tests are not evidence that a requirement holds.
    - **Against the real system.** An obligation about an external API is shown against the real API; one about production data the change reads, against production, read-only; one about data the change writes, against a local database seeded with crafted data covering each case plus a read-only dry run on production; a query on a large table, with EXPLAIN on production. A change to how existing work is done is replayed on a sample of real items that succeed today and that fail, old code against new: one that worked before and fails after is a `failed` verdict.
    - **Missing access is a request, never a skip.** A credential, data or access you lack is recorded `blocked` (`verdicts record --status blocked --needs ...`), which files the one `access` request and holds that obligation; it is never `failed`. It is never a reason to move a check to `merged` or `released`, and never a `verified` on the strength of the code.
    - Holds: `verified`, with what you ran and saw. Does not hold: `failed`, with the same. Could not be exercised here for want of access, data or a live system: `blocked`, never `failed`.
-   - Do the same for each inherited constraint that applies to this work.
+   - Do the same for each obligation its tags carry that applies to this work.
 4. **Then verify every plan step and record the verdict on the step itself**, through the `plan` noun — this is how verification's findings get back to implementation, so a finding that is only in your reply is lost:
    - Check each step that is not already `verified` against what it says and every obligation it `--satisfies`, by running it. A step whose obligation failed because of it is `failed`.
    - Passed: set it `verified`.
@@ -31,7 +31,7 @@ The **agent** runs the checks; never hand primary verification to the user. The 
 
 Runtime exercise of slices claimed complete should already have happened in `active`; this state finishes the **full** obligation sweep.
 
-Execute **every requirement**: run attached success criteria when present; otherwise verify the measurable requirement statement itself. Also run applicable inherited constraints. Record each verdict and its evidence through the `verdicts` noun — the gate reads those verdicts, and a requirement with none counts as unchecked.
+Execute **every requirement**: run attached success criteria when present; otherwise verify the measurable requirement statement itself. Also run the applicable obligations its tags carry. Record each verdict and its evidence through the `verdicts` noun — the gate reads those verdicts, and a requirement with none counts as unchecked.
 
 Re-exercise in **running context** as needed for the full sweep (prefer automated end-to-end; otherwise drive the running system). Build and run **local-only** harnesses and one-off checks here when gaps remain.
 
@@ -62,10 +62,10 @@ Complete self-review before `review`. **`review` is not where functional bugs ar
 
 **Do not treat `review` as the place that finds bugs.** Leave `verifying` only when near-certain the work is ready to release.
 
-- **Every requirement** in the applicable obligations (the task's and its ancestors', including design-phase) has been checked and has a verdict, and is **traceable** through the plan steps that satisfy it (each `verified`).
+- **Every requirement** in the applicable obligations (the task's own, including design-phase; those its tags carry where they apply) has been checked and has a verdict, and is **traceable** through the plan steps that satisfy it (each `verified`).
 - Verification was **agent-executed** in the work's running context (a harness built if needed), against the real system wherever an obligation is about it, with each verdict's evidence saying what was run, against what, and what it showed.
 - Where the change alters how existing work is done, a replay of real items shows nothing that worked before fails after.
-- **Constraints, both directions:** the implementation does nothing this task's or an inherited constraint forbids, and does everything one requires. A constraint that breaks is a `failed` verdict naming what breaks it.
+- **Constraints, both directions:** the implementation does nothing this task's or a tag's constraint forbids, and does everything one requires. A constraint that breaks is a `failed` verdict naming what breaks it.
 - Upstream conformance **revalidated** (or skipped only for unchanged files).
 - **Self-code review** completed.
 - Verification extras defined as obligations (static analysis, and so on) are satisfied.

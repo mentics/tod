@@ -1,28 +1,24 @@
-//! The one place that resolves and renders a node's inherited (ancestor)
-//! obligation context. Every surface that assembles context for a node —
-//! gate checks, "on entry" hooks, agent chats, and the
-//! lifecycle panel's implementation sessions — calls
-//! [`render_inherited_context`] rather than re-deriving this policy locally.
+//! The one place that renders what a node receives through its tags, and
+//! the node's own context blocks. Every surface that assembles context for a
+//! node (gate checks, phase agents, chats, implementation, verification,
+//! review, fix and PR sessions) calls [`render_tag_context`] rather than
+//! re-deriving this policy locally.
 //!
-//! The policy (per the user's stated design): an ancestor's scope is settled
-//! and out of bounds for the node in front of the agent, so an ancestor
-//! contributes its title, its generated summary, and its constraint-kind
-//! obligations only — never its full requirements, which would put hundreds
-//! of unrelated rows into every context for a deep tree. The node the
-//! session/turn is actually about gets its own obligations in full (its
-//! requirements are exactly what "done" means for it); callers fetch those
-//! separately (e.g. `FleetStore::list_obligations_for_node`) since whether
-//! and how to show them is caller-specific.
+//! The policy: a node receives obligations only through its own tags
+//! (`tod_store::relationships::node_tags`), never through its place in the
+//! outline or another tag. Each tag contributes its description (its scope,
+//! settled and out of bounds for the node in front of the agent) and the
+//! obligations it carries, each naming the tag. The node the session is about
+//! gets its own obligations in full; callers fetch those separately (e.g.
+//! `FleetStore::list_obligations_for_node`) since whether and how to show them
+//! is caller-specific.
 
 use anyhow::Result;
 use rusqlite::Connection;
 use std::fmt::Write as _;
 use tod_store::interview::short_id;
 use tod_store::outline::repos::{NodeRepo, PlanStepRepo};
-use tod_store::outline::{
-    Capability, KIND_CONSTRAINT, NodeObligation, PlanStep, ancestor_chain,
-    resolve_obligations,
-};
+use tod_store::outline::{NodeObligation, PlanStep};
 use uuid::Uuid;
 
 /// Render the task's own details and any linked Linear issue for an agent.
@@ -45,15 +41,6 @@ pub(crate) fn task_details(conn: &Connection, task: Uuid) -> Result<Option<Strin
 
 pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-pub(crate) fn node_title(nodes: &NodeRepo<'_>, id: Uuid) -> String {
-    nodes
-        .get(id)
-        .ok()
-        .flatten()
-        .map(|n| n.title)
-        .unwrap_or_else(|| short_id(id))
 }
 
 pub fn plan_step_line(step: &PlanStep, deps: &[Uuid], obligations: &[Uuid]) -> String {
@@ -138,89 +125,57 @@ pub fn obligation_line(o: &NodeObligation) -> String {
     )
 }
 
-/// Renders what `node_id` inherits: each Spec ancestor, root first, with its
-/// title, its generated summary (`NodeRepo::get_summary`), and its
-/// constraint-kind obligations in full. The summary is the only account of an
-/// ancestor's scope a descendant gets: its details and requirements are never
-/// listed, since a deep tree would otherwise put hundreds of unrelated rows
-/// into every context. An ancestor still without a summary gets a pointer to
-/// `tod-cli` instead. Components the node references with `[[slug]]` are not
-/// inherited: an agent looks one up when it needs it. This never includes
-/// anything of `node_id`'s own — callers show that separately.
-pub fn render_inherited_context(
+/// Renders what `node_id`'s own tags give it: each tag, in the node's order,
+/// with its description and the obligations it carries (at or before
+/// `max_phase`, when given), each naming the tag. A tag with neither is left
+/// out. Nothing comes from the node's ancestors. This never includes anything
+/// of `node_id`'s own: callers show that separately.
+pub fn render_tag_context(
     conn: &Connection,
-    nodes: &NodeRepo<'_>,
+    _nodes: &NodeRepo<'_>,
     node_id: Uuid,
     max_phase: Option<&str>,
 ) -> Result<String> {
-    let mut groups: std::collections::HashMap<Uuid, Vec<NodeObligation>> =
-        std::collections::HashMap::new();
-    for item in resolve_obligations(conn, node_id, max_phase).unwrap_or_default() {
-        groups
-            .entry(item.source_node_id)
-            .or_default()
-            .push(item.obligation);
-    }
-    let mut ancestors = String::new();
-    for source_id in ancestor_chain(conn, node_id)?
-        .into_iter()
-        .filter(|id| *id != node_id)
-    {
-        let items = groups.remove(&source_id).unwrap_or_default();
-        write_inherited_source(&mut ancestors, nodes, source_id, &items)?;
-    }
-
-    if ancestors.is_empty() {
-        return Ok(String::new());
-    }
-
-    let mut out = String::new();
-    out.push_str("\n## Inherited context (ancestors)\n\n");
-    out.push_str(
-        "Each ancestor below is summarized, not fully restated — its scope \
-         is settled and out of bounds here. Only decide what belongs to \
-         *this* node; a gap in an ancestor's own scope belongs on that \
-         ancestor, not as a question or obligation on this node.\n",
-    );
-    out.push_str(&ancestors);
-    Ok(out)
-}
-
-/// One inherited node's block: title, summary (or a pointer to its
-/// requirements), and its constraints. Nothing when the node isn't Spec or
-/// has neither summary nor obligations.
-fn write_inherited_source(
-    out: &mut String,
-    nodes: &NodeRepo<'_>,
-    source_id: Uuid,
-    items: &[NodeObligation],
-) -> Result<()> {
-    let summary = nodes.get_summary(source_id).ok().flatten();
-    let has_spec = nodes
-        .list_capabilities(source_id)
-        .is_ok_and(|caps| caps.contains(&Capability::Spec));
-    if !has_spec || (summary.is_none() && items.is_empty()) {
-        return Ok(());
-    }
-    let title = node_title(nodes, source_id);
-    writeln!(out, "\n### From \"{title}\"")?;
-    let constraints: Vec<&NodeObligation> =
-        items.iter().filter(|o| o.kind == KIND_CONSTRAINT).collect();
-    match summary {
-        Some(summary) => writeln!(out, "{}", one_line(&summary.body))?,
-        None if constraints.len() < items.len() => writeln!(
-            out,
-            "(No summary yet. Its requirements, if you need them: `obligations list --node {source_id}`.)"
-        )?,
-        None => {}
-    }
-    if !constraints.is_empty() {
-        out.push_str("\nConstraints:\n");
-        for o in constraints {
-            writeln!(out, "- {}", obligation_line(o))?;
+    let obligations = tod_store::outline::repos::ObligationRepo::new(conn);
+    let mut tags = String::new();
+    for tag in tod_store::relationships::node_tags(conn, node_id, max_phase)? {
+        if tag.description.trim().is_empty() && tag.obligations.is_empty() {
+            continue;
+        }
+        writeln!(tags, "\n### Tag \"{}\"", tag.tag)?;
+        if !tag.description.trim().is_empty() {
+            writeln!(tags, "{}", one_line(&tag.description))?;
+        }
+        if !tag.obligations.is_empty() {
+            tags.push_str("\nObligations it carries:\n");
+            for carried in &tag.obligations {
+                let line = match carried.effect.obligation_ref.map(|id| obligations.get(id)).transpose()?.flatten() {
+                    Some(item) => obligation_line(&item),
+                    None => format!(
+                        "[{}] {}: {}",
+                        carried.effect.obligation_id,
+                        carried.effect.kind,
+                        one_line(&carried.effect.obligation_text)
+                    ),
+                };
+                writeln!(tags, "- {line} (from tag \"{}\")", carried.tag)?;
+            }
         }
     }
-    Ok(())
+    if tags.is_empty() {
+        return Ok(String::new());
+    }
+    let mut out = String::new();
+    out.push_str("\n## Tags\n\n");
+    out.push_str(
+        "This node carries the tags below. Each tag's description is its scope, \
+         settled and out of bounds here, and the obligations it carries bind \
+         this node. Only decide what belongs to *this* node; a gap in a tag's \
+         own scope belongs on that tag, not as a question or obligation on \
+         this node.\n",
+    );
+    out.push_str(&tags);
+    Ok(out)
 }
 
 /// What went wrong on the way here, for the `learn` retrospective: every
@@ -858,8 +813,10 @@ mod tests {
     }
 
     #[test]
-    fn an_ancestor_is_inherited_as_its_summary_alone() {
-        use tod_store::outline::{CreatePosition, OutlineMutation};
+    fn a_node_receives_its_tags_scope_and_obligations_and_nothing_from_its_parent() {
+        use tod_store::interview::InterviewCommand;
+        use tod_store::outline::{Capability, CreatePosition, KIND_CONSTRAINT, OutlineMutation};
+        use tod_store::relationships::Op;
         let fx = crate::interview::test_support::fixture();
         let child = Uuid::new_v4();
         fx.outline(OutlineMutation::CreateNode {
@@ -870,26 +827,52 @@ mod tests {
             position: CreatePosition::Child,
             title: "Child".into(),
         });
-        let set = |content_type: &str, body: &str| {
-            fx.outline(OutlineMutation::SetExtraContent {
-                node_id: fx.node,
-                content_type: content_type.into(),
-                body: body.into(),
-            })
-        };
-        let inherited = || {
+        fx.outline(OutlineMutation::EnableCapabilities { node_id: fx.node, capabilities: vec![Capability::Spec] });
+        fx.outline(OutlineMutation::SetExtraContent {
+            node_id: fx.node,
+            content_type: "summary".into(),
+            body: "Covers the parent.".into(),
+        });
+        fx.outline(OutlineMutation::CreateObligation {
+            obligation_id: None,
+            node_id: fx.node,
+            kind: KIND_CONSTRAINT.into(),
+            after_id: None,
+            before: false,
+            section: None,
+            body: "Amounts are integer cents".into(),
+            phase: "requirements".into(),
+        });
+        let context = || {
             fx.fleet
-                .read(|conn| render_inherited_context(conn, &NodeRepo::new(conn), child, None))
+                .read(|conn| render_tag_context(conn, &NodeRepo::new(conn), child, None))
                 .unwrap()
         };
-        set("details", "Long freeform account of the parent.");
-        assert_eq!(inherited(), "", "details alone are not inherited");
+        assert_eq!(context(), "", "being under a node brings nothing");
 
-        set("summary", "Covers the parent.");
-        let text = inherited();
-        assert!(text.contains("### From \"Interview node\""), "{text}");
-        assert!(text.contains("Covers the parent."), "{text}");
-        assert!(!text.contains("Long freeform"), "{text}");
+        fx.user(InterviewCommand::Relationships(Op::PutTagEffect {
+                    tag: "Keyboard".into(),
+                    obligation_id: "CON-KEYBOARD-01".into(),
+                    obligation_text: "Operate every component by keyboard".into(),
+                    applies_to_kinds: vec![],
+                    kind: None,
+                    phase: None,
+                    at: 0,
+                }));
+        fx.user(InterviewCommand::Relationships(Op::DescribeTag {
+                    tag: "Keyboard".into(),
+                    description: "Everything works from the keyboard.".into(),
+                    at: 0,
+                }));
+        fx.outline(OutlineMutation::EnableCapabilities { node_id: child, capabilities: vec![Capability::Tags] });
+        fx.fleet.writer().flush().unwrap();
+        fx.outline(OutlineMutation::SetNodeTags { node_id: child, tags: vec!["Keyboard".into()] });
+        let text = context();
+        assert!(text.contains("### Tag \"Keyboard\""), "{text}");
+        assert!(text.contains("Everything works from the keyboard."), "{text}");
+        assert!(text.contains("Operate every component by keyboard (from tag \"Keyboard\")"), "{text}");
+        assert!(text.contains("belongs on that tag"), "{text}");
+        assert!(!text.contains("Covers the parent."), "{text}");
     }
 
 }

@@ -177,6 +177,8 @@ pub const SYNCED_TABLES: &[&str] = &[
     "relationship_state",
     "tag_effects",
     "item_links",
+    // Tag definitions (v164).
+    "tags",
 ];
 
 /// The HTTP header a client names itself by to the orchestrator
@@ -421,12 +423,12 @@ pub(crate) fn owner_expr(table: &str, columns: &[String], prefix: &str, schema: 
 /// design, and a node's slice decides on them separately.
 pub(crate) const UNOWNED_TABLES: &[&str] = &[
     "lists", "media_assets", "context_versions", "context_version_parts", crate::patterns::TABLE,
-    "relationship_types", "relationship_state", "tag_effects",
+    "relationship_types", "relationship_state", "tag_effects", "tags",
 ];
 
 /// The unowned tables every slice carries whole: a link needs its type, and
-/// a tag effect decides a node's effective obligations (`crate::relationships`).
-pub(crate) const RELATIONSHIP_CONFIG_TABLES: &[&str] = &["relationship_types", "relationship_state", "tag_effects"];
+/// a tag's effects and description decide a node's effective obligations (`crate::relationships`).
+pub(crate) const RELATIONSHIP_CONFIG_TABLES: &[&str] = &["relationship_types", "relationship_state", "tag_effects", "tags"];
 
 /// Puts every existing row of `tables` in the change log as an insert, for
 /// tables that were not synced before (a migration that makes them synced),

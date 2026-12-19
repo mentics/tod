@@ -22,7 +22,7 @@ only the ones still owed a verdict: those above, and a `verified` one whose
 method (`unit`, `static`) did not exercise the running work, for an obligation
 that is not code-only, which the gate does not accept.
 
-`record` rules on one obligation — the node's own, or an inherited constraint
+`record` rules on one obligation — the node's own, or one its tags carry
 that applies to this work. `--evidence` is required for `verified` as much as
 for `failed`: what you ran or drove, and what you saw. "The code does X" or
 "the unit tests pass" is not evidence that a requirement holds; the behaviour

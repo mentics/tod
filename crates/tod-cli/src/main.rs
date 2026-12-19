@@ -23,6 +23,7 @@ mod doc_sync;
 mod guidance;
 mod suggest;
 mod relationships;
+mod tags;
 mod improve;
 mod improve_mine;
 mod lessons;
@@ -71,6 +72,7 @@ GLOBAL OPTIONS:
 NOUNS:
     node                   Outline nodes: create, inspect, search, move, delete
     obligations            Requirements and constraints attached to a node
+    tags                   What a tag means and carries; turn ancestors into tags
     content                A node's details, design, plan, and summary
     context                Saved context sent to a node's agents
     plan                   Structured, dependency-graph plan steps for a node
@@ -81,7 +83,7 @@ NOUNS:
     review                 Code review findings on a node, and their responses
     pr                     Opening and driving a node's pull request
     verdicts               What verification found for each obligation of a node
-    incoming               Changes a node inherits, and the verdict that resolves them
+    incoming               Changes to what a node receives, and the verdict that resolves them
     guidance               The project's skills, files, lenses and checks a node's change needs
     suggest                Out-of-scope work worth doing, filed as a suggestion that never blocks
     learn                  A node's retrospective, stored once per pass
@@ -126,6 +128,7 @@ const NOUNS: &[(&str, &str)] = &[
     ("guidance", crate::guidance::USAGE),
     ("suggest", crate::suggest::USAGE),
     ("relationships", crate::relationships::USAGE),
+    ("tags", crate::tags::USAGE),
     ("learn", crate::learn::USAGE),
     ("lifecycle", crate::lifecycle::USAGE),
     ("secrets", crate::secrets::USAGE),
@@ -422,6 +425,7 @@ fn run_with(args: &[String], env: operator::Env) -> anyhow::Result<String> {
         "guidance" => guidance::run(invocation, env),
         "suggest" => suggest::run(invocation),
         "relationships" => relationships::run(invocation),
+        "tags" => tags::run(invocation),
         "learn" => learn::run(invocation),
         "lifecycle" => lifecycle::run(invocation),
         "secrets" => secrets::run(invocation),
@@ -986,6 +990,35 @@ Second."), "{listed}");
     }
 
     #[test]
+    fn an_ancestor_becomes_a_tag_only_on_apply_and_its_constraints_reach_the_child_through_it() {
+        let (root, _) = data_root();
+        let chain = add_chain(&root, "Payments", &["Card refunds"]);
+        let (parent, child) = (chain[0].to_string(), chain[1].to_string());
+        cli(&root, &["obligations", "add", "--node", &parent, "--kind", "constraint", "--body", "Amounts are integer cents", "--phase", "requirements"])
+            .unwrap();
+        // Being under it brings nothing.
+        assert!(!cli(&root, &["obligations", "list", "--node", &child, "--from-tags"]).unwrap().contains("integer cents"));
+
+        let preview = cli(&root, &["tags", "from-ancestors"]).unwrap();
+        assert!(preview.contains("-> tag \"Payments\""), "{preview}");
+        assert!(preview.contains("Preview only"), "{preview}");
+        assert_eq!(cli(&root, &["tags", "list"]).unwrap(), "(no tags defined)", "the preview changed nothing");
+
+        let applied = cli(&root, &["tags", "from-ancestors", "--apply"]).unwrap();
+        assert!(applied.starts_with("Defined 1 tag(s); tagged 1 task(s)"), "{applied}");
+        let listed = cli(&root, &["obligations", "list", "--node", &child, "--from-tags"]).unwrap();
+        assert!(listed.contains("[from tag \"Payments\"]: Amounts are integer cents"), "{listed}");
+        assert!(!cli(&root, &["obligations", "list", "--node", &child]).unwrap().contains("integer cents"));
+
+        cli(&root, &["tags", "describe", "--name", "payments", "--description", "Money moves in cents."]).unwrap();
+        assert_eq!(cli(&root, &["tags", "list"]).unwrap(), "Payments: Money moves in cents.");
+        let shown = cli(&root, &["tags", "show", "Payments"]).unwrap();
+        assert!(shown.contains("Amounts are integer cents") && shown.contains("Carried by 1 task(s)"), "{shown}");
+        // A second run converts nothing more.
+        assert!(cli(&root, &["tags", "from-ancestors", "--apply"]).unwrap().starts_with("Defined 0 tag(s); tagged 0 task(s)"));
+    }
+
+    #[test]
     fn obligations_and_plan_search_the_whole_project_without_a_node() {
         let (root, first) = data_root();
         let second = add_chain(&root, "Billing", &[])[0];
@@ -1005,7 +1038,7 @@ Second."), "{listed}");
         assert!(err.to_string().contains("--search"), "{err}");
         let err = cli(&root, &["plan", "list"]).unwrap_err();
         assert!(err.to_string().contains("--search"), "{err}");
-        let err = cli(&root, &["obligations", "list", "--search", "x", "--inherited"]).unwrap_err();
+        let err = cli(&root, &["obligations", "list", "--search", "x", "--from-tags"]).unwrap_err();
         assert!(err.to_string().contains("--node"), "{err}");
 
         let (first_slug, second_slug) = (slug(&root, first), slug(&root, second));

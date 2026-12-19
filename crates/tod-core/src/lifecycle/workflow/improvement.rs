@@ -251,7 +251,7 @@ pub fn subjects(
                     || "Obligations".into(),
                     |phase| format!("{phase} obligations"),
                 ),
-                RuntimeContext::InheritedContext => "Inherited context".into(),
+                RuntimeContext::TagContext => "Tag context".into(),
                 RuntimeContext::Plan => "Plan steps".into(),
                 RuntimeContext::ObligationVerdicts => "Obligation verdicts".into(),
                 RuntimeContext::ReviewFindings => "Review findings".into(),

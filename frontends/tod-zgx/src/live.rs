@@ -2022,6 +2022,7 @@ impl crate::collection::InspectorStore for Backend {
                     Ok(crate::collection::Taxonomy {
                         links: tod_core::collection::links::Links::load(conn)?,
                         effects: tod_store::relationships::tag_effects(conn)?,
+                        tags: tod_store::relationships::tags(conn)?,
                     })
                 })
                 .map_err(|error| format!("{error:#}"))
@@ -2123,6 +2124,30 @@ impl crate::collection::InspectorStore for Backend {
                     error
                 }
             })
+        });
+        job(work)
+    }
+
+    fn describe_tag(&self, tag: &str, description: &str) -> crate::collection::Job<()> {
+        let (access, tag, description) = (self.access.clone(), tag.to_string(), description.to_string());
+        let work = self.runtime.spawn_blocking(move || -> Result<(), String> {
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|error| format!("the clock is before 1970: {error}"))?
+                .as_millis() as i64;
+            session
+                .fleet
+                .interview(
+                    tod_store::interview::ACTOR_USER,
+                    tod_store::interview::InterviewCommand::Relationships(tod_store::relationships::Op::DescribeTag {
+                        tag,
+                        description,
+                        at,
+                    }),
+                )
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"))
         });
         job(work)
     }

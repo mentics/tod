@@ -33,18 +33,17 @@ pub struct GateCheckRequest<'a> {
     /// Node body/details, when the node has any (the `details` extra-content
     /// field — design decisions live as design-phase obligations, not here).
     pub node_body: Option<String>,
-    /// This node's own obligations (requirements/constraints) — not
-    /// ancestors' — so a `verifying`/`review` gate check can confirm every
+    /// This node's own obligations (requirements/constraints) — not those
+    /// its tags carry — so a `verifying`/`review` gate check can confirm every
     /// requirement was traced without shelling out to `tod-cli obligations
     /// list` first, and so criteria about "does this node have obligations"
-    /// aren't confused by ancestor obligations mixed into the same list.
+    /// aren't confused by tag-carried obligations mixed into the same list.
     pub obligations: Vec<NodeObligation>,
-    /// Rendered ancestor context — see
-    /// `tod_core::node_context::render_inherited_context`: each
-    /// ancestor's title, generated summary, and constraints, not its full
-    /// requirements. Callers build this from a live connection since
+    /// Rendered tag context — see
+    /// `tod_core::node_context::render_tag_context`: each of the node's
+    /// own tags with its description and the obligations it carries. Callers build this from a live connection since
     /// `GateCheckRequest` itself carries no DB handle.
-    pub ancestor_context: String,
+    pub tag_context: String,
     /// This node's plan steps with their dependency and `--satisfies` links,
     /// for the same traceability reason.
     pub plan_steps: Vec<PlanStepWithLinks>,
@@ -119,7 +118,7 @@ fn dynamic_context<'a>(
         node: Some(node),
         process_fields: Some(("interactive", phase_purpose)),
         obligations: &request.obligations,
-        ancestor_context: &request.ancestor_context,
+        tag_context: &request.tag_context,
         plan_steps: &request.plan_steps,
         work_history: &request.work_history,
         skill_parts: Some(&request.skills),
@@ -144,7 +143,7 @@ mod tests {
             node_lifecycle: "design".into(),
             node_body: None,
             obligations: Vec::new(),
-            ancestor_context: String::new(),
+            tag_context: String::new(),
             plan_steps: Vec::new(),
             work_history: String::new(),
             skills: OpeningContext::default(),

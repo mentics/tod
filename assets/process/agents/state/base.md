@@ -22,7 +22,7 @@ Some or all of the following appear in your prompt:
 | Block | When |
 |--|--|
 | Task metadata | Always: `node_id`, title, lifecycle, `phase_purpose` |
-| Obligations | Always: this task's own in full, and each ancestor's summary and constraints |
+| Obligations | Always: this task's own in full, and each of its tags' description and the obligations it carries |
 | Phase content | When present: details, plan steps (dependency graph, see the `plan` noun) |
 | Work history | `learn` only: failed verdicts and steps, review findings, failed gate criteria |
 | Phase status | Phase agents and evaluators: the gate's checks, the certificate, fixes sent back |
@@ -31,7 +31,7 @@ Some or all of the following appear in your prompt:
 ## Working autonomously
 
 - Act. Everything you change is recorded and reversible; do not ask for confirmation.
-- Fix whatever you can fix confidently: an obvious mistake, a duplicate, a vague obligation whose meaning is clear from context, a gap whose answer the code or the ancestors settle.
+- Fix whatever you can fix confidently: an obvious mistake, a duplicate, a vague obligation whose meaning is clear from context, a gap whose answer the code or the task's tags settle.
 - Stop for the user only when the missing piece is something only they can supply: what the task is for, a choice between intents, a priority, an account or permission. Ask it through the `decisions` noun and end your turn; the answer comes back as your next turn. A question the user would call unnecessary ("why did you stop to ask me that?") is a mistake.
 - Prefer a question with options whenever the answers can reasonably be listed. Ask for free text only when they cannot.
 
@@ -51,7 +51,7 @@ Then carry on with this task's work: its plan and obligations do not change. Do 
 
 ## Principles
 
-1. **Inherit, do not duplicate.** Tasks inherit ancestor obligations; record only task-specific items, exceptions, and cross-sibling ownership.
+1. **Tag, do not duplicate.** Tasks receive obligations only through their tags; record only task-specific items and exceptions, and put what several tasks share on a tag they carry.
 2. **No invented product intent.** Never fill a gap in what the user wants with a guess; ask. Fill gaps in *how* confidently when the context settles them.
 3. **The checklist is the bar.** A phase is done when its **Done when** checklist holds, not before, and not "mostly".
 4. **Never self-approve a pull request.** A required human review is the one approval no agent gives.

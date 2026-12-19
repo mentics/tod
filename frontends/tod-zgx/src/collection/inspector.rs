@@ -164,7 +164,11 @@ mod tests {
                 obligation_id: "CON-TAG-01".into(),
                 obligation_text: "Operate every component by keyboard".into(),
                 applies_to_kinds: vec![],
+                obligation_ref: None,
+                kind: "constraint".into(),
+                phase: "unknown".into(),
             }],
+            tags: vec![],
         }));
         Context { taxonomy, detail: None }
     }
@@ -241,7 +245,7 @@ mod tests {
             vec![blocked.clone()],
             &[Stored { id: uuid::Uuid::new_v4(), type_id: blocked.id, from: a, to: b, created_by: "user".into(), created_at: 0 }],
         );
-        let taxonomy = Taxonomy { links, effects: vec![] };
+        let taxonomy = Taxonomy { links, effects: vec![], tags: vec![] };
         let ctx = Context { taxonomy: &taxonomy, detail: None };
         let from = facts(get(&items, &a.to_string()), &items, &ctx);
         let blocked_by = from.links.iter().find(|l| l.label == "Blocked by").unwrap();

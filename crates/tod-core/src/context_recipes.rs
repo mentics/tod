@@ -129,11 +129,11 @@ pub fn build_message_with(
 }
 
 /// Wording shared by the surfaces that inline a node's own obligations
-/// alongside summarized ancestor context, so the distinction is stated the
+/// alongside the tags' context, so the distinction is stated the
 /// same way everywhere it matters.
-const OWN_OBLIGATIONS_NOTE: &str = "This node's own. They define what is in scope here — not the summarized \
-     ancestor context below, whose requirements are settled and whose \
-     constraints still bind.";
+const OWN_OBLIGATIONS_NOTE: &str = "This node's own. They define what is in scope here — not the tags' \
+     context below, whose scope is settled and whose obligations still \
+     bind.";
 
 /// The visual-design conversation protocol's recipe. It records
 /// its writes in the conversation's change set (`cli/changeset`) and may record
@@ -155,7 +155,7 @@ pub const VISUAL_DESIGN: ContextRecipe = ContextRecipe {
     blocks: &[
         DynamicBlock::DataRoot,
         DynamicBlock::Focus,
-        DynamicBlock::AncestorContext,
+        DynamicBlock::TagContext,
         DynamicBlock::VisualDesign,
         DynamicBlock::PullRequests,
     ],
@@ -198,7 +198,7 @@ pub const IMPLEMENT_SESSION: ContextRecipe = ContextRecipe {
         DynamicBlock::NodeObligations {
             note: OWN_OBLIGATIONS_NOTE,
         },
-        DynamicBlock::AncestorContext,
+        DynamicBlock::TagContext,
         DynamicBlock::ConfiguredSkills,
         DynamicBlock::Plan,
         DynamicBlock::ObligationVerdicts,
@@ -266,7 +266,7 @@ pub const REVIEW_SESSION: ContextRecipe = ContextRecipe {
         DynamicBlock::NodeObligations {
             note: OWN_OBLIGATIONS_NOTE,
         },
-        DynamicBlock::AncestorContext,
+        DynamicBlock::TagContext,
         DynamicBlock::ConfiguredSkills,
         DynamicBlock::ObligationVerdicts,
         DynamicBlock::PullRequests,
@@ -356,7 +356,7 @@ pub const FIX_SESSION: ContextRecipe = ContextRecipe {
         DynamicBlock::NodeObligations {
             note: OWN_OBLIGATIONS_NOTE,
         },
-        DynamicBlock::AncestorContext,
+        DynamicBlock::TagContext,
         DynamicBlock::ConfiguredSkills,
         DynamicBlock::Plan,
         DynamicBlock::ReviewFindings,
@@ -397,9 +397,9 @@ pub const PHASE: ContextRecipe = ContextRecipe {
         DynamicBlock::NodeProcessFields,
         DynamicBlock::NodeObligations {
             note: "This node's own — do and judge the phase's work against these, \
-                   not against the ancestor context below.",
+                   not against the tags' context below.",
         },
-        DynamicBlock::AncestorContext,
+        DynamicBlock::TagContext,
         DynamicBlock::ConfiguredSkills,
         DynamicBlock::Plan,
         DynamicBlock::WorkHistory,
@@ -462,7 +462,7 @@ pub const EVALUATE_VERIFYING: ContextRecipe = ContextRecipe {
         DynamicBlock::NodeObligations {
             note: "This node's own — judge the evidence for each against it.",
         },
-        DynamicBlock::AncestorContext,
+        DynamicBlock::TagContext,
         DynamicBlock::ConfiguredSkills,
         DynamicBlock::Plan,
         DynamicBlock::PullRequests,
@@ -560,7 +560,7 @@ pub const CHAT: ContextRecipe = ContextRecipe {
 /// An incoming-changes check (`crate::incoming`): one short-lived session
 /// judging whether changes a node inherited touch its own obligations or
 /// plan. Narrower than every other surface: the node's own work and the
-/// changes, and deliberately no ancestor context, siblings, or other
+/// changes, and deliberately no tag context, siblings, or other
 /// candidates. One-shot, with one scoped exception `surface/incoming-changes`
 /// states: the verdict is recorded through the `incoming` noun.
 pub const INCOMING_CHANGES: ContextRecipe = ContextRecipe {
@@ -1045,26 +1045,26 @@ missing"),
         }
     }
 
-    /// A recipe whose obligations note points at the ancestor context must
-    /// render it right after, or it would claim "not the ancestor context
+    /// A recipe whose obligations note points at the tags' context must
+    /// render it right after, or it would claim "not the tags' context
     /// below" with nothing below it. (The incoming-changes check renders a
-    /// node's own obligations with no ancestor context on purpose, and its
+    /// node's own obligations with no tag context on purpose, and its
     /// note says nothing about one.)
     #[test]
-    fn own_obligations_are_always_followed_by_ancestor_context() {
+    fn own_obligations_are_always_followed_by_tag_context() {
         for recipe in ALL_RECIPES {
             let obligations = recipe.blocks.iter().position(|b| {
-                matches!(b, DynamicBlock::NodeObligations { note } if note.contains("ancestor"))
+                matches!(b, DynamicBlock::NodeObligations { note } if note.contains("tags' context"))
             });
             let Some(idx) = obligations else { continue };
-            let ancestors = recipe
+            let tags = recipe
                 .blocks
                 .iter()
-                .position(|b| *b == DynamicBlock::AncestorContext);
+                .position(|b| *b == DynamicBlock::TagContext);
             assert_eq!(
-                ancestors,
+                tags,
                 Some(idx + 1),
-                "{} must render AncestorContext directly after NodeObligations",
+                "{} must render TagContext directly after NodeObligations",
                 recipe.name
             );
         }
@@ -1086,7 +1086,7 @@ missing"),
             // The same until the user edits them.
             DynamicBlock::SelectedObligation { .. }
             | DynamicBlock::NodeObligations { .. }
-            | DynamicBlock::AncestorContext => 2,
+            | DynamicBlock::TagContext => 2,
             // The same for a phase until the configuration changes.
             DynamicBlock::ConfiguredSkills => 3,
             // Changes as the work goes on.

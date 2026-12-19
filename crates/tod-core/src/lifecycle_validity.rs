@@ -17,6 +17,7 @@
 //! | In | When | Back to |
 //! |---|---|---|
 //! | `ready` … `approved` | an own obligation was added, deleted, or reworded since `ready` | `design` |
+//! | `ready` … `approved` | a tag was added or removed, a tag's description changed, or what a tag's own effects carry changed since `ready` | `design` |
 //! | `ready` … `approved` | a plan step was deleted or reworded since `ready` | `planning` |
 //! | `verifying` … `approved` | a plan step is open or failed, or an obligation failed verification | `active` |
 //! | `review`, `approved` | a plan step or obligation is not verified | `verifying` |
@@ -30,7 +31,8 @@
 //!
 //! Incoming-changes verdicts (`tod_store::incoming`) are the deliberate
 //! exception, at every state from `ready` through `done`: something the node
-//! inherits changed, and a product-model node is reworked when that happens
+//! receives changed (an obligation item a tag carries, an obligation of the
+//! item a tag holds, a referenced component), and a product-model node is reworked when that happens
 //! (`doc/conversation/incoming-changes.md` §5). A verdict is acted on once the
 //! node has been back to its target: going back before `ready` drops the
 //! baseline, and entering `ready` again takes one that records the verdicts
@@ -59,27 +61,71 @@ pub struct Regression {
     /// (`plan` / `obligations`), when that verdict is among the findings.
     pub incoming: Option<String>,
     /// Whether any finding comes from the node's own obligations, plan, or
-    /// verification rather than from what it inherits.
+    /// verification rather than from what it receives.
     pub own: bool,
 }
 
 impl Regression {
-    /// One sentence saying why, fitted to the cause: an inherited change, the
+    /// One sentence saying why, fitted to the cause: a change to what it receives, the
     /// node's own work, or both.
     pub fn explanation(&self) -> String {
         match (&self.incoming, self.own) {
             (Some(affects), false) => format!(
-                "A change it inherits affects its {affects}. \
+                "A change to what it receives affects its {affects}. \
                  Move it back and take it forward again"
             ),
             (Some(affects), true) => format!(
-                "A change it inherits affects its {affects}, and its own obligations, plan, \
+                "A change to what it receives affects its {affects}, and its own obligations, plan, \
                  or verification changed since it got here. \
                  Move it back and take it forward again"
             ),
             (None, _) => "Its obligations, plan, or verification changed since it got here. \
                           Reverse those changes, or move it back and take it forward again"
                 .to_string(),
+        }
+    }
+}
+
+/// What changed in the node's tags since its snapshot: each a `design`
+/// finding, since what the node must satisfy changed.
+fn tag_findings(
+    before: &[tod_store::lifecycle_baseline::BaselineTag],
+    now: &[tod_store::lifecycle_baseline::BaselineTag],
+    findings: &mut Vec<(&'static str, String)>,
+) {
+    let find = |list: &'_ [tod_store::lifecycle_baseline::BaselineTag], name: &str| {
+        list.iter().find(|t| t.name.eq_ignore_ascii_case(name)).cloned()
+    };
+    let label = |id: &str| match Uuid::parse_str(id) {
+        Ok(uuid) => short_id(uuid),
+        Err(_) => id.to_string(),
+    };
+    for was in before {
+        let Some(is) = find(now, &was.name) else {
+            findings.push(("design", format!("Tag {} was removed", was.name)));
+            continue;
+        };
+        if is.description.trim() != was.description.trim() {
+            findings.push(("design", format!("Tag {}'s description changed: {}", is.name, is.description.trim())));
+        }
+        for (id, text) in &was.obligations {
+            match is.obligations.iter().find(|(held, _)| held == id) {
+                None => findings.push(("design", format!("Tag {} no longer carries [{}] {}", is.name, label(id), text).trim_end().to_string())),
+                Some((_, now_text)) if now_text != text => {
+                    findings.push(("design", format!("Tag {}'s [{}] was reworded: {}", is.name, label(id), now_text)))
+                }
+                Some(_) => {}
+            }
+        }
+        for (id, text) in &is.obligations {
+            if !was.obligations.iter().any(|(held, _)| held == id) {
+                findings.push(("design", format!("Tag {} now carries [{}] {}", is.name, label(id), text).trim_end().to_string()));
+            }
+        }
+    }
+    for is in now {
+        if find(before, &is.name).is_none() {
+            findings.push(("design", format!("Tag {} was added", is.name)));
         }
     }
 }
@@ -175,6 +221,9 @@ pub fn regression(conn: &Connection, node_id: Uuid) -> Result<Option<Regression>
                     ),
                 ));
             }
+        }
+        if let Some(before_tags) = &baseline.tags {
+            tag_findings(before_tags, &tod_store::lifecycle_baseline::tags_now(conn, node_id)?, &mut findings);
         }
         let now: HashMap<Uuid, _> = steps.iter().map(|s| (s.id, s)).collect();
         for before in &baseline.plan_steps {

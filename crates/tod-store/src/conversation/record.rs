@@ -476,7 +476,7 @@ pub(super) fn apply_recorded(
             .is_some_and(|a| a.kind == ActionKind::Reverse),
     };
     if reapplies {
-        crate::incoming::fan_out(conn, id, rec.entity, before.as_ref(), after.as_ref(), now)?;
+        crate::incoming::fan_out(conn, id, rec.entity, rec.entity_id, before.as_ref(), after.as_ref(), now)?;
     }
     if let Some(conversation_id) = rec.conversation_id {
         repo.touch(conversation_id, now)?;

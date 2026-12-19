@@ -68,6 +68,47 @@ pub struct Baseline {
     /// yet been back through planning or design for.
     #[serde(default)]
     pub verdicts_through: i64,
+    /// What the node's own tags gave it at the snapshot (`crate::relationships::node_tags`).
+    /// `None` in snapshots taken before tags carried obligations (schema
+    /// 164): such a node is not judged on its tags until it is snapshotted
+    /// again, or `tod-cli tags from-ancestors --apply` records them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<BaselineTag>>,
+}
+
+/// One of a node's tags at a snapshot: the parts a change to which a node
+/// is judged on by comparison. A carried obligation item's own rewording is
+/// not here: it reaches the node through the incoming queue, which is
+/// evaluated (`crate::incoming`), not compared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaselineTag {
+    pub name: String,
+    pub description: String,
+    /// Each obligation the tag's own effects carry: its id (an item's uuid,
+    /// or a written effect's label) and, for a written one, its text; empty
+    /// for an item. Those a held item gives are left out: they come and go
+    /// as that item's constraints do, which the incoming queue reports.
+    pub obligations: Vec<(String, String)>,
+}
+
+/// The node's tags as a baseline records them.
+pub fn tags_now(conn: &Connection, node_id: Uuid) -> Result<Vec<BaselineTag>> {
+    Ok(crate::relationships::node_tags(conn, node_id, None)?
+        .into_iter()
+        .map(|tag| BaselineTag {
+            name: tag.tag,
+            description: tag.description,
+            obligations: tag
+                .obligations
+                .into_iter()
+                .filter(|o| !o.held)
+                .map(|o| {
+                    let text = if o.effect.obligation_ref.is_some() { String::new() } else { o.effect.obligation_text };
+                    (o.effect.obligation_id, text)
+                })
+                .collect(),
+        })
+        .collect())
 }
 
 pub struct BaselineRepo<'a> {
@@ -108,7 +149,18 @@ impl<'a> BaselineRepo<'a> {
                 params![uuid_to_blob(node_id)],
                 |row| row.get(0),
             )?,
+            tags: Some(tags_now(self.conn, node_id)?),
         };
+        self.write(node_id, &baseline)
+    }
+
+    /// Record the node's tags as they stand now in its snapshot, leaving the
+    /// rest of it alone. A node with no snapshot has nothing to record in.
+    pub fn record_tags(&self, node_id: Uuid) -> Result<()> {
+        let Some(mut baseline) = self.get(node_id)? else {
+            return Ok(());
+        };
+        baseline.tags = Some(tags_now(self.conn, node_id)?);
         self.write(node_id, &baseline)
     }
 

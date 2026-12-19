@@ -124,16 +124,16 @@ impl Protocol for ReviewProtocol {
             .with_context(|| format!("node {node_id} not found"))?;
         let body = fleet.read(|conn| crate::node_context::task_details(conn, node_id))?;
         let obligations = fleet.list_obligations_for_node(node_id).context("could not read the node's obligations")?;
-        let ancestor_context = fleet
+        let tag_context = fleet
             .read(|conn| {
-                crate::node_context::render_inherited_context(
+                crate::node_context::render_tag_context(
                     conn,
                     &NodeRepo::new(conn),
                     node_id,
                     None,
                 )
             })
-            .context("could not read the inherited context")?;
+            .context("could not read the tag context")?;
         let manifest = ProcessManifest::load(&TodInstallPaths::discover()?)?;
         let role_doc = state_role_doc(&manifest, REVIEW)?;
         let cwd = self.cwd(env)?;
@@ -171,7 +171,7 @@ impl Protocol for ReviewProtocol {
                 // A review judges the change against the obligations only.
                 plan_steps: Vec::new(),
                 obligations,
-                ancestor_context,
+                tag_context,
                 verdicts: super::verify::current_verdicts(fleet, node_id),
                 skills,
                 pull_requests: crate::pr_context::for_node(fleet, node_id),

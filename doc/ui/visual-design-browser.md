@@ -425,7 +425,7 @@ pub const VISUAL_DESIGN: ContextRecipe = ContextRecipe {
     blocks: &[
         DynamicBlock::DataRoot,
         DynamicBlock::Focus,
-        DynamicBlock::AncestorContext,
+        DynamicBlock::TagContext,
         DynamicBlock::VisualDesign,
     ],
 };
@@ -448,12 +448,10 @@ Why each piece:
   how to find the rest with `tod-cli help`.
 - **`DynamicBlock::Focus`** gives the obligation's id, its full text, the path
   above it and the node it lives on. That is "what this mockup must cover".
-- **`DynamicBlock::AncestorContext`** gives the **inherited constraints**
-  (design obligations and constraints on ancestors, summarized as other surfaces
-  already receive them). The conversation driver's opening does not fill
-  `ancestor_context` today (only `agent_context` does), so `opening_with`,
+- **`DynamicBlock::TagContext`** gives what the focus node's own tags carry
+  (each tag's description and obligations). `opening_with`,
   `resume_snapshot_with` and the delta path populate it for any recipe that lists
-  the block, from `node_context::render_inherited_context` for the focus node.
+  the block, from `node_context::render_tag_context` for the focus node.
   Without this the designer would not know the constraints it is designing
   within.
 - **`DynamicBlock::VisualDesign`** (new, small): the mockup state: the saved

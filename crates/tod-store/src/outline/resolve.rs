@@ -1,19 +1,16 @@
-//! Runtime obligation resolution (root → leaf, additive).
+//! The outline's ancestor chain (what Files, Agent, Environment and lifecycle
+//! config resolve along) and the phase rule obligations are filtered by.
+//! Obligations themselves are not inherited through the outline: a node
+//! receives them only through its own tags (`crate::relationships::node_tags`).
 
 use crate::interview::{PHASE_UNKNOWN, PHASES};
 use crate::outline::repos::obligations::NodeObligation;
 use crate::outline::repos::{NodeRepo, ObligationRepo, OutlineRepo};
 use crate::outline::types::Capability;
 use crate::outline::uuid_blob::uuid_to_blob;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rusqlite::Connection;
 use uuid::Uuid;
-
-#[derive(Debug, Clone)]
-pub struct ResolvedObligation {
-    pub obligation: NodeObligation,
-    pub source_node_id: Uuid,
-}
 
 /// True when `phase` should be visible to a caller scoped to `max_phase`
 /// (using `PHASES` ordering: requirements < design < planning). An
@@ -30,36 +27,6 @@ pub fn phase_visible(phase: &str, max_phase: &str) -> bool {
         (Some(p), Some(m)) => p <= m,
         _ => true,
     }
-}
-
-/// Resolve the obligations visible to `node_id`: every ancestor's (root → leaf, inclusive) obligations that carry the
-/// `Spec` capability. When `max_phase` is `Some`, only obligations at or
-/// before that phase (plus any still-`unknown`-phase ones) are included —
-/// pass `None` to see everything regardless of phase, as the UI does.
-pub fn resolve_obligations(
-    conn: &Connection,
-    node_id: Uuid,
-    max_phase: Option<&str>,
-) -> Result<Vec<ResolvedObligation>> {
-    OutlineRepo::new(conn)
-        .get_entry(node_id)?
-        .context("node not in outline")?;
-
-    let mut out = Vec::new();
-
-    let ancestors = ancestor_chain(conn, node_id)?;
-    let node_repo = NodeRepo::new(conn);
-    let obl_repo = ObligationRepo::new(conn);
-
-    for ancestor_id in ancestors {
-        collect_node_obligations(&node_repo, &obl_repo, ancestor_id, &mut out)?;
-    }
-
-    if let Some(max_phase) = max_phase {
-        out.retain(|r| phase_visible(&r.obligation.phase, max_phase));
-    }
-
-    Ok(out)
 }
 
 /// Outline ancestors from root → leaf (inclusive of `node_id`).
@@ -88,28 +55,6 @@ fn collect_ancestors(conn: &Connection, node_id: Uuid, list_id: Uuid) -> Result<
     }
     chain.reverse();
     Ok(chain)
-}
-
-fn collect_node_obligations(
-    node_repo: &NodeRepo<'_>,
-    obl_repo: &ObligationRepo<'_>,
-    node_id: Uuid,
-    out: &mut Vec<ResolvedObligation>,
-) -> Result<()> {
-    if node_repo.get(node_id)?.is_none() {
-        return Ok(());
-    }
-
-    let caps = node_repo.list_capabilities(node_id)?;
-    if caps.contains(&Capability::Spec) {
-        for ob in obl_repo.list_for_node(node_id)? {
-            out.push(ResolvedObligation {
-                obligation: ob,
-                source_node_id: node_id,
-            });
-        }
-    }
-    Ok(())
 }
 
 /// Copy spec capability data from source to target node.

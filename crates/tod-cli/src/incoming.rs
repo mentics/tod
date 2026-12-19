@@ -1,5 +1,5 @@
-//! `tod-cli incoming` — changes a node inherits and has not been checked
-//! against yet, and the verdict that resolves them
+//! `tod-cli incoming` — changes to what a node receives, not yet checked
+//! against, and the verdict that resolves them
 //! (`doc/conversation/incoming-changes.md` §7).
 //!
 //! Inside an incoming-changes check the app sets `TOD_IMPLEMENT_NODE`,
@@ -17,7 +17,7 @@ use tod_store::interview::InterviewCommand;
 use uuid::Uuid;
 
 pub(crate) const USAGE: &str = "\
-tod-cli incoming — changes a node inherits and has not been checked against
+tod-cli incoming — changes to what a node receives, not yet checked against
 
 <NODE> is a node slug or full UUID. Inside an incoming-changes check it
 defaults to the node being checked.

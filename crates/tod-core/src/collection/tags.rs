@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-pub use tod_store::relationships::TagEffect;
+pub use tod_store::relationships::{Tag, TagEffect, tag_id};
 
 use super::model::Item;
 
@@ -111,6 +111,9 @@ mod tests {
             obligation_id: id.into(),
             obligation_text: format!("Text of {id}"),
             applies_to_kinds: vec![],
+            obligation_ref: None,
+            kind: "constraint".into(),
+            phase: "unknown".into(),
         }
     }
 

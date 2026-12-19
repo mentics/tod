@@ -2293,17 +2293,23 @@ fn a_background_failure_is_recorded_in_the_nodes_conversation_once() {
     assert_eq!(errors, 1);
 }
 
-/// A visual-design opening on an obligation carries the inherited context
-/// (the parent's summary) and the mockup block with the draft path.
+/// A visual-design opening on an obligation carries the tag context (the
+/// node's tag's description, never its parent's summary) and the mockup block
+/// with the draft path.
 #[test]
-fn a_visual_design_opening_carries_inherited_constraints_and_the_draft() {
+fn a_visual_design_opening_carries_its_tags_and_the_draft() {
     use tod_store::outline::CreatePosition;
     let fx = fixture();
     fx.outline(OutlineMutation::SetExtraContent {
         node_id: fx.node,
         content_type: "summary".into(),
-        body: "Parent constraint: dark theme only.".into(),
+        body: "Parent summary, not received.".into(),
     });
+    fx.user(InterviewCommand::Relationships(tod_store::relationships::Op::DescribeTag {
+        tag: "Dark".into(),
+        description: "Tag scope: dark theme only.".into(),
+        at: 0,
+    }));
     let child = Uuid::new_v4();
     fx.outline(OutlineMutation::CreateNode {
         node_id: Some(child),
@@ -2315,8 +2321,10 @@ fn a_visual_design_opening_carries_inherited_constraints_and_the_draft() {
     });
     fx.outline(OutlineMutation::EnableCapabilities {
         node_id: child,
-        capabilities: vec![tod_store::outline::Capability::Spec],
+        capabilities: vec![tod_store::outline::Capability::Spec, tod_store::outline::Capability::Tags],
     });
+    fx.fleet.writer().flush().unwrap();
+    fx.outline(OutlineMutation::SetNodeTags { node_id: child, tags: vec!["Dark".into()] });
     fx.fleet.writer().flush().unwrap();
     let obligation = Uuid::new_v4();
     fx.outline(OutlineMutation::CreateObligation {
@@ -2353,7 +2361,8 @@ fn a_visual_design_opening_carries_inherited_constraints_and_the_draft() {
             )
         })
         .unwrap();
-    assert!(text.contains("Parent constraint: dark theme only."), "{text}");
+    assert!(text.contains("Tag scope: dark theme only."), "{text}");
+    assert!(!text.contains("Parent summary, not received."), "{text}");
     assert!(text.contains("A settings screen."), "{text}");
     assert!(text.contains("## Mockup"), "{text}");
     assert!(text.contains("mockup.html"), "{text}");

@@ -1,13 +1,14 @@
 # This surface: incoming-changes check
 
-Something this task inherits changed after the task had settled its
+Something this task receives (through one of its tags, or a component it
+references) changed after the task had settled its
 obligations and plan: the changes are listed under **Incoming changes** in
 the context below. Decide whether they touch this task's own work, and record
 one verdict.
 
 Judge the task only on what is below: its title and summary, its own
 obligations, its own plan steps, and its lifecycle state. You are not given
-its ancestors, its siblings, or anything else, on purpose: the question is
+its tags, its siblings, or anything else, on purpose: the question is
 whether *this task's* obligations and plan still hold with the changes in
 place, not whether the changes are right.
 

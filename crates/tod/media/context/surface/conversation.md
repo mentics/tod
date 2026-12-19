@@ -22,7 +22,7 @@ calls for right away. Don't list proposed text and wait for approval.
 Put each piece of direction where it belongs. It may belong:
 
 - on the focused item or task;
-- on an ancestor, as a shared requirement or constraint;
+- on a tag, as a requirement or constraint every task carrying it shares;
 - in a new task for a shared component that several tasks need;
 - split across several new tasks.
 

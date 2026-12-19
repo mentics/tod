@@ -188,6 +188,7 @@ machines did at schema 162.
 | `relationship_types` | de-facto name and reverse label (checked in code, not in the database) | two types of one name, no reject | id derived from the lowercased name (`relationships::type_id`) for new types | existing types keep their ids |
 | `relationship_state` | primary key singleton id 1 | yes | same | the key is the natural key: the same row on both machines |
 | `tag_effects` | (tag nocase, obligation_id) | no (conflict on arrival) | yes (162) | `relationships::tag_effect_id` |
+| `tags` | name (nocase) | n/a (new in 164) | yes (164) | `relationships::tag_id`: a tag described on two machines is one row; the later description wins as for any row |
 | `item_links` | (type, from, to) | no (conflict on arrival) | yes (162) | `relationships::link_id` |
 
 ### Not done, and why

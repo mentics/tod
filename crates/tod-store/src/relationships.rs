@@ -16,20 +16,33 @@
 //!
 //! A **tag effect** says that an item carrying a tag receives an obligation
 //! (`tag_effects`): the data behind "Tag Keyboard-first" in an inspector's
-//! effective obligations.
+//! effective obligations. The obligation is either written here (an id label
+//! and its text) or an obligation item (`obligation_ref`, a `node_obligations`
+//! row, whose kind, phase, text and verdicts are its own). A **tag** has a
+//! definition (`tags`): its description, the scope agents read with the
+//! obligations it carries, and optionally an item it **holds** the
+//! constraints of (`holds_node`): every constraint-kind obligation of that
+//! item, as it stands now, is carried (schema v164; what an ancestor's
+//! constraints became when they stopped being inherited). A tag is defined
+//! by being used; a row exists only once someone describes it.
 //!
-//! Work data, synced like the outline (schema v161; `crate::sync`). `item_links`
+//! **No tag inheritance, and nothing through the outline.** A node's tags are
+//! its own `node_tags`; being under a node, or carrying a tag that another
+//! tag carries, brings nothing ([`node_tags`]).
+//!
+//! Work data, synced like the outline (schema v161, `tags` v164; `crate::sync`). `item_links`
 //! is owned by its `from_node`, so a node's slice carries the links the node
 //! starts: what its agents and supervisor read (`Blocked by` blockers, who
 //! owns or verifies it). A link that only ends at the node (its `to_node`) is
 //! the other node's, and is not in this node's slice; the inspector shows
-//! those from the user's own database. `relationship_types`, `tag_effects` and
+//! those from the user's own database. `relationship_types`, `tag_effects`, `tags` and
 //! `relationship_state` belong to no node and go to every copy and every
 //! slice: a link needs its type, and a tag effect decides a node's effective
 //! obligations. `item_links` is journaled
 //! (`journey_changes::item_links_triggers_sql`, one row for each end).
-//! `relationship_types` and `tag_effects` name no node and are left out of
-//! `journey_changes`: they are the user's configuration, like saved views.
+//! `relationship_types`, `tag_effects` and `tags` name no node and are left
+//! out of `journey_changes`: they are the user's configuration, like saved
+//! views.
 //!
 //! **Seeding converges.** Each starter type and the starter tag effect has a
 //! fixed id (in the shipped `defaults/relationships.json`), so two copies
@@ -75,9 +88,28 @@ pub const CREATE_TABLES: &str = "
         obligation_text  TEXT NOT NULL,
         applies_to_kinds TEXT NOT NULL DEFAULT '',
         created_at       INTEGER NOT NULL,
+        obligation_ref   BLOB,
+        kind             TEXT NOT NULL DEFAULT 'constraint',
+        phase            TEXT NOT NULL DEFAULT 'unknown',
         UNIQUE (tag, obligation_id)
     );
+    CREATE TABLE IF NOT EXISTS tags (
+        id          BLOB PRIMARY KEY NOT NULL,
+        name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        description TEXT NOT NULL DEFAULT '',
+        holds_node  BLOB,
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+    );
 ";
+
+/// The columns schema step 164 added to `tag_effects`, for a table made
+/// before it (`CREATE TABLE IF NOT EXISTS` leaves an existing table alone).
+const TAG_EFFECT_COLUMNS: &[(&str, &str)] = &[
+    ("obligation_ref", "BLOB"),
+    ("kind", "TEXT NOT NULL DEFAULT 'constraint'"),
+    ("phase", "TEXT NOT NULL DEFAULT 'unknown'"),
+];
 
 /// What a link's type does beyond naming it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +167,37 @@ pub struct TagEffect {
     pub obligation_text: String,
     /// Item kinds the tag brings the obligation to; empty is any.
     pub applies_to_kinds: Vec<String>,
+    /// The obligation item the tag carries, when it carries one rather than
+    /// text of its own. `obligation_id` is then that row's id and
+    /// `obligation_text` its body as it stands now.
+    #[serde(default)]
+    pub obligation_ref: Option<Uuid>,
+    /// `requirement` or `constraint` (the referenced row's, when there is one).
+    #[serde(default = "default_kind")]
+    pub kind: String,
+    /// The phase the obligation belongs to (`crate::interview::PHASES`, or
+    /// `unknown`); the referenced row's, when there is one.
+    #[serde(default = "default_phase")]
+    pub phase: String,
+}
+
+fn default_kind() -> String {
+    crate::outline::KIND_CONSTRAINT.to_string()
+}
+
+fn default_phase() -> String {
+    crate::interview::PHASE_UNKNOWN.to_string()
+}
+
+/// A tag's definition: the scope it stands for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tag {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    /// The item whose constraint-kind obligations the tag carries, live (an
+    /// ancestor turned into a tag by `tod-cli tags from-ancestors`).
+    pub holds: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -177,9 +240,31 @@ pub enum Op {
         obligation_text: String,
         #[serde(default)]
         applies_to_kinds: Vec<String>,
+        /// `requirement` or `constraint` (the default).
+        #[serde(default)]
+        kind: Option<String>,
+        /// The phase that introduced it (`requirements`, `design`), `unknown`
+        /// by default.
+        #[serde(default)]
+        phase: Option<String>,
+        at: i64,
+    },
+    /// Say that a tag carries an obligation item (a `node_obligations` row):
+    /// its text, kind and phase stay the item's own.
+    CarryObligation {
+        tag: String,
+        obligation: Uuid,
+        #[serde(default)]
+        applies_to_kinds: Vec<String>,
         at: i64,
     },
     DeleteTagEffect { id: Uuid },
+    /// Write a tag's description (made when the tag has no definition yet).
+    DescribeTag { tag: String, description: String, at: i64 },
+    /// Make a tag hold an item's constraints: every constraint of `node`,
+    /// now and later, reaches the tasks carrying the tag. Keeps the tag's
+    /// description; refused when the tag already holds another item.
+    HoldItem { tag: String, node: Uuid, at: i64 },
 }
 
 fn default_effect() -> Effect {
@@ -231,6 +316,11 @@ pub fn link_id(type_id: Uuid, from: Uuid, to: Uuid) -> Uuid {
 /// case-insensitively), so two machines defining the same type make one row.
 pub fn type_id(name: &str) -> Uuid {
     derived_id(b"tod:relationship_type", &[name.trim().to_lowercase().as_bytes()])
+}
+
+/// A tag definition's id, a function of its name (compared case-insensitively).
+pub fn tag_id(name: &str) -> Uuid {
+    derived_id(b"tod:tag", &[name.trim().to_lowercase().as_bytes()])
 }
 
 /// A tag effect's id, likewise a function of (tag, obligation id); the tag
@@ -287,6 +377,14 @@ pub fn migrate_162(conn: &Connection) -> Result<()> {
 /// Make the tables and their journal triggers.
 pub fn create(conn: &Connection) -> Result<()> {
     conn.execute_batch(CREATE_TABLES)?;
+    for (column, definition) in TAG_EFFECT_COLUMNS {
+        let has = conn
+            .prepare("SELECT 1 FROM pragma_table_info('tag_effects') WHERE name = ?1")?
+            .exists([column])?;
+        if !has {
+            conn.execute_batch(&format!("ALTER TABLE tag_effects ADD COLUMN {column} {definition};"))?;
+        }
+    }
     conn.execute_batch(&crate::journey_changes::item_links_triggers_sql())?;
     Ok(())
 }
@@ -479,30 +577,232 @@ pub fn tag_effects(conn: &Connection) -> Result<Vec<TagEffect>> {
     if !has_tables(conn)? {
         return Ok(Vec::new());
     }
+    // A carried obligation item reads as it stands now: its text, kind and
+    // phase are the item's. One that was deleted keeps the text it last had
+    // here, marked, so the loss is visible rather than silent.
     let mut stmt = conn.prepare(
-        "SELECT id, tag, obligation_id, obligation_text, applies_to_kinds FROM tag_effects ORDER BY tag, obligation_id",
+        "SELECT e.id, e.tag, e.obligation_id, e.obligation_text, e.applies_to_kinds, e.obligation_ref,
+                e.kind, e.phase, o.body, o.kind, o.phase
+         FROM tag_effects e LEFT JOIN node_obligations o ON o.id = e.obligation_ref
+         ORDER BY e.tag, e.created_at, e.obligation_id",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((
-            row.get::<_, Vec<u8>>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
+            (
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<Vec<u8>>>(5)?,
+            ),
+            (
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
+            ),
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, tag, obligation_id, obligation_text, kinds) = row?;
+        let ((id, tag, obligation_id, text, kinds, reference), (kind, phase, live_body, live_kind, live_phase)) = row?;
+        let reference = reference.map(|r| blob_to_uuid_sql(&r)).transpose()?;
+        let obligation_text = match (&reference, live_body) {
+            (Some(_), Some(body)) => body,
+            (Some(_), None) => format!("(deleted) {text}"),
+            (None, _) => text,
+        };
         out.push(TagEffect {
             id: blob_to_uuid_sql(&id)?,
             tag,
             obligation_id,
             obligation_text,
             applies_to_kinds: kinds_of(&kinds),
+            obligation_ref: reference,
+            kind: live_kind.unwrap_or(kind),
+            phase: live_phase.unwrap_or(phase),
         });
     }
     Ok(out)
+}
+
+/// Every tag definition, by name.
+pub fn tags(conn: &Connection) -> Result<Vec<Tag>> {
+    if !has_table(conn, "tags")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare("SELECT id, name, description, holds_node FROM tags ORDER BY name")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Option<Vec<u8>>>(3)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, name, description, source) = row?;
+        out.push(Tag {
+            id: blob_to_uuid_sql(&id)?,
+            name,
+            description,
+            holds: source.map(|s| blob_to_uuid_sql(&s)).transpose()?,
+        });
+    }
+    Ok(out)
+}
+
+/// One obligation a node receives through one of its own tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagObligation {
+    /// The tag as the node carries it.
+    pub tag: String,
+    pub effect: TagEffect,
+    /// Carried because the tag holds its item's constraints, rather than by
+    /// an effect of its own: a change to it reaches the node as an incoming
+    /// change (`crate::incoming`), like a carried item's rewording.
+    pub held: bool,
+}
+
+/// One of a node's own tags with its description and what it carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeTag {
+    pub tag: String,
+    /// Empty when the tag has no definition.
+    pub description: String,
+    pub obligations: Vec<TagObligation>,
+}
+
+/// What `node`'s own tags bring it, tag by tag in the node's order. Only the
+/// node's own `node_tags` count: nothing comes from its place in the outline
+/// or from another tag. When `max_phase` is given, only obligations at or
+/// before it (and `unknown`-phase ones) are kept, as for its own.
+pub fn node_tags(conn: &Connection, node: Uuid, max_phase: Option<&str>) -> Result<Vec<NodeTag>> {
+    let carried = crate::outline::repos::NodeRepo::new(conn).get_tags(node)?;
+    if carried.is_empty() {
+        return Ok(Vec::new());
+    }
+    let effects = tag_effects(conn)?;
+    let definitions = tags(conn)?;
+    let kind = kind_of_node(conn, node)?;
+    let mut live = std::collections::HashSet::new();
+    for id in effects.iter().filter_map(|e| e.obligation_ref) {
+        let exists = conn
+            .prepare("SELECT 1 FROM node_obligations WHERE id = ?1")?
+            .exists([uuid_to_blob(id)])?;
+        if exists {
+            live.insert(id);
+        }
+    }
+    let mut out = Vec::new();
+    for tag in carried {
+        let definition = definitions.iter().find(|d| d.name.eq_ignore_ascii_case(&tag));
+        let description = definition.map(|d| d.description.clone()).unwrap_or_default();
+        let mut held = Vec::new();
+        if let Some(holder) = definition.and_then(|d| d.holds) {
+            let mut stmt = conn.prepare(
+                "SELECT id, body, kind, phase FROM node_obligations WHERE node_id = ?1 AND kind = ?2 ORDER BY ordinal",
+            )?;
+            let rows = stmt.query_map(params![uuid_to_blob(holder), crate::outline::KIND_CONSTRAINT], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+            })?;
+            for row in rows {
+                let (id, body, kind, phase) = row?;
+                let id = blob_to_uuid_sql(&id)?;
+                if max_phase.is_some_and(|max| !crate::outline::phase_visible(&phase, max)) {
+                    continue;
+                }
+                held.push(TagObligation {
+                    tag: tag.clone(),
+                    effect: TagEffect {
+                        id: tag_effect_id(&tag, &id.to_string()),
+                        tag: tag.clone(),
+                        obligation_id: id.to_string(),
+                        obligation_text: body,
+                        applies_to_kinds: Vec::new(),
+                        obligation_ref: Some(id),
+                        kind,
+                        phase,
+                    },
+                    held: true,
+                });
+            }
+        }
+        let mut obligations: Vec<TagObligation> = effects
+            .iter()
+            .filter(|e| e.tag.eq_ignore_ascii_case(&tag))
+            .filter(|e| e.applies_to_kinds.is_empty() || e.applies_to_kinds.iter().any(|k| k.eq_ignore_ascii_case(kind)))
+            .filter(|e| max_phase.is_none_or(|max| crate::outline::phase_visible(&e.phase, max)))
+            // A carried item that was deleted carries nothing; its deletion
+            // reached every node carrying the tag as an incoming change.
+            .filter(|e| e.obligation_ref.is_none_or(|id| live.contains(&id)))
+            .map(|e| TagObligation { tag: tag.clone(), effect: e.clone(), held: false })
+            .collect();
+        for one in held {
+            if !obligations.iter().any(|o| o.effect.obligation_ref == one.effect.obligation_ref) {
+                obligations.push(one);
+            }
+        }
+        out.push(NodeTag { tag, description, obligations });
+    }
+    Ok(out)
+}
+
+/// The obligation items (`node_obligations` rows) `node`'s tags carry, with
+/// the tag each comes through: what verification may rule on besides the
+/// node's own.
+pub fn tag_obligation_items(conn: &Connection, node: Uuid) -> Result<Vec<(String, Uuid)>> {
+    let mut out: Vec<(String, Uuid)> = Vec::new();
+    for tag in node_tags(conn, node, None)? {
+        for carried in tag.obligations {
+            if let Some(id) = carried.effect.obligation_ref
+                && !out.iter().any(|(_, held)| *held == id)
+            {
+                out.push((carried.tag, id));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The nodes that carry `tag` (any case).
+pub fn nodes_with_tag(conn: &Connection, tag: &str) -> Result<Vec<Uuid>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.node_id FROM node_tags t, json_each(t.tags) j WHERE lower(j.value) = lower(?1)",
+    )?;
+    let rows = stmt.query_map([tag.trim()], |row| row.get::<_, Vec<u8>>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let id = blob_to_uuid_sql(&row?)?;
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+/// The tags that hold `node`'s constraints.
+pub fn tags_holding(conn: &Connection, node: Uuid) -> Result<Vec<String>> {
+    if !has_table(conn, "tags")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare("SELECT name FROM tags WHERE holds_node = ?1 ORDER BY name")?;
+    let rows = stmt.query_map([uuid_to_blob(node)], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The tags whose effects carry obligation item `obligation`.
+pub fn tags_carrying(conn: &Connection, obligation: Uuid) -> Result<Vec<String>> {
+    if !has_tables(conn)? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare("SELECT DISTINCT tag FROM tag_effects WHERE obligation_ref = ?1 ORDER BY tag")?;
+    let rows = stmt.query_map([uuid_to_blob(obligation)], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn has_table(conn: &Connection, table: &str) -> Result<bool> {
+    Ok(conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?
+        .exists([table])?)
 }
 
 /// The kind a node is listed as: the names `tod_core::collection::kind_of` uses.
@@ -644,31 +944,132 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
             conn.execute("DELETE FROM item_links WHERE id = ?1", params![uuid_to_blob(*id)])?;
             Ok(json!({}))
         }
-        Op::PutTagEffect { tag, obligation_id, obligation_text, applies_to_kinds, at } => {
+        Op::PutTagEffect { tag, obligation_id, obligation_text, applies_to_kinds, kind, phase, at } => {
             if tag.trim().is_empty() || obligation_id.trim().is_empty() || obligation_text.trim().is_empty() {
                 bail!("a tag effect needs a tag, an obligation id and its text");
             }
+            let kind = kind.as_deref().map(str::trim).unwrap_or(crate::outline::KIND_CONSTRAINT);
+            if kind != crate::outline::KIND_CONSTRAINT && kind != crate::outline::KIND_REQUIREMENT {
+                bail!("a tag effect's kind is requirement or constraint, not {kind:?}");
+            }
+            let phase = phase.as_deref().map(str::trim).unwrap_or("unknown");
             conn.execute(
-                "INSERT INTO tag_effects (id, tag, obligation_id, obligation_text, applies_to_kinds, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO tag_effects (id, tag, obligation_id, obligation_text, applies_to_kinds, kind, phase, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(tag, obligation_id) DO UPDATE SET
-                     obligation_text = excluded.obligation_text, applies_to_kinds = excluded.applies_to_kinds",
+                     obligation_text = excluded.obligation_text, applies_to_kinds = excluded.applies_to_kinds,
+                     kind = excluded.kind, phase = excluded.phase",
                 params![
                     uuid_to_blob(tag_effect_id(tag, obligation_id)),
                     tag.trim(),
                     obligation_id.trim(),
                     obligation_text.trim(),
                     kinds_text(applies_to_kinds),
+                    kind,
+                    phase,
                     at
                 ],
             )?;
             Ok(json!({}))
         }
+        Op::CarryObligation { tag, obligation, applies_to_kinds, at } => {
+            if tag.trim().is_empty() {
+                bail!("a tag effect needs a tag");
+            }
+            let id = carry_obligation(conn, tag, *obligation, applies_to_kinds, *at)?;
+            Ok(json!({ "id": id.to_string() }))
+        }
         Op::DeleteTagEffect { id } => {
             conn.execute("DELETE FROM tag_effects WHERE id = ?1", params![uuid_to_blob(*id)])?;
             Ok(json!({}))
         }
+        Op::DescribeTag { tag, description, at } => {
+            if tag.trim().is_empty() {
+                bail!("name the tag to describe");
+            }
+            describe_tag(conn, tag, description, *at)?;
+            Ok(json!({ "id": tag_id(tag).to_string() }))
+        }
+        Op::HoldItem { tag, node, at } => {
+            if tag.trim().is_empty() {
+                bail!("name the tag that holds the item");
+            }
+            let description = tags(conn)?
+                .into_iter()
+                .find(|t| t.name.eq_ignore_ascii_case(tag))
+                .map(|t| t.description)
+                .unwrap_or_default();
+            define_holding_tag(conn, tag, &description, *node, *at)?;
+            Ok(json!({ "id": tag_id(tag).to_string() }))
+        }
     }
+}
+
+/// Make `tag` carry obligation item `obligation` (or refresh the copy of its
+/// text kept for when the item is deleted). Returns the effect's id.
+pub fn carry_obligation(conn: &Connection, tag: &str, obligation: Uuid, applies_to_kinds: &[String], at: i64) -> Result<Uuid> {
+    let row: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT body, kind, phase FROM node_obligations WHERE id = ?1",
+            params![uuid_to_blob(obligation)],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((body, kind, phase)) = row else {
+        bail!("there is no obligation {obligation}");
+    };
+    let obligation_id = obligation.to_string();
+    let id = tag_effect_id(tag, &obligation_id);
+    conn.execute(
+        "INSERT INTO tag_effects
+             (id, tag, obligation_id, obligation_text, applies_to_kinds, created_at, obligation_ref, kind, phase)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(tag, obligation_id) DO UPDATE SET
+             obligation_text = excluded.obligation_text, applies_to_kinds = excluded.applies_to_kinds,
+             obligation_ref = excluded.obligation_ref, kind = excluded.kind, phase = excluded.phase",
+        params![
+            uuid_to_blob(id),
+            tag.trim(),
+            obligation_id,
+            body.trim(),
+            kinds_text(applies_to_kinds),
+            at,
+            uuid_to_blob(obligation),
+            kind,
+            phase
+        ],
+    )?;
+    Ok(id)
+}
+
+/// Write `tag`'s description, making its definition when it has none.
+pub fn describe_tag(conn: &Connection, tag: &str, description: &str, at: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO tags (id, name, description, holds_node, created_at, updated_at)
+         VALUES (?1, ?2, ?3, NULL, ?4, ?4)
+         ON CONFLICT(id) DO UPDATE SET description = excluded.description, updated_at = excluded.updated_at",
+        params![uuid_to_blob(tag_id(tag)), tag.trim(), description.trim(), at],
+    )?;
+    Ok(())
+}
+
+/// Define `tag` as holding `node`'s constraints, with `description`.
+/// Refused when the tag already holds another item's.
+pub fn define_holding_tag(conn: &Connection, tag: &str, description: &str, node: Uuid, at: i64) -> Result<()> {
+    if let Some(existing) = tags(conn)?.into_iter().find(|t| t.name.eq_ignore_ascii_case(tag))
+        && let Some(held) = existing.holds
+        && held != node
+    {
+        bail!("tag {} already holds the constraints of {held}", existing.name);
+    }
+    conn.execute(
+        "INSERT INTO tags (id, name, description, holds_node, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+         ON CONFLICT(id) DO UPDATE SET description = excluded.description, holds_node = excluded.holds_node,
+             updated_at = excluded.updated_at",
+        params![uuid_to_blob(tag_id(tag)), tag.trim(), description.trim(), uuid_to_blob(node), at],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
