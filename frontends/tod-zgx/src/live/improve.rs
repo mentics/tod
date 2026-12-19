@@ -174,6 +174,10 @@ impl Backend {
                     put(InterviewCommand::ImprovementLocal(improvement_local::Op::DeleteMetric { id: id.clone() }))?;
                     Ok("No longer watched.".into())
                 }
+                Action::TaskFromFinding { item, finding, .. } => {
+                    let task = detail::create_task(fleet, item, *finding).map_err(|e| fail(format!("{e:#}")))?;
+                    Ok(format!("Made the task {task}, linked to the finding; it is listed under the finding."))
+                }
                 Action::WatchFor(_) => Err(fail("choose the measure and the view first".into())),
                 Action::Reverse(change) => {
                     use tod_store::conversation::{ConversationRepo, ReverseOutcome};

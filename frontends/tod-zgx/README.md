@@ -185,11 +185,20 @@ measure (throughput, cycle time, rework, human interruptions, agent cost), a
 saved view, an alert threshold and the comparison days; the Metric item shows the
 group before and after the version took effect with each group's tasks and
 window, and other changes nearby; a breach makes an Alert item linking the tasks
-behind it (alerts are items, there is no attention queue). Not built: creating
-the improvement task from a finding.
+behind it (alerts are items, there is no attention queue). **Create an improvement
+task** (on an analysis, one action per finding, and on a pattern) makes a task
+beside the one the finding is about, with Spec and Lifecycle and the finding as
+its details (`tod_core::self_improvement::detail::create_task`, no model); the
+link is kept (`tod_store::improvement_local`, `improvement_tasks`) and the
+finding lists the tasks made from it. A lesson's conversation link reopens its
+session and scrolls the transcript to the message it was captured at
+(`tod.chat.focus`, answered in `chat/ds/transcript.luau`). Agent cost never adds
+a turn with no known price to the total: it counts them and shows their tokens by
+model.
 
-**Shell extras.** The shipped **Resolve blockers** and **Shepherding** views
-each have an inspector following the panel. **Layout › Resize Slot…** grows or
+**Shell extras.** No Resolve blockers or Shepherding view is shipped: the
+user makes one (a view, then Set Panel), and an inspector can follow its panel.
+**Layout › Resize Slot…** grows or
 shrinks the focused slot at each edge that has a divider. The status bar counts tasks that need you and
 tasks being shepherded; each count opens its panel. F1 shows the keys of the
 focused panel plus the Anywhere keys (Esc closes it). **⇧F1**, or the dialog's
@@ -268,10 +277,10 @@ has `zgx-notifications.json` or `zgx-command-keys.json` from an older build has 
 taken in once on first open (marked in `machine_settings_imported`); the file is left
 in place and never read again.
 Not built: search results with live controls, undo of a setting from anywhere,
-the secret fields, list editors (GitHub tokens, databases, services, presets, review
-bots, check fixes, shipping), Blaxel sign-in and connection check, provider order as an
-ordered list (a menu of presets instead), toggle tags (journey milestones), Test
-sending, adapters, and "tod is in front".
+per-owner GitHub tokens, Cloudflare Access sites, database Services, Environment
+presets, recording a secret change in Activity, Blaxel sign-in and connection check,
+provider order as an ordered list (a menu of presets instead), toggle tags (journey
+milestones), Test sending, adapters, and the Permission button.
 
 The Views, Layout and Set Panel menus work by keys too (↑/↓, Enter, Esc); **New
 View…** and **Rename View…** ask for a name in place. F1 is a dialog of keycaps
@@ -296,7 +305,10 @@ none was recorded. `tod-cli relationships` gives agents the same types and links
 A `Blocked by` link shows whether its target is done; it does not yet hold a
 lifecycle transition.
 
-Whether Activity is its own panel or a collection is still **Open** (`doc/redesign/undo-and-activity.md`).
+Activity is a collection, not a panel type (decided in `doc/redesign/undo-and-activity.md`): the
+shipped **Activity** collection lists the data root's Edit, Event and Session items, and the
+inspector's Activity section opens it filtered to the item. Not built there: reversing a
+direct edit, and undo-to-here.
 
 ## Links
 
@@ -399,7 +411,7 @@ The bundled Luau chat view and design system come from Zeron (MIT). See
 
 ## Lifecycle
 
-**Settings › Process** holds **Workflows** (the editor below) and **Lifecycle** (the task in focus); neither is a Set Panel entry or a slot panel (`src/lifecycle_settings.rs`). Under the editor, **Improvement proposals** cite the lessons recorded against the open workflow, take a reason, replay the draft over a recorded run, and close when a revision is published (`tod_core::lifecycle::workflow::proposal`, machine-local `workflow_proposals`).
+**Settings › Process** holds **Workflows** (the editor below) and **Lifecycle** (the task in focus); neither is a Set Panel entry or a slot panel (`src/lifecycle_settings.rs`). Under the editor, **Improvement proposals** cite the lessons recorded against the open workflow, take a reason, replay the draft over a recorded run, and close when a revision is published (`tod_core::lifecycle::workflow::proposal`, machine-local `workflow_proposals`). A published proposal shows its **measurement against its cohort** (`proposal::measure`, no model): the runs of the revision it was published as next to the runs of the revision it was based on, each side with its run and task counts and window, revisits, visits, elapsed and waiting time and reported cost per run, and the other proposals and revisions published meanwhile; a side with no runs says it is not comparable.
 
 Open **Lifecycle** in Settings. The diagram shows the Default
 lifecycle, including review and fix work and the paths that send a task back.

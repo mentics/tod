@@ -1288,8 +1288,6 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
       var sl = function (id, kind, config) { var p = kind ? { kind: kind } : null; if (config) p.config = config; return { id: id, panel: p }; }, sp = function (axis, ratio, a, b) { return { axis: axis, ratio: ratio, a: a, b: b }; };
       return {
         'Workbench': sp('h', 0.385, sl('s1', 'collection', 'Design work'), sp('h', 0.5, sl('s2', 'inspector'), sl('s3', 'conversation'))),
-        'Shepherding': sp('h', 0.56, sl('h1', 'shepherd'), sl('h2', 'inspector')),
-        'Resolve blockers': sp('h', 0.7, sl('b1', 'blockers'), sl('b2', 'conversation')),
         'Agent watch': sp('h', 0.5, sp('v', 0.5, sl('w1', 'collection', 'Agents working'), sl('w2', 'collection', 'Needs my decision')), sl('w3', 'conversation'))
       };
     }

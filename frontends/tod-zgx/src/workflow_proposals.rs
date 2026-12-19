@@ -27,6 +27,8 @@ pub struct Panel {
     pub workflow: Signal<String>,
     pub proposals: Signal<Vec<Proposal>>,
     pub candidates: Signal<Vec<Candidate>>,
+    /// A published proposal's measurement against its cohort, by proposal id.
+    pub measurements: Signal<std::collections::BTreeMap<String, String>>,
     chosen: Signal<Vec<Uuid>>,
     reason: Signal<String>,
     pub notice: Signal<String>,
@@ -44,6 +46,7 @@ impl Panel {
             workflow: runtime.signal(String::new()),
             proposals: runtime.signal(Vec::new()),
             candidates: runtime.signal(Vec::new()),
+            measurements: runtime.signal(Default::default()),
             chosen: runtime.signal(Vec::new()),
             reason: runtime.signal(String::new()),
             notice: runtime.signal(String::new()),
@@ -53,7 +56,14 @@ impl Panel {
     }
 
     /// What a finished command returned.
-    pub fn accept(&self, proposals: Vec<Proposal>, candidates: Vec<Candidate>, notice: String) {
+    pub fn accept(
+        &self,
+        proposals: Vec<Proposal>,
+        candidates: Vec<Candidate>,
+        measurements: std::collections::BTreeMap<String, String>,
+        notice: String,
+    ) {
+        self.measurements.set(measurements);
         self.chosen.update(|chosen| chosen.retain(|id| candidates.iter().any(|c| c.id == *id)));
         self.proposals.set(proposals);
         self.candidates.set(candidates);
@@ -84,13 +94,14 @@ impl Panel {
                         panel.open.get(),
                         panel.workflow.get(),
                         panel.proposals.get(),
+                        panel.measurements.get(),
                         panel.candidates.get(),
                         panel.chosen.get(),
                         panel.busy.get(),
                     )
                 }
             },
-            move |(open, workflow, proposals, candidates, chosen, busy), _| {
+            move |(open, workflow, proposals, measurements, candidates, chosen, busy), _| {
                 if !open {
                     return column();
                 }
@@ -99,7 +110,7 @@ impl Panel {
                 }
                 let mut body = column().w_full().gap(8.).p(8.).rounded(6.).bg(BACKGROUND);
                 for proposal in &proposals {
-                    body = body.child(proposal_row(proposal, busy, dispatch.clone()));
+                    body = body.child(proposal_row(proposal, measurements.get(&proposal.id).map(String::as_str), busy, dispatch.clone()));
                 }
                 if proposals.is_empty() {
                     body = body.child(hint("No proposals for this workflow yet."));
@@ -174,7 +185,7 @@ fn hint(title: impl Into<String>) -> View {
     text(title.into()).text_size(12.).text_wrap(true).text_color(MUTED)
 }
 
-fn proposal_row(proposal: &Proposal, busy: bool, dispatch: std::rc::Rc<dyn Fn(Command)>) -> View {
+fn proposal_row(proposal: &Proposal, measured: Option<&str>, busy: bool, dispatch: std::rc::Rc<dyn Fn(Command)>) -> View {
     let id = proposal.id.clone();
     let status = match (proposal.status.as_str(), proposal.published_revision) {
         ("published", Some(revision)) => format!("Published as revision {revision}"),
@@ -199,6 +210,12 @@ fn proposal_row(proposal: &Proposal, busy: bool, dispatch: std::rc::Rc<dyn Fn(Co
             count("unknown"),
             count("skipped")
         )).selectable(true));
+    }
+    if let Some(measured) = measured {
+        details = details.child(
+            column().gap(2.).child(hint("Measured against its cohort (the runs of the revision it was published as, next to the runs of the one it was based on)"))
+                .child(text(measured.to_string()).text_size(12.).text_wrap(true).selectable(true)).id(format!("proposal-measure-{id}")),
+        );
     }
     let mut actions = row().gap(6.);
     if proposal.status == "open" && !busy {

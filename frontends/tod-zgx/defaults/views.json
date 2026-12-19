@@ -3,27 +3,37 @@
     {
       "name": "Default",
       "layout": {
-        "root": { "Split": { "axis": "Horizontal", "ratio": 0.46, "a": { "Slot": 0 },
-          "b": { "Split": { "axis": "Horizontal", "ratio": 0.52, "a": { "Slot": 1 }, "b": { "Slot": 2 } } } } },
-        "panels": { "0": { "Collection": "tasks" }, "1": "Inspector", "2": "Conversation" },
-        "focus": 0, "next": 3, "links": {}
-      }
-    },
-    {
-      "name": "Resolve blockers",
-      "layout": {
-        "root": { "Split": { "axis": "Horizontal", "ratio": 0.55, "a": { "Slot": 0 }, "b": { "Slot": 1 } } },
-        "panels": { "0": "Blockers", "1": "Inspector" },
-        "focus": 0, "next": 2, "links": { "1": { "Slot": 0 } },
-        "sources": { "0": "needs-my-decision" }
-      }
-    },
-    {
-      "name": "Shepherding",
-      "layout": {
-        "root": { "Split": { "axis": "Horizontal", "ratio": 0.55, "a": { "Slot": 0 }, "b": { "Slot": 1 } } },
-        "panels": { "0": "Shepherd", "1": "Inspector" },
-        "focus": 0, "next": 2, "links": { "1": { "Slot": 0 } }
+        "root": {
+          "Split": {
+            "axis": "Horizontal",
+            "ratio": 0.46,
+            "a": {
+              "Slot": 0
+            },
+            "b": {
+              "Split": {
+                "axis": "Horizontal",
+                "ratio": 0.52,
+                "a": {
+                  "Slot": 1
+                },
+                "b": {
+                  "Slot": 2
+                }
+              }
+            }
+          }
+        },
+        "panels": {
+          "0": {
+            "Collection": "tasks"
+          },
+          "1": "Inspector",
+          "2": "Conversation"
+        },
+        "focus": 0,
+        "next": 3,
+        "links": {}
       }
     }
   ],

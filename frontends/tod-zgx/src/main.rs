@@ -575,7 +575,7 @@ impl App {
             let result = task.await;
             panel.busy.set(false);
             match result {
-                Ok(Ok(update)) => panel.accept(update.proposals, update.candidates, update.notice),
+                Ok(Ok(update)) => panel.accept(update.proposals, update.candidates, update.measurements, update.notice),
                 Ok(Err(error)) => {
                     panel.notice.set(error);
                 }
@@ -1069,12 +1069,12 @@ impl App {
     }
 
     fn open_chat(&self, id: &str) {
-        self.open_chat_at(id, None, None);
+        self.open_chat_at(id, None, None, None);
     }
 
     /// The conversation about `id`, at `session` when it has it, with `note`
     /// saying why it was opened there.
-    fn open_chat_at(&self, id: &str, session: Option<uuid::Uuid>, note: Option<String>) {
+    fn open_chat_at(&self, id: &str, session: Option<uuid::Uuid>, turn: Option<i64>, note: Option<String>) {
         let Some(record) = self.workspace.with(|workspace| workspace.record(id).cloned()) else {
             self.workspace.update(|workspace| workspace.message = "This item is no longer available.".into());
             return;
@@ -1087,6 +1087,7 @@ impl App {
             title: record.item.title,
             description: record.description,
             session,
+            focus_turn: turn,
             ..Default::default()
         };
         #[cfg(feature = "live")]
@@ -1886,7 +1887,7 @@ fn mount(
                 (Some(turn), excerpt) => Some(format!("A lesson was captured here at message {turn}, after: \u{201c}{excerpt}\u{201d}")),
                 (None, _) => None,
             };
-            follow.open_chat_at(&link.item, session, note);
+            follow.open_chat_at(&link.item, session, link.turn, note);
         });
         match app.backend.clone() {
             Some(backend) => {
@@ -3236,6 +3237,27 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             click_id(ui, "unsaved-discard");
             assert!(!unsaved_in(3), "Discard lets the undo go through");
             reset(ui);
+
+            // Resolve blockers and Shepherding are not shipped views: a user makes
+            // one the way any view is made (a view, then Set Panel).
+            assert!(
+                shell.palette_offer().views.iter().all(|name| name != "Resolve blockers" && name != "Shepherding"),
+                "no Resolve blockers or Shepherding view is shipped"
+            );
+            {
+                use shell::layout::Panel;
+                let before = shell.state.with_untracked(|s| s.views.current_index());
+                shell.state.update(|s| {
+                    let _ = s.views.create("Smoke blockers", None);
+                });
+                ui.prepare_frame();
+                shell.change(|layout| layout.set_panel(layout.focus(), Some(Panel::Blockers)));
+                ui.prepare_frame();
+                assert_eq!(shell.layout().panel(shell.layout().focus()), Some(&Panel::Blockers), "a user-made view holds Resolve blockers");
+                shell.delete_view();
+                ui.prepare_frame();
+                assert_eq!(shell.state.with_untracked(|s| s.views.current_index()), before, "the made view is gone again");
+            }
 
             // Switching views asks, with the unsaved collection in the view left.
             let original = shell.state.with_untracked(|s| s.views.current_index());

@@ -1717,6 +1717,37 @@ local function Transcript(props: Props): Node
 			end)
 		end)
 	end
+	-- A message asked for from outside (a lesson's evidence leads to the
+	-- message it was captured at: `tod.chat.focus` is `{ n, row }`, Rust's
+	-- counter and the message's place): the list scrolled to it, once the
+	-- list is laid out, then the ask is cleared. Only the chat page's own
+	-- transcript answers (a side chat has a name).
+	if not props.name then
+		local wanted = ui.shared("tod.chat.focus", nil :: any)
+		ui.effect(function()
+			local ask: any = wanted:get()
+			if not ask or not ask.row then
+				return
+			end
+			local function go(tries: number)
+				local el = list:peek()
+				local n = messages:len()
+				if el and n > 0 and el.height and el.height > 0 then
+					el:scroll_to_row(math.clamp(ask.row, 1, n), { align = "center" })
+					wanted:set(nil)
+				elseif tries > 0 then
+					ui.after(100, function()
+						go(tries - 1)
+					end)
+				else
+					wanted:set(nil)
+				end
+			end
+			ui.after(50, function()
+				go(20)
+			end)
+		end)
+	end
 	-- The row a view made again goes back to, and how far above the top it
 	-- stood: set as the list mounts, put right as soon as that row is laid
 	-- out (its own `on_resize`, the frame it lands), not on the clock.
