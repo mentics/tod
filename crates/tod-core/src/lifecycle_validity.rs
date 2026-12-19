@@ -191,6 +191,35 @@ pub fn regression(conn: &Connection, node_id: Uuid) -> Result<Option<Regression>
         if let Some(before_tags) = &baseline.tags {
             tag_findings(before_tags, &tod_store::lifecycle_baseline::tags_now(conn, node_id)?, &mut findings);
         }
+        if let Some(before_chosen) = &baseline.chosen {
+            let chosen_now = tod_store::lifecycle_baseline::chosen_now(conn, node_id)?;
+            for before in before_chosen {
+                match chosen_now.iter().find(|o| o.id == before.id) {
+                    None => findings.push((
+                        "design",
+                        format!(
+                            "Chosen {} [{}] was dropped: {}",
+                            before.kind,
+                            short_id(before.id),
+                            before.body
+                        ),
+                    )),
+                    Some(o) if o.body != before.body || o.kind != before.kind => findings.push((
+                        "design",
+                        format!("Chosen {} [{}] was reworded: {}", o.kind, short_id(o.id), o.body),
+                    )),
+                    Some(_) => {}
+                }
+            }
+            for o in &chosen_now {
+                if !before_chosen.iter().any(|b| b.id == o.id) {
+                    findings.push((
+                        "design",
+                        format!("Chosen {} [{}] was added: {}", o.kind, short_id(o.id), o.body),
+                    ));
+                }
+            }
+        }
         let now: HashMap<Uuid, _> = steps.iter().map(|s| (s.id, s)).collect();
         for before in &baseline.plan_steps {
             match now.get(&before.id) {
@@ -395,6 +424,62 @@ mod tests {
         assert!(found.reasons[0].contains("reworded"), "{:?}", found.reasons);
         obligations.update_body(fx.obligation, "Does the thing").unwrap();
         assert_eq!(check(&fx), None);
+    }
+
+    /// A product definition with one requirement, made after `fx` was
+    /// snapshotted at `ready` (so nothing is chosen in its baseline).
+    fn product_with_requirement(fx: &Fx) -> (Uuid, Uuid) {
+        let product = Uuid::new_v4();
+        let nodes = NodeRepo::new(&fx.conn);
+        nodes.create_with_id(product, "product", "Query bar").unwrap();
+        nodes.enable_capability(product, tod_store::outline::Capability::Spec).unwrap();
+        nodes.enable_capability(fx.node, tod_store::outline::Capability::Lifecycle).unwrap();
+        let o = Uuid::new_v4();
+        ObligationRepo::new(&fx.conn)
+            .insert_at(o, product, "requirement", usize::MAX, None, "Opens on Ctrl+K.", "requirements")
+            .unwrap();
+        (product, o)
+    }
+
+    fn choose_op(fx: &Fx, o: Uuid) -> tod_store::implements::Op {
+        tod_store::implements::Op::Choose { task: fx.node, obligations: vec![o], at: 1 }
+    }
+
+    #[test]
+    fn choosing_or_dropping_a_product_obligation_after_ready_stops_the_state_holding() {
+        let fx = planned("active");
+        let (_product, o) = product_with_requirement(&fx);
+        // Choosing one after `ready` is an addition, as an own obligation would be.
+        tod_store::implements::run_op(&fx.conn, "user", &choose_op(&fx, o)).unwrap();
+        let found = check(&fx).unwrap();
+        assert_eq!(found.target, "design");
+        assert!(found.reasons[0].contains("Chosen requirement") && found.reasons[0].contains("added"), "{:?}", found.reasons);
+        // Taken back out, the net difference is nothing.
+        let un = tod_store::implements::Op::Unchoose { task: fx.node, obligations: vec![o] };
+        tod_store::implements::run_op(&fx.conn, "user", &un).unwrap();
+        assert_eq!(check(&fx), None);
+    }
+
+    #[test]
+    fn a_chosen_obligation_in_the_baseline_stops_holding_when_dropped_or_reworded() {
+        let fx = planned("active");
+        let (_product, o) = product_with_requirement(&fx);
+        tod_store::implements::run_op(&fx.conn, "user", &choose_op(&fx, o)).unwrap();
+        // Snapshot again with the choice in it (as entering `ready` does).
+        let nodes = NodeRepo::new(&fx.conn);
+        nodes.set_lifecycle(fx.node, "planning").unwrap();
+        nodes.set_lifecycle(fx.node, "ready").unwrap();
+        nodes.set_lifecycle(fx.node, "active").unwrap();
+        assert_eq!(check(&fx), None);
+        ObligationRepo::new(&fx.conn).update_body(o, "Opens on Cmd+K.").unwrap();
+        assert!(check(&fx).unwrap().reasons[0].contains("reworded"));
+        ObligationRepo::new(&fx.conn).update_body(o, "Opens on Ctrl+K.").unwrap();
+        assert_eq!(check(&fx), None);
+        let un = tod_store::implements::Op::Unchoose { task: fx.node, obligations: vec![o] };
+        tod_store::implements::run_op(&fx.conn, "user", &un).unwrap();
+        let found = check(&fx).unwrap();
+        assert_eq!(found.target, "design");
+        assert!(found.reasons[0].contains("dropped"), "{:?}", found.reasons);
     }
 
     #[test]
