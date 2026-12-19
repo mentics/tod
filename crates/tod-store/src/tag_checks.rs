@@ -454,6 +454,36 @@ mod tests {
     }
 
     #[test]
+    fn a_reverify_answer_reopens_only_the_named_verdicts() {
+        use crate::verification::{VerdictHow, VerdictRepo};
+        let fx = setup("review");
+        let obligation = |index: usize, body: &str| {
+            let id = Uuid::new_v4();
+            crate::outline::repos::ObligationRepo::new(&fx.conn).insert_at(id, fx.node, "requirement", index, None, body, "design").unwrap();
+            id
+        };
+        let (named, other) = (obligation(0, "Amounts in cents"), obligation(1, "Logs"));
+        let verdicts = VerdictRepo::new(&fx.conn);
+        verdicts.record(fx.node, named, None, "verified", "ran it", &VerdictHow::method("live")).unwrap();
+        verdicts.record(fx.node, other, None, "verified", "ran it", &VerdictHow::method("live")).unwrap();
+        describe(&fx, "Money and tax");
+        let conversation = session(&fx);
+        let out = answer(&fx, conversation, REVERIFY, None, vec![named]).unwrap();
+        assert_eq!(out["outcome"], REVERIFY);
+        assert_eq!(NodeRepo::new(&fx.conn).get_lifecycle(fx.node).unwrap().as_deref(), Some("verifying"));
+        let latest = verdicts.latest_for_node(fx.node).unwrap();
+        assert!(!latest[&named].is_verified());
+        assert!(latest[&other].is_verified());
+        let (_, checked) = latest_check(&fx);
+        assert_eq!((checked.answer.as_str(), checked.to.as_deref()), (REVERIFY, Some("verifying")));
+        assert!(owed(&fx.conn, fx.node).unwrap().is_none());
+    }
+
+    fn latest_check(fx: &Fx) -> (i64, Checked) {
+        latest(&fx.conn, fx.node).unwrap().unwrap()
+    }
+
+    #[test]
     fn a_failed_check_is_recorded_and_leaves_the_change_owed() {
         let fx = setup("active");
         describe(&fx, "Money and tax");
