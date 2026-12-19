@@ -251,7 +251,7 @@
           "Filter": {
             "field": "Kind",
             "operator": "Is",
-            "value": "Edit, Event"
+            "value": "Edit, Event, Setting"
           }
         },
         {

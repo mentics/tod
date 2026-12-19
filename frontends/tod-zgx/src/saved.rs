@@ -94,6 +94,9 @@ enum UpgradeStep {
     /// Give the shipped collection its chip of this kind, where the data root
     /// still has that collection as it was shipped without it.
     AddChip { collection: String, chip: String },
+    /// The shipped collection's Kind filter once named `was` (the shipped one
+    /// names more): changed, where the data root still has it as it was.
+    ReplaceKinds { collection: String, was: String },
 }
 
 fn upgrades() -> Vec<Upgrade> {
@@ -120,7 +123,9 @@ pub fn owed_defaults(received: i64) -> Result<Vec<Op>, String> {
         let mut steps = Vec::new();
         for step in upgrade.steps {
             let id = match &step {
-                UpgradeStep::AddCollection(id) | UpgradeStep::AddChip { collection: id, .. } => id,
+                UpgradeStep::AddCollection(id)
+                | UpgradeStep::AddChip { collection: id, .. }
+                | UpgradeStep::ReplaceKinds { collection: id, .. } => id,
             };
             let config = shipped.get(id).ok_or_else(|| {
                 format!("defaults/upgrades.json version {} names collection {id}, which is not shipped", upgrade.version)
@@ -128,6 +133,25 @@ pub fn owed_defaults(received: i64) -> Result<Vec<Op>, String> {
             let row = row_of(config);
             steps.push(match step {
                 UpgradeStep::AddCollection(_) => DefaultStep::AddCollection(row),
+                UpgradeStep::ReplaceKinds { collection, was } => {
+                    let mut from = row.chips.clone();
+                    let mut changed = false;
+                    for chip in from.as_array_mut().into_iter().flatten() {
+                        if let Some(filter) = chip.get_mut("Filter")
+                            && filter.get("field").and_then(|f| f.as_str()) == Some("Kind")
+                        {
+                            filter["value"] = serde_json::Value::String(was.clone());
+                            changed = true;
+                        }
+                    }
+                    if !changed {
+                        return Err(format!(
+                            "defaults/upgrades.json version {} changes the Kind filter of {collection}, which ships none",
+                            upgrade.version
+                        ));
+                    }
+                    DefaultStep::ReplaceChips { id: collection, from, to: row.chips }
+                }
                 UpgradeStep::AddChip { chip, collection } => {
                     let chips = row.chips.as_array().cloned().unwrap_or_default();
                     let is_kind = |c: &serde_json::Value| c.get(&chip).is_some() || c.as_str() == Some(chip.as_str());
@@ -375,6 +399,38 @@ fn apply(
 
 #[cfg(test)]
 mod tests {
+    /// A root whose Activity still lists only Edit and Event (as version 2 shipped
+    /// it) comes to list the secrets changed in Settings too; one the user
+    /// changed keeps its own filter.
+    #[cfg(feature = "live")]
+    #[test]
+    fn activity_comes_to_list_setting_changes_unless_the_user_changed_it() {
+        use tod_store::saved_views::{self as store, Op};
+        let shipped = super::shipped_collections();
+        let activity = super::row_of(shipped.get("activity").unwrap());
+        let with_kinds = |kinds: &str| {
+            let mut row = activity.clone();
+            for chip in row.chips.as_array_mut().unwrap() {
+                if let Some(filter) = chip.get_mut("Filter") {
+                    filter["value"] = serde_json::Value::String(kinds.into());
+                }
+            }
+            row
+        };
+        assert!(activity.chips.to_string().contains("Edit, Event, Setting"), "the shipped Activity lists settings");
+        for (stored, takes) in [("Edit, Event", true), ("Edit", false)] {
+            let scratch = crate::smoke_support::Scratch::new().unwrap();
+            let conn = tod_store::fleet::schema::open_writer_connection(&scratch.path().join("tod.db")).unwrap();
+            let view = store::View { name: "Default".into(), layout: serde_json::json!({}) };
+            store::apply(&conn, &Op::Seed { collections: vec![with_kinds(stored)], views: vec![view], current: None, defaults_version: 2, at: 1 }).unwrap();
+            for op in super::owed_defaults(2).unwrap() {
+                store::apply(&conn, &op).unwrap();
+            }
+            let now = store::collection(&conn, "activity").unwrap().unwrap().chips;
+            assert_eq!(now == activity.chips, takes, "stored {stored}: {now}");
+        }
+    }
+
     /// A data root seeded before the Activity collection and the status group
     /// order shipped receives them once, and keeps what its user changed.
     #[cfg(feature = "live")]
@@ -405,7 +461,7 @@ mod tests {
         store::apply(&conn, &Op::PutCollection { collection: mine.clone(), at: 2 }).unwrap();
 
         let owed = super::owed_defaults(store::defaults_version(&conn).unwrap()).unwrap();
-        assert_eq!(owed.len(), 2, "one step per version shipped since");
+        assert_eq!(owed.len(), 3, "one step per version shipped since");
         for op in &owed {
             store::apply(&conn, op).unwrap();
         }
