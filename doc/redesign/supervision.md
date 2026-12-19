@@ -79,7 +79,7 @@ It moves at most **Tasks at once** (default 3) and hands over a task that spent 
 
 A task that stalls again after the Shepherd moved it is diagnosed before it is handed over: the daemon owes a diagnosis and starts the task's run, whose first step is one read-only session (`ProtocolKind::Diagnose`, lifecycle config key `diagnosis`) that records the cause and a suggestion with `tod-cli shepherd diagnosis`; the run then ends. The request and the lesson carry it. A session that records nothing, or takes over 30 minutes, does not hold the hand-over up. The diagnosis runs only where the task's run can see the Shepherd's machine-local state: a task run in a cloud sandbox is handed over without one.
 
-**Open** — The skill covers every unfinished task in its scope, not only stalled ones, so it can catch a task before it stalls. The panel starts from stalled tasks.
+**Decided** — The Shepherd takes stalled tasks only; it does not try to catch a task before it stalls.
 
 ## REQ-BLOCKERS-01 · Clear what waits for me, one task at a time
 

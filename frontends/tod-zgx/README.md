@@ -340,8 +340,8 @@ lifecycle transition.
 
 Activity is a collection, not a panel type (decided in `doc/redesign/undo-and-activity.md`): the
 shipped **Activity** collection lists the data root's Edit, Event and Session items, and the
-inspector's Activity section opens it filtered to the item. Not built there: reversing a
-direct edit, and undo-to-here.
+inspector's Activity section opens it filtered to the item. Activity is a record: ⌘Z is
+the way back (no reverse-from-Activity or undo-to-here, by decision).
 
 ## Links
 

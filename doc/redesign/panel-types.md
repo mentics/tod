@@ -21,7 +21,7 @@ Settings holds plain settings (a theme, a hover delay) and also the places where
 - **Lifecycle editor** — author and publish workflows ([Lifecycle workflows](lifecycles.md)).
 - **Locations** — where a node's files come from (this machine, a dev container, a cloud sandbox).
 
-**Open** — The complete list of Settings sections, and how a section is reached from the palette.
+**Settings sections** — the complete list is kept in [settings](settings.md). Every page and every section is a palette result: choosing it opens Settings in the focused slot and jumps to that page, scrolled to the section, with its first control focused.
 
 ## What is not a panel type
 

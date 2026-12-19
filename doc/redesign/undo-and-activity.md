@@ -63,7 +63,7 @@ What fits and what does not:
 | The user's undo stack (`CommandLog`) | No: it is the stack ⌘Z reaches (REQ-UNDO-01), 512 entries and a redo stack, kept in `tod.db` across restarts. Listing it in Activity needs the window's own steps persisted too |
 | ZGX layout, view and collection edits (the shell's own undo) | No: in-memory in the window, not in the data root. Needs persisting before any list can show it |
 
-**Open** — A direct edit cannot be reversed from Activity, nor can undo-to-here ("choose the third and return to that point") be offered, because that needs one persisted, ordered stack of undoable actions that includes layout, views and settings. Until that exists the Edit and Event rows are the record, and a conversation's changes are the reversible part. Also open: a row-level **Reverse** that forces past a conflict.
+**Decided** — Kept simple: Activity is a record, not a second undo. A row opens the item or setting it names; ⌘Z and ⇧⌘Z are the only way back, and there is no reverse-from-Activity or undo-to-here. A conversation's changes stay reversible from the conversation.
 
 **Decided, for now:** the inspector's Activity section links to this collection filtered to the item. **Show all** (or **A** in the inspector) opens the data root's **Activity** collection (id `activity`) with one more criterion, `Text contains <the item's id>` (an Edit's and an Event's id holds its item's), as an `<unsaved>` collection in the next slot, the way Create from selection opens a list. A data root without that collection says so and opens nothing. Revisit if this proves awkward.
 

@@ -89,7 +89,7 @@ Preview row display changes in the pane. The collection retains the same members
 
 **Acceptance** — In **Design work**, edit `Show Item type, Status, Lifecycle phase` to `Show Item type, Agent cost, Lifecycle phase` using the keyboard. A task shows its cost and phase in that order. A requirement with no cost keeps its place and the same column alignment. The focused item and marked count stay stable.
 
-**Open** — Check whether editing the field order inline is efficient with a long list. Revisit which row controls can come from item capabilities after the capability and tag model is settled.
+**Decided** — Field order is edited inline in the `Show` chip, as above; no separate editor.
 
 ## REQ-QUERY-01 · Compose and reuse a query
 
