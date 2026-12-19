@@ -7,7 +7,7 @@ Each takes its tasks from a [collection](collection-panel.md), chosen in its tit
 - **Resolve blockers:** the choice is saved with the view, per slot.
 - **Shepherd:** there is one Shepherd, so it has one source, kept with its state (`tod-cli shepherd source`), or "Every stalled task". `tod-agentd` reads the saved collection from `tod.db` and evaluates it as the app does (`tod_core::collection`).
 
-**Open** — They are panels of their own for now. Once collections and conversations can show the same things, they may become saved views of those.
+They are panels of their own. No view holding them is shipped: a user who wants a Resolve blockers or Shepherding view makes one, as any view.
 
 ## CON-SUPERVISE-01 · A task waits in one place
 

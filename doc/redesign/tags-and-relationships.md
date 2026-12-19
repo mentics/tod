@@ -18,7 +18,9 @@ Each automatic tag assignment shows its source. Imports and deterministic rules 
 
 **Acceptance** — Preview applying **Keyboard-first** to two components. Inspect the affected items and obligations, apply it, and navigate from the resulting constraint back to its source tag. Conflicting constraints are visible and can be resolved explicitly. Changes to a shared tag's effects show which existing items would be affected.
 
-**Open** — Whether existing work follows new versions of shared constraints automatically, and when a removed tag should leave an obligation in place on active work.
+**Decided: tag changes reach tagged items at once.** An item reads its tags' obligations live, by reference, so a change to a tag's description or obligations is what every item carrying it sees immediately, wherever the item runs (on this machine, in a dev container or a cloud sandbox: no place keeps its own copy). There is no "under" any more: a tag reaches an item only by being applied to it, never by where the item sits.
+
+A tagged task whose tag changed must check whether the change needs action. tod detects the change itself (the lifecycle baseline's tag digest) and, for a task past `planning`, runs one small, fast model call (Haiku at low effort, given only the tag's difference and the task's state) that answers: no action, re-verify these obligations, or send the task back to a named phase with a reason. The answer is recorded in the task's Activity; anything but "no action" is acted on as an agent send-back would be.
 
 ## REQ-RELATIONSHIP-01 · Define a relationship when linking items
 
@@ -28,7 +30,7 @@ Starter types can make common work easier. A type such as `Blocked by` can have 
 
 **Acceptance** — From **Query bar**, define `Shares interaction with` and link it to **Command palette**. Find the link from both endpoints and use it as a query criterion. Create a dependency with two targets and inspect why it blocks a transition. A later rename keeps existing links attached to the same type.
 
-**Open** — Whether the first release should support live query targets for rule-bearing relationships. An explicit selection is a workable default for dependency targets. If a link can follow a saved query, show that membership and rule results can change when the query returns new items.
+**Decided** — Relationship targets are a fixed selection for now; a link does not follow a saved query.
 
 ## Native frontend
 

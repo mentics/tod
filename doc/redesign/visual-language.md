@@ -2,7 +2,7 @@
 
 The rules the redesign's look and shared interactions follow. They are set in the [design mockup](mockup/README.md), which takes its values from Zeron (`frontends/tod-zgx/chat/ui/themes/zeron-{dark,light}.json`, `chat/ds/palette.luau`). Change a rule here first, then the mockup.
 
-**Open** — Zeron is assumed to be the direction. The navy constants in `frontends/tod-zgx/src/main.rs` are treated as placeholders.
+Zeron supplied the starting values; it is not an ongoing direction. tod's own tokens are the source from here on.
 
 ## CON-VISUAL-01 · Colour never carries information alone
 

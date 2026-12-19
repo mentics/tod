@@ -30,14 +30,9 @@ One record of actions drives undo, redo, and the activity trail. Everything is s
 - Not yet undoable: links (relationships have no captured inverse), settings pages, Files locations, workflow runs, notices. A tag added to an item without Tags is two steps (enable Tags, set the tags). Recorded, not undoable by design: answers to requests, a draft marked ready or sent back.
 - Not built: undo going to where the action happened, and the stack surviving a restart. The data stack lives in `tod-agentd`'s memory (50 entries, kept while the app is closed, lost when the daemon restarts); the window's steps are lost when it closes.
 
-**Open** — How far back the stack goes. The window's steps are per window and the data stack is shared by every window on the data root; whether that split is right.
+**Decided: depth and scopes.** Each stack keeps the last **512** actions. Each separate scope keeps its own steps, so an undo never reaches into a scope the user is not looking at: a window's layout steps are that window's, and the data stack is the data root's, shared by every window on it.
 
-**Open: conflicts.** Today an undo or redo whose inverse no longer applies fails and says why, leaving the data as it was, and a data change that is not the newest is refused, naming what came after. The options for doing better:
-
-1. **Undo past it.** Offer to undo everything after it too (the existing app's undo-through), listed first.
-2. **Ask per conflict.** Show what changed since (who, when, before and after) and offer: keep theirs (skip this undo), take mine (undo anyway, overwriting), or undo both.
-3. **Merge per field.** Undo only the fields nobody has changed since, and say which were kept.
-4. **Compensate.** Where a change cannot be reversed, offer a new action that restores the earlier state as a fresh change, recorded as such.
+**Decided: conflicts — ask per conflict.** When an undo or redo meets a change made since (its inverse no longer applies, or it is not the newest), tod shows what changed since (who, when, before and after) and offers, for that conflict: **keep theirs** (skip this undo), **take mine** (undo anyway, overwriting), or **undo both**. Nothing is overwritten without that choice.
 
 ## REQ-SAVE-01 · Save every action automatically
 
