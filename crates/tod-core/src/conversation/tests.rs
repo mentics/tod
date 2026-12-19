@@ -2824,3 +2824,21 @@ fn an_agents_change_is_an_activity_item_that_can_be_reversed_from_it() {
     let detail = fx.fleet.read(|conn| activity::detail(conn, &edit.id)).unwrap().unwrap();
     assert!(detail.actions.is_empty(), "nothing offers a second reversal");
 }
+
+#[test]
+fn a_secret_change_is_an_activity_item_with_no_value_and_no_reversal() {
+    use crate::collection::activity;
+    let fx = fixture();
+    fx.user(InterviewCommand::MachineSettings(tod_store::machine_settings::Op::RecordSecretChange {
+        field: "GitHub token for acme/*".into(),
+        change: "set".into(),
+        at: tod_store::outline::now_ms(),
+    }));
+    let items = fx.fleet.read(activity::items_of).unwrap();
+    let item = items.iter().find(|item| item.kind == activity::KIND_SETTING).expect("the change is an item");
+    assert_eq!(item.name.as_ref(), "Set secret: GitHub token for acme/*");
+    assert!(item.id.starts_with("secret:"));
+    let detail = fx.fleet.read(|conn| activity::detail(conn, &item.id)).unwrap().unwrap();
+    assert!(detail.actions.is_empty(), "a secret change cannot be undone");
+    assert!(detail.sections.iter().flat_map(|s| &s.lines).any(|l| l.label == "Value" && l.text == "Never recorded"));
+}

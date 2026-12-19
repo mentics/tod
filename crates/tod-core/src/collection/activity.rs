@@ -2,7 +2,7 @@
 //!
 //! What the data root recorded about what was done becomes items an ordinary
 //! collection query selects, so the same chips search, filter, sort and group
-//! it. Three kinds, all opt-in (`model::ACTIVITY_KINDS`):
+//! it. Four kinds, all opt-in (`model::ACTIVITY_KINDS`):
 //!
 //! - **Edit**: one row of `conversation_actions`, which records every outline
 //!   change with its before and after, an agent's (in a conversation) and a
@@ -12,6 +12,8 @@
 //!   check, a send-back, a note). Phase is the state the node was in.
 //! - **Session**: the conversation an edit belongs to, so **Nest by Part of**
 //!   groups a session's edits under it.
+//! - **Setting**: a secret set or removed in Settings (field only, never the
+//!   value; `tod_store::machine_settings::secret_changes`).
 //!
 //! The item's id carries its node (`edit:<node>:<action>`), so **Text
 //! contains** a node's id selects that item's activity. Only the newest
@@ -35,6 +37,8 @@ use crate::self_improvement::detail::{Action, Detail, Line, Link, Section, when}
 pub const KIND_EDIT: &str = "Edit";
 pub const KIND_EVENT: &str = "Event";
 pub const KIND_SESSION: &str = "Session";
+/// A secret changed in Settings: which field, set or removed, never the value.
+pub const KIND_SETTING: &str = "Setting";
 
 /// The newest this many of each source are listed.
 pub const LIMIT: usize = 1000;
@@ -45,6 +49,7 @@ pub enum Id {
     Edit { node: Option<Uuid>, action: i64 },
     Event { node: Uuid, entry: Uuid },
     Session(Uuid),
+    Secret(i64),
 }
 
 pub fn edit_id(node: Option<Uuid>, action: i64) -> String {
@@ -56,6 +61,7 @@ pub fn parse(id: &str) -> Option<Id> {
     match (parts.next()?, parts.next()?, parts.next()) {
         ("edit", node, Some(action)) => Some(Id::Edit { node: Uuid::parse_str(node).ok(), action: action.parse().ok()? }),
         ("event", node, Some(entry)) => Some(Id::Event { node: Uuid::parse_str(node).ok()?, entry: Uuid::parse_str(entry).ok()? }),
+        ("secret", change, None) => Some(Id::Secret(change.parse().ok()?)),
         ("session", session, None) => Some(Id::Session(Uuid::parse_str(session).ok()?)),
         _ => None,
     }
@@ -213,6 +219,21 @@ pub fn items_of(conn: &Connection) -> Result<Vec<Item>> {
             at: millis(at),
         });
     }
+    for change in tod_store::machine_settings::secret_changes(conn, LIMIT)? {
+        out.push(Item {
+            id: format!("secret:{}", change.id).into(),
+            name: secret_change_name(&change).into(),
+            kind: KIND_SETTING,
+            status: "",
+            phase: "".into(),
+            tags: Arc::from(["User".to_string(), "Secret".to_string()]),
+            cost: None,
+            unpriced: 0,
+            parent: None,
+            detail: None,
+            at: millis(change.at),
+        });
+    }
     for session in sessions {
         let found: Option<(Option<String>, i64)> = conn
             .query_row(
@@ -241,6 +262,12 @@ pub fn items_of(conn: &Connection) -> Result<Vec<Item>> {
         });
     }
     Ok(out)
+}
+
+/// "Set GitHub token for acme/*" or "Removed Linear": the field, never the value.
+pub fn secret_change_name(change: &tod_store::machine_settings::SecretChange) -> String {
+    let verb = if change.change == "set" { "Set" } else { "Removed" };
+    format!("{verb} secret: {}", change.field)
 }
 
 fn state_line(label: &str, snapshot: Option<&EntitySnapshot>) -> Line {
@@ -327,6 +354,17 @@ pub fn detail(conn: &Connection, id: &str) -> Result<Option<Detail>> {
             }
             Detail { sections, actions: Vec::new() }
         }
+        Id::Secret(id) => {
+            let change = tod_store::machine_settings::secret_change(conn, id)?.with_context(|| format!("secret change {id} is no longer recorded"))?;
+            let lines = vec![
+                line("Who", "User".to_string()),
+                line("When", when(millis(change.at))),
+                line("What", secret_change_name(&change)),
+                line("Value", "Never recorded".to_string()),
+            ];
+            let why = line("Why not", "A secret is never read back, so a change to one cannot be undone. Set it again, or remove it.".to_string());
+            Detail { sections: vec![Section { heading: "Secret".into(), lines }, Section { heading: "Reversal".into(), lines: vec![why] }], actions: Vec::new() }
+        }
         Id::Session(session) => {
             let lines = vec![line("Session", session.to_string())];
             Detail { sections: vec![Section { heading: "Session".into(), lines }], actions: Vec::new() }
@@ -343,6 +381,7 @@ mod tests {
         let node = Uuid::new_v4();
         assert_eq!(parse(&edit_id(Some(node), 7)), Some(Id::Edit { node: Some(node), action: 7 }));
         assert_eq!(parse(&edit_id(None, 3)), Some(Id::Edit { node: None, action: 3 }));
+        assert_eq!(parse("secret:12"), Some(Id::Secret(12)));
         assert_eq!(parse("lesson:x"), None);
     }
 }

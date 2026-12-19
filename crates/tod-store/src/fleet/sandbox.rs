@@ -126,6 +126,12 @@ impl Sandboxes {
         self.config.services()
     }
 
+    /// Replaces the declared services and saves; nothing changes if one is invalid.
+    pub fn replace_services(&mut self, services: Vec<tod_sandbox::service::Service>) -> Result<()> {
+        self.config.set_services(services)?;
+        self.save()
+    }
+
     /// Declares `service` (replacing the one of its name) and saves.
     pub fn set_service(&mut self, service: tod_sandbox::service::Service) -> Result<()> {
         self.config.upsert_service(service)?;

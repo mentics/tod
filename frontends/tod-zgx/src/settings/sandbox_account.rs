@@ -3,7 +3,7 @@
 
 use super::model::{Doc, Field, Item, Kind, ListSpec, Section, decode_rows, encode_rows};
 use std::path::Path;
-use tod_store::fleet::sandbox::{account_settings, command_redirects, set_account_settings, set_command_redirects};
+use tod_store::fleet::sandbox::{AuthMode, account_settings, command_redirects, set_account_settings, set_command_redirects, set_sign_in, sign_in_mode};
 
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct Account {
@@ -11,16 +11,22 @@ pub struct Account {
     pub image: String,
     /// `COMMAND=PATH` entries joined by `; `, as the store keeps them.
     pub redirects: String,
+    /// How this computer signs in to the workspace (`sandboxes.toml`'s `auth`).
+    pub auth: AuthMode,
 }
 
 impl Doc for Account {
     fn load(root: &Path, _store: &super::model::Store) -> Result<Self, String> {
         let (workspace, image) = account_settings(root);
-        Ok(Account { workspace, image, redirects: command_redirects(root) })
+        Ok(Account { workspace, image, redirects: command_redirects(root), auth: sign_in_mode(root) })
     }
 
     fn save(&self, root: &Path, _store: &super::model::Store) -> Result<(), String> {
         set_account_settings(root, &self.workspace, &self.image).map_err(|error| format!("{error:#}"))?;
+        // Changing how to sign in forgets the cached sign-in, so only a real change writes it.
+        if self.auth != sign_in_mode(root) {
+            set_sign_in(root, self.auth, None).map_err(|error| format!("{error:#}"))?;
+        }
         set_command_redirects(root, &self.redirects).map(|_| ()).map_err(|error| format!("{error:#}"))
     }
 }
@@ -52,6 +58,26 @@ pub static SECTIONS: &[Section<Account>] = &[
             read: |a| a.workspace.clone(),
             write: |a, v| {
                 a.workspace = v.trim().to_string();
+                Ok(())
+            },
+        },
+        Item {
+            id: "blaxel_sign_in",
+            name: "Sign in with",
+            hint: "How this computer signs in to the workspace: your Blaxel CLI session, or an API key (below).",
+            kind: Kind::Segmented(&[("bl", "Blaxel CLI"), ("api-key", "API key")]),
+            needs: Some((|a| !a.workspace.is_empty(), "Set a workspace first")),
+            read: |a| match a.auth {
+                AuthMode::Bl => "bl",
+                AuthMode::ApiKey => "api-key",
+            }
+            .to_string(),
+            write: |a, v| {
+                a.auth = match v {
+                    "bl" => AuthMode::Bl,
+                    "api-key" => AuthMode::ApiKey,
+                    other => return Err(format!("{other:?} is not a way to sign in.")),
+                };
                 Ok(())
             },
         }],

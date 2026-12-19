@@ -89,6 +89,14 @@ pub const CREATE_TABLES: &str = "
         node        BLOB PRIMARY KEY NOT NULL,
         at          INTEGER NOT NULL
     );
+    -- A secret changed in Settings (`doc/redesign/settings.md`): which field and
+    -- whether it was set or removed, for Activity. Never the value.
+    CREATE TABLE IF NOT EXISTS secret_changes (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        field   TEXT NOT NULL,
+        change  TEXT NOT NULL CHECK (change IN ('set', 'removed')),
+        at      INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS machine_settings_imported (
         name        TEXT PRIMARY KEY NOT NULL,
         at          INTEGER NOT NULL
@@ -234,6 +242,37 @@ pub enum Op {
     ReadNotices { keys: Vec<String>, all: bool, at: i64 },
     /// Mute a task (every kind) or turn it back on.
     Mute { node: Uuid, muted: bool, at: i64 },
+    /// A secret was set (added or replaced) or removed in Settings. `field`
+    /// names it ("GitHub token for acme/*"); the value is never recorded.
+    RecordSecretChange { field: String, change: String, at: i64 },
+}
+
+/// One recorded secret change, for Activity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretChange {
+    pub id: i64,
+    pub field: String,
+    /// `set` or `removed`.
+    pub change: String,
+    pub at: i64,
+}
+
+/// The newest `limit` secret changes, newest first.
+pub fn secret_changes(conn: &Connection, limit: usize) -> Result<Vec<SecretChange>> {
+    let mut stmt = conn.prepare("SELECT id, field, change, at FROM secret_changes ORDER BY at DESC, id DESC LIMIT ?1")?;
+    let rows = stmt.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |r| {
+        Ok(SecretChange { id: r.get(0)?, field: r.get(1)?, change: r.get(2)?, at: r.get(3)? })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// One secret change by id.
+pub fn secret_change(conn: &Connection, id: i64) -> Result<Option<SecretChange>> {
+    Ok(conn
+        .query_row("SELECT id, field, change, at FROM secret_changes WHERE id = ?1", [id], |r| {
+            Ok(SecretChange { id: r.get(0)?, field: r.get(1)?, change: r.get(2)?, at: r.get(3)? })
+        })
+        .optional()?)
 }
 
 /// A notice to add.
@@ -505,6 +544,11 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                 conn.execute("DELETE FROM notification_muted WHERE node = ?1", [uuid_to_blob(*node)])?;
             }
         }
+        Op::RecordSecretChange { field, change, at } => {
+            ensure!(!field.trim().is_empty(), "a secret change names its field");
+            ensure!(change == "set" || change == "removed", "{change} is not a secret change");
+            conn.execute("INSERT INTO secret_changes (field, change, at) VALUES (?1, ?2, ?3)", params![field.trim(), change, at])?;
+        }
         Op::RecordDelivered { .. } | Op::AddNotices { .. } | Op::NoticesDelivered { .. } | Op::SettleNotices { .. } | Op::SetMatters { .. } => {
             unreachable!("handled above")
         }
@@ -600,6 +644,20 @@ mod tests {
         let agent = format!("conversation:{}", Uuid::new_v4());
         assert!(run_op(&conn, &agent, &Op::Mute { node, muted: true, at: 3 }).is_err(), "muting is the user's");
         assert!(run_op(&conn, &agent, &Op::ReadNotices { keys: vec![], all: true, at: 3 }).is_err());
+    }
+
+    #[test]
+    fn a_secret_change_is_recorded_without_a_value() {
+        let conn = conn();
+        run_op(&conn, "user", &Op::RecordSecretChange { field: "GitHub token for acme/*".into(), change: "set".into(), at: 1 }).unwrap();
+        run_op(&conn, "user", &Op::RecordSecretChange { field: "Linear".into(), change: "removed".into(), at: 2 }).unwrap();
+        let all = secret_changes(&conn, 10).unwrap();
+        assert_eq!(all.iter().map(|c| (c.field.as_str(), c.change.as_str())).collect::<Vec<_>>(), [("Linear", "removed"), ("GitHub token for acme/*", "set")]);
+        assert_eq!(secret_change(&conn, all[0].id).unwrap().unwrap(), all[0]);
+        assert!(run_op(&conn, "user", &Op::RecordSecretChange { field: "x".into(), change: "read".into(), at: 3 }).is_err());
+        assert!(run_op(&conn, "user", &Op::RecordSecretChange { field: " ".into(), change: "set".into(), at: 3 }).is_err());
+        let agent = format!("conversation:{}", Uuid::new_v4());
+        assert!(run_op(&conn, &agent, &Op::RecordSecretChange { field: "x".into(), change: "set".into(), at: 3 }).is_err());
     }
 
     #[test]

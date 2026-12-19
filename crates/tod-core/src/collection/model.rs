@@ -78,7 +78,7 @@ pub fn when_text(at: i64) -> String {
 /// The kinds of the Activity entries (`activity`). They are opt-in: a
 /// collection lists them only when one of its Item type criteria names one,
 /// so the thousands of entries never crowd "All items" or a task query.
-pub const ACTIVITY_KINDS: [&str; 3] = ["Edit", "Event", "Session"];
+pub const ACTIVITY_KINDS: [&str; 4] = ["Edit", "Event", "Session", "Setting"];
 
 /// What a lifecycle phase is called wherever it is shown: a row's Phase
 /// column, the inspector, the lifecycle panel. The raw id (`pr_draft`) is
