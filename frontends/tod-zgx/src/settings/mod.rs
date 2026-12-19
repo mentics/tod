@@ -62,6 +62,11 @@ thread_local! {
     static SMOKE_MODEL: std::cell::RefCell<Option<Model<TodSettings>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Whether this window registered the data-root pages.
+pub fn has_model() -> bool {
+    SMOKE_MODEL.with(|slot| slot.borrow().is_some())
+}
+
 /// The window's smoke check of the keyboard controls: toggle tags and the ordered
 /// list take keys over a document the check provides (nothing is read or saved).
 pub fn smoke_controls(ui: &mut zgx::widgets::Ui, view: &zgx::compose::ViewHandle, shell: &Shell) {

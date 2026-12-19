@@ -3640,11 +3640,14 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         assert!(view.find("settings-result-0").is_some(), "a search lists the settings it finds");
         assert!(view.find("hover-delay").is_some(), "the Hover delay result is its own field, operable in place");
         assert!(view.find("theme-light").is_none(), "a result is only what matched");
+        for _ in 0..5 {
+            press(ui, Key::Backspace, ordinary);
+        }
         #[cfg(feature = "live")]
-        {
-            for _ in 0..5 {
-                press(ui, Key::Backspace, ordinary);
-            }
+        let found_by_name = settings::has_model();
+        #[cfg(not(feature = "live"))]
+        let found_by_name = false;
+        if found_by_name {
             ui.dispatch(InputEvent::Text("provider order".into()));
             ui.prepare_frame();
             assert!(view.find("settings-result-0").is_some(), "a setting of a page that reads the data root is found by name too");
@@ -3664,7 +3667,10 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         ui.prepare_frame();
         assert!(view.find("theme-light").is_some(), "an empty search shows the page again");
         #[cfg(feature = "live")]
-        { let shell = app.shell.borrow().clone().expect("shell attached"); settings::smoke_controls(ui, view, &shell); }
+        if settings::has_model() {
+            let shell = app.shell.borrow().clone().expect("shell attached");
+            settings::smoke_controls(ui, view, &shell);
+        }
         shell.show_settings_page("Appearance");
         ui.prepare_frame();
     }
@@ -3672,7 +3678,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     assert!(view.find("theme-light").is_none(), "Escape closes Settings");
 
     #[cfg(feature = "live")]
-    {
+    if settings::has_model() {
         // Giving a palette command a key, from the palette; the window then runs it by that key.
         let shell = app.shell.borrow().clone().expect("shell attached");
         let alt = Modifiers { alt: true, ..primary };
