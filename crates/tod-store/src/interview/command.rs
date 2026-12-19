@@ -340,6 +340,9 @@ pub enum InterviewCommand {
     WorkflowProposals(crate::workflow_proposals::Op),
     /// A write of relationship types, links and tag effects (`crate::relationships`).
     Relationships(crate::relationships::Op),
+    /// A write of what a task implements of a product definition
+    /// (`crate::implements`, REQ-PRODUCT-02).
+    Implements(crate::implements::Op),
     /// Turn every ancestor that passed obligations down into a tag and apply
     /// it where they reached (`crate::tag_migration`). Planned again here, so
     /// what is applied is what the database holds at that moment.
@@ -1163,6 +1166,7 @@ pub fn execute(
         InterviewCommand::MachineSettings(op) => crate::machine_settings::run_op(conn, actor, op),
         InterviewCommand::WorkflowProposals(op) => crate::workflow_proposals::run_op(conn, actor, op),
         InterviewCommand::Relationships(op) => crate::relationships::run_op(conn, actor, op),
+        InterviewCommand::Implements(op) => crate::implements::run_op(conn, actor, op),
         InterviewCommand::TagsFromAncestors { at } => {
             if actor != ACTOR_USER {
                 anyhow::bail!("only the user turns ancestors into tags (`tod-cli tags from-ancestors --apply`)");

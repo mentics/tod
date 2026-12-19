@@ -180,10 +180,10 @@ fn pass(detail: impl Into<String>) -> DerivedOutcome {
 }
 
 /// A node leaves `proposed` only with something concrete to do: at least one
-/// requirement of its own.
+/// requirement of its own (or one it chose to implement from a product
+/// definition, `tod_store::implements`).
 pub(crate) fn has_requirements_outcome(conn: &Connection, node_id: Uuid) -> Result<DerivedOutcome> {
-    let count = ObligationRepo::new(conn)
-        .list_for_node(node_id)?
+    let count = tod_store::implements::owed_obligations(conn, node_id)?
         .iter()
         .filter(|o| o.kind == KIND_REQUIREMENT)
         .count();
@@ -298,8 +298,7 @@ pub(crate) fn implementation_setup_outcome(conn: &Connection, node_id: Uuid) -> 
 /// acts in `design` is carried out by design obligations and one that acts in
 /// `verifying` only needs checking (`NodeObligation::needs_plan_step`).
 pub(crate) fn requirements_traceable_outcome(conn: &Connection, node_id: Uuid) -> Result<DerivedOutcome> {
-    let requirements: Vec<_> = ObligationRepo::new(conn)
-        .list_for_node(node_id)?
+    let requirements: Vec<_> = tod_store::implements::owed_obligations(conn, node_id)?
         .into_iter()
         .filter(|o| o.kind == KIND_REQUIREMENT && o.needs_plan_step())
         .collect();

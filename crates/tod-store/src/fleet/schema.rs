@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 164;
+pub const CURRENT_USER_VERSION: i32 = 165;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1329,6 +1329,16 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         crate::incoming::widen_via(conn)?;
         conn.pragma_update(None, "user_version", 164)?;
     }
+    if version < 165 {
+        // Obligation revisions, the revision each verdict checked, and the
+        // obligations a task chose to implement (`crate::implements`,
+        // REQ-PRODUCT-02). Synced like the obligations; the rows already
+        // there are logged so the other copies receive them, except the
+        // revisions every copy writes itself.
+        crate::implements::migrate_165(conn)?;
+        crate::sync::install(conn)?;
+        conn.pragma_update(None, "user_version", 165)?;
+    }
     // Other branches (the task panel) numbered their own steps 66–67 at the
     // same time as 66–70 above, so a store may be past a version without
     // having these. Every one is idempotent: make sure of them all.
@@ -1404,6 +1414,8 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     // since v161, links journaled (`crate::relationships`). Idempotent, so a
     // store that skipped 161 for a branch's own has them.
     crate::relationships::ensure(conn)?;
+    // Revisions and chosen obligations: idempotent (`crate::implements`).
+    crate::implements::ensure(conn)?;
     // Where lessons were captured, analyses and watched metrics: machine-local,
     // no schema version, not journaled (`crate::improvement_local`).
     conn.execute_batch(crate::improvement_local::CREATE_TABLES)?;

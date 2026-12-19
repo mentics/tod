@@ -78,6 +78,7 @@ pub mod improvement_cases;
 pub mod replay_guard;
 pub mod natural_ids;
 pub mod relationships;
+pub mod implements;
 pub mod tag_migration;
 pub mod machine_settings;
 pub mod saved_views;

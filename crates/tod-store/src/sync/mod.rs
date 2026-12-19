@@ -179,6 +179,9 @@ pub const SYNCED_TABLES: &[&str] = &[
     "item_links",
     // Tag definitions (v164).
     "tags",
+    // Obligation revisions and the obligations a task chose (v165).
+    "obligation_revisions",
+    "node_chosen_obligations",
 ];
 
 /// The HTTP header a client names itself by to the orchestrator
