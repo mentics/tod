@@ -322,6 +322,15 @@ impl FleetStore {
             self.mirror_history(remote)?;
             return Ok(label);
         }
+        let newest = self.command_log.lock().expect("command log mutex").entries().last().map(|e| e.id);
+        if let Some(id) = newest
+            && let Some(effects) = self.external_effects_of(id)?
+        {
+            return Err(FleetWriterError::Write(anyhow::anyhow!(
+                "That undo cannot reverse what the run already did outside tod. {}. Undo it from a window that can ask.",
+                effects.join(". ")
+            )));
+        }
         let entry = self
             .command_log
             .lock()
@@ -432,6 +441,13 @@ impl FleetStore {
             }
             log.order_conflict(entry_id, back)
         };
+        // An undo of a workflow run that already did something outside the
+        // database says so and asks before restoring its rows.
+        if back && resolution.is_none() && conflict.is_none() && let Some(effects) = self.external_effects_of(entry_id)? {
+            let log = self.command_log.lock().expect("command log mutex");
+            let entry = log.entry(entry_id).ok_or_else(gone)?;
+            return Ok(StepOutcome::Conflict(log.external_conflict(entry, &effects)));
+        }
         match (conflict, resolution) {
             (Some(conflict), None) => Ok(StepOutcome::Conflict(conflict)),
             (_, Some(Resolution::KeepTheirs)) => {
@@ -442,7 +458,7 @@ impl FleetStore {
                     log.take_undone(entry_id).map(|(_, u)| u.entry.label)
                 };
                 let label = label.ok_or_else(gone)?;
-                Ok(StepOutcome::Done(format!("Kept the later change; skipped \"{label}\"")))
+                Ok(StepOutcome::Done(format!("Skipped \"{label}\"; what is there now stays")))
             }
             (conflict, Some(Resolution::Both)) if conflict.is_some() => {
                 let mut labels = Vec::new();
@@ -491,6 +507,22 @@ impl FleetStore {
                 }
             }
         }
+    }
+
+    /// What the workflow run an undo entry restores already did outside the
+    /// database (`workflow_run::external_effects`); `None` for any other
+    /// entry, or a run that did nothing outside.
+    fn external_effects_of(&self, entry_id: uuid::Uuid) -> Result<Option<Vec<String>>, FleetWriterError> {
+        let run = {
+            let log = self.command_log.lock().expect("command log mutex");
+            match log.entry(entry_id).and_then(|e| e.place()) {
+                Some(target) if target.kind == "workflow_run" => target.id,
+                _ => return Ok(None),
+            }
+        };
+        let run: uuid::Uuid = run.parse().map_err(|e| FleetWriterError::Write(anyhow::anyhow!("a workflow undo names the run {run:?}: {e}")))?;
+        let effects = self.read(|conn| crate::workflow_run::external_effects(conn, run)).map_err(FleetWriterError::Write)?;
+        Ok((!effects.is_empty()).then_some(effects))
     }
 
     /// Put a change the user made on the undo stack with the inverse the

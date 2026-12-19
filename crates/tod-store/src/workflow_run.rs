@@ -452,6 +452,29 @@ pub fn user_mutation(mutation: &Mutation) -> Option<(&'static str, String)> {
     }
 }
 
+/// What `run` already did outside the database, in plain words: one line for
+/// each action it handed to an agent (the agent may have pushed a branch,
+/// posted a comment or run a command with effects). Restoring the run's rows
+/// puts the run back and reverses none of it. Empty when nothing left tod.
+pub fn external_effects(conn: &Connection, run: Uuid) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT number, workflow_node, started_at FROM workflow_visits
+         WHERE run_id = ?1 AND dispatch IS NOT NULL ORDER BY number",
+    )?;
+    let rows = stmt
+        .query_map(params![uuid_to_blob(run)], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .map(|(number, node, at)| {
+            format!(
+                "Step \"{node}\" (visit {number}) was handed to an agent at {}; anything it pushed, posted or ran stays done",
+                crate::outline::uuid_blob::ms_to_datetime(at).format("%Y-%m-%d %H:%M UTC")
+            )
+        })
+        .collect())
+}
+
 fn active(conn: &Connection, run: Uuid, visit: u64) -> Result<RunRow> {
     let run = get(conn, run)?.context("Workflow run no longer exists.")?;
     ensure!(!run.status.is_terminal(), "Workflow run has ended.");

@@ -225,15 +225,43 @@ const MUTE_TABLES: &[&str] = &["notification_muted"];
 const PLACE_TABLES: &[&str] = &["files_places", "node_files"];
 const WORKFLOW_TABLES: &[&str] = &["workflow_runs", "workflow_visits", "workflow_traces"];
 
+/// Where a relationship change happened. A link goes to the item it is from,
+/// at its links (`links`), with the other end recorded. A removal knows only
+/// the link's id here: [`entry`] reads its endpoints from the row it removed.
+fn relationship_target(op: &crate::relationships::Op) -> Option<Target> {
+    use crate::relationships::Op;
+    match op {
+        Op::Link { from, to, .. } => Some(Target {
+            also: Some(to.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",")),
+            ..Target::new("links", &from.to_string())
+        }),
+        other => Some(Target::new("link", &crate::relationships::op_subject(other))),
+    }
+}
+
+/// The endpoints of the link `id`, as `before` had it.
+fn link_ends(before: &Snapshot, id: &str) -> Option<(String, String)> {
+    use crate::outline::uuid_blob::blob_to_uuid;
+    let (_, rows) = before.tables.get("item_links")?;
+    let wanted = id.parse::<uuid::Uuid>().ok()?;
+    rows.iter().find_map(|(_, row)| {
+        let blob = |name: &str| match row.get(name) {
+            Some(Cell::Blob(bytes)) => blob_to_uuid(bytes).ok(),
+            _ => None,
+        };
+        (blob("id")? == wanted).then(|| Some((blob("from_node")?.to_string(), blob("to_node")?.to_string()))).flatten()
+    })
+}
+
 /// The user's writes through the interview path that are undone by rows.
 pub fn tracked_command(command: &InterviewCommand) -> Option<Tracked> {
     use crate::machine_settings::Op as Settings;
-    let target = |kind: &str, id: &str| Some(Target { kind: kind.to_string(), id: id.to_string() });
+    let target = |kind: &str, id: &str| Some(Target::new(kind, id));
     match command {
         InterviewCommand::Relationships(op) => Some(Tracked {
             tables: RELATIONSHIP_TABLES,
             label: crate::relationships::describe_op(op),
-            target: target("link", &crate::relationships::op_subject(op)),
+            target: relationship_target(op),
         }),
         InterviewCommand::MachineSettings(op) => match op {
             Settings::PutNotifications { .. } => Some(Tracked { tables: SETTINGS_TABLES, label: "Changed notification settings".into(), target: target("setting", "Notifications") }),
@@ -245,7 +273,7 @@ pub fn tracked_command(command: &InterviewCommand) -> Option<Tracked> {
         },
         InterviewCommand::WorkflowRun { mutation } => {
             let (label, run) = crate::workflow_run::user_mutation(mutation)?;
-            Some(Tracked { tables: WORKFLOW_TABLES, label: label.into(), target: Some(Target { kind: "workflow_run".into(), id: run }) })
+            Some(Tracked { tables: WORKFLOW_TABLES, label: label.into(), target: Some(Target::new("workflow_run", &run)) })
         }
         _ => None,
     }
@@ -257,12 +285,12 @@ pub fn tracked_mutation(mutation: &FleetMutation) -> Option<Tracked> {
         FleetMutation::SaveFilesPlace { place } => Some(Tracked {
             tables: PLACE_TABLES,
             label: format!("Saved the location {}", place.name),
-            target: Some(Target { kind: "location".into(), id: place.id.clone() }),
+            target: Some(Target::new("location", &place.id)),
         }),
         FleetMutation::DeleteFilesPlace { id } => Some(Tracked {
             tables: PLACE_TABLES,
             label: "Deleted a location".into(),
-            target: Some(Target { kind: "location".into(), id: id.clone() }),
+            target: Some(Target::new("location", id)),
         }),
         _ => None,
     }
@@ -275,7 +303,14 @@ pub fn entry(tracked: Tracked, before: &Snapshot, after: &Snapshot) -> Option<Co
     if inverses.is_empty() {
         return None;
     }
-    Some(CommandEntry::new(&tracked.label, inverses, tracked.target))
+    let mut target = tracked.target;
+    // A link removal: undo goes to the item the link was from, at its links.
+    if let Some(t) = target.as_mut().filter(|t| t.kind == "link")
+        && let Some((from, to)) = link_ends(before, &t.id)
+    {
+        *t = Target { also: Some(to), ..Target::new("links", &from) };
+    }
+    Some(CommandEntry::new(&tracked.label, inverses, target))
 }
 
 #[cfg(test)]

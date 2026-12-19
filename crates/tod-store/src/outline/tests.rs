@@ -3661,11 +3661,115 @@ fn a_link_is_undone_and_redone_by_the_rows_it_changed() {
     store.interview(ACTOR_USER, InterviewCommand::Relationships(Op::Link { type_id: ty, from: a, to: vec![b], at: 1 })).unwrap();
     assert_eq!(link_count(&store), before + 1);
     let entry = store.command_log().lock().unwrap().entries().last().cloned().unwrap();
-    assert_eq!(entry.place().map(|t| (t.kind, t.id)), Some(("link".to_string(), a.to_string())));
+    assert_eq!(entry.place().map(|t| (t.kind, t.id)), Some(("links".to_string(), a.to_string())));
     store.undo_last().unwrap().expect("undone");
     assert_eq!(link_count(&store), before);
     store.redo_last().unwrap().expect("redone");
     assert_eq!(link_count(&store), before + 1);
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn undoing_a_link_removal_goes_to_the_item_it_was_from_with_both_ends_recorded() {
+    use crate::interview::{ACTOR_USER, InterviewCommand};
+    use crate::relationships::Op;
+    let (store, root, list_id) = setup_store_with_list();
+    let a = create_node_in(&store, list_id, None, "A");
+    let b = create_node_in(&store, list_id, None, "B");
+    let ty = store.read(|conn| Ok(crate::relationships::types(conn)?.into_iter().next().map(|t| t.id))).unwrap().unwrap();
+    store.interview(ACTOR_USER, InterviewCommand::Relationships(Op::Link { type_id: ty, from: a, to: vec![b], at: 1 })).unwrap();
+    let made = store.command_log().lock().unwrap().entries().last().unwrap().place().unwrap();
+    assert_eq!((made.kind.as_str(), made.id.as_str(), made.also.as_deref()), ("links", a.to_string().as_str(), Some(b.to_string().as_str())));
+    let link = store.read(|conn| crate::relationships::links(conn)).unwrap().into_iter().find(|l| l.from == a && l.to == b).unwrap();
+    store.interview(ACTOR_USER, InterviewCommand::Relationships(Op::Unlink { id: link.id })).unwrap();
+    let removed = store.command_log().lock().unwrap().entries().last().unwrap().place().unwrap();
+    assert_eq!(
+        (removed.kind.as_str(), removed.id.as_str(), removed.also.as_deref()),
+        ("links", a.to_string().as_str(), Some(b.to_string().as_str())),
+        "the entry names the link's endpoints, not the link's own id"
+    );
+    store.undo_last().unwrap().expect("undone");
+    assert!(store.read(|conn| crate::relationships::links(conn)).unwrap().iter().any(|l| l.from == a && l.to == b));
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A workflow run with one visit, whose action was handed to an agent when
+/// `dispatched`; the rows are written straight into the database.
+fn workflow_run_rows(store: &FleetStore, dispatched: bool) -> (Uuid, crate::fleet::command_log::CommandEntry) {
+    use crate::fleet::row_undo::{Cell, Row};
+    let run = Uuid::new_v4();
+    let conn = rusqlite::Connection::open(store.paths().db()).unwrap();
+    let blob = |id: Uuid| crate::outline::uuid_blob::uuid_to_blob(id);
+    let node = Uuid::new_v4();
+    // The run's task and workflow revision are not what is tested: only its rows.
+    conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+    conn.execute(
+        "INSERT INTO workflow_runs (id, node_id, workflow_id, revision, workflow_node, visit, generation, max_visits, status, started_at, updated_at)
+         VALUES (?1, ?2, 'w', 1, 'implement', 1, 0, 5, 'active', 1, 1)",
+        rusqlite::params![blob(run), blob(node)],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workflow_visits (run_id, node_id, number, workflow_node, dispatch, started_at)
+         VALUES (?1, ?2, 1, 'implement', ?3, 1)",
+        rusqlite::params![blob(run), blob(node), dispatched.then_some("{}")],
+    )
+    .unwrap();
+    let key: Row = [("id".to_string(), Cell::Blob(blob(run)))].into_iter().collect();
+    let entry = crate::fleet::command_log::CommandEntry::new(
+        "Started a workflow run",
+        vec![crate::fleet::writer::FleetMutation::RestoreRows { table: "workflow_runs".into(), put: vec![], remove: vec![key] }],
+        Some(crate::fleet::command_log::Target::new("workflow_run", &run.to_string())),
+    );
+    (run, entry)
+}
+
+fn run_exists(store: &FleetStore, run: Uuid) -> bool {
+    let conn = rusqlite::Connection::open(store.paths().db()).unwrap();
+    conn.query_row("SELECT COUNT(*) FROM workflow_runs WHERE id = ?1", [crate::outline::uuid_blob::uuid_to_blob(run)], |r| r.get::<_, i64>(0)).unwrap() > 0
+}
+
+#[test]
+fn undoing_a_workflow_run_that_acted_outside_the_database_says_so_and_asks_first() {
+    use crate::fleet::command_log::{ConflictKind, Resolution, StepOutcome};
+    let (store, root, _) = setup_store_with_list();
+    let (run, entry) = workflow_run_rows(&store, true);
+    let id = entry.id;
+    store.record_undo(entry).unwrap();
+
+    let StepOutcome::Conflict(conflict) = store.step_entry(id, true, None).unwrap() else { panic!("asked") };
+    assert_eq!(conflict.kind, ConflictKind::External);
+    assert!(conflict.reason.contains("implement") && conflict.reason.contains("cannot reverse"), "{}", conflict.reason);
+    assert_eq!(conflict.choices, vec![Resolution::KeepTheirs, Resolution::TakeMine]);
+    assert!(run_exists(&store, run), "asking changed nothing");
+    // The quick undo with no way to ask refuses rather than restore silently.
+    assert!(store.undo_last().is_err() && run_exists(&store, run));
+
+    // Leaving it as it is skips the undo.
+    let StepOutcome::Done(_) = store.step_entry(id, true, Some(Resolution::KeepTheirs)).unwrap() else { panic!("done") };
+    assert!(run_exists(&store, run));
+
+    // Restoring the rows anyway does exactly that.
+    let (run, entry) = workflow_run_rows(&store, true);
+    let id = entry.id;
+    store.record_undo(entry).unwrap();
+    let StepOutcome::Done(_) = store.step_entry(id, true, Some(Resolution::TakeMine)).unwrap() else { panic!("done") };
+    assert!(!run_exists(&store, run));
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn undoing_a_workflow_run_that_did_nothing_outside_the_database_just_restores() {
+    use crate::fleet::command_log::StepOutcome;
+    let (store, root, _) = setup_store_with_list();
+    let (run, entry) = workflow_run_rows(&store, false);
+    let id = entry.id;
+    store.record_undo(entry).unwrap();
+    let StepOutcome::Done(_) = store.step_entry(id, true, None).unwrap() else { panic!("no question") };
+    assert!(!run_exists(&store, run));
     drop(store);
     let _ = fs::remove_dir_all(root);
 }

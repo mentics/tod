@@ -330,7 +330,7 @@ pub fn record_file_change(
     let entry = tod_store::fleet::command_log::CommandEntry::new(
         &format!("Changed {item} · {page}"),
         inverses,
-        Some(tod_store::fleet::command_log::Target { kind: "setting".into(), id: page.to_string() }),
+        Some(tod_store::fleet::command_log::Target::new("setting", &page.to_string())),
     );
     access.run(|fleet, _| fleet.record_undo(entry.clone()).map_err(|error| format!("The change was saved but could not be put on the undo stack. {error:#}")))
 }

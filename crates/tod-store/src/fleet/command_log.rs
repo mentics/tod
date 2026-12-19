@@ -32,12 +32,23 @@ pub const CREATE_TABLES: &str = "
 ";
 
 /// Where a change happened, so undoing it can go there: the kind of place
-/// (`node`, `link`, `setting`, `notices`, `location`, `workflow_run`) and its
+/// (`node`, `links`, `setting`, `notices`, `location`, `workflow_run`) and its
 /// id (a node's, a settings page's, a place's).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
     pub kind: String,
     pub id: String,
+    /// The other end, for a link (`links`): `id` is the item it is from and
+    /// this the item (or items, comma-separated) it is to, so undoing a link
+    /// change opens the source item at its links and can say where it went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub also: Option<String>,
+}
+
+impl Target {
+    pub fn new(kind: &str, id: &str) -> Self {
+        Self { kind: kind.to_string(), id: id.to_string(), also: None }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,7 +88,7 @@ impl CommandEntry {
     /// Where this change happened: the recorded target, else the first item
     /// one of its inverses names.
     pub fn place(&self) -> Option<Target> {
-        self.target.clone().or_else(|| node_of(&self.inverses).map(|id| Target { kind: "node".into(), id }))
+        self.target.clone().or_else(|| node_of(&self.inverses).map(|id| Target::new("node", &id)))
     }
 }
 
@@ -135,6 +146,9 @@ pub enum ConflictKind {
     Newer,
     /// Its inverse no longer applies to what is there now.
     CannotApply,
+    /// A workflow run it restores already did something outside the database
+    /// that undo cannot reverse (`reason` says what).
+    External,
 }
 
 /// How a caller settles a conflict (REQ-UNDO-01, "Ask per conflict").
@@ -479,6 +493,23 @@ impl CommandLog {
             before: describe(&entry.inverses),
             after: "Something else changed it since.".into(),
             choices: vec![Resolution::KeepTheirs],
+        }
+    }
+
+    /// The question an undo of a workflow run meets when the run already did
+    /// something outside the database: what stays done, and the two choices,
+    /// to leave the run as it is or to restore its rows anyway.
+    pub fn external_conflict(&self, entry: &CommandEntry, effects: &[String]) -> Conflict {
+        Conflict {
+            entry_id: entry.id,
+            label: entry.label.clone(),
+            back: true,
+            kind: ConflictKind::External,
+            since: Vec::new(),
+            reason: format!("it cannot reverse what the run already did outside tod. {}", effects.join(". ")),
+            before: describe(&entry.inverses),
+            after: "The run stays as the database has it now; nothing outside tod changes either way.".into(),
+            choices: vec![Resolution::KeepTheirs, Resolution::TakeMine],
         }
     }
 
