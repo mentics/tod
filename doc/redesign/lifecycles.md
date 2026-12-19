@@ -19,12 +19,37 @@ A user can define multiple lifecycles with nodes, transitions, agents, gates, an
 | Create, duplicate, or import | Start a draft from an empty canvas, a published revision, or an exported definition. Show validation results and unresolved bindings on import. |
 | Add a node | Use **Add node** on the canvas or select an arrow and insert a node. Choose an action, name it, and configure its inputs and outputs in the inspector. |
 | Edit a node | Select it to edit its name, action, inputs, output fields, and settings. For an agent action, show its prompt, ordered skills, context, model, and expected result. Moving a box changes its layout. |
-| Connect nodes | Select a source and destination or drag a connection. Click the arrow to define its condition. A decision can have several outgoing arrows and one otherwise route. |
+| Connect nodes | Select a source and destination, or use the handle under the selected step (or `C` and the arrow keys). Select the arrow to type its condition on it. A decision can have several outgoing arrows and one otherwise route. |
 | Delete or replace | Preview affected arrows, bindings, and revision migrations. Allow unfinished drafts to retain diagnostics for unresolved references. Support undo while editing. |
 | Manage sources | Open **Data sources** to browse the fields a source provides, bind it to this task or an artifact, and preview values on sample work. Show where a binding is used before changing or removing it. |
 | Test, publish, assign | Preview the draft using recorded or supplied inputs. Inspect a walkthrough before publishing. Assign a published revision to a task or selection, with preview for an in-flight migration. |
 
 The chart stays visible while the right inspector edits the selected node or arrow. Run view highlights the current visit and shows the last decision, remaining work, and waits. A draft may be saved while incomplete. Publication requires valid references, reachable nodes, configured actions, type-checked gates, and deliberate handling of cycles. Published and historical revisions remain available while referenced.
+
+### Editing the graph in place
+
+A lifecycle or workflow is edited in the graph itself, never in a form behind a dialog. Select a step or an arrow and act on it by key or pointer; a small toolbar sits under the selection (Add step, Connect, Rename, Delete on a step; Insert step, Condition, Make otherwise, Delete on an arrow), and a line under the graph says which keys apply. The side inspector still holds what a line cannot (actions, outputs, groups and nots in a condition).
+
+| Edit | Keys | Pointer |
+|---|---|---|
+| Move the selection | arrows go to the nearest step that way; `]` `[` step through the arrows out of a step; on an arrow ↑ ↓ go to its two ends and ← → to its siblings | click |
+| Add a step after the selected one | `A` (the new step opens its name) | Add step |
+| Connect two steps | `C`, arrows choose the target, Enter connects, Esc cancels | the handle under the selected step, or Connect, then click the target |
+| Rename | Enter, type, Enter (Esc keeps the old name) | Rename |
+| Condition on an arrow | Enter, type it as one line, like `findings > 0 and approved = false`, or `otherwise` | Condition |
+| Otherwise or conditional | `O` | Make otherwise |
+| Insert a step in an arrow | `I` | Insert step |
+| Reorder the arrows out of a step | ⌥← ⌥→ (the order they are tried and drawn in) | |
+| Make a step the start, make it an end | `E`; Make it an end in the inspector | |
+| Delete a step (with its arrows) or an arrow | ⌫ | Delete |
+| Next problem | `N` | |
+
+- **A draft, never the revision.** Editing a published revision makes a draft of it (the first edit says so); later edits update that draft; **Publish** makes the next revision, and **Discard draft** leaves the published one as it was.
+- **Each edit shows at once** and the graph lays out again with the steps sliding to their new places (not with reduced motion; the mockup does this, the ZGX app redraws in place for now); the selection stays in view. A new step goes beside the one it follows and keeps the layout of the rest.
+- **One edit, one undo step.** A step added and then named is two. ⌘Z with the keyboard in the graph undoes the draft's own last edit; the draft is the editor's scope, up to 512 edits, and is gone when the draft is saved and reopened. (In the mockup the edits are on the window's one history.)
+- **Wrong is marked where it is.** A step that cannot be reached from the start, has no way out, only loops, or whose condition is empty or reads wrongly is outlined with a `!`; an arrow with no destination or no condition is drawn in the warning colour, with its reason under the graph. **Publish** refuses with the first reason and moves the selection there; a draft may still be saved. Reachability, finish, cycles with no way out and every field and type rule are `tod_core::lifecycle::workflow::edit::problems`, the same check as `Definition::validate` plus the loop rule.
+- A cycle is allowed (rework and retry are cycles) as long as some end stays reachable from every step on it.
+- The operations (`edit::add_after`, `insert_on`, `connect`, `reconnect`, `rename`, `delete_node`, `delete_route`, `set_otherwise`, `set_condition`, `move_route`, `set_entry`, `set_kind`), the layered layout and the arrow navigation are in tod-core, deterministic and tested; each leaves the draft untouched when it refuses and says why. The UI only calls them.
 
 ## REQ-LIFECYCLE-02 · Define gates from typed values
 

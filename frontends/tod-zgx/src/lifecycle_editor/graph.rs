@@ -877,7 +877,7 @@ impl Editor {
         match operation(&mut next) {
             Ok(value) => {
                 if previous != next {
-                    self.undo.update(|history| history.push(previous));
+                    self.remember(previous);
                     self.definition.set(next);
                     self.preview.set(None);
                 }

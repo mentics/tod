@@ -9,4 +9,4 @@ The one component for every graph: lifecycle workflows now; dependencies, relati
 - **Layout:** place nodes with `col` and `row`, or leave them out for automatic layers. Edges route themselves, and two-way pairs run side by side.
 - **Meaning without colour:** a gate has a dashed outline, a return route a dashed line, the current position a flag.
 
-Keep the `views` object outside rendering so pan and zoom survive a redraw. Editing (adding steps, drawing routes) is not built yet.
+Keep the `views` object outside rendering so pan and zoom survive a redraw. Editing in place is opt-in and lives with the caller: give a node `edit: {val}` (an input in its box), `problem` (outlined, with a `!`), an edge `edit` or `problem`, and the graph `tools` (a small toolbar under the selection), `handle` (to start a connection) and `preview` (the arrow being drawn). Steps slide to their new places when an edit moves them. The Lifecycle page of the mockup is the reference.

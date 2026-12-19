@@ -19,6 +19,9 @@ use crate::{ACCENT, BACKGROUND, INK, LINE, MUTED, PANEL, control};
 const BLUE: zgx::theme::ColorToken = zgx::theme::tok::INFO;
 const WARNING: zgx::theme::ColorToken = zgx::theme::tok::WARNING;
 
+/// What the draft's undo keeps (`doc/redesign/undo-and-activity.md`).
+const UNDO_LIMIT: usize = 512;
+
 mod graph;
 use graph::{GraphFocus, Mode};
 
@@ -193,12 +196,22 @@ impl Editor {
         self.details_offset.set(0.);
     }
 
+    /// One step on the draft's own undo stack, the last `UNDO_LIMIT` kept.
+    fn remember(&self, previous: Definition) {
+        self.undo.update(|history| {
+            history.push(previous);
+            if history.len() > UNDO_LIMIT {
+                history.remove(0);
+            }
+        });
+    }
+
     fn change(&self, edit: impl FnOnce(&mut Definition)) {
         let previous = self.definition.get();
         let mut next = previous.clone();
         edit(&mut next);
         if previous != next {
-            self.undo.update(|history| history.push(previous));
+            self.remember(previous);
             self.definition.set(next);
             self.preview.set(None);
             self.message.set(String::new());
