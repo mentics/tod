@@ -2666,6 +2666,29 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
     } else {
         div().w(24.)
     };
+    // Nested by a relationship, a row offers that item's relationship details:
+    // the inspector, which lists each link (type, other end, who made it).
+    let nested_by_link = collection.config().chips.iter().any(|chip| matches!(chip, Chip::NestBy(_)));
+    let details_link = (nested_by_link && item.item.is_some() && (item.depth > 0 || matches!(item.key, RowKey::Placed { .. }))).then(|| {
+        let (open, row_item) = (collection.clone(), item.clone());
+        button()
+            .id(format!("{id_text}-relationships"))
+            .shrink_0()
+            .h(ROW_HEIGHT)
+            .px(6.)
+            .focusable(false)
+            .focus_on_press(false)
+            .accessible_label(format!("Relationship details for {}", item.name))
+            .bg(rgba(0))
+            .items_center()
+            .text_color(MUTED)
+            .text_size(11.)
+            .child(text("Relationships"))
+            .on_click(move || {
+                open.activate(&row_item);
+                open.focus(|focus| focus.list.as_ref());
+            })
+    });
     let action = collection.clone();
     let activate = item.clone();
     row()
@@ -2724,6 +2747,7 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
                     action.focus(|focus| focus.list.as_ref());
                 }),
         )
+        .children(details_link)
         .children(columns.iter().copied().map(|column| match heading {
             // A group heading carries the column labels (`CollectionRow`).
             // The first heading's labels are the columns' headers.
@@ -5261,6 +5285,16 @@ fn smoke_test(
 /// An item with several parents shows one row under each, each with a key and
 /// element id of its own; marking acts on the item, so every row of it reads
 /// marked, and the keyboard moves through the rows. Leaves the collection as it was.
+fn click_id(ui: &mut zgx::widgets::Ui, view: &ViewHandle, id: &str) {
+    ui.prepare_frame();
+    ui.prepare_frame();
+    let node = view.find(id).unwrap_or_else(|| panic!("missing {id}"));
+    let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{id} is hidden"));
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+    ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+    ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+}
+
 fn smoke_placements(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewHandle) {
     use tod_core::collection::links::{Effect, Link, Links, RelationshipType};
     let press = |ui: &mut zgx::widgets::Ui, key: Key| {
@@ -5301,6 +5335,19 @@ fn smoke_placements(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &V
     for id in &ids {
         assert!(view.find(id).is_some(), "{id} is in the tree");
     }
+
+    // Each placed row offers the item's relationship details: it selects the item.
+    for id in &ids {
+        assert!(view.find(&format!("{id}-relationships")).is_some(), "{id} offers its relationship details");
+    }
+    let at = collection.rows().iter().position(|row| row.key == rows[1].key).unwrap();
+    collection.reveal_row(at);
+    click_id(ui, view, &format!("{}-relationships", ids[1]));
+    assert_eq!(
+        collection.saved.selections.with(|selections| selections.selected(collection.slot.0).map(str::to_string)),
+        Some(c_id.to_string()),
+        "the link opens the item in the inspector"
+    );
 
     // Marking the second placement marks the item, which both rows show.
     collection.focus(|focus| focus.list.as_ref());
