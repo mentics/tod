@@ -5246,6 +5246,72 @@ fn smoke_test(
         assert!(view.find(&slot.id("column-agent-cost")).is_none());
     }
     smoke_manage(ui, collection, view);
+    smoke_placements(ui, collection, view);
+}
+
+/// An item with several parents shows one row under each, each with a key and
+/// element id of its own; marking acts on the item, so every row of it reads
+/// marked, and the keyboard moves through the rows. Leaves the collection as it was.
+fn smoke_placements(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewHandle) {
+    use tod_core::collection::links::{Effect, Link, Links, RelationshipType};
+    let press = |ui: &mut zgx::widgets::Ui, key: Key| {
+        let modifiers = Modifiers::default();
+        ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers, repeat: false });
+        ui.dispatch(InputEvent::KeyUp { key, modifiers });
+    };
+    let uuid = |name: &str| uuid::Uuid::parse_str(&crate::smoke_support::id(name)).expect("seeded ids are uuids");
+    let (a, b, c) = (
+        uuid(crate::smoke_support::CHILD_A),
+        uuid(crate::smoke_support::CHILD_B),
+        uuid(crate::smoke_support::CHILD_C),
+    );
+    let blocked = RelationshipType {
+        id: uuid::Uuid::new_v4(),
+        name: "Blocked by".into(),
+        reverse_name: "Blocks".into(),
+        effect: Effect::Blocks,
+        from_kinds: vec![],
+        to_kinds: vec![],
+    };
+    let link = |from, to| Link { id: uuid::Uuid::new_v4(), type_id: blocked.id, from, to, created_by: "user".into(), created_at: 0 };
+    let links = Links::build(vec![blocked.clone()], &[link(c, a), link(c, b)]);
+    let held = collection.saved.extras.taxonomy.get();
+    collection.saved.extras.taxonomy.update(|taxonomy| *taxonomy = Rc::new(Taxonomy { links: links.clone(), ..(**taxonomy).clone() }));
+    let before = collection.config();
+    let mut nested = before.clone();
+    nested.chips = vec![Chip::NestBy("Blocked by".into())];
+    assert!(collection.edit(nested, 0, "Nest by Blocked by"));
+    ui.prepare_frame();
+
+    let c_id = crate::smoke_support::id(crate::smoke_support::CHILD_C);
+    let rows: Vec<Row> = collection.rows().into_iter().filter(|row| row.key.item_id() == Some(&c_id)).collect();
+    assert_eq!(rows.len(), 2, "the item with two parents shows once under each");
+    assert_ne!(rows[0].key, rows[1].key);
+    let ids: Vec<String> = rows.iter().map(|row| row_node_id(collection.slot, &row.key)).collect();
+    assert_ne!(ids[0], ids[1], "each placement has an element id of its own");
+    for id in &ids {
+        assert!(view.find(id).is_some(), "{id} is in the tree");
+    }
+
+    // Marking the second placement marks the item, which both rows show.
+    collection.focus(|focus| focus.list.as_ref());
+    collection.panel.update(|panel| panel.cursor = Some(rows[1].key.clone()));
+    press(ui, Key::Space);
+    assert_eq!(collection.marked_ids(), [c_id.to_string()], "one item is marked, once");
+    assert_eq!(collection.panel.with(|panel| panel.marked.len()), 1);
+    assert_eq!(collection.panel.with(|panel| panel.cursor.clone()), Some(rows[1].key.clone()), "the cursor stays on its row");
+    // The arrows move row by row, through the placements.
+    press(ui, Key::ArrowUp);
+    let moved = collection.panel.with(|panel| panel.cursor.clone());
+    assert_ne!(moved.as_ref(), Some(&rows[1].key));
+    // Unmarking from the first placement clears it everywhere.
+    collection.panel.update(|panel| panel.cursor = Some(rows[0].key.clone()));
+    press(ui, Key::Space);
+    assert!(collection.panel.with(|panel| panel.marked.is_empty()));
+
+    collection.panel.update(|panel| panel.marked.clear());
+    assert!(collection.edit(before, 0, "Restore"));
+    collection.saved.extras.taxonomy.update(|taxonomy| *taxonomy = held.clone());
 }
 
 /// Resizing columns, undo, and unsaved / saved / copied / renamed / deleted
