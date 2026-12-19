@@ -204,6 +204,14 @@ struct Entry {
     run: Rc<dyn Fn(&Shell)>,
 }
 
+/// The part of a window's state the driver saves and restores.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ViewState {
+    pub view: usize,
+    pub layout: Layout,
+    pub settings: bool,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct State {
     pub views: Views,
@@ -303,6 +311,12 @@ pub struct Shell {
     data_busy: Rc<std::cell::RefCell<Option<String>>>,
     /// The conflict the prompt is asking about.
     undo_conflict: Rc<std::cell::RefCell<Option<ConflictPrompt>>>,
+    /// An agent is driving this window through the inspection socket
+    /// (`driver.rs`): the title bar says so.
+    driving: Signal<bool>,
+    /// Told every input event first, at the window's root: the driver's
+    /// check for the user's own input. Returns whether to consume it.
+    input_watch: Rc<std::cell::RefCell<Option<Rc<dyn Fn(&mut EventContext) -> bool>>>>,
 }
 
 /// The width a slot needs before its title bar shows the panel it follows.
@@ -341,6 +355,8 @@ impl Shell {
             settings_in_page: cx.ui.signal(false),
             key_hook: Default::default(),
             command_used: Default::default(),
+            driving: cx.ui.signal(false),
+            input_watch: Default::default(),
             data: Default::default(),
             undo_conflict: Default::default(),
             data_busy: Default::default(),
@@ -416,6 +432,57 @@ impl Shell {
 
     pub fn layout(&self) -> Layout {
         self.state.with_untracked(|state| state.views.layout().clone())
+    }
+
+    /// Show (or stop showing) that an agent is driving this window.
+    pub fn set_driving(&self, on: bool) {
+        if self.driving.with_untracked(|shown| *shown) != on {
+            self.driving.set(on);
+        }
+    }
+
+    /// Install the driver's check of input (see `input_watch`).
+    pub fn set_input_watch(&self, watch: Option<Rc<dyn Fn(&mut EventContext) -> bool>>) {
+        *self.input_watch.borrow_mut() = watch;
+    }
+
+    /// Let the driver see `event` before anything acts on it; `true` means it
+    /// was the user's first input while an agent drove and is consumed.
+    pub fn watch_input(&self, event: &mut EventContext) -> bool {
+        let watch = self.input_watch.borrow().clone();
+        watch.is_some_and(|watch| watch(event))
+    }
+
+    /// What the window shows, for the driver to put back (`driver.rs`): the
+    /// current view and its layout, and whether Settings covers it.
+    pub fn view_state(&self) -> ViewState {
+        self.state.with_untracked(|state| ViewState {
+            view: state.views.current_index(),
+            layout: state.views.layout().clone().without_float(),
+            settings: state.settings,
+        })
+    }
+
+    /// Put the window back as `saved` says. Menus close, as on every switch.
+    /// The layout is saved with the view, as any change of it is, but is not
+    /// an undo step: it is not the user's edit.
+    pub fn restore_view_state(&self, saved: &ViewState) -> Result<(), String> {
+        let mut failed = None;
+        self.state.update(|state| {
+            state.menu = None;
+            state.settings = saved.settings;
+            if let Err(error) = state.views.switch(saved.view) {
+                failed = Some(format!("could not switch view: {error}"));
+            }
+            if state.views.current_index() != saved.view {
+                failed = Some(format!("view {} no longer exists", saved.view + 1));
+                return;
+            }
+            if let Err(error) = state.views.update(saved.layout.clone()) {
+                failed = Some(format!("could not save the view: {error}"));
+            }
+        });
+        failed.map_or(Ok(()), Err)
     }
 
     /// Apply `change` to the layout as one undoable, auto-saved step. A link the
@@ -2150,12 +2217,24 @@ impl Shell {
         let keys = self.clone();
         let state = self.state.clone();
         let primary = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+        let driving = self.driving.clone();
+        let tint = self.clone();
         row()
+            .id("title-bar")
             .h(theme::TITLEBAR_HEIGHT)
             .w_full()
             .px(12.)
             .gap(6.)
             .items_center()
+            // While an agent drives, the whole bar is tinted (the user's cue
+            // not to touch the window; the first input they make takes it back).
+            .reactive_style(move || {
+                if driving.get() {
+                    Styles::new().bg(rgba(tint.tk().accent_wash))
+                } else {
+                    Styles::new().bg(rgba(0))
+                }
+            })
             .child(tip(self, "Views  ⌘⌥V", {
                 let shell = self.clone();
                 move || {
@@ -2182,6 +2261,7 @@ impl Shell {
                 }
             }))
             .child(div().grow())
+            .child(driving_badge(self))
             .children(read_only_badge(self))
             .child({
                 let shell = self.clone();
@@ -3119,6 +3199,30 @@ fn bar_button(shell: &Shell, label: impl Into<String>) -> View {
 }
 
 /// "Read-only" in the title bar of a window started `--read-only` (nothing in it can change the data root).
+/// "Shepherd driving", shown only while an agent drives the window.
+fn driving_badge(shell: &Shell) -> View {
+    let driving = shell.driving.clone();
+    let shell = shell.clone();
+    switch(move || driving.get(), move |on, _| {
+        if !on {
+            return column().h(0.).w(0.);
+        }
+        let shell = shell.clone();
+        text("Shepherd driving")
+            .id("driving-badge")
+            .accessible_label("An agent is driving this window: your first key or click takes it back")
+            .text_size(theme::TEXT_XS)
+            .font_weight(600)
+            .px(6.)
+            .rounded(theme::RADIUS_SM)
+            .reactive_style(move || {
+                let t = shell.tk();
+                Styles::new().bg(rgba(t.accent)).text_color(rgba(t.accent_text))
+            })
+            .into()
+    })
+}
+
 fn read_only_badge(shell: &Shell) -> Option<View> {
     #[cfg(feature = "live")]
     if crate::live::read_only() {
