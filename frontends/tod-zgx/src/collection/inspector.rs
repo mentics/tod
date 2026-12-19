@@ -44,6 +44,9 @@ pub struct Facts {
     pub unpriced: Vec<String>,
     pub links: Vec<Link>,
     pub obligations: Vec<Obligation>,
+    /// The transition a blocking link holds the item at, with the rule and
+    /// the reasons (`tod_core::relationship_hold`).
+    pub held: Option<tod_core::collection::detail::Held>,
     /// Newest first: `(when in ms, what, failed)`.
     pub activity: Vec<(i64, String, bool)>,
 }
@@ -81,7 +84,7 @@ pub fn facts(item: &Item, items: &[Item], ctx: &Context<'_>) -> Facts {
         .unwrap_or_default();
     // Newest first across every source, whatever order they came in.
     activity.sort_by(|a, b| b.0.cmp(&a.0));
-    Facts { fields, unpriced, links: links(item, items, ctx), obligations, activity }
+    Facts { fields, unpriced, links: links(item, items, ctx), obligations, held: ctx.detail.and_then(|detail| detail.held.clone()), activity }
 }
 
 fn link(label: &str, other: &Item) -> Link {
@@ -264,6 +267,11 @@ mod tests {
             unpriced: vec!["37 turns on gpt-6.2-sol (1.2M tokens) with no known price".into()],
             activity: vec![tod_core::collection::detail::Line { at_ms: 5, text: "Moved from active to review".into(), failed: false }],
             obligations: vec![("requirement-1".into(), "It keeps working".into())],
+            held: Some(tod_core::collection::detail::Held {
+                transition: "Design to Planning".into(),
+                rule: tod_core::relationship_hold::BLOCKS_RULE.into(),
+                reasons: vec!["Blocked by B: not resolved yet".into()],
+            }),
         };
         let ctx = Context { detail: Some(&detail), ..ctx() };
         let shown = facts(get(&items, "task-b"), &items, &ctx);
@@ -273,6 +281,7 @@ mod tests {
         let own = shown.obligations.iter().find(|o| o.id == "requirement-1").expect("its own obligation shows in any state");
         assert_eq!(own.sources, ["Recorded on this item"]);
         assert_eq!(shown.activity[0].1, "Moved from active to review");
+        assert_eq!(shown.held.as_ref().unwrap().transition, "Design to Planning");
         let none = facts(get(&items, "parent"), &items, &Context { detail: Some(&Detail::default()), ..self::ctx() });
         assert!(none.fields.iter().all(|(label, _)| *label != "Agent cost"));
     }

@@ -161,6 +161,7 @@ impl<'a> Draft<'a> {
         selection: (usize, usize),
         existing: bool,
         items: &[Item],
+        labels: &[String],
     ) -> Completion {
         let (anchor, caret) = selection;
         let prefix_end = anchor.min(caret);
@@ -224,7 +225,7 @@ impl<'a> Draft<'a> {
         }
 
         let term = normalized(&self.raw[operator_end..prefix_end.max(operator_end)]);
-        let mut choices: Vec<_> = values(field, items)
+        let mut choices: Vec<_> = values(field, items, labels)
             .into_iter()
             .filter(|value| {
                 let value = normalized(value);
@@ -434,7 +435,7 @@ fn single_column(columns: &[Column]) -> Option<Column> {
     }
 }
 
-fn values(field: Field, items: &[Item]) -> Vec<&str> {
+fn values<'a>(field: Field, items: &'a [Item], labels: &'a [String]) -> Vec<&'a str> {
     match field {
         // Activity's tags (who, what) are not the user's vocabulary.
         Field::Tag => items
@@ -461,8 +462,8 @@ fn values(field: Field, items: &[Item]) -> Vec<&str> {
             "Agent cost ascending",
             "Agent cost descending",
         ],
-        Field::Group => vec!["Item type", "Status"],
-        Field::Nest => vec!["Part of"],
+        Field::Group => vec!["Item type", "Status", "Lifecycle phase"],
+        Field::Nest => std::iter::once("Part of").chain(labels.iter().map(String::as_str)).collect(),
         Field::Cost | Field::Relationship | Field::Text | Field::Show => Vec::new(),
     }
 }
@@ -477,7 +478,7 @@ mod tests {
         let items = crate::collection::model::sample_items();
         let draft = Draft::parse(raw);
         let labels = |selection| {
-            let result = draft.complete(selection, true, &items);
+            let result = draft.complete(selection, true, &items, &[]);
             (
                 result.stage,
                 result
@@ -510,10 +511,10 @@ mod tests {
     #[test]
     fn arrangement_aliases_and_full_clauses_share_the_editor() {
         let items = crate::collection::model::sample_items();
-        let field = Draft::parse("order").complete((5, 5), false, &items);
+        let field = Draft::parse("order").complete((5, 5), false, &items, &[]);
         assert_eq!(field.choices, [Choice::Field(Field::Sort)]);
         let raw = "Order by Agent";
-        let value = Draft::parse(raw).complete((raw.len(), raw.len()), false, &items);
+        let value = Draft::parse(raw).complete((raw.len(), raw.len()), false, &items, &[]);
         assert_eq!(value.choices.len(), 2);
         assert!(Draft::parse("Order by Agent cost desc").chip().is_some());
         assert!(Draft::parse("Tag is not Specification").chip().is_some());
@@ -524,7 +525,7 @@ mod tests {
         let raw = "Show Item type, Ag, Lifecycle phase";
         let draft = Draft::parse(raw);
         let caret = "Show Item type, Ag".len();
-        let options = draft.complete((caret, caret), true, &[]);
+        let options = draft.complete((caret, caret), true, &[], &[]);
         assert_eq!(options.stage, Stage::Column);
         assert_eq!(options.choices, [Choice::Column(Column::Cost)]);
         let Edit::Continue { text, .. } = draft

@@ -739,13 +739,13 @@
     'Component breakdown': [{ kind: 'filter', f: 'Tag', op: 'is', v: 'Design' }, { kind: 'show', fields: ['Phase', 'Agent cost'] }, { kind: 'sort', f: 'Agent cost', dir: 'desc' }, { kind: 'nest', f: 'Part of' }]
   };
   var SUGGEST = ['Tag is Design', 'Tag is Keyboard-first', 'Tag is Backend', 'Type is Task', 'Type is not Task', 'Type is Requirement', 'Status is Blocked', 'Status is Needs decision', 'Status is Stalled', 'Phase is Review', 'Agent cost > $10', 'Agent cost < $10', 'Text contains export', 'Completed is last month',
-    'Group by Type', 'Group by Phase', 'Group by Status', 'Nest by Part of', 'Sort by Name', 'Sort by Agent cost descending', 'Show Phase, Agent cost', 'Show Tags, Agent cost, Phase', 'Show ID, Tags'];
+    'Group by Type', 'Group by Phase', 'Group by Status', 'Nest by Part of', 'Nest by Exercised by', 'Nest by Shares interaction with', 'Sort by Name', 'Sort by Agent cost descending', 'Show Phase, Agent cost', 'Show Tags, Agent cost, Phase', 'Show ID, Tags'];
 
   function parseChip(text) {
     var t = text.trim(), m;
     if ((m = /^(?:sort|order) by\s+(.+?)(\s+desc(?:ending)?|\s+asc(?:ending)?)?$/i.exec(t))) return { kind: 'sort', f: titleField(m[1]), dir: m[2] && /desc/i.test(m[2]) ? 'desc' : 'asc' };
     if ((m = /^group by\s+(.+)$/i.exec(t))) return { kind: 'group', f: titleField(m[1]) };
-    if ((m = /^nest by\s+(.+)$/i.exec(t))) return { kind: 'nest', f: 'Part of' };
+    if ((m = /^nest by\s+(.+)$/i.exec(t))) return { kind: 'nest', f: /^part of$/i.test(m[1].trim()) ? 'Part of' : m[1].trim().replace(/^./, function (c) { return c.toUpperCase(); }) };
     if ((m = /^(?:show|columns)\s+(.+)$/i.exec(t))) return { kind: 'show', fields: m[1].split(',').map(function (s) { return titleField(s.trim()); }).filter(Boolean) };
     if ((m = /^(tag|type|status|phase|text|agent cost|cost|completed)\s+(is not|is|contains|>|<|=)\s+(.+)$/i.exec(t))) return { kind: 'filter', f: titleField(m[1]), op: m[2].toLowerCase(), v: m[3] };
     return null;
@@ -1371,18 +1371,20 @@
     function visibleRows() {
       var list = results(), rows = [];
       var g = S.chips.filter(function (c) { return c.kind === 'group'; })[0];
-      var nest = S.chips.some(function (c) { return c.kind === 'nest'; });
+      var nestChip = S.chips.filter(function (c) { return c.kind === 'nest'; })[0], nest = !!nestChip;
+      // Nest by Part of follows the outline; any other label is a relationship read from the item's own end.
+      function parentsOf(it) { return nestChip.f && nestChip.f !== 'Part of' ? (it.rel[nestChip.f] || []) : (it.rel['Part of'] || it.rel['Owned by'] || it.rel['Exercises'] || it.rel['Implements'] || []); }
       function pushItems(items, key) {
         if (!nest) { items.forEach(function (it) { rows.push({ kind: 'item', id: it.id, item: it, group: key, depth: 0 }); }); return; }
         var ids = items.map(function (i) { return i.id; });
-        var roots = items.filter(function (it) { var p = (it.rel['Part of'] || it.rel['Owned by'] || it.rel['Exercises'] || it.rel['Implements'] || []).filter(function (x) { return ids.indexOf(x) >= 0; }); return !p.length; });
+        var roots = items.filter(function (it) { var p = parentsOf(it).filter(function (x) { return ids.indexOf(x) >= 0; }); return !p.length; });
         var seen = {};
         (function walk(level, depth) {
           level.forEach(function (it) {
             if (seen[it.id]) return; seen[it.id] = 1;
             rows.push({ kind: 'item', id: it.id, item: it, group: key, depth: depth });
             if (S.collapsed['n:' + it.id]) return;
-            var kids = items.filter(function (k) { return (k.rel['Part of'] || k.rel['Owned by'] || k.rel['Exercises'] || k.rel['Implements'] || []).indexOf(it.id) >= 0; });
+            var kids = items.filter(function (k) { return parentsOf(k).indexOf(it.id) >= 0; });
             walk(kids, depth + 1);
           });
         })(roots, 0);

@@ -39,6 +39,20 @@ pub struct Detail {
     /// The node's own obligations, whatever state it is in: `(id, text)`, the
     /// id being the kind and place (`requirement-2`).
     pub obligations: Vec<(String, String)>,
+    /// The transition a relationship holds the item at, and why
+    /// (`tod_core::relationship_hold`); `None` when nothing holds it.
+    pub held: Option<Held>,
+}
+
+/// A held transition in words, for the inspector.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Held {
+    /// `Design to Planning`.
+    pub transition: String,
+    /// The rule of the relationship type that holds it.
+    pub rule: String,
+    /// One sentence per link that holds.
+    pub reasons: Vec<String>,
 }
 
 /// The most lines shown.
@@ -73,7 +87,15 @@ pub fn load(conn: &Connection, node: Uuid) -> Result<Detail> {
         .enumerate()
         .map(|(n, o)| (format!("{}-{}", o.kind, n + 1), o.body))
         .collect();
-    Ok(Detail { cost: spent.label(), unpriced: spent.unpriced_lines(), activity: lines, obligations })
+    let held = crate::relationship_hold::held_transition(conn, node)?.map(|held| {
+        let name = |state: &str| tod_store::settings::lifecycle_display_name(state);
+        Held {
+            transition: format!("{} to {}", name(&held.from), name(&held.to)),
+            rule: crate::relationship_hold::BLOCKS_RULE.to_string(),
+            reasons: held.holds.iter().map(crate::relationship_hold::Hold::why).collect(),
+        }
+    });
+    Ok(Detail { cost: spent.label(), unpriced: spent.unpriced_lines(), activity: lines, obligations, held })
 }
 
 /// Milliseconds since the epoch, whichever unit a source recorded: seconds and

@@ -127,6 +127,7 @@ mod tests {
             tags: tags.iter().map(|t| t.to_string()).collect::<Vec<_>>().into(),
             cost: None,
             unpriced: 0,
+            session: None,
             at: 0,
             parent: parent.map(Into::into),
             detail: None,

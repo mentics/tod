@@ -2103,8 +2103,8 @@ fn mount(
         let guard = shell.clone();
         panels.set_guard(Rc::new(move |slots, then| guard.guarded(slots, Rc::new(move |_| then()))));
         {
-            let (unsaved, save, discard, new, open, selection, active) =
-                (panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone());
+            let (unsaved, save, discard, new, open, selection, active, unsaved_chips) =
+                (panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone());
             shell.set_collection_ops(shell::view::CollectionOps {
                 unsaved: Rc::new(move |slot, closing| unsaved.shows_unsaved(slot, closing)),
                 save: Rc::new(move |slot, name| save.save_unsaved(slot, name)),
@@ -2112,6 +2112,7 @@ fn mount(
                 new_collection: Rc::new(move |slot| new.new_collection(slot)),
                 open_collection: Rc::new(move |slot, id| open.open_collection(slot, id)),
                 from_selection: Rc::new(move |slot| selection.create_from_selection(slot)),
+                open_unsaved: Rc::new(move |slot, chips| unsaved_chips.open_unsaved(slot, chips)),
                 active: Rc::new(move || active.active_slot()),
             });
         }
@@ -3501,6 +3502,40 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
                 shell.undo();
                 ui.prepare_frame();
             }
+        }
+        // The agents count opens the running-sessions collection beside the
+        // focused slot, which keeps what it showed (REQ-STATUS-01/02).
+        {
+            let counts = app.collections.as_ref().unwrap().status_counts();
+            let index = counts.iter().position(|(label, _)| label.ends_with("agents working") || label.ends_with("agent working")).expect("the status bar counts the agents working");
+            let focus_before = shell.layout().focus();
+            let panel_before = shell.layout().panel(focus_before).cloned();
+            let count = view.find(&format!("status-count-{index}")).expect("the agents count is in the status bar");
+            let bounds = ui.scene.borrow().visible_bounds(count).expect("the count is on screen");
+            let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+            ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+            ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+            ui.prepare_frame();
+            let layout = shell.layout();
+            assert_ne!(layout.focus(), focus_before, "the sessions open in another slot");
+            assert_eq!(layout.panel(focus_before).cloned(), panel_before, "the slot that had focus is left as it was");
+            // The smoke root has not been given the shipped collection, so the
+            // same query opens `<unsaved>`; a root that has it opens it by id.
+            match layout.panel(layout.focus()) {
+                Some(Panel::Collection(id)) => assert!(id == collection::RUNNING_SESSIONS || id.starts_with("unsaved-"), "the count opens the running sessions, not {id}"),
+                other => panic!("the count opens a collection, not {other:?}"),
+            }
+            // Put the window back: drop the `<unsaved>` list, then undo the opening.
+            let opened = layout.focus();
+            app.collections.as_ref().unwrap().discard_unsaved(opened);
+            for _ in 0..3 {
+                if shell.layout().panel(opened).is_none() && shell.layout().focus() == focus_before {
+                    break;
+                }
+                shell.undo();
+                ui.prepare_frame();
+            }
+            assert_eq!(shell.layout().focus(), focus_before);
         }
         shell.undo();
         ui.prepare_frame();

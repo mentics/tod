@@ -43,6 +43,9 @@ const STRIP_ROWS: f32 = 4.;
 const CHIP_ROW_HEIGHT: f32 = 27.;
 /// What an unsaved collection is called in its header.
 pub(crate) const UNSAVED: &str = "<unsaved>";
+
+/// The shipped collection the status bar's agents count opens.
+pub const RUNNING_SESSIONS: &str = "running-sessions";
 const SAVE_FAILED: &str = "Could not save config. ";
 const MUTED: zgx::theme::ColorToken = zgx::theme::tok::TEXT_SECONDARY;
 const CONTROL: zgx::theme::ColorToken = zgx::theme::tok::BUTTON_BG;
@@ -550,6 +553,20 @@ impl Collection {
         self.saved.config_of(&id).is_none().then_some(id)
     }
 
+    /// What `Nest by` can name: every relationship type's label from either end.
+    fn relationship_labels(&self) -> Vec<String> {
+        let taxonomy = self.saved.extras.taxonomy.get();
+        let mut out: Vec<String> = Vec::new();
+        for kind in &taxonomy.links.types {
+            for label in [&kind.name, &kind.reverse_name] {
+                if !out.iter().any(|own| own.eq_ignore_ascii_case(label)) {
+                    out.push(label.to_string());
+                }
+            }
+        }
+        out
+    }
+
     fn items(&self) -> Rc<[Item]> {
         self.saved.items.get()
     }
@@ -651,6 +668,12 @@ impl Collection {
         };
         let mut config = self.config();
         if edit.base != config {
+            return;
+        }
+        if let Chip::NestBy(label) = &chip
+            && !self.relationship_labels().iter().any(|own| own.eq_ignore_ascii_case(label))
+        {
+            self.fail(format!("No relationship is named {label}. Nest by Part of, or by one of: {}.", self.relationship_labels().join(", ")));
             return;
         }
         if config.members().is_some() && chip.is_criterion() {
@@ -1549,7 +1572,7 @@ impl InlineEditor {
         let selection = self.node.borrow().as_ref()?.selection()?;
         let draft = self.collection.draft.get();
         let options =
-            Draft::parse(&draft).complete(selection, self.existing, &self.collection.items());
+            Draft::parse(&draft).complete(selection, self.existing, &self.collection.items(), &self.collection.relationship_labels());
         if self.collection.completion.set(Some(options.clone())) {
             self.collection.choice.set(None);
         }
@@ -1682,6 +1705,7 @@ impl InlineEditor {
                         (raw.len(), raw.len()),
                         self.existing,
                         &self.collection.items(),
+                        &self.collection.relationship_labels(),
                     );
                     if let Some(choice) = options.preferred() {
                         self.choose(choice, options.stage);
@@ -3673,10 +3697,11 @@ impl Panels {
         *self.drafts.borrow_mut() = Some(drafts);
     }
 
-    /// The status bar's counts: tasks that need the user, and tasks being
-    /// shepherded, each opening its panel.
-    pub fn status_counts(&self) -> Vec<(String, crate::shell::layout::Panel)> {
-        use crate::shell::layout::Panel;
+    /// The status bar's counts (REQ-STATUS-01), each opening what it counted:
+    /// tasks that need the user, tasks being shepherded, and the agents
+    /// working, a collection of the running sessions (REQ-STATUS-02).
+    pub fn status_counts(&self) -> Vec<(String, crate::shell::view::CountTarget)> {
+        use crate::shell::{layout::Panel, view::CountTarget};
         let queue = blockers::queue(&self.saved, None, &BTreeSet::new(), &BTreeSet::new());
         let need = queue.waiting.len() + queue.later.len();
         let mut out = vec![(
@@ -3684,14 +3709,30 @@ impl Panels {
                 1 => "1 task needs you".to_string(),
                 n => format!("{n} tasks need you"),
             },
-            Panel::Blockers,
+            CountTarget::Panel(Panel::Blockers),
         )];
         if let Some(Ok(board)) = self.shepherd.board.get()
             && board.enabled
         {
             let held = board.tasks.iter().filter(|t| t.group == shepherd::SHEPHERDING).count();
-            out.push((format!("{held} being shepherded"), Panel::Shepherd));
+            out.push((format!("{held} being shepherded"), CountTarget::Panel(Panel::Shepherd)));
         }
+        let working = self.saved.items.get().iter().filter(|item| item.kind == tod_core::collection::sessions::KIND).count();
+        // The saved collection when the data root has it; else the same query,
+        // `<unsaved>` (the user deleted it, or an older root has not received it).
+        let target = match self.saved.config_of(RUNNING_SESSIONS) {
+            Some(_) => CountTarget::Panel(Panel::Collection(RUNNING_SESSIONS.into())),
+            None => CountTarget::Chips(
+                crate::saved::shipped_collections().get(RUNNING_SESSIONS).map(|config| config.chips.clone()).unwrap_or_default(),
+            ),
+        };
+        out.push((
+            match working {
+                1 => "1 agent working".to_string(),
+                n => format!("{n} agents working"),
+            },
+            target,
+        ));
         out
     }
 
@@ -4248,6 +4289,11 @@ impl Panels {
         self.pane(Slot(slot)).open_collection(id, false);
     }
 
+    /// Show a new `<unsaved>` collection with `chips` in `slot`.
+    pub fn open_unsaved(&self, slot: crate::shell::layout::SlotId, chips: Vec<Chip>) {
+        self.pane(Slot(slot)).start_unsaved(chips);
+    }
+
     /// Create from selection: the marked items of `slot`'s panel as a manual list.
     pub fn create_from_selection(&self, slot: crate::shell::layout::SlotId) {
         self.pane(Slot(slot)).create_from_selection();
@@ -4595,6 +4641,7 @@ impl Panels {
                 tags: Arc::from(["user".to_string()]),
                 cost: None,
                 unpriced: 0,
+                session: None,
                 at: 0,
                 parent: None,
                 detail: Some("The brief was long".into()),
@@ -4908,7 +4955,12 @@ fn smoke_test(
     ui.dispatch(InputEvent::Text("nest".into()));
     press(ui, Key::Space, false);
     assert_eq!(collection.draft.get(), "Nest by ");
-    assert_eq!(labels(collection, Stage::Value), ["Part of"]);
+    assert_eq!(
+        labels(collection, Stage::Value),
+        ["Part of", "Exercised by", "Exercises", "Owned by", "Owns", "Verified by", "Verifies", "Blocked by", "Blocks"],
+        "Part of, then every relationship type's label from either end"
+    );
+    press(ui, Key::ArrowDown, false);
     press(ui, Key::Enter, false);
     assert_eq!(
         collection
@@ -4998,7 +5050,7 @@ fn smoke_test(
             .panel
             .with(|panel| panel.error.contains("matches multiple fields"))
     );
-    assert_eq!(labels(collection, Stage::Column), ["Item type", "Tags"]);
+    assert_eq!(labels(collection, Stage::Column), ["Item type", "Tags", "Task"]);
     let position = "Show Agent cost, t".len();
     assert_eq!(
         ui.focused_editor().unwrap().selection(),

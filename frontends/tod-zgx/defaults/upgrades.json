@@ -4,9 +4,30 @@
       "version": 1,
       "note": "The Activity collection, and the order of the status groups in Tasks and Needs my decision.",
       "steps": [
-        { "add_collection": "activity" },
-        { "add_chip": { "collection": "tasks", "chip": "GroupOrder" } },
-        { "add_chip": { "collection": "needs-my-decision", "chip": "GroupOrder" } }
+        {
+          "add_collection": "activity"
+        },
+        {
+          "add_chip": {
+            "collection": "tasks",
+            "chip": "GroupOrder"
+          }
+        },
+        {
+          "add_chip": {
+            "collection": "needs-my-decision",
+            "chip": "GroupOrder"
+          }
+        }
+      ]
+    },
+    {
+      "version": 2,
+      "note": "The Agent sessions running collection, which the status bar's agents count opens.",
+      "steps": [
+        {
+          "add_collection": "running-sessions"
+        }
       ]
     }
   ]
