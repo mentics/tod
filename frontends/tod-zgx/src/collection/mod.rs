@@ -1,5 +1,6 @@
 mod blockers;
 pub(crate) mod improve;
+pub(crate) mod notices;
 pub(crate) mod shepherd;
 mod completion;
 pub(crate) mod draft;
@@ -168,6 +169,8 @@ struct SavedCollection {
     /// a conversation opens it (`improve`).
     improve: RefCell<Option<Rc<improve::Ops>>>,
     follow_chat: RefCell<Option<Rc<dyn Fn(improve::ChatLink)>>>,
+    /// The notices the status bar lists and the inspector's mute row (`notices`).
+    notices: RefCell<Option<notices::Shared>>,
     /// Where a link inside an inspector opens (the shell's: the floating inspector
     /// and a pinned one need it); false when it left the link to `select`.
     open_link: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, &str) -> bool>>>,
@@ -3372,6 +3375,10 @@ fn inspect_item(
             .child(inspect_more::link_section(slot, saved, item.clone()))
             .child(inspect_more::obligations_section(slot, saved, item.clone()))
             .child(inspect_more::activity_section(slot, saved, item.clone()));
+        // Notices for a task: mute them, of every kind.
+        if item.id.parse::<uuid::Uuid>().is_ok() && let Some(notices) = saved.notices.borrow().clone() {
+            body = body.child(notices.mute_row(slot, &item.id));
+        }
     }
     let label = inspect_more::label;
     // Self-improvement: the evidence behind an improvement item, and Improve this.
@@ -3546,6 +3553,7 @@ impl Panels {
             extras: inspect_more::Extras::new(&cx.ui.runtime, cx.tasks.clone(), data.inspector.clone()),
             improve: Default::default(),
             follow_chat: Default::default(),
+            notices: Default::default(),
             open_link: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
@@ -3675,6 +3683,33 @@ impl Panels {
     /// Where the panels record the user's actions so ⌘Z undoes them.
     pub fn set_recorder(&self, record: Rc<dyn Fn(crate::shell::layout::Action)>) {
         *self.recorder.borrow_mut() = Some(record);
+    }
+
+    /// How the status bar's notices and the inspector's mute reach the data root.
+    pub fn set_notices(&self, ops: notices::Ops) {
+        let shared = notices::Shared::new(self.saved.clone());
+        shared.set_ops(ops);
+        *self.saved.notices.borrow_mut() = Some(shared);
+    }
+
+    /// The notices not yet read, for the status bar (reactive).
+    pub fn notice_unread(&self) -> usize {
+        self.saved.notices.borrow().as_ref().map_or(0, notices::Shared::unread)
+    }
+
+    /// The notices the list shows (reactive), and why it cannot when it cannot.
+    pub fn notice_lines(&self) -> (Vec<crate::shell::view::NoticeLine>, String) {
+        self.saved.notices.borrow().as_ref().map_or((Vec::new(), String::new()), |n| (n.lines(), n.problem()))
+    }
+
+    /// Mark one notice read, or every one (`None`).
+    pub fn read_notice(&self, key: Option<&str>) {
+        if let Some(notices) = self.saved.notices.borrow().clone() {
+            notices.act(match key {
+                Some(key) => notices::Act::Read(key.to_string()),
+                None => notices::Act::ReadAll,
+            });
+        }
     }
 
     /// How the Shepherd panel and Settings reach the data root.

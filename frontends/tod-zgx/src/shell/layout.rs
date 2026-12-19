@@ -503,10 +503,10 @@ impl Layout {
             .slots()
             .filter(|other| self.panel(*other).is_some_and(|panel| panel.kind_name() == kind))
             .collect();
-        Some(if same.len() > 1 {
-            format!("{kind} {}", same.iter().position(|other| *other == slot).unwrap() + 1)
-        } else {
-            kind.to_string()
+        // The floating inspector is in no slot of the tree: it has no number.
+        Some(match same.iter().position(|other| *other == slot) {
+            Some(index) if same.len() > 1 => format!("{kind} {}", index + 1),
+            _ => kind.to_string(),
         })
     }
 
@@ -1316,6 +1316,14 @@ mod tests {
         assert_eq!(layout.panel_name(3).as_deref(), Some("Inspector 2"));
         let starter = Layout::starter("c");
         assert_eq!(starter.panel_name(1).as_deref(), Some("Inspector"));
+    }
+
+    #[test]
+    fn the_floating_inspector_has_a_name_even_beside_other_inspectors() {
+        let mut layout = four();
+        let float = layout.open_float("an-item");
+        assert_eq!(layout.panel_name(float).as_deref(), Some("Inspector"), "it is in no slot, so it has no number");
+        assert_eq!(layout.panel_name(1).as_deref(), Some("Inspector 1"));
     }
 
     #[test]

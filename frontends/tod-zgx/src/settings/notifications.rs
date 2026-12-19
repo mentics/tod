@@ -4,9 +4,9 @@
 //! `tod_store::machine_settings` (machine-local tables in `tod.db`), where
 //! `tod-agentd` reads them and delivers the desktop ones as system
 //! notifications (`tod_core::notifications`, macOS only; elsewhere the daemon
-//! logs an error saying so). "In tod" has no in-window delivery yet, and
-//! "Only when tod isn’t in front" is not honored (the daemon cannot see the
-//! app’s focus).
+//! logs an error saying so). "In tod" and "Desktop" both list the notice in
+//! the app (the status bar's Notifications); "Only when tod isn’t in front"
+//! holds the desktop one while a tod window is the front application.
 //! Turning a kind off never hides the work in any case. A data root that kept
 //! them in `zgx-notifications.json` has that file taken in once, on first open;
 //! the file is left in place and not read again.
@@ -114,7 +114,7 @@ const HOURS: &[(&str, &str)] = &[
 pub static SECTIONS: &[Section<P>] = &[
     Section {
         title: "Tell me when",
-        note: "Desktop is a system notification from tod’s background service (macOS). In tod, a message in the window, is not built yet.",
+        note: "In tod lists it under Notifications in the status bar. Desktop also sends a system notification from tod’s background service (macOS).",
         advanced: false,
         items: &[
             kind_item!("decision", "A decision needs me", "A task can’t go on without your answer."),
@@ -133,7 +133,7 @@ pub static SECTIONS: &[Section<P>] = &[
         advanced: false,
         items: &[
             Item {
-                id: "notify_away", name: "Only when tod isn’t in front", hint: "In front, they show in tod instead.", kind: Kind::Switch, needs: None,
+                id: "notify_away", name: "Only when tod isn’t in front", hint: "In front, they wait, and show in tod meanwhile.", kind: Kind::Switch, needs: None,
                 read: |p| on_off(p.only_when_away),
                 write: |p, v| { p.only_when_away = v == "on"; Ok(()) },
             },

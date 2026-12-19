@@ -84,8 +84,8 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
                 .gap(14.)
                 .child(view::page_view(&prefs, notifications::SECTIONS))
                 .child(
-                    text("These choices are saved in this data root. tod does not deliver notifications yet, so nothing reads them; the work still counts in the status bar.")
-                        .id("notify-not-built")
+                    text("These choices are saved in this data root and read by tod-agentd, which sends the desktop ones. Install terminal-notifier (brew install terminal-notifier) so a click opens the task and a settled one is cleared; without it the desktop notification cannot do either. Muting a task is in its inspector. The work still counts in the status bar however you choose.")
+                        .id("notify-note")
                         .w_full()
                         .text_wrap(true)
                         .text_size(theme::TEXT_SM)

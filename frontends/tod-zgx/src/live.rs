@@ -814,6 +814,44 @@ impl Backend {
         })
     }
 
+    /// The notices `tod-agentd` made (`tod_store::machine_settings`) and the
+    /// tasks muted.
+    pub fn load_notices(&self) -> tokio::task::JoinHandle<Result<crate::collection::notices::Board, String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let fail = |error: String| format!("Could not read the notices. {error}");
+            let session = access.shared().map_err(|e| fail(e.to_string()))?;
+            let (notices, muted) = session
+                .fleet
+                .read(|conn| Ok((tod_store::machine_settings::notices(conn)?, tod_store::machine_settings::muted_nodes(conn)?)))
+                .map_err(|e| fail(format!("{e:#}")))?;
+            Ok(crate::collection::notices::Board::new(notices, muted.into_iter().map(|n| n.to_string()).collect()))
+        })
+    }
+
+    /// Read a notice, or mute or unmute a task, as the user.
+    pub fn notices_act(&self, act: crate::collection::notices::Act) -> tokio::task::JoinHandle<Result<(), String>> {
+        use crate::collection::notices::Act;
+        use tod_store::machine_settings::Op;
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let fail = |error: String| format!("The notices change was refused. {error}");
+            refuse_write("The notices change").map_err(fail)?;
+            let at = chrono::Utc::now().timestamp_millis();
+            let op = match &act {
+                Act::Read(key) => Op::ReadNotices { keys: vec![key.clone()], all: false, at },
+                Act::ReadAll => Op::ReadNotices { keys: vec![], all: true, at },
+                Act::Mute(node, muted) => Op::Mute { node: node.parse().map_err(|e: uuid::Error| fail(e.to_string()))?, muted: *muted, at },
+            };
+            let session = access.shared().map_err(|e| fail(e.to_string()))?;
+            session
+                .fleet
+                .interview(tod_store::interview::ACTOR_USER, tod_store::interview::InterviewCommand::MachineSettings(op))
+                .map(|_| ())
+                .map_err(|e| fail(format!("{e:#}")))
+        })
+    }
+
     /// Steer the Shepherd as the user: on or off, pause or resume, a task's turn.
     pub fn shepherd_act(&self, act: crate::collection::shepherd::Act) -> tokio::task::JoinHandle<Result<(), String>> {
         use crate::collection::shepherd::Act;

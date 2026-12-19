@@ -25,9 +25,17 @@ Every setting the redesign needs, from the [existing app](../../crates/tod-store
 
 **Acceptance** — With tod behind another app, a decision arrives on the desktop. Click it and answer. Ten tasks held up by one outage send one notification.
 
-**Open** — Muting one task. Sending notifications to Slack. (The choices above are saved in the data root's `tod.db`, machine-local; command shortcuts are saved there too.) Not built: delivery "In tod"; "Only when tod isn't in front" (the daemon cannot see the app's focus, so Desktop is sent regardless); kinds `reply` and `metric` (no signal the daemon reads yet); clicking a notification to open the item (`osascript` has no click action); clearing one when the matter is settled; the Permission button.
+**Open** — Sending notifications to a phone or Slack. (The choices above are saved in the data root's `tod.db`, machine-local; command shortcuts are saved there too.) Not built: the Permission button.
 
-**Delivery** — `tod-agentd` runs `tod_core::notifications::pass` on each tick, no model. For each kind set to Desktop it finds events from facts the store holds: `decision` (a node's next actor is You for a request or permission), `stopped` (You for a failure, stop, or a request whose run ended), `review` (You, a draft ready), `done`, `incident` (one per open incident, not per parked task), `suggest` (an open suggestion). Each is told once (`notification_delivered` in `tod.db`, so a restart does not repeat it). A kind's first look records what already holds as its baseline and tells nobody. Quiet hours hold events until they end; "Wait to group" sends what has waited that long as one notification, several as one summary. macOS shows it through `osascript`; any other system gets an error in the daemon log saying delivery is not built there.
+**Delivery** — `tod-agentd` runs `tod_core::notifications::pass` on each tick, no model. It finds events from facts the store holds: `decision` (a node's next actor is You for a request or permission), `stopped` (You for a failure, stop, or a request whose run ended), `review` (You, a draft ready), `done`, `incident` (one per open incident, not per parked task), `suggest` (an open suggestion), `reply` (a freeform chat the user has written in whose latest turn is the agent's words) and `metric` (a watched metric whose latest window is past its threshold; one event per episode, so a recovery and a later breach are two). Each is told once (`notification_delivered` in `tod.db`, so a restart does not repeat it). A kind's first look records what already holds as its baseline and tells nobody. Every event of a kind that is not Off becomes a **notice** (`notices` in `tod.db`), which the ZGX app lists from its status bar with an unread count; each opens its task, and reading one marks it read. A kind set to Desktop is also sent to the system once. Quiet hours hold desktop events until they end; "Wait to group" sends what has waited that long as one notification, several as one summary.
+
+**System delivery** — On macOS the daemon uses `terminal-notifier` when it is installed (`brew install terminal-notifier`): a click opens the task (`tod://node/<id>`), and the notification can be cleared later. Without it the daemon falls back to `osascript`, whose notifications have no click action and cannot be cleared. Any other system gets an error in the daemon log saying delivery is not built there.
+
+**Only when tod isn't in front** — With the setting on (the default), a desktop notification is held while a tod window (the ZGX app or the older app) is the frontmost application, and sent on the first tick after it is not, if the matter is still unsettled then; it shows in the app meanwhile. The daemon asks the system when something is due (`lsappinfo front`, then the front process's executable name: `tod-zgx` or `tod`), so nothing in the app can leave it stuck, and no permission prompt is needed. If the system cannot say, the pass fails with that error in the daemon log and sends nothing.
+
+**Clear once settled** — A notice whose event no longer holds (the decision answered, the task no longer waiting on you, the metric back in range, the chat answered) is marked settled, and its desktop notification is removed from Notification Center (`terminal-notifier -remove`; once no unsettled notice shares it). A removal that fails is an error in the daemon log and is tried again next tick.
+
+**Mute one task** — A muted task (`notification_muted`; the inspector's Notifications row, or `tod-cli notices mute <node>`) makes no notice and sends nothing, for every kind. Its older notices settle as usual.
 
 ## REQ-KEYS-01 · Change any shortcut
 
@@ -99,7 +107,7 @@ What tod tells you about, and how. A notification names the task, and clicking i
 | tod suggests something | Follow-up work, or a change to its own guidance. | Off / In tod / Desktop; Off | Segmented choice |
 | **Desktop notifications** |  | | |
 | Permission | macOS decides whether tod may show them. | Nothing to set | Button with status |
-| Only when tod isn’t in front | In front, they show in tod instead. | On or off; on | Switch |
+| Only when tod isn’t in front | In front, they wait, and show in tod meanwhile. | On or off; on | Switch |
 | Play a sound | The system’s notification sound. | On or off; off | Switch |
 | Count on the app icon | How many decisions are waiting. | On or off; on | Switch |
 | Wait to group | Several within this time arrive as one. 0 sends each at once. | 0–600 s; 10 | Integer field |

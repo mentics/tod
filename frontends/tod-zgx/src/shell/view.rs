@@ -42,6 +42,32 @@ pub enum Menu {
     /// An `<unsaved>` collection is about to be closed or replaced: Save,
     /// Discard or Cancel (REQ-COLLECTION-02).
     Unsaved,
+    /// What tod told the user about (REQ-NOTIFY-01), from the status bar.
+    Notices,
+}
+
+/// One notice in the Notices list: who it is about, what is wanted, and
+/// whether it is waiting for a look or its matter is settled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoticeLine {
+    pub key: String,
+    pub subject: String,
+    pub wanted: String,
+    /// The task it opens, when it is about one.
+    pub node: Option<String>,
+    pub unread: bool,
+    pub settled: bool,
+    pub when: String,
+}
+
+/// The notices the status bar counts and the list shows. `lines` also says
+/// why the list cannot be read, when it cannot; `read` marks one notice read
+/// (`None`: all).
+#[derive(Clone)]
+pub struct NoticesHook {
+    pub unread: Rc<dyn Fn() -> usize>,
+    pub lines: Rc<dyn Fn() -> (Vec<NoticeLine>, String)>,
+    pub read: Rc<dyn Fn(Option<&str>)>,
 }
 
 /// A command the shell offers the palette: its id (`run_palette_command`),
@@ -170,6 +196,8 @@ pub struct Shell {
     pub(super) settings_list_node: Rc<std::cell::RefCell<Option<zgx::compose::NodeHandle>>>,
     /// The status bar's counts, each with the panel it opens. Read reactively.
     status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, Panel)>>>>>,
+    /// The notices the status bar counts and lists.
+    notices: Rc<std::cell::RefCell<Option<NoticesHook>>>,
     /// The saved collections a source can be, as (id, name).
     collections: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, String)>>>>>,
     /// The Shepherd's one source, kept with its state rather than the view:
@@ -224,6 +252,7 @@ impl Shell {
             key_hook: Default::default(),
             settings_list_node: Default::default(),
             status: Default::default(),
+            notices: Default::default(),
             collections: Default::default(),
             shepherd_source: Default::default(),
             themes: themes.clone(),
@@ -480,6 +509,20 @@ impl Shell {
             return;
         }
         self.show_in_float(item);
+    }
+
+    /// Show a task a notice is about: the inspector that already shows it gets
+    /// focus, else the floating one opens on it. Never an inspector that only
+    /// follows another panel's selection, which would not show it.
+    pub fn show_task(&self, item: String) {
+        let layout = self.layout();
+        let showing = layout.slots().filter(|s| layout.panel(*s) == Some(&Panel::Inspector)).find(|inspector| {
+            self.shown_of.as_ref().and_then(|shown| shown(&layout, *inspector)).as_deref() == Some(item.as_str())
+        });
+        match showing {
+            Some(inspector) => self.focus(inspector),
+            None => self.show_in_float(item),
+        }
     }
 
     fn show_in_float(&self, item: String) {
@@ -1374,6 +1417,10 @@ impl Shell {
             )
     }
 
+    pub fn set_notices(&self, hook: NoticesHook) {
+        *self.notices.borrow_mut() = Some(hook);
+    }
+
     pub fn set_status(&self, counts: Rc<dyn Fn() -> Vec<(String, Panel)>>) {
         *self.status.borrow_mut() = Some(counts);
     }
@@ -1635,7 +1682,9 @@ impl Shell {
     fn status_bar(&self) -> View {
         let Some(counts) = self.status.borrow().clone() else { return column() };
         let shell = self.clone();
-        switch(move || counts(), move |counts, _| {
+        let notices = self.notices.borrow().clone();
+        let unread = notices.as_ref().map(|hook| hook.unread.clone());
+        switch(move || (counts(), unread.as_ref().map(|unread| unread())), move |(counts, unread), _| {
             // Counts are plain links (`visual-language.md`): no fill, underlined on hover.
             let mut bar = row().id("status-bar").w_full().h(24.).px(10.).gap(14.).items_center();
             for (index, (label, panel)) in counts.into_iter().enumerate() {
@@ -1652,6 +1701,30 @@ impl Shell {
                         .reactive_style(|| Styles::new().text_color(rgba(theme::theme().accent)))
                         .child(text(label).text_size(theme::TEXT_SM))
                         .on_click(move || open.reveal(&panel)),
+                );
+            }
+            if let Some(unread) = unread {
+                let open = shell.clone();
+                let label = match unread {
+                    0 => "Notifications".to_string(),
+                    1 => "1 unread notification".to_string(),
+                    n => format!("{n} unread notifications"),
+                };
+                bar = bar.child(div().grow()).child(
+                    button()
+                        .id("status-notices")
+                        .accessible_label(label.clone())
+                        .focusable(false)
+                        .h(20.)
+                        .px(0.)
+                        .bg(rgba(0))
+                        .hover(|style| style.bg(rgba(0)).text_underline(true))
+                        .reactive_style(move || {
+                            let t = theme::theme();
+                            Styles::new().text_color(rgba(if unread > 0 { t.accent } else { t.text_tertiary }))
+                        })
+                        .child(text(label).text_size(theme::TEXT_SM))
+                        .on_click(move || open.open_menu(Menu::Notices)),
                 );
             }
             bar
@@ -2363,6 +2436,82 @@ impl Shell {
                         }));
                 }
                 Menu::Unsaved => return Some(shell.unsaved_dialog()),
+                Menu::Notices => {
+                    let Some(hook) = shell.notices.borrow().clone() else { return None };
+                    let (close, all, hook_all) = (shell.clone(), hook.clone(), hook.clone());
+                    list = list.w(560.).p(16.).gap(4.).id("notices-list").child(
+                        row()
+                            .items_center()
+                            .gap(8.)
+                            .mb(6.)
+                            .child(text("Notifications").text_size(theme::TEXT_MD).font_weight(600))
+                            .child(div().grow())
+                            .child(
+                                bar_button(&shell, "Mark all read")
+                                    .id("notices-read-all")
+                                    .mr(4.)
+                                    .on_click(move || (all.read)(None)),
+                            )
+                            .child(icon_button(&shell, "close", "Close").id("notices-close").on_click(move || close.close_menu())),
+                    );
+                    let shell_rows = shell.clone();
+                    list = list.child(switch(move || (hook_all.lines)(), move |(lines, problem), _| {
+                        let t = theme::theme();
+                        let mut out = column().w_full().gap(2.);
+                        if !problem.is_empty() {
+                            out = out.child(text(problem).id("notices-problem").selectable(true).text_size(theme::TEXT_SM).text_color(rgba(t.danger)).px(8.));
+                        }
+                        if lines.is_empty() {
+                            return out.child(text("Nothing has been told yet.").id("notices-empty").text_size(theme::TEXT_SM).text_color(rgba(t.text_tertiary)).px(8.));
+                        }
+                        for (i, line) in lines.into_iter().enumerate() {
+                            let (open, hook) = (shell_rows.clone(), hook.clone());
+                            let (key, node) = (line.key.clone(), line.node.clone());
+                            let color = if line.settled { t.text_tertiary } else { t.text_primary };
+                            let mut entry = button()
+                                .id(format!("notice-{i}"))
+                                .accessible_label(format!("{}. {}{}", line.subject, line.wanted, if line.unread { " (unread)" } else { "" }))
+                                .w_full()
+                                .min_h(theme::CONTROL_HEIGHT_SM + 8.)
+                                .px(8.)
+                                .py(4.)
+                                .gap(10.)
+                                .rounded(theme::RADIUS_SM)
+                                .items_center()
+                                .bg(rgba(0))
+                                .hover(|style| style.bg(rgba(theme::theme().hover)))
+                                .child(
+                                    div()
+                                        .w(8.)
+                                        .h(8.)
+                                        .rounded(4.)
+                                        .shrink_0()
+                                        .bg(rgba(if line.unread { t.accent } else { 0 })),
+                                )
+                                .child(
+                                    column()
+                                        .grow()
+                                        .min_w(0.)
+                                        .child(text(line.subject.clone()).text_size(theme::TEXT_MD).font_weight(if line.unread { 600 } else { 400 }).text_color(rgba(color)))
+                                        .child(
+                                            text(if line.settled { format!("{}  (settled)", line.wanted) } else { line.wanted.clone() })
+                                                .text_size(theme::TEXT_SM)
+                                                .text_color(rgba(t.text_secondary)),
+                                        ),
+                                )
+                                .child(text(line.when.clone()).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary)));
+                            entry = entry.on_click(move || {
+                                (hook.read)(Some(&key));
+                                if let Some(node) = node.clone() {
+                                    open.close_menu();
+                                    open.show_task(node);
+                                }
+                            });
+                            out = out.child(entry);
+                        }
+                        out
+                    }));
+                }
                 Menu::Keys => {
                     let layout = shell.state.with(|s| s.views.layout().clone());
                     let panel = layout.panel(layout.focus()).cloned();
@@ -2449,7 +2598,7 @@ impl Shell {
                         .child(panel.top(theme::SLOT_TITLE_HEIGHT - 2.).right(4.).pointer_events(true)),
                 );
             }
-            if menu == Menu::Keys {
+            if matches!(menu, Menu::Keys | Menu::Notices) {
                 return Some(
                     column()
                         .absolute()
