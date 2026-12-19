@@ -16,7 +16,7 @@ A user can open a product item and find its direct and effective obligations, wo
 
 ## REQ-OBLIGATIONS-01 · Manage requirements and constraints
 
-A **requirement** describes an outcome to deliver or demonstrate. A **constraint** limits how that outcome can be achieved. Both are obligations. Each can be edited, reused, linked to evidence, and inspected from an item it applies to. A product item or task may own an obligation directly or receive it through a tag effect. [Tag effects](tags-and-relationships.md#req-tag-01--explain-effective-obligations) explain how it was applied.
+A **requirement** describes an outcome to deliver or demonstrate. A **constraint** limits how that outcome can be achieved. Both are obligations. Each can be edited, reused, linked to evidence, and inspected from an item it applies to. A product item or task may own an obligation directly or receive it through one of its own tags, never from the item above it in the outline. [Tag effects](tags-and-relationships.md#req-tag-01--explain-effective-obligations) explain how it was applied, and the tag's description says what scope it stands for.
 
 **Acceptance** — Apply **Keyboard-first** to **Query bar**. Its inspector shows the keyboard constraint, the originating tag, the product item's direct requirements, and links to any evidence. When one obligation reaches the item through multiple paths, the inspector shows it once with each source available.
 

@@ -4,7 +4,7 @@ Typically invoked after requirements have been gathered.
 
 ## Context
 
-- Obligations — resolved obligations for the task (inherited + local), with ids and sections
+- Obligations — the task's own obligations and those its tags carry, with ids and sections
 - User preferences — optional grouping hints or category names
 
 ## Response

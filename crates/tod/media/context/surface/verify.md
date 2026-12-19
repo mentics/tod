@@ -58,7 +58,7 @@ Work in this order:
 
 1. **Each obligation, end to end.** For every obligation listed below that
    acts in `active` or `verifying` (no `acts_in=` mark, or `acts_in=verifying`)
-   — and each inherited constraint that applies to this work — exercise the
+   — and each obligation its tags carry that applies to this work — exercise the
    behaviour it describes in the running work, the way its user would meet
    it, and record what you saw through the `verdicts` noun: `verified` or
    `failed`, always with the evidence. Reading the code, or a passing unit

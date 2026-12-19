@@ -31,7 +31,9 @@ pub enum RuntimeContext {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         phase: Option<String>,
     },
-    InheritedContext,
+    /// What the node's own tags give it (formerly `inherited_context`).
+    #[serde(alias = "inherited_context")]
+    TagContext,
     Plan,
     ObligationVerdicts,
     ReviewFindings,

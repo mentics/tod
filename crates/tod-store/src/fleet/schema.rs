@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 163;
+pub const CURRENT_USER_VERSION: i32 = 164;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1317,6 +1317,17 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         // gives (`crate::natural_ids::migrate_163`).
         crate::natural_ids::migrate_163(conn)?;
         conn.pragma_update(None, "user_version", 163)?;
+    }
+    if version < 164 {
+        // Obligations are no longer inherited through the outline: a tag
+        // carries them (`crate::relationships`). Tags get definitions (a
+        // description, synced), a tag effect may carry an obligation item,
+        // and the incoming queue learns `via = 'tag'`. Existing ancestors are
+        // turned into tags only by `tod-cli tags from-ancestors --apply`,
+        // which the user runs after reading its preview.
+        crate::relationships::create(conn)?;
+        crate::incoming::widen_via(conn)?;
+        conn.pragma_update(None, "user_version", 164)?;
     }
     // Other branches (the task panel) numbered their own steps 66–67 at the
     // same time as 66–70 above, so a store may be past a version without

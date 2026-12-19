@@ -11,7 +11,7 @@ tod-cli --data-root <DATA_ROOT> content set --node <UUID> --type details|design|
 you may too, but don't overwrite what the user wrote — `--append` to it.
 
 `summary` is written from the node's details and obligations, in 1 to 3
-sentences, and is what descendants inherit of the node's scope. It is
+sentences: what the node is about at a glance. It is
 regenerated (overwritten, not appended) whenever it goes stale — the details or
 obligations changed since — and on entering `design` and `planning` (see those
 state docs' On-entry steps). Don't hand-edit it expecting the edit to survive.

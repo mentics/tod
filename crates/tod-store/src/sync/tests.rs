@@ -485,10 +485,14 @@ fn create_node(side: &Side, parent: Option<Uuid>, title: &str) -> Uuid {
 }
 
 fn obligation(side: &Side, node: Uuid, body: &str) {
+    obligation_of(side, node, KIND_REQUIREMENT, body);
+}
+
+fn obligation_of(side: &Side, node: Uuid, kind: &str, body: &str) {
     side.apply(OutlineMutation::CreateObligation {
         obligation_id: None,
         node_id: node,
-        kind: KIND_REQUIREMENT.into(),
+        kind: kind.into(),
         after_id: None,
         before: false,
         section: None,
@@ -512,8 +516,13 @@ fn tree(side: &Side) -> Tree {
     let node = create_node(side, Some(root), "node");
     let sibling = create_node(side, Some(root), "sibling");
     let child = create_node(side, Some(node), "child");
-    obligation(side, root, "root constraint");
+    obligation_of(side, root, crate::outline::KIND_CONSTRAINT, "root constraint");
     obligation(side, node, "node requirement");
+    // The node carries a tag holding the root's constraints: how it receives
+    // them (nothing comes through the outline).
+    side.apply(OutlineMutation::EnableCapabilities { node_id: node, capabilities: vec![Capability::Tags] });
+    crate::relationships::define_holding_tag(&side.conn(), "Root", "The root's scope", root, 0).unwrap();
+    side.apply(OutlineMutation::SetNodeTags { node_id: node, tags: vec!["Root".into()] });
     obligation(side, sibling, "sibling requirement");
     for (n, body) in [(node, "node step"), (sibling, "sibling step")] {
         side.apply(OutlineMutation::CreatePlanStep { step_id: None, node_id: n, after_id: None, before: false, body: body.into() });
@@ -584,7 +593,7 @@ fn a_slice_copies_a_row_outside_it_that_a_row_in_it_references() {
 }
 
 #[test]
-fn a_scoped_feed_has_the_nodes_changes_and_its_ancestors_inherited_ones() {
+fn a_scoped_feed_has_the_nodes_changes_and_what_its_tags_carry() {
     let (a, b) = pair();
     let t = tree(&a);
     let after = last_seq(&a.conn()).unwrap();
@@ -663,7 +672,7 @@ fn the_resolvers_answer_the_same_on_a_slice() {
     let resolve = |conn: &Connection| -> Vec<String> {
         let id = t.node.to_string();
         vec![
-            format!("{:?}", crate::outline::resolve_obligations(conn, t.node, None).unwrap()),
+            format!("{:?}", crate::relationships::node_tags(conn, t.node, None).unwrap()),
             format!("{:?}", crate::fleet::node_actions::resolve_files_for_node(conn, &id).unwrap()),
             format!("{:?}", crate::fleet::node_actions::resolve_agent_for_node(conn, &id).unwrap()),
             format!("{:?}", crate::environment::resolve(conn, t.node).unwrap()),
@@ -672,7 +681,7 @@ fn the_resolvers_answer_the_same_on_a_slice() {
         ]
     };
     let whole = resolve(&a.conn());
-    assert!(whole[0].contains("root constraint"), "the fixture inherits an obligation: {}", whole[0]);
+    assert!(whole[0].contains("root constraint"), "the fixture's tag carries an obligation: {}", whole[0]);
     assert!(whole[1].starts_with("Some"), "the fixture inherits Files: {}", whole[1]);
     assert_eq!(resolve(&Connection::open(&out).unwrap()), whole);
     let _ = std::fs::remove_dir_all(&a.root);
@@ -1094,7 +1103,7 @@ fn the_same_tag_effect_made_on_two_machines_is_one_row() {
     for (side, at) in [(&a, 1), (&b, 2)] {
         run_op(&side.conn(), "user", &Op::PutTagEffect {
             tag: "Dense".into(), obligation_id: "CON-DENSE-01".into(),
-            obligation_text: "Fit more on screen".into(), applies_to_kinds: vec![], at,
+            obligation_text: "Fit more on screen".into(), applies_to_kinds: vec![], kind: None, phase: None, at,
         })
         .unwrap();
     }

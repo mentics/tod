@@ -18,8 +18,8 @@ edit them, or build them.
 
 The context below inlines the **open review findings** — each with its id,
 scores (importance, impact, complexity), location, and the reviewer's detail — then the task's **plan** and
-**obligation hierarchy**: its own requirements and constraints in full, and
-each ancestor's summary and constraints. The findings are your work; the plan
+**obligations**: its own requirements and constraints in full, and each of
+its tags' description and the obligations the tag carries. The findings are your work; the plan
 and obligations are what the change is for, so a fix never breaks one of them.
 
 Treat these blocks as a snapshot taken when this session started. Findings

@@ -4,7 +4,7 @@ use crate::fleet::schema;
 use crate::interview::{ACTOR_USER, InterviewCommand, PHASE_REQUIREMENTS};
 use crate::outline::repos::{ListRepo, NodeRepo, OutlineRepo};
 use crate::outline::types::OutlineEntry;
-use crate::outline::{CreatePosition, KIND_REQUIREMENT, OutlineMutation as M};
+use crate::outline::{CreatePosition, KIND_CONSTRAINT, KIND_REQUIREMENT, OutlineMutation as M};
 use std::path::{Path, PathBuf};
 
 struct Fx {
@@ -100,13 +100,27 @@ fn queued(conn: &Connection) -> Vec<Uuid> {
     nodes
 }
 
+/// Define a tag holding `holder`'s constraints and put it on `nodes`: how a
+/// node receives another's constraints now that nothing is inherited.
+fn holds(conn: &Connection, holder: Uuid, nodes: &[Uuid]) -> String {
+    let tag = format!("T-{}", &holder.simple().to_string()[..8]);
+    crate::relationships::define_holding_tag(conn, &tag, "", holder, 0).unwrap();
+    for node in nodes {
+        let repo = NodeRepo::new(conn);
+        let mut tags = repo.get_tags(*node).unwrap();
+        tags.push(tag.clone());
+        repo.set_tags(*node, &tags).unwrap();
+    }
+    tag
+}
+
 fn sorted(mut v: Vec<Uuid>) -> Vec<Uuid> {
     v.sort();
     v
 }
 
 #[test]
-fn constraints_fan_out_to_committed_spec_descendants_only() {
+fn constraints_fan_out_to_committed_spec_nodes_carrying_the_tag_only() {
     let fx = setup();
     let c = &fx.conn;
     let root = node(c, fx.list, None, true, Some("design"));
@@ -117,6 +131,10 @@ fn constraints_fan_out_to_committed_spec_descendants_only() {
     let no_lifecycle = node(c, fx.list, Some(root), true, None);
     let other_root = node(c, fx.list, None, true, Some("ready"));
     let _ = (design, no_spec, no_lifecycle, other_root);
+    holds(c, root, &[ready, done_grandchild, design, no_spec, no_lifecycle]);
+    // Under the root but without the tag: being under it brings nothing.
+    let untagged = node(c, fx.list, Some(root), true, Some("ready"));
+    let _ = untagged;
 
     // A requirement does not fan out.
     let (_, m) = create(root, KIND_REQUIREMENT, "req");
@@ -128,7 +146,7 @@ fn constraints_fan_out_to_committed_spec_descendants_only() {
     outline(c, ACTOR_USER, m);
     assert_eq!(queued(c), sorted(vec![ready, done_grandchild]));
     let entry = &IncomingRepo::new(c).pending(ready).unwrap()[0];
-    assert_eq!(entry.via, Via::Ancestor);
+    assert_eq!(entry.via, Via::Tag);
     assert_eq!(entry.source_node, root);
 
 }
@@ -139,6 +157,7 @@ fn conversation_edits_fan_out_and_conversation_reversal_cancels() {
     let c = &fx.conn;
     let root = node(c, fx.list, None, true, None);
     let child = node(c, fx.list, Some(root), true, Some("approved"));
+    holds(c, root, &[child]);
     let conv = ConversationRepo::new(c)
         .create(Focus::Node(root), ProtocolKind::Outline, Some("claude"), None, None)
         .unwrap()
@@ -179,6 +198,7 @@ fn net_pending_folds_per_item() {
     let c = &fx.conn;
     let root = node(c, fx.list, None, true, None);
     let child = node(c, fx.list, Some(root), true, Some("ready"));
+    holds(c, root, &[child]);
     let repo = IncomingRepo::new(c);
 
     // Created then deleted: nothing.
@@ -271,6 +291,7 @@ fn direct_edits_fan_out_and_ctrl_z_cancels() {
         store.writer().flush().unwrap();
     }
     let conn = schema::open_writer_connection(store.writer().db_path()).unwrap();
+    holds(&conn, parent, &[child]);
     conn.execute(
         "INSERT OR REPLACE INTO node_lifecycle (node_id, state, updated_at) VALUES (?1, 'review', 0)",
         params![uuid_to_blob(child)],
@@ -308,6 +329,7 @@ fn resolving_records_an_append_only_verdict_clears_entries_and_notes_the_baselin
     let root = node(c, fx.list, None, true, Some("design"));
     let child = node(c, fx.list, Some(root), true, Some("active"));
     let sibling = node(c, fx.list, Some(root), true, Some("ready"));
+    holds(c, root, &[child, sibling]);
     BaselineRepo::new(c).take(child).unwrap();
     let (_, m) = create(root, KIND_CONSTRAINT, "All dialogs close on Escape");
     outline(c, ACTOR_USER, m);
@@ -398,6 +420,7 @@ fn clearing_a_node_whose_changes_net_to_nothing_leaves_no_verdict() {
     let c = &fx.conn;
     let root = node(c, fx.list, None, true, Some("design"));
     let child = node(c, fx.list, Some(root), true, Some("ready"));
+    holds(c, root, &[child]);
     let (_, m) = create(root, KIND_CONSTRAINT, "Temporary");
     outline(c, ACTOR_USER, m);
     let out = run(c, ACTOR_USER, InterviewCommand::ClearIncoming { node_id: child });
@@ -579,12 +602,14 @@ fn component_changes_fan_out_to_committed_referrers() {
     assert_eq!((entry.via, entry.source_node), (Via::Reference, comp));
     IncomingRepo::new(c).clear(child).unwrap();
 
-    // A constraint reaches the child both ways: it keeps the ancestor row.
+    // A constraint reaches the child both ways (it carries a tag holding the
+    // component's constraints, and references it): it keeps the tag row.
+    holds(c, comp, &[child]);
     let (_, m) = create(comp, KIND_CONSTRAINT, "Labels sit above fields");
     outline(c, ACTOR_USER, m);
     let child_entries = IncomingRepo::new(c).pending(child).unwrap();
     assert_eq!(child_entries.len(), 1);
-    assert_eq!(child_entries[0].via, Via::Ancestor);
+    assert_eq!(child_entries[0].via, Via::Tag);
 
     // Reword and delete fan out too; a section-only change does not.
     reword(c, req, "Fields validate on submit");

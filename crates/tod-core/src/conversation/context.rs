@@ -201,11 +201,11 @@ pub fn opening_with(
     } else {
         Vec::new()
     };
-    let ancestor_context = match (
-        recipe.blocks.contains(&DynamicBlock::AncestorContext),
+    let tag_context = match (
+        recipe.blocks.contains(&DynamicBlock::TagContext),
         conversation.focus.node_id(),
     ) {
-        (true, Some(node)) => crate::node_context::render_inherited_context(
+        (true, Some(node)) => crate::node_context::render_tag_context(
             conn,
             &NodeRepo::new(conn),
             node,
@@ -229,7 +229,7 @@ pub fn opening_with(
             focus: Some(&focus),
             environment: &environment,
             pull_requests: &pull_requests,
-            ancestor_context: &ancestor_context,
+            tag_context: &tag_context,
             visual_design: visual_design.as_ref(),
             ..Default::default()
         },

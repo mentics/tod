@@ -363,9 +363,9 @@ current state, so it has no block counterpart either way. Line formats stay cons
 and blocks because all three use `node_context`'s line renderers
 (`obligation_line`, `plan_step_line`). The interview snapshot's header and
 obligations-by-kind writers also live there
-(`write_snapshot_header`, `write_obligations_by_kind`). A node inherits one
-thing of each Spec ancestor besides its constraints — the ancestor's summary —
-and `render_inherited_context` is the only place that renders it.
+(`write_snapshot_header`, `write_obligations_by_kind`). A node receives
+nothing from its ancestors: what its own tags give it (each tag's description
+and the obligations it carries) is rendered only by `render_tag_context`.
 
 **Role docs may name a `tod-cli` noun in prose.** The prose says *which* noun
 applies, and the `cli/` fragment says how to call it. Command tables are what

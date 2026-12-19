@@ -1,6 +1,7 @@
 //! What the inspector adds to an item's fields: typed relationships you can
 //! define and follow (REQ-RELATIONSHIP-01), tags you can edit with a preview of
-//! the obligations each change adds or removes (REQ-TAG-01), and the item's
+//! the obligations each change adds or removes and each tag's description
+//! (REQ-TAG-01), and the item's
 //! own history and agent cost (`tod_core::collection::detail`).
 //!
 //! Everything the store holds is read and written through an
@@ -37,6 +38,15 @@ pub(crate) type Job<T> = Pin<Box<dyn Future<Output = Result<T, String>>>>;
 pub(crate) struct Taxonomy {
     pub links: Links,
     pub effects: Vec<TagEffect>,
+    /// Tag definitions: each tag's description (its scope).
+    pub tags: Vec<tod_core::collection::tags::Tag>,
+}
+
+impl Taxonomy {
+    /// The description of the tag named `tag` (any case), empty when none.
+    pub fn description(&self, tag: &str) -> String {
+        self.tags.iter().find(|t| t.name.eq_ignore_ascii_case(tag)).map(|t| t.description.clone()).unwrap_or_default()
+    }
 }
 
 /// A new relationship type, defined as the link that needs it is made.
@@ -63,6 +73,8 @@ pub(crate) trait InspectorStore {
     fn set_tags(&self, item: &str, tags: Vec<String>) -> Job<()>;
     fn link(&self, request: LinkRequest) -> Job<()>;
     fn unlink(&self, link: &str) -> Job<()>;
+    /// Set a tag's description, defining the tag when it is new.
+    fn describe_tag(&self, tag: &str, description: &str) -> Job<()>;
 }
 
 pub(super) struct Extras {
@@ -82,6 +94,9 @@ pub(super) struct Extras {
     pub link_reverse: Signal<String>,
     pub link_targets: Signal<String>,
     pub link_blocks: Signal<bool>,
+    /// The tag whose description is being edited, and the words.
+    pub describing: Signal<Option<String>>,
+    pub description_text: Signal<String>,
     pub error: Signal<String>,
 }
 
@@ -101,6 +116,8 @@ impl Extras {
             link_reverse: runtime.signal(String::new()),
             link_targets: runtime.signal(String::new()),
             link_blocks: runtime.signal(false),
+            describing: runtime.signal(None),
+            description_text: runtime.signal(String::new()),
             error: runtime.signal(String::new()),
         });
         extras.refresh();
@@ -212,11 +229,42 @@ impl Extras {
         });
     }
 
+    pub fn describe(&self, tag: &str) {
+        self.error.set(String::new());
+        self.editing_tags.set(None);
+        self.linking.set(None);
+        self.description_text.set(self.taxonomy.get().description(tag));
+        self.describing.set(Some(tag.to_string()));
+    }
+
+    fn apply_description(self: &Rc<Self>) {
+        let Some(tag) = self.describing.get() else { return };
+        let Some(store) = self.store.clone() else {
+            self.error.set("This data root cannot be written from here.".into());
+            return;
+        };
+        let job = store.describe_tag(&tag, self.description_text.get().trim());
+        let me = self.clone();
+        self.tasks.spawn(async move {
+            match job.await {
+                Ok(()) => {
+                    me.describing.set(None);
+                    me.error.set(String::new());
+                    me.refresh();
+                }
+                Err(error) => {
+                    me.error.set(format!("Could not save the description of {tag}. {error}"));
+                }
+            }
+        });
+    }
+
     // ---- relationships -----------------------------------------------
 
     pub fn start_link(&self, item: &Item) {
         self.error.set(String::new());
         self.editing_tags.set(None);
+        self.describing.set(None);
         self.link_label.set(String::new());
         self.link_reverse.set(String::new());
         self.link_targets.set(String::new());
@@ -287,7 +335,7 @@ impl Extras {
 
     /// Whether a form is open, so typing in the inspector is text, not a key.
     pub fn forms_open(&self) -> bool {
-        self.editing_tags.with(Option::is_some) || self.linking.with(Option::is_some)
+        self.editing_tags.with(Option::is_some) || self.linking.with(Option::is_some) || self.describing.with(Option::is_some)
     }
 
     /// A key typed in the inspector while no form is open. Returns whether it
@@ -548,11 +596,101 @@ pub(super) fn tags_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) 
                         link_button(slot.id("tags-edit"), "Edit", "Edit tags (E)".into()).on_click(move || start.edit_tags(&now)),
                     );
                 }
-                return pair("Tags", chips);
+                let shown: Vec<String> = tags_now.split(", ").filter(|tag| !tag.is_empty()).map(str::to_string).collect();
+                return column().w_full().gap(2.).child(pair("Tags", chips)).child(descriptions(slot, &ex, &item, shown));
             }
             tag_editor(slot, &view, &ex, &item, &id)
         },
     )
+}
+
+/// Under the chips, each tag's description (its scope), with Describe, or
+/// the editor for the one being described.
+fn descriptions(slot: Slot, extras: &Rc<Extras>, item: &Item, tags_: Vec<String>) -> View {
+    let (describing, taxonomy) = (extras.describing.clone(), extras.taxonomy.clone());
+    let (ex, editable) = (extras.clone(), extras.editable(item));
+    switch(
+        move || (describing.get(), taxonomy.with(|t| t.tags.clone())),
+        move |(open, _), _| {
+            let known = ex.taxonomy.get();
+            let mut out = column().w_full().gap(2.);
+            for (n, tag) in tags_.iter().enumerate() {
+                if open.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(tag)) {
+                    out = out.child(description_editor(slot, &ex, tag));
+                    continue;
+                }
+                let words = known.description(tag);
+                let mut line = row().w_full().gap(6.).items_start().child(
+                    text(if words.trim().is_empty() { "No description".to_string() } else { words })
+                        .id(slot.id(&format!("tag-description-{n}")))
+                        .grow()
+                        .min_w(0.)
+                        .text_wrap(true)
+                        .text_size(crate::theme::TEXT_XS)
+                        .text_color(tok::TEXT_TERTIARY),
+                );
+                if editable {
+                    let (start, name) = (ex.clone(), tag.clone());
+                    line = line.child(
+                        link_button(slot.id(&format!("tag-describe-{n}")), "Describe", format!("Describe the tag {tag}"))
+                            .on_click(move || start.describe(&name)),
+                    );
+                }
+                out = out.child(pair(tag, line));
+            }
+            out
+        },
+    )
+}
+
+fn description_editor(slot: Slot, extras: &Rc<Extras>, tag: &str) -> View {
+    let (apply, cancel, keys) = (extras.clone(), extras.clone(), extras.clone());
+    column()
+        .id(slot.id("tag-description-editor"))
+        .w_full()
+        .gap(4.)
+        .on_event(move |event| {
+            if event.phase == EventPhase::Bubble {
+                return;
+            }
+            let InputEvent::KeyDown { key, modifiers, .. } = &event.event else { return };
+            if modifiers.meta || modifiers.control || modifiers.alt {
+                return;
+            }
+            match key {
+                Key::Enter => keys.apply_description(),
+                Key::Escape => {
+                    keys.describing.set(None);
+                    keys.error.set(String::new());
+                }
+                _ => return,
+            }
+            event.prevent_default();
+        })
+        .child(label(&format!("Describe {tag}")))
+        .child(
+            text_input("What this tag stands for, settled for every task that carries it", extras.description_text.clone())
+                .id(slot.id("tag-description-input"))
+                .w_full()
+                .h(28.)
+                .px(8.)
+                .border(1.)
+                .border_color(tok::ACCENT)
+                .rounded(5.)
+                .on_mount(|node| {
+                    node.focus();
+                }),
+        )
+        .child(error_line(slot, extras))
+        .child(
+            row()
+                .gap(6.)
+                .child(control("Save").id(slot.id("tag-description-save")).on_click(move || apply.apply_description()))
+                .child(control("Cancel").id(slot.id("tag-description-cancel")).on_click(move || {
+                    cancel.describing.set(None);
+                    cancel.error.set(String::new());
+                })),
+        )
 }
 
 fn tag_editor(slot: Slot, saved: &Rc<SavedCollection>, extras: &Rc<Extras>, item: &Item, id: &str) -> View {
@@ -988,6 +1126,7 @@ mod tests {
 
     fn taxonomy() -> Taxonomy {
         Taxonomy {
+            tags: vec![],
             links: Links::build(
                 vec![RelationshipType {
                     id: uuid::Uuid::new_v4(),

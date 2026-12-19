@@ -985,6 +985,23 @@ stats`). The user declines or reopens a lesson (`lessons::Op::Reopen`), opens a
 node's task panel (`UnifiedView::show_node`), and looks at an applied commit
 (`git show --stat` off the UI thread, or the checkout in the code editor).
 
+**Tags** (`Capability::Tags`, `tod_store::relationships`, tables `tags` and
+`tag_effects`, schema v164; `doc/redesign/tags-and-relationships.md`) are the
+only way a node receives obligations: nothing comes from its ancestors, and no
+tag inherits from another. A tag has a description (its scope) and carries
+obligations: written on it (`PutTagEffect`, with kind and phase), items of
+other nodes (`CarryObligation`, kept by id so verdicts and plan-step links stay
+valid), or every constraint of one node it holds (`HoldItem`).
+`relationships::node_tags` resolves a node's own tags, and
+`node_context::render_tag_context` is the one place an agent's opening shows
+them (`DynamicBlock::TagContext`; the gap-belongs-on-the-tag rule is there).
+Changes reach the nodes carrying the tag: `tod_core::impact` (cloud nodes),
+`tod_store::incoming` (`via = tag`) and the lifecycle baseline's `tags`
+(`tod_core::lifecycle_validity`). Gates count only own obligations. The old
+ancestor inheritance is converted only by `tod-cli tags from-ancestors
+--apply` (`tod_store::tag_migration`; preview without `--apply`), never on
+upgrade.
+
 **Groups** (`Capability::Groups`, `tod_store::groups`, table `node_groups`)
 has one setting, `by_lifecycle`. The node tree then shows the node's children
 under a header per lifecycle state, in lifecycle order, made only while a child

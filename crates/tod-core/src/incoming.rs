@@ -117,7 +117,7 @@ pub fn items(conn: &Connection, node: Uuid) -> Result<Vec<IncomingChangeItem>> {
         .collect())
 }
 
-/// What a verdict resolved, one line per item, e.g. "Ancestor constraint
+/// What a verdict resolved, one line per item, e.g. "Incoming constraint
 /// [1a2b3c4d] was added: All dialogs close on Escape". Read back from the
 /// recorded actions, so it outlives the queue entries.
 pub fn verdict_changes(conn: &Connection, verdict: &IncomingVerdict) -> Result<Vec<String>> {
@@ -152,7 +152,7 @@ pub fn verdict_changes(conn: &Connection, verdict: &IncomingVerdict) -> Result<V
             other => snapshot_text(other),
         };
         lines.push(format!(
-            "Ancestor {} [{}] {op}: {body}",
+            "Incoming {} [{}] {op}: {body}",
             snapshot_kind(shown),
             short_id(id)
         ));
@@ -162,7 +162,7 @@ pub fn verdict_changes(conn: &Connection, verdict: &IncomingVerdict) -> Result<V
 
 /// The evaluation session's first message: the incoming-changes recipe over
 /// the node's own title, summary, obligations, plan, and state. No
-/// inherited context: the node is judged only on its own work.
+/// tag context: the node is judged only on its own work.
 pub fn opening_message(
     fleet: &FleetStore,
     media: &MediaPaths,
@@ -224,9 +224,9 @@ pub fn needs_check_before_gate(conn: &Connection, node: Uuid) -> Result<bool> {
 /// on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BeforeGate {
-    /// Nothing inherited affects it: run the gate check.
+    /// Nothing it receives changed: run the gate check.
     Proceed,
-    /// A change it inherits sends it back: the gate check reports this
+    /// A change to what it receives sends it back: the gate check reports this
     /// instead of passing.
     Regressed { affects: String, target: &'static str, note: String },
     /// No verdict: the gate check fails with this reason.
@@ -255,7 +255,7 @@ impl BeforeGate {
         match self {
             Self::Proceed => None,
             Self::Regressed { affects, target, note } => Some(format!(
-                "Gate check not run: a change it inherits affects its {affects}. \
+                "Gate check not run: a change to what it receives affects its {affects}. \
                  Move it back to {target} and take it forward again. Note: {note}"
             )),
             Self::Failed(err) => Some(format!(

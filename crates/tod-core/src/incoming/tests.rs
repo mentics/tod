@@ -139,7 +139,8 @@ fn outline(fx: &Fixture, mutation: OutlineMutation) {
 }
 
 /// A Spec child of the fixture's node, in `active`, titled `title` with
-/// `details`.
+/// `details`, carrying the tag `Parent`, which holds the fixture node's
+/// constraints (being its child alone brings nothing).
 fn child(fx: &Fixture, title: &str, details: &str) -> Uuid {
     let list_id = fx.fleet.list_outline_lists().unwrap()[0].id;
     let id = Uuid::new_v4();
@@ -157,9 +158,15 @@ fn child(fx: &Fixture, title: &str, details: &str) -> Uuid {
         fx,
         OutlineMutation::EnableCapabilities {
             node_id: id,
-            capabilities: vec![Capability::Spec],
+            capabilities: vec![Capability::Spec, Capability::Tags],
         },
     );
+    fx.user(InterviewCommand::Relationships(tod_store::relationships::Op::HoldItem {
+        tag: "Parent".into(),
+        node: fx.node,
+        at: 0,
+    }));
+    outline(fx, OutlineMutation::SetNodeTags { node_id: id, tags: vec!["Parent".into()] });
     if !details.is_empty() {
         fx.fleet
             .enqueue_outline(OutlineMutation::SetExtraContent {
@@ -320,7 +327,7 @@ fn before_gate(fx: &Fixture, agent: &mut FakeAgent, node: Uuid) -> BeforeGate {
 }
 
 #[test]
-fn a_gate_check_proceeds_when_nothing_inherited_affects_the_node() {
+fn a_gate_check_proceeds_when_nothing_received_affects_the_node() {
     let fx = fixture();
     let node = child(&fx, "Quiet", "");
     constraint(&fx, "All dialogs close on Escape");
@@ -359,7 +366,7 @@ fn a_gate_check_reports_the_regression_when_a_change_affects_the_plan() {
     assert_eq!(found.target, "planning");
     assert_eq!(found.incoming.as_deref(), Some("plan"));
     assert!(!found.own);
-    assert!(found.explanation().starts_with("A change it inherits affects its plan"));
+    assert!(found.explanation().starts_with("A change to what it receives affects its plan"));
 }
 
 #[test]

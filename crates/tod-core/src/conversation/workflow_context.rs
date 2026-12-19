@@ -134,8 +134,8 @@ impl WorkflowContext {
                     },
                 ))
             })?,
-            RuntimeContext::InheritedContext => fleet.read(|conn| {
-                crate::node_context::render_inherited_context(
+            RuntimeContext::TagContext => fleet.read(|conn| {
+                crate::node_context::render_tag_context(
                     conn,
                     &NodeRepo::new(conn),
                     task,

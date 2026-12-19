@@ -4,7 +4,7 @@
 
 ## First
 
-1. Read lifecycle state, resolved obligations (including inherited and design-phase, if any), plan steps (`tod-cli plan list`), and child tasks when relevant.
+1. Read lifecycle state, its own obligations (including design-phase, if any) and those its tags carry, plan steps (`tod-cli plan list`), and child tasks when relevant.
 2. If implementation already satisfies the gate (plan steps implemented/verified, ship-with-code tests in place) → verify upstream conformance and the work is done; record a test run.
 
 ## Responsibilities

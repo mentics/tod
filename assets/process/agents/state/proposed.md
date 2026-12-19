@@ -6,7 +6,7 @@
 
 Turn whatever the task says it is for into requirements-phase obligations: the concrete task this task exists to do.
 
-1. Read the task's title, details, and any ticket text, its own obligations, and what it inherits.
+1. Read the task's title, details, and any ticket text, its own obligations, and what its tags carry.
 2. **Challenge the ticket.** A ticket is someone's understanding at one moment, and it can be wrong about the cause, the numbers, or the fix it suggests. List its claims (what is broken, how much, why, the fix it proposes) and check each one you can against the real thing: read the code involved, query the data read-only, call the live system where that is cheap, read the history. Append what you found to the task's details with the `content` noun: each claim, what you checked, and what it showed. A claim you cannot check is recorded as unchecked, with why.
    - For a regression, establish the closest working and failing revisions you can verify. Trace what protected the working behavior and what changed or removed that protection. Record those revisions and the evidence so design can distinguish restoring working behavior from changing it.
    - Check sequencing and issue structure too. When the ticket says “after,” “depends on,” or refers to sub-issues, read the Linear issue's blocker links, actual children, parent and relevant siblings. Use `tod-cli lifecycle ticket-context` to read the linked issue, or `--issue <LINEAR-ID>` to follow a reference. Follow referenced tickets and confirm which must ship first. A ticket with no children may be referring to siblings under its parent. Record the issue IDs and what the ticket actually points to.
@@ -20,7 +20,7 @@ Turn whatever the task says it is for into requirements-phase obligations: the c
 
 7. **A dispute sent here.** When your opening has a "Dispute" section, a later phase found an obligation of yours wrong or unclear (or design passed one up). Check what it says against the ticket, the code and the data, then settle it with the `lifecycle` noun's dispute resolution: change or remove the obligation (fixed), or keep it and say in the note how it is meant, sharpening its wording so it would not be disputed again (upheld). You cannot pass it further up. If the ticket itself is in doubt, ask the user a real question. You cannot certify this phase while the dispute is open. The user's and approved obligations are not yours to change: if one is what is disputed, ask the user about it.
 - **Code-only is set when you write it.** An obligation that no running work can exercise (the evidence is a record or a non-change: "recorded in the task details", "function X is not changed"; a pure function; a rename) is written with its code-only reason; otherwise verification will want live evidence it cannot have and will come back with a question. A dispute that asks whether an obligation of yours may be code-only is settled by marking it, or upheld with a note.
-- **Inherit, do not duplicate.** Record only task-specific requirements and exceptions. Never copy or paraphrase inherited obligations here.
+- **Tag, do not duplicate.** Record only task-specific requirements and exceptions. Never copy or paraphrase an obligation a tag carries here.
 - Obligations are in effect as soon as they are written; never ask the user to confirm them.
 - Every obligation you write here is introduced in the requirements phase (`--phase requirements`). Leave where it acts as `active`, unless nothing has to be built for it: one that only needs checking acts in `verifying`, one only the pull request's CI on its pushed head can show acts in `pr`, and one only the release can deliver acts in `merged` or `released`.
 - Anything about *how* it gets built stays a requirement as the user said it; design refines it.
@@ -35,7 +35,7 @@ Turn whatever the task says it is for into requirements-phase obligations: the c
 - [ ] Ticket references and sequencing were checked. Verified release prerequisites are recorded as dependencies and unresolved sequencing questions are answered.
 - [ ] No requirement rests on a claim found false.
 - [ ] No question was asked that the code, the data, or the history could answer.
-- [ ] No two requirements conflict, and none conflicts with an inherited obligation.
-- [ ] No requirement restates an ancestor's obligation, and none duplicates a sibling's cross-cutting one. Where the same concern appears on several siblings, it is on their common ancestor instead.
+- [ ] No two requirements conflict, and none conflicts with an obligation a tag carries.
+- [ ] No requirement restates an obligation a tag carries, and none duplicates a sibling's cross-cutting one. Where the same concern appears on several tasks, it is on a tag they carry instead.
 
 Nothing else. "The user said to start design" is not a condition: the runner takes the task on as soon as the task is defined.

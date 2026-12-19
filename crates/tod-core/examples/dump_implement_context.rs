@@ -60,8 +60,8 @@ fn main() -> Result<()> {
         })
         .collect();
 
-    let ancestor_context =
-        tod_core::node_context::render_inherited_context(&conn, &nodes, node_id, None)
+    let tag_context =
+        tod_core::node_context::render_tag_context(&conn, &nodes, node_id, None)
             .unwrap_or_default();
 
     let media = MediaPaths::discover()?;
@@ -80,7 +80,7 @@ fn main() -> Result<()> {
             },
             plan_steps,
             obligations,
-            ancestor_context,
+            tag_context,
             skills: Default::default(),
             pull_requests: String::new(),
             verdicts: {

@@ -1202,7 +1202,13 @@ mod push_urgency {
 
     struct Flat;
     impl OutlineView for Flat {
-        fn ancestors(&self, _: Uuid) -> Vec<Uuid> {
+        fn tags(&self, _: Uuid) -> Vec<String> {
+            Vec::new()
+        }
+        fn holder(&self, _: &str) -> Option<Uuid> {
+            None
+        }
+        fn carried(&self, _: &str) -> Vec<Uuid> {
             Vec::new()
         }
         fn referenced(&self, _: Uuid) -> Vec<Uuid> {

@@ -1,5 +1,6 @@
 //! `tod-cli obligations` — read and modify a node's requirements and constraints.
 
+use tod_store::relationships::TagEffect;
 use crate::Invocation;
 use crate::args::Args;
 use anyhow::Context as _;
@@ -10,7 +11,7 @@ use tod_store::interview::{
 };
 use tod_store::outline::repos::{NodeRepo, ObligationRepo};
 use tod_store::outline::{
-    KIND_CONSTRAINT, KIND_REQUIREMENT, NodeObligation, OutlineMutation, resolve_obligations,
+    KIND_CONSTRAINT, KIND_REQUIREMENT, NodeObligation, OutlineMutation,
 };
 use uuid::Uuid;
 
@@ -19,10 +20,13 @@ tod-cli obligations — requirements and constraints on a node
 
 Obligation ids may be given in full or as the 8-character prefix shown in listings.
 Without --node, `list` searches every node's obligations (--search is then
-required) and names each row's node as `on <slug>`.
+required) and names each row's node as `on <slug>`. With --from-tags it also lists
+what the node's own tags carry, each marked `[from tag \"<name>\"]`: an item a
+tag carries or holds keeps its id; one written on the tag itself shows its
+label instead.
 
 COMMANDS:
-    list       [--node <UUID>] [--search <TEXT>] [--kind requirement|constraint] [--inherited]
+    list       [--node <UUID>] [--search <TEXT>] [--kind requirement|constraint] [--from-tags]
     show       <ID>
     add        --node <UUID> --kind requirement|constraint --body <TEXT> --phase requirements|design [--acts-in design|active|verifying|pr|merged|released] [--code-only <REASON>] [--section <NAME>] [--after <ID>] [--before]
     update     <ID> [--body <TEXT>] [--section <NAME>] [--phase requirements|design|unknown] [--acts-in design|active|verifying|pr|merged|released] [--code-only <REASON> | --live] [--reason <TEXT>]      (--section \"\" clears it)
@@ -139,28 +143,29 @@ fn list(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
         if search.is_none() {
             anyhow::bail!("--node <UUID> or --search <TEXT> is required");
         }
-        if args.has("--inherited") {
-            anyhow::bail!("--inherited needs --node <UUID>");
+        if args.has("--from-tags") {
+            anyhow::bail!("--from-tags needs --node <UUID>");
         }
     }
     // Project-wide listings name each row's node, since no one node frames them.
-    let (rows, slugs): (Vec<Row>, Option<HashMap<Uuid, String>>) = inv.client().read(|conn| {
+    let (rows, written, slugs): (Vec<Row>, Vec<(String, TagEffect)>, Option<HashMap<Uuid, String>>) = inv.client().read(|conn| {
         let nodes = NodeRepo::new(conn);
+        let mut written = Vec::new();
         let rows: Vec<(NodeObligation, Option<String>)> = match node {
-            Some(node) if args.has("--inherited") => resolve_obligations(conn, node, None)?
-                .into_iter()
-                .map(|r| {
-                    let source = (r.source_node_id != node).then(|| {
-                        nodes
-                            .get(r.source_node_id)
-                            .ok()
-                            .flatten()
-                            .map(|n| n.title)
-                            .unwrap_or_default()
-                    });
-                    (r.obligation, source)
-                })
-                .collect(),
+            Some(node) if args.has("--from-tags") => {
+                let obligations = ObligationRepo::new(conn);
+                let mut rows: Vec<Row> =
+                    obligations.list_for_node(node)?.into_iter().map(|o| (o, None)).collect();
+                for tag in tod_store::relationships::node_tags(conn, node, None)? {
+                    for carried in tag.obligations {
+                        match carried.effect.obligation_ref.map(|id| obligations.get(id)).transpose()?.flatten() {
+                            Some(item) => rows.push((item, Some(carried.tag))),
+                            None => written.push((carried.tag, carried.effect)),
+                        }
+                    }
+                }
+                rows
+            }
             Some(node) => ObligationRepo::new(conn)
                 .list_for_node(node)?
                 .into_iter()
@@ -186,10 +191,13 @@ fn list(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
             .into_iter()
             .filter(|(o, _)| kind.is_none_or(|k| o.kind == k))
             .collect();
-        Ok((rows, slugs))
+        written.retain(|(_, e): &(String, TagEffect)| kind.is_none_or(|k| e.kind == k));
+        Ok((rows, written, slugs))
     })?;
     let mut rows = rows;
+    let mut written = written;
     if let Some(query) = search {
+        written.retain(|(_, e)| fuzzy_score(&e.obligation_text, query).is_some());
         let mut scored: Vec<(i32, Row)> = rows
             .into_iter()
             .filter_map(|row| {
@@ -220,7 +228,7 @@ fn list(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
                     "acts_in": r.acts_in,
                     "code_only": r.code_only,
                     "authority": r.authority,
-                    "inherited_from": source,
+                    "tag": source,
                 });
                 if let Some(item) = item.as_object_mut() {
                     if let Some(slug) = slug_of(r.node_id) {
@@ -229,10 +237,19 @@ fn list(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
                 }
                 item
             })
+            .chain(written.iter().map(|(tag, e)| {
+                serde_json::json!({
+                    "id": e.obligation_id,
+                    "kind": e.kind,
+                    "body": e.obligation_text,
+                    "phase": e.phase,
+                    "tag": tag,
+                })
+            }))
             .collect();
         return Ok(serde_json::Value::Array(items).to_string());
     }
-    if rows.is_empty() {
+    if rows.is_empty() && written.is_empty() {
         return Ok("(none)".to_string());
     }
     Ok(rows
@@ -251,7 +268,7 @@ fn list(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
             );
             let from = source
                 .as_deref()
-                .map(|s| format!(" [from \"{s}\"]"))
+                .map(|s| format!(" [from tag \"{s}\"]"))
                 .unwrap_or_default();
             let on = slug_of(o.node_id)
                 .map(|slug| format!(" on {slug}"))
@@ -264,6 +281,9 @@ fn list(inv: &Invocation, args: &Args) -> anyhow::Result<String> {
                 o.body
             )
         })
+        .chain(written.iter().map(|(tag, e)| {
+            format!("[{}] {}/{} [from tag \"{tag}\"]: {}", e.obligation_id, e.phase, e.kind, e.obligation_text)
+        }))
         .collect::<Vec<_>>()
         .join("\n"))
 }

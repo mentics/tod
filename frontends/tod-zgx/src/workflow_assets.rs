@@ -78,7 +78,7 @@ impl InstructionInput {
 enum ContextKind {
     Task,
     Obligations,
-    InheritedContext,
+    TagContext,
     Plan,
     ObligationVerdicts,
     ReviewFindings,
@@ -99,7 +99,7 @@ impl ContextKind {
     const ALL: [Self; 17] = [
         Self::Task,
         Self::Obligations,
-        Self::InheritedContext,
+        Self::TagContext,
         Self::Plan,
         Self::ObligationVerdicts,
         Self::ReviewFindings,
@@ -120,7 +120,7 @@ impl ContextKind {
         match self {
             Self::Task => "Task description",
             Self::Obligations => "Obligations",
-            Self::InheritedContext => "Inherited context",
+            Self::TagContext => "Tag context",
             Self::Plan => "Plan steps",
             Self::ObligationVerdicts => "Obligation verdicts",
             Self::ReviewFindings => "Review findings",
@@ -159,7 +159,7 @@ impl ContextInput {
         let (kind, first, second) = match source {
             RuntimeContext::Task => (K::Task, None, None),
             RuntimeContext::Obligations { phase } => (K::Obligations, phase, None),
-            RuntimeContext::InheritedContext => (K::InheritedContext, None, None),
+            RuntimeContext::TagContext => (K::TagContext, None, None),
             RuntimeContext::Plan => (K::Plan, None, None),
             RuntimeContext::ObligationVerdicts => (K::ObligationVerdicts, None, None),
             RuntimeContext::ReviewFindings => (K::ReviewFindings, None, None),
@@ -206,7 +206,7 @@ impl ContextInput {
             ContextKind::Obligations => RuntimeContext::Obligations {
                 phase: optional(first),
             },
-            ContextKind::InheritedContext => RuntimeContext::InheritedContext,
+            ContextKind::TagContext => RuntimeContext::TagContext,
             ContextKind::Plan => RuntimeContext::Plan,
             ContextKind::ObligationVerdicts => RuntimeContext::ObligationVerdicts,
             ContextKind::ReviewFindings => RuntimeContext::ReviewFindings,

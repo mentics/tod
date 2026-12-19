@@ -24,7 +24,7 @@
 - [ ] The step graph is **actionable**: each step is well-scoped and buildable from; dependencies are well-formed, with no step blocked on one that can never complete and no artificial chain where steps could run in parallel.
 - [ ] Every step is an action, in the phase that can take it: no `active` step needs the merge, a deploy, or production, and no step is only a check.
 - [ ] **Each obligation acts in the state that can deliver it, and has its step there.** An obligation that is about production after the release (a measurement after rollout, a query over production data that is true only after a step runs there) acts in `merged` or `released`, with a step of that phase that does the action (the run, the rollout); none is left `active`, `verifying`, or `design`. Fix the tag here (`obligations update --acts-in`); planning is the last state in which an agent may.
-- [ ] The plan conforms to the design-phase and requirements-phase obligations, the task's and its ancestors'.
+- [ ] The plan conforms to the design-phase and requirements-phase obligations, the task's own and those its tags carry.
 - [ ] **Constraints, both directions:** the plan does nothing a constraint forbids, and does everything one requires.
 - [ ] Assumptions are listed; spikes are complete or deferred with decision trees.
 - [ ] No open parked item remains on the task.

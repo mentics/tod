@@ -29,10 +29,10 @@ pub struct ContextRequest<'a> {
     pub data_root: &'a Path,
     pub node: NodeSelection,
     pub obligation: Option<ObligationSelection>,
-    /// Rendered ancestor context — build with
-    /// `tod_core::node_context::render_inherited_context`: what the node
-    /// inherits, each Spec ancestor's summary and constraints.
-    pub ancestor_context: String,
+    /// Rendered tag context — build with
+    /// `tod_core::node_context::render_tag_context`: what the node's own
+    /// tags give it, each tag's description and obligations.
+    pub tag_context: String,
 }
 
 /// Build the full first message: static fragments, then the live selection.
@@ -44,7 +44,7 @@ pub fn build_first_message(paths: &MediaPaths, request: &ContextRequest<'_>) -> 
         &DynamicContext {
             data_root: Some(request.data_root),
             node: Some(&request.node),
-            ancestor_context: &request.ancestor_context,
+            tag_context: &request.tag_context,
             obligation: request.obligation.as_ref(),
             ..Default::default()
         },
@@ -67,17 +67,17 @@ pub struct ImplementRequest<'a> {
     /// This node's plan steps with their dependency and `--satisfies` links.
     pub plan_steps: Vec<PlanStepWithLinks>,
     /// This node's own obligations (requirements/constraints) in full — they
-    /// define what "done" means for this session. Not ancestors' — those come
-    /// in `ancestor_context` instead.
+    /// define what "done" means for this session. Not those its tags carry:
+    /// those come in `tag_context` instead.
     pub obligations: Vec<NodeObligation>,
-    /// Rendered ancestor context — build with
-    /// `tod_core::node_context::render_inherited_context`, the one place this
-    /// policy (each ancestor's title, generated summary, and constraints,
-    /// never its full requirements) is implemented. Callers build this from a
+    /// Rendered tag context — build with
+    /// `tod_core::node_context::render_tag_context`, the one place this
+    /// policy (each tag's description and the obligations it carries) is
+    /// implemented. Callers build this from a
     /// live connection since `ImplementRequest` itself carries no DB handle.
-    pub ancestor_context: String,
+    pub tag_context: String,
     /// Verification's current verdict on each obligation it has ruled on,
-    /// the node's own or inherited (`tod_store::verification`). A `failed`
+    /// the node's own or one its tags carry (`tod_store::verification`). A `failed`
     /// one's evidence is what implementation starts from.
     pub verdicts: Vec<ObligationVerdict>,
     /// The skills block for the phase this session works in
@@ -177,7 +177,7 @@ fn build_plan_session_message_with(
             working_dir: Some(request.working_dir),
             node: Some(&request.node),
             obligations: &request.obligations,
-            ancestor_context: &request.ancestor_context,
+            tag_context: &request.tag_context,
             plan_steps: &request.plan_steps,
             verdicts: &request.verdicts,
             skill_parts: Some(&request.skills),
@@ -204,7 +204,7 @@ mod tests {
         blocks: &[
             DynamicBlock::DataRoot,
             DynamicBlock::Node,
-            DynamicBlock::AncestorContext,
+            DynamicBlock::TagContext,
             DynamicBlock::SelectedObligation {
                 fallback: "No individual obligation is selected",
             },
@@ -227,7 +227,7 @@ mod tests {
             &DynamicContext {
                 data_root: Some(request.data_root),
                 node: Some(&request.node),
-                ancestor_context: &request.ancestor_context,
+                tag_context: &request.tag_context,
                 obligation: request.obligation.as_ref(),
                 ..Default::default()
             },
@@ -241,7 +241,7 @@ mod tests {
             data_root: Path::new("/data/tod"),
             node: node(),
             obligation: None,
-            ancestor_context: String::new(),
+            tag_context: String::new(),
         };
         let text = dynamic_for(&req);
         assert!(text.contains("data") && text.contains("tod"));
@@ -252,14 +252,14 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_carries_what_the_node_inherits() {
+    fn a_chat_carries_what_the_nodes_tags_give_it() {
         let req = ContextRequest {
             recipe: NODE_CHAT,
             data_root: Path::new("/data/tod"),
             node: node(),
             obligation: None,
-            ancestor_context:
-                "\n## Inherited context (ancestors)\n\n### From \"Product\"\nShips it.\n".into(),
+            tag_context:
+                "\n## Tags\n\n### Tag \"Product\"\nShips it.\n".into(),
         };
         let text = dynamic_for(&req);
         assert!(
@@ -278,7 +278,7 @@ mod tests {
             data_root: Path::new("/data/tod"),
             node: node(),
             obligation: None,
-            ancestor_context: String::new(),
+            tag_context: String::new(),
         };
         assert!(!dynamic_for(&req).contains("No individual obligation is selected"));
     }
@@ -295,7 +295,7 @@ mod tests {
                 body: "Must round-trip".into(),
                 visual_design_path: None,
             }),
-            ancestor_context: String::new(),
+            tag_context: String::new(),
         };
         let text = dynamic_for(&req);
         assert!(text.contains(&Uuid::from_u128(7).to_string()));
@@ -304,20 +304,20 @@ mod tests {
     }
 
     /// An implementation session's own obligations must precede the
-    /// summarized ancestor context they are contrasted against.
+    /// tag context they are contrasted against.
     #[test]
-    fn implement_renders_plan_then_own_obligations_then_ancestors() {
+    fn implement_renders_plan_then_own_obligations_then_tags() {
         let blocks = IMPLEMENT_SESSION.blocks;
         let pos = |b: &DynamicBlock| blocks.iter().position(|x| x == b).unwrap();
         // The plan changes as steps are worked, so it comes after the
-        // stable blocks (ancestors, skills) to keep the cached prefix long.
-        assert!(pos(&DynamicBlock::AncestorContext) < pos(&DynamicBlock::Plan));
+        // stable blocks (tags, skills) to keep the cached prefix long.
+        assert!(pos(&DynamicBlock::TagContext) < pos(&DynamicBlock::Plan));
         assert!(
             blocks
                 .iter()
                 .position(|b| matches!(b, DynamicBlock::NodeObligations { .. }))
                 .unwrap()
-                < pos(&DynamicBlock::AncestorContext)
+                < pos(&DynamicBlock::TagContext)
         );
     }
 

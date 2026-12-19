@@ -47,7 +47,7 @@
   title: Your work
   actions:
     - run: obligations add --node <UUID> --kind requirement --phase requirements --body <TEXT>
-      say: Each requirement concrete and checkable. Never restate an inherited one.
+      say: Each requirement concrete and checkable. Never restate one a tag carries.
     - run: content set --node <UUID> --type details --body <TEXT>
       say: Fill in the node's details when it has none.
 

@@ -6,6 +6,8 @@
 //! - every synced row `N` owns ([`owner_expr`]);
 //! - the rows of `A` a node inherits ([`INHERITED_TABLES`]) and the outline
 //!   structure that makes them its ancestors (`nodes`, `outline_entries`);
+//! - the obligation items `N`'s own tags carry ([`TAG_CARRIED_TABLE`]),
+//!   wherever they live (obligations are not inherited through the outline);
 //! - the `lists` row those entries are in, and the `media_assets` `N` links;
 //! - every row one of those references by foreign key, and what that one
 //!   references in turn (not the rows that reference it), so the copy has no
@@ -31,8 +33,9 @@ use uuid::Uuid;
 
 /// Tables whose ancestor rows a node inherits: what `resolve_files_for_node`,
 /// `resolve_agent_for_node`, `environment::resolve`, `lifecycle_config::resolve`
-/// and `node_context`'s inherited context read up the chain. `nodes` and
-/// `outline_entries` come for the ancestors too (see [`STRUCTURE_TABLES`]).
+/// read up the chain. `nodes` and `outline_entries` come for the ancestors
+/// too (see [`STRUCTURE_TABLES`]). Obligations are not among them: a node
+/// receives obligations only through its own tags ([`TAG_CARRIED_TABLE`]).
 pub const INHERITED_TABLES: &[&str] = &[
     "node_capabilities",
     "node_lifecycle",
@@ -42,10 +45,13 @@ pub const INHERITED_TABLES: &[&str] = &[
     "node_environment",
     "node_lifecycle_config",
     "node_groups",
-    "node_obligations",
     "node_extra_content",
     "node_tags",
 ];
+
+/// The table whose rows a node's tags may carry from anywhere
+/// (`crate::relationships::node_tags`).
+pub const TAG_CARRIED_TABLE: &str = "node_obligations";
 
 /// The outline structure an ancestor chain is read from.
 pub const STRUCTURE_TABLES: &[&str] = &["nodes", "outline_entries"];
@@ -129,9 +135,24 @@ impl Scope {
     /// node links, looked up in `conn`).
     fn admits(&self, conn: &Connection, table: &str, owner: Option<Uuid>, key: &Row) -> Result<bool> {
         if let Some(owner) = owner {
-            return Ok(owner == self.node
+            if owner == self.node
                 || (self.ancestors.contains(&owner)
-                    && (INHERITED_TABLES.contains(&table) || STRUCTURE_TABLES.contains(&table))));
+                    && (INHERITED_TABLES.contains(&table) || STRUCTURE_TABLES.contains(&table)))
+            {
+                return Ok(true);
+            }
+            if table != TAG_CARRIED_TABLE {
+                return Ok(false);
+            }
+            let Some(SqlValue::Blob(h)) = key.get("id") else {
+                return Ok(false);
+            };
+            let id = super::hex_decode(h)?;
+            return Ok(conn.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM ({}) WHERE carried = ?1)", self.carried_sql("")),
+                rusqlite::params![id],
+                |r| r.get(0),
+            )?);
         }
         if crate::context_versions::CATALOG_TABLES.contains(&table) || RELATIONSHIP_CONFIG_TABLES.contains(&table) {
             return Ok(true);
@@ -169,13 +190,31 @@ impl Scope {
             "media_assets" => format!("r.id IN (SELECT media_id FROM {schema}node_media_links WHERE node_id = {node})"),
             _ => {
                 let owner = owner_expr(table, columns, "r", schema);
-                if INHERITED_TABLES.contains(&table) || STRUCTURE_TABLES.contains(&table) {
+                if table == TAG_CARRIED_TABLE {
+                    format!("(({owner}) = {node} OR r.id IN (SELECT carried FROM ({})))", self.carried_sql(schema))
+                } else if INHERITED_TABLES.contains(&table) || STRUCTURE_TABLES.contains(&table) {
                     format!("({owner}) IN ({})", self.chain_sql())
                 } else {
                     format!("({owner}) = {node}")
                 }
             }
         }
+    }
+}
+
+impl Scope {
+    /// SQL listing (as `carried`) the obligation items the node's own tags
+    /// carry, by effect or by holding an item's constraints (all of that
+    /// item's obligations are admitted, so one re-kinded to a constraint is
+    /// already there).
+    fn carried_sql(&self, schema: &str) -> String {
+        format!(
+            "SELECT e.obligation_ref AS carried FROM {schema}tag_effects e, {schema}node_tags t, json_each(t.tags) j
+             WHERE t.node_id = {node} AND e.obligation_ref IS NOT NULL AND lower(j.value) = lower(e.tag)
+             UNION SELECT o.id FROM {schema}node_obligations o, {schema}tags g, {schema}node_tags t, json_each(t.tags) j
+             WHERE t.node_id = {node} AND lower(j.value) = lower(g.name) AND g.holds_node = o.node_id",
+            node = blob(&self.node)
+        )
     }
 }
 

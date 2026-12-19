@@ -15,6 +15,7 @@ word only when typing a command or reading its output; everywhere else say
 A task may carry freeform **details** describing it, written by the user or
 an agent.
 
-A task inherits context from its ancestors: each Spec ancestor's summary and
-constraints. What is settled on a parent bounds what its children may do, and
-a child's work is understood as serving its parent's scope.
+A task receives context only through its own **tags**: each tag's description
+(its scope) and the obligations it carries. Being under another task in the
+outline brings nothing: the tree only organizes. What a tag settles bounds
+what every task carrying it may do.

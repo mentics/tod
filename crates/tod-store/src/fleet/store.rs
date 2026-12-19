@@ -862,21 +862,6 @@ impl FleetStore {
             .map_err(Into::into)
     }
 
-    /// Resolved obligations visible to `node_id` — its own plus every
-    /// Spec-capability ancestor's, root to leaf, unfiltered by phase. A gate
-    /// check must see design-phase obligations (from this node or an
-    /// ancestor) alongside requirements-phase ones, not just this node's own
-    /// rows — use this instead of `list_obligations_for_node` there.
-    pub fn resolve_obligations_for_node(&self, node_id: uuid::Uuid) -> Result<Vec<NodeObligation>> {
-        let guard = self.projection.lock().expect("fleet projection mutex");
-        Ok(
-            crate::outline::resolve_obligations(&guard.connection(), node_id, None)?
-                .into_iter()
-                .map(|r| r.obligation)
-                .collect(),
-        )
-    }
-
     /// Plan steps for a node, in display order.
     pub fn list_plan_steps_for_node(&self, node_id: uuid::Uuid) -> Result<Vec<PlanStep>> {
         let guard = self.projection.lock().expect("fleet projection mutex");

@@ -1,8 +1,8 @@
 ## `tod-cli incoming`
 
-Changes a node inherits and has not been checked against yet: an ancestor's
-constraint added, reworded, or deleted since the node committed to its design
-and plan. The app reads your verdict here, not your reply.
+Changes to what a node receives that it has not been checked against yet: an
+obligation one of its tags carries or holds, or a component it references,
+added, reworded, or deleted since the node committed to its design and plan. The app reads your verdict here, not your reply.
 
 ```
 tod-cli --data-root <DATA_ROOT> incoming list     [<NODE>]
@@ -13,7 +13,7 @@ tod-cli --data-root <DATA_ROOT> incoming resolve  [<NODE>] --affects none|plan|o
 defaults to the node being checked.
 
 `list` shows the node's pending changes, netted per item: each with where it
-was made, how it reached this node (through an ancestor or a reference), and
+was made, how it reached this node (through a tag or a reference), and
 its text before and after.
 
 `resolve` records one verdict on all of them together:

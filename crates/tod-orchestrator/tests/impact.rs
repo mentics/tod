@@ -95,6 +95,24 @@ fn posted_changes_mark_and_poke_only_the_affected_nodes() {
     let a = node(&fleet, list_id, Some(parent), "Running A");
     let b = node(&fleet, list_id, None, "Running B");
     let other = node(&fleet, list_id, None, "Idle");
+    // A carries a tag holding Parent's constraints; being its child alone
+    // brings nothing.
+    fleet
+        .interview(
+            tod_store::interview::ACTOR_USER,
+            tod_store::interview::InterviewCommand::Relationships(tod_store::relationships::Op::HoldItem {
+                tag: "Parent".into(),
+                node: parent,
+                at: 0,
+            }),
+        )
+        .unwrap();
+    fleet
+        .enqueue_outline(OutlineMutation::EnableCapabilities { node_id: a, capabilities: vec![Capability::Tags] })
+        .unwrap();
+    fleet.writer().flush().unwrap();
+    fleet.enqueue_outline(OutlineMutation::SetNodeTags { node_id: a, tags: vec!["Parent".into()] }).unwrap();
+    fleet.writer().flush().unwrap();
     {
         let conn = rusqlite::Connection::open(app.join("tod.db")).unwrap();
         tod_store::cloud_nodes::upsert(&conn, a, "node-a", "alice", 1).unwrap();
@@ -115,7 +133,7 @@ fn posted_changes_mark_and_poke_only_the_affected_nodes() {
     let seed_seq = tod_store::sync::last_seq(&rusqlite::Connection::open(&snap).unwrap()).unwrap();
     let remote = base.join("orchestrator").join("users").join("alice").join("tod.db");
 
-    // The parent's obligations and an idle node's edit: only A is affected.
+    // The tag's held item's obligations and an idle node's edit: only A is affected.
     obligation(&fleet, parent, "Everything is fast");
     obligation(&fleet, other, "Unrelated");
     let changes = export(&app, seed_seq);

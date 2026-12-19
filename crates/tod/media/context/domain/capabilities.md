@@ -8,8 +8,7 @@ off by default and turned on per task:
 - **Files** — binds the task to a repository and working directory (a worktree,
   when one is set up), so work on it has somewhere to land.
 - **Spec** — gives the task obligations and a generated `summary` of its
-  details and obligations, which is what descendants inherit of its scope
-  (along with its constraints).
+  details and obligations: what the task is about at a glance.
 
 (Others exist — `Lifecycle`, `Tags` — but these three are the ones that change
 what an agent can do. `Lifecycle config` lists the skills the user chose for each

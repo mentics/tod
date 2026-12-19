@@ -1005,6 +1005,23 @@ mod tests {
             node_id: fixture.node,
             state: "ready".into(),
         });
+        fixture.user(InterviewCommand::Relationships(tod_store::relationships::Op::HoldItem {
+            tag: "Ancestor rules".into(),
+            node: ancestor,
+            at: 0,
+        }));
+        fixture.user(InterviewCommand::Outline {
+            mutation: OutlineMutation::EnableCapabilities {
+                node_id: fixture.node,
+                capabilities: vec![Capability::Tags],
+            },
+        });
+        fixture.user(InterviewCommand::Outline {
+            mutation: OutlineMutation::SetNodeTags {
+                node_id: fixture.node,
+                tags: vec!["Ancestor rules".into()],
+            },
+        });
         let obligation = Uuid::new_v4();
         fixture.user(InterviewCommand::Outline {
             mutation: OutlineMutation::CreateObligation {
@@ -1014,14 +1031,14 @@ mod tests {
                 after_id: None,
                 before: false,
                 section: None,
-                body: "The inherited constraint applies to every simulated batch.".into(),
+                body: "The tag's constraint applies to every simulated batch.".into(),
                 phase: tod_store::interview::PHASE_REQUIREMENTS.into(),
             },
         });
         fixture.user(InterviewCommand::Outline {
             mutation: OutlineMutation::UpdateObligationBody {
                 obligation_id: obligation,
-                body: "The inherited constraint applies to every simulated batch and report."
+                body: "The tag's constraint applies to every simulated batch and report."
                     .into(),
             },
         });

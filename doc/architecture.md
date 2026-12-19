@@ -36,7 +36,8 @@ The task panel's runner menu starts, pauses and resumes either, and
 |---|---|---|
 | Node | One item of the outline tree, addressed by a stable slug or UUID. | `tod_store::outline` |
 | Capability | A feature a node turns on: Spec, Lifecycle, Agent, Generator, Tags, Files, Ticket, Environment, LifecycleConfig, Groups. Most settings inherit down the tree. | `tod_store::outline::types::Capability` |
-| Obligation | A requirement on a node, verified at the end with a recorded verdict. | `tod_store::outline`, `tod_store::verification` |
+| Obligation | A requirement or constraint on a node, verified at the end with a recorded verdict. | `tod_store::outline`, `tod_store::verification` |
+| Tag | A named scope a node carries: a description and the obligations it carries (written on it, items it carries, or every constraint of the item it holds). A node receives obligations only through its own tags. | `tod_store::relationships`, `doc/redesign/tags-and-relationships.md` |
 | Plan step | One step of a node's plan, with its own status (open, blocked, verified, failed). | `tod_store::outline` |
 | Lifecycle state | One of `proposed, design, planning, ready, active, verifying, review, pr, pr_draft, pr_review, approved, merged, released, learn, done`, in that order. | `tod_core::task::model::LIFECYCLE_STATES` |
 | Gate | The app's deterministic check for leaving a state. No agent evaluates one. | `tod_core::phase::settle_gate`, `tod_core::gate::derived` |
@@ -385,6 +386,9 @@ tokens.
   (`tod_store::incident_class`), it parks the nodes, is probed by the daemon,
   and asks the user or an investigator once, never once per node
   (`doc/lifecycle/incidents.md`).
+- **Obligations are never inherited through the outline.** A node receives
+  only what its own tags carry (`node_context::render_tag_context`), and its
+  gates count only its own obligations.
 - **Nothing on the UI thread runs git, Docker, or `tod-cli`.**
 - **Every executable reports its failures to the app.**
 
