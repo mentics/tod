@@ -87,6 +87,48 @@ fn undo_goes_through_the_daemon() {
 }
 
 #[test]
+fn redo_and_undo_of_one_entry_go_through_the_daemon_and_the_client_sees_both_stacks() {
+    let root = root("redo");
+    let store = remote::open_store(&root, Some(&exe())).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    store
+        .enqueue(FleetMutation::InsertTask { task: FleetTask::new(&id, "First", "first") })
+        .unwrap();
+    store.writer().flush().unwrap();
+    store
+        .enqueue(FleetMutation::UpdateTaskTitle { id: id.clone(), title: "Before".into() })
+        .unwrap();
+    store.writer().flush().unwrap();
+    store
+        .enqueue(FleetMutation::UpdateTaskTitle { id: id.clone(), title: "After".into() })
+        .unwrap();
+    store.writer().flush().unwrap();
+    let title = |store: &tod_store::fleet::FleetStore| {
+        store.list_tasks().unwrap().into_iter().find(|t| t.id == id).map(|t| t.title)
+    };
+    let newest = || store.command_log().lock().unwrap().summaries();
+    wait_for("the client to mirror both changes", || newest().len() == 2);
+    let rename = newest()[1].clone();
+    let first = newest()[0].id;
+
+    // Only the newest can be undone by id, and the refusal says why.
+    let refused = store.undo_entry(first).unwrap_err().to_string();
+    assert!(refused.contains("came after it"), "{refused}");
+
+    store.undo_entry(rename.id).unwrap();
+    wait_for("the title to go back", || title(&store).as_deref() == Some("Before"));
+    let mirrored = newest();
+    assert_eq!(mirrored.last().map(|s| (s.id, s.undone_at.is_some())), Some((rename.id, true)), "{mirrored:?}");
+
+    store.redo_entry(rename.id).unwrap();
+    wait_for("the title to come back", || title(&store).as_deref() == Some("After"));
+    assert!(newest().iter().all(|s| s.undone_at.is_none()), "nothing left to redo");
+    assert_eq!(store.redo_last().unwrap(), None);
+    drop(store);
+    stop(&root);
+}
+
+#[test]
 fn an_agent_actor_is_not_undoable() {
     let root = root("actor");
     let store = remote::open_store(&root, Some(&exe())).unwrap();

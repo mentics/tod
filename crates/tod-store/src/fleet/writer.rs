@@ -1037,7 +1037,7 @@ async fn writer_loop(
                         debounce_deadline = Some(tokio::time::Instant::now() + debounce);
                     }
                     Some(WriterCommand::Interview { command, actor, respond }) => {
-                        let result = run_interview(&conn, &media_root, &actor, &command);
+                        let result = run_interview(&conn, &media_root, &actor, &command, &command_log);
                         let committed = result.is_ok();
                         let _ = respond.send(result);
                         if committed {
@@ -1329,7 +1329,13 @@ fn run_interview(
     media_root: &Path,
     actor: &str,
     command: &InterviewCommand,
+    command_log: &Arc<Mutex<CommandLog>>,
 ) -> Result<serde_json::Value> {
+    if actor == ACTOR_USER
+        && let InterviewCommand::Outline { mutation } = command
+    {
+        return run_user_outline(conn, media_root, mutation, command_log);
+    }
     let guard = conn.lock().expect("fleet writer connection mutex");
     let tx = guard.unchecked_transaction()?;
     set_actor(&guard, actor)?;
@@ -1337,6 +1343,49 @@ fn run_interview(
     set_actor(&guard, ACTOR_USER)?;
     tx.commit()?;
     Ok(value)
+}
+
+/// The user's own outline write through the interview path (the ZGX
+/// inspector's, `tod-cli` run by a person): applied as `interview::execute`
+/// applies it, and put on the undo stack as a queued write of the user's is,
+/// so ⌘Z reaches it wherever it was made.
+fn run_user_outline(
+    conn: &Arc<Mutex<Connection>>,
+    media_root: &Path,
+    mutation: &OutlineMutation,
+    command_log: &Arc<Mutex<CommandLog>>,
+) -> Result<serde_json::Value> {
+    let guard = conn.lock().expect("fleet writer connection mutex");
+    let mutation = crate::conversation::normalize(mutation.clone());
+    let fleet = FleetMutation::Outline(mutation.clone());
+    let suppressed = command_log.lock().expect("command log mutex").is_suppressed();
+    let pre = if suppressed { None } else { capture_inverse_before(&guard, &fleet)? };
+    let tx = guard.unchecked_transaction()?;
+    set_actor(&guard, ACTOR_USER)?;
+    let applied = crate::conversation::record_direct(&guard, ACTOR_USER, &mutation, media_root)?;
+    tx.commit()?;
+    if suppressed {
+        return Ok(serde_json::json!({}));
+    }
+    let entry = match (pre, &mutation) {
+        (Some(entry), _) => Some(entry),
+        (None, OutlineMutation::DeleteNode { node_id }) => match applied.archive_id {
+            Some(archive_id) => capture_inverse_after_delete(&guard, archive_id, *node_id)?,
+            None => None,
+        },
+        (None, OutlineMutation::RestoreNodeSubtree { root_node_id, .. }) => {
+            capture_inverse_after_restore(&guard, *root_node_id)?
+        }
+        _ => None,
+    };
+    if let Some(entry) = entry {
+        command_log.lock().expect("command log mutex").push_for_action(
+            entry.label,
+            entry.inverses,
+            applied.action_id,
+        );
+    }
+    Ok(serde_json::json!({}))
 }
 
 #[cfg(test)]

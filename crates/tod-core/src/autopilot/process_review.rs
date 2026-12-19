@@ -32,8 +32,12 @@ impl Autopilot {
         {
             let complete = review.conflicts.iter().all(|entry| review.choices.contains_key(&entry.path));
             if complete && lifecycle::current_state(fleet, node)? == "proposed" {
-                fleet.interview(tod_store::interview::ACTOR_USER, InterviewCommand::Outline {
-                    mutation: tod_store::outline::OutlineMutation::SetLifecycle { node_id: node, state: "review".into() },
+                // In a batch: the autopilot's write, which a lone user outline
+                // command would put on the user's undo stack.
+                fleet.interview(tod_store::interview::ACTOR_USER, InterviewCommand::Batch {
+                    commands: vec![InterviewCommand::Outline {
+                        mutation: tod_store::outline::OutlineMutation::SetLifecycle { node_id: node, state: "review".into() },
+                    }],
                 })?;
             }
             let criterion = if complete {

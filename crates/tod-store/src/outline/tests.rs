@@ -3635,3 +3635,32 @@ fn a_deleted_subtree_is_restored_and_deleted_again_by_redo() {
     drop(store);
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn the_users_outline_write_through_the_interview_path_is_undoable_and_an_agents_is_not() {
+    use crate::interview::{ACTOR_AGENT, ACTOR_USER, InterviewCommand};
+    let (store, root, list_id) = setup_store_with_list();
+    let node = create_node_in(&store, list_id, None, "First");
+    let before = store.command_log().lock().unwrap().entries().len();
+    let rename = |actor: &str, title: &str| {
+        store
+            .interview(
+                actor,
+                InterviewCommand::Outline {
+                    mutation: OutlineMutation::UpdateNodeTitle { node_id: node, title: title.into() },
+                },
+            )
+            .unwrap();
+        store.reload_if_stale().ok();
+    };
+    rename(ACTOR_AGENT, "Agent's");
+    assert_eq!(store.command_log().lock().unwrap().entries().len(), before, "an agent's change is not the user's to undo");
+    rename(ACTOR_USER, "User's");
+    assert_eq!(store.command_log().lock().unwrap().entries().len(), before + 1);
+    assert_eq!(store.undo_last().unwrap().as_deref(), Some("Renamed \"Agent's\" to \"User's\""));
+    assert_eq!(title_of(&store, node), "Agent's");
+    store.redo_last().unwrap().expect("redone");
+    assert_eq!(title_of(&store, node), "User's");
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}

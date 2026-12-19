@@ -1029,26 +1029,110 @@ pub enum Undone {
     Action(Action),
 }
 
+/// One of the user's data changes on the store's undo stack (the daemon's
+/// command log, `tod_store::fleet::command_log`): undone or redone by its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataStep {
+    pub id: String,
+    pub label: String,
+    /// When it was made (ms since the epoch).
+    pub at: i64,
+    /// When it was undone, for one on the redo stack.
+    pub undone_at: Option<i64>,
+}
+
+/// What the next ⌘Z or ⌘⇧Z takes: a step of the window's, or a data change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Next {
+    Window,
+    Data(DataStep),
+}
+
+/// Which comes next for an undo (`back`) or redo, given the window's history
+/// and the store's stacks (`steps`: the undo stack oldest first, then the redo
+/// stack): the newer of the window's last step and the store's last data
+/// change, or for a redo the one undone last. Also whether the window's redo
+/// steps are stale: undone before a newer data change, which ends the chain
+/// (the store ends its own when a change is made, and its undone steps from
+/// before the window's latest new step are passed over).
+pub fn next_step(back: bool, history: &History, steps: &[DataStep]) -> (Option<Next>, bool) {
+    let made = steps.iter().filter(|step| step.undone_at.is_none()).map(|step| step.at).max();
+    let stale = history.redo_at().is_some_and(|undone| made.is_some_and(|made| made > undone));
+    let next = if back {
+        let data = steps.iter().rev().find(|step| step.undone_at.is_none()).cloned();
+        match (history.undo_at(), data) {
+            (Some(window), Some(data)) if data.at > window => Some(Next::Data(data)),
+            (Some(_), _) => Some(Next::Window),
+            (None, Some(data)) => Some(Next::Data(data)),
+            (None, None) => None,
+        }
+    } else {
+        let window = history.redo_at().filter(|_| !stale);
+        let data = steps
+            .iter()
+            .rev()
+            .find(|step| step.undone_at.is_some())
+            .filter(|step| step.undone_at.is_some_and(|undone| undone > history.chain_at()))
+            .cloned();
+        match (window, data) {
+            (Some(window), Some(data)) if data.undone_at.is_some_and(|undone| undone > window) => Some(Next::Data(data)),
+            (Some(_), _) => Some(Next::Window),
+            (None, Some(data)) => Some(Next::Data(data)),
+            (None, None) => None,
+        }
+    };
+    (next, stale)
+}
+
+/// A step done, and when (ms since the epoch). The times order the window's
+/// own steps among the data changes on the store's undo stack, so one ⌘Z
+/// history spans both (REQ-UNDO-01).
+#[derive(Clone, Debug, PartialEq)]
+struct Done {
+    step: Step,
+    at: i64,
+}
+
+/// A step undone: its time, kept for when it is redone, and when it was undone.
+#[derive(Clone, Debug, PartialEq)]
+struct Redoable {
+    done: Done,
+    undone_at: i64,
+}
+
+/// Now, in ms since the epoch: the clock the store's undo stack uses too.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// Undo and redo: each change is one entry, a whole layout or an action (REQ-UNDO-01).
 #[derive(Clone, Debug, PartialEq)]
 pub struct History {
-    past: Vec<Step>,
-    future: Vec<Step>,
+    past: Vec<Done>,
+    future: Vec<Redoable>,
+    /// When the latest new step was made here: anything undone before it
+    /// (here or on the store's stack) can no longer be redone.
+    chain_at: i64,
 }
 
 impl History {
     const LIMIT: usize = 200;
 
     pub fn new() -> Self {
-        History { past: Vec::new(), future: Vec::new() }
+        History { past: Vec::new(), future: Vec::new(), chain_at: 0 }
     }
 
     fn push(&mut self, step: Step) {
-        self.past.push(step);
+        let at = now_ms();
+        self.past.push(Done { step, at });
         if self.past.len() > Self::LIMIT {
             self.past.remove(0);
         }
         self.future.clear();
+        self.chain_at = at;
     }
 
     /// Record `before` as the state a change replaced.
@@ -1062,38 +1146,63 @@ impl History {
     }
 
     pub fn undo(&mut self, current: &Layout) -> Option<Undone> {
-        Some(match self.past.pop()? {
-            Step::Layout(previous) => {
-                self.future.push(Step::Layout(current.clone()));
-                Undone::Layout(previous)
-            }
-            Step::Action(action) => {
-                self.future.push(Step::Action(action.clone()));
-                Undone::Action(action)
-            }
-        })
+        let Done { step, at } = self.past.pop()?;
+        let (kept, undone) = match step {
+            Step::Layout(previous) => (Step::Layout(current.clone()), Undone::Layout(previous)),
+            Step::Action(action) => (Step::Action(action.clone()), Undone::Action(action)),
+        };
+        self.future.push(Redoable { done: Done { step: kept, at }, undone_at: now_ms() });
+        Some(undone)
     }
 
     pub fn redo(&mut self, current: &Layout) -> Option<Undone> {
-        Some(match self.future.pop()? {
-            Step::Layout(next) => {
-                self.past.push(Step::Layout(current.clone()));
-                Undone::Layout(next)
-            }
-            Step::Action(action) => {
-                self.past.push(Step::Action(action.clone()));
-                Undone::Action(action)
-            }
-        })
+        let Redoable { done: Done { step, at }, .. } = self.future.pop()?;
+        let (kept, redone) = match step {
+            Step::Layout(next) => (Step::Layout(current.clone()), Undone::Layout(next)),
+            Step::Action(action) => (Step::Action(action.clone()), Undone::Action(action)),
+        };
+        self.past.push(Done { step: kept, at });
+        Some(redone)
     }
 
     /// The layout an undo (`back`) or redo would show, when the next step is
     /// a layout (an action leaves the layout as it is).
     pub fn next_layout(&self, back: bool) -> Option<&Layout> {
-        match if back { self.past.last() } else { self.future.last() }? {
+        let step = if back { self.past.last().map(|d| &d.step) } else { self.future.last().map(|r| &r.done.step) };
+        match step? {
             Step::Layout(layout) => Some(layout),
             Step::Action(_) => None,
         }
+    }
+
+    /// When the step an undo takes back was made.
+    pub fn undo_at(&self) -> Option<i64> {
+        self.past.last().map(|done| done.at)
+    }
+
+    /// When the step a redo puts back was undone.
+    pub fn redo_at(&self) -> Option<i64> {
+        self.future.last().map(|undone| undone.undone_at)
+    }
+
+    /// When the latest new step was made here.
+    pub fn chain_at(&self) -> i64 {
+        self.chain_at
+    }
+
+    /// What an undo (`back`) or redo here would name.
+    pub fn next_label(&self, back: bool) -> Option<String> {
+        let step = if back { self.past.last().map(|d| &d.step) } else { self.future.last().map(|r| &r.done.step) };
+        Some(match step? {
+            Step::Layout(_) => "Layout change".to_string(),
+            Step::Action(action) => action.label.clone(),
+        })
+    }
+
+    /// A newer change was made elsewhere (a data change on the store's
+    /// stack): what was undone here can no longer be redone.
+    pub fn end_redo_chain(&mut self) {
+        self.future.clear();
     }
 
     pub fn can_undo(&self) -> bool {
@@ -1235,6 +1344,48 @@ mod tests {
         assert_eq!(layout.panel(0), Some(&Panel::Collection("design".into())));
         assert_eq!(layout.panel(2), Some(&Panel::Conversation));
         assert!(!layout.set_panel(1, Some(Panel::Activity)));
+    }
+
+    fn data(id: &str, at: i64, undone_at: Option<i64>) -> DataStep {
+        DataStep { id: id.into(), label: format!("Change {id}"), at, undone_at }
+    }
+
+    #[test]
+    fn undo_takes_the_newer_of_the_windows_step_and_the_stores_change() {
+        let mut history = History::new();
+        let (next, _) = next_step(true, &history, &[]);
+        assert_eq!(next, None, "nothing to undo");
+        history.record(four());
+        let now = now_ms();
+        let older = [data("a", now - 60_000, None)];
+        let newer = [data("a", now - 60_000, None), data("b", now + 60_000, None)];
+        assert_eq!(next_step(true, &history, &older).0, Some(Next::Window), "the layout change is newer");
+        assert_eq!(next_step(true, &history, &newer).0, Some(Next::Data(newer[1].clone())), "the data change is newer");
+        let only_data = History::new();
+        assert_eq!(next_step(true, &only_data, &older).0, Some(Next::Data(older[0].clone())));
+    }
+
+    #[test]
+    fn redo_takes_the_one_undone_last_and_a_newer_change_ends_the_chain() {
+        let mut history = History::new();
+        history.record(four());
+        let current = four();
+        history.undo(&current).expect("undone");
+        let undone = history.redo_at().expect("undone at");
+        // The store's change undone after the window's step: redone first.
+        let after = [data("a", undone - 60_000, Some(undone + 1))];
+        assert_eq!(next_step(false, &history, &after), (Some(Next::Data(after[0].clone())), false));
+        // Undone before it: the window's step first.
+        let before = [data("a", undone - 60_000, Some(undone - 1))];
+        assert_eq!(next_step(false, &history, &before), (Some(Next::Window), false));
+        // A data change made after the window's undo ends the window's chain.
+        let newer = [data("b", undone + 60_000, None)];
+        assert_eq!(next_step(false, &history, &newer), (None, true));
+        // And a new step of the window's passes over the store's older undone ones.
+        let mut fresh = History::new();
+        let stale = [data("a", now_ms() - 120_000, Some(now_ms() - 60_000))];
+        fresh.record(four());
+        assert_eq!(next_step(false, &fresh, &stale), (None, false));
     }
 
     #[test]

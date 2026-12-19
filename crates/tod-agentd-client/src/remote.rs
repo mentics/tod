@@ -308,14 +308,12 @@ pub fn follow_changes_with(
                     Ok(mut connection) => {
                         note_connected(&root);
                         wait = RETRY_MIN;
+                        // The undo stacks as they are now, not only after the next change.
+                        mirror_history(&writer, history.as_ref());
                         while let Some(event) = connection.next_event() {
                             match event {
                                 Event::Changed { .. } => {
-                                    if let Some(log) = &history {
-                                        if let Ok(summaries) = writer.history() {
-                                            log.lock().expect("command log mutex").replace_with_summaries(summaries);
-                                        }
-                                    }
+                                    mirror_history(&writer, history.as_ref());
                                     let Some(notify) = notify.upgrade() else { return };
                                     notify.notify_waiters();
                                 }
@@ -360,4 +358,15 @@ fn label_of(value: Option<serde_json::Value>, what: &str) -> Result<String> {
     value
         .and_then(|value| value.as_str().map(str::to_string))
         .ok_or_else(|| anyhow!("tod-agentd's answer to an {what} named no change"))
+}
+
+/// Copy the daemon's undo and redo stacks into a client's log. A failure to
+/// read them is said on stderr: the copy then stays as it was, and the next
+/// change reads it again.
+fn mirror_history(writer: &DaemonWriter, log: Option<&Arc<Mutex<tod_store::fleet::command_log::CommandLog>>>) {
+    let Some(log) = log else { return };
+    match writer.history() {
+        Ok(summaries) => log.lock().expect("command log mutex").replace_with_summaries(summaries),
+        Err(err) => eprintln!("tod: could not read tod-agentd's undo history: {err:#}"),
+    }
 }

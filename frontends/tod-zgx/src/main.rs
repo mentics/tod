@@ -2050,6 +2050,17 @@ fn mount(
         });
         let record = shell.clone();
         panels.set_recorder(Rc::new(move |action| record.record_action(action)));
+        // ⌘Z also reaches the user's data changes on the store's undo stack.
+        if let Some(backend) = app.backend.clone() {
+            let (steps, run) = (backend.clone(), backend);
+            shell.set_data_history(shell::view::DataHistory {
+                steps: Rc::new(move || steps.data_steps()),
+                run: Rc::new(move |id, back| {
+                    let job = run.data_step(id, back);
+                    Box::pin(async move { job.await.map_err(|error| format!("The worker failed. {error}"))? })
+                }),
+            });
+        }
         let counts = panels.clone();
         shell.set_status(Rc::new(move || counts.status_counts()));
         match app.backend.clone() {
