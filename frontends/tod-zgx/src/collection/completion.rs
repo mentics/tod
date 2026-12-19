@@ -436,8 +436,10 @@ fn single_column(columns: &[Column]) -> Option<Column> {
 
 fn values(field: Field, items: &[Item]) -> Vec<&str> {
     match field {
+        // Activity's tags (who, what) are not the user's vocabulary.
         Field::Tag => items
             .iter()
+            .filter(|item| !crate::collection::model::ACTIVITY_KINDS.contains(&item.kind))
             .flat_map(|item| item.tags.iter().map(String::as_str))
             .collect::<BTreeSet<_>>()
             .into_iter()

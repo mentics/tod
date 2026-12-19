@@ -418,7 +418,8 @@ fn improve_editor(state: &Rc<State>) -> View {
 pub(super) fn inspector(slot: Slot, saved: &Rc<SavedCollection>, item: &Item) -> View {
     let Some(ops) = saved.improve.borrow().clone() else { return div() };
     let runtime = &saved.runtime;
-    let is_improvement = items::is_improvement_kind(item.kind);
+    let is_activity = tod_core::collection::model::ACTIVITY_KINDS.contains(&item.kind);
+    let is_improvement = items::is_improvement_kind(item.kind) || is_activity;
     let state = Rc::new(State {
         slot,
         saved: saved.clone(),
@@ -518,7 +519,10 @@ pub(super) fn inspector(slot: Slot, saved: &Rc<SavedCollection>, item: &Item) ->
             let open = state.clone();
             buttons = buttons.child(push_button(state.slot.id("improve-open-made"), "Open what was made".into(), move || open.select(&id)));
         }
-        out = out.child(buttons);
+        // An Activity entry is a record, not something to improve.
+        if !is_activity {
+            out = out.child(buttons);
+        }
         if editing {
             out = out.child(improve_editor(state));
         }

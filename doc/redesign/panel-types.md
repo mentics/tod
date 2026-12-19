@@ -25,4 +25,4 @@ Settings holds plain settings (a theme, a hover delay) and also the places where
 
 ## What is not a panel type
 
-Anything that is a set of items is a collection with a config: work waiting on the user, failed or blocked work, metric alerts. Such a config is saved data, never code. **Open** — Whether activity and changes ([undo and activity](undo-and-activity.md)) can be a collection with the filtering and search it needs, or needs a panel of its own. Try it in the mockup against the real data first.
+Anything that is a set of items is a collection with a config: work waiting on the user, failed or blocked work, metric alerts. Such a config is saved data, never code. Activity and changes ([undo and activity](undo-and-activity.md#req-activity-01--see-what-was-done)) are a collection too: **Edit**, **Event** and **Session** items, listed by a shipped **Activity** collection and opt-in by Item type. What does not fit (a persisted undo stack, the shell's own layout undo) is recorded there.

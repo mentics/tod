@@ -299,6 +299,7 @@ impl SavedCollection {
             .with(|items| {
                 items
                     .iter()
+                    .filter(|item| !model::ACTIVITY_KINDS.contains(&item.kind))
                     .filter(|item| {
                         let haystack = format!(
                             "{} {} {} {}",
@@ -3323,19 +3324,25 @@ fn inspect_item(
     // The mockup's order: decision, fields, description, relationships,
     // obligations, Activity. Each section is a region of its own, so a form
     // being typed in is not rebuilt when something else loads (`inspect_more`).
-    body = body
-        .child(inspect_more::fields(slot, saved, item.clone()))
-        .child(inspect_more::tags_section(slot, saved, item.clone()));
+    // An Activity entry is a record: its facts and its before and after, with
+    // no tags, links, obligations or history of its own to edit.
+    let activity = model::ACTIVITY_KINDS.contains(&item.kind);
+    body = body.child(inspect_more::fields(slot, saved, item.clone()));
+    if !activity {
+        body = body.child(inspect_more::tags_section(slot, saved, item.clone()));
+    }
     if !outline_node && let Some(detail) = item.detail.as_deref().filter(|detail| *detail != item.name.as_ref()) {
         body = body
             .child(inspect_more::label("Description"))
             .child(text(detail).id(slot.id("inspector-description")).selectable(true).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM));
     }
-    body = body
-        .child(inspect_more::links_section(slot, saved, item.clone()))
-        .child(inspect_more::link_section(slot, saved, item.clone()))
-        .child(inspect_more::obligations_section(slot, saved, item.clone()))
-        .child(inspect_more::activity_section(slot, saved, item.clone()));
+    if !activity {
+        body = body
+            .child(inspect_more::links_section(slot, saved, item.clone()))
+            .child(inspect_more::link_section(slot, saved, item.clone()))
+            .child(inspect_more::obligations_section(slot, saved, item.clone()))
+            .child(inspect_more::activity_section(slot, saved, item.clone()));
+    }
     let label = inspect_more::label;
     // Self-improvement: the evidence behind an improvement item, and Improve this.
     body = body.child(improve::inspector(slot, saved, &item));
@@ -4382,6 +4389,7 @@ impl Panels {
                 tags: Arc::from(["user".to_string()]),
                 cost: None,
                 unpriced: 0,
+                at: 0,
                 parent: None,
                 detail: Some("The brief was long".into()),
             });

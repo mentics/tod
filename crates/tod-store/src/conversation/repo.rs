@@ -628,6 +628,18 @@ impl<'a> ConversationRepo<'a> {
         rows.into_iter().map(RawAction::parse).collect()
     }
 
+    /// The most recent recorded actions across every conversation and every
+    /// direct edit, newest first: what the Activity collection lists.
+    pub fn recent_actions(&self, limit: usize) -> Result<Vec<ActionRow>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {ACTION_COLUMNS} FROM conversation_actions ORDER BY id DESC LIMIT ?1"
+        ))?;
+        let rows = stmt
+            .query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], RawAction::read)?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter().map(RawAction::parse).collect()
+    }
+
     pub fn action(&self, id: i64) -> Result<Option<ActionRow>> {
         self.conn
             .query_row(

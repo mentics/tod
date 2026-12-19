@@ -72,6 +72,10 @@ pub enum Action {
     /// Watch a metric for this change (the app asks for the measure, view and
     /// threshold).
     WatchFor(Uuid),
+    /// Reverse an Activity entry's change (a `conversation_actions` id), as
+    /// the change set's reverse does: refused, naming what, when something
+    /// changed it since.
+    Reverse(i64),
 }
 
 impl Action {
@@ -87,6 +91,7 @@ impl Action {
             Self::TookEffect(_) => "Its version took effect now",
             Self::DeleteMetric(_) => "Stop watching this metric",
             Self::WatchFor(_) => "Watch a metric for this change",
+            Self::Reverse(_) => "Reverse this change",
         }
     }
 }

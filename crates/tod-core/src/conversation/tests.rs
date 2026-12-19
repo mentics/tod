@@ -2769,3 +2769,49 @@ fn unavailable_codex_leaves_the_original_quota_retry_in_place() {
             .any(|(role, text)| *role == TurnRole::Error && text.contains(expected)));
     }
 }
+
+#[test]
+fn an_agents_change_is_an_activity_item_that_can_be_reversed_from_it() {
+    use crate::collection::activity;
+    use crate::self_improvement::detail::Action;
+    let fx = fixture();
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let mut driver = ConversationDriver::new(config(&fx, 100_000), Focus::Node(fx.node), ProtocolKind::Outline);
+    say(&mut driver, &fx, &mut agent, &format!("add obligation {}: Sessions expire.", slug(&fx)));
+    let conversation = driver.conversation_id().unwrap();
+
+    let items = fx.fleet.read(activity::items_of).unwrap();
+    let edit = items
+        .iter()
+        .find(|item| item.kind == activity::KIND_EDIT && item.name.contains("Sessions expire"))
+        .unwrap_or_else(|| panic!("the agent's obligation is an Edit: {:?}", items.iter().map(|i| &i.name).collect::<Vec<_>>()));
+    assert_eq!(edit.status, "Applied");
+    assert!(edit.tags.iter().any(|tag| tag == "Agent") && edit.tags.iter().any(|tag| tag == "Reversible"));
+    assert!(edit.at > 0);
+    assert_eq!(edit.parent.as_deref(), Some(format!("session:{conversation}").as_str()), "the session is its parent");
+    assert!(items.iter().any(|item| item.id.as_ref() == format!("session:{conversation}") && item.kind == activity::KIND_SESSION));
+    assert!(edit.id.contains(&fx.node.to_string()), "the item's id carries its node, so a Text criterion finds a node's activity");
+
+    let detail = fx.fleet.read(|conn| activity::detail(conn, &edit.id)).unwrap().unwrap();
+    let Some(Action::Reverse(action)) = detail.actions.first().cloned() else { panic!("a conversation's change offers Reverse: {detail:?}") };
+    let before_after = &detail.sections.iter().find(|s| s.heading == "Before and after").unwrap().lines;
+    assert_eq!(before_after[0].text, "(nothing)");
+    assert_eq!(before_after[1].text, "Sessions expire.");
+
+    let outcome: ReverseOutcome = serde_json::from_value(fx.user(InterviewCommand::ReverseConversationActions {
+        conversation_id: conversation,
+        action_ids: vec![action],
+        include_dependents: false,
+        force: false,
+    }))
+    .unwrap();
+    assert!(matches!(outcome, ReverseOutcome::Applied { .. }), "{outcome:?}");
+
+    let items = fx.fleet.read(activity::items_of).unwrap();
+    let edit = items.iter().find(|item| item.id == edit.id).unwrap();
+    assert_eq!(edit.status, "Reversed");
+    assert!(edit.tags.iter().any(|tag| tag == "Not reversible"));
+    assert!(items.iter().any(|item| item.name.starts_with("Reversed a change to")), "the reversal is an entry of its own");
+    let detail = fx.fleet.read(|conn| activity::detail(conn, &edit.id)).unwrap().unwrap();
+    assert!(detail.actions.is_empty(), "nothing offers a second reversal");
+}
