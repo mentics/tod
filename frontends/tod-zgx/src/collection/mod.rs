@@ -127,6 +127,9 @@ struct SavedCollection {
     answerer: Option<Answerer>,
     /// Why the last answer was not recorded.
     decision_error: Signal<String>,
+    /// An item whose inspector should scroll to its links when it opens
+    /// (undoing a link change goes there). Taken by the section that shows them.
+    reveal_links: RefCell<Option<String>>,
     /// The answered decision whose correction is being written, and the words.
     correcting: Signal<Option<String>>,
     correction_text: Signal<String>,
@@ -3585,6 +3588,7 @@ impl Panels {
             items: cx.ui.signal(data.items.clone()),
             answerer: data.answerer.clone(),
             decision_error: cx.ui.signal(String::new()),
+            reveal_links: RefCell::new(None),
             correcting: cx.ui.signal(None),
             correction_text: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
@@ -3752,6 +3756,11 @@ impl Panels {
     /// Where the panels record the user's actions so ⌘Z undoes them.
     pub fn set_recorder(&self, record: Rc<dyn Fn(crate::shell::layout::Action)>) {
         *self.recorder.borrow_mut() = Some(record);
+    }
+
+    /// The next inspector to open on `item` scrolls to its links.
+    pub fn reveal_links(&self, item: &str) {
+        *self.saved.reveal_links.borrow_mut() = Some(item.to_string());
     }
 
     /// How the status bar's notices and the inspector's mute reach the data root.

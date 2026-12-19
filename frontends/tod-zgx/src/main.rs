@@ -2280,6 +2280,8 @@ fn mount(
         }
         let counts = panels.clone();
         shell.set_status(Rc::new(move || counts.status_counts()));
+        let reveal = panels.clone();
+        shell.set_reveal_links(Rc::new(move |item| reveal.reveal_links(item)));
         match app.backend.clone() {
             Some(backend) => {
                 let (load, act) = (backend.clone(), backend);
@@ -3159,6 +3161,21 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
         press(ui, Key::ArrowDown, Modifiers::default());
         press(ui, Key::Enter, Modifiers::default());
         assert_eq!(asked.borrow().as_slice(), &[Some(Resolution::TakeMine)], "the arrow and Enter chose Take mine");
+        shell.close_conflict_for_smoke();
+        // A workflow run that already acted outside tod says what undo cannot
+        // reverse and offers to leave it or restore the rows anyway.
+        let step = shell::view::DataStep { id: "d".into(), label: "Started a workflow run".into(), at: now, undone_at: None, target: None };
+        let external = Conflict {
+            kind: ConflictKind::External,
+            since: Vec::new(),
+            reason: "it cannot reverse what the run already did outside tod. Step \"implement\" was handed to an agent; anything it pushed, posted or ran stays done".into(),
+            choices: vec![Resolution::KeepTheirs, Resolution::TakeMine],
+            ..shell_conflict_for_smoke(now)
+        };
+        shell.show_conflict(step, true, external);
+        ui.prepare_frame();
+        assert!(view.find("undo-conflict-choice-2").is_some() && view.find("undo-conflict-choice-3").is_none(), "two choices (leave it, restore anyway) and Cancel");
+        assert!(view.find("undo-conflict-since-0").is_none() && view.find("undo-conflict-detail").is_some(), "no later change, and it says what stays done");
         shell.close_conflict_for_smoke();
     }
     shell.set_data_history(real);

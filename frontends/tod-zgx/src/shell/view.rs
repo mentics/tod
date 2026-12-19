@@ -75,7 +75,7 @@ pub struct NoticesHook {
 
 pub use super::layout::DataStep;
 use super::layout::Next;
-pub use tod_store::fleet::command_log::{Conflict, Resolution};
+pub use tod_store::fleet::command_log::{Conflict, ConflictKind, Resolution};
 
 /// What an undo or redo of a data change came to.
 #[derive(Clone, Debug)]
@@ -106,8 +106,16 @@ fn ago(at: i64) -> String {
 }
 
 /// The wording of a choice in the conflict prompt.
-fn resolution_label(resolution: Resolution, back: bool) -> String {
+fn resolution_label(resolution: Resolution, back: bool, kind: ConflictKind) -> String {
     let (verb, both) = if back { ("Undo", "Undo both") } else { ("Redo", "Redo both") };
+    if kind == ConflictKind::External {
+        // A workflow run that already acted outside tod: nothing there can be reversed.
+        return match resolution {
+            Resolution::KeepTheirs => "Leave the run as it is".to_string(),
+            Resolution::TakeMine => "Restore the database rows anyway".to_string(),
+            Resolution::Both => both.to_string(),
+        };
+    }
     match resolution {
         Resolution::KeepTheirs => format!("Keep theirs — skip this {}", verb.to_lowercase()),
         Resolution::TakeMine => format!("Take mine — {} anyway, overwriting", verb.to_lowercase()),
@@ -268,6 +276,8 @@ pub struct Shell {
     pub(super) settings_list_node: Rc<std::cell::RefCell<Option<zgx::compose::NodeHandle>>>,
     /// The status bar's counts, each with the panel it opens. Read reactively.
     status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, CountTarget)>>>>>,
+    /// Scrolls the inspector that opens on an item to its links (undo of a link change).
+    reveal_links: Rc<std::cell::RefCell<Option<Rc<dyn Fn(&str)>>>>,
     /// The notices the status bar counts and lists.
     notices: Rc<std::cell::RefCell<Option<NoticesHook>>>,
     /// The saved collections a source can be, as (id, name).
@@ -334,6 +344,7 @@ impl Shell {
             data_busy: Default::default(),
             settings_list_node: Default::default(),
             status: Default::default(),
+            reveal_links: Default::default(),
             notices: Default::default(),
             collections: Default::default(),
             shepherd_source: Default::default(),
@@ -928,6 +939,13 @@ impl Shell {
         let Some((kind, id)) = target else { return };
         match kind.as_str() {
             "node" | "link" if !id.is_empty() => self.show_item(id.clone()),
+            // A link change: the item it was from, scrolled to its links.
+            "links" if !id.is_empty() => {
+                if let Some(reveal) = self.reveal_links.borrow().clone() {
+                    reveal(id);
+                }
+                self.show_item(id.clone());
+            }
             "setting" => {
                 self.open_settings_page(id);
             }
@@ -975,7 +993,7 @@ impl Shell {
             .w(460.)
             .p(12.)
             .gap(6.)
-            .child(text("Something changed since").id("undo-conflict-title").text_size(theme::TEXT_MD).font_weight(600))
+            .child(text(if c.kind == ConflictKind::External { "Part of this happened outside tod" } else { "Something changed since" }).id("undo-conflict-title").text_size(theme::TEXT_MD).font_weight(600))
             .child(
                 text(format!("To {verb} \"{}\": {}", c.label, c.reason))
                     .id("undo-conflict-detail")
@@ -999,7 +1017,7 @@ impl Shell {
                 text(format!("Now: {}", c.after)).id("undo-conflict-after").text_size(theme::TEXT_XS).text_wrap(true).text_color(rgba(t.text_tertiary)),
             )
             .child(text("↑ ↓ or 1–3 choose · Enter · Esc keeps everything as it is").px(2.).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary)));
-        let labels: Vec<String> = c.choices.iter().map(|r| resolution_label(*r, prompt.back)).chain(std::iter::once("Cancel".to_string())).collect();
+        let labels: Vec<String> = c.choices.iter().map(|r| resolution_label(*r, prompt.back, c.kind)).chain(std::iter::once("Cancel".to_string())).collect();
         for (i, label) in labels.into_iter().enumerate() {
             let shell = self.clone();
             let mut item = menu_item(format!("{}  {}", label, i + 1))
@@ -1763,6 +1781,10 @@ impl Shell {
 
     pub fn set_notices(&self, hook: NoticesHook) {
         *self.notices.borrow_mut() = Some(hook);
+    }
+
+    pub fn set_reveal_links(&self, reveal: Rc<dyn Fn(&str)>) {
+        *self.reveal_links.borrow_mut() = Some(reveal);
     }
 
     pub fn set_status(&self, counts: Rc<dyn Fn() -> Vec<(String, CountTarget)>>) {

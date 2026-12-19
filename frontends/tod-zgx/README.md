@@ -61,7 +61,10 @@ undoing a data step goes to where it happened (the item's inspector, the setting
 notices). Links, settings pages (also from any other panel), Files locations, workflow runs a
 person started and notices read are on the data stack. When an undo or redo meets a later change,
 an in-window prompt names who changed what and when and offers Keep theirs, Take mine or Undo
-both (↑ ↓ or 1–3, Enter; Esc leaves everything as it is). Every change saves itself to
+both (↑ ↓ or 1–3, Enter; Esc leaves everything as it is). Undoing a workflow run that already
+handed an action to an agent asks differently: it says it cannot reverse what the run did outside
+tod and offers to leave the run as it is or restore its rows anyway (`ConflictKind::External`).
+Undoing a link change opens the source item's inspector scrolled to its Links section. Every change saves itself to
 the data root's `tod.db` (the smoke test keeps its views in memory). Opening Tasks,
 Lifecycle, Workflows, or a chat from anywhere shows it in its slot.
 
@@ -375,7 +378,7 @@ both panels.
 
 ### Implements (REQ-PRODUCT-02)
 
-The inspector of a task linked to a product definition shows **Implements <product>**: the product's obligations as *Not implemented*, *Changed* (with the words removed and added since the verified revision) and *Current* (collapsed, **Show** to choose one for rework). Each row is a button (Tab, Enter) that chooses or drops the obligation; **Take the change set** (`T`) chooses every not-implemented and changed one. A choice is a link by id at the current revision. The product's inspector lists each obligation's standing, the open tasks that chose it, and those no open task has chosen. Link a task to a product first (`L`). Smoke: `smoke_product` walks the acceptance steps.
+The inspector of a task linked to a product definition shows **Implements <product>**: the product's obligations as *Not implemented*, *Changed* (with the words removed and added since the verified revision) and *Current* (collapsed, **Show** to choose one for rework). Each row is a button (Tab, Enter) that chooses or drops the obligation; **Take the change set** (`T`) chooses every not-implemented and changed one. A choice is a link by id at the current revision. The product's inspector lists each obligation's standing, the open tasks that chose it, and those no open task has chosen. Link a task to a product first (`L`). A task's lifecycle baseline counts what it chose, like its own obligations (choosing or dropping one after `ready` sends it back to design). The [mockup](../../doc/redesign/mockup/README.md#demo-paths) shows the same picker and both conflict prompts. Smoke: `smoke_product` walks the acceptance steps.
 
 ## Existing TOD workspace
 

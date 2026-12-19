@@ -462,6 +462,22 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
 @container (max-width: 300px) { .zw-follow .z-btn .lb { display: none; } } /* the pin and its tip still say it */
 .zw-slot.aim { outline: 2px dashed var(--focus-edge, var(--accent)); outline-offset: -2px; }
 
+/* REQ-PRODUCT-02 picker and the undo conflict prompt */
+.zi-impl { display: flex; flex-direction: column; gap: 2px; padding: 8px; }
+.zi-pick { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border-radius: var(--radius-md); cursor: pointer; }
+.zi-pick:hover { background: var(--hover); }
+.zi-pick.on { background: var(--accent-wash); }
+.zi-pick .ck { width: 16px; height: 16px; flex: none; display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.zi-pick.on .ck { border-color: var(--accent-edge); color: var(--accent); }
+.zi-pick del { color: var(--danger); background: var(--danger-wash); text-decoration: line-through; }
+.zi-pick ins { color: var(--success); background: var(--success-wash); text-decoration: none; }
+.zw-conflict { width: 480px; display: flex; flex-direction: column; gap: 6px; }
+.zw-conflict .t { font-size: 14px; font-weight: 600; }
+.zw-conflict .z-menu-inline { margin-top: 6px; display: flex; flex-direction: column; }
+.zw-conflict .z-menu-inline .it { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: var(--radius-md); cursor: pointer; }
+.zw-conflict .z-menu-inline .it:hover, .zw-conflict .z-menu-inline .it.cur { background: var(--selected); }
+.zw-conflict .z-menu-inline .sp { flex: 1; }
+
 </style>
 <script>
 /* @ds-bundle: {"format":4,"namespace":"TodZ","components":[{"name":"Window"},{"name":"CommandPalette"},{"name":"ConfigStrip"},{"name":"CollectionRow"},{"name":"DecisionCard"},{"name":"Button"},{"name":"Badge"},{"name":"StatusIcon"},{"name":"ChatIcon"},{"name":"IntegerField"},{"name":"GraphView"},{"name":"Shepherd"},{"name":"ResolveBlockers"}]} */
@@ -1952,6 +1968,92 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
       if ((it.tags || []).indexOf('Keyboard-first') >= 0) out.push({ id: 'CON-KEYBOARD-01', src: 'Tag Keyboard-first' });
       return out;
     }
+
+    /* REQ-PRODUCT-02: a task chooses which obligations of a product item it implements (doc/redesign/product-definitions.md).
+       Each obligation keeps revisions; "ver" is the newest revision a passing verdict checked, "prev" the wording then. */
+    var PRODUCT = {
+      'C-QUERY': [
+        { id: 'REQ-QUERY-01', title: 'Compose and reuse a query', rev: 3, ver: 2, prev: 'Combine text, type, tags, typed dates and numbers, and relationship criteria.', text: 'Combine text, type, tags, typed dates and numbers, and relationship criteria. A named config keeps query and arrangement.' },
+        { id: 'REQ-QUERY-02', title: 'Suggest as you type', rev: 1, ver: null, text: 'Each chip being edited offers suggestions that follow the caret, best match first.' },
+        { id: 'REQ-QUERY-03', title: 'Explain an empty result', rev: 1, ver: null, text: 'A query with no matches says which chip removed the last items.' },
+        { id: 'CON-KEYBOARD-01', title: 'Operate every component by keyboard', rev: 1, ver: 1, text: 'Core operations work from the keyboard. Focus is always visible.' }
+      ]
+    };
+    function productOf(it) { return it && it.type === 'Task' ? [].concat.apply([], Object.keys(it.rel || {}).map(function (k) { return it.rel[k]; })).filter(function (id) { return PRODUCT[id]; })[0] || null : null; }
+    function oblState(o) { return o.ver == null ? 'new' : o.rev > o.ver ? 'changed' : 'current'; }
+    /* open tasks (not Done) that chose an obligation */
+    function chosenBy(oid) { return S.items.filter(function (x) { return x.type === 'Task' && x.status !== 'Done' && (x.chosen || []).indexOf(oid) >= 0; }); }
+    function wordDiff(a, b) {
+      var x = a.split(/\s+/), y = b.split(/\s+/), n = x.length, m = y.length, L = [], i, j, out = [];
+      for (i = 0; i <= n; i++) { L.push(new Array(m + 1).fill(0)); }
+      for (i = n - 1; i >= 0; i--) for (j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+      i = 0; j = 0;
+      while (i < n && j < m) { if (x[i] === y[j]) { out.push(esc(x[i])); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) { out.push('<del>' + esc(x[i]) + '</del>'); i++; } else { out.push('<ins>' + esc(y[j]) + '</ins>'); j++; } }
+      while (i < n) out.push('<del>' + esc(x[i++]) + '</del>'); while (j < m) out.push('<ins>' + esc(y[j++]) + '</ins>');
+      return out.join(' ');
+    }
+    /* the picker on a task: leads with what is new or changed; current ones collapsed */
+    function implSection(it) {
+      var pid = productOf(it); if (!pid) return '';
+      var prod = byId(pid), os = PRODUCT[pid], chosen = it.chosen || [], F = S.surface === 'view' && kindOf(S.focus) === 'inspector';
+      var row = function (o) {
+        var on = chosen.indexOf(o.id) >= 0, st = oblState(o);
+        return '<div class="zi-pick' + (on ? ' on' : '') + '" role="button" data-act="impl" data-arg="' + o.id + '"><span class="ck">' + (on ? icon('check') : '') + '</span><span style="flex:1;min-width:0"><span>' + esc(o.title) + '</span> <span class="z-ter z-sm z-mono">' + o.id + ' · rev ' + o.rev + '</span>' +
+          '<div class="z-sm z-sec">' + (st === 'changed' ? wordDiff(o.prev, o.text) : esc(o.text)) + '</div></span></div>';
+      };
+      var group = function (label, tone, list) { return list.length ? '<div class="z-sm" style="display:flex;gap:6px;align-items:center;margin-top:6px">' + Badge({ label: label, tone: tone }) + '<span class="z-ter">' + list.length + '</span></div>' + list.map(row).join('') : ''; };
+      var nw = os.filter(function (o) { return oblState(o) === 'new'; }), ch = os.filter(function (o) { return oblState(o) === 'changed'; }), cu = os.filter(function (o) { return oblState(o) === 'current'; });
+      return '<div class="zi-sec z-label">Implements · ' + esc(prod.title) + '</div><div class="z-card zi-impl">' +
+        '<div class="z-sm z-sec">This task takes none of the product’s obligations on its own. Choose what it will cover.</div>' +
+        '<div style="display:flex;gap:6px;align-items:center;margin:6px 0">' + Button({ label: 'Take the change set', size: 'sm', variant: 'accent', act: 'impltake', hint: F ? 'T' : '' }) + '<span class="z-ter z-sm">' + chosen.length + ' chosen</span></div>' +
+        group('Not implemented', 'warning', nw) + group('Changed', 'info', ch) +
+        (cu.length ? '<div class="z-sm" style="display:flex;gap:6px;align-items:center;margin-top:6px"><span class="z-link" data-act="implcur">' + (S.implCur ? 'Hide' : 'Show') + ' current</span><span class="z-ter">' + cu.length + ' · for deliberate rework</span></div>' + (S.implCur ? cu.map(row).join('') : '') : '') + '</div>';
+    }
+    /* on the product item: each obligation's standing, who chose it, and what no open task has chosen */
+    function productSection(it) {
+      var os = PRODUCT[it.id]; if (!os) return '';
+      var tone = { 'new': ['Not implemented', 'warning'], changed: ['Changed', 'info'], current: ['Current', 'success'] };
+      var loose = os.filter(function (o) { return oblState(o) !== 'current' && !chosenBy(o.id).length; });
+      return '<div class="zi-sec z-label">Product obligations</div>' + os.map(function (o) {
+        var st = oblState(o), by = chosenBy(o.id);
+        return '<div class="zi-ob">' + icon(o.id.indexOf('CON') === 0 ? 'con' : 'req', 'z-ter') + '<span style="flex:1"><span class="z-link" data-act="inspect" data-arg="' + o.id + '">' + esc(o.title) + '</span> <span class="z-ter z-sm z-mono">rev ' + o.rev + (o.ver != null ? ' · verified ' + o.ver : '') + '</span>' +
+          (by.length ? '<div class="z-sm z-sec">Chosen by ' + by.map(function (t) { return '<span class="z-link" data-act="inspect" data-arg="' + t.id + '">' + esc(t.title) + '</span>'; }).join(', ') + '</div>' : '') + '</span>' + Badge({ label: tone[st][0], tone: tone[st][1] }) + '</div>';
+      }).join('') +
+        (loose.length ? '<div class="z-sm z-sec" style="margin-top:4px">Not chosen by any open task: ' + loose.map(function (o) { return esc(o.title); }).join(', ') + '</div>' : '<div class="z-sm z-sec" style="margin-top:4px">Every obligation that needs work is chosen by an open task.</div>');
+    }
+    function implSet(taskId, ids) { var t = byId(taskId); if (!t) return; t.chosen = ids; }
+    function implAct(a, arg, slot) {
+      var it = byId(shownIn(slotOf(slot || S.focus) || {})) || byId(S.inspect); if (!it || !productOf(it)) return false;
+      var pid = productOf(it), cur = it.chosen || [];
+      if (a === 'impl') { implSet(it.id, cur.indexOf(arg) >= 0 ? cur.filter(function (x) { return x !== arg; }) : cur.concat([arg])); }
+      else if (a === 'impltake') { var need = PRODUCT[pid].filter(function (o) { return oblState(o) !== 'current'; }).map(function (o) { return o.id; }); hint = 'Took the change set for ' + it.title; implSet(it.id, cur.concat(need.filter(function (x) { return cur.indexOf(x) < 0; }))); }
+      else if (a === 'implcur') S.implCur = !S.implCur;
+      return true;
+    }
+    /* REQ-UNDO-01: an undo that meets a later change asks (keep theirs / take mine / undo both); one that
+       cannot reverse what a workflow run did outside tod says so and offers only to leave it or restore the rows. */
+    var CONFLICTS = {
+      newer: { title: 'Something changed since', detail: 'To undo “Renamed Query bar to Search bar”: “Renamed Search bar to Finder” came after it and has to be undone first.',
+        since: ['agent:claude · 2 min ago · Renamed “Search bar” to “Finder”'], before: 'Query bar', after: 'Finder',
+        choices: ['Keep theirs — skip this undo', 'Take mine — undo anyway, overwriting', 'Undo both'], results: ['Skipped the undo; “Finder” stays', 'Undid anyway: the name is “Query bar” again', 'Undid both: the name is “Query bar” again'] },
+      external: { title: 'Part of this happened outside tod', detail: 'To undo “Started a workflow run”: it cannot reverse what the run already did outside tod. Step “Open pull request” (visit 2) was handed to an agent at 14:05 UTC; anything it pushed, posted or ran stays done.',
+        since: [], before: 'No run on this task', after: 'The run stays as the database has it now; nothing outside tod changes either way.',
+        choices: ['Leave the run as it is', 'Restore the database rows anyway'], results: ['Left the run as it is', 'Restored the database rows. The pull request the agent opened is still open'] }
+    };
+    function renderConflict() {
+      var c = S.conflict, d = CONFLICTS[c.kind];
+      return '<div class="zw-backdrop" data-act="cflcancel"></div><div class="zw-dialog zw-conflict" role="dialog" aria-label="' + esc(d.title) + '"><div class="t">' + esc(d.title) + '</div><div class="z-sm z-sec">' + esc(d.detail) + '</div>' +
+        d.since.map(function (x) { return '<div class="z-sm">' + esc(x) + '</div>'; }).join('') +
+        '<div class="z-sm z-ter">Before: ' + esc(d.before) + '</div><div class="z-sm z-ter">Now: ' + esc(d.after) + '</div>' +
+        '<div class="z-menu-inline">' + d.choices.concat(['Cancel']).map(function (ch, i) { return '<div class="it' + (i === c.i ? ' cur' : '') + '" data-act="cflchoose" data-arg="' + i + '"><span>' + esc(ch) + '</span><span class="sp"></span><span class="z-ter z-sm">' + (i + 1) + '</span></div>'; }).join('') + '</div>' +
+        '<div class="z-ter z-sm">↑ ↓ or 1–' + (d.choices.length) + ' choose · Enter · Esc keeps everything as it is</div></div>';
+    }
+    function cflChoose(i) {
+      var c = S.conflict, d = CONFLICTS[c.kind]; S.conflict = null; el.focus();
+      if (i < d.choices.length) { toast(d.results[i]); } else toast('Nothing changed');
+      render();
+    }
+    function showConflict(kind) { S.conflict = { kind: kind, i: 0 }; render(); }
     function renderInspector(s) {
       var F = S.surface === 'view' && S.focus === s.id, it = byId(shownIn(s)), fs = s.panel.follow && s.panel.follow.slot;
       var body;
@@ -1960,7 +2062,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
         var ob = effectiveObligations(it);
         body = '<div class="zi-meta"><span class="z-mono z-ter">' + esc(it.id) + '</span>' + (it.phase ? Badge({ label: it.phase }) : '') + '</div>' +
           '<div class="zi-desc">' + esc(it.desc) + '</div>' +
-          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + opsSection(it) +
+          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + opsSection(it) + implSection(it) + productSection(it) +
           '<dl class="zi-fields">' + (it.ticket ? '<dt>Ticket</dt><dd><span class="z-link z-mono">' + esc(it.ticket) + '</span></dd>' : '') +
           '<dt>Tags</dt><dd>' + (it.tags || []).map(function (t) { return Badge({ label: t, tone: t === 'Keyboard-first' ? 'accent' : '' }); }).join('') + '<span class="z-link z-sm" data-act="toast" data-arg="Edit tags shows manual and automatic tags">Edit</span></dd>' +
           (it.cost != null ? '<dt>Agent cost</dt><dd>$' + it.cost.toFixed(2) + '</dd>' : '') +
@@ -2365,6 +2467,8 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
         { kind: 'cmd', name: 'Save a copy', target: S.configName || '<unsaved>', run: function () { var n = (S.configName || 'Collection') + ' copy'; S.configs[n] = clone(S.chips); S.configName = n; toast('Saved as ' + n); } },
         { kind: 'cmd', name: 'New collection', target: 'Collection panel', run: newCollection },
         { kind: 'cmd', name: 'Activity', target: 'What you did', run: function () { goKind('activity'); } },
+        { kind: 'cmd', name: 'Show the undo conflict prompt', target: 'Demo', run: function () { showConflict('newer'); } },
+        { kind: 'cmd', name: 'Show the undo prompt for a workflow run', target: 'Demo', run: function () { showConflict('external'); } },
         { kind: 'cmd', name: 'Keys that work here', target: 'Help', run: function () { S.help = true; } },
         { kind: 'cmd', name: 'Open lifecycle', target: 'Settings', run: function () { openSettings('flow'); S.sf = 1; } },
         { kind: 'cmd', name: 'Settings', target: '⌘,', run: function () { openSettings(); } },
@@ -2522,7 +2626,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
       var need = S.items.filter(function (i) { return i.decision && !i.decision.answer; }).length;
       el.innerHTML = renderBar() + body +
         '<div class="zw-status"><span class="z-link" data-act="op-goto" data-arg="blockers" title="Open Resolve blockers" style="color:var(--status-input)">' + (need === 1 ? '1 task needs you' : need + ' tasks need you') + '</span><span class="z-link" data-act="op-goto" data-arg="shepherd" title="Open the shepherd">' + (S.shep.run === 'on' ? heldIds().length + ' being shepherded' : S.shep.run === 'paused' ? 'Shepherd paused' : 'Shepherd off') + '</span><span class="z-link" data-act="cmdrun" data-arg="Agents working" title="Items agents are working on">' + S.items.filter(function (i) { return i.status === 'Working'; }).length + ' agents working</span><span style="flex:1"></span><span>Mock data · ZGX look (Zeron)</span></div>' +
-        (S.palette ? renderPalette() : '') + (S.help ? renderHelp() : '') + renderMenu() +
+        (S.palette ? renderPalette() : '') + (S.help ? renderHelp() : '') + (S.conflict ? renderConflict() : '') + renderMenu() +
         '<div class="zw-toasts">' + S.toasts.map(function (t) { return '<div class="zw-toast">' + esc(t.t) + '</div>'; }).join('') + '</div>';
       if (S.palette) { var pi = el.querySelector('#zw-pal'); pi.focus(); pi.setSelectionRange(pi.value.length, pi.value.length); }
       else if (S.chipEdit) { var ci = el.querySelector('#zw-chip-in'); if (ci) { ci.focus(); if (keep && keep.id === 'zw-chip-in') ci.setSelectionRange(keep.s, keep.e); else ci.setSelectionRange(ci.value.length, ci.value.length); } }
@@ -2623,6 +2727,9 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
         case 'krec': case 'ktake': case 'kcancel': settingsAct(a, arg); break;
         case 'setsel': pickStop(arg); break;
         case 'stog': case 'sseg': case 'smulti': case 'sopen': case 'spick': case 'sreset': case 'sdo': case 'secedit': case 'secdel': case 'seccancel': case 'secgone': case 'sadd': case 'sdel': case 'smove': case 'sunuse': case 'suse': settingsAct(a, arg); break;
+        case 'impl': case 'impltake': case 'implcur': var isl = t.closest('[data-slot]'); implAct(a, arg, isl && isl.getAttribute('data-slot')); break;
+        case 'cflchoose': cflChoose(+arg); return;
+        case 'cflcancel': S.conflict = null; el.focus(); toast('Nothing changed'); return;
         case 'help': S.help = true; break;
         case 'helpclose': S.help = false; break;
         case 'helpdock': case 'helpundock': toggleKeys(); break;
@@ -2749,6 +2856,14 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
         } else if (k === 'Enter') { e.preventDefault(); runPalette(e.shiftKey); }
         return;
       }
+      if (S.conflict) {
+        e.preventDefault(); var cn = CONFLICTS[S.conflict.kind].choices.length + 1;
+        if (k === 'Escape') { S.conflict = null; el.focus(); toast('Nothing changed'); }
+        else if (k === 'ArrowDown' || k === 'ArrowUp') { S.conflict.i = (S.conflict.i + (k === 'ArrowDown' ? 1 : cn - 1)) % cn; render(); }
+        else if (k === 'Enter') cflChoose(S.conflict.i);
+        else if (/^[1-9]$/.test(k) && +k <= cn) cflChoose(+k - 1);
+        return;
+      }
       if (S.help) { if (k === 'Escape' || k === '?') { S.help = false; render(); el.focus(); } return; }
       if (S.menu) {
         if (k === 'Escape') { S.menu = null; render(); el.focus(); }
@@ -2764,6 +2879,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
       if (mod && k === ',') { e.preventDefault(); if (S.surface === 'settings') closeSettings(); else openSettings(); render(); el.focus(); return; }
       var dir = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }[k];
       if (S.surface === 'settings' && mod && e.altKey && dir) { e.preventDefault(); S.sf = Math.max(0, Math.min(S.page === 'flow' && !S.setQ ? 2 : 1, S.sf + (dir === 'right' ? 1 : dir === 'left' ? -1 : 0))); render(); el.focus(); return; }
+      if (!mod && !e.altKey && (k === 't' || k === 'T') && kindOf(S.focus) === 'inspector' && S.surface === 'view' && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) { var ti = byId(shownIn(slotOf(S.focus))); if (ti && productOf(ti)) { e.preventDefault(); implAct('impltake'); render(); return; } }
       if (S.surface === 'view') {
         if (mod && e.altKey && e.code === 'KeyP' && FOLLOWS[kindOf(S.focus)]) { e.preventDefault(); followMenu(S.focus); return; }
         if (mod && e.altKey && e.code === 'KeyL') { e.preventDefault(); openBarMenu('layout'); return; }
