@@ -333,10 +333,31 @@ impl Replica {
     /// The reply streaming in `conversation` so far, recorded for the app
     /// (`tod_store::conversation_live`) and sent now: the finished turn
     /// reaches the app only when it ends.
-    pub fn set_live_turn(&mut self, node: Uuid, conversation: Uuid, parts: &[tod_agent::ReplyPart]) -> Result<()> {
+    ///
+    /// `started_at` is when the turn began; what the conversation's finished
+    /// turns spent goes with it (read here, from the supervisor's own
+    /// `conversation_usage`, which is not synced), so the app can list the
+    /// session with its cost.
+    pub fn set_live_turn(
+        &mut self,
+        node: Uuid,
+        conversation: Uuid,
+        parts: &[tod_agent::ReplyPart],
+        started_at: i64,
+    ) -> Result<()> {
         let conn = connect(&self.db())?;
-        tod_store::conversation_live::set(&conn, node, conversation, parts, tod_store::outline::uuid_blob::now_ms())
-            .context("recording the reply in flight in the supervisor's copy")?;
+        let spent = tod_store::conversation_usage::conversation_cost(&conn, conversation)
+            .context("reading what the conversation has spent")?;
+        tod_store::conversation_live::set_turn(
+            &conn,
+            node,
+            conversation,
+            parts,
+            started_at,
+            &spent,
+            tod_store::outline::uuid_blob::now_ms(),
+        )
+        .context("recording the reply in flight in the supervisor's copy")?;
         drop(conn);
         self.push().context("sending the reply in flight to the orchestrator")?;
         Ok(())

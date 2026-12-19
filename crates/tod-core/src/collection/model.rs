@@ -42,6 +42,9 @@ pub struct Session {
     /// The task's id and name; the id opens it.
     pub task: Arc<str>,
     pub task_name: String,
+    /// The session runs in a cloud sandbox (its lease is there; it is listed
+    /// from what the supervisor syncs).
+    pub cloud: bool,
 }
 
 /// `12m`, `1h 05m`, `3d 2h`: how long something has run, from `since` to `now` (ms).
@@ -228,7 +231,11 @@ impl Column {
             Self::Cost => cost_text(item.cost, item.unpriced),
             Self::Tags => item.tags.join(", "),
             Self::When => when_text(item.at),
-            Self::Model => item.session.as_ref().map(|s| s.model.clone()).unwrap_or_default(),
+            Self::Model => item.session.as_ref().map_or_else(String::new, |s| match (s.cloud, s.model.is_empty()) {
+                (false, _) => s.model.clone(),
+                (true, true) => "cloud".to_string(),
+                (true, false) => format!("{} · cloud", s.model),
+            }),
             Self::Running => match &item.session {
                 Some(_) => running_text(item.at, now_ms()),
                 None => String::new(),
@@ -687,12 +694,35 @@ fn dedup(ids: Vec<String>) -> Vec<String> {
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum RowKey {
     Group(String),
+    /// An item's first placement (and the only one of most items).
     Item(Arc<str>),
+    /// A further placement of an item that has several parents (Nest by a
+    /// relationship): `path` is the ancestry it is shown under, so the row
+    /// has a key and an element id of its own. Every row below such a
+    /// placement is `Placed` too.
+    Placed { path: Arc<str>, id: Arc<str> },
 }
 
 impl RowKey {
     pub fn item(id: impl Into<Arc<str>>) -> Self {
         Self::Item(id.into())
+    }
+
+    /// The item this row shows, whichever placement it is.
+    pub fn item_id(&self) -> Option<&Arc<str>> {
+        match self {
+            Self::Item(id) | Self::Placed { id, .. } => Some(id),
+            Self::Group(_) => None,
+        }
+    }
+
+    /// What marking the row marks: the item itself (so a mark shows on every
+    /// placement), or the group heading.
+    pub fn mark_key(&self) -> Self {
+        match self.item_id() {
+            Some(id) => Self::Item(id.clone()),
+            None => self.clone(),
+        }
     }
 }
 
@@ -827,26 +857,29 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
                 continue;
             }
         }
-        let mut visited = BTreeSet::new();
-        // The item each one sits under: the outline parent, or the first item
-        // (in the group's order) it is the chosen relationship to. A parent
+        // The items each one sits under: the outline parent, or every item
+        // (in the group's order) it is the chosen relationship to; it shows
+        // once under each, the first being its primary placement. A parent
         // outside the group is no parent here, so the child is at the group's
-        // top level; a cycle is entered at its first member and stopped by
-        // `visited` before a row repeats in its own ancestry.
+        // top level; a cycle is entered at its first member and stopped
+        // before a row repeats in its own ancestry.
         let parents = if nest { parents_in(&members, links, nesting.flatten()) } else { HashMap::new() };
+        let mut reached = BTreeSet::new();
         for item in members
             .iter()
             .filter(|item| !parents.contains_key(&item.id))
             .chain(&members)
         {
+            if reached.contains(&item.id) {
+                continue;
+            }
             append_row(
                 *item,
                 &members,
                 &parents,
-                0,
-                true,
+                &Placement { depth: 0, visible: true, primary: true, ancestry: Vec::new() },
                 collapsed,
-                &mut visited,
+                &mut reached,
                 &mut output,
             );
         }
@@ -894,68 +927,90 @@ fn qualify_same_names(rows: &mut [Row], names: &std::collections::HashMap<&str, 
     }
 }
 
-/// Who sits under whom among `members`: `child id -> parent id`, only for a
-/// parent that is itself a member. `by` is a relationship label (read from the
-/// child's end), `None` the outline's `Part of`.
-fn parents_in(members: &[&Item], links: &Links, by: Option<&str>) -> HashMap<Arc<str>, Arc<str>> {
+/// Who sits under whom among `members`: `child id -> parent ids` in the
+/// group's order, only parents that are themselves members. `by` is a
+/// relationship label (read from the child's end), `None` the outline's
+/// `Part of` (one parent).
+fn parents_in(members: &[&Item], links: &Links, by: Option<&str>) -> HashMap<Arc<str>, Vec<Arc<str>>> {
     let ids: BTreeSet<&str> = members.iter().map(|item| item.id.as_ref()).collect();
     let mut out = HashMap::new();
     for item in members {
-        let parent = match by {
-            None => item.parent.clone(),
+        let mut found: Vec<Arc<str>> = match by {
+            None => item.parent.iter().cloned().collect(),
             Some(label) => links
                 .edges(&item.id)
                 .iter()
                 .filter(|edge| edge.label.eq_ignore_ascii_case(label))
                 .map(|edge| edge.other.clone())
-                .find(|other| ids.contains(other.as_ref()) && other.as_ref() != item.id.as_ref()),
+                .collect(),
         };
-        if let Some(parent) = parent.filter(|parent| ids.contains(parent.as_ref())) {
-            out.insert(item.id.clone(), parent);
+        found.retain(|parent| ids.contains(parent.as_ref()) && parent.as_ref() != item.id.as_ref());
+        // The group's order, so the first is the same one every time.
+        found.sort_by_key(|parent| members.iter().position(|m| m.id == *parent));
+        found.dedup();
+        if !found.is_empty() {
+            out.insert(item.id.clone(), found);
         }
     }
     out
 }
 
+/// Where a row is being placed in the tree.
+struct Placement {
+    depth: usize,
+    visible: bool,
+    /// Every step from the top is its item's first parent: the row keeps the
+    /// plain item key.
+    primary: bool,
+    /// The ids above this row.
+    ancestry: Vec<Arc<str>>,
+}
+
 fn append_row(
     item: &Item,
     members: &[&Item],
-    parents: &HashMap<Arc<str>, Arc<str>>,
-    depth: usize,
-    visible: bool,
+    parents: &HashMap<Arc<str>, Vec<Arc<str>>>,
+    at: &Placement,
     collapsed: &BTreeSet<RowKey>,
-    visited: &mut BTreeSet<Arc<str>>,
+    reached: &mut BTreeSet<Arc<str>>,
     output: &mut Vec<Row>,
 ) {
-    if !visited.insert(item.id.clone()) {
+    if at.ancestry.contains(&item.id) {
         return;
     }
-    let key = RowKey::item(item.id.clone());
+    reached.insert(item.id.clone());
+    let key = if at.primary {
+        RowKey::item(item.id.clone())
+    } else {
+        RowKey::Placed { path: at.ancestry.join("/").into(), id: item.id.clone() }
+    };
     let descendants: Vec<_> = members
         .iter()
-        .filter(|child| parents.get(&child.id) == Some(&item.id))
+        .filter(|child| parents.get(&child.id).is_some_and(|all| all.contains(&item.id)))
         .collect();
-    let expanded = visible && !collapsed.contains(&key);
-    if visible {
+    let expanded = at.visible && !collapsed.contains(&key);
+    if at.visible {
         output.push(Row {
             key,
             name: item.name.to_string(),
             count: None,
             item: Some(item.clone()),
-            depth,
+            depth: at.depth,
             expandable: !descendants.is_empty(),
             qualifier: None,
         });
     }
+    let mut ancestry = at.ancestry.clone();
+    ancestry.push(item.id.clone());
     for child in descendants {
+        let first = parents.get(&child.id).and_then(|all| all.first()) == Some(&item.id);
         append_row(
-            *child,
+            child,
             members,
             parents,
-            depth + 1,
-            expanded,
+            &Placement { depth: at.depth + 1, visible: expanded, primary: at.primary && first, ancestry: ancestry.clone() },
             collapsed,
-            visited,
+            reached,
             output,
         );
     }
