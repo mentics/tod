@@ -156,7 +156,26 @@ on the marked items, else the focused one, a member no item has any more is
 listed to be removed, and a list is in its own order unless a Sort chip says
 otherwise. **Create from selection** (widget, Set Panel menu, palette) opens, in another slot (the next empty one, else a new one to the right; the source is untouched), an
 `<unsaved>` manual list of the marked rows. A manual list takes no
-criteria. Not built: nesting/group editing beyond chips.
+criteria. **Nest by** and **Group by** are chips like the rest: `Nest by Part of`
+follows the outline, `Nest by <relationship>` (any type's name or reverse label,
+suggested from the data root's types; an unknown one is refused) puts an item
+under the first item in the group it is that relationship to, a parent outside
+the group leaves the child at the group's top level, and a cycle is entered at
+its first member and never repeats a row (`tod_core::collection::model::rows_in`).
+`Group by Lifecycle phase` joins Item type and Status, and items with no value
+sit under **No value**. An item with several parents shows once, under the first;
+one row per placement is not built. **Agent sessions** (`tod_core::collection::sessions`):
+the type **Agent session** is opt-in like Activity; each live `chat` or
+`protocol:*` activity lease is an item with Model, Running (time) and Task columns
+and its cost so far; the shipped **Agent sessions running** collection lists them,
+and the status bar's **N agents working** opens it (or the same query `<unsaved>`
+when the root has deleted it) beside the focused slot. A count opens its panel in
+the next empty slot, else a new one to the right (`Shell::open_count`). The running
+time is read when the list loads, so it advances on the next change notice.
+**Blocked by** holds the item's next transition until each target is released or
+done (`tod_core::relationship_hold`, a gate criterion on every move; rule from the
+type's stored effect); the inspector shows the held transition, the rule and one
+reason per link.
 
 **Self-improvement** (REQ-IMPROVE/ANALYZE/MEASURE-01, `collection/improve.rs`,
 `live/improve.rs`, `tod_core::self_improvement::{items,detail,analysis,metrics}`).
