@@ -4248,6 +4248,29 @@ impl Panels {
         )
     }
 
+    /// What each slot has selected, for the driver to put back (`driver.rs`).
+    pub fn selections(&self) -> Selections {
+        self.saved.selections.with_untracked(|selections| selections.clone())
+    }
+
+    pub fn restore_selections(&self, selections: Selections) {
+        self.saved.selections.set(selections);
+    }
+
+    /// What the driver compares for an item an agent depended on: whether it
+    /// is still there, and which requests (decisions) are open on it.
+    pub fn driver_facts(&self, id: &str) -> (bool, std::collections::BTreeSet<String>) {
+        let present = self.saved.items.with_untracked(|items| items.iter().any(|item| item.id.as_ref() == id));
+        let open = self.saved.decisions.with_untracked(|decisions| {
+            decisions
+                .iter()
+                .filter(|decision| decision.item.as_ref() == id && decision.answer.is_none() && decision.text.is_none())
+                .map(|decision| decision.id.to_string())
+                .collect()
+        });
+        (present, open)
+    }
+
     /// Whether `id` names a saved collection.
     pub fn has_collection(&self, id: &str) -> bool {
         self.saved.configs.with(|configs| configs.get(id).is_some())
