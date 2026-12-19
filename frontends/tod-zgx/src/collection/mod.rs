@@ -3387,7 +3387,9 @@ fn inspect_item(
     let activity = model::ACTIVITY_KINDS.contains(&item.kind);
     body = body.child(inspect_more::fields(slot, saved, item.clone()));
     if !activity {
-        body = body.child(inspect_more::tags_section(slot, saved, item.clone()));
+        body = body
+            .child(inspect_more::tags_section(slot, saved, item.clone()))
+            .child(inspect_more::tag_check_section(slot, saved, item.clone()));
     }
     if !outline_node && let Some(detail) = item.detail.as_deref().filter(|detail| *detail != item.name.as_ref()) {
         body = body

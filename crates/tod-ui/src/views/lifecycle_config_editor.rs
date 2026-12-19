@@ -98,6 +98,7 @@ fn phase_label(phase: &str) -> &'static str {
         "guidance" => "Guidance selector",
         "incident" => "Incident investigation",
         "triage" => "Request triage",
+        "tag_change" => "Tag-change check",
         "process_review" => "Process review",
         "attribution" => "Finding attribution",
         "efficiency" => "Session efficiency",
@@ -151,6 +152,11 @@ fn phase_blurb(phase: &str) -> Option<&'static str> {
              answers what the task's own obligations settle, converts what is not a decision, and \
              hands you the rest with a brief. It takes no skills; it runs on sonnet at low effort \
              unless set here.",
+        ),
+        "tag_change" => Some(
+            "The small session that checks, once per change, what a changed tag means for a task \
+             already past planning: no action, re-verify some obligations, or send it back. It takes \
+             no skills; it runs on haiku at low effort unless set here.",
         ),
         "process_review" => Some(
             "The session of each process-review run, which drafts changes to the app's context \

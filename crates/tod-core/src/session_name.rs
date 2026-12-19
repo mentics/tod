@@ -63,6 +63,8 @@ pub const INCIDENT_SURFACE: &str = "incident";
 pub const DIAGNOSIS_SURFACE: &str = "diagnosis";
 /// A triage session reading one request (`crate::conversation::triage`).
 pub const TRIAGE_SURFACE: &str = "triage";
+/// The tag-change check of a tagged task (`crate::conversation::tag_change`).
+pub const TAG_CHANGE_SURFACE: &str = "tag check";
 /// A process-review session (`crate::conversation::process_review`).
 pub const PROCESS_REVIEW_SURFACE: &str = "process review";
 

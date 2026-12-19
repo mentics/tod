@@ -34,6 +34,10 @@ pub const KIND_NOTE: &str = "note";
 /// (`crate::send_back`): the title says who and from where, the detail the
 /// reason and evidence (plain text, shown as a note's is).
 pub const KIND_SEND_BACK: &str = "send_back";
+/// The check of what a changed tag means for a task past `planning`
+/// (`crate::tag_checks`): the title says the answer, the detail is a
+/// [`crate::tag_checks::Checked`] as JSON.
+pub const KIND_TAG_CHECK: &str = "tag_check";
 
 pub const CREATE_TABLE: &str = "
     CREATE TABLE IF NOT EXISTS node_timeline (

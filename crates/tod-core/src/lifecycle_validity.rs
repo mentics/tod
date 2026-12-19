@@ -93,41 +93,7 @@ fn tag_findings(
     now: &[tod_store::lifecycle_baseline::BaselineTag],
     findings: &mut Vec<(&'static str, String)>,
 ) {
-    let find = |list: &'_ [tod_store::lifecycle_baseline::BaselineTag], name: &str| {
-        list.iter().find(|t| t.name.eq_ignore_ascii_case(name)).cloned()
-    };
-    let label = |id: &str| match Uuid::parse_str(id) {
-        Ok(uuid) => short_id(uuid),
-        Err(_) => id.to_string(),
-    };
-    for was in before {
-        let Some(is) = find(now, &was.name) else {
-            findings.push(("design", format!("Tag {} was removed", was.name)));
-            continue;
-        };
-        if is.description.trim() != was.description.trim() {
-            findings.push(("design", format!("Tag {}'s description changed: {}", is.name, is.description.trim())));
-        }
-        for (id, text) in &was.obligations {
-            match is.obligations.iter().find(|(held, _)| held == id) {
-                None => findings.push(("design", format!("Tag {} no longer carries [{}] {}", is.name, label(id), text).trim_end().to_string())),
-                Some((_, now_text)) if now_text != text => {
-                    findings.push(("design", format!("Tag {}'s [{}] was reworded: {}", is.name, label(id), now_text)))
-                }
-                Some(_) => {}
-            }
-        }
-        for (id, text) in &is.obligations {
-            if !was.obligations.iter().any(|(held, _)| held == id) {
-                findings.push(("design", format!("Tag {} now carries [{}] {}", is.name, label(id), text).trim_end().to_string()));
-            }
-        }
-    }
-    for is in now {
-        if find(before, &is.name).is_none() {
-            findings.push(("design", format!("Tag {} was added", is.name)));
-        }
-    }
+    findings.extend(tod_store::tag_checks::changes(before, now).into_iter().map(|change| ("design", change)));
 }
 
 /// Whether `node_id`'s current lifecycle state still holds. `None` when it

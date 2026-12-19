@@ -2,7 +2,7 @@
 //! in its worktree, looped by the app until none is left open.
 //!
 //! The node stays in `review`. The agent is given what an implementation
-//! session is — the node, its plan, its obligations, and what it inherits —
+//! session is — the node, its plan, its obligations, and what its tags carry —
 //! plus the findings still `open`. It resolves each through `tod-cli review
 //! respond`: `fixed` with a pointer to the change, or `rejected` with a note
 //! saying why it is not a problem. Out of scope and declined are the user's

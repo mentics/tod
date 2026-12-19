@@ -693,8 +693,6 @@ mod tests {
         }
     }
 
-    /// A Spec ancestor's summary reaches its descendants whether or not the
-    /// ancestor has obligations; its details never do.
     /// The retrospective has to see what failed along the way, even once
     /// every step ends `verified` — and nothing when nothing did.
     #[test]

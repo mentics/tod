@@ -277,6 +277,14 @@ The Views, Layout and Set Panel menus work by keys too (↑/↓, Enter, Esc); **
 View…** and **Rename View…** ask for a name in place. F1 is a dialog of keycaps
 by section: the focused panel's, Slots, Anywhere.
 
+**Tag check** (`collection/inspect_more.rs`, `tag_check_section`, under the Tags row). A tagged
+task reads its tags live, so a change to a tag's description or obligations is in effect for
+it at once, wherever it runs. The section says whether the task has looked at the change: the
+differences since it last checked, one line each, and the last check's answer (no action
+needed, re-verify some obligations, sent back to a phase, or the check failed) with its
+reason and when. It is read with the rest of the item's history (`tod_core::collection::detail`,
+`tod_store::tag_checks`), so it is empty for an item with neither.
+
 **Tags, relationships and history in the inspector** (`collection/inspect_more.rs`).
 **E** (or Tags › Edit) edits the tags as comma-separated text; the preview lists the
 obligations the change adds or removes (and the tasks that exercise the item),

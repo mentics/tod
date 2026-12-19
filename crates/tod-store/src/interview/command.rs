@@ -325,6 +325,8 @@ pub enum InterviewCommand {
     /// its answer, escalation, conversions, the user's in-chat settlement, or
     /// the closing reflection.
     Triage(crate::triage::Op),
+    /// The tag-change check's answer, or its failure (`crate::tag_checks`).
+    TagCheck(crate::tag_checks::Op),
     /// A write of the improvement lessons (`crate::lessons`): the user's own
     /// words, declining one, marking some applied.
     Lessons(crate::lessons::Op),
@@ -603,6 +605,7 @@ pub fn execute(
             | InterviewCommand::PhaseReject { .. }
             | InterviewCommand::SendBack(_)
             | InterviewCommand::Triage(_)
+            | InterviewCommand::TagCheck(_)
             | InterviewCommand::Lessons(_)
     ) &&crate::phase::certifier_for_actor(conn, actor)?.1 == crate::phase::CERTIFIER_INDEPENDENT
     {
@@ -1157,6 +1160,7 @@ pub fn execute(
         }
         InterviewCommand::Incident(op) => crate::incidents::run_op(conn, op),
         InterviewCommand::Triage(op) => crate::triage::run_op(conn, actor, op),
+        InterviewCommand::TagCheck(op) => crate::tag_checks::run_op(conn, actor, op),
         InterviewCommand::Lessons(op) => crate::lessons::run_op(conn, actor, op),
         InterviewCommand::Shepherd(op) => crate::shepherd::run_op(conn, actor, op),
         InterviewCommand::SavedViews(op) => crate::saved_views::run_op(conn, actor, op),

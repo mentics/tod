@@ -99,7 +99,7 @@ pub fn parse_method(raw: &str) -> Result<&'static str> {
 pub struct ObligationVerdict {
     pub id: i64,
     /// The node being verified — not always the obligation's own node, since
-    /// an inherited constraint is verified against each node it binds.
+    /// a constraint a tag carries is verified against each node carrying the tag.
     pub node_id: Uuid,
     pub obligation_id: Uuid,
     pub conversation_id: Option<Uuid>,
@@ -411,7 +411,7 @@ impl<'a> VerdictRepo<'a> {
 
     /// The obligations verification must rule on before `node_id` can leave
     /// `verifying` — its own requirements and constraints — each with its
-    /// current verdict. Inherited constraints may be given verdicts too, but
+    /// current verdict. Obligations a node's tags carry may be given verdicts too, but
     /// which of them apply is the agent's judgement, so none is demanded.
     pub fn standings(&self, node_id: Uuid) -> Result<Vec<ObligationStanding>> {
         let mut latest = self.latest_for_node(node_id)?;

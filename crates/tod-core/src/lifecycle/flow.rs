@@ -69,6 +69,7 @@ pub const SUPPORTING_AGENTS: &[&str] = &[
     lifecycle_config::INCIDENT,
     lifecycle_config::DIAGNOSIS,
     lifecycle_config::TRIAGE,
+    lifecycle_config::TAG_CHANGE,
     lifecycle_config::PROCESS_REVIEW,
     lifecycle_config::ATTRIBUTION,
     lifecycle_config::EFFICIENCY,

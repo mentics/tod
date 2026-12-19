@@ -32,6 +32,7 @@ mod person_only_gate;
 mod quiet_resume;
 mod diagnosis;
 mod process_review;
+mod tag_change;
 mod triage;
 mod unrecorded_push;
 

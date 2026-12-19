@@ -30,6 +30,7 @@ pub mod quick_fix;
 pub mod process_review;
 pub mod attribution;
 pub mod efficiency;
+pub mod tag_change;
 pub mod triage;
 pub mod review;
 pub mod small_review;
@@ -39,7 +40,7 @@ pub(crate) mod workflow_context;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use driver::{drive_assigned, drive_assigned_capped};
+pub(crate) use driver::{drive_assigned, drive_assigned_capped, drive_new};
 pub use driver::{
     AgentAccess, ConversationConfig, ConversationDriver, ConversationEvent, ConversationStatus,
     ROTATION_NOTE, SharedAgentAccess,
