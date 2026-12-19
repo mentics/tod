@@ -365,6 +365,10 @@ completes a unique field match, and Enter applies the chip or returns to an
 unresolved field. Changes to the named config save immediately and appear in
 both panels.
 
+### Implements (REQ-PRODUCT-02)
+
+The inspector of a task linked to a product definition shows **Implements <product>**: the product's obligations as *Not implemented*, *Changed* (with the words removed and added since the verified revision) and *Current* (collapsed, **Show** to choose one for rework). Each row is a button (Tab, Enter) that chooses or drops the obligation; **Take the change set** (`T`) chooses every not-implemented and changed one. A choice is a link by id at the current revision. The product's inspector lists each obligation's standing, the open tasks that chose it, and those no open task has chosen. Link a task to a product first (`L`). Smoke: `smoke_product` walks the acceptance steps.
+
 ## Existing TOD workspace
 
 **Tasks** shows a flat catalog from TOD's existing store. Search the command

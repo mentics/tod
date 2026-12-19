@@ -8,6 +8,7 @@ pub mod activity;
 pub mod detail;
 pub mod links;
 pub mod model;
+pub mod product;
 pub mod sessions;
 pub mod tags;
 pub mod title;

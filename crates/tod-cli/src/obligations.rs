@@ -36,6 +36,12 @@ COMMANDS:
     history    <ID>                                           earlier versions of an obligation (its edits and deletion)
     restore    <r-N>... | --node <UUID> --by user|agent|<SESSION>
     check-refs [--node <UUID>]      obligations whose [[slug]] names no node
+    revisions  <ID>                                           every revision of an obligation's text, oldest first
+    scope      --task <NODE> --product <NODE>                 a product's obligations as the task sees them: not implemented, changed, current
+    unclaimed  --product <NODE>                               not-implemented and changed obligations no open task has chosen
+    choose     --task <NODE> <ID>...                          make the task implement these product obligations
+    unchoose   --task <NODE> <ID>...                          stop implementing them
+    take-change-set --task <NODE> --product <NODE>            choose every not-implemented and changed obligation
 
 `deleted` and `history` list changes as r-<n>. `restore r-<n>` puts back the
 obligation as it was before that change — a deleted one with its id and
@@ -45,6 +51,19 @@ restorable for 30 days.
 
 `--phase` is the state the obligation was introduced in; `--acts-in` is the
 state whose agent acts on it (default `active`: it is built).
+
+A **product definition** (a node with obligations and no lifecycle) hands its
+obligations to no task: a task implements a change to the product, not all of
+it. `scope` lists the product's obligations for a task, grouped `Not
+implemented` (no passing verdict at any revision), `Changed` (revised since the
+newest revision a passing verdict checked, shown with the words removed and
+added) and `Current`, each marked `[x]` when the task chose it. `choose` links
+obligations to the task by id (never a copy) at their current revision; the
+task's gates count them and its verdicts on them are the product's, so record
+them with `verdicts record` as for the task's own. `take-change-set` chooses
+every not-implemented and changed one; `unchoose` removes what this task will
+not cover. `revisions` lists an obligation's earlier texts; every edit of the
+text is a new revision.
 
 Every obligation is live: verification must show it in the running work.
 `--code-only <REASON>` marks one that only the code can show (a pure function,
@@ -80,6 +99,10 @@ pub fn run(inv: Invocation) -> anyhow::Result<String> {
         "history" => history(&inv, &args),
         "restore" => restore(&inv, &args),
         "check-refs" => check_refs(&inv, &args),
+        "revisions" => crate::implements::revisions(&inv, &args),
+        "scope" => crate::implements::scope(&inv, &args),
+        "unclaimed" => crate::implements::unclaimed(&inv, &args),
+        "choose" | "unchoose" | "take-change-set" => crate::implements::write(&inv, &args, command.as_str()),
         other => anyhow::bail!("unknown command `{other}`\n\n{}", USAGE.trim_end()),
     }
 }

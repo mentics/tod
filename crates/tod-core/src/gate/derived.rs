@@ -17,7 +17,6 @@ use tod_store::outline::repos::PlanStepRepo;
 use tod_store::outline::repos::NodeRepo;
 use tod_store::outline::repos::plan_steps::{STATUS_FAILED, STATUS_IMPLEMENTED, STATUS_VERIFIED};
 use tod_store::outline::repos::obligations::KIND_REQUIREMENT;
-use tod_store::outline::repos::ObligationRepo;
 use tod_store::github::{NodePr, NodePrRepo};
 use tod_store::outline::{
     ACTIVE_VERIFYING_PLAN_IMPLEMENTED_SLUG, GateCriterion, OUTCOME_FAIL, OUTCOME_PASS, PLANNING_READY_REQUIREMENTS_TRACEABLE_SLUG,
@@ -180,10 +179,10 @@ fn pass(detail: impl Into<String>) -> DerivedOutcome {
 }
 
 /// A node leaves `proposed` only with something concrete to do: at least one
-/// requirement of its own.
+/// requirement of its own (or one it chose to implement from a product
+/// definition, `tod_store::implements`).
 pub(crate) fn has_requirements_outcome(conn: &Connection, node_id: Uuid) -> Result<DerivedOutcome> {
-    let count = ObligationRepo::new(conn)
-        .list_for_node(node_id)?
+    let count = tod_store::implements::owed_obligations(conn, node_id)?
         .iter()
         .filter(|o| o.kind == KIND_REQUIREMENT)
         .count();
@@ -298,8 +297,7 @@ pub(crate) fn implementation_setup_outcome(conn: &Connection, node_id: Uuid) -> 
 /// acts in `design` is carried out by design obligations and one that acts in
 /// `verifying` only needs checking (`NodeObligation::needs_plan_step`).
 pub(crate) fn requirements_traceable_outcome(conn: &Connection, node_id: Uuid) -> Result<DerivedOutcome> {
-    let requirements: Vec<_> = ObligationRepo::new(conn)
-        .list_for_node(node_id)?
+    let requirements: Vec<_> = tod_store::implements::owed_obligations(conn, node_id)?
         .into_iter()
         .filter(|o| o.kind == KIND_REQUIREMENT && o.needs_plan_step())
         .collect();
@@ -1104,6 +1102,7 @@ fn pr_merged_outcome(conn: &Connection, node_id: Uuid) -> Result<DerivedOutcome>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tod_store::outline::repos::ObligationRepo;
 
     #[test]
     fn a_stale_certificate_with_nothing_describable_still_says_why() {
@@ -1960,6 +1959,7 @@ mod tests {
 #[cfg(test)]
 mod readiness_tests {
     use super::*;
+    use tod_store::outline::repos::ObligationRepo;
     use crate::pr_readiness::Assessment;
     use tod_store::github::{IssueComment, PrSnapshot, PrStatus, ReviewThread};
     use tod_store::{PrReadinessSettings, PrReviewBotSettings};
