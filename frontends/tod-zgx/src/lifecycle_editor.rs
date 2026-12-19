@@ -1834,6 +1834,53 @@ fn picker<T: Clone + PartialEq + 'static>(
     )
 }
 
+/// The window's smoke check of the graph's keyboard path, on the real view:
+/// add a step and name it, draw an arrow, delete, undo.
+pub fn smoke_check(ui: &mut zgx::widgets::Ui, view: &zgx::compose::ViewHandle, shell: &crate::shell::view::Shell, editor: &Editor) {
+    use zgx::input::{InputEvent, Key, Modifiers};
+    let press = |ui: &mut zgx::widgets::Ui, key: Key, modifiers: Modifiers| {
+        ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers, repeat: false });
+        ui.dispatch(InputEvent::KeyUp { key, modifiers });
+        ui.prepare_frame();
+    };
+    let ordinary = Modifiers::default();
+    let primary = Modifiers { meta: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..ordinary };
+    let counts = |editor: &Editor| editor.definition.with(|d| (d.nodes.len(), d.nodes.values().map(|n| n.routes.len()).sum::<usize>()));
+    shell.show_settings_page("Workflows");
+    ui.prepare_frame();
+    let graph = view.find("workflow-graph").expect("the Workflows page shows the graph");
+    assert!(view.find("workflow-node-start").is_some(), "the start step is drawn");
+    assert!(ui.input.focus(&ui.scene, Some(graph)), "the graph takes the keyboard");
+    assert_eq!(counts(editor), (1, 0));
+
+    // A adds a step after the selected one and opens its name in the box.
+    press(ui, Key::Character("a".into()), ordinary);
+    assert_eq!(counts(editor), (2, 1), "A added a step and an arrow to it");
+    assert!(view.find("workflow-node-step-1-input").is_some(), "its name is typed in its box");
+    ui.dispatch(InputEvent::Text("Review".into()));
+    press(ui, Key::Enter, ordinary);
+    assert!(view.find("workflow-node-step-1-input").is_none(), "Enter keeps the name");
+    assert_eq!(editor.definition.with(|d| d.nodes["step-1"].label.clone()), "Review");
+    assert!(view.find("workflow-graph-problems").is_some());
+
+    // C draws an arrow from the new step back to the start: arrows pick, Enter connects.
+    press(ui, Key::Character("c".into()), ordinary);
+    press(ui, Key::ArrowUp, ordinary);
+    press(ui, Key::Enter, ordinary);
+    assert_eq!(counts(editor), (2, 2), "C, an arrow key and Enter drew an arrow");
+    assert!(view.find("workflow-tool-condition").is_some(), "the new arrow is selected, with its toolbar");
+
+    // Delete removes the selected arrow, and undo brings it back.
+    press(ui, Key::Delete, ordinary);
+    assert_eq!(counts(editor), (2, 1), "Delete removed the arrow");
+    press(ui, Key::Character("z".into()), primary);
+    assert_eq!(counts(editor), (2, 2), "undo brought it back");
+    press(ui, Key::Character("z".into()), primary);
+    press(ui, Key::Character("z".into()), primary);
+    press(ui, Key::Character("z".into()), primary);
+    assert_eq!(counts(editor), (1, 0), "undo goes back through every edit");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

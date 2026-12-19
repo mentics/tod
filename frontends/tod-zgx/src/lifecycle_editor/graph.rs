@@ -235,7 +235,10 @@ pub(super) fn graph_item(view: View, part: GraphPart, prefix: &str) -> View {
             .rounded(4.)
             .bg(PANEL)
             .on_mount(|node| {
-                node.focus();
+                // The whole name is selected: typing replaces it.
+                if node.focus() {
+                    node.select_all();
+                }
             }),
         None if part.chip => text(part.title)
             .text_size(10.)
@@ -509,6 +512,7 @@ impl Editor {
                     .border(1.)
                     .border_color(LINE)
                     .on_mount(move |node| {
+                        crate::undo_scope::claim(node.node());
                         mount.replace(Some(node));
                     })
                     .on_event(move |event| keys.graph_key(event))

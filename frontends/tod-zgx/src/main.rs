@@ -12,6 +12,7 @@ mod link_settings;
 #[cfg(feature = "live")]
 mod settings;
 mod lifecycle_editor;
+mod undo_scope;
 mod lifecycle_settings;
 #[cfg(feature = "live")]
 mod improvement_settings;
@@ -3759,6 +3760,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             let shell = app.shell.borrow().clone().expect("shell attached");
             settings::smoke_controls(ui, view, &shell);
         }
+        lifecycle_editor::smoke_check(ui, view, &shell, &app.workflow_editor);
         shell.show_settings_page("Appearance");
         ui.prepare_frame();
     }
