@@ -1,4 +1,6 @@
 mod chat;
+#[cfg(feature = "agent-socket")]
+mod driver;
 mod icons;
 mod collection;
 mod markdown;
@@ -2190,6 +2192,13 @@ fn mount(
             .h_full()
             .bg(tok::BACKGROUND)
             .on_event(move |event| {
+                // The driver (agent socket builds) tells the user's input from
+                // the agent's before anything acts on it.
+                if let Some(shell) = shortcut.shell.borrow().clone()
+                    && shell.watch_input(event)
+                {
+                    return;
+                }
                 if event.phase != EventPhase::Bubble
                     && let InputEvent::KeyDown {
                         key: Key::Character(key),
@@ -2375,12 +2384,16 @@ fn save_usage(
 }
 
 #[cfg(feature = "agent-socket")]
-fn start_socket(cx: &mut WindowContext, view: ViewHandle) -> std::io::Result<()> {
+fn start_socket(cx: &mut WindowContext, view: ViewHandle, app: &App) -> std::io::Result<()> {
     use zgx_script::{ScriptHost, inspect};
     let host = ScriptHost::inline(&cx.ui.runtime, "tod ZGX", "");
     let session = inspect::Session::new(&cx.ui, view, &host, None);
-    let tasks = cx.tasks.clone();
-    let server = inspect::serve(session, "tod ZGX", move |serve| tasks.spawn(serve))?;
+    let shell = app.shell.borrow().clone().ok_or_else(|| std::io::Error::other("the window has no shell"))?;
+    // The socket is served here, not by `inspect::serve`, so that a command
+    // can wait while the user has the window (`driver.rs`).
+    let driver = driver::Driver::new(shell, app.collections.clone(), cx.ui.downgrade(), Default::default());
+    let server = driver::serve(driver.clone(), session, "tod ZGX", cx.tasks.clone())?;
+    cx.tasks.spawn(driver::run_ticks(driver));
     eprintln!("ZGX inspection socket at {}", server.path().display());
     cx.on_closed(move || drop(server));
     Ok(())
@@ -2590,7 +2603,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 });
             }
             #[cfg(feature = "agent-socket")]
-            if socket && let Err(error) = start_socket(cx, view.clone()) {
+            if socket && let Err(error) = start_socket(cx, view.clone(), &app) {
                 socket_result.replace(Some(error));
                 cx.window.close();
                 return;

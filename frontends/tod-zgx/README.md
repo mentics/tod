@@ -572,3 +572,22 @@ ZGX_INSPECT_SOCKET=1 cargo run --release --locked --features agent-socket --mani
 
 The app prints the path of its user-local socket. It accepts one JSON request
 per line. Send `{"cmd":"help"}` for the protocol. Use a separate `--state` file and `--data-root` for a disposable test profile.
+
+### Sharing the window with an agent (driven and user mode)
+
+With `agent-socket`, the app serves the socket itself (`src/driver.rs`), not
+through the framework's `inspect::serve`, so it can hold a command back. The
+rules are the GPUI app's (`tod_core::driver_mode`): an agent's first input
+command starts **driving** and tints the title bar with "Shepherd driving"; the
+user's first key, click, scroll or pointer move takes the window back (a key or
+click is consumed, so it never lands in a field the agent focused). Their view
+is put back (current view and layout, Settings, each slot's selection); agent
+input commands (`click`, `key`, `type`, ...) and tree reads (`tree`, `find`,
+`wait`, ...) wait until they leave (window blurred or pointer out, 0.3 s) or
+stop for 5 s, then the agent's view returns and a command whose items changed
+meanwhile answers `user-conflict: ...`. A wait past 60 s answers `user-mode`,
+and `snapshot` is refused while the user has the window. `{"cmd":"mode"}`
+answers `idle`, `driven` or `user`; `{"cmd":"test-user","action":"key|click|move|scroll|leave|blur|focus|peek"}`
+plays the user's input for tests. An agent's input is told from the user's by
+a guard held around the framework's `Session::answer`; every input event the
+window sees with no guard held is the user's.
