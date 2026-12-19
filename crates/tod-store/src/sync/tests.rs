@@ -1050,3 +1050,83 @@ fn a_slice_carries_the_links_its_node_starts_and_every_type_and_tag_effect() {
     let _ = std::fs::remove_dir_all(&a.root);
     let _ = std::fs::remove_dir_all(&b.root);
 }
+
+fn rejects(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM sync_rejects", [], |r| r.get(0)).unwrap_or(0)
+}
+
+#[test]
+fn the_same_link_made_on_two_machines_is_one_row_and_nothing_is_rejected() {
+    use crate::relationships::{Op, link_id, run_op};
+    let (mut a, mut b) = pair();
+    let from = create_node(&a, None, "from");
+    let to = create_node(&a, None, "to");
+    sync(&mut a, &mut b);
+    let exercised = type_named(&a.conn(), "Exercised by").id;
+    // Each machine links the same pair while apart; one also links another.
+    for (side, at) in [(&a, 10), (&b, 11)] {
+        run_op(&side.conn(), "user", &Op::Link { type_id: exercised, from, to: vec![to], at }).unwrap();
+    }
+    run_op(&b.conn(), "agent", &Op::Link { type_id: exercised, from: to, to: vec![from], at: 12 }).unwrap();
+    sync(&mut a, &mut b);
+    sync(&mut a, &mut b);
+    for side in [&a, &b] {
+        let links = crate::relationships::links(&side.conn()).unwrap();
+        assert_eq!(links.len(), 2, "{links:?}");
+        assert!(links.iter().any(|l| l.id == link_id(exercised, from, to)));
+        assert_eq!(rejects(&side.conn()), 0);
+    }
+    assert_eq!(dump(&a.conn())["item_links"], dump(&b.conn())["item_links"]);
+    // Unlinking on one side removes the one row on both.
+    let id = link_id(exercised, from, to);
+    run_op(&a.conn(), "user", &Op::Unlink { id }).unwrap();
+    sync(&mut a, &mut b);
+    sync(&mut a, &mut b);
+    assert_eq!(crate::relationships::links(&b.conn()).unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn the_same_tag_effect_made_on_two_machines_is_one_row() {
+    use crate::relationships::{Op, run_op};
+    let (mut a, mut b) = pair();
+    for (side, at) in [(&a, 1), (&b, 2)] {
+        run_op(&side.conn(), "user", &Op::PutTagEffect {
+            tag: "Dense".into(), obligation_id: "CON-DENSE-01".into(),
+            obligation_text: "Fit more on screen".into(), applies_to_kinds: vec![], at,
+        })
+        .unwrap();
+    }
+    sync(&mut a, &mut b);
+    sync(&mut a, &mut b);
+    for side in [&a, &b] {
+        let effects = crate::relationships::tag_effects(&side.conn()).unwrap();
+        assert_eq!(effects.iter().filter(|e| e.tag == "Dense").count(), 1);
+        assert_eq!(rejects(&side.conn()), 0);
+    }
+    assert_eq!(dump(&a.conn())["tag_effects"], dump(&b.conn())["tag_effects"]);
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn links_with_random_ids_are_rekeyed_by_the_migration() {
+    let a = alone("rekey-links");
+    let conn = a.conn();
+    let (from, to) = (create_node(&a, None, "x"), create_node(&a, None, "y"));
+    let exercised = type_named(&conn, "Exercised by").id;
+    let old = Uuid::new_v4();
+    conn.execute(
+        "INSERT INTO item_links (id, type_id, from_node, to_node, created_by, created_at) VALUES (?1, ?2, ?3, ?4, 'user', 1)",
+        rusqlite::params![old.as_bytes().to_vec(), exercised.as_bytes().to_vec(), from.as_bytes().to_vec(), to.as_bytes().to_vec()],
+    )
+    .unwrap();
+    let before = last_seq(&conn).unwrap();
+    crate::relationships::migrate_162(&conn).unwrap();
+    let links = crate::relationships::links(&conn).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].id, crate::relationships::link_id(exercised, from, to));
+    assert!(last_seq(&conn).unwrap() > before, "the rewrite is in the change log, so other copies follow");
+    let _ = std::fs::remove_dir_all(&a.root);
+}
