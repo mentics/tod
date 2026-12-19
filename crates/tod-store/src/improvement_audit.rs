@@ -275,7 +275,7 @@ fn insert(
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
         ON CONFLICT(run_id, event_key) DO NOTHING",
         params![
-            uuid_to_blob(Uuid::new_v4()),
+            uuid_to_blob(crate::natural_ids::audit_event_id(run, key)),
             uuid_to_blob(node),
             uuid_to_blob(run),
             key,

@@ -256,7 +256,7 @@ pub fn record(conn: &Connection, draft: &NewChange) -> Result<Uuid> {
         },
         "a contradiction and its reconciliation must be recorded together"
     );
-    let id = Uuid::new_v4();
+    let id = crate::natural_ids::improvement_change_id(draft.run, draft.pattern, &draft.target, &draft.commit);
     let inserted = conn.execute(
         "INSERT INTO improvement_changes
            (id, node_id, pattern_id, target, evidence, mechanism, stronger_ruled_out,

@@ -132,7 +132,7 @@ pub(crate) fn record(conn: &Connection, input: &Import) -> Result<Report> {
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                          ON CONFLICT(outside_id, artifact_key) DO NOTHING",
                         params![
-                            uuid_to_blob(Uuid::new_v4()),
+                            uuid_to_blob(crate::natural_ids::import_artifact_id(&id, &artifact.key)),
                             uuid_to_blob(entry.node),
                             id,
                             artifact.key,

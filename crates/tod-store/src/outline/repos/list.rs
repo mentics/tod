@@ -91,7 +91,8 @@ impl<'a> ListRepo<'a> {
     pub fn create(&self, slug: &str, title: &str) -> Result<OutlineList> {
         let now = now_ms();
         let list = OutlineList {
-            id: Uuid::new_v4(),
+            // From the slug, so the same list made on two machines is one list.
+            id: crate::natural_ids::list_id(slug),
             slug: slug.to_string(),
             title: title.to_string(),
             created_at: ms_to_datetime(now),

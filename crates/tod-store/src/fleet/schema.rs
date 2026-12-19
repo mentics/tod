@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 162;
+pub const CURRENT_USER_VERSION: i32 = 163;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1311,6 +1311,12 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         crate::relationships::create(conn)?;
         crate::relationships::migrate_162(conn)?;
         conn.pragma_update(None, "user_version", 162)?;
+    }
+    if version < 163 {
+        // Every other synced table with a natural key takes the id the key
+        // gives (`crate::natural_ids::migrate_163`).
+        crate::natural_ids::migrate_163(conn)?;
+        conn.pragma_update(None, "user_version", 163)?;
     }
     // Other branches (the task panel) numbered their own steps 66–67 at the
     // same time as 66–70 above, so a store may be past a version without
