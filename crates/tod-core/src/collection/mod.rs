@@ -110,7 +110,8 @@ pub fn kind_of(task: bool, specification: bool) -> &'static str {
 /// The collection item for one outline node. A node with no parent of its own
 /// sits under `root`, the saved outline it was placed in.
 pub fn item_of(row: &FlatNodeRow, kind: &'static str, root: Option<&Arc<str>>) -> Item {
-    let detail = match &row.ticket_id {
+    // A ticket id stored empty is no ticket: no dangling separator.
+    let detail = match row.ticket_id.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         Some(ticket) => format!("{} · {ticket}", row.node.slug),
         None => row.node.slug.clone(),
     };

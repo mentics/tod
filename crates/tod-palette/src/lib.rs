@@ -21,6 +21,8 @@ pub enum Kind {
     Outline,
     /// A saved arrangement of panels.
     View,
+    /// An entry of the Activity record: an edit, an event, a setting changed.
+    Activity,
     /// A page of Settings.
     SettingsPage,
     /// One section of a Settings page (its scope is the page). Found by
@@ -42,6 +44,7 @@ impl Kind {
             Self::Component => "Component",
             Self::Outline => "Outline",
             Self::View => "View",
+            Self::Activity => "Activity",
             Self::SettingsPage | Self::SettingsSection => "Settings",
         }
     }

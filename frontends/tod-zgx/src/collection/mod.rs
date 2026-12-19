@@ -3211,14 +3211,25 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact
                     .child(text(if open { "NEEDS YOUR DECISION" } else { "DECIDED" }).text_size(11.).font_weight(500)),
             );
         }
-        one = one.child(
-            crate::markdown::view(
-                &found.question,
-                &slot.id(&format!("decision-{id}-question")),
-                if compact { crate::theme::TEXT_MD } else { 15. },
-                if compact { 600 } else { 500 },
-            ),
-        );
+        // The question in medium weight, as the mockup's card has it; what an
+        // agent wrote after its first paragraph is context, in the secondary
+        // style, so a long request is not one bold block.
+        let (question, context) = match found.question.trim().split_once("\n\n") {
+            Some((first, rest)) if !rest.trim().is_empty() => (first.trim().to_string(), Some(rest.trim().to_string())),
+            _ => (found.question.trim().to_string(), None),
+        };
+        one = one.child(crate::markdown::view(
+            &question,
+            &slot.id(&format!("decision-{id}-question")),
+            if compact { crate::theme::TEXT_MD } else { 15. },
+            500,
+        ));
+        if let Some(context) = context {
+            one = one.child(
+                crate::markdown::view(&context, &slot.id(&format!("decision-{id}-context")), crate::theme::TEXT_SM, 400)
+                    .text_color(tok::TEXT_SECONDARY),
+            );
+        }
         match found.answered_option() {
             Some(chosen) => {
                 let reopen = decisions.clone();

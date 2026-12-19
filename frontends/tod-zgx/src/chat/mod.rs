@@ -526,7 +526,17 @@ impl Slot {
                     .reactive_style(move || if empty.get() { Styles::new().hidden() } else { Styles::new() })
                     .child(text("No conversation open").font_family("Instrument Serif").text_size(22.))
                     .child(
-                        text("Choose Chat with an agent about this in a task's actions (⇧Enter in Search), or Discuss (D) on a blocker.")
+                        text(if {
+                            #[cfg(feature = "live")]
+                            let read_only = crate::live::read_only();
+                            #[cfg(not(feature = "live"))]
+                            let read_only = false;
+                            read_only
+                        } {
+                            "This window is read-only: select a task to read its conversation."
+                        } else {
+                            "Choose Chat with an agent about this in a task's actions (⇧Enter in Search), or Discuss (D) on a blocker."
+                        })
                             .text_size(12.)
                             .text_wrap(true)
                             .text_align(zgx::text_layout::TextAlign::Center)

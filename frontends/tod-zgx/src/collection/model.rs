@@ -14,6 +14,8 @@ pub fn palette_kind(kind: &str) -> tod_palette::Kind {
         "Requirement" => Kind::Requirement,
         "Component" => Kind::Component,
         "Outline" => Kind::Outline,
+        "Agent session" => Kind::AgentRun,
+        kind if tod_core::collection::model::ACTIVITY_KINDS.contains(&kind) => Kind::Activity,
         kind if kind == KIND_LESSON => Kind::Lesson,
         kind if tod_core::self_improvement::items::is_improvement_kind(kind) => Kind::ProcessImprovement,
         // A type the palette has no kind for yet is still a node of the outline.

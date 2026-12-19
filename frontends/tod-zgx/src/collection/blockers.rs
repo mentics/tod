@@ -57,6 +57,9 @@ pub(super) struct Blockers {
     watch: Rc<RefCell<Option<zgx::reactive::Effect>>>,
 }
 
+/// The status of a task with a request waiting on the user.
+const NEEDS_DECISION: &str = "Needs a decision";
+
 /// Whether the task waits on the user for its draft, not a decision.
 fn is_draft(saved: &SavedCollection, item: &Item) -> bool {
     item.status == READY_FOR_YOU
@@ -110,7 +113,10 @@ pub(super) fn queue(
         let mine = decision::for_item(&decisions, &item.id);
         let asks = mine.iter().any(|d| d.is_open());
         let ready = item.status == READY_FOR_YOU && !resolved.contains(item.id.as_ref());
-        if !asks && !ready {
+        // "Needs a decision" with no question: a plan step handed back to the
+        // user (`tod_core::attention`). It waits on them all the same.
+        let handoff = !asks && item.status == NEEDS_DECISION && !mine.iter().any(|d| d.trying);
+        if !asks && !ready && !handoff {
             if mine.iter().any(|d| d.trying) {
                 out.trying.push(item);
             }
@@ -736,6 +742,15 @@ impl Blockers {
         }
         if let Some(card) = decision_card(slot, &self.saved, &item.id, false) {
             out = out.child(card);
+        } else if item.status == NEEDS_DECISION {
+            out = out.child(
+                text("A plan step was handed back to you: it is blocked, or only partly done. Discuss it with an agent (D), or see the step in the task's inspector.")
+                    .id(slot.id("blocker-handoff"))
+                    .w_full()
+                    .text_wrap(true)
+                    .text_size(crate::theme::TEXT_SM)
+                    .text_color(tok::TEXT_SECONDARY),
+            );
         }
         if let Some(open) = mine.iter().find(|d| d.is_open() || d.trying) {
             // What was found and the requirements it touches come after the
