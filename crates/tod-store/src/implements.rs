@@ -62,16 +62,29 @@ pub const CREATE_TABLES: &str = "
     CREATE INDEX IF NOT EXISTS idx_chosen_obligations_obligation ON node_chosen_obligations(obligation_id);
 ";
 
-/// The triggers that write revisions. `OR IGNORE` plus the check against the
-/// latest body make them idempotent, so a synced change that arrives with
-/// its own revision row does not make a second one.
+/// The triggers that write revisions. They stand down while a sync is being
+/// applied (`sync_state.suppress`): the sender's own revision rows arrive in
+/// the same feed, and a revision the receiver made itself would be a second,
+/// diverging copy (`sync::tests::random_edits_on_both_sides_stay_equal`).
+/// `OR IGNORE` plus the check against the latest body keep a local write
+/// idempotent. Dropped and made again on every open, so a store made before
+/// this rule gets it.
 const REVISION_TRIGGERS: &str = "
-    CREATE TRIGGER IF NOT EXISTS trg_obligation_revisions_insert AFTER INSERT ON node_obligations BEGIN
+    CREATE TABLE IF NOT EXISTS sync_state (
+        id       INTEGER PRIMARY KEY CHECK (id = 1),
+        suppress INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT OR IGNORE INTO sync_state (id, suppress) VALUES (1, 0);
+    DROP TRIGGER IF EXISTS trg_obligation_revisions_insert;
+    DROP TRIGGER IF EXISTS trg_obligation_revisions_body;
+    DROP TRIGGER IF EXISTS trg_obligation_revisions_node;
+    CREATE TRIGGER trg_obligation_revisions_insert AFTER INSERT ON node_obligations
+    WHEN (SELECT suppress FROM sync_state WHERE id = 1) = 0 BEGIN
         INSERT OR IGNORE INTO obligation_revisions (id, node_id, obligation_id, revision, body, created_at)
         VALUES (lower(hex(NEW.id)) || '-1', NEW.node_id, NEW.id, 1, NEW.body, NEW.created_at);
     END;
-    CREATE TRIGGER IF NOT EXISTS trg_obligation_revisions_body AFTER UPDATE OF body ON node_obligations
-    WHEN OLD.body IS NOT NEW.body BEGIN
+    CREATE TRIGGER trg_obligation_revisions_body AFTER UPDATE OF body ON node_obligations
+    WHEN OLD.body IS NOT NEW.body AND (SELECT suppress FROM sync_state WHERE id = 1) = 0 BEGIN
         INSERT OR IGNORE INTO obligation_revisions (id, node_id, obligation_id, revision, body, created_at)
         SELECT lower(hex(NEW.id)) || '-' || (latest + 1), NEW.node_id, NEW.id, latest + 1, NEW.body, NEW.updated_at
         FROM (
@@ -82,8 +95,8 @@ const REVISION_TRIGGERS: &str = "
         )
         WHERE last_body IS NOT NEW.body;
     END;
-    CREATE TRIGGER IF NOT EXISTS trg_obligation_revisions_node AFTER UPDATE OF node_id ON node_obligations
-    WHEN OLD.node_id IS NOT NEW.node_id BEGIN
+    CREATE TRIGGER trg_obligation_revisions_node AFTER UPDATE OF node_id ON node_obligations
+    WHEN OLD.node_id IS NOT NEW.node_id AND (SELECT suppress FROM sync_state WHERE id = 1) = 0 BEGIN
         UPDATE obligation_revisions SET node_id = NEW.node_id WHERE obligation_id = NEW.id;
     END;
 ";
