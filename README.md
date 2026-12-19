@@ -331,7 +331,7 @@ See `.local/agent/ui-smoke/BATCH.md` for the full smoke workflow.
 
 The conversation view has its own self-contained smoke test, which builds
 `tod` and `tod-cli`, launches its own mock instance on a random port with a
-fresh data root under `.local/agent/scratchpad/tod/`, and stops only that
+fresh data root under the session scratch directory, and stops only that
 process:
 
 ```bash

@@ -19,11 +19,11 @@ One source for every agent CLI (Claude Code, Codex, Cursor, Antigravity):
 ## Commands
 
 ```bash
-cargo run -p tod -- --data-root .local/agent/scratchpad/tod/root-<unique if needed>
+cargo run -p tod -- --data-root "$AGENT_SCRATCH_DIR/tod-root"
 
 # Fresh, isolated sandbox (recommended for testing changes)
 rm -rf .local/test/my-sandbox
-cargo run -p tod -- --data-root .local/agent/scratchpad/tod/root-<unique if needed> --agent mock --no-focus
+cargo run -p tod -- --data-root "$AGENT_SCRATCH_DIR/tod-root" --agent mock --no-focus
 
 # Type-check across the workspace (matches CI)
 cargo check --workspace --all-targets
