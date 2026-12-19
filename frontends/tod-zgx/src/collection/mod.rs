@@ -553,6 +553,20 @@ impl Collection {
         self.saved.config_of(&id).is_none().then_some(id)
     }
 
+    /// What `Nest by` can name: every relationship type's label from either end.
+    fn relationship_labels(&self) -> Vec<String> {
+        let taxonomy = self.saved.extras.taxonomy.get();
+        let mut out: Vec<String> = Vec::new();
+        for kind in &taxonomy.links.types {
+            for label in [&kind.name, &kind.reverse_name] {
+                if !out.iter().any(|own| own.eq_ignore_ascii_case(label)) {
+                    out.push(label.to_string());
+                }
+            }
+        }
+        out
+    }
+
     fn items(&self) -> Rc<[Item]> {
         self.saved.items.get()
     }
@@ -654,6 +668,12 @@ impl Collection {
         };
         let mut config = self.config();
         if edit.base != config {
+            return;
+        }
+        if let Chip::NestBy(label) = &chip
+            && !self.relationship_labels().iter().any(|own| own.eq_ignore_ascii_case(label))
+        {
+            self.fail(format!("No relationship is named {label}. Nest by Part of, or by one of: {}.", self.relationship_labels().join(", ")));
             return;
         }
         if config.members().is_some() && chip.is_criterion() {
@@ -1552,7 +1572,7 @@ impl InlineEditor {
         let selection = self.node.borrow().as_ref()?.selection()?;
         let draft = self.collection.draft.get();
         let options =
-            Draft::parse(&draft).complete(selection, self.existing, &self.collection.items());
+            Draft::parse(&draft).complete(selection, self.existing, &self.collection.items(), &self.collection.relationship_labels());
         if self.collection.completion.set(Some(options.clone())) {
             self.collection.choice.set(None);
         }
@@ -1685,6 +1705,7 @@ impl InlineEditor {
                         (raw.len(), raw.len()),
                         self.existing,
                         &self.collection.items(),
+                        &self.collection.relationship_labels(),
                     );
                     if let Some(choice) = options.preferred() {
                         self.choose(choice, options.stage);
@@ -4934,7 +4955,12 @@ fn smoke_test(
     ui.dispatch(InputEvent::Text("nest".into()));
     press(ui, Key::Space, false);
     assert_eq!(collection.draft.get(), "Nest by ");
-    assert_eq!(labels(collection, Stage::Value), ["Part of"]);
+    assert_eq!(
+        labels(collection, Stage::Value),
+        ["Part of", "Exercised by", "Exercises", "Owned by", "Owns", "Verified by", "Verifies", "Blocked by", "Blocks"],
+        "Part of, then every relationship type's label from either end"
+    );
+    press(ui, Key::ArrowDown, false);
     press(ui, Key::Enter, false);
     assert_eq!(
         collection
