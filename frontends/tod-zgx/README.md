@@ -246,8 +246,18 @@ and confirmed first; a location with uncommitted work refuses with its reason
 (commit or discard in the old app). **Notifications** keeps the doc's choices in `tod.db`
 (`tod_store::machine_settings`, machine-local tables); `tod-agentd` delivers the
 Desktop kinds as macOS system notifications (`tod_core::notifications`, once per
-event, quiet hours and grouping honored; see `doc/redesign/settings.md`). Not built:
-"In tod" delivery, "Only when tod isn’t in front", the `reply` and `metric` kinds.
+event, quiet hours and grouping honored; see `doc/redesign/settings.md`). Every
+event of a kind that is not Off is also a **notice** the status bar lists at its right
+(**Notifications**, with an unread count; `Menu::Notices`): each row opens its task in an
+inspector and marks it read, **Mark all read** clears the count, and one whose matter is settled
+(a decision answered, a metric back in range) turns grey and "(settled)" while the daemon
+removes it from Notification Center. A click on a desktop notification opens the task when
+`terminal-notifier` is installed (`brew install terminal-notifier`; the `osascript` fallback has
+no click action and cannot clear one). "Only when tod isn’t in front" (on by default) holds the
+desktop notification while a tod window is the front application. The inspector of any task
+has a **Notifications** row: **Mute** stops every kind for it, **Unmute** turns them back
+(also `tod-cli notices mute|unmute|muted|list|read`). The notices are read again on each change
+notice, as the Shepherd is.
 **Keyboard shortcuts** lists the commands that have no key, each with a field
 (also in `tod.db`): Change, press the keys, Esc keeps the old, Delete removes,
 a combination in use names its owner. The palette does not run those keys yet. A data root that

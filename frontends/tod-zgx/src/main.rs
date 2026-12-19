@@ -2052,6 +2052,22 @@ fn mount(
         panels.set_recorder(Rc::new(move |action| record.record_action(action)));
         let counts = panels.clone();
         shell.set_status(Rc::new(move || counts.status_counts()));
+        match app.backend.clone() {
+            Some(backend) => {
+                let (load, act) = (backend.clone(), backend);
+                panels.set_notices(collection::notices::Ops {
+                    load: Rc::new(move || collection::draft::joined(load.load_notices())),
+                    act: Rc::new(move |act_| collection::draft::joined(act.notices_act(act_))),
+                });
+            }
+            None => panels.set_notices(smoke_support::notices()),
+        }
+        let (unread, lines, read) = (panels.clone(), panels.clone(), panels.clone());
+        shell.set_notices(shell::view::NoticesHook {
+            unread: Rc::new(move || unread.notice_unread()),
+            lines: Rc::new(move || lines.notice_lines()),
+            read: Rc::new(move |key| read.read_notice(key)),
+        });
         let listed = panels.clone();
         shell.set_collections(Rc::new(move || listed.collections()));
         let (read, write) = (panels.clone(), panels.clone());
@@ -3186,6 +3202,43 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             true
         });
         ui.prepare_frame();
+        // Notifications: the status bar counts the two notices (the daemon's;
+        // here an in-memory double of the store) and lists them; a row opens its
+        // task and marks it read; Mark all read clears the count.
+        {
+            let panels = app.collections.as_ref().unwrap();
+            assert_eq!(panels.notice_unread(), 2, "both notices are unread");
+            let (lines, problem) = panels.notice_lines();
+            assert_eq!(lines.len(), 2);
+            assert!(problem.is_empty(), "{problem}");
+            let decision = lines.iter().position(|l| l.node.is_some()).expect("the decision notice names its task");
+            let click = |ui: &mut zgx::widgets::Ui, name: &str| {
+                let target = view.find(name).unwrap_or_else(|| panic!("{name} is on screen"));
+                let bounds = ui.scene.borrow().visible_bounds(target).expect("it is on screen");
+                let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+                ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+                ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+                ui.prepare_frame();
+            };
+            click(ui, "status-notices");
+            assert!(view.find("notices-list").is_some(), "the link opens the list");
+            assert!(view.find("notice-0").is_some() && view.find("notice-1").is_some(), "both are listed");
+            click(ui, &format!("notice-{decision}"));
+            assert!(view.find("notices-list").is_none(), "opening a notice closes the list");
+            assert_eq!(panels.notice_unread(), 1, "reading one lowers the count");
+            let opened = shell.layout();
+            assert_eq!(
+                opened.float().map(|float| float.item.clone()).as_deref(),
+                Some(smoke_support::id(smoke_support::GRANDCHILD).as_ref()),
+                "the notice opened its task in an inspector"
+            );
+            click(ui, "status-notices");
+            click(ui, "notices-read-all");
+            assert_eq!(panels.notice_unread(), 0, "Mark all read clears the count");
+            shell.close_menu();
+            shell.close_float();
+            ui.prepare_frame();
+        }
         // The Views menu by keys: New View… names a copy, Escape cancels, and
         // the view stays as it was.
         let views_before = shell.state.with_untracked(|s| s.views.len());

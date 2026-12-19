@@ -6,7 +6,7 @@
 //! Machine-local: not synced, with no schema version, and not journaled (no
 //! `journey_changes` trigger) because they arrange this machine's windows and
 //! alerts and name no node (the delivered log names events by key, only so this
-//! machine never tells the user the same thing twice). Only the user writes them; an agent session is
+//! machine never tells the user the same thing twice; the notices and the muted tasks name a node by id, but are what this machine showed and silenced, not facts about the node). Only the user writes them; an agent session is
 //! refused.
 //!
 //! A data root used before these lived in `tod.db` has them in
@@ -19,6 +19,9 @@ use std::collections::BTreeMap;
 use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::outline::uuid_blob::{blob_to_uuid, uuid_to_blob};
 
 pub const CREATE_TABLES: &str = "
     CREATE TABLE IF NOT EXISTS notification_kinds (
@@ -55,6 +58,35 @@ pub const CREATE_TABLES: &str = "
     );
     CREATE TABLE IF NOT EXISTS notification_baselines (
         kind        TEXT PRIMARY KEY NOT NULL,
+        at          INTEGER NOT NULL
+    );
+    -- The notices the app lists (`doc/redesign/settings.md`): one per event
+    -- told, kept until read and settled. `matter` names what an event is about
+    -- apart from its key (a metric's id), so a later episode of the same
+    -- matter is a new event. `desktop_group` is the Notification Center group
+    -- it went out under, removed when the matter settles.
+    CREATE TABLE IF NOT EXISTS notices (
+        event_key     TEXT PRIMARY KEY NOT NULL,
+        kind          TEXT NOT NULL,
+        node          BLOB,
+        subject       TEXT NOT NULL,
+        wanted        TEXT NOT NULL,
+        matter        TEXT NOT NULL DEFAULT '',
+        created_at    INTEGER NOT NULL,
+        read_at       INTEGER,
+        settled_at    INTEGER,
+        desktop_group TEXT,
+        desktop_at    INTEGER
+    );
+    -- The event key of each matter's open episode (a metric's), so a breach
+    -- keeps one key while it holds and a later breach is a new event.
+    CREATE TABLE IF NOT EXISTS notification_matters (
+        matter      TEXT PRIMARY KEY NOT NULL,
+        event_key   TEXT NOT NULL,
+        at          INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS notification_muted (
+        node        BLOB PRIMARY KEY NOT NULL,
         at          INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS machine_settings_imported (
@@ -189,8 +221,51 @@ pub enum Op {
     /// told (`delivered`) or only noted (`baseline`), once each. A kind's
     /// baseline is recorded with its first batch.
     RecordDelivered { kind: String, keys: Vec<String>, outcome: String, baseline: bool, at: i64 },
+    /// The daemon's own record: these events became notices (new ones only).
+    AddNotices { notices: Vec<NewNotice> },
+    /// The daemon's own record: these notices went to the desktop under `group`.
+    NoticesDelivered { keys: Vec<String>, group: String, at: i64 },
+    /// The daemon's own record: the matter of these notices is settled.
+    SettleNotices { keys: Vec<String>, at: i64 },
+    /// The daemon's own record: matters whose episode `opened` (matter, key)
+    /// or `closed`.
+    SetMatters { opened: Vec<(String, String)>, closed: Vec<String>, at: i64 },
+    /// The user read these notices (`keys`), or every unread one (`all`).
+    ReadNotices { keys: Vec<String>, all: bool, at: i64 },
+    /// Mute a task (every kind) or turn it back on.
+    Mute { node: Uuid, muted: bool, at: i64 },
 }
 
+/// A notice to add.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewNotice {
+    pub key: String,
+    pub kind: String,
+    pub node: Option<Uuid>,
+    pub subject: String,
+    pub wanted: String,
+    pub matter: String,
+    pub at: i64,
+}
+
+/// One notice as the app lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    pub key: String,
+    pub kind: String,
+    pub node: Option<Uuid>,
+    pub subject: String,
+    pub wanted: String,
+    pub matter: String,
+    pub created_at: i64,
+    pub read_at: Option<i64>,
+    pub settled_at: Option<i64>,
+    pub desktop_group: Option<String>,
+    pub desktop_at: Option<i64>,
+}
+
+/// The daemon's actor.
+pub const ACTOR_DAEMON: &str = "notifications:daemon";
 pub const IMPORT_NOTIFICATIONS: &str = "notifications";
 pub const IMPORT_COMMAND_KEYS: &str = "command_keys";
 
@@ -244,6 +319,46 @@ pub fn baselined_kinds(conn: &Connection) -> Result<std::collections::BTreeSet<S
     let mut stmt = conn.prepare("SELECT kind FROM notification_baselines")?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+const NOTICE_COLUMNS: &str = "event_key, kind, node, subject, wanted, matter, created_at, read_at, settled_at, desktop_group, desktop_at";
+
+fn notice_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Notice> {
+    let node: Option<Vec<u8>> = row.get(2)?;
+    Ok(Notice {
+        key: row.get(0)?,
+        kind: row.get(1)?,
+        node: node.map(|b| blob_to_uuid(&b)).transpose().map_err(|e| rusqlite::Error::InvalidParameterName(e.to_string()))?,
+        subject: row.get(3)?,
+        wanted: row.get(4)?,
+        matter: row.get(5)?,
+        created_at: row.get(6)?,
+        read_at: row.get(7)?,
+        settled_at: row.get(8)?,
+        desktop_group: row.get(9)?,
+        desktop_at: row.get(10)?,
+    })
+}
+
+/// Every notice, newest first.
+pub fn notices(conn: &Connection) -> Result<Vec<Notice>> {
+    let mut stmt = conn.prepare(&format!("SELECT {NOTICE_COLUMNS} FROM notices ORDER BY created_at DESC, event_key"))?;
+    let rows = stmt.query_map([], notice_of)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The open episode of each matter: its event key.
+pub fn matters(conn: &Connection) -> Result<BTreeMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT matter, event_key FROM notification_matters")?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The tasks muted for every kind of notice.
+pub fn muted_nodes(conn: &Connection) -> Result<std::collections::BTreeSet<Uuid>> {
+    let mut stmt = conn.prepare("SELECT node FROM notification_muted")?;
+    let rows = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+    rows.map(|row| blob_to_uuid(&row?)).collect()
 }
 
 pub fn command_keys(conn: &Connection) -> Result<CommandKeys> {
@@ -317,6 +432,43 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
         }
         return Ok(serde_json::Value::Null);
     }
+    match op {
+        Op::AddNotices { notices } => {
+            for n in notices {
+                ensure!(KINDS.iter().any(|k| k.key == n.kind), "{} is not a kind of event", n.kind);
+                conn.execute(
+                    "INSERT OR IGNORE INTO notices (event_key, kind, node, subject, wanted, matter, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![n.key, n.kind, n.node.map(uuid_to_blob), n.subject, n.wanted, n.matter, n.at],
+                )?;
+            }
+            return Ok(serde_json::Value::Null);
+        }
+        Op::NoticesDelivered { keys, group, at } => {
+            for key in keys {
+                conn.execute(
+                    "UPDATE notices SET desktop_group = ?2, desktop_at = ?3 WHERE event_key = ?1",
+                    params![key, group, at],
+                )?;
+            }
+            return Ok(serde_json::Value::Null);
+        }
+        Op::SettleNotices { keys, at } => {
+            for key in keys {
+                conn.execute("UPDATE notices SET settled_at = ?2 WHERE event_key = ?1 AND settled_at IS NULL", params![key, at])?;
+            }
+            return Ok(serde_json::Value::Null);
+        }
+        Op::SetMatters { opened, closed, at } => {
+            for (matter, key) in opened {
+                conn.execute("INSERT OR REPLACE INTO notification_matters (matter, event_key, at) VALUES (?1, ?2, ?3)", params![matter, key, at])?;
+            }
+            for matter in closed {
+                conn.execute("DELETE FROM notification_matters WHERE matter = ?1", [matter])?;
+            }
+            return Ok(serde_json::Value::Null);
+        }
+        _ => {}
+    }
     if crate::conversation::actor_conversation(actor).is_some()
         || crate::conversation::agent_actor_conversation(actor).is_some()
     {
@@ -337,7 +489,25 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                 write_command_keys(conn, keys)?;
             }
         }
-        Op::RecordDelivered { .. } => unreachable!("handled above"),
+        Op::ReadNotices { keys, all, at } => {
+            if *all {
+                conn.execute("UPDATE notices SET read_at = ?1 WHERE read_at IS NULL", [at])?;
+            }
+            for key in keys {
+                let found = conn.execute("UPDATE notices SET read_at = COALESCE(read_at, ?2) WHERE event_key = ?1", params![key, at])?;
+                ensure!(found > 0, "there is no notice {key}");
+            }
+        }
+        Op::Mute { node, muted, at } => {
+            if *muted {
+                conn.execute("INSERT OR REPLACE INTO notification_muted (node, at) VALUES (?1, ?2)", params![uuid_to_blob(*node), at])?;
+            } else {
+                conn.execute("DELETE FROM notification_muted WHERE node = ?1", [uuid_to_blob(*node)])?;
+            }
+        }
+        Op::RecordDelivered { .. } | Op::AddNotices { .. } | Op::NoticesDelivered { .. } | Op::SettleNotices { .. } | Op::SetMatters { .. } => {
+            unreachable!("handled above")
+        }
     }
     Ok(serde_json::Value::Null)
 }
@@ -398,6 +568,38 @@ mod tests {
         run_op(&conn, "user", &Op::ImportCommandKeys { keys: None, at: 3 }).unwrap();
         assert!(imported(&conn, IMPORT_COMMAND_KEYS).unwrap());
         assert!(command_keys(&conn).unwrap().keys.is_empty());
+    }
+
+    fn new_notice(key: &str, node: Option<Uuid>) -> NewNotice {
+        NewNotice { key: key.into(), kind: "decision".into(), node, subject: "Task".into(), wanted: "Asks".into(), matter: String::new(), at: 5 }
+    }
+
+    #[test]
+    fn a_notice_is_added_once_read_and_settled_and_a_task_is_muted_and_unmuted() {
+        let conn = conn();
+        let node = Uuid::new_v4();
+        let add = Op::AddNotices { notices: vec![new_notice("a", Some(node)), new_notice("b", None)] };
+        run_op(&conn, ACTOR_DAEMON, &add).unwrap();
+        run_op(&conn, ACTOR_DAEMON, &add).unwrap();
+        assert_eq!(notices(&conn).unwrap().len(), 2, "the same event is one notice");
+        run_op(&conn, "user", &Op::ReadNotices { keys: vec!["a".into()], all: false, at: 6 }).unwrap();
+        run_op(&conn, ACTOR_DAEMON, &Op::NoticesDelivered { keys: vec!["a".into()], group: "g".into(), at: 7 }).unwrap();
+        run_op(&conn, ACTOR_DAEMON, &Op::SettleNotices { keys: vec!["a".into()], at: 8 }).unwrap();
+        let all = notices(&conn).unwrap();
+        let a = all.iter().find(|n| n.key == "a").unwrap();
+        assert_eq!((a.read_at, a.settled_at, a.desktop_group.as_deref(), a.node), (Some(6), Some(8), Some("g"), Some(node)));
+        assert!(all.iter().find(|n| n.key == "b").unwrap().read_at.is_none());
+        run_op(&conn, "user", &Op::ReadNotices { keys: vec![], all: true, at: 9 }).unwrap();
+        assert!(notices(&conn).unwrap().iter().all(|n| n.read_at.is_some()));
+        assert!(run_op(&conn, "user", &Op::ReadNotices { keys: vec!["nope".into()], all: false, at: 9 }).is_err());
+
+        run_op(&conn, "user", &Op::Mute { node, muted: true, at: 1 }).unwrap();
+        assert_eq!(muted_nodes(&conn).unwrap(), [node].into());
+        run_op(&conn, "user", &Op::Mute { node, muted: false, at: 2 }).unwrap();
+        assert!(muted_nodes(&conn).unwrap().is_empty());
+        let agent = format!("conversation:{}", Uuid::new_v4());
+        assert!(run_op(&conn, &agent, &Op::Mute { node, muted: true, at: 3 }).is_err(), "muting is the user's");
+        assert!(run_op(&conn, &agent, &Op::ReadNotices { keys: vec![], all: true, at: 3 }).is_err());
     }
 
     #[test]

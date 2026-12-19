@@ -15,6 +15,7 @@ mod decisions;
 mod help;
 mod changeset;
 mod journey;
+mod notices;
 mod saved;
 mod shepherd;
 mod skills;
@@ -94,6 +95,7 @@ NOUNS:
     lessons                What the app learned about its own process: list, show, add, decline
     collections            The user's saved collections: list, show (writes are the user's)
     views                  The user's saved views: list, show (writes are the user's)
+    notices                What tod told the user about, and muting a task's notices
     shepherd               The Shepherd that gets stalled tasks moving: status, enable, pause, resume
     phase                  Whether a node's lifecycle phase is done: status, ready, certify, reject
     wait                   What a node waits on between sessions: a time, an event, a check
@@ -133,6 +135,7 @@ const NOUNS: &[(&str, &str)] = &[
     ("decisions", crate::decisions::USAGE),
     ("triage", crate::triage::USAGE),
     ("lessons", crate::lessons::USAGE),
+    ("notices", crate::notices::USAGE),
     ("shepherd", crate::shepherd::USAGE),
     ("collections", crate::saved::COLLECTIONS_USAGE),
     ("views", crate::saved::VIEWS_USAGE),
@@ -426,6 +429,7 @@ fn run_with(args: &[String], env: operator::Env) -> anyhow::Result<String> {
         "decisions" => decisions::run_with(invocation, env),
         "triage" => triage::run(invocation),
         "lessons" => lessons::run(invocation),
+        "notices" => notices::run(invocation, env),
         "shepherd" => shepherd::run(invocation, env),
         "collections" => saved::run_collections(invocation, env),
         "views" => saved::run_views(invocation, env),
@@ -536,6 +540,40 @@ pub(crate) mod tests {
         let mut full = vec!["--data-root".to_string(), root.display().to_string()];
         full.extend(args.iter().map(|a| a.to_string()));
         run(&full)
+    }
+
+    #[test]
+    fn a_task_is_muted_and_unmuted_and_a_notice_is_read_from_the_command_line() {
+        let (root, node) = data_root();
+        assert_eq!(cli(&root, &["notices", "muted"]).unwrap(), "no muted tasks");
+        assert_eq!(cli(&root, &["notices", "list"]).unwrap(), "no notices");
+        cli(&root, &["notices", "mute", &node.to_string()]).unwrap();
+        assert_eq!(cli(&root, &["notices", "muted"]).unwrap(), node.to_string());
+        cli(&root, &["notices", "unmute", &node.to_string()]).unwrap();
+        assert_eq!(cli(&root, &["notices", "muted"]).unwrap(), "no muted tasks");
+        let error = cli(&root, &["notices", "read", "no-such-key"]).unwrap_err();
+        assert!(format!("{error:#}").contains("no notice no-such-key"), "{error:#}");
+        let fleet = FleetStore::open(&root).unwrap();
+        fleet
+            .interview(
+                tod_store::machine_settings::ACTOR_DAEMON,
+                tod_store::interview::InterviewCommand::MachineSettings(tod_store::machine_settings::Op::AddNotices {
+                    notices: vec![tod_store::machine_settings::NewNotice {
+                        key: "decision:x:1".into(),
+                        kind: "decision".into(),
+                        node: Some(node),
+                        subject: "Node".into(),
+                        wanted: "A decision needs you".into(),
+                        matter: String::new(),
+                        at: 1,
+                    }],
+                }),
+            )
+            .unwrap();
+        drop(fleet);
+        assert!(cli(&root, &["notices", "list"]).unwrap().starts_with("* decision:x:1"));
+        cli(&root, &["notices", "read", "decision:x:1"]).unwrap();
+        assert!(cli(&root, &["notices", "list"]).unwrap().starts_with("  decision:x:1"));
     }
 
     #[test]

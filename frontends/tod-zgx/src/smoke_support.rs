@@ -183,6 +183,27 @@ pub fn seed(root: &Path) -> Result<BTreeMap<String, String>, Error> {
             )
             .map_err(|error| format!("Could not seed the pending decision. {error:#}"))?;
         fleet.writer().flush()?;
+        // Two notices `tod-agentd` would have made: the decision above, and an incident.
+        let notice = |key: &str, kind: &str, node: Option<Uuid>, subject: &str, wanted: &str| tod_store::machine_settings::NewNotice {
+            key: key.into(),
+            kind: kind.into(),
+            node,
+            subject: subject.into(),
+            wanted: wanted.into(),
+            matter: String::new(),
+            at: tod_store::outline::now_ms(),
+        };
+        fleet
+            .interview(
+                tod_store::machine_settings::ACTOR_DAEMON,
+                InterviewCommand::MachineSettings(tod_store::machine_settings::Op::AddNotices {
+                    notices: vec![
+                        notice("decision:smoke:1", "decision", Some(task), GRANDCHILD, "A decision needs you"),
+                        notice("incident:smoke", "incident", None, "Linear is down", "A service or sign-in is down"),
+                    ],
+                }),
+            )
+            .map_err(|error| format!("Could not seed the notices. {error:#}"))?;
         asked["id"].as_str().ok_or("the seeded decision has no id")?.parse::<Uuid>()?
     };
     // What triage would draw for it: a store function, so it needs the store
@@ -372,6 +393,69 @@ pub fn shepherd() -> ShepherdOps {
         act: Rc::new(move |act| {
             log.borrow_mut().push(format!("{act:?}"));
             let result = apply(&mut board.borrow_mut(), &act);
+            Box::pin(async move { result })
+        }),
+    }
+}
+
+/// Notices ops with no data root: a board in memory, with the store's rules
+/// (a notice read once stays read; an unknown key is refused).
+pub fn notices() -> crate::collection::notices::Ops {
+    use crate::collection::notices::{Act, Board, Ops};
+    use std::cell::RefCell;
+    // The two notices the daemon would have made (the scratch root holds the same two).
+    let notice = |key: &str, kind: &str, node: Option<Uuid>, subject: &str, wanted: &str, at: i64| tod_store::machine_settings::Notice {
+        key: key.into(),
+        kind: kind.into(),
+        node,
+        subject: subject.into(),
+        wanted: wanted.into(),
+        matter: String::new(),
+        created_at: at,
+        read_at: None,
+        settled_at: None,
+        desktop_group: None,
+        desktop_at: None,
+    };
+    let task = id(GRANDCHILD).parse::<Uuid>().ok();
+    let board = Rc::new(RefCell::new(Board::new(
+        vec![
+            notice("incident:smoke", "incident", None, "Linear is down", "A service or sign-in is down", 2),
+            notice("decision:smoke:1", "decision", task, GRANDCHILD, "A decision needs you", 1),
+        ],
+        Default::default(),
+    )));
+    let read = board.clone();
+    Ops {
+        load: Rc::new(move || {
+            let board = read.borrow().clone();
+            Box::pin(async move { Ok(board) })
+        }),
+        act: Rc::new(move |act| {
+            let mut board = board.borrow_mut();
+            let result = match &act {
+                Act::Read(key) => match board.notices.iter_mut().find(|n| &n.key == key) {
+                    Some(n) => {
+                        n.read_at.get_or_insert(1);
+                        Ok(())
+                    }
+                    None => Err(format!("there is no notice {key}")),
+                },
+                Act::ReadAll => {
+                    board.notices.iter_mut().for_each(|n| {
+                        n.read_at.get_or_insert(1);
+                    });
+                    Ok(())
+                }
+                Act::Mute(node, true) => {
+                    board.muted.insert(node.clone());
+                    Ok(())
+                }
+                Act::Mute(node, false) => {
+                    board.muted.remove(node);
+                    Ok(())
+                }
+            };
             Box::pin(async move { result })
         }),
     }
@@ -591,6 +675,22 @@ mod tests {
         let dir = scratch.path().to_path_buf();
         drop(scratch);
         assert!(!dir.exists(), "the scratch root is removed");
+    }
+
+    #[test]
+    fn the_seeded_notices_load_and_reading_and_muting_go_through_the_store() {
+        let scratch = Scratch::new().unwrap();
+        let ids = seed(scratch.path()).unwrap();
+        let backend = crate::live::Backend::open_scratch(scratch.path()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let board = rt.block_on(backend.load_notices()).unwrap().unwrap();
+        assert_eq!(board.unread(), 2);
+        assert!(board.muted.is_empty());
+        let decision = board.notices.iter().find(|n| n.kind == "decision").unwrap();
+        assert_eq!(decision.node.map(|n| n.to_string()).as_deref(), Some(ids[GRANDCHILD].as_str()));
+        // The scratch reader refuses every write, and says so.
+        let refused = rt.block_on(backend.notices_act(crate::collection::notices::Act::ReadAll)).unwrap();
+        assert!(refused.is_err(), "{refused:?}");
     }
 
     #[test]
