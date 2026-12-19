@@ -984,6 +984,50 @@ impl Backend {
         })
     }
 
+    /// How often each palette command was run, from the data root's `tod.db`
+    /// (`tod_store::machine_settings`). An existing `--state` file's counts are
+    /// taken in once first (`legacy`, left where it is). Runs before any window
+    /// exists; a read-only window only reads, and takes nothing in.
+    pub fn load_usage(&self, legacy: &Path) -> Result<BTreeMap<String, u32>, Box<dyn std::error::Error>> {
+        use tod_store::machine_settings::{self as machine, Op};
+        let (_opening, session) = self.access.open()?;
+        let fleet = &session.fleet;
+        let done = fleet.read(|conn| machine::imported(conn, machine::IMPORT_COMMAND_USES))?;
+        if !done && !read_only() {
+            let uses = match std::fs::read(legacy) {
+                Ok(data) => Some(
+                    serde_json::from_slice::<BTreeMap<String, u32>>(&data)
+                        .map_err(|error| format!("Could not read {}. {error}", legacy.display()))?,
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(format!("Could not read {}. {error}", legacy.display()).into()),
+            };
+            fleet
+                .interview(
+                    tod_store::interview::ACTOR_USER,
+                    tod_store::interview::InterviewCommand::MachineSettings(Op::ImportCommandUses { uses, at: tod_store::outline::now_ms() }),
+                )
+                .map_err(|error| format!("Could not take in the command counts of {}. {error:#}", legacy.display()))?;
+        }
+        Ok(fleet.read(machine::command_uses)?)
+    }
+
+    /// Add `uses` (command, times) to the stored counts, off the UI thread.
+    pub fn add_uses(&self, uses: Vec<(String, u32)>) -> tokio::task::JoinHandle<Result<(), String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            let (_opening, session) = access.open().map_err(|error| format!("{error}"))?;
+            session
+                .fleet
+                .interview(
+                    tod_store::interview::ACTOR_USER,
+                    tod_store::interview::InterviewCommand::MachineSettings(tod_store::machine_settings::Op::AddCommandUses { uses }),
+                )
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"))
+        })
+    }
+
     pub fn load(
         &self,
         frequency: BTreeMap<String, u32>,

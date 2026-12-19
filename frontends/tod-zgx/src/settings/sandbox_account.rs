@@ -13,15 +13,44 @@ pub struct Account {
     pub redirects: String,
     /// How this computer signs in to the workspace (`sandboxes.toml`'s `auth`).
     pub auth: AuthMode,
+    /// The author of the commits a sandbox makes (`tod.db`'s `git_identity`,
+    /// `tod_store::git_identity`): empty when this computer has none set.
+    pub git_name: String,
+    pub git_email: String,
+}
+
+/// The stored identity, read off the UI thread.
+fn stored_identity(store: &super::model::Store) -> Result<Option<tod_store::git_identity::GitIdentity>, String> {
+    match store {
+        Some(access) => access.run(|fleet, _| fleet.read(tod_store::git_identity::get).map_err(|e| format!("Could not read the commit author. {e:#}"))),
+        None => Ok(None),
+    }
 }
 
 impl Doc for Account {
-    fn load(root: &Path, _store: &super::model::Store) -> Result<Self, String> {
+    fn load(root: &Path, store: &super::model::Store) -> Result<Self, String> {
         let (workspace, image) = account_settings(root);
-        Ok(Account { workspace, image, redirects: command_redirects(root), auth: sign_in_mode(root) })
+        let identity = stored_identity(store)?;
+        Ok(Account {
+            workspace,
+            image,
+            redirects: command_redirects(root),
+            auth: sign_in_mode(root),
+            git_name: identity.as_ref().map(|i| i.name.clone()).unwrap_or_default(),
+            git_email: identity.map(|i| i.email).unwrap_or_default(),
+        })
     }
 
-    fn save(&self, root: &Path, _store: &super::model::Store) -> Result<(), String> {
+    fn check(&self) -> Result<(), String> {
+        let email = self.git_email.trim();
+        if !email.is_empty() && !email.contains('@') {
+            return Err(format!("{email:?} is not an email address."));
+        }
+        Ok(())
+    }
+
+    fn save(&self, root: &Path, store: &super::model::Store) -> Result<(), String> {
+        self.save_identity(store)?;
         set_account_settings(root, &self.workspace, &self.image).map_err(|error| format!("{error:#}"))?;
         // Changing how to sign in forgets the cached sign-in, so only a real change writes it.
         if self.auth != sign_in_mode(root) {
@@ -36,6 +65,32 @@ impl Doc for Account {
 
     fn page() -> &'static str {
         "Cloud sandboxes"
+    }
+}
+
+impl Account {
+    /// Write the commit author when it changed. Both parts are needed: the
+    /// stored one stays until both are given, and says so.
+    fn save_identity(&self, store: &super::model::Store) -> Result<(), String> {
+        let stored = stored_identity(store)?;
+        let (name, email) = (self.git_name.trim(), self.git_email.trim());
+        if name.is_empty() && email.is_empty() {
+            return match stored {
+                None => Ok(()),
+                Some(_) => Err("Commits made in a sandbox need an author: give both a name and an email.".into()),
+            };
+        }
+        let identity = tod_store::git_identity::GitIdentity::validated(name, email).map_err(|error| format!("{error:#} Give both a name and an email."))?;
+        if stored.as_ref() == Some(&identity) {
+            return Ok(());
+        }
+        let Some(access) = store else { return Err("tod has no store to keep the commit author in.".into()) };
+        access.run(|fleet, _| {
+            fleet
+                .enqueue(tod_store::fleet::FleetMutation::SetGitIdentity { name: identity.name.clone(), email: identity.email.clone() })
+                .map_err(|e| format!("{e:#}"))?;
+            fleet.writer().flush().map_err(|e| format!("Could not save the commit author. {e:#}"))
+        })
     }
 }
 
@@ -103,6 +158,30 @@ pub static SECTIONS: &[Section<Account>] = &[
             read: |a| a.image.clone(),
             write: |a, v| {
                 a.image = v.trim().to_string();
+                Ok(())
+            },
+        },
+        Item {
+            id: "git_name",
+            name: "Commit as",
+            hint: "Author name on commits made in a sandbox. Needs the email too.",
+            kind: Kind::Text { placeholder: "This computer’s Git name" },
+            needs: None,
+            read: |a| a.git_name.clone(),
+            write: |a, v| {
+                a.git_name = v.trim().to_string();
+                Ok(())
+            },
+        },
+        Item {
+            id: "git_email",
+            name: "Commit email",
+            hint: "Author email on those commits. Sandboxes made from now on commit as this author.",
+            kind: Kind::Text { placeholder: "This computer’s Git email" },
+            needs: None,
+            read: |a| a.git_email.clone(),
+            write: |a, v| {
+                a.git_email = v.trim().to_string();
                 Ok(())
             },
         }],

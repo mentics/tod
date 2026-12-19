@@ -152,6 +152,8 @@ pub struct PaletteOffer {
     pub views: Vec<String>,
     /// The Settings pages: name and group.
     pub pages: Vec<(&'static str, &'static str)>,
+    /// Every Settings section: its page and its title.
+    pub sections: Vec<(&'static str, &'static str)>,
 }
 
 /// What a status-bar count opens.
@@ -1160,7 +1162,13 @@ impl Shell {
             .iter()
             .map(|page| (page.name, page.group))
             .collect();
-        PaletteOffer { commands, views, pages }
+        let sections = self
+            .pages
+            .borrow()
+            .iter()
+            .flat_map(|page| page.sections.iter().map(|section| (page.name, *section)))
+            .collect();
+        PaletteOffer { commands, views, pages, sections }
     }
 
     /// Run a palette command the shell offered (`ShellCommand::id`).
@@ -1187,6 +1195,7 @@ impl Shell {
         match page {
             Some(page) => {
                 self.set_settings(true);
+                self.settings_query.set(String::new());
                 self.show_settings_page(page);
                 true
             }

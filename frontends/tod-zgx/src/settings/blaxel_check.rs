@@ -7,7 +7,7 @@
 use super::dyn_secrets::action;
 use super::jobs;
 use crate::{shell::settings::setting_row, theme};
-use std::path::{Path, PathBuf};
+use std::{cell::{Cell, RefCell}, path::{Path, PathBuf}, rc::Rc, time::Duration};
 use zgx::{
     compose::{View, column, prelude::*, switch, text},
     reactive::Signal,
@@ -37,15 +37,83 @@ pub struct Connection {
     tasks: TaskSpawner,
     running: Signal<bool>,
     result: Signal<Option<Result<String, String>>>,
+    /// Counts each change of the settings, so only the last of a burst is checked.
+    generation: Rc<Cell<u64>>,
+    /// Keeps the watch on the settings going.
+    watch: Rc<RefCell<Option<zgx::reactive::Effect>>>,
+}
+
+/// How long the settings must stay as they are before they are checked.
+const SETTLE: Duration = Duration::from_millis(900);
+
+/// What the check depends on: the workspace, how to sign in and the key's state.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Basis {
+    pub workspace: String,
+    pub api_key: bool,
+    pub key_state: String,
 }
 
 impl Connection {
     pub fn new(cx: &WindowContext, root: PathBuf) -> Self {
-        Self { root, tasks: cx.tasks.clone(), running: cx.ui.signal(false), result: cx.ui.signal(None) }
+        Self {
+            root,
+            tasks: cx.tasks.clone(),
+            running: cx.ui.signal(false),
+            result: cx.ui.signal(None),
+            generation: Rc::default(),
+            watch: Rc::default(),
+        }
+    }
+
+    /// Check again, a moment after the Blaxel settings change: the workspace,
+    /// how to sign in, and the API key being set, replaced or removed
+    /// (`settings.md`, Cloud sandboxes). The check itself runs off the UI thread.
+    pub fn watch(&self, cx: &WindowContext, account: &super::model::Model<super::sandbox_account::Account>, secrets: &super::secrets::Secrets) {
+        let (me, account, secrets) = (self.clone(), account.clone(), secrets.clone());
+        let last: Rc<RefCell<Option<Basis>>> = Rc::default();
+        let effect = cx.ui.runtime.effect(move || {
+            let basis = account.doc.with(|doc| {
+                doc.as_ref().map(|doc| Basis {
+                    workspace: doc.workspace.clone(),
+                    api_key: matches!(doc.auth, tod_store::fleet::sandbox::AuthMode::ApiKey),
+                    key_state: secrets.blaxel_state(),
+                })
+            });
+            // Nothing is known until the page's settings and the key's state are read.
+            let Some(basis) = basis.filter(|b| !b.key_state.is_empty()) else { return };
+            let before = last.borrow_mut().replace(basis.clone());
+            if before.is_some_and(|before| before != basis) {
+                me.later(basis.workspace.is_empty());
+            }
+        });
+        *self.watch.borrow_mut() = Some(effect);
+    }
+
+    /// Run the check once the settings have stopped changing; with no
+    /// workspace there is nothing to check, so the old result goes.
+    fn later(&self, no_workspace: bool) {
+        let mine = self.generation.get() + 1;
+        self.generation.set(mine);
+        if no_workspace {
+            self.result.set(None);
+            return;
+        }
+        let me = self.clone();
+        self.tasks.spawn(async move {
+            zgx::timer::sleep(SETTLE).await;
+            // A check still running is of the settings before this change.
+            while me.running.with_untracked(|running| *running) {
+                zgx::timer::sleep(Duration::from_millis(200)).await;
+            }
+            if me.generation.get() == mine {
+                me.run();
+            }
+        });
     }
 
     fn run(&self) {
-        if self.running.get() {
+        if self.running.with_untracked(|running| *running) {
             return;
         }
         self.running.set(true);

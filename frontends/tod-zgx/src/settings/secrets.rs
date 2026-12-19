@@ -163,6 +163,12 @@ impl Secrets {
         }
     }
 
+    /// What the Blaxel API key's status says now (empty until the statuses
+    /// are read), to follow it changing.
+    pub fn blaxel_state(&self) -> String {
+        self.status.with(|all| all.get(BLAXEL.id).map(|status| status.line(BLAXEL.kind)).unwrap_or_default())
+    }
+
     /// Read every status, off the UI thread, unless it is read.
     pub fn refresh(&self) {
         let (root, me) = (self.root.clone(), self.clone());

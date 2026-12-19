@@ -116,6 +116,10 @@ struct App {
     list: Rc<RefCell<Option<NodeHandle>>>,
     input: Rc<RefCell<Option<NodeHandle>>>,
     usage_path: Option<PathBuf>,
+    /// The command use counts already written to `tod.db`: only what this
+    /// window counted beyond them is added, so two windows never overwrite each other.
+    #[cfg(feature = "live")]
+    written_uses: Rc<RefCell<BTreeMap<String, u32>>>,
     #[cfg(feature = "live")]
     backend: Option<live::Backend>,
     #[cfg(feature = "live")]
@@ -186,6 +190,12 @@ impl App {
                 title: (*name).to_string(),
                 kind: tod_palette::Kind::SettingsPage,
                 scope: Some((*group).to_string()),
+            }));
+            extra.extend(offer.sections.iter().map(|(page, section)| tod_palette::Item {
+                id: format!("settings:{page}#{section}"),
+                title: (*section).to_string(),
+                kind: tod_palette::Kind::SettingsSection,
+                scope: Some((*page).to_string()),
             }));
         }
         let context = if self.surface.get() == Surface::Collections {
@@ -889,9 +899,18 @@ impl App {
                         self.error.set(format!("That view cannot be found ({view}: {error})."));
                     }
                 }
-            } else if let Some(page) = what.strip_prefix("settings:") {
-                if !shell.open_settings_page(page) {
-                    self.error.set(format!("There is no Settings page called {page}."));
+            } else if let Some(target) = what.strip_prefix("settings:") {
+                match target.split_once('#') {
+                    Some((page, section)) => {
+                        if !shell.open_settings_section(page, section) {
+                            self.error.set(format!("There is no section {section} on the Settings page {page}."));
+                        }
+                    }
+                    None => {
+                        if !shell.open_settings_page(target) {
+                            self.error.set(format!("There is no Settings page called {target}."));
+                        }
+                    }
                 }
             } else if !shell.run_palette_command(&what) {
                 self.error.set(format!("Unknown command {what}."));
@@ -1017,6 +1036,11 @@ impl App {
     }
 
     fn save_frequency(&self, workspace: &mut Workspace) {
+        #[cfg(feature = "live")]
+        if let Some(backend) = &self.backend {
+            self.add_uses(backend, &workspace.frequency);
+            return;
+        }
         if let Some(path) = &self.usage_path
             && let Err(error) = save_usage(path, &workspace.frequency)
         {
@@ -1025,6 +1049,32 @@ impl App {
                 workspace.message
             );
         }
+    }
+
+    /// Write what this window counted and has not written to `tod.db`, off the
+    /// UI thread, and say so when it could not. A read-only window counts for
+    /// its own session only.
+    #[cfg(feature = "live")]
+    fn add_uses(&self, backend: &live::Backend, frequency: &BTreeMap<String, u32>) {
+        let new = unwritten_uses(&mut self.written_uses.borrow_mut(), frequency);
+        if new.is_empty() {
+            return;
+        }
+        if live::read_only() {
+            return;
+        }
+        let task = backend.add_uses(new);
+        let app = self.clone();
+        self.tasks.spawn(async move {
+            let failed = match task.await {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) => error,
+                Err(error) => format!("The worker stopped. {error}"),
+            };
+            app.workspace.update(|workspace| {
+                workspace.message = format!("{} Could not save command use counts. {failed}", workspace.message);
+            });
+        });
     }
 
     fn actions(&self) {
@@ -1956,6 +2006,8 @@ fn mount(
     #[cfg(feature = "live")]
     let outline = (backend.is_some() && workspace.collections().next().is_some())
         .then(|| collection::OutlinePanel::new(cx));
+    #[cfg(feature = "live")]
+    let written_uses = Rc::new(RefCell::new(workspace.frequency.clone()));
     let app = App {
         chat,
         #[cfg(feature = "live")]
@@ -1994,6 +2046,8 @@ fn mount(
         list: Default::default(),
         input: Default::default(),
         usage_path,
+        #[cfg(feature = "live")]
+        written_uses,
         #[cfg(feature = "live")]
         backend,
         #[cfg(feature = "live")]
@@ -2263,6 +2317,7 @@ fn mount(
             name: "Shepherding",
             about: "The Shepherd gets stalled tasks moving again, in tod-agentd, with no model.",
             keywords: "shepherd stalled limits budget triage agent try first",
+            sections: vec!["Shepherd", "Blockers"],
             build: Rc::new(move || settings.shepherd_settings()),
         });
         let record = shell.clone();
@@ -2368,6 +2423,7 @@ fn mount(
                 name: "General",
                 about: "How tod opens links to its items.",
                 keywords: "link tod:// scheme open",
+                sections: vec!["Links"],
                 build: links_view,
             });
         }
@@ -2380,6 +2436,7 @@ fn mount(
             name: "Self-improvement",
             about: "How tod reviews its own process and learns from what went wrong.",
             keywords: "lessons process review improve",
+            sections: Vec::new(),
             build: Rc::new(move || {
                 improve.improvement_settings.load(&improve);
                 column().w_full().h(560.).child(improve.improvement_settings.view(&improve)).into()
@@ -2541,6 +2598,21 @@ fn build_window(
     Ok((app, view))
 }
 
+/// What `frequency` counts beyond `written` (command, extra uses), taking it as
+/// written: only that is added to the stored counts, so windows never overwrite each other.
+#[cfg(feature = "live")]
+fn unwritten_uses(written: &mut BTreeMap<String, u32>, frequency: &BTreeMap<String, u32>) -> Vec<(String, u32)> {
+    let mut new = Vec::new();
+    for (command, count) in frequency {
+        let had = written.get(command).copied().unwrap_or(0);
+        if *count > had {
+            new.push((command.clone(), count - had));
+            written.insert(command.clone(), *count);
+        }
+    }
+    new
+}
+
 fn load_usage(path: &Path) -> Result<BTreeMap<String, u32>, Box<dyn std::error::Error>> {
     match std::fs::read(path) {
         Ok(data) => Ok(serde_json::from_slice(&data)?),
@@ -2619,11 +2691,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(format!("Unknown argument {}", arg.to_string_lossy()).into());
         }
     }
-    let frequency = if smoke {
-        BTreeMap::new()
-    } else {
-        load_usage(&path)?
-    };
+    let frequency_file = |path: &Path| if smoke { Ok(BTreeMap::new()) } else { load_usage(path) };
     // The smoke test runs on a scratch data root it seeds itself (removed when
     // the run ends), unless it is given a data root to check.
     let scratch_run = smoke && data_root.is_none();
@@ -2646,6 +2714,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let backend = data_root.as_deref().map(|root| live::Backend::open(root, read_only)).transpose()?;
+    // The palette's use counts live in the data root's tod.db; a window with no
+    // data root keeps them in its `--state` file as before.
+    let frequency = match &backend {
+        Some(_) if smoke => BTreeMap::new(),
+        Some(backend) => backend.load_usage(&path)?,
+        None => frequency_file(&path)?,
+    };
     let workspace = match &backend {
         Some(backend) => backend.load(frequency)?,
         None => Workspace::local(frequency),
@@ -2739,7 +2814,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 chat_handle: chat_handle.clone(),
                 chat_state: chat_state.clone(),
                 workspace: workspace.clone(),
-                usage_path: (!smoke).then(|| path.clone()),
+                usage_path: (!smoke && backend.is_none()).then(|| path.clone()),
                 views_path: (!smoke).then(|| views_path.clone()),
                 saved: saved.clone(),
                 make_data: make_data.clone(),
@@ -3775,6 +3850,42 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         if settings::has_model() {
             let shell = app.shell.borrow().clone().expect("shell attached");
             settings::smoke_controls(ui, view, &shell);
+            settings::smoke_index(&shell);
+            // Palette jumps: a section is a result; choosing it opens Settings on its page,
+            // scrolled to it, with its first control focused.
+            shell.set_settings(false);
+            ui.prepare_frame();
+            let jump = |ui: &mut zgx::widgets::Ui, words: &str, page: &str, section: &str| {
+                press(ui, Key::Character("k".into()), primary);
+                ui.dispatch(InputEvent::Text(words.into()));
+                ui.prepare_frame();
+                let palette = app.current().expect("the palette is open");
+                let id = format!("settings:{page}#{section}");
+                let at = palette
+                    .rows()
+                    .iter()
+                    .position(|row| row.effect == Effect::Open(id.clone()))
+                    .unwrap_or_else(|| panic!("{words:?} finds the section {section} of {page}"));
+                assert_eq!((palette.rows()[at].kind, palette.rows()[at].detail.as_str()), ("Settings", page));
+                app.commit(palette, at);
+                for _ in 0..3 {
+                    ui.prepare_frame();
+                }
+            };
+            jump(ui, "golden sandboxes", "Cloud sandboxes", "Golden sandboxes");
+            assert!(view.find("settings-page-cloud-sandboxes").is_some(), "the page is shown");
+            let golden = view.find("golden-refresh").expect("the Refresh button is in its section");
+            assert_eq!(ui.input.focused(), Some(golden), "the section's first control has the keyboard");
+            // A section of the page already shown: no page change, focus moves to its control.
+            jump(ui, "api key", "Cloud sandboxes", "API key");
+            assert!(ui.input.focused().is_some() && ui.input.focused() != Some(golden), "focus moved to the API key section");
+            // A section of another page, and a page by name.
+            jump(ui, "pinned panels", "Keyboard shortcuts", "Pinned panels");
+            assert!(view.find("settings-page-keyboard-shortcuts").is_some() && view.find("follow-key").is_some());
+            jump(ui, "blockers", "Shepherding", "Blockers");
+            assert!(view.find("settings-page-shepherding").is_some(), "Shepherding is shown");
+            shell.set_settings(false);
+            ui.prepare_frame();
         }
         shell.show_settings_page("Appearance");
         ui.prepare_frame();
@@ -4060,5 +4171,23 @@ fn add_note(context: &mut chat::Context, note: Option<String>) {
             Some(old) => format!("{note}\n{old}"),
             None => note,
         });
+    }
+}
+
+#[cfg(all(test, feature = "live"))]
+mod use_count_tests {
+    use super::*;
+
+    #[test]
+    fn only_what_this_window_counted_beyond_what_it_wrote_is_added() {
+        let mut written = BTreeMap::from([("pin".to_string(), 3u32)]);
+        let mut frequency = written.clone();
+        assert!(unwritten_uses(&mut written, &frequency).is_empty(), "the counts taken in at the start are not added again");
+        frequency.insert("pin".into(), 5);
+        frequency.insert("pause".into(), 1);
+        let mut new = unwritten_uses(&mut written, &frequency);
+        new.sort();
+        assert_eq!(new, [("pause".to_string(), 1), ("pin".to_string(), 2)]);
+        assert!(unwritten_uses(&mut written, &frequency).is_empty(), "each use is added once");
     }
 }

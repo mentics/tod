@@ -106,6 +106,12 @@ pub const CREATE_TABLES: &str = "
         done_at       INTEGER,
         error         TEXT
     );
+    -- How often each palette command has been run from the palette, a menu or
+    -- its key, which ranks the palette's commands (`doc/redesign/command-palette.md`).
+    CREATE TABLE IF NOT EXISTS command_uses (
+        command     TEXT PRIMARY KEY NOT NULL,
+        uses        INTEGER NOT NULL CHECK (uses >= 0)
+    );
     CREATE TABLE IF NOT EXISTS machine_settings_imported (
         name        TEXT PRIMARY KEY NOT NULL,
         at          INTEGER NOT NULL
@@ -234,6 +240,12 @@ pub enum Op {
     ImportNotifications { prefs: Option<Notifications>, at: i64 },
     /// As `ImportNotifications`, for `zgx-command-keys.json`.
     ImportCommandKeys { keys: Option<CommandKeys>, at: i64 },
+    /// Commands were run: add each count to the command's uses (a window adds
+    /// only what it counted itself, so two windows never overwrite each other).
+    AddCommandUses { uses: Vec<(String, u32)> },
+    /// Take in the counts of a window's `--state` file (`None` when there was
+    /// none) once: each is added to what is stored; refused when done before.
+    ImportCommandUses { uses: Option<BTreeMap<String, u32>>, at: i64 },
     /// The daemon's own record (not the user's choice): these events were
     /// told (`delivered`) or only noted (`baseline`), once each. A kind's
     /// baseline is recorded with its first batch.
@@ -350,6 +362,7 @@ pub struct Notice {
 pub const ACTOR_DAEMON: &str = "notifications:daemon";
 pub const IMPORT_NOTIFICATIONS: &str = "notifications";
 pub const IMPORT_COMMAND_KEYS: &str = "command_keys";
+pub const IMPORT_COMMAND_USES: &str = "command_uses";
 
 /// Whether the legacy file named `name` was taken in (or found absent) already.
 pub fn imported(conn: &Connection, name: &str) -> Result<bool> {
@@ -441,6 +454,30 @@ pub fn muted_nodes(conn: &Connection) -> Result<std::collections::BTreeSet<Uuid>
     let mut stmt = conn.prepare("SELECT node FROM notification_muted")?;
     let rows = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
     rows.map(|row| blob_to_uuid(&row?)).collect()
+}
+
+/// How many times each palette command has been run.
+pub fn command_uses(conn: &Connection) -> Result<BTreeMap<String, u32>> {
+    let mut stmt = conn.prepare("SELECT command, uses FROM command_uses ORDER BY command")?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
+    let mut out = BTreeMap::new();
+    for row in rows {
+        let (command, uses) = row?;
+        out.insert(command, u32::try_from(uses).unwrap_or(u32::MAX));
+    }
+    Ok(out)
+}
+
+fn add_command_uses<'a>(conn: &Connection, uses: impl IntoIterator<Item = (&'a String, &'a u32)>) -> Result<()> {
+    for (command, count) in uses {
+        ensure!(!command.trim().is_empty(), "a command use needs a command");
+        conn.execute(
+            "INSERT INTO command_uses (command, uses) VALUES (?1, ?2)
+             ON CONFLICT(command) DO UPDATE SET uses = MIN(uses + excluded.uses, 4294967295)",
+            params![command, i64::from(*count)],
+        )?;
+    }
+    Ok(())
 }
 
 pub fn command_keys(conn: &Connection) -> Result<CommandKeys> {
@@ -579,6 +616,13 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                 write_command_keys(conn, keys)?;
             }
         }
+        Op::AddCommandUses { uses } => add_command_uses(conn, uses.iter().map(|(c, n)| (c, n)))?,
+        Op::ImportCommandUses { uses, at } => {
+            mark_imported(conn, IMPORT_COMMAND_USES, *at)?;
+            if let Some(uses) = uses {
+                add_command_uses(conn, uses)?;
+            }
+        }
         Op::ReadNotices { keys, all, at } => {
             if *all {
                 conn.execute("UPDATE notices SET read_at = ?1 WHERE read_at IS NULL", [at])?;
@@ -692,6 +736,22 @@ mod tests {
         run_op(&conn, "user", &Op::ImportCommandKeys { keys: None, at: 3 }).unwrap();
         assert!(imported(&conn, IMPORT_COMMAND_KEYS).unwrap());
         assert!(command_keys(&conn).unwrap().keys.is_empty());
+    }
+
+    #[test]
+    fn command_uses_add_up_and_an_old_state_file_is_taken_in_once() {
+        let conn = conn();
+        assert!(command_uses(&conn).unwrap().is_empty());
+        let old = BTreeMap::from([("pin".to_string(), 3u32), ("pause".to_string(), 1)]);
+        run_op(&conn, "user", &Op::ImportCommandUses { uses: Some(old), at: 1 }).unwrap();
+        assert!(imported(&conn, IMPORT_COMMAND_USES).unwrap());
+        assert!(run_op(&conn, "user", &Op::ImportCommandUses { uses: None, at: 2 }).is_err());
+        run_op(&conn, "user", &Op::AddCommandUses { uses: vec![("pin".into(), 2), ("resume".into(), 1)] }).unwrap();
+        run_op(&conn, "user", &Op::AddCommandUses { uses: vec![("pin".into(), 1)] }).unwrap();
+        let counts = command_uses(&conn).unwrap();
+        assert_eq!((counts["pin"], counts["pause"], counts["resume"]), (6, 1, 1));
+        assert!(run_op(&conn, "user", &Op::AddCommandUses { uses: vec![(" ".into(), 1)] }).is_err());
+        assert!(run_op(&conn, "conversation:00000000-0000-0000-0000-000000000000", &Op::AddCommandUses { uses: vec![("pin".into(), 1)] }).is_err());
     }
 
     fn new_notice(key: &str, node: Option<Uuid>) -> NewNotice {
