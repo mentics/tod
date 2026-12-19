@@ -2157,7 +2157,9 @@ fn set_config_option(
 
 /// The model a launch on `host` runs: a tier (`tier:sonnet`) becomes the
 /// newest model of that tier in the catalog the agent returned from
-/// `session/new`; anything else must be an explicit model id. Never `auto`:
+/// `session/new`. On Cursor that is the newest Composer for Haiku and the
+/// newest Grok for every other tier, never a fast variant and never the 500k
+/// context window. Anything else must be an explicit model id. Never `auto`:
 /// a tier the catalog lacks is an error naming it and what was offered.
 fn resolve_launch_model(host: AcpHost, model: &str, catalog: &AcpSessionCatalog) -> Result<String> {
     let model = model.trim();
@@ -2166,18 +2168,33 @@ fn resolve_launch_model(host: AcpHost, model: &str, catalog: &AcpSessionCatalog)
         "{} needs an explicit model or tier; `{model}` is not one (tod never launches it on `auto`)",
         host.label()
     );
+    if host == AcpHost::Cursor && crate::agent_launch::cursor_model_excluded(model) {
+        anyhow::bail!(
+            "{} is never launched on a fast model or the 500k context window (`{model}`)",
+            host.label()
+        );
+    }
     let Some(tier) = crate::agent_launch::ModelTier::from_token(model) else {
         return Ok(model.to_string());
     };
-    match tier.newest_in(&catalog.models) {
+    match tier.newest_for(host.platform(), &catalog.models) {
         Some(found) => Ok(found.to_string()),
-        None => anyhow::bail!(
-            "{} does not offer model `{}` for this session: its catalog has no {} model (it offers: {})",
-            host.label(),
-            tier.token(),
-            tier.name(),
-            if catalog.models.is_empty() { "no models listed".to_string() } else { catalog.models.join(", ") }
-        ),
+        None => {
+            let gap = if host == AcpHost::Cursor {
+                format!(
+                    "no {} model it can use (fast variants and the 500k context window are skipped)",
+                    tier.cursor_family()
+                )
+            } else {
+                format!("no {} model", tier.name())
+            };
+            anyhow::bail!(
+                "{} does not offer model `{}` for this session: its catalog has {gap} (it offers: {})",
+                host.label(),
+                tier.token(),
+                if catalog.models.is_empty() { "no models listed".to_string() } else { catalog.models.join(", ") }
+            )
+        }
     }
 }
 
@@ -2205,7 +2222,7 @@ fn apply_session_config_options(
             "{} needs an explicit effort; `{effort}` is not one (tod never launches it on `auto`)",
             session.host.label()
         );
-        if matches!(session.host, AcpHost::OpenAi | AcpHost::Google) {
+        if matches!(session.host, AcpHost::OpenAi | AcpHost::Google | AcpHost::Cursor) {
             anyhow::ensure!(catalog.models.iter().any(|m| m == model), "{} does not offer model `{model}` for this session (it offers: {})", session.host.label(), if catalog.models.is_empty() { "no models listed".to_string() } else { catalog.models.join(", ") });
             if let Some(value) = effort_for_acp(effort) { anyhow::ensure!(catalog.efforts.iter().any(|e| e == value), "{} does not offer effort `{value}` for this session", session.host.label()); }
         }

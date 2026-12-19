@@ -472,7 +472,7 @@ pub(crate) fn for_provider(
 /// Approximate capability tiers shared by Claude Code and Codex. The other
 /// provider is asked for a tier and an effort, never a model id: the agent's
 /// own catalog says which model the tier is, when the session opens
-/// ([`ModelTier::newest_in`]), and ACP validates the effort against the
+/// ([`ModelTier::newest_for`]), and ACP validates the effort against the
 /// destination account.
 pub fn equivalent(desired: &AgentLaunchOptions) -> Option<AgentLaunchOptions> {
     let model = desired.model.to_ascii_lowercase();

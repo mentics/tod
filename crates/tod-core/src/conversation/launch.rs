@@ -402,6 +402,17 @@ mod tests {
         assert_eq!(launch, AgentLaunchOptions::from_settings(AgentPlatform::OpenAi, "tier:haiku", "low"));
     }
 
+    #[test]
+    fn cursor_guidance_keeps_the_haiku_tier_and_a_sonnet_phase_stays_above_it() {
+        let (_, store, node) = store_with_node();
+        let mut settings = TodSettings::default();
+        settings.set_platform_for(AgentRole::Default, AgentPlatform::Cursor);
+        let guidance = resolve(&store, &settings, Focus::Node(node), ProtocolKind::Guidance);
+        assert_eq!(guidance, AgentLaunchOptions::from_settings(AgentPlatform::Cursor, "tier:haiku", "low"));
+        let implement = resolve(&store, &settings, Focus::Node(node), ProtocolKind::Implementation);
+        assert_eq!(implement.model, "tier:sonnet");
+    }
+
     fn settings() -> TodSettings {
         let mut settings = TodSettings::default();
         for role in [AgentRole::Default, AgentRole::Chat] {

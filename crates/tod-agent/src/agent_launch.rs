@@ -105,13 +105,24 @@ impl ModelTier {
     }
 
     /// The words a model id carries in this tier's family: the Claude name,
-    /// and the OpenAI family that sits at the same size.
+    /// and the OpenAI family that sits at the same size. Cursor does not use
+    /// these words; it maps the tier onto Composer or Grok
+    /// ([`ModelTier::cursor_family`]).
     fn family_words(self) -> &'static [&'static str] {
         match self {
             Self::Fable => &["fable", "astra"],
             Self::Opus => &["opus", "sol"],
             Self::Sonnet => &["sonnet", "terra"],
             Self::Haiku => &["haiku", "luna", "mini"],
+        }
+    }
+
+    /// The model family a Cursor catalog is searched for. The lowest tier is
+    /// Composer; every higher tier is Grok.
+    pub fn cursor_family(self) -> &'static str {
+        match self {
+            Self::Haiku => "composer",
+            Self::Fable | Self::Opus | Self::Sonnet => "grok",
         }
     }
 
@@ -136,6 +147,85 @@ impl ModelTier {
             .max_by(|a, b| (version_of(a), a.as_str()).cmp(&(version_of(b), b.as_str())))
             .map(String::as_str)
     }
+
+    /// [`newest_in`] for Claude, OpenAI and Google. On Cursor, Haiku is the
+    /// newest Composer and every other tier is the newest Grok. Fast variants
+    /// and the 500k context window are never chosen; a plain id is preferred
+    /// to one that bakes an effort into its name.
+    pub fn newest_for(self, platform: AgentPlatform, catalog: &[String]) -> Option<&str> {
+        if platform != AgentPlatform::Cursor {
+            return self.newest_in(catalog);
+        }
+        let family = self.cursor_family();
+        catalog
+            .iter()
+            .filter(|id| id_parts(id).iter().any(|part| *part == family) && !cursor_model_excluded(id))
+            .max_by(|a, b| cursor_rank(a).cmp(&cursor_rank(b)))
+            .map(String::as_str)
+    }
+}
+
+/// The alphanumeric pieces of a model id (`grok-4.7-fast` is `grok`, `4`, `7`, `fast`).
+fn id_parts(model: &str) -> Vec<String> {
+    model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(|part| part.to_ascii_lowercase())
+        .collect()
+}
+
+/// A Cursor model tod will not launch: a fast variant, or the 500k context
+/// window. `fast=false` is the standard variant and is kept.
+pub fn cursor_model_excluded(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    if lower.contains("500k") || lower.contains("500000") {
+        return true;
+    }
+    if lower.contains("fast=false") {
+        return false;
+    }
+    id_parts(&lower).iter().any(|part| part == "fast") || lower.contains("fast=true")
+}
+
+/// Sort key for a Cursor id: newer version, then a plain id over one that
+/// names an effort, then the shorter id, then the id itself.
+fn cursor_rank(id: &str) -> (Vec<u64>, std::cmp::Reverse<u8>, std::cmp::Reverse<usize>, String) {
+    (version_of(id), std::cmp::Reverse(effort_penalty(id)), std::cmp::Reverse(id.len()), id.to_string())
+}
+
+/// How far an id is from a plain model name. Zero when it names no effort.
+fn effort_penalty(id: &str) -> u8 {
+    const PREFERRED: &[&str] = &["medium", "high", "low", "xhigh", "max", "minimal"];
+    let parts = id_parts(id);
+    let Some(word) = parts.iter().find(|part| PREFERRED.contains(&part.as_str())) else {
+        return 0;
+    };
+    PREFERRED
+        .iter()
+        .position(|item| *item == word.as_str())
+        .map_or(9, |index| (index + 1) as u8)
+}
+
+/// A Claude or Codex model name stored on a Cursor launch, as the tier that
+/// name is. Composer and Grok ids are left alone so a concrete adapter id
+/// still round-trips. `None` when `model` is already a tier or not one of
+/// those names.
+fn cursor_tier_for_alias(model: &str) -> Option<ModelTier> {
+    if ModelTier::from_token(model).is_some() {
+        return None;
+    }
+    let lower = model.to_ascii_lowercase();
+    let parts = id_parts(&lower);
+    if parts.iter().any(|part| part == "composer" || part == "grok") {
+        return None;
+    }
+    if lower == "best" || lower.contains("opusplan") {
+        return Some(ModelTier::Opus);
+    }
+    if lower == "default" {
+        return Some(ModelTier::Sonnet);
+    }
+    ModelTier::of_model(&lower)
 }
 
 /// The numbers in a model id, in order (`x-5.6-y` is `[5, 6]`).
@@ -147,25 +237,14 @@ fn version_of(model: &str) -> Vec<u64> {
         .collect()
 }
 
-/// Cursor model IDs that are not tiers (static snapshot; account availability
-/// varies). The OpenAI families come through a tier, not by id.
-/// Sources: <https://cursor.com/docs/models>, <https://cursor.com/docs/subagents>
-pub const CURSOR_MODELS: &[&str] = &[
-    "tier:fable",
-    "tier:opus",
-    "tier:sonnet",
-    "tier:haiku",
-    "composer-2",
-    "composer-2.5",
-    "claude-opus-5",
-    "claude-sonnet-5",
-    "claude-opus-4-8",
-    "claude-fable-5",
-];
-
-/// What an OpenAI or Google adapter is offered by tier; the id each resolves
-/// to is the adapter's own newest one.
+/// What an OpenAI, Google or Cursor launch is offered by tier. The id each
+/// resolves to is the adapter's own newest one: for Cursor, Haiku is Composer
+/// and every other tier is Grok ([`ModelTier::newest_for`]).
 const TIER_MODELS: &[&str] = &["tier:fable", "tier:opus", "tier:sonnet", "tier:haiku"];
+
+/// Cursor's picker is the same tier list. Concrete Composer and Grok ids are
+/// not pinned here; the session catalog supplies the latest one.
+pub const CURSOR_MODELS: &[&str] = TIER_MODELS;
 
 /// Cursor effort / reasoning levels.
 /// Source: Cursor subagents `effort=` parameter docs.
@@ -238,9 +317,17 @@ pub fn platform_storage(platform: AgentPlatform) -> &'static str {
 
 /// Preserve dynamic adapter model IDs; static catalogs fall back to the default.
 pub fn coerce_model(platform: AgentPlatform, model: &str) -> String {
-    if matches!(platform, AgentPlatform::OpenAi | AgentPlatform::Google) {
+    if matches!(platform, AgentPlatform::OpenAi | AgentPlatform::Google | AgentPlatform::Cursor) {
         let model = model.trim();
-        return if model.is_empty() { default_model_for(platform) } else { model }.to_string();
+        if model.is_empty() {
+            return default_model_for(platform).to_string();
+        }
+        if platform == AgentPlatform::Cursor
+            && let Some(tier) = cursor_tier_for_alias(model)
+        {
+            return tier.token().to_string();
+        }
+        return model.to_string();
     }
     let models = models_for(platform);
     if models.iter().any(|m| *m == model) {
@@ -302,6 +389,75 @@ mod tests {
         assert_eq!(
             coerce_model(AgentPlatform::Cursor, "composer-2.5"),
             "composer-2.5"
+        );
+        assert_eq!(coerce_model(AgentPlatform::Cursor, "haiku"), "tier:haiku");
+        assert_eq!(coerce_model(AgentPlatform::Cursor, "luna"), "tier:haiku");
+        assert_eq!(coerce_model(AgentPlatform::Cursor, "sonnet"), "tier:sonnet");
+        assert_eq!(coerce_model(AgentPlatform::Cursor, "opus"), "tier:opus");
+        assert_eq!(coerce_model(AgentPlatform::Cursor, "claude-opus-5-5"), "tier:opus");
+        assert_eq!(coerce_model(AgentPlatform::Cursor, "grok-4.7"), "grok-4.7");
+    }
+
+    #[test]
+    fn cursor_maps_the_lowest_tier_to_composer_and_the_rest_to_the_newest_grok() {
+        let offered = catalog(&[
+            "composer-2",
+            "composer-2.5-fast",
+            "composer-2.5",
+            "grok-4.6",
+            "grok-4.7-fast",
+            "grok-4.7-500k",
+            "grok-4.7-500k-fast",
+            "grok-4.7-high",
+            "grok-4.7",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-opus-5-5",
+        ]);
+        for _ in 0..2 {
+            assert_eq!(
+                ModelTier::Haiku.newest_for(AgentPlatform::Cursor, &offered),
+                Some("composer-2.5")
+            );
+            for tier in [ModelTier::Sonnet, ModelTier::Opus, ModelTier::Fable] {
+                assert_eq!(tier.newest_for(AgentPlatform::Cursor, &offered), Some("grok-4.7"));
+            }
+            // Codex still matches its own family words, not Composer or Grok.
+            assert_eq!(
+                ModelTier::Haiku.newest_for(AgentPlatform::OpenAi, &offered),
+                Some("claude-haiku-5-5")
+            );
+            assert_eq!(
+                ModelTier::Sonnet.newest_for(AgentPlatform::OpenAi, &offered),
+                Some("claude-sonnet-5-5")
+            );
+        }
+        let mut reversed = offered.clone();
+        reversed.reverse();
+        assert_eq!(
+            ModelTier::Sonnet.newest_for(AgentPlatform::Cursor, &reversed),
+            Some("grok-4.7")
+        );
+    }
+
+    #[test]
+    fn cursor_keeps_a_non_fast_id_and_skips_a_catalog_that_is_only_fast_or_500k() {
+        let marked = catalog(&["grok-4.7[fast=false]", "grok-4.7-fast"]);
+        assert_eq!(
+            ModelTier::Opus.newest_for(AgentPlatform::Cursor, &marked),
+            Some("grok-4.7[fast=false]")
+        );
+        assert!(cursor_model_excluded("composer-2.5-fast"));
+        assert!(cursor_model_excluded("grok-4.7-500k"));
+        assert!(!cursor_model_excluded("grok-4.7[fast=false]"));
+        assert_eq!(
+            ModelTier::Sonnet.newest_for(AgentPlatform::Cursor, &catalog(&["grok-4.7-fast", "grok-4.7-500k"])),
+            None
+        );
+        let efforts = catalog(&["grok-4.7-low", "grok-4.7-xhigh", "grok-4.7-medium"]);
+        assert_eq!(
+            ModelTier::Fable.newest_for(AgentPlatform::Cursor, &efforts),
+            Some("grok-4.7-medium")
         );
     }
 
