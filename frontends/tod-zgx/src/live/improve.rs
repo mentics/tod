@@ -45,7 +45,11 @@ impl Backend {
     ) -> anyhow::Result<Vec<Item>> {
         let wanted: Vec<String> = improvement_local::metrics(conn)?.into_iter().map(|m| m.view_id).collect();
         let configs = configs(conn, &wanted)?;
-        items::of(conn, base, &|id| configs.get(id).cloned(), now())
+        let mut out = items::of(conn, base, &|id| configs.get(id).cloned(), now())?;
+        // Activity (edits, events, sessions): opt-in items a collection lists
+        // only when it names their type (`tod_core::collection::activity`).
+        out.extend(tod_core::collection::activity::items_of(conn)?);
+        Ok(out)
     }
 
     /// The detail of an improvement item.
@@ -54,6 +58,14 @@ impl Backend {
         self.runtime.spawn_blocking(move || {
             let fail = |error: String| format!("Could not read {id}. {error}");
             let session = access.shared().map_err(|e| fail(e.to_string()))?;
+            if tod_core::collection::activity::is_activity(&id) {
+                return session
+                    .fleet
+                    .read(|conn| {
+                        tod_core::collection::activity::detail(conn, &id)?.ok_or_else(|| anyhow::anyhow!("{id} is not an activity item"))
+                    })
+                    .map_err(|e| fail(format!("{e:#}")));
+            }
             let wanted = match items::parse(&id) {
                 Some(Id::Metric(metric) | Id::Alert(metric)) => session
                     .fleet
@@ -163,6 +175,41 @@ impl Backend {
                     Ok("No longer watched.".into())
                 }
                 Action::WatchFor(_) => Err(fail("choose the measure and the view first".into())),
+                Action::Reverse(change) => {
+                    use tod_store::conversation::{ConversationRepo, ReverseOutcome};
+                    let row = fleet
+                        .read(|conn| ConversationRepo::new(conn).action(*change))
+                        .map_err(|e| fail(format!("{e:#}")))?
+                        .ok_or_else(|| fail(format!("change {change} is no longer recorded")))?;
+                    let conversation = row.conversation_id.ok_or_else(|| fail("a direct edit has no conversation to reverse it through".into()))?;
+                    // The daemon is the only writer: this is the same command the change set's reverse sends.
+                    let outcome = put(InterviewCommand::ReverseConversationActions {
+                        conversation_id: conversation,
+                        action_ids: vec![*change],
+                        include_dependents: false,
+                        force: false,
+                    })?;
+                    match serde_json::from_value::<ReverseOutcome>(outcome).map_err(|e| fail(format!("{e}")))? {
+                        ReverseOutcome::Applied { .. } => Ok("Reversed. The reversal is an entry of its own in Activity.".into()),
+                        ReverseOutcome::NeedsConfirmation { conflicts, dependents } => {
+                            let names = |changes: &[tod_store::conversation::NetChange]| {
+                                changes
+                                    .iter()
+                                    .map(|c| c.current.as_ref().or(c.before.as_ref()).map_or_else(|| c.id.to_string(), |s| s.text()))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            };
+                            let mut why = Vec::new();
+                            if !conflicts.is_empty() {
+                                why.push(format!("it changed since: {}", names(&conflicts)));
+                            }
+                            if !dependents.is_empty() {
+                                why.push(format!("later changes depend on it: {}", names(&dependents)));
+                            }
+                            Err(fail(format!("Nothing was reversed: {}.", why.join("; "))))
+                        }
+                    }
+                }
             }
         })
     }

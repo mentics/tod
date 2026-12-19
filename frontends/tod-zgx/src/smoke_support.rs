@@ -573,9 +573,30 @@ mod tests {
         let scratch = Scratch::new().unwrap();
         let ids = seed(scratch.path()).unwrap();
         let backend = crate::live::Backend::open_scratch(scratch.path()).unwrap();
-        let (items, decisions) = backend.load_collection().unwrap();
+        let (everything, decisions) = backend.load_collection().unwrap();
+        // Activity is its own opt-in kinds, checked below.
+        let activity: Vec<_> = everything.iter().filter(|item| tod_core::collection::model::ACTIVITY_KINDS.contains(&item.kind)).cloned().collect();
+        let items: Vec<_> = everything.iter().filter(|item| !tod_core::collection::model::ACTIVITY_KINDS.contains(&item.kind)).cloned().collect();
         // The outline, the parent with its children, a grandchild and three specs.
         assert_eq!(items.len(), 9, "{:?}", items.iter().map(|i| (i.name.to_string(), i.kind)).collect::<Vec<_>>());
+        // What seeding did is in Activity: each node, obligation and tag write as an Edit
+        // (a direct edit: not reversible here), the phase changes as Events.
+        let edits = activity.iter().filter(|item| item.kind == "Edit").count();
+        assert!(edits >= 9, "the seeding's edits are Activity: {edits}");
+        assert!(activity.iter().any(|item| item.kind == "Event" && item.name.contains("proposed")), "a phase change is an Event");
+        assert!(activity.iter().all(|item| item.at > 0 || item.kind == "Session"), "an entry is dated");
+        let shipped = crate::saved::shipped_collections().collections.into_iter().find(|c| c.id == "activity").expect("an Activity collection ships");
+        let shown = tod_core::collection::model::rows(&everything, &shipped, &Default::default());
+        let times: Vec<i64> = shown.iter().filter_map(|row| row.item.as_ref().map(|item| item.at)).collect();
+        assert_eq!(times.len(), edits + activity.iter().filter(|item| item.kind == "Event").count());
+        assert!(times.windows(2).all(|pair| pair[0] >= pair[1]), "newest first");
+        let ordinary = tod_core::collection::model::rows(&everything, &crate::saved::shipped_collections().collections.into_iter().find(|c| c.id == "all-items").unwrap(), &Default::default());
+        assert!(ordinary.iter().all(|row| row.item.as_ref().is_none_or(|item| !tod_core::collection::model::ACTIVITY_KINDS.contains(&item.kind))), "All items stays free of Activity");
+        let one = activity.iter().find(|item| item.kind == "Edit").unwrap();
+        let detail = backend.improvement_detail(one.id.to_string());
+        let detail = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(detail).unwrap().unwrap();
+        assert!(detail.sections.iter().any(|s| s.heading == "Before and after"), "an Edit shows its before and after");
+        assert!(detail.actions.is_empty(), "a direct edit offers no Reverse here");
         let named = |name: &str| items.iter().find(|item| item.name.as_ref() == name).unwrap_or_else(|| panic!("{name} loads"));
         assert_eq!(named(PARENT).id.as_ref(), ids[PARENT]);
         assert_eq!(named(PARENT).kind, "Node");

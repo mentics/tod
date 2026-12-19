@@ -303,7 +303,8 @@ mod tests {
                 "patterns",
                 "applied-changes",
                 "analyses",
-                "metrics-and-alerts"
+                "metrics-and-alerts",
+                "activity"
             ]
         );
     }

@@ -167,6 +167,7 @@ mod tests {
             tags: Arc::from([]),
             cost: None,
             unpriced: 0,
+            at: 0,
             parent: None,
             detail: None,
         }

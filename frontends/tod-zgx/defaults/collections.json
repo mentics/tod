@@ -243,5 +243,32 @@
         }
       ]
     }
+  ,
+    {
+      "id": "activity",
+      "name": "Activity",
+      "chips": [
+        {
+          "Filter": {
+            "field": "Kind",
+            "operator": "Is",
+            "value": "Edit, Event"
+          }
+        },
+        {
+          "Show": [
+            "When",
+            "Tags",
+            "Phase"
+          ]
+        },
+        {
+          "Sort": {
+            "field": "When",
+            "descending": true
+          }
+        }
+      ]
+    }
   ]
 }

@@ -26,6 +26,9 @@ pub struct Item {
     pub unpriced: u32,
     pub parent: Option<Arc<str>>,
     pub detail: Option<Arc<str>>,
+    /// When it happened, in milliseconds since the epoch: an Activity entry's
+    /// time (`activity`). `0` for an item that has no time of its own.
+    pub at: i64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -60,7 +63,22 @@ pub enum Chip {
 pub enum SortField {
     Name,
     Cost,
+    /// When it happened (`Item::at`); undated items come last.
+    When,
 }
+
+/// `2026-12-18 14:03` (UTC) for a time in milliseconds; empty for none.
+pub fn when_text(at: i64) -> String {
+    if at <= 0 {
+        return String::new();
+    }
+    chrono::DateTime::from_timestamp_millis(at).map_or_else(String::new, |at| at.format("%Y-%m-%d %H:%M").to_string())
+}
+
+/// The kinds of the Activity entries (`activity`). They are opt-in: a
+/// collection lists them only when one of its Item type criteria names one,
+/// so the thousands of entries never crowd "All items" or a task query.
+pub const ACTIVITY_KINDS: [&str; 3] = ["Edit", "Event", "Session"];
 
 /// What a lifecycle phase is called wherever it is shown: a row's Phase
 /// column, the inspector, the lifecycle panel. The raw id (`pr_draft`) is
@@ -93,15 +111,17 @@ pub enum Column {
     Phase,
     Cost,
     Tags,
+    When,
 }
 
 impl Column {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Kind,
         Self::Status,
         Self::Phase,
         Self::Cost,
         Self::Tags,
+        Self::When,
     ];
     /// Type and status are icons in the row's icon area, never also columns
     /// (CON-VISUAL-02), so they are not shown unless a config asks.
@@ -115,6 +135,7 @@ impl Column {
             Self::Phase => 100.,
             Self::Cost => 65.,
             Self::Tags => 95.,
+            Self::When => 120.,
         }
     }
 
@@ -128,6 +149,7 @@ impl Column {
             Self::Phase => "lifecycle-phase",
             Self::Cost => "agent-cost",
             Self::Tags => "tags",
+            Self::When => "when",
         }
     }
 
@@ -138,6 +160,7 @@ impl Column {
             Self::Phase => Field::Phase.label(),
             Self::Cost => Field::Cost.label(),
             Self::Tags => "Tags",
+            Self::When => "When",
         }
     }
 
@@ -151,6 +174,7 @@ impl Column {
             Self::Phase => phase_label(&item.phase),
             Self::Cost => cost_text(item.cost, item.unpriced),
             Self::Tags => item.tags.join(", "),
+            Self::When => when_text(item.at),
         }
     }
 
@@ -296,10 +320,10 @@ impl Chip {
             ),
             Self::Sort { field, descending } => format!(
                 "Sort by {} {}",
-                if *field == SortField::Name {
-                    "Name"
-                } else {
-                    "Agent cost"
+                match field {
+                    SortField::Name => "Name",
+                    SortField::Cost => "Agent cost",
+                    SortField::When => "When",
                 },
                 if *descending {
                     "descending"
@@ -363,9 +387,9 @@ impl Chip {
             (Field::Tag, Operator::Is) => Some(Self::Tag(value.into())),
             (Field::Kind, Operator::Is) => Some(Self::Kind(value.into())),
             (Field::Text, Operator::Contains) => Some(Self::Text(value.into())),
-            (Field::Sort, _) => ["name", "agent cost"]
+            (Field::Sort, _) => ["name", "agent cost", "when"]
                 .into_iter()
-                .zip([SortField::Name, SortField::Cost])
+                .zip([SortField::Name, SortField::Cost, SortField::When])
                 .find_map(|(name, field)| {
                     let direction = normalized.strip_prefix(name)?.trim();
                     let descending = match direction {
@@ -636,8 +660,17 @@ pub fn rows(items: &[Item], config: &Config, collapsed: &BTreeSet<RowKey>) -> Ve
 pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTreeSet<RowKey>) -> Vec<Row> {
     let names: std::collections::HashMap<&str, &str> =
         items.iter().map(|item| (item.id.as_ref(), item.name.as_ref())).collect();
+    // Activity entries are listed only by a collection that names their type.
+    let names_activity = config.chips.iter().any(|chip| match chip {
+        Chip::Kind(kind) => ACTIVITY_KINDS.iter().any(|own| kind.split(", ").any(|one| own.eq_ignore_ascii_case(one.trim()))),
+        Chip::Filter { field: Field::Kind, operator: Operator::Is, value } => {
+            ACTIVITY_KINDS.iter().any(|own| value.split(", ").any(|one| own.eq_ignore_ascii_case(one.trim())))
+        }
+        _ => false,
+    });
     let matches = |item: &&Item| {
-        config.chips.iter().all(|chip| match chip {
+        (names_activity || !ACTIVITY_KINDS.contains(&item.kind))
+            && config.chips.iter().all(|chip| match chip {
             Chip::Tag(tag) => item.tags.iter().any(|name| name.eq_ignore_ascii_case(tag)),
             Chip::Kind(kind) => item.kind.eq_ignore_ascii_case(kind),
             Chip::Text(query) => matches_text(item, query),
@@ -697,6 +730,13 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
                     (None, Some(_)) => return std::cmp::Ordering::Greater,
                     (Some(_), None) => return std::cmp::Ordering::Less,
                     _ => by_name,
+                },
+                // Newest first is "descending"; an undated item is last either way.
+                SortField::When => match (a.at, b.at) {
+                    (0, 0) => by_name,
+                    (0, _) => return std::cmp::Ordering::Greater,
+                    (_, 0) => return std::cmp::Ordering::Less,
+                    (a, b) => a.cmp(&b),
                 },
             };
             (if descending { order.reverse() } else { order }).then(by_name)
@@ -909,6 +949,7 @@ mod tests {
             tags: Arc::from(["Design".to_string()]),
             cost: None,
             unpriced: 0,
+            at: 0,
             parent: None,
             detail: None,
         }
@@ -942,6 +983,45 @@ mod tests {
         // It survives storage as the saved collection's chips.
         let stored = serde_json::to_value(&gone).unwrap();
         assert_eq!(serde_json::from_value::<Config>(stored).unwrap(), gone);
+    }
+
+    fn dated(id: &str, kind: &'static str, at: i64) -> Item {
+        Item {
+            id: id.into(),
+            name: id.into(),
+            kind,
+            status: "Applied",
+            phase: "".into(),
+            tags: Arc::from(["User".to_string()]),
+            cost: None,
+            unpriced: 0,
+            at,
+            parent: None,
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn activity_is_listed_only_by_a_collection_that_names_its_type_and_sorts_newest_first() {
+        let items = [dated("old", "Edit", 1_000), dated("new", "Event", 3_000), dated("mid", "Edit", 2_000), dated("undated", "Edit", 0), dated("task", "Task", 0)];
+        let names = |config: &Config| rows(&items, config, &BTreeSet::new()).into_iter().map(|row| row.name).collect::<Vec<_>>();
+        let everything = Config { id: String::new(), name: String::new(), chips: Vec::new() };
+        assert_eq!(names(&everything), ["task"], "activity never crowds an ordinary collection");
+        let activity = Config {
+            id: String::new(),
+            name: String::new(),
+            chips: vec![
+                Chip::Filter { field: Field::Kind, operator: Operator::Is, value: "Edit, Event".into() },
+                Chip::Sort { field: SortField::When, descending: true },
+            ],
+        };
+        assert_eq!(names(&activity), ["new", "mid", "old", "undated"], "newest first, undated last");
+        let oldest = Config { chips: vec![Chip::Kind("Edit".into()), Chip::Sort { field: SortField::When, descending: false }], ..activity.clone() };
+        assert_eq!(names(&oldest), ["old", "mid", "undated"]);
+        let by_who = Config { chips: vec![Chip::Kind("Edit".into()), Chip::Tag("Agent".into())], ..activity };
+        assert!(names(&by_who).is_empty(), "who is a tag a chip filters on");
+        assert_eq!(Chip::from_parts(Field::Sort, Operator::By, "When descending"), Some(Chip::Sort { field: SortField::When, descending: true }));
+        assert_eq!(Column::When.value(&items[0]), "1970-01-01 00:00");
     }
 
     #[test]
@@ -985,6 +1065,7 @@ mod tests {
             tags: Arc::from([]),
             cost: None,
             unpriced: 0,
+            at: 0,
             parent: None,
             detail: None,
         };
@@ -1025,6 +1106,7 @@ mod tests {
             tags: tags.iter().map(|tag| tag.to_string()).collect::<Vec<_>>().into(),
             cost: None,
             unpriced: 0,
+            at: 0,
             parent: None,
             detail: None,
         }
