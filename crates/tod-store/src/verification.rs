@@ -99,7 +99,7 @@ pub fn parse_method(raw: &str) -> Result<&'static str> {
 pub struct ObligationVerdict {
     pub id: i64,
     /// The node being verified — not always the obligation's own node, since
-    /// an inherited constraint is verified against each node it binds.
+    /// a constraint a tag carries is verified against each node carrying the tag.
     pub node_id: Uuid,
     pub obligation_id: Uuid,
     pub conversation_id: Option<Uuid>,
@@ -302,8 +302,9 @@ impl<'a> VerdictRepo<'a> {
     ) -> Result<ObligationVerdict> {
         self.conn.execute(
             "INSERT INTO obligation_verdicts
-             (node_id, obligation_id, conversation_id, status, evidence, created_at, method, ran)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (node_id, obligation_id, conversation_id, status, evidence, created_at, method, ran, revision)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                     COALESCE((SELECT MAX(revision) FROM obligation_revisions WHERE obligation_id = ?2), 1))",
             params![
                 uuid_to_blob(node_id),
                 uuid_to_blob(obligation_id),
@@ -411,14 +412,16 @@ impl<'a> VerdictRepo<'a> {
 
     /// The obligations verification must rule on before `node_id` can leave
     /// `verifying` — its own requirements and constraints — each with its
-    /// current verdict. Inherited constraints may be given verdicts too, but
+    /// current verdict. Obligations a node's tags carry may be given verdicts too, but
     /// which of them apply is the agent's judgement, so none is demanded.
     pub fn standings(&self, node_id: Uuid) -> Result<Vec<ObligationStanding>> {
         let mut latest = self.latest_for_node(node_id)?;
         let mut phases = PlanStepRepo::new(self.conn).obligation_phases(node_id)?;
         let mut blocked = self.open_blocks(node_id)?;
-        Ok(ObligationRepo::new(self.conn)
-            .list_for_node(node_id)?
+        // The task's own obligations, then the product obligations it chose
+        // to implement (`crate::implements`): its gates count both.
+        let owed = crate::implements::owed_obligations(self.conn, node_id)?;
+        Ok(owed
             .into_iter()
             .map(|obligation| {
                 let by_steps = phases

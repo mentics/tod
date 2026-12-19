@@ -57,6 +57,12 @@ pub const CREATE_TABLES: &str = "
         effective_at INTEGER,
         created_at   INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS improvement_tasks (
+        task_id     BLOB PRIMARY KEY NOT NULL,
+        source      TEXT NOT NULL,
+        finding     TEXT NOT NULL,
+        created_at  INTEGER NOT NULL
+    );
 ";
 
 /// Where a lesson was captured, so it can be followed back to the words it
@@ -132,6 +138,40 @@ pub enum Op {
     DeleteMetric { id: String },
     /// Record when the version carrying a change took effect.
     TookEffect { metric: String, at: i64 },
+    /// The task made to act on a finding: `source` is the improvement item
+    /// (an analysis or a pattern) and `finding` its words, as they were.
+    LinkTask { task: Uuid, source: String, finding: String, at: i64 },
+}
+
+/// A task made from a finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskLink {
+    pub task: Uuid,
+    pub source: String,
+    pub finding: String,
+    pub created_at: i64,
+}
+
+/// The tasks made from findings of the improvement item `source`, oldest first.
+pub fn tasks_for(conn: &Connection, source: &str) -> Result<Vec<TaskLink>> {
+    let mut statement = conn.prepare(
+        "SELECT task_id, source, finding, created_at FROM improvement_tasks WHERE source = ?1 ORDER BY created_at, rowid",
+    )?;
+    let rows = statement.query_map([source], |row| {
+        Ok(TaskLink { task: blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?)?, source: row.get(1)?, finding: row.get(2)?, created_at: row.get(3)? })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The finding a task was made from, if it was made from one.
+pub fn task_origin(conn: &Connection, task: Uuid) -> Result<Option<TaskLink>> {
+    Ok(conn
+        .query_row(
+            "SELECT task_id, source, finding, created_at FROM improvement_tasks WHERE task_id = ?1",
+            [uuid_to_blob(task)],
+            |row| Ok(TaskLink { task: blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?)?, source: row.get(1)?, finding: row.get(2)?, created_at: row.get(3)? }),
+        )
+        .optional()?)
 }
 
 pub fn origin(conn: &Connection, lesson: Uuid) -> Result<Option<Origin>> {
@@ -302,6 +342,13 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
         Op::TookEffect { metric, at } => {
             let changed = conn.execute("UPDATE watched_metrics SET effective_at = ?2 WHERE id = ?1", params![metric, at])?;
             ensure!(changed == 1, "no metric {metric}");
+        }
+        Op::LinkTask { task, source, finding, at } => {
+            ensure!(!source.trim().is_empty() && !finding.trim().is_empty(), "a task link needs its source and the finding");
+            conn.execute(
+                "INSERT OR REPLACE INTO improvement_tasks (task_id, source, finding, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![uuid_to_blob(*task), source, finding, at],
+            )?;
         }
     }
     Ok(serde_json::json!({}))

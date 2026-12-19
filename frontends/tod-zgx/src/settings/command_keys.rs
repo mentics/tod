@@ -3,8 +3,11 @@
 //! The assignments are kept in `tod.db` (`tod_store::machine_settings`), taken
 //! in once from `zgx-command-keys.json` where a data root has that. A combination
 //! already used by another command, or the window's own, is refused and names its
-//! owner. Dispatching the key is the palette's part and is not built here
-//! (`settings.md` marks "from the palette" **Open**).
+//! owner. Any palette command can be given a key from the palette itself
+//! (Shift+Enter on it), and the window runs a command by its recorded key
+//! through the palette's own path (`App::run_command_key`). A command here
+//! is kept under its own id; one of the palette's with no entry in
+//! [`COMMANDS`] is kept under its palette id (`shell:layout:layout-span-left`).
 
 use crate::appearance::Shortcut;
 use super::model::Store;
@@ -42,6 +45,32 @@ pub const COMMANDS: &[Command] = &[
     Command { id: "edit-collection", name: "Edit collection", hint: "A palette command for the open collection.", group: "Palette commands" },
     Command { id: "shortcuts", name: "Keyboard shortcuts", hint: "A palette command.", group: "Palette commands" },
 ];
+
+/// Settings' ids that the palette knows by another id: the layout and view
+/// commands are the shell's (`shell:<menu>:<entry>`).
+const PALETTE_IDS: &[(&str, &str)] = &[
+    ("split-right", "shell:layout:layout-split-right"),
+    ("split-below", "shell:layout:layout-split-below"),
+    ("remove-slot", "shell:layout:layout-remove"),
+    ("new-view", "shell:views:new-view"),
+];
+
+/// The id a palette command's key is kept under.
+pub fn storage_id(palette_id: &str) -> String {
+    PALETTE_IDS.iter().find(|(_, p)| *p == palette_id).map_or(palette_id, |(s, _)| s).to_string()
+}
+
+/// The palette's id of the command a key is kept under.
+pub fn palette_id(storage_id: &str) -> String {
+    PALETTE_IDS.iter().find(|(s, _)| *s == storage_id).map_or(storage_id, |(_, p)| p).to_string()
+}
+
+/// A readable name for a stored id that Settings does not list.
+pub fn readable(id: &str) -> String {
+    let last = id.rsplit(':').next().unwrap_or(id).replace('-', " ");
+    let mut chars = last.chars();
+    chars.next().map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
+}
 
 /// What the window itself uses, which no command may take.
 const WINDOW: &[(&str, Shortcut)] = &[
@@ -129,7 +158,7 @@ impl CommandKeys {
             return Some("What a panel follows".to_string());
         }
         self.keys.iter().find(|(id, key)| **key == shortcut && id.as_str() != except).map(|(id, _)| {
-            COMMANDS.iter().find(|command| command.id == id).map_or(id.clone(), |command| command.name.to_string())
+            COMMANDS.iter().find(|command| command.id == id).map_or_else(|| readable(id), |command| command.name.to_string())
         })
     }
 
@@ -168,6 +197,20 @@ mod tests {
         keys.assign("split-right", split, follow).unwrap();
         keys.remove("split-right");
         keys.assign("split-below", split, follow).unwrap();
+    }
+
+    #[test]
+    fn a_palette_command_is_kept_under_settings_id_when_it_has_one() {
+        assert_eq!(storage_id("shell:layout:layout-split-right"), "split-right");
+        assert_eq!(palette_id("split-right"), "shell:layout:layout-split-right");
+        assert_eq!(storage_id("pin"), "pin");
+        assert_eq!(storage_id("shell:layout:layout-span-left"), "shell:layout:layout-span-left");
+        // A key on a command Settings does not list names it readably when it clashes.
+        let follow = Shortcut::follow();
+        let mut keys = CommandKeys::default();
+        let span = key('u', true, true, false);
+        keys.assign("shell:layout:layout-span-left", span, follow).unwrap();
+        assert!(keys.assign("pin", span, follow).unwrap_err().contains("Layout span left"));
     }
 
     #[test]

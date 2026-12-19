@@ -32,6 +32,7 @@ const COMMANDS: &[Command] = &[
         plural: Some("Pin tasks"),
         aliases: "bookmark",
         detail: "",
+        shortcut: "",
         target: Target::Many(Kind::Task),
     },
     Command {
@@ -40,6 +41,7 @@ const COMMANDS: &[Command] = &[
         plural: None,
         aliases: "suspend",
         detail: "",
+        shortcut: "",
         target: Target::One(Kind::Task),
     },
     Command {
@@ -48,6 +50,7 @@ const COMMANDS: &[Command] = &[
         plural: None,
         aliases: "continue",
         detail: "",
+        shortcut: "",
         target: Target::One(Kind::Task),
     },
     Command {
@@ -56,6 +59,7 @@ const COMMANDS: &[Command] = &[
         plural: None,
         aliases: "chat discuss open agent conversation",
         detail: "",
+        shortcut: "",
         target: Target::One(Kind::Task),
     },
     Command {
@@ -64,6 +68,7 @@ const COMMANDS: &[Command] = &[
         plural: None,
         aliases: "configure sort group nest",
         detail: "",
+        shortcut: "",
         target: Target::One(Kind::Collection),
     },
     Command {
@@ -72,6 +77,7 @@ const COMMANDS: &[Command] = &[
         plural: None,
         aliases: "create collection query list panel",
         detail: "",
+        shortcut: "",
         target: Target::Global,
     },
     Command {
@@ -80,6 +86,7 @@ const COMMANDS: &[Command] = &[
         plural: None,
         aliases: "choose switch saved collection panel",
         detail: "",
+        shortcut: "",
         target: Target::Global,
     },
     Command {
@@ -88,6 +95,7 @@ const COMMANDS: &[Command] = &[
         plural: None,
         aliases: "manual list marked items packet",
         detail: "",
+        shortcut: "",
         target: Target::Global,
     },
     Command {
@@ -96,9 +104,15 @@ const COMMANDS: &[Command] = &[
         plural: None,
         aliases: "hotkeys help key bindings",
         detail: "",
+        shortcut: "",
         target: Target::Global,
     },
 ];
+
+/// The ids of the commands the workspace defines.
+pub fn command_ids() -> impl Iterator<Item = &'static str> {
+    COMMANDS.iter().map(|command| command.id)
+}
 
 impl Workspace {
     /// A workspace with no data root: the palette's commands, and no records.
@@ -246,6 +260,7 @@ impl Workspace {
         extra: Vec<Item>,
         more_commands: Vec<Command>,
         context: Option<Context>,
+        shortcuts: &BTreeMap<&'static str, &'static str>,
     ) -> Palette {
         let focused = self.record(&self.cursor).map(|record| &record.item);
         let context = context.unwrap_or_else(|| Context {
@@ -261,7 +276,17 @@ impl Workspace {
                 .map(|record| record.item.clone())
                 .chain(extra)
                 .collect(),
-            self.commands.iter().cloned().chain(more_commands).collect(),
+            self.commands
+                .iter()
+                .cloned()
+                .map(|mut command| {
+                    if let Some(shortcut) = shortcuts.get(command.id) {
+                        command.shortcut = shortcut;
+                    }
+                    command
+                })
+                .chain(more_commands)
+                .collect(),
             context,
             self.frequency.clone(),
             actions,

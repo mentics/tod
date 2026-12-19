@@ -267,6 +267,32 @@ pub enum Op {
     HoldItem { tag: String, node: Uuid, at: i64 },
 }
 
+/// What undo calls a user's change.
+pub fn describe_op(op: &Op) -> String {
+    match op {
+        Op::DefineType { name, .. } => format!("Defined the relationship {name}"),
+        Op::EditType { .. } => "Edited a relationship type".into(),
+        Op::DeleteType { .. } => "Deleted a relationship type".into(),
+        Op::Link { to, .. } => if to.len() == 1 { "Linked an item".into() } else { format!("Linked {} items", to.len()) },
+        Op::Unlink { .. } => "Removed a link".into(),
+        Op::PutTagEffect { tag, .. } | Op::CarryObligation { tag, .. } => format!("Changed what the tag {tag} carries"),
+        Op::DeleteTagEffect { .. } => "Removed what a tag carries".into(),
+        Op::DescribeTag { tag, .. } => format!("Described the tag {tag}"),
+        Op::HoldItem { tag, .. } => format!("Made the tag {tag} hold an item"),
+    }
+}
+
+/// What a change is about, for undo to go there: the item it links from, the
+/// tag, or the id of the type or link.
+pub fn op_subject(op: &Op) -> String {
+    match op {
+        Op::Link { from, .. } => from.to_string(),
+        Op::Unlink { id } | Op::DeleteType { id } | Op::DeleteTagEffect { id } | Op::EditType { id, .. } => id.to_string(),
+        Op::DefineType { id, .. } => id.to_string(),
+        Op::PutTagEffect { tag, .. } | Op::CarryObligation { tag, .. } | Op::DescribeTag { tag, .. } | Op::HoldItem { tag, .. } => tag.clone(),
+    }
+}
+
 fn default_effect() -> Effect {
     Effect::None
 }

@@ -140,8 +140,8 @@ pub const EXTRA_CONTENT_DETAILS: &str = "details";
 
 /// `node_extra_content.content_type` value for the Spec node's generated
 /// summary, written by an agent from the node's details and obligations. It is
-/// the one thing about an ancestor (besides its constraints) that descendants
-/// inherit. Changing the details or obligations marks it stale
+/// a summary a tag may be defined to hold; it reaches no node through the
+/// outline's shape (a task receives only what its own tags carry). Changing the details or obligations marks it stale
 /// (`node_extra_content.stale`); the state docs regenerate it on entering
 /// `design` and `planning`.
 pub const EXTRA_CONTENT_SUMMARY: &str = "summary";

@@ -260,7 +260,7 @@ pub fn standings(fleet: &FleetStore, node_id: Uuid) -> Vec<ObligationStanding> {
     or_report(node_id, "the verdicts", fleet.read(|conn| VerdictRepo::new(conn).standings(node_id)))
 }
 
-/// Every current verdict on the node, own obligations and inherited alike, in
+/// Every current verdict on the node, own obligations and tag-carried alike, in
 /// the order they were recorded.
 pub fn current_verdicts(fleet: &FleetStore, node_id: Uuid) -> Vec<ObligationVerdict> {
     let mut verdicts: Vec<ObligationVerdict> = or_report(

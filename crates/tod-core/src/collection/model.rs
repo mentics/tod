@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::links::Links;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -29,6 +29,33 @@ pub struct Item {
     /// When it happened, in milliseconds since the epoch: an Activity entry's
     /// time (`activity`). `0` for an item that has no time of its own.
     pub at: i64,
+    /// What an agent session item (`sessions`) knows beyond the common fields.
+    pub session: Option<Arc<Session>>,
+}
+
+/// The fields only a running agent session has (`collection::sessions`): its
+/// model and the task it works on. Its start is the item's `at`, its cost the
+/// item's `cost`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Session {
+    pub model: String,
+    /// The task's id and name; the id opens it.
+    pub task: Arc<str>,
+    pub task_name: String,
+}
+
+/// `12m`, `1h 05m`, `3d 2h`: how long something has run, from `since` to `now` (ms).
+pub fn running_text(since: i64, now: i64) -> String {
+    if since <= 0 || now < since {
+        return String::new();
+    }
+    let minutes = (now - since) / 60_000;
+    match minutes {
+        0 => "under 1m".into(),
+        1..=59 => format!("{minutes}m"),
+        60..=1439 => format!("{}h {:02}m", minutes / 60, minutes % 60),
+        _ => format!("{}d {}h", minutes / 1440, (minutes % 1440) / 60),
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -47,6 +74,10 @@ pub enum Chip {
         descending: bool,
     },
     Group(GroupField),
+    /// Nest by a relationship other than outline position: an item sits under
+    /// the item it is that relationship to (`Blocked by`, `Exercises`, any
+    /// type's name or reverse label). `Nest` is the same for `Part of`.
+    NestBy(String),
     /// The order of the groups the `Group` chip makes, by name: those listed
     /// come first, in this order, then the rest alphabetically. Without it
     /// every group is alphabetical. Data only: the strip shows and removes it.
@@ -78,7 +109,7 @@ pub fn when_text(at: i64) -> String {
 /// The kinds of the Activity entries (`activity`). They are opt-in: a
 /// collection lists them only when one of its Item type criteria names one,
 /// so the thousands of entries never crowd "All items" or a task query.
-pub const ACTIVITY_KINDS: [&str; 3] = ["Edit", "Event", "Session"];
+pub const ACTIVITY_KINDS: [&str; 5] = ["Edit", "Event", "Session", "Setting", "Agent session"];
 
 /// What a lifecycle phase is called wherever it is shown: a row's Phase
 /// column, the inspector, the lifecycle panel. The raw id (`pr_draft`) is
@@ -102,7 +133,11 @@ pub fn phase_label(id: &str) -> String {
 pub enum GroupField {
     Kind,
     Status,
+    Phase,
 }
+
+/// The heading of the items that have no value for the grouped field.
+pub const NO_VALUE: &str = "No value";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum Column {
@@ -112,16 +147,25 @@ pub enum Column {
     Cost,
     Tags,
     When,
+    /// An agent session's model.
+    Model,
+    /// How long an agent session has been running.
+    Running,
+    /// The task an agent session works on.
+    Task,
 }
 
 impl Column {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::Kind,
         Self::Status,
         Self::Phase,
         Self::Cost,
         Self::Tags,
         Self::When,
+        Self::Model,
+        Self::Running,
+        Self::Task,
     ];
     /// Type and status are icons in the row's icon area, never also columns
     /// (CON-VISUAL-02), so they are not shown unless a config asks.
@@ -136,6 +180,9 @@ impl Column {
             Self::Cost => 65.,
             Self::Tags => 95.,
             Self::When => 120.,
+            Self::Model => 130.,
+            Self::Running => 90.,
+            Self::Task => 220.,
         }
     }
 
@@ -150,6 +197,9 @@ impl Column {
             Self::Cost => "agent-cost",
             Self::Tags => "tags",
             Self::When => "when",
+            Self::Model => "model",
+            Self::Running => "running-time",
+            Self::Task => "task",
         }
     }
 
@@ -161,6 +211,9 @@ impl Column {
             Self::Cost => Field::Cost.label(),
             Self::Tags => "Tags",
             Self::When => "When",
+            Self::Model => "Model",
+            Self::Running => "Running",
+            Self::Task => "Task",
         }
     }
 
@@ -175,6 +228,12 @@ impl Column {
             Self::Cost => cost_text(item.cost, item.unpriced),
             Self::Tags => item.tags.join(", "),
             Self::When => when_text(item.at),
+            Self::Model => item.session.as_ref().map(|s| s.model.clone()).unwrap_or_default(),
+            Self::Running => match &item.session {
+                Some(_) => running_text(item.at, now_ms()),
+                None => String::new(),
+            },
+            Self::Task => item.session.as_ref().map(|s| s.task_name.clone()).unwrap_or_default(),
         }
     }
 
@@ -333,6 +392,8 @@ impl Chip {
             ),
             Self::Group(GroupField::Kind) => "Group by Item type".to_owned(),
             Self::Group(GroupField::Status) => "Group by Status".to_owned(),
+            Self::Group(GroupField::Phase) => "Group by Lifecycle phase".to_owned(),
+            Self::NestBy(label) => format!("Nest by {label}"),
             Self::GroupOrder(names) => format!("Group order {}", names.join(", ")),
             Self::Nest => "Nest by Part of".to_owned(),
             Self::Members(ids) => format!("Manual list of {} item{}", ids.len(), if ids.len() == 1 { "" } else { "s" }),
@@ -351,7 +412,7 @@ impl Chip {
             Self::Sort { .. } => "Sort by ".len(),
             Self::Group(_) => "Group by ".len(),
             Self::GroupOrder(_) => "Group order ".len(),
-            Self::Nest => "Nest by ".len(),
+            Self::Nest | Self::NestBy(_) => "Nest by ".len(),
             Self::Members(_) => "Manual list of ".len(),
         }
     }
@@ -368,7 +429,7 @@ impl Chip {
             Self::Sort { .. } => 2,
             Self::Group(_) => 3,
             Self::GroupOrder(_) => 3,
-            Self::Nest => 4,
+            Self::Nest | Self::NestBy(_) => 4,
             _ => 0,
         }
     }
@@ -402,9 +463,11 @@ impl Chip {
             (Field::Group, _) => match normalized.as_str() {
                 "item type" | "type" => Some(Self::Group(GroupField::Kind)),
                 "status" => Some(Self::Group(GroupField::Status)),
+                "lifecycle phase" | "phase" => Some(Self::Group(GroupField::Phase)),
                 _ => None,
             },
-            (Field::Nest, _) => (normalized == "part of").then_some(Self::Nest),
+            (Field::Nest, _) if normalized == "part of" => Some(Self::Nest),
+            (Field::Nest, _) => Some(Self::NestBy(value.split_whitespace().collect::<Vec<_>>().join(" "))),
             (Field::Cost, _) if value.parse::<u32>().is_err() => None,
             _ => Some(Self::Filter {
                 field,
@@ -694,19 +757,26 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
     // A manual list is in the user's order unless a Sort chip says otherwise.
     let manual = if sorted.is_none() { config.members() } else { None };
     let (sort_field, descending) = sorted.unwrap_or((SortField::Name, false));
-    let nest = config.chips.contains(&Chip::Nest);
-    let mut buckets = BTreeMap::<&str, Vec<&Item>>::new();
+    let nesting = config.chips.iter().find_map(|chip| match chip {
+        Chip::Nest => Some(None),
+        Chip::NestBy(label) => Some(Some(label.as_str())),
+        _ => None,
+    });
+    let nest = nesting.is_some();
+    let mut buckets = BTreeMap::<String, Vec<&Item>>::new();
     for item in items.iter().filter(matches) {
         let group = match group_field {
-            Some(GroupField::Kind) => item.kind,
-            Some(GroupField::Status) => item.status,
-            None => "",
+            Some(GroupField::Kind) => item.kind.to_string(),
+            Some(GroupField::Status) => item.status.to_string(),
+            Some(GroupField::Phase) => if item.phase.is_empty() { String::new() } else { phase_label(&item.phase) },
+            None => String::new(),
         };
+        let group = if group_field.is_some() && group.is_empty() { NO_VALUE.to_string() } else { group };
         buckets.entry(group).or_default().push(item);
     }
 
     // Alphabetical, unless a `GroupOrder` chip names some groups first.
-    let mut buckets: Vec<(&str, Vec<&Item>)> = buckets.into_iter().collect();
+    let mut buckets: Vec<(String, Vec<&Item>)> = buckets.into_iter().collect();
     if let Some(order) = config.chips.iter().find_map(|chip| match chip {
         Chip::GroupOrder(names) => Some(names),
         _ => None,
@@ -742,11 +812,11 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
             (if descending { order.reverse() } else { order }).then(by_name)
         });
         if group_field.is_some() {
-            let key = RowKey::Group(group.to_owned());
+            let key = RowKey::Group(group.clone());
             let open = !collapsed.contains(&key);
             output.push(Row {
                 key,
-                name: group.to_owned(),
+                name: group.clone(),
                 count: Some(members.len()),
                 item: None,
                 depth: 0,
@@ -758,19 +828,21 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
             }
         }
         let mut visited = BTreeSet::new();
+        // The item each one sits under: the outline parent, or the first item
+        // (in the group's order) it is the chosen relationship to. A parent
+        // outside the group is no parent here, so the child is at the group's
+        // top level; a cycle is entered at its first member and stopped by
+        // `visited` before a row repeats in its own ancestry.
+        let parents = if nest { parents_in(&members, links, nesting.flatten()) } else { HashMap::new() };
         for item in members
             .iter()
-            .filter(|item| {
-                !nest
-                    || !members
-                        .iter()
-                        .any(|parent| item.parent.as_ref() == Some(&parent.id))
-            })
+            .filter(|item| !parents.contains_key(&item.id))
             .chain(&members)
         {
             append_row(
                 *item,
-                if nest { &members } else { &[] },
+                &members,
+                &parents,
                 0,
                 true,
                 collapsed,
@@ -822,9 +894,33 @@ fn qualify_same_names(rows: &mut [Row], names: &std::collections::HashMap<&str, 
     }
 }
 
+/// Who sits under whom among `members`: `child id -> parent id`, only for a
+/// parent that is itself a member. `by` is a relationship label (read from the
+/// child's end), `None` the outline's `Part of`.
+fn parents_in(members: &[&Item], links: &Links, by: Option<&str>) -> HashMap<Arc<str>, Arc<str>> {
+    let ids: BTreeSet<&str> = members.iter().map(|item| item.id.as_ref()).collect();
+    let mut out = HashMap::new();
+    for item in members {
+        let parent = match by {
+            None => item.parent.clone(),
+            Some(label) => links
+                .edges(&item.id)
+                .iter()
+                .filter(|edge| edge.label.eq_ignore_ascii_case(label))
+                .map(|edge| edge.other.clone())
+                .find(|other| ids.contains(other.as_ref()) && other.as_ref() != item.id.as_ref()),
+        };
+        if let Some(parent) = parent.filter(|parent| ids.contains(parent.as_ref())) {
+            out.insert(item.id.clone(), parent);
+        }
+    }
+    out
+}
+
 fn append_row(
     item: &Item,
     members: &[&Item],
+    parents: &HashMap<Arc<str>, Arc<str>>,
     depth: usize,
     visible: bool,
     collapsed: &BTreeSet<RowKey>,
@@ -837,7 +933,7 @@ fn append_row(
     let key = RowKey::item(item.id.clone());
     let descendants: Vec<_> = members
         .iter()
-        .filter(|child| child.parent.as_ref() == Some(&item.id))
+        .filter(|child| parents.get(&child.id) == Some(&item.id))
         .collect();
     let expanded = visible && !collapsed.contains(&key);
     if visible {
@@ -855,6 +951,7 @@ fn append_row(
         append_row(
             *child,
             members,
+            parents,
             depth + 1,
             expanded,
             collapsed,
@@ -949,6 +1046,7 @@ mod tests {
             tags: Arc::from(["Design".to_string()]),
             cost: None,
             unpriced: 0,
+            session: None,
             at: 0,
             parent: None,
             detail: None,
@@ -995,6 +1093,7 @@ mod tests {
             tags: Arc::from(["User".to_string()]),
             cost: None,
             unpriced: 0,
+            session: None,
             at,
             parent: None,
             detail: None,
@@ -1065,6 +1164,7 @@ mod tests {
             tags: Arc::from([]),
             cost: None,
             unpriced: 0,
+            session: None,
             at: 0,
             parent: None,
             detail: None,
@@ -1106,6 +1206,7 @@ mod tests {
             tags: tags.iter().map(|tag| tag.to_string()).collect::<Vec<_>>().into(),
             cost: None,
             unpriced: 0,
+            session: None,
             at: 0,
             parent: None,
             detail: None,
@@ -1132,6 +1233,10 @@ mod tests {
 
 /// An item's cost cell: whole dollars, `$4 + 37 unpriced` when some turns have
 /// no known price, `37 unpriced turns` when all do, blank when nothing was recorded.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 pub fn cost_text(cost: Option<u32>, unpriced: u32) -> String {
     match (cost, unpriced) {
         (None, 0) => String::new(),

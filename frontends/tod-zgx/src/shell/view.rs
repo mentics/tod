@@ -44,6 +44,9 @@ pub enum Menu {
     Unsaved,
     /// What tod told the user about (REQ-NOTIFY-01), from the status bar.
     Notices,
+    /// An undo or redo met a change made since: Keep theirs, Take mine, or
+    /// both (REQ-UNDO-01, "ask per conflict").
+    UndoConflict,
 }
 
 /// One notice in the Notices list: who it is about, what is wanted, and
@@ -72,6 +75,45 @@ pub struct NoticesHook {
 
 pub use super::layout::DataStep;
 use super::layout::Next;
+pub use tod_store::fleet::command_log::{Conflict, Resolution};
+
+/// What an undo or redo of a data change came to.
+#[derive(Clone, Debug)]
+pub enum StepResult {
+    /// Done: the label of what was undone or redone.
+    Done(String),
+    /// A change made since stands in the way; nothing was changed.
+    Conflict(Conflict),
+}
+
+/// The question an undo or redo asked, while the prompt is open.
+#[derive(Clone)]
+struct ConflictPrompt {
+    step: DataStep,
+    back: bool,
+    conflict: Conflict,
+}
+
+/// How long ago `at` (ms since the epoch) was, in a few words.
+fn ago(at: i64) -> String {
+    let seconds = ((super::layout::now_ms() - at) / 1000).max(0);
+    match seconds {
+        0..=59 => "just now".to_string(),
+        60..=3599 => format!("{} min ago", seconds / 60),
+        3600..=86_399 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} days ago", seconds / 86_400),
+    }
+}
+
+/// The wording of a choice in the conflict prompt.
+fn resolution_label(resolution: Resolution, back: bool) -> String {
+    let (verb, both) = if back { ("Undo", "Undo both") } else { ("Redo", "Redo both") };
+    match resolution {
+        Resolution::KeepTheirs => format!("Keep theirs — skip this {}", verb.to_lowercase()),
+        Resolution::TakeMine => format!("Take mine — {} anyway, overwriting", verb.to_lowercase()),
+        Resolution::Both => both.to_string(),
+    }
+}
 
 /// The store's undo and redo stacks, which ⌘Z and ⌘⇧Z interleave with the
 /// window's own steps by time (REQ-UNDO-01).
@@ -80,8 +122,9 @@ pub struct DataHistory {
     /// The stacks as this window last heard of them: the undo stack oldest
     /// first, then the redo stack oldest undo first. In memory: no storage.
     pub steps: Rc<dyn Fn() -> Vec<DataStep>>,
-    /// Undo (`true`) or redo the step with this id, off the UI thread: its label.
-    pub run: Rc<dyn Fn(String, bool) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>>>>>,
+    /// Undo (`true`) or redo the step with this id, off the UI thread, settling
+    /// a conflict with the given resolution when there is one.
+    pub run: Rc<dyn Fn(String, bool, Option<Resolution>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<StepResult, String>>>>>,
 }
 
 /// A command the shell offers the palette: its id (`run_palette_command`),
@@ -103,6 +146,14 @@ pub struct PaletteOffer {
     pub pages: Vec<(&'static str, &'static str)>,
 }
 
+/// What a status-bar count opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CountTarget {
+    Panel(Panel),
+    /// A collection that is not saved on this data root: shown `<unsaved>`.
+    Chips(Vec<tod_core::collection::model::Chip>),
+}
+
 /// What the shell asks the collection panels, for the collection commands and
 /// for the question before an `<unsaved>` collection is closed.
 #[derive(Clone)]
@@ -117,6 +168,8 @@ pub struct CollectionOps {
     pub new_collection: Rc<dyn Fn(SlotId)>,
     pub open_collection: Rc<dyn Fn(SlotId, &str)>,
     pub from_selection: Rc<dyn Fn(SlotId)>,
+    /// Show a new `<unsaved>` collection with these chips in `slot`.
+    pub open_unsaved: Rc<dyn Fn(SlotId, Vec<tod_core::collection::model::Chip>)>,
     /// The collection panel commands act on when the focus is elsewhere.
     pub active: Rc<dyn Fn() -> Option<SlotId>>,
 }
@@ -197,6 +250,8 @@ pub struct Shell {
     titles: Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Rc<dyn Fn(SlotId) -> View>>>>,
     /// Settings' pages, its own and those other parts of the app own.
     pub(super) pages: Rc<std::cell::RefCell<Vec<super::settings::Page>>>,
+    /// Every setting a search can show as its own control (`SearchEntry`).
+    pub(super) search_entries: Rc<std::cell::RefCell<Vec<super::settings::SearchEntry>>>,
     /// The Settings page shown, the page list's search, and where its keys go.
     pub(super) settings_page: Signal<&'static str>,
     pub(super) settings_query: Signal<String>,
@@ -207,9 +262,12 @@ pub struct Shell {
     pub(super) settings_in_page: Signal<bool>,
     /// Gets each key first while set: Settings' shortcut recorder (true when it took the key).
     key_hook: Rc<std::cell::RefCell<Option<Rc<dyn Fn(&Key, Modifiers) -> bool>>>>,
+    /// Told the palette id of every menu command run, from a menu, a key or
+    /// the palette, so the palette can rank commands by how often they are used.
+    command_used: Rc<std::cell::RefCell<Option<Rc<dyn Fn(&str)>>>>,
     pub(super) settings_list_node: Rc<std::cell::RefCell<Option<zgx::compose::NodeHandle>>>,
     /// The status bar's counts, each with the panel it opens. Read reactively.
-    status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, Panel)>>>>>,
+    status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, CountTarget)>>>>>,
     /// The notices the status bar counts and lists.
     notices: Rc<std::cell::RefCell<Option<NoticesHook>>>,
     /// The saved collections a source can be, as (id, name).
@@ -231,6 +289,8 @@ pub struct Shell {
     /// The data changes ⌘Z also undoes, and the one being undone or redone now.
     data: Rc<std::cell::RefCell<Option<DataHistory>>>,
     data_busy: Rc<std::cell::RefCell<Option<String>>>,
+    /// The conflict the prompt is asking about.
+    undo_conflict: Rc<std::cell::RefCell<Option<ConflictPrompt>>>,
 }
 
 /// The width a slot needs before its title bar shows the panel it follows.
@@ -259,6 +319,7 @@ impl Shell {
             collection_ops: Default::default(),
             guard: Default::default(),
             pages: Default::default(),
+            search_entries: Default::default(),
             titles: Default::default(),
             settings_page: cx.ui.signal("Appearance"),
             settings_query: cx.ui.signal(String::new()),
@@ -267,7 +328,9 @@ impl Shell {
             settings_finding: cx.ui.signal(false),
             settings_in_page: cx.ui.signal(false),
             key_hook: Default::default(),
+            command_used: Default::default(),
             data: Default::default(),
+            undo_conflict: Default::default(),
             data_busy: Default::default(),
             settings_list_node: Default::default(),
             status: Default::default(),
@@ -498,6 +561,50 @@ impl Shell {
                 });
             }
         }
+    }
+
+    /// What a status-bar count opens (REQ-STATUS-01). A panel the view already
+    /// shows is focused. Otherwise the panel opens in another slot (the next
+    /// empty one, else a new one to the right) and the slot that had focus is
+    /// left as it was: one undo step. A collection that is not saved opens
+    /// `<unsaved>`, as Create from selection does.
+    pub fn open_count(&self, target: &CountTarget) {
+        match target {
+            CountTarget::Panel(panel) => self.open_panel_beside(panel),
+            CountTarget::Chips(chips) => {
+                let ops = self.collection_ops.borrow().clone();
+                let Some(ops) = ops else {
+                    self.state.update(|s| s.error = "This window has no collections to open.".into());
+                    return;
+                };
+                let Some(slot) = self.slot_beside(self.layout().focus()) else { return };
+                (ops.open_unsaved)(slot, chips.clone());
+            }
+        }
+    }
+
+    /// Focus `panel` where it is shown, else open it beside the focused slot.
+    pub fn open_panel_beside(&self, panel: &Panel) {
+        let layout = self.layout();
+        if let Some(slot) = slot_of(&layout, panel) {
+            self.focus(slot);
+            return;
+        }
+        let panel = panel.clone();
+        self.change(move |layout| {
+            let source = layout.focus();
+            let order: Vec<SlotId> = layout.slots().collect();
+            let start = order.iter().position(|slot| *slot == source).unwrap_or(0);
+            let empty = (1..=order.len())
+                .map(|step| order[(start + step) % order.len()])
+                .find(|slot| *slot != source && layout.panel(*slot).is_none());
+            let slot = match empty {
+                Some(slot) => slot,
+                None => layout.split(Axis::Horizontal),
+            };
+            layout.set_focus(slot);
+            layout.set_panel(slot, Some(panel))
+        });
     }
 
     /// Enter on the item selected in `slot`: focus the inspector that shows it,
@@ -770,28 +877,150 @@ impl Shell {
     }
 
     /// Undo or redo a data change off the UI thread, one at a time; the
-    /// result is a toast, a failure the window's error.
+    /// result is a toast and the window going to where it happened, a conflict
+    /// the prompt, a failure the window's error.
     fn data_step(&self, step: DataStep, back: bool) {
+        self.run_data_step(step, back, None);
+    }
+
+    fn run_data_step(&self, step: DataStep, back: bool, resolution: Option<Resolution>) {
         if let Some(running) = self.data_busy.borrow().clone() {
             self.toast(format!("Still working on: {running}"));
             return;
         }
         let Some(data) = self.data.borrow().clone() else { return };
         *self.data_busy.borrow_mut() = Some(step.label.clone());
-        let job = (data.run)(step.id.clone(), back);
+        let job = (data.run)(step.id.clone(), back, resolution);
         let shell = self.clone();
         self.tasks.spawn(async move {
             let result = job.await;
             *shell.data_busy.borrow_mut() = None;
             match result {
-                Ok(label) => shell.toast(format!("{}: {label}", if back { "Undid" } else { "Redid" })),
+                Ok(StepResult::Done(label)) => {
+                    shell.close_conflict();
+                    shell.toast(format!("{}: {label}", if back { "Undid" } else { "Redid" }));
+                    shell.go_to(step.target.as_ref());
+                }
+                Ok(StepResult::Conflict(conflict)) => shell.show_conflict(step, back, conflict),
                 Err(error) => {
+                    shell.close_conflict();
                     shell.state.update(|state| {
                         state.error = format!("Could not {} \"{}\". {error}", if back { "undo" } else { "redo" }, step.label);
                     });
                 }
             }
         });
+    }
+
+    /// Ask what to do about a change made since: the in-window prompt, in
+    /// front of everything, keyboard operable.
+    pub fn show_conflict(&self, step: DataStep, back: bool, conflict: Conflict) {
+        *self.undo_conflict.borrow_mut() = Some(ConflictPrompt { step, back, conflict });
+        self.state.update(|state| {
+            state.menu = Some(Menu::UndoConflict);
+            state.menu_index = 0;
+        });
+    }
+
+    /// Go to where a data change happened (REQ-UNDO-01): the item's inspector,
+    /// the settings page, the notices.
+    fn go_to(&self, target: Option<&(String, String)>) {
+        let Some((kind, id)) = target else { return };
+        match kind.as_str() {
+            "node" | "link" if !id.is_empty() => self.show_item(id.clone()),
+            "setting" => {
+                self.open_settings_page(id);
+            }
+            "location" => {
+                self.open_settings_page("Locations");
+            }
+            "notices" => self.open_menu(Menu::Notices),
+            _ => {}
+        }
+    }
+
+    /// For the smoke test, which has no executor to finish the step.
+    pub fn close_conflict_for_smoke(&self) {
+        *self.data_busy.borrow_mut() = None;
+        self.close_conflict();
+    }
+
+    fn close_conflict(&self) {
+        let open = self.undo_conflict.borrow_mut().take().is_some();
+        if open && self.state.with_untracked(|state| state.menu == Some(Menu::UndoConflict)) {
+            self.close_menu();
+        }
+    }
+
+    /// Choice `index` of the conflict prompt: one of its resolutions, or (the
+    /// last) Cancel, which leaves everything as it is.
+    fn conflict_choice(&self, index: usize) {
+        let Some(prompt) = self.undo_conflict.borrow().clone() else { return };
+        match prompt.conflict.choices.get(index).copied() {
+            Some(resolution) => self.run_data_step(prompt.step, prompt.back, Some(resolution)),
+            None => self.close_conflict(),
+        }
+    }
+
+    /// The question an undo or redo asks when something changed since: who,
+    /// when, what it was and what it is, and the choices.
+    fn conflict_dialog(&self) -> View {
+        let t = theme::theme();
+        let Some(prompt) = self.undo_conflict.borrow().clone() else { return div() };
+        let index = self.state.with_untracked(|s| s.menu_index);
+        let verb = if prompt.back { "undo" } else { "redo" };
+        let c = &prompt.conflict;
+        let mut list = column()
+            .id("undo-conflict")
+            .w(460.)
+            .p(12.)
+            .gap(6.)
+            .child(text("Something changed since").id("undo-conflict-title").text_size(theme::TEXT_MD).font_weight(600))
+            .child(
+                text(format!("To {verb} \"{}\": {}", c.label, c.reason))
+                    .id("undo-conflict-detail")
+                    .text_size(theme::TEXT_SM)
+                    .text_wrap(true)
+                    .text_color(rgba(t.text_secondary)),
+            );
+        for (i, change) in c.since.iter().enumerate() {
+            list = list.child(
+                text(format!("{} · {} · {}", change.who, ago(change.at), change.label))
+                    .id(format!("undo-conflict-since-{i}"))
+                    .text_size(theme::TEXT_SM)
+                    .text_wrap(true),
+            );
+        }
+        list = list
+            .child(
+                text(format!("Before: {}", c.before)).id("undo-conflict-before").text_size(theme::TEXT_XS).text_wrap(true).text_color(rgba(t.text_tertiary)),
+            )
+            .child(
+                text(format!("Now: {}", c.after)).id("undo-conflict-after").text_size(theme::TEXT_XS).text_wrap(true).text_color(rgba(t.text_tertiary)),
+            )
+            .child(text("↑ ↓ or 1–3 choose · Enter · Esc keeps everything as it is").px(2.).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary)));
+        let labels: Vec<String> = c.choices.iter().map(|r| resolution_label(*r, prompt.back)).chain(std::iter::once("Cancel".to_string())).collect();
+        for (i, label) in labels.into_iter().enumerate() {
+            let shell = self.clone();
+            let mut item = menu_item(format!("{}  {}", label, i + 1))
+                .id(format!("undo-conflict-choice-{i}"))
+                .accessible_label(label)
+                .on_click(move || shell.conflict_choice(i));
+            if i == index {
+                item = item.bg(rgba(t.hover));
+            }
+            list = list.child(item);
+        }
+        column()
+            .absolute()
+            .top(0.)
+            .left(0.)
+            .right(0.)
+            .bottom(0.)
+            .items_center()
+            .justify_center()
+            .bg(rgba(t.backdrop))
+            .child(column().relative().rounded(theme::RADIUS_LG).border(1.).border_color(rgba(t.border_strong)).bg(rgba(t.menu)).child(list))
     }
 
     /// An undo or redo that removes or replaces a panel holding an `<unsaved>`
@@ -842,7 +1071,7 @@ impl Shell {
 
     pub fn open_menu(&self, menu: Menu) {
         // The question about an unsaved collection is answered first.
-        if self.state.with_untracked(|state| state.menu == Some(Menu::Unsaved)) {
+        if self.state.with_untracked(|state| matches!(state.menu, Some(Menu::Unsaved | Menu::UndoConflict))) {
             return;
         }
         if menu == Menu::Follow {
@@ -947,8 +1176,42 @@ impl Shell {
         }
     }
 
-    /// The entries of the Views, Layout and Set Panel menus, in order.
+    /// Be told each menu command that runs (its palette id).
+    pub fn set_command_used(&self, hook: Rc<dyn Fn(&str)>) {
+        *self.command_used.borrow_mut() = Some(hook);
+    }
+
+    /// Whether Settings is waiting for a key to record, so no command should run on one.
+    pub fn is_recording_keys(&self) -> bool {
+        self.key_hook.borrow().is_some() || self.state.with_untracked(|state| state.recording.is_some())
+    }
+
+    /// The entries of the Views, Layout and Set Panel menus, in order. Running
+    /// one counts as a use of that palette command, however it was reached.
     fn entries(&self, menu: Menu) -> Vec<Entry> {
+        let name = match menu {
+            Menu::Layout => "layout",
+            Menu::SetPanel => "panel",
+            Menu::Views => "views",
+            _ => return self.menu_entries(menu),
+        };
+        self.menu_entries(menu)
+            .into_iter()
+            .map(|mut entry| {
+                let (inner, id, used) = (entry.run.clone(), format!("shell:{name}:{}", entry.id), self.command_used.clone());
+                entry.run = Rc::new(move |shell: &Shell| {
+                    let hook = used.borrow().clone();
+                    if let Some(hook) = hook {
+                        hook(&id);
+                    }
+                    inner(shell);
+                });
+                entry
+            })
+            .collect()
+    }
+
+    fn menu_entries(&self, menu: Menu) -> Vec<Entry> {
         let entry = |label: String, id: String, run: Rc<dyn Fn(&Shell)>| Entry { label, id, checked: false, divided: false, run };
         match menu {
             Menu::Views => {
@@ -1502,7 +1765,7 @@ impl Shell {
         *self.notices.borrow_mut() = Some(hook);
     }
 
-    pub fn set_status(&self, counts: Rc<dyn Fn() -> Vec<(String, Panel)>>) {
+    pub fn set_status(&self, counts: Rc<dyn Fn() -> Vec<(String, CountTarget)>>) {
         *self.status.borrow_mut() = Some(counts);
     }
 
@@ -1590,6 +1853,25 @@ impl Shell {
             && self.state.with_untracked(|state| state.menu == Some(Menu::Follow))
             && self.follow_key(key)
         {
+            return true;
+        }
+        if self.state.with_untracked(|state| state.menu == Some(Menu::UndoConflict)) {
+            let count = self.undo_conflict.borrow().as_ref().map_or(1, |p| p.conflict.choices.len() + 1);
+            match key {
+                Key::ArrowDown | Key::ArrowUp => {
+                    let down = *key == Key::ArrowDown;
+                    self.state.update(|s| s.menu_index = if down { (s.menu_index + 1) % count } else { (s.menu_index + count - 1) % count });
+                }
+                Key::Enter => self.conflict_choice(self.state.with_untracked(|s| s.menu_index)),
+                Key::Escape => self.conflict_choice(count - 1),
+                Key::Character(c) if !primary && !modifiers.alt => {
+                    if let Some(n) = c.parse::<usize>().ok().filter(|n| (1..count).contains(n)) {
+                        self.conflict_choice(n - 1);
+                    }
+                }
+                _ => {}
+            }
+            // The prompt owns the keyboard: nothing else (⌘Z again) reaches the window.
             return true;
         }
         if self.state.with_untracked(|state| state.menu == Some(Menu::Unsaved)) {
@@ -1768,7 +2050,7 @@ impl Shell {
         switch(move || (counts(), unread.as_ref().map(|unread| unread())), move |(counts, unread), _| {
             // Counts are plain links (`visual-language.md`): no fill, underlined on hover.
             let mut bar = row().id("status-bar").w_full().h(24.).px(10.).gap(14.).items_center();
-            for (index, (label, panel)) in counts.into_iter().enumerate() {
+            for (index, (label, target)) in counts.into_iter().enumerate() {
                 let open = shell.clone();
                 bar = bar.child(
                     button()
@@ -1781,7 +2063,7 @@ impl Shell {
                         .hover(|style| style.bg(rgba(0)).text_underline(true))
                         .reactive_style(|| Styles::new().text_color(rgba(theme::theme().accent)))
                         .child(text(label).text_size(theme::TEXT_SM))
-                        .on_click(move || open.reveal(&panel)),
+                        .on_click(move || open.open_count(&target)),
                 );
             }
             if let Some(unread) = unread {
@@ -2517,6 +2799,7 @@ impl Shell {
                         }));
                 }
                 Menu::Unsaved => return Some(shell.unsaved_dialog()),
+                Menu::UndoConflict => return Some(shell.conflict_dialog()),
                 Menu::Notices => {
                     let Some(hook) = shell.notices.borrow().clone() else { return None };
                     let (close, all, hook_all) = (shell.clone(), hook.clone(), hook.clone());

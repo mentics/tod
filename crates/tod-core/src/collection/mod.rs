@@ -8,6 +8,8 @@ pub mod activity;
 pub mod detail;
 pub mod links;
 pub mod model;
+pub mod product;
+pub mod sessions;
 pub mod tags;
 pub mod title;
 
@@ -121,6 +123,7 @@ pub fn item_of(row: &FlatNodeRow, kind: &'static str, root: Option<&Arc<str>>) -
         tags: row.tags.clone().into(),
         cost: None,
         unpriced: 0,
+        session: None,
         at: 0,
         parent: row.parent_id.map(|id| id.to_string().into()).or_else(|| root.cloned()),
         detail: Some(detail.into()),
@@ -138,6 +141,7 @@ pub fn outline_item(id: &str, title: &str, slug: &str) -> Item {
         tags: Arc::from([]),
         cost: None,
         unpriced: 0,
+        session: None,
         at: 0,
         parent: None,
         detail: Some(slug.into()),

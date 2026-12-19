@@ -43,6 +43,9 @@ const STRIP_ROWS: f32 = 4.;
 const CHIP_ROW_HEIGHT: f32 = 27.;
 /// What an unsaved collection is called in its header.
 pub(crate) const UNSAVED: &str = "<unsaved>";
+
+/// The shipped collection the status bar's agents count opens.
+pub const RUNNING_SESSIONS: &str = "running-sessions";
 const SAVE_FAILED: &str = "Could not save config. ";
 const MUTED: zgx::theme::ColorToken = zgx::theme::tok::TEXT_SECONDARY;
 const CONTROL: zgx::theme::ColorToken = zgx::theme::tok::BUTTON_BG;
@@ -550,6 +553,20 @@ impl Collection {
         self.saved.config_of(&id).is_none().then_some(id)
     }
 
+    /// What `Nest by` can name: every relationship type's label from either end.
+    fn relationship_labels(&self) -> Vec<String> {
+        let taxonomy = self.saved.extras.taxonomy.get();
+        let mut out: Vec<String> = Vec::new();
+        for kind in &taxonomy.links.types {
+            for label in [&kind.name, &kind.reverse_name] {
+                if !out.iter().any(|own| own.eq_ignore_ascii_case(label)) {
+                    out.push(label.to_string());
+                }
+            }
+        }
+        out
+    }
+
     fn items(&self) -> Rc<[Item]> {
         self.saved.items.get()
     }
@@ -651,6 +668,12 @@ impl Collection {
         };
         let mut config = self.config();
         if edit.base != config {
+            return;
+        }
+        if let Chip::NestBy(label) = &chip
+            && !self.relationship_labels().iter().any(|own| own.eq_ignore_ascii_case(label))
+        {
+            self.fail(format!("No relationship is named {label}. Nest by Part of, or by one of: {}.", self.relationship_labels().join(", ")));
             return;
         }
         if config.members().is_some() && chip.is_criterion() {
@@ -1549,7 +1572,7 @@ impl InlineEditor {
         let selection = self.node.borrow().as_ref()?.selection()?;
         let draft = self.collection.draft.get();
         let options =
-            Draft::parse(&draft).complete(selection, self.existing, &self.collection.items());
+            Draft::parse(&draft).complete(selection, self.existing, &self.collection.items(), &self.collection.relationship_labels());
         if self.collection.completion.set(Some(options.clone())) {
             self.collection.choice.set(None);
         }
@@ -1682,6 +1705,7 @@ impl InlineEditor {
                         (raw.len(), raw.len()),
                         self.existing,
                         &self.collection.items(),
+                        &self.collection.relationship_labels(),
                     );
                     if let Some(choice) = options.preferred() {
                         self.choose(choice, options.stage);
@@ -3387,7 +3411,9 @@ fn inspect_item(
     let activity = model::ACTIVITY_KINDS.contains(&item.kind);
     body = body.child(inspect_more::fields(slot, saved, item.clone()));
     if !activity {
-        body = body.child(inspect_more::tags_section(slot, saved, item.clone()));
+        body = body
+            .child(inspect_more::tags_section(slot, saved, item.clone()))
+            .child(inspect_more::tag_check_section(slot, saved, item.clone()));
     }
     if !outline_node && let Some(detail) = item.detail.as_deref().filter(|detail| *detail != item.name.as_ref()) {
         body = body
@@ -3399,6 +3425,7 @@ fn inspect_item(
             .child(inspect_more::links_section(slot, saved, item.clone()))
             .child(inspect_more::link_section(slot, saved, item.clone()))
             .child(inspect_more::obligations_section(slot, saved, item.clone()))
+            .child(inspect_more::product_section(slot, saved, item.clone()))
             .child(inspect_more::activity_section(slot, saved, item.clone()));
         // Notices for a task: mute them, of every kind.
         if item.id.parse::<uuid::Uuid>().is_ok() && let Some(notices) = saved.notices.borrow().clone() {
@@ -3673,10 +3700,11 @@ impl Panels {
         *self.drafts.borrow_mut() = Some(drafts);
     }
 
-    /// The status bar's counts: tasks that need the user, and tasks being
-    /// shepherded, each opening its panel.
-    pub fn status_counts(&self) -> Vec<(String, crate::shell::layout::Panel)> {
-        use crate::shell::layout::Panel;
+    /// The status bar's counts (REQ-STATUS-01), each opening what it counted:
+    /// tasks that need the user, tasks being shepherded, and the agents
+    /// working, a collection of the running sessions (REQ-STATUS-02).
+    pub fn status_counts(&self) -> Vec<(String, crate::shell::view::CountTarget)> {
+        use crate::shell::{layout::Panel, view::CountTarget};
         let queue = blockers::queue(&self.saved, None, &BTreeSet::new(), &BTreeSet::new());
         let need = queue.waiting.len() + queue.later.len();
         let mut out = vec![(
@@ -3684,14 +3712,30 @@ impl Panels {
                 1 => "1 task needs you".to_string(),
                 n => format!("{n} tasks need you"),
             },
-            Panel::Blockers,
+            CountTarget::Panel(Panel::Blockers),
         )];
         if let Some(Ok(board)) = self.shepherd.board.get()
             && board.enabled
         {
             let held = board.tasks.iter().filter(|t| t.group == shepherd::SHEPHERDING).count();
-            out.push((format!("{held} being shepherded"), Panel::Shepherd));
+            out.push((format!("{held} being shepherded"), CountTarget::Panel(Panel::Shepherd)));
         }
+        let working = self.saved.items.get().iter().filter(|item| item.kind == tod_core::collection::sessions::KIND).count();
+        // The saved collection when the data root has it; else the same query,
+        // `<unsaved>` (the user deleted it, or an older root has not received it).
+        let target = match self.saved.config_of(RUNNING_SESSIONS) {
+            Some(_) => CountTarget::Panel(Panel::Collection(RUNNING_SESSIONS.into())),
+            None => CountTarget::Chips(
+                crate::saved::shipped_collections().get(RUNNING_SESSIONS).map(|config| config.chips.clone()).unwrap_or_default(),
+            ),
+        };
+        out.push((
+            match working {
+                1 => "1 agent working".to_string(),
+                n => format!("{n} agents working"),
+            },
+            target,
+        ));
         out
     }
 
@@ -4248,6 +4292,11 @@ impl Panels {
         self.pane(Slot(slot)).open_collection(id, false);
     }
 
+    /// Show a new `<unsaved>` collection with `chips` in `slot`.
+    pub fn open_unsaved(&self, slot: crate::shell::layout::SlotId, chips: Vec<Chip>) {
+        self.pane(Slot(slot)).start_unsaved(chips);
+    }
+
     /// Create from selection: the marked items of `slot`'s panel as a manual list.
     pub fn create_from_selection(&self, slot: crate::shell::layout::SlotId) {
         self.pane(Slot(slot)).create_from_selection();
@@ -4529,6 +4578,60 @@ impl Panels {
         self.smoke_inspector_activity(slot, &shown);
     }
 
+    /// REQ-PRODUCT-02, the acceptance walk in the inspector in `slot`: a task
+    /// linked to a product shows its obligations as not implemented, changed
+    /// (with the difference) and current (collapsed); Take the change set
+    /// chooses the first two; one is removed; the product then lists it as
+    /// chosen by no open task. The rows are buttons and T takes the change set.
+    pub fn smoke_product(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId, task: &str, product: &str) {
+        let slot = Slot(slot);
+        let extras = self.saved.extras.clone();
+        let has = |name: &str| view.find(&slot.id(name)).is_some();
+        let short = product.replace('-', "")[..8].to_string();
+        let show = |ui: &mut zgx::widgets::Ui, item: &str| {
+            self.open_item(item);
+            extras.smoke_load_scope(item);
+            ui.prepare_frame();
+        };
+        show(ui, task);
+        assert!(has("implements-hint"), "an unlinked task says to link a product");
+        // Link the task to the product, as the link form does.
+        extras.smoke_link(task, "Exercises", product);
+        show(ui, task);
+        assert!(has(&format!("implements-take-{short}")), "the linked task offers Take the change set");
+        // Not implemented (2), Changed (1, with its difference), Current (1, collapsed).
+        assert!(has(&format!("implements-group-not-implemented-{short}")), "not implemented obligations are grouped");
+        assert!(has(&format!("implements-group-changed-{short}")), "changed obligations are grouped");
+        assert!(!has(&format!("implements-group-current-{short}")), "current ones are collapsed");
+        assert!(has(&format!("implements-current-{short}")), "and can be shown to choose one for rework");
+        let rows = extras.scope_for_smoke(task).unwrap().pickers.remove(0).picker.rows;
+        assert_eq!(rows.iter().filter(|r| r.chosen).count(), 0, "nothing is chosen automatically");
+        let changed = rows.iter().find(|r| r.obligation.state == tod_core::collection::product::State::Changed).expect("one changed");
+        assert!(!changed.difference.is_empty(), "a changed one carries its difference");
+        assert!(has(&format!("implements-diff-{}", changed.obligation.id.simple().to_string()[..8].to_string())), "and the picker shows it");
+        // T takes the change set.
+        let shown = self.saved.items.get().iter().find(|i| i.id.as_ref() == task).cloned().expect("the task is listed");
+        assert!(extras.shortcut("t", &shown), "T takes the change set");
+        // The take ran as a task; the smoke runs the same op now.
+        extras.smoke_implement(tod_core::collection::product::Op::TakeChangeSet {
+            task: task.parse().unwrap(),
+            product: product.parse().unwrap(),
+            at: 0,
+        });
+        show(ui, task);
+        let chosen: Vec<_> = extras.scope_for_smoke(task).unwrap().pickers.remove(0).picker.rows.into_iter().filter(|r| r.chosen).collect();
+        assert_eq!(chosen.len(), 3, "the change set is the three not implemented or changed");
+        // Remove one.
+        let removed = chosen[0].obligation.id;
+        extras.smoke_implement(tod_core::collection::product::Op::Unchoose { task: task.parse().unwrap(), obligations: vec![removed] });
+        // The product lists it as chosen by no open task.
+        show(ui, product);
+        let scope = extras.scope_for_smoke(product).expect("the product's scope loaded");
+        assert!(has("product-unclaimed"), "the product says what no open task has chosen");
+        assert_eq!(scope.product.unwrap().unclaimed, vec![removed], "the removed one is listed as chosen by no open task");
+        show(ui, task);
+    }
+
     /// The inspector's Activity section opens the data root's Activity
     /// collection narrowed to the item in another slot; without that
     /// collection it says so and opens nothing.
@@ -4595,6 +4698,7 @@ impl Panels {
                 tags: Arc::from(["user".to_string()]),
                 cost: None,
                 unpriced: 0,
+                session: None,
                 at: 0,
                 parent: None,
                 detail: Some("The brief was long".into()),
@@ -4908,7 +5012,12 @@ fn smoke_test(
     ui.dispatch(InputEvent::Text("nest".into()));
     press(ui, Key::Space, false);
     assert_eq!(collection.draft.get(), "Nest by ");
-    assert_eq!(labels(collection, Stage::Value), ["Part of"]);
+    assert_eq!(
+        labels(collection, Stage::Value),
+        ["Part of", "Exercised by", "Exercises", "Owned by", "Owns", "Verified by", "Verifies", "Blocked by", "Blocks"],
+        "Part of, then every relationship type's label from either end"
+    );
+    press(ui, Key::ArrowDown, false);
     press(ui, Key::Enter, false);
     assert_eq!(
         collection
@@ -4998,7 +5107,7 @@ fn smoke_test(
             .panel
             .with(|panel| panel.error.contains("matches multiple fields"))
     );
-    assert_eq!(labels(collection, Stage::Column), ["Item type", "Tags"]);
+    assert_eq!(labels(collection, Stage::Column), ["Item type", "Tags", "Task"]);
     let position = "Show Agent cost, t".len();
     assert_eq!(
         ui.focused_editor().unwrap().selection(),

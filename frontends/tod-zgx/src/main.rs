@@ -103,6 +103,11 @@ struct App {
     /// following a selection, which must not take keyboard focus.
     quiet_chat: Rc<std::cell::Cell<bool>>,
     palette: Signal<Option<Palette>>,
+    /// The palette command waiting for the keys to give it (Shift+Enter on it).
+    assigning: Signal<Option<Assigning>>,
+    /// Command shortcuts, given from the palette or in Settings; the window runs a command by its key.
+    #[cfg(feature = "live")]
+    command_keys: Rc<RefCell<Option<settings::CommandKeysUi>>>,
     open: Signal<bool>,
     draft: Signal<String>,
     scroll: Signal<f32>,
@@ -117,11 +122,38 @@ struct App {
     tasks: zgx_desktop::TaskSpawner,
 }
 
+/// A palette command being given a key: which, and what the last key pressed said.
+#[derive(Clone, PartialEq)]
+struct Assigning {
+    id: String,
+    label: String,
+    /// Why the last key was refused; empty while waiting for the first.
+    message: String,
+}
+
 impl App {
+    /// The key of palette command `id` as the person set it, else `built_in`.
+    fn shortcut_of(&self, id: &str, built_in: &str) -> String {
+        #[cfg(feature = "live")]
+        if let Some(label) = self.command_keys.borrow().as_ref().and_then(|keys| keys.label_of(id)) {
+            return label;
+        }
+        let _ = id;
+        built_in.to_string()
+    }
+
     fn open(&self, invoked: Option<&str>, actions: bool) {
         self.draft.set(String::new());
         self.error.set(String::new());
+        self.assigning.set(None);
         self.scroll.set(0.);
+        let Some(palette) = self.build_palette(invoked, actions) else { return };
+        self.palette.set(Some(palette));
+        self.open.set(true);
+    }
+
+    /// The palette as it would open now, for the focused panel and selection.
+    fn build_palette(&self, invoked: Option<&str>, actions: bool) -> Option<Palette> {
         let mut extra: Vec<tod_palette::Item> = self
             .collections
             .as_ref()
@@ -138,7 +170,8 @@ impl App {
                     label: intern(&command.label),
                     plural: None,
                     aliases: intern(&command.aliases),
-                    detail: intern(&command.shortcut),
+                    detail: "",
+                    shortcut: intern(&self.shortcut_of(&command.id, &command.shortcut)),
                     target: tod_palette::Target::Global,
                 })
                 .collect();
@@ -170,11 +203,22 @@ impl App {
             }
             self.outline.as_ref()?.palette_context()
         });
-        self.palette
-            .set(Some(self.workspace.with(|workspace| {
-                workspace.palette(invoked, actions, extra, commands, context)
-            })));
-        self.open.set(true);
+        let shortcuts = self.workspace_command_keys();
+        Some(self.workspace.with(|workspace| workspace.palette(invoked, actions, extra, commands, context, &shortcuts)))
+    }
+
+    /// The keys of the commands the workspace defines, by command id.
+    fn workspace_command_keys(&self) -> BTreeMap<&'static str, &'static str> {
+        let mut keys = BTreeMap::new();
+        #[cfg(feature = "live")]
+        if let Some(ui) = self.command_keys.borrow().as_ref() {
+            for id in workspace::command_ids() {
+                if let Some(label) = ui.label_of(id) {
+                    keys.insert(id, intern(&label));
+                }
+            }
+        }
+        keys
     }
 
     fn current(&self) -> Option<Palette> {
@@ -242,8 +286,19 @@ impl App {
     }
 
     /// Keep the shell showing what the app's surface and chat ask for.
+    /// A command ran, from the palette, a menu or its key: it counts toward ranking
+    /// (`doc/ui/command-palette.md`: by command, whatever the target).
+    fn record_command_use(&self, id: &str) {
+        let mut workspace = self.workspace.get();
+        workspace.record_use(id);
+        self.save_frequency(&mut workspace);
+        self.workspace.set(workspace);
+    }
+
     fn attach_shell(&self, shell: &shell::view::Shell, cx: &mut WindowContext) {
         *self.shell.borrow_mut() = Some(shell.clone());
+        let used = self.clone();
+        shell.set_command_used(Rc::new(move |id| used.record_command_use(id)));
         let surface = self.surface.clone();
         let follow = shell.clone();
         let has_collection = self.collections.is_some() || {
@@ -575,7 +630,7 @@ impl App {
             let result = task.await;
             panel.busy.set(false);
             match result {
-                Ok(Ok(update)) => panel.accept(update.proposals, update.candidates, update.notice),
+                Ok(Ok(update)) => panel.accept(update.proposals, update.candidates, update.measurements, update.notice),
                 Ok(Err(error)) => {
                     panel.notice.set(error);
                 }
@@ -992,6 +1047,14 @@ impl App {
         else {
             return;
         };
+        if self.assigning.with_untracked(Option::is_some) {
+            // The keys go to the command being given one, not to the search field.
+            if !*repeat && self.assign_key(key, *modifiers) {
+                event.prevent_default();
+                event.stop_propagation();
+            }
+            return;
+        }
         let Some(mut palette) = self.current() else {
             return;
         };
@@ -1003,7 +1066,11 @@ impl App {
             }
             Key::Enter if !repeat => {
                 if modifiers.shift {
-                    self.actions();
+                    if palette.active().is_some_and(|index| matches!(palette.rows()[index].effect, Effect::Run { .. }) && palette.rows()[index].kind == "Command") {
+                        self.start_assigning(&palette);
+                    } else {
+                        self.actions();
+                    }
                 } else if let Some(index) = palette.active() {
                     self.commit(palette, index);
                 }
@@ -1013,6 +1080,106 @@ impl App {
         }
         event.prevent_default();
         event.stop_propagation();
+    }
+
+    /// Shift+Enter on a command: wait for the keys to give it
+    /// (`settings.md`: giving a shortcut to any palette command, from the palette).
+    fn start_assigning(&self, palette: &Palette) {
+        let Some(index) = palette.active() else { return };
+        let row = &palette.rows()[index];
+        let Effect::Run { command, .. } = &row.effect else { return };
+        #[cfg(feature = "live")]
+        if self.command_keys.borrow().is_none() {
+            self.error.set("This window has no data root to keep shortcuts in.".into());
+            return;
+        }
+        #[cfg(not(feature = "live"))]
+        {
+            let _ = command;
+            self.error.set("This window has no data root to keep shortcuts in.".into());
+            return;
+        }
+        #[cfg(feature = "live")]
+        {
+            self.error.set(String::new());
+            self.assigning.set(Some(Assigning { id: (*command).to_string(), label: row.title.clone(), message: String::new() }));
+        }
+    }
+
+    /// A key pressed while a command waits for its keys: Esc keeps what it had,
+    /// Delete takes its key away, a letter or digit with ⌘ or ⌥ gives it, or
+    /// says why not (a key in use names its owner). True when the key was used.
+    fn assign_key(&self, key: &Key, modifiers: Modifiers) -> bool {
+        let Some(Assigning { id, label, .. }) = self.assigning.with_untracked(Clone::clone) else { return false };
+        #[cfg(not(feature = "live"))]
+        {
+            let _ = (key, modifiers, id, label);
+            self.assigning.set(None);
+            return true;
+        }
+        #[cfg(feature = "live")]
+        {
+            let Some(keys) = self.command_keys.borrow().clone() else {
+                self.assigning.set(None);
+                return true;
+            };
+            let refuse = |message: String| {
+                self.assigning.set(Some(Assigning { id: id.clone(), label: label.clone(), message }));
+            };
+            match key {
+                Key::Escape => {
+                    self.assigning.set(None);
+                }
+                Key::Delete | Key::Backspace => match keys.take_away(&id) {
+                    Ok(()) => {
+                        self.assigning.set(None);
+                    }
+                    Err(error) => refuse(error),
+                },
+                Key::Character(c) => {
+                    match appearance::Shortcut::record(c, modifiers.primary_shortcut(), modifiers.alt, modifiers.shift)
+                        .and_then(|shortcut| keys.give(&id, shortcut))
+                    {
+                        Ok(()) => {
+                            self.assigning.set(None);
+                        }
+                        Err(error) => refuse(error),
+                    }
+                }
+                // A modifier alone waits for the letter.
+                _ => {}
+            }
+            true
+        }
+    }
+
+    /// Run the command whose key was pressed, as the palette would run it from
+    /// here: for the focused panel and the selected items, asking which when a
+    /// task is ambiguous. A command that does not apply here says so.
+    #[cfg(feature = "live")]
+    fn run_command_key(&self, id: &str) {
+        let Some(palette) = self.build_palette(None, false) else { return };
+        let found = palette
+            .rows()
+            .iter()
+            .position(|row| row.kind == "Command" && matches!(&row.effect, Effect::Run { command, .. } if *command == id));
+        let Some(index) = found else {
+            let name = self
+                .shell
+                .borrow()
+                .as_ref()
+                .and_then(|shell| shell.palette_offer().commands.into_iter().find(|command| command.id == id).map(|command| command.label))
+                .unwrap_or_else(|| id.to_string());
+            self.workspace.update(|workspace| workspace.message = format!("{name} does not apply here: select what it acts on first."));
+            return;
+        };
+        let more_than_one = palette.rows()[index].detail.starts_with("Choose one task");
+        if more_than_one {
+            // Which task is a question: the palette shows it.
+            self.draft.set(String::new());
+            self.open.set(true);
+        }
+        self.commit(palette, index);
     }
 
     fn workspace_key(&self, event: &mut EventContext) {
@@ -1069,12 +1236,12 @@ impl App {
     }
 
     fn open_chat(&self, id: &str) {
-        self.open_chat_at(id, None, None);
+        self.open_chat_at(id, None, None, None);
     }
 
     /// The conversation about `id`, at `session` when it has it, with `note`
     /// saying why it was opened there.
-    fn open_chat_at(&self, id: &str, session: Option<uuid::Uuid>, note: Option<String>) {
+    fn open_chat_at(&self, id: &str, session: Option<uuid::Uuid>, turn: Option<i64>, note: Option<String>) {
         let Some(record) = self.workspace.with(|workspace| workspace.record(id).cloned()) else {
             self.workspace.update(|workspace| workspace.message = "This item is no longer available.".into());
             return;
@@ -1087,6 +1254,7 @@ impl App {
             title: record.item.title,
             description: record.description,
             session,
+            focus_turn: turn,
             ..Default::default()
         };
         #[cfg(feature = "live")]
@@ -1233,7 +1401,7 @@ fn result(app: &App, index: usize, row: ResultRow, active: bool) -> View {
     let detail = (!row.detail.is_empty()).then(|| format!(" · {}", row.detail));
     button()
         .id(format!("palette-result-{index}"))
-        .accessible_label(format!("{} {} {}", row.title, row.detail, row.kind))
+        .accessible_label(format!("{} {} {} {}", row.title, row.detail, row.shortcut, row.kind))
         .h(ROW_HEIGHT)
         .w_full()
         .px(8.)
@@ -1257,6 +1425,18 @@ fn result(app: &App, index: usize, row: ResultRow, active: bool) -> View {
                             text(detail).min_w(0.).text_size(13.).text_color(tok::TEXT_TERTIARY).text_overflow(TextOverflow::Ellipsis)
                         })),
                 )
+                .children((!row.shortcut.is_empty()).then(|| {
+                    text(row.shortcut.clone())
+                        .id(format!("palette-result-{index}-shortcut"))
+                        .shrink_0()
+                        .px(4.)
+                        .h(16.)
+                        .rounded(4.)
+                        .border(1.)
+                        .border_color(tok::BORDER_STRONG)
+                        .text_size(10.)
+                        .text_color(tok::TEXT_SECONDARY)
+                }))
                 .child(text(row.kind).shrink_0().text_size(11.).text_color(tok::TEXT_TERTIARY)),
         )
         .on_click(move || {
@@ -1354,7 +1534,9 @@ fn palette_view(app: &App) -> View {
     let keys = app.clone();
     let actions = app.clone();
     let show_actions = app.clone();
+    let show_key = app.clone();
     let error = app.error.clone();
+    let assigning = app.assigning.clone();
     modal("Command palette", app.open.clone())
         .id("command-palette")
         .modal_placement(zgx::compose::ModalPlacement {
@@ -1442,6 +1624,31 @@ fn palette_view(app: &App) -> View {
                 .text_size(12.)
                 .text_color(zgx::theme::tok::DANGER),
         )
+        .child(switch_or_none(
+            move || assigning.get(),
+            |assigning, _| {
+                assigning.map(|Assigning { label, message, .. }| {
+                    zgx::compose::column()
+                        .id("palette-assigning")
+                        .w_full()
+                        .px(14.)
+                        .py(6.)
+                        .gap(2.)
+                        .bg(tok::HOVER)
+                        .child(
+                            text(format!("Press the keys for {label}: ⌘ or ⌥ with a letter or digit. Esc keeps what it had, Delete removes its key."))
+                                .id("palette-assigning-say")
+                                .w_full()
+                                .text_wrap(true)
+                                .text_size(12.)
+                                .text_color(tok::TEXT_SECONDARY),
+                        )
+                        .children((!message.is_empty()).then(|| {
+                            text(message).id("palette-assigning-error").w_full().text_wrap(true).selectable(true).text_size(12.).text_color(tok::DANGER)
+                        }))
+                })
+            },
+        ))
         .child(div().w_full().h(1.).bg(tok::BORDER))
         .child(
             row()
@@ -1452,6 +1659,13 @@ fn palette_view(app: &App) -> View {
                 .child(key_hint("↑↓", "move"))
                 .child(key_hint("⌥↑↓", "section"))
                 .child(key_hint("↵", "open or run"))
+                .child(switch_or_none(
+                    {
+                        let command = show_key.clone();
+                        move || command.current().is_some_and(|palette| palette.active().is_some_and(|index| palette.rows()[index].kind == "Command"))
+                    },
+                    |show, _| show.then(|| key_hint("⇧↵", "give it a key")),
+                ))
                 .child(switch_or_none(
                     move || {
                         show_actions.current().is_some_and(|palette| {
@@ -1769,6 +1983,9 @@ fn mount(
         shell: Default::default(),
         quiet_chat: Default::default(),
         palette: cx.ui.signal(None),
+        assigning: cx.ui.signal(None),
+        #[cfg(feature = "live")]
+        command_keys: Default::default(),
         open: cx.ui.signal(false),
         draft: cx.ui.signal(String::new()),
         scroll: cx.ui.signal(0.),
@@ -1886,7 +2103,7 @@ fn mount(
                 (Some(turn), excerpt) => Some(format!("A lesson was captured here at message {turn}, after: \u{201c}{excerpt}\u{201d}")),
                 (None, _) => None,
             };
-            follow.open_chat_at(&link.item, session, note);
+            follow.open_chat_at(&link.item, session, link.turn, note);
         });
         match app.backend.clone() {
             Some(backend) => {
@@ -2055,8 +2272,8 @@ fn mount(
             let (steps, run) = (backend.clone(), backend);
             shell.set_data_history(Some(shell::view::DataHistory {
                 steps: Rc::new(move || steps.data_steps()),
-                run: Rc::new(move |id, back| {
-                    let job = run.data_step(id, back);
+                run: Rc::new(move |id, back, resolution| {
+                    let job = run.data_step(id, back, resolution);
                     Box::pin(async move { job.await.map_err(|error| format!("The worker failed. {error}"))? })
                 }),
             }));
@@ -2102,8 +2319,8 @@ fn mount(
         let guard = shell.clone();
         panels.set_guard(Rc::new(move |slots, then| guard.guarded(slots, Rc::new(move |_| then()))));
         {
-            let (unsaved, save, discard, new, open, selection, active) =
-                (panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone());
+            let (unsaved, save, discard, new, open, selection, active, unsaved_chips) =
+                (panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone(), panels.clone());
             shell.set_collection_ops(shell::view::CollectionOps {
                 unsaved: Rc::new(move |slot, closing| unsaved.shows_unsaved(slot, closing)),
                 save: Rc::new(move |slot, name| save.save_unsaved(slot, name)),
@@ -2111,6 +2328,7 @@ fn mount(
                 new_collection: Rc::new(move |slot| new.new_collection(slot)),
                 open_collection: Rc::new(move |slot, id| open.open_collection(slot, id)),
                 from_selection: Rc::new(move |slot| selection.create_from_selection(slot)),
+                open_unsaved: Rc::new(move |slot, chips| unsaved_chips.open_unsaved(slot, chips)),
                 active: Rc::new(move || active.active_slot()),
             });
         }
@@ -2133,7 +2351,9 @@ fn mount(
         });
         #[cfg(feature = "live")]
         let registered = if let Some(backend) = &app.backend {
-            settings::register(&shell, cx, backend.root().to_path_buf(), Some(backend.fleet_access()), links_view.clone());
+            let keys = settings::register(&shell, cx, backend.root().to_path_buf(), Some(backend.fleet_access()), links_view.clone());
+            keys.load();
+            *app.command_keys.borrow_mut() = Some(keys);
             true
         } else {
             false
@@ -2188,6 +2408,26 @@ fn mount(
                     shortcut.open(None, false);
                     event.prevent_default();
                     event.stop_propagation();
+                    return;
+                }
+                // A command given a key runs by it, unless a shortcut is being recorded.
+                #[cfg(feature = "live")]
+                if event.phase != EventPhase::Bubble
+                    && let InputEvent::KeyDown { key: Key::Character(key), modifiers, repeat: false } = &event.event
+                    && (modifiers.primary_shortcut() || modifiers.alt)
+                    && !shortcut.open.get()
+                    && !shortcut.shell.borrow().as_ref().is_some_and(|shell| shell.is_recording_keys())
+                {
+                    let command = shortcut
+                        .command_keys
+                        .borrow()
+                        .as_ref()
+                        .and_then(|keys| keys.command_for(key, modifiers.primary_shortcut(), modifiers.alt, modifiers.shift));
+                    if let Some(command) = command {
+                        shortcut.run_command_key(&command);
+                        event.prevent_default();
+                        event.stop_propagation();
+                    }
                 }
             })
             .font_family("Geist")
@@ -2862,17 +3102,82 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     let now = shell::layout::now_ms();
     let fake = |at: i64| shell::view::DataHistory {
         steps: Rc::new(move || {
-            vec![shell::view::DataStep { id: "d".into(), label: "Renamed \"A\" to \"B\"".into(), at, undone_at: None }]
+            vec![shell::view::DataStep { id: "d".into(), label: "Renamed \"A\" to \"B\"".into(), at, undone_at: None, target: None }]
         }),
-        run: Rc::new(|_, _| panic!("only named here, not run")),
+        run: Rc::new(|_, _, _| panic!("only named here, not run")),
     };
     let real = shell.set_data_history(Some(fake(now + 60_000)));
     assert_eq!(shell.next_label(true).as_deref(), Some("Renamed \"A\" to \"B\""), "the newer data change comes first");
     shell.set_data_history(Some(fake(0)));
     shell.state.update(|s| s.history.record(start.clone()));
     assert_eq!(shell.next_label(true).as_deref(), Some("Layout change"), "the newer layout change comes first");
+    // An undo that meets a later change asks (REQ-UNDO-01, "ask per
+    // conflict"): an in-window prompt with the three choices and Cancel,
+    // operated by keys; nothing runs until one is chosen.
+    {
+        use tod_store::fleet::command_log::{Change, Conflict, ConflictKind, Resolution};
+        let asked: Rc<RefCell<Vec<Option<Resolution>>>> = Default::default();
+        let log = asked.clone();
+        shell.set_data_history(Some(shell::view::DataHistory {
+            steps: Rc::new(|| Vec::new()),
+            run: Rc::new(move |_, _, resolution| {
+                log.borrow_mut().push(resolution);
+                Box::pin(async { Ok(shell::view::StepResult::Done("Renamed".into())) })
+            }),
+        }));
+        let step = shell::view::DataStep { id: "d".into(), label: "Renamed \"A\" to \"B\"".into(), at: now, undone_at: None, target: None };
+        let conflict = Conflict {
+            entry_id: uuid::Uuid::new_v4(),
+            label: step.label.clone(),
+            back: true,
+            kind: ConflictKind::Newer,
+            since: vec![Change { who: "agent:claude".into(), at: now, label: "Renamed \"B\" to \"C\"".into() }],
+            reason: "\"Renamed B to C\" came after it and has to be undone first.".into(),
+            before: "A".into(),
+            after: "C".into(),
+            choices: vec![Resolution::KeepTheirs, Resolution::TakeMine, Resolution::Both],
+        };
+        shell.close_menu();
+        shell.show_conflict(step, true, conflict);
+        ui.prepare_frame();
+        assert!(view.find("undo-conflict").is_some(), "the prompt is in the window");
+        assert!(view.find("undo-conflict-since-0").is_some(), "it says who changed what since");
+        for choice in 0..4 {
+            assert!(view.find(&format!("undo-conflict-choice-{choice}")).is_some(), "three choices and Cancel");
+        }
+        // Esc keeps everything as it is: nothing was run.
+        press(ui, Key::Escape, Modifiers::default());
+        ui.prepare_frame();
+        assert!(view.find("undo-conflict").is_none() && asked.borrow().is_empty(), "Esc cancels and changes nothing");
+        // ⌘Z while it is open does not stack another question; the number keys choose.
+        let step = shell::view::DataStep { id: "d".into(), label: "x".into(), at: now, undone_at: None, target: None };
+        let again = Conflict { choices: vec![Resolution::KeepTheirs, Resolution::TakeMine, Resolution::Both], ..shell_conflict_for_smoke(now) };
+        shell.show_conflict(step, true, again);
+        ui.prepare_frame();
+        press(ui, Key::Character("z".into()), primary);
+        assert!(asked.borrow().is_empty(), "the prompt owns the keyboard");
+        press(ui, Key::ArrowDown, Modifiers::default());
+        press(ui, Key::Enter, Modifiers::default());
+        assert_eq!(asked.borrow().as_slice(), &[Some(Resolution::TakeMine)], "the arrow and Enter chose Take mine");
+        shell.close_conflict_for_smoke();
+    }
     shell.set_data_history(real);
     shell.state.update(|s| s.history = history);
+}
+
+fn shell_conflict_for_smoke(now: i64) -> tod_store::fleet::command_log::Conflict {
+    use tod_store::fleet::command_log::{Change, Conflict, ConflictKind, Resolution};
+    Conflict {
+        entry_id: uuid::Uuid::new_v4(),
+        label: "x".into(),
+        back: true,
+        kind: ConflictKind::Newer,
+        since: vec![Change { who: "user".into(), at: now, label: "y".into() }],
+        reason: "later".into(),
+        before: "a".into(),
+        after: "b".into(),
+        choices: vec![Resolution::KeepTheirs],
+    }
 }
 
 /// REQ-FOLLOW-01's acceptance: two pairs, each inspector changing only with its
@@ -3237,6 +3542,27 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             assert!(!unsaved_in(3), "Discard lets the undo go through");
             reset(ui);
 
+            // Resolve blockers and Shepherding are not shipped views: a user makes
+            // one the way any view is made (a view, then Set Panel).
+            assert!(
+                shell.palette_offer().views.iter().all(|name| name != "Resolve blockers" && name != "Shepherding"),
+                "no Resolve blockers or Shepherding view is shipped"
+            );
+            {
+                use shell::layout::Panel;
+                let before = shell.state.with_untracked(|s| s.views.current_index());
+                shell.state.update(|s| {
+                    let _ = s.views.create("Smoke blockers", None);
+                });
+                ui.prepare_frame();
+                shell.change(|layout| layout.set_panel(layout.focus(), Some(Panel::Blockers)));
+                ui.prepare_frame();
+                assert_eq!(shell.layout().panel(shell.layout().focus()), Some(&Panel::Blockers), "a user-made view holds Resolve blockers");
+                shell.delete_view();
+                ui.prepare_frame();
+                assert_eq!(shell.state.with_untracked(|s| s.views.current_index()), before, "the made view is gone again");
+            }
+
             // Switching views asks, with the unsaved collection in the view left.
             let original = shell.state.with_untracked(|s| s.views.current_index());
             new_unsaved(ui);
@@ -3393,11 +3719,96 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         shell.start_recording();
         press(ui, Key::Character("p".into()), alt);
         assert_eq!(shell.state.with_untracked(|s| s.appearance.follow_key.key), 'p', "set back to ⌘⌥P");
+        // Find a setting (/): each result is the control itself, with its page named.
+        shell.show_settings_page("Appearance");
+        ui.prepare_frame();
+        press(ui, Key::Character("/".into()), ordinary);
+        ui.dispatch(InputEvent::Text("hover".into()));
+        ui.prepare_frame();
+        assert!(view.find("settings-result-0").is_some(), "a search lists the settings it finds");
+        assert!(view.find("hover-delay").is_some(), "the Hover delay result is its own field, operable in place");
+        assert!(view.find("theme-light").is_none(), "a result is only what matched");
+        for _ in 0..5 {
+            press(ui, Key::Backspace, ordinary);
+        }
+        #[cfg(feature = "live")]
+        let found_by_name = settings::has_model();
+        #[cfg(not(feature = "live"))]
+        let found_by_name = false;
+        if found_by_name {
+            ui.dispatch(InputEvent::Text("provider order".into()));
+            ui.prepare_frame();
+            assert!(view.find("settings-result-0").is_some(), "a setting of a page that reads the data root is found by name too");
+            for _ in 0.."provider order".len() {
+                press(ui, Key::Backspace, ordinary);
+            }
+        }
+        ui.dispatch(InputEvent::Text("zzzz".into()));
+        ui.prepare_frame();
+        assert!(view.find("settings-no-results").is_some(), "no match says so");
+        for _ in 0..4 {
+            press(ui, Key::Backspace, ordinary);
+        }
+        for _ in 0..5 {
+            press(ui, Key::Backspace, ordinary);
+        }
+        ui.prepare_frame();
+        assert!(view.find("theme-light").is_some(), "an empty search shows the page again");
+        #[cfg(feature = "live")]
+        if settings::has_model() {
+            let shell = app.shell.borrow().clone().expect("shell attached");
+            settings::smoke_controls(ui, view, &shell);
+        }
         shell.show_settings_page("Appearance");
         ui.prepare_frame();
     }
     press(ui, Key::Escape, ordinary);
     assert!(view.find("theme-light").is_none(), "Escape closes Settings");
+
+    #[cfg(feature = "live")]
+    if settings::has_model() {
+        // Giving a palette command a key, from the palette; the window then runs it by that key.
+        let shell = app.shell.borrow().clone().expect("shell attached");
+        let alt = Modifiers { alt: true, ..primary };
+        let keys_ui = app.command_keys.borrow().clone().expect("a data root keeps shortcuts");
+        press(ui, Key::Character("k".into()), primary);
+        ui.dispatch(InputEvent::Text("split right".into()));
+        let palette = app.current().unwrap();
+        let row = &palette.rows()[palette.active().unwrap()];
+        assert_eq!(row.kind, "Command");
+        assert_eq!(row.effect, Effect::Run { command: "shell:layout:layout-split-right", targets: Vec::new() });
+        press(ui, Key::Enter, Modifiers { shift: true, ..ordinary });
+        ui.prepare_frame();
+        assert!(app.assigning.get().is_some() && view.find("palette-assigning").is_some(), "Shift+Enter on a command waits for its keys");
+        // Until the saved keys are read nothing can be given; it says so and keeps waiting.
+        press(ui, Key::Character("j".into()), alt);
+        ui.prepare_frame();
+        assert!(view.find("palette-assigning-error").is_some(), "a refusal shows under the prompt");
+        press(ui, Key::Escape, ordinary);
+        ui.prepare_frame();
+        assert!(app.assigning.get().is_none() && app.open.get(), "Escape stops giving a key and keeps the palette");
+        press(ui, Key::Escape, ordinary);
+        ui.prepare_frame();
+        assert!(!app.open.get());
+        // With the keys read, a key given to Split right runs it, and the palette shows it on the row.
+        keys_ui.keys().set(Some(settings::command_keys::CommandKeys {
+            keys: [("split-right".to_string(), appearance::Shortcut { key: 'j', primary: true, alt: true, shift: false })].into(),
+        }));
+        let before = shell.layout().slots().count();
+        press(ui, Key::Character("j".into()), alt);
+        ui.prepare_frame();
+        assert_eq!(shell.layout().slots().count(), before + 1, "the window runs a command by its key");
+        shell.undo();
+        ui.prepare_frame();
+        assert_eq!(shell.layout().slots().count(), before);
+        press(ui, Key::Character("k".into()), primary);
+        ui.dispatch(InputEvent::Text("split right".into()));
+        let palette = app.current().unwrap();
+        let row = &palette.rows()[palette.active().unwrap()];
+        assert_eq!(row.shortcut, appearance::Shortcut { key: 'j', primary: true, alt: true, shift: false }.label(), "a command shows its key wherever it is offered");
+        press(ui, Key::Escape, ordinary);
+        keys_ui.keys().set(Some(Default::default()));
+    }
 
     // A decision card in the inspector: answered by click or by number key, and reopened.
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::GRANDCHILD));
@@ -3406,6 +3817,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::PARENT));
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_inspector(ui, view, 1);
+    app.collections.as_ref().unwrap().smoke_product(ui, view, 1, &smoke_support::id(smoke_support::CHILD_C), &smoke_support::id(smoke_support::SPEC_1));
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::GRANDCHILD));
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_improvement(ui, view, 0, 1);
@@ -3479,6 +3891,40 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
                 shell.undo();
                 ui.prepare_frame();
             }
+        }
+        // The agents count opens the running-sessions collection beside the
+        // focused slot, which keeps what it showed (REQ-STATUS-01/02).
+        {
+            let counts = app.collections.as_ref().unwrap().status_counts();
+            let index = counts.iter().position(|(label, _)| label.ends_with("agents working") || label.ends_with("agent working")).expect("the status bar counts the agents working");
+            let focus_before = shell.layout().focus();
+            let panel_before = shell.layout().panel(focus_before).cloned();
+            let count = view.find(&format!("status-count-{index}")).expect("the agents count is in the status bar");
+            let bounds = ui.scene.borrow().visible_bounds(count).expect("the count is on screen");
+            let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+            ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+            ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+            ui.prepare_frame();
+            let layout = shell.layout();
+            assert_ne!(layout.focus(), focus_before, "the sessions open in another slot");
+            assert_eq!(layout.panel(focus_before).cloned(), panel_before, "the slot that had focus is left as it was");
+            // The smoke root has not been given the shipped collection, so the
+            // same query opens `<unsaved>`; a root that has it opens it by id.
+            match layout.panel(layout.focus()) {
+                Some(Panel::Collection(id)) => assert!(id == collection::RUNNING_SESSIONS || id.starts_with("unsaved-"), "the count opens the running sessions, not {id}"),
+                other => panic!("the count opens a collection, not {other:?}"),
+            }
+            // Put the window back: drop the `<unsaved>` list, then undo the opening.
+            let opened = layout.focus();
+            app.collections.as_ref().unwrap().discard_unsaved(opened);
+            for _ in 0..3 {
+                if shell.layout().panel(opened).is_none() && shell.layout().focus() == focus_before {
+                    break;
+                }
+                shell.undo();
+                ui.prepare_frame();
+            }
+            assert_eq!(shell.layout().focus(), focus_before);
         }
         shell.undo();
         ui.prepare_frame();

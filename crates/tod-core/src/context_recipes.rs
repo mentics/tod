@@ -558,7 +558,7 @@ pub const CHAT: ContextRecipe = ContextRecipe {
 };
 
 /// An incoming-changes check (`crate::incoming`): one short-lived session
-/// judging whether changes a node inherited touch its own obligations or
+/// judging whether changes reaching a node through its tags touch its own obligations or
 /// plan. Narrower than every other surface: the node's own work and the
 /// changes, and deliberately no tag context, siblings, or other
 /// candidates. One-shot, with one scoped exception `surface/incoming-changes`
@@ -638,6 +638,15 @@ pub const INCIDENT: ContextRecipe = ContextRecipe {
     blocks: &[DynamicBlock::DataRoot, DynamicBlock::IncidentSamples],
 };
 
+/// The tag-change check (`crate::conversation::tag_change`): what a task's
+/// tag changed and the task's state, answered with one `tagcheck` verb.
+pub const TAG_CHANGE: ContextRecipe = ContextRecipe {
+    name: "tag change check",
+    situational: false,
+    layers: &["stance/one-shot", "cli/intro", "cli/tagcheck", "surface/tag-change"],
+    blocks: &[DynamicBlock::DataRoot, DynamicBlock::TagChange],
+};
+
 /// The Shepherd's diagnosis (`crate::conversation::diagnose`,
 /// `ProtocolKind::Diagnose`): why one task stalled again, recorded through the
 /// `shepherd` noun before the task is handed to the user. One-shot.
@@ -691,6 +700,7 @@ pub const ALL_RECIPES: &[ContextRecipe] = &[
     QUICK_FIX,
     SMALL_REVIEW,
     INCIDENT,
+    TAG_CHANGE,
     DIAGNOSIS,
     TRIAGE,
     PROCESS_REVIEW,
@@ -1101,6 +1111,7 @@ missing"),
             | DynamicBlock::QuickFixTarget
             | DynamicBlock::SmallReviewDiff
             | DynamicBlock::IncidentSamples
+            | DynamicBlock::TagChange
             | DynamicBlock::ShepherdStall
             | DynamicBlock::TriageRequest
             | DynamicBlock::ProcessReviewLessons

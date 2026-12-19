@@ -89,6 +89,23 @@ pub const CREATE_TABLES: &str = "
         node        BLOB PRIMARY KEY NOT NULL,
         at          INTEGER NOT NULL
     );
+    -- A secret changed in Settings (`doc/redesign/settings.md`): which field and
+    -- whether it was set or removed, for Activity. Never the value.
+    CREATE TABLE IF NOT EXISTS secret_changes (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        field   TEXT NOT NULL,
+        change  TEXT NOT NULL CHECK (change IN ('set', 'removed')),
+        at      INTEGER NOT NULL
+    );
+    -- Test sending in Settings: the app asks, `tod-agentd` sends one
+    -- notification through its own delivery and records how it went, so the
+    -- app can show it. Machine-local, like the rest.
+    CREATE TABLE IF NOT EXISTS notification_tests (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        requested_at  INTEGER NOT NULL,
+        done_at       INTEGER,
+        error         TEXT
+    );
     CREATE TABLE IF NOT EXISTS machine_settings_imported (
         name        TEXT PRIMARY KEY NOT NULL,
         at          INTEGER NOT NULL
@@ -234,6 +251,71 @@ pub enum Op {
     ReadNotices { keys: Vec<String>, all: bool, at: i64 },
     /// Mute a task (every kind) or turn it back on.
     Mute { node: Uuid, muted: bool, at: i64 },
+    /// A secret was set (added or replaced) or removed in Settings. `field`
+    /// names it ("GitHub token for acme/*"); the value is never recorded.
+    RecordSecretChange { field: String, change: String, at: i64 },
+    /// The user asks the daemon to send one test notification now.
+    RequestTest { at: i64 },
+    /// The daemon's own record: test `id` was sent (`error` is `None`) or
+    /// could not be.
+    RecordTest { id: i64, error: Option<String>, at: i64 },
+}
+
+/// One recorded secret change, for Activity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretChange {
+    pub id: i64,
+    pub field: String,
+    /// `set` or `removed`.
+    pub change: String,
+    pub at: i64,
+}
+
+/// The newest `limit` secret changes, newest first.
+pub fn secret_changes(conn: &Connection, limit: usize) -> Result<Vec<SecretChange>> {
+    let mut stmt = conn.prepare("SELECT id, field, change, at FROM secret_changes ORDER BY at DESC, id DESC LIMIT ?1")?;
+    let rows = stmt.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |r| {
+        Ok(SecretChange { id: r.get(0)?, field: r.get(1)?, change: r.get(2)?, at: r.get(3)? })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// One secret change by id.
+pub fn secret_change(conn: &Connection, id: i64) -> Result<Option<SecretChange>> {
+    Ok(conn
+        .query_row("SELECT id, field, change, at FROM secret_changes WHERE id = ?1", [id], |r| {
+            Ok(SecretChange { id: r.get(0)?, field: r.get(1)?, change: r.get(2)?, at: r.get(3)? })
+        })
+        .optional()?)
+}
+
+/// One request for a test notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestRun {
+    pub id: i64,
+    pub requested_at: i64,
+    /// When the daemon answered; `None` while it has not.
+    pub done_at: Option<i64>,
+    /// Why it could not be sent.
+    pub error: Option<String>,
+}
+
+fn test_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<TestRun> {
+    Ok(TestRun { id: row.get(0)?, requested_at: row.get(1)?, done_at: row.get(2)?, error: row.get(3)? })
+}
+
+/// The test notifications the daemon has not answered, oldest first.
+pub fn pending_tests(conn: &Connection) -> Result<Vec<TestRun>> {
+    let mut stmt = conn.prepare("SELECT id, requested_at, done_at, error FROM notification_tests WHERE done_at IS NULL ORDER BY id")?;
+    let rows = stmt.query_map([], test_run)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The latest request for a test notification, answered or not.
+pub fn latest_test(conn: &Connection) -> Result<Option<TestRun>> {
+    Ok(conn
+        .query_row("SELECT id, requested_at, done_at, error FROM notification_tests ORDER BY id DESC LIMIT 1", [], test_run)
+        .optional()?)
 }
 
 /// A notice to add.
@@ -458,6 +540,14 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
             }
             return Ok(serde_json::Value::Null);
         }
+        Op::RecordTest { id, error, at } => {
+            let found = conn.execute(
+                "UPDATE notification_tests SET done_at = ?2, error = ?3 WHERE id = ?1 AND done_at IS NULL",
+                params![id, at, error],
+            )?;
+            ensure!(found > 0, "there is no unanswered test notification {id}");
+            return Ok(serde_json::Value::Null);
+        }
         Op::SetMatters { opened, closed, at } => {
             for (matter, key) in opened {
                 conn.execute("INSERT OR REPLACE INTO notification_matters (matter, event_key, at) VALUES (?1, ?2, ?3)", params![matter, key, at])?;
@@ -498,6 +588,13 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                 ensure!(found > 0, "there is no notice {key}");
             }
         }
+        Op::RequestTest { at } => {
+            // One at a time: a second ask while one waits is the same ask.
+            let waiting: i64 = conn.query_row("SELECT COUNT(*) FROM notification_tests WHERE done_at IS NULL", [], |r| r.get(0))?;
+            if waiting == 0 {
+                conn.execute("INSERT INTO notification_tests (requested_at) VALUES (?1)", [at])?;
+            }
+        }
         Op::Mute { node, muted, at } => {
             if *muted {
                 conn.execute("INSERT OR REPLACE INTO notification_muted (node, at) VALUES (?1, ?2)", params![uuid_to_blob(*node), at])?;
@@ -505,7 +602,12 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                 conn.execute("DELETE FROM notification_muted WHERE node = ?1", [uuid_to_blob(*node)])?;
             }
         }
-        Op::RecordDelivered { .. } | Op::AddNotices { .. } | Op::NoticesDelivered { .. } | Op::SettleNotices { .. } | Op::SetMatters { .. } => {
+        Op::RecordSecretChange { field, change, at } => {
+            ensure!(!field.trim().is_empty(), "a secret change names its field");
+            ensure!(change == "set" || change == "removed", "{change} is not a secret change");
+            conn.execute("INSERT INTO secret_changes (field, change, at) VALUES (?1, ?2, ?3)", params![field.trim(), change, at])?;
+        }
+        Op::RecordDelivered { .. } | Op::AddNotices { .. } | Op::NoticesDelivered { .. } | Op::SettleNotices { .. } | Op::SetMatters { .. } | Op::RecordTest { .. } => {
             unreachable!("handled above")
         }
     }
@@ -520,6 +622,28 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(CREATE_TABLES).unwrap();
         conn
+    }
+
+    #[test]
+    fn a_test_notification_is_asked_once_and_answered_once() {
+        let conn = conn();
+        assert!(latest_test(&conn).unwrap().is_none());
+        run_op(&conn, "user", &Op::RequestTest { at: 1 }).unwrap();
+        run_op(&conn, "user", &Op::RequestTest { at: 2 }).unwrap();
+        let waiting = pending_tests(&conn).unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].requested_at, 1);
+        let id = waiting[0].id;
+        run_op(&conn, "tod-agentd", &Op::RecordTest { id, error: Some("no notifier".into()), at: 3 }).unwrap();
+        assert!(pending_tests(&conn).unwrap().is_empty());
+        let done = latest_test(&conn).unwrap().unwrap();
+        assert_eq!((done.done_at, done.error.as_deref()), (Some(3), Some("no notifier")));
+        assert!(run_op(&conn, "tod-agentd", &Op::RecordTest { id, error: None, at: 4 }).is_err());
+        // Once answered, a new ask is a new test.
+        run_op(&conn, "user", &Op::RequestTest { at: 5 }).unwrap();
+        assert_eq!(pending_tests(&conn).unwrap().len(), 1);
+        // An agent session cannot ask the daemon to notify the user.
+        assert!(run_op(&conn, "conversation:00000000-0000-0000-0000-000000000000", &Op::RequestTest { at: 6 }).is_err());
     }
 
     #[test]
@@ -600,6 +724,20 @@ mod tests {
         let agent = format!("conversation:{}", Uuid::new_v4());
         assert!(run_op(&conn, &agent, &Op::Mute { node, muted: true, at: 3 }).is_err(), "muting is the user's");
         assert!(run_op(&conn, &agent, &Op::ReadNotices { keys: vec![], all: true, at: 3 }).is_err());
+    }
+
+    #[test]
+    fn a_secret_change_is_recorded_without_a_value() {
+        let conn = conn();
+        run_op(&conn, "user", &Op::RecordSecretChange { field: "GitHub token for acme/*".into(), change: "set".into(), at: 1 }).unwrap();
+        run_op(&conn, "user", &Op::RecordSecretChange { field: "Linear".into(), change: "removed".into(), at: 2 }).unwrap();
+        let all = secret_changes(&conn, 10).unwrap();
+        assert_eq!(all.iter().map(|c| (c.field.as_str(), c.change.as_str())).collect::<Vec<_>>(), [("Linear", "removed"), ("GitHub token for acme/*", "set")]);
+        assert_eq!(secret_change(&conn, all[0].id).unwrap().unwrap(), all[0]);
+        assert!(run_op(&conn, "user", &Op::RecordSecretChange { field: "x".into(), change: "read".into(), at: 3 }).is_err());
+        assert!(run_op(&conn, "user", &Op::RecordSecretChange { field: " ".into(), change: "set".into(), at: 3 }).is_err());
+        let agent = format!("conversation:{}", Uuid::new_v4());
+        assert!(run_op(&conn, &agent, &Op::RecordSecretChange { field: "x".into(), change: "set".into(), at: 3 }).is_err());
     }
 
     #[test]

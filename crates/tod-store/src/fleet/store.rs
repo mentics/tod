@@ -1,7 +1,7 @@
 //! Public facade wiring writer, projection, lock, launch, migration, and runtime hooks.
 
 use crate::agent_traffic::SharedAgentTrafficLog;
-use crate::fleet::command_log::CommandLog;
+use crate::fleet::command_log::{CommandEntry, CommandLog, Resolution, StepOutcome};
 use crate::fleet::launch::{FleetLaunch, FleetLaunchError, UpgradeBackup};
 use crate::fleet::lock::{FleetLock, FleetLockError};
 use crate::fleet::migration::{
@@ -331,7 +331,7 @@ impl FleetStore {
             return Ok(None);
         };
         let label = entry.label.clone();
-        self.apply_undo_entry(entry)?;
+        self.apply_undo_entry(entry, None)?;
         Ok(Some(label))
     }
 
@@ -353,7 +353,7 @@ impl FleetStore {
         let labels: Vec<String> = entries.iter().map(|e| e.label.clone()).collect();
         let mut entries = entries.into_iter();
         while let Some(entry) = entries.next() {
-            if let Err(error) = self.apply_undo_entry(entry) {
+            if let Err(error) = self.apply_undo_entry(entry, None) {
                 // What was not reached is still done: put it back, oldest first.
                 let mut log = self.command_log.lock().expect("command log mutex");
                 for rest in entries.rev() {
@@ -367,18 +367,10 @@ impl FleetStore {
 
     /// Undo exactly `entry_id`, which must be the newest change on the undo
     /// stack: anything done after it (in another window, or by `tod-cli`) is
-    /// named and has to be undone first. Its label.
+    /// named and has to be undone first. Its label. A caller that can ask the
+    /// user uses [`Self::step_entry`], which reports that as a conflict.
     pub fn undo_entry(&self, entry_id: uuid::Uuid) -> Result<String, FleetWriterError> {
-        if let Some(remote) = self.writer.remote_backend() {
-            let label = remote.undo_entry(entry_id)?;
-            self.mirror_history(remote)?;
-            return Ok(label);
-        }
-        let popped = self.command_log.lock().expect("command log mutex").pop_if_last(entry_id);
-        let entry = popped.map_err(|newer| not_next("undone", newer))?;
-        let label = entry.label.clone();
-        self.apply_undo_entry(entry)?;
-        Ok(label)
+        self.step_plain(entry_id, true)
     }
 
     /// Redo the most recently undone change. Its label, or `None` when
@@ -394,23 +386,123 @@ impl FleetStore {
             return Ok(None);
         };
         let label = undone.entry.label.clone();
-        self.apply_redo_entry(undone)?;
+        self.apply_redo_entry(undone, None)?;
         Ok(Some(label))
     }
 
     /// Redo exactly `entry_id`, which must be the most recently undone
     /// change. Its label.
     pub fn redo_entry(&self, entry_id: uuid::Uuid) -> Result<String, FleetWriterError> {
-        if let Some(remote) = self.writer.remote_backend() {
-            let label = remote.redo_entry(entry_id)?;
-            self.mirror_history(remote)?;
-            return Ok(label);
+        self.step_plain(entry_id, false)
+    }
+
+    fn step_plain(&self, entry_id: uuid::Uuid, back: bool) -> Result<String, FleetWriterError> {
+        match self.step_entry(entry_id, back, None)? {
+            StepOutcome::Done(label) => Ok(label),
+            StepOutcome::Conflict(conflict) => Err(FleetWriterError::Write(anyhow::anyhow!(
+                "That change cannot be {} yet: {}",
+                if back { "undone" } else { "redone" },
+                conflict.reason
+            ))),
         }
-        let popped = self.command_log.lock().expect("command log mutex").pop_undone_if_last(entry_id);
-        let undone = popped.map_err(|newer| not_next("redone", newer))?;
-        let label = undone.entry.label.clone();
-        self.apply_redo_entry(undone)?;
-        Ok(label)
+    }
+
+    /// Undo (`back`) or redo exactly `entry_id`. When something was done since
+    /// (or its inverse no longer applies) nothing is changed and the conflict
+    /// comes back, to be settled with a [`Resolution`]; with one given, it is
+    /// carried out (REQ-UNDO-01, "ask per conflict").
+    pub fn step_entry(
+        &self,
+        entry_id: uuid::Uuid,
+        back: bool,
+        resolution: Option<Resolution>,
+    ) -> Result<StepOutcome, FleetWriterError> {
+        if let Some(remote) = self.writer.remote_backend() {
+            let outcome = remote.step_entry(entry_id, back, resolution)?;
+            self.mirror_history(remote)?;
+            return Ok(outcome);
+        }
+        let gone = || FleetWriterError::Write(anyhow::anyhow!("That change is no longer on the stack."));
+        // Whether the entry is where it can be done without a question.
+        let conflict = {
+            let log = self.command_log.lock().expect("command log mutex");
+            let present = if back { log.entry(entry_id).is_some() } else { log.undone_entry(entry_id).is_some() };
+            if !present {
+                return Err(gone());
+            }
+            log.order_conflict(entry_id, back)
+        };
+        match (conflict, resolution) {
+            (Some(conflict), None) => Ok(StepOutcome::Conflict(conflict)),
+            (_, Some(Resolution::KeepTheirs)) => {
+                let mut log = self.command_log.lock().expect("command log mutex");
+                let label = if back {
+                    log.take(entry_id).map(|(_, e)| e.label)
+                } else {
+                    log.take_undone(entry_id).map(|(_, u)| u.entry.label)
+                };
+                let label = label.ok_or_else(gone)?;
+                Ok(StepOutcome::Done(format!("Kept the later change; skipped \"{label}\"")))
+            }
+            (conflict, Some(Resolution::Both)) if conflict.is_some() => {
+                let mut labels = Vec::new();
+                if back {
+                    labels = self.undo_through(entry_id)?;
+                } else {
+                    // The ones undone after it are redone first, newest undo first.
+                    loop {
+                        let popped = self.command_log.lock().expect("command log mutex").pop_undone().ok_or_else(gone)?;
+                        let done = popped.entry.id == entry_id;
+                        labels.push(popped.entry.label.clone());
+                        self.apply_redo_entry(popped, None)?;
+                        if done {
+                            break;
+                        }
+                    }
+                }
+                Ok(StepOutcome::Done(labels.join(", ")))
+            }
+            (_, resolution) => {
+                // In order, or taken out of order ("take mine").
+                debug_assert!(resolution.is_none() || resolution == Some(Resolution::TakeMine) || resolution == Some(Resolution::Both));
+                if back {
+                    let (pos, entry) = self.command_log.lock().expect("command log mutex").take(entry_id).ok_or_else(gone)?;
+                    let label = entry.label.clone();
+                    match self.apply_undo_entry(entry.clone(), Some(pos)) {
+                        Ok(()) => Ok(StepOutcome::Done(label)),
+                        Err(error) if resolution.is_none() => {
+                            let log = self.command_log.lock().expect("command log mutex");
+                            Ok(StepOutcome::Conflict(log.apply_conflict(&entry, true, format!("{error}"))))
+                        }
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    let (pos, undone) = self.command_log.lock().expect("command log mutex").take_undone(entry_id).ok_or_else(gone)?;
+                    let entry = undone.entry.clone();
+                    let label = entry.label.clone();
+                    match self.apply_redo_entry(undone, Some(pos)) {
+                        Ok(()) => Ok(StepOutcome::Done(label)),
+                        Err(error) if resolution.is_none() => {
+                            let log = self.command_log.lock().expect("command log mutex");
+                            Ok(StepOutcome::Conflict(log.apply_conflict(&entry, false, format!("{error}"))))
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Put a change the user made on the undo stack with the inverse the
+    /// caller captured (a settings file's earlier text, say). The daemon does
+    /// this for the writes it makes itself.
+    pub fn record_undo(&self, entry: CommandEntry) -> Result<(), FleetWriterError> {
+        if let Some(remote) = self.writer.remote_backend() {
+            remote.record_undo(entry)?;
+            return self.mirror_history(remote);
+        }
+        self.command_log.lock().expect("command log mutex").push_entry(entry);
+        Ok(())
     }
 
     /// A client's copy of the daemon's undo and redo stacks, read again after
@@ -429,6 +521,7 @@ impl FleetStore {
     fn apply_undo_entry(
         &self,
         entry: crate::fleet::command_log::CommandEntry,
+        at: Option<usize>,
     ) -> Result<(), FleetWriterError> {
         self.command_log
             .lock()
@@ -442,7 +535,10 @@ impl FleetStore {
         match applied {
             Ok(replay) => log.push_undone(entry, replay.inverses, crate::outline::uuid_blob::now_ms()),
             Err(error) => {
-                log.restore(entry);
+                match at {
+                    Some(pos) => log.restore_at(pos, entry),
+                    None => log.restore(entry),
+                }
                 return Err(error);
             }
         }
@@ -455,6 +551,7 @@ impl FleetStore {
     fn apply_redo_entry(
         &self,
         undone: crate::fleet::command_log::UndoneEntry,
+        at: Option<usize>,
     ) -> Result<(), FleetWriterError> {
         self.command_log
             .lock()
@@ -466,7 +563,10 @@ impl FleetStore {
         match applied {
             Ok(replay) => log.push_redone(undone.entry, replay.inverses, replay.action_id),
             Err(error) => {
-                log.restore_undone(undone);
+                match at {
+                    Some(pos) => log.restore_undone_at(pos, undone),
+                    None => log.restore_undone(undone),
+                }
                 return Err(error);
             }
         }
@@ -1338,12 +1438,3 @@ mod tests {
     }
 }
 
-/// Why an undo or redo of a given entry was refused: it is not the next one.
-fn not_next(done: &str, newer: Option<String>) -> FleetWriterError {
-    FleetWriterError::Write(match newer {
-        Some(label) => anyhow::anyhow!(
-            "That change cannot be {done} yet: \"{label}\" came after it and has to be {done} first."
-        ),
-        None => anyhow::anyhow!("There is nothing to be {done}: that change is no longer on the stack."),
-    })
-}

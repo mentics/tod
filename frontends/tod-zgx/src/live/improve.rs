@@ -49,6 +49,8 @@ impl Backend {
         // Activity (edits, events, sessions): opt-in items a collection lists
         // only when it names their type (`tod_core::collection::activity`).
         out.extend(tod_core::collection::activity::items_of(conn)?);
+        // The agent sessions running now, opt-in the same way.
+        out.extend(tod_core::collection::sessions::items_of(conn, now())?);
         Ok(out)
     }
 
@@ -58,6 +60,15 @@ impl Backend {
         self.runtime.spawn_blocking(move || {
             let fail = |error: String| format!("Could not read {id}. {error}");
             let session = access.shared().map_err(|e| fail(e.to_string()))?;
+            if tod_core::collection::sessions::is_session(&id) {
+                return session
+                    .fleet
+                    .read(|conn| {
+                        tod_core::collection::sessions::detail(conn, &id, now())?
+                            .ok_or_else(|| anyhow::anyhow!("that agent session has ended"))
+                    })
+                    .map_err(|e| fail(format!("{e:#}")));
+            }
             if tod_core::collection::activity::is_activity(&id) {
                 return session
                     .fleet
@@ -173,6 +184,10 @@ impl Backend {
                 Action::DeleteMetric(id) => {
                     put(InterviewCommand::ImprovementLocal(improvement_local::Op::DeleteMetric { id: id.clone() }))?;
                     Ok("No longer watched.".into())
+                }
+                Action::TaskFromFinding { item, finding, .. } => {
+                    let task = detail::create_task(fleet, item, *finding).map_err(|e| fail(format!("{e:#}")))?;
+                    Ok(format!("Made the task {task}, linked to the finding; it is listed under the finding."))
                 }
                 Action::WatchFor(_) => Err(fail("choose the measure and the view first".into())),
                 Action::Reverse(change) => {

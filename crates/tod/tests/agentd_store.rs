@@ -594,3 +594,38 @@ fn mock_mining_daemon_runs_the_saved_scope_and_preview_writes_nothing() {
     assert_eq!(again["prior"], id.to_string());
     assert_eq!(again["previously_recorded"]["mechanical"], 1);
 }
+
+#[test]
+fn the_undo_stack_survives_a_daemon_restart_and_a_conflict_is_asked_over_the_protocol() {
+    use tod_store::fleet::command_log::{Resolution, StepOutcome};
+    let root = root("undo-restart");
+    let store = remote::open_store(&root, Some(&exe())).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    store.enqueue(FleetMutation::InsertTask { task: FleetTask::new(&id, "First", "first") }).unwrap();
+    store.writer().flush().unwrap();
+    for title in ["Before", "After"] {
+        store.enqueue(FleetMutation::UpdateTaskTitle { id: id.clone(), title: title.into() }).unwrap();
+        store.writer().flush().unwrap();
+    }
+    let log = store.command_log();
+    wait_for("the client to mirror both changes", || log.lock().unwrap().summaries().len() == 2);
+    let first = log.lock().unwrap().summaries()[0].id;
+
+    // An older change meets the newer one: the daemon reports it, changes nothing.
+    let StepOutcome::Conflict(conflict) = store.step_entry(first, true, None).unwrap() else { panic!("a conflict") };
+    assert_eq!(conflict.since.len(), 1);
+    assert_eq!(log.lock().unwrap().summaries().len(), 2, "asking changed nothing");
+    drop(store);
+
+    // The daemon goes away and comes back: the stack is still there.
+    assert!(client::quit(&root).unwrap());
+    let again = remote::open_store(&root, Some(&exe())).unwrap();
+    let log = again.command_log();
+    wait_for("the stack to be loaded after the restart", || log.lock().unwrap().summaries().len() == 2);
+    let ids: Vec<_> = log.lock().unwrap().summaries().into_iter().map(|s| s.id).collect();
+    assert_eq!(ids[0], first, "the same entries");
+    // And it still works: take mine undoes the older one anyway.
+    let StepOutcome::Done(_) = again.step_entry(first, true, Some(Resolution::TakeMine)).unwrap() else { panic!("done") };
+    drop(again);
+    stop(&root);
+}

@@ -388,7 +388,7 @@ mod tests {
         let older: Vec<store::Collection> = shipped
             .collections
             .iter()
-            .filter(|c| c.id != "activity")
+            .filter(|c| c.id != "activity" && c.id != "running-sessions")
             .map(|c| {
                 let mut row = super::row_of(c);
                 let kept: Vec<serde_json::Value> =
@@ -405,12 +405,13 @@ mod tests {
         store::apply(&conn, &Op::PutCollection { collection: mine.clone(), at: 2 }).unwrap();
 
         let owed = super::owed_defaults(store::defaults_version(&conn).unwrap()).unwrap();
-        assert_eq!(owed.len(), 1);
+        assert_eq!(owed.len(), 2, "one step per version shipped since");
         for op in &owed {
             store::apply(&conn, op).unwrap();
         }
         let row = |id: &str| store::collection(&conn, id).unwrap();
         assert_eq!(row("activity").map(|c| c.chips), Some(super::row_of(shipped.get("activity").unwrap()).chips));
+        assert_eq!(row("running-sessions").map(|c| c.chips), Some(super::row_of(shipped.get("running-sessions").unwrap()).chips), "version 2 adds the running sessions");
         assert_eq!(row("tasks").unwrap().chips, super::row_of(shipped.get("tasks").unwrap()).chips, "Tasks has the group order");
         assert_eq!(row("needs-my-decision").unwrap(), mine, "the user's own order is kept");
         assert_eq!(store::defaults_version(&conn).unwrap(), super::shipped_defaults_version());
@@ -439,7 +440,8 @@ mod tests {
                 "applied-changes",
                 "analyses",
                 "metrics-and-alerts",
-                "activity"
+                "activity",
+                "running-sessions"
             ]
         );
     }

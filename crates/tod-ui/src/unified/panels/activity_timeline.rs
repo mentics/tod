@@ -9,7 +9,7 @@
 //! timeline), everything is in the node's current state.
 
 use tod_store::conversation_usage::Spent;
-use tod_store::node_timeline::{KIND_CHECKS, KIND_GATE, KIND_NOTE, KIND_PHASE, KIND_RESUME, KIND_SEND_BACK, TimelineEntry};
+use tod_store::node_timeline::{KIND_CHECKS, KIND_GATE, KIND_NOTE, KIND_PHASE, KIND_RESUME, KIND_SEND_BACK, KIND_TAG_CHECK, TimelineEntry};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,6 +246,14 @@ pub fn entry_items(timeline: &[TimelineEntry]) -> Vec<Item> {
                 KIND_CHECKS => ItemKind::Commands(e.clone()),
                 KIND_RESUME => ItemKind::Resume(e.clone()),
                 KIND_NOTE | KIND_SEND_BACK => ItemKind::Note(e.clone()),
+                // A tag check's detail is JSON for the inspector; the Activity says it in words.
+                KIND_TAG_CHECK => {
+                    let mut note = e.clone();
+                    if let Some(checked) = e.tag_check() {
+                        note.detail = checked.text();
+                    }
+                    ItemKind::Note(note)
+                }
                 _ => return None,
             };
             Some(Item {

@@ -35,6 +35,7 @@ pub mod session_log;
 pub mod store;
 pub mod terminal;
 pub mod treehouse;
+pub mod row_undo;
 pub mod undo;
 pub mod workdir;
 pub mod worktree;

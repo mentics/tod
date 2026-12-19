@@ -33,7 +33,7 @@ pub const LINEAR: Spec = Spec { id: "linear", name: "Linear", hint: "API key for
 pub const GITHUB: Spec = Spec {
     id: "github",
     name: "GitHub",
-    hint: "A token for pull requests, reviews and checks, used for every repository. A classic token with repo scope, or a fine-grained one with Pull requests and Contents read and write.",
+    hint: "A token for pull requests, reviews and checks, used for every repository that has no token of its own (below). A classic token with repo scope, or a fine-grained one with Pull requests and Contents read and write.",
     kind: CredentialKind::GithubToken,
 };
 pub const CLAUDE: Spec = Spec { id: "claude", name: "Claude subscription", hint: "The token from claude setup-token.", kind: CredentialKind::ClaudeOauthToken };
@@ -220,7 +220,8 @@ impl Secrets {
         self.editing.set(None);
         self.run(spec, move |store, access| {
             let status = apply_set(store, spec.kind, &value)?;
-            Ok((status, rotate(spec, access)?.map(|count| format!("Saved. Sent to {count} existing sandbox(es)."))))
+            let sent = rotate(spec, access.clone())?.map(|count| format!("Saved. Sent to {count} existing sandbox(es)."));
+            Ok((status, Some(noted(&access, spec.name, "set", sent))))
         });
     }
 
@@ -231,7 +232,8 @@ impl Secrets {
         }
         self.run(spec, move |store, access| {
             let status = apply_remove(store, spec.kind)?;
-            Ok((status, rotate(spec, access)?.map(|count| format!("Removed. Sent to {count} existing sandbox(es)."))))
+            let sent = rotate(spec, access.clone())?.map(|count| format!("Removed. Sent to {count} existing sandbox(es)."));
+            Ok((status, Some(noted(&access, spec.name, "removed", sent))))
         });
     }
 
@@ -383,6 +385,35 @@ impl Secrets {
                     .child(action(format!("secret-{}-cancel", spec.id), "Cancel", move || cancel.cancel())),
             )
             .into()
+    }
+}
+
+/// Record in Activity that the secret `field` was set or removed (never its
+/// value). Runs on the store, so off the UI thread.
+pub fn record_change(access: &Option<FleetAccess>, field: &str, change: &str) -> Result<(), String> {
+    let access = access.as_ref().ok_or("This window has no store to record it in.")?;
+    access.run(|fleet, _| {
+        fleet
+            .interview(
+                tod_store::interview::ACTOR_USER,
+                tod_store::interview::InterviewCommand::MachineSettings(tod_store::machine_settings::Op::RecordSecretChange {
+                    field: field.to_string(),
+                    change: change.to_string(),
+                    at: tod_store::outline::now_ms(),
+                }),
+            )
+            .map(|_| ())
+            .map_err(|error| format!("{error:#}"))
+    })
+}
+
+/// `note` with what recording the change in Activity said when it failed:
+/// the change is made either way, and the failure is shown.
+pub fn noted(access: &Option<FleetAccess>, field: &str, change: &str, note: Option<String>) -> String {
+    let base = note.unwrap_or_else(|| if change == "set" { "Saved.".into() } else { "Removed.".into() });
+    match record_change(access, field, change) {
+        Ok(()) => base,
+        Err(error) => format!("{base} It could not be recorded in Activity: {error}"),
     }
 }
 

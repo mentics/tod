@@ -167,6 +167,7 @@ mod tests {
             tags: Arc::from([]),
             cost: None,
             unpriced: 0,
+            session: None,
             at: 0,
             parent: None,
             detail: None,
@@ -244,5 +245,82 @@ mod tests {
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].other.as_ref(), c.to_string());
         assert!(links.blockers(&b.to_string(), |_| false).is_empty(), "only the from end waits");
+    }
+
+    fn with(chips: Vec<model::Chip>) -> Config {
+        Config { id: "c".into(), name: "c".into(), chips }
+    }
+
+    fn shown(rows: &[model::Row]) -> Vec<(String, usize)> {
+        rows.iter().map(|r| (r.name.clone(), r.depth)).collect()
+    }
+
+    #[test]
+    fn nest_by_a_relationship_puts_an_item_under_what_it_is_that_to() {
+        let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (_, blocked) = kinds();
+        // B is blocked by A; C is blocked by B.
+        let links = Links::build(vec![blocked.clone()], &[link(&blocked, b, a), link(&blocked, c, b)]);
+        let items = vec![item(a, "A"), item(b, "B"), item(c, "C")];
+        let chips = vec![model::Chip::NestBy("Blocked by".into())];
+        let rows = model::rows_in(&items, &links, &with(chips), &BTreeSet::new());
+        assert_eq!(shown(&rows), [("A".into(), 0), ("B".into(), 1), ("C".into(), 2)]);
+        // Read from the other end it nests the other way round.
+        let reverse = model::rows_in(&items, &links, &with(vec![model::Chip::NestBy("Blocks".into())]), &BTreeSet::new());
+        assert_eq!(shown(&reverse), [("C".into(), 0), ("B".into(), 1), ("A".into(), 2)]);
+        // An unknown relationship nests nothing.
+        let none = model::rows_in(&items, &links, &with(vec![model::Chip::NestBy("Nope".into())]), &BTreeSet::new());
+        assert!(none.iter().all(|r| r.depth == 0));
+        // A parent outside the collection leaves the child at the top.
+        let only_bc = vec![items[1].clone(), items[2].clone()];
+        let rows = model::rows_in(&only_bc, &links, &with(vec![model::Chip::NestBy("Blocked by".into())]), &BTreeSet::new());
+        assert_eq!(shown(&rows), [("B".into(), 0), ("C".into(), 1)]);
+    }
+
+    #[test]
+    fn a_cycle_is_entered_at_its_first_member_and_never_repeats() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let (_, blocked) = kinds();
+        let links = Links::build(vec![blocked.clone()], &[link(&blocked, a, b), link(&blocked, b, a)]);
+        let items = vec![item(a, "A"), item(b, "B")];
+        let rows = model::rows_in(&items, &links, &with(vec![model::Chip::NestBy("Blocked by".into())]), &BTreeSet::new());
+        assert_eq!(rows.len(), 2, "each item once");
+        assert_eq!(rows[0].depth, 0);
+        assert_eq!(rows[1].depth, 1);
+    }
+
+    #[test]
+    fn nest_by_part_of_still_follows_the_outline_and_a_chip_parses() {
+        assert_eq!(model::Chip::from_parts(model::Field::Nest, model::Operator::By, "Part of"), Some(model::Chip::Nest));
+        assert_eq!(
+            model::Chip::from_parts(model::Field::Nest, model::Operator::By, "Blocked  by"),
+            Some(model::Chip::NestBy("Blocked by".into()))
+        );
+        assert_eq!(model::Chip::NestBy("Blocked by".into()).label(), "Nest by Blocked by");
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut child = item(b, "B");
+        child.parent = Some(a.to_string().into());
+        let items = vec![item(a, "A"), child];
+        let rows = model::rows_in(&items, &Links::default(), &with(vec![model::Chip::Nest]), &BTreeSet::new());
+        assert_eq!(shown(&rows), [("A".into(), 0), ("B".into(), 1)]);
+    }
+
+    #[test]
+    fn group_by_lifecycle_phase_names_items_without_one_no_value() {
+        let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut one = item(a, "A");
+        one.phase = "pr_draft".into();
+        let mut two = item(b, "B");
+        two.phase = "active".into();
+        let three = item(c, "C");
+        let chips = vec![model::Chip::Group(model::GroupField::Phase)];
+        let rows = model::rows_in(&[one, two, three], &Links::default(), &with(chips), &BTreeSet::new());
+        let headings: Vec<_> = rows.iter().filter(|r| r.item.is_none()).map(|r| (r.name.as_str(), r.count)).collect();
+        assert_eq!(headings, [("Implement", Some(1)), ("No value", Some(1)), ("PR draft", Some(1))]);
+        assert_eq!(model::Chip::Group(model::GroupField::Phase).label(), "Group by Lifecycle phase");
+        assert_eq!(
+            model::Chip::from_parts(model::Field::Group, model::Operator::By, "phase"),
+            Some(model::Chip::Group(model::GroupField::Phase))
+        );
     }
 }

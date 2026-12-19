@@ -20,6 +20,7 @@ use std::{
 use tod_core::collection::{
     detail::Detail,
     links::{End, Links},
+    product::{self, Change, Op, Scope, State},
     tags::{self, TagEffect},
 };
 use zgx::{
@@ -75,6 +76,11 @@ pub(crate) trait InspectorStore {
     fn unlink(&self, link: &str) -> Job<()>;
     /// Set a tag's description, defining the tag when it is new.
     fn describe_tag(&self, tag: &str, description: &str) -> Job<()>;
+    /// What the item is to REQ-PRODUCT-02: a product's obligations and where
+    /// each stands, and a task's picker of what it implements.
+    fn scope(&self, item: &str) -> Job<Scope>;
+    /// Choose, unchoose or take the change set for a task.
+    fn implement(&self, op: Op) -> Job<()>;
 }
 
 pub(super) struct Extras {
@@ -83,6 +89,10 @@ pub(super) struct Extras {
     pub taxonomy: Signal<Rc<Taxonomy>>,
     details: RefCell<HashMap<String, Detail>>,
     loading: RefCell<HashSet<String>>,
+    scopes: RefCell<HashMap<String, Scope>>,
+    scope_loading: RefCell<HashSet<String>>,
+    /// Whether the picker lists the obligations that are already current.
+    pub show_current: Signal<bool>,
     /// Bumped when something the sections show was loaded.
     pub version: Signal<u64>,
     /// The item whose tags are being edited, and the words.
@@ -108,6 +118,9 @@ impl Extras {
             taxonomy: runtime.signal(Rc::new(Taxonomy::default())),
             details: RefCell::default(),
             loading: RefCell::default(),
+            scopes: RefCell::default(),
+            scope_loading: RefCell::default(),
+            show_current: runtime.signal(false),
             version: runtime.signal(0),
             editing_tags: runtime.signal(None),
             tags_text: runtime.signal(String::new()),
@@ -134,6 +147,8 @@ impl Extras {
         let Some(store) = self.store.clone() else { return };
         self.details.borrow_mut().clear();
         self.loading.borrow_mut().clear();
+        self.scopes.borrow_mut().clear();
+        self.scope_loading.borrow_mut().clear();
         let job = store.taxonomy();
         let me = self.clone();
         self.tasks.spawn(async move {
@@ -176,6 +191,122 @@ impl Extras {
             });
         }
         None
+    }
+
+    /// The item's product scope (REQ-PRODUCT-02), asking for it the first time.
+    /// Only nodes have one.
+    pub fn scope(self: &Rc<Self>, item: &str) -> Option<Scope> {
+        if let Some(found) = self.scopes.borrow().get(item) {
+            return Some(found.clone());
+        }
+        let store = self.store.clone()?;
+        if item.parse::<uuid::Uuid>().is_err() {
+            return None;
+        }
+        if self.scope_loading.borrow_mut().insert(item.to_string()) {
+            let job = store.scope(item);
+            let me = self.clone();
+            let item = item.to_string();
+            self.tasks.spawn(async move {
+                match job.await {
+                    Ok(scope) => {
+                        me.scopes.borrow_mut().insert(item.clone(), scope);
+                    }
+                    Err(error) => {
+                        me.error.set(format!("Could not read what this item implements. {error}"));
+                    }
+                }
+                me.scope_loading.borrow_mut().remove(&item);
+                me.bump();
+            });
+        }
+        None
+    }
+
+    /// Smoke checks run inside the event loop, which cannot drain spawned
+    /// tasks until they return, so they run the store's (ready) jobs here.
+    fn now<T>(job: Job<T>) -> Result<T, String> {
+        let mut job = job;
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match job.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(done) => done,
+            std::task::Poll::Pending => Err("the smoke store's job did not finish at once".into()),
+        }
+    }
+
+    /// Load an item's scope now and show it.
+    pub fn smoke_load_scope(&self, item: &str) {
+        let store = self.store.clone().expect("a store");
+        let scope = Self::now(store.scope(item)).expect("the scope loads");
+        self.scopes.borrow_mut().insert(item.to_string(), scope);
+        self.bump();
+    }
+
+    /// Run a choice now; the loaded scopes are dropped, as a refresh does.
+    pub fn smoke_implement(&self, op: Op) {
+        let store = self.store.clone().expect("a store");
+        Self::now(store.implement(op)).expect("the choice is made");
+        self.scopes.borrow_mut().clear();
+    }
+
+    /// Link `from` to `target` by `label` now.
+    pub fn smoke_link(&self, from: &str, label: &str, target: &str) {
+        let store = self.store.clone().expect("a store");
+        let request = LinkRequest { from: from.into(), label: label.into(), define: None, targets: vec![target.into()] };
+        Self::now(store.link(request)).expect("the link is made");
+        self.scopes.borrow_mut().clear();
+    }
+
+    /// The loaded scope of an item, without asking for it (smoke checks).
+    pub fn scope_for_smoke(&self, item: &str) -> Option<Scope> {
+        self.scopes.borrow().get(item).cloned()
+    }
+
+    /// Run a choice, then read everything again. A refusal is shown.
+    pub fn implement(self: &Rc<Self>, op: Op, what: &'static str) {
+        let Some(store) = self.store.clone() else {
+            self.error.set("This data root cannot be written from here.".into());
+            return;
+        };
+        let job = store.implement(op);
+        let me = self.clone();
+        self.tasks.spawn(async move {
+            match job.await {
+                Ok(()) => {
+                    me.error.set(String::new());
+                    me.refresh();
+                }
+                Err(error) => {
+                    me.error.set(format!("Could not {what}. {error}"));
+                }
+            }
+        });
+    }
+
+    /// Choose or drop one obligation for a task.
+    pub fn toggle_choice(self: &Rc<Self>, task: &str, obligation: &str, chosen: bool) {
+        let (Ok(task), Ok(obligation)) = (task.parse(), obligation.parse()) else {
+            self.error.set("Only nodes implement obligations.".into());
+            return;
+        };
+        if chosen {
+            self.implement(Op::Unchoose { task, obligations: vec![obligation] }, "take this obligation off the task");
+        } else {
+            self.implement(Op::Choose { task, obligations: vec![obligation], at: now_ms() }, "choose this obligation");
+        }
+    }
+
+    /// Take the change set of every product the task chooses from. Returns
+    /// whether there was a picker to take it from.
+    pub fn take_change_set(self: &Rc<Self>, task: &str) -> bool {
+        let Some(scope) = self.scopes.borrow().get(task).cloned() else { return false };
+        let Ok(task) = task.parse() else { return false };
+        let mut any = false;
+        for named in &scope.pickers {
+            any = true;
+            self.implement(Op::TakeChangeSet { task, product: named.picker.product, at: now_ms() }, "take the change set");
+        }
+        any
     }
 
     fn context<R>(self: &Rc<Self>, item: &str, then: impl FnOnce(&inspector::Context<'_>) -> R) -> R {
@@ -272,7 +403,7 @@ impl Extras {
         self.linking.set(Some(item.id.to_string()));
     }
 
-    fn submit_link(self: &Rc<Self>, saved: &Rc<SavedCollection>, from: &str) {
+    pub(super) fn submit_link(self: &Rc<Self>, saved: &Rc<SavedCollection>, from: &str) {
         let items = saved.items.get();
         let plan = plan_link(
             &self.taxonomy.get(),
@@ -339,14 +470,16 @@ impl Extras {
     }
 
     /// A key typed in the inspector while no form is open. Returns whether it
-    /// was a shortcut: `e` edits the tags, `l` makes a link.
-    pub fn shortcut(&self, key: &str, item: &Item) -> bool {
+    /// was a shortcut: `e` edits the tags, `l` makes a link, `t` takes the change set.
+    pub fn shortcut(self: &Rc<Self>, key: &str, item: &Item) -> bool {
         if self.forms_open() || !self.editable(item) {
             return false;
         }
         match key {
             "e" | "E" => self.edit_tags(item),
             "l" | "L" => self.start_link(item),
+            // Take the change set of the products this task implements.
+            "t" | "T" => return self.take_change_set(item.id.as_ref()),
             _ => return false,
         }
         true
@@ -604,6 +737,55 @@ pub(super) fn tags_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) 
     )
 }
 
+/// What a tagged task's tags changed since it last checked them, and what the
+/// last check answered (REQ-TAG-01, "tag changes reach tagged items at once"):
+/// the change is already read live; this says whether the task has looked at
+/// it, and what the small check on it decided. Nothing for an item with no
+/// pending change and no check.
+pub(super) fn tag_check_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+    let (view, extras) = (saved.clone(), saved.extras.clone());
+    let mut key = stamp(saved);
+    switch(
+        move || key(),
+        move |_, _| {
+            let mut body = column().w_full().gap(2.);
+            let Some(check) = extras.facts(&view, &item).tag_check else { return body };
+            body = body.child(label("Tag check"));
+            let now = now_ms();
+            let note = |id: String, words: String, color| {
+                text(words).id(id).selectable(true).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM).text_color(color)
+            };
+            if check.pending.is_empty() {
+                body = body.child(note(slot.id("tag-check-state"), "Up to date with its tags.".into(), tok::TEXT_TERTIARY));
+            } else {
+                body = body.child(note(
+                    slot.id("tag-check-state"),
+                    "A tag changed since this task last checked. The change is already in effect for it; the check decides whether it must act.".into(),
+                    tok::WARNING,
+                ));
+                for (n, change) in check.pending.iter().enumerate() {
+                    body = body.child(note(slot.id(&format!("tag-check-pending-{n}")), change.clone(), tok::TEXT_SECONDARY));
+                }
+            }
+            if let Some(last) = check.last {
+                let color = if last.failed { tok::DANGER } else { tok::TEXT_SECONDARY };
+                body = body.child(
+                    row()
+                        .id(slot.id("tag-check-last"))
+                        .w_full()
+                        .gap(8.)
+                        .child(text(format!("Last check: {}", last.headline)).grow().min_w(0.).text_wrap(true).text_size(crate::theme::TEXT_SM).text_color(color))
+                        .child(text(when(last.at_ms, now)).shrink_0().text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY)),
+                );
+                if !last.reason.trim().is_empty() {
+                    body = body.child(note(slot.id("tag-check-reason"), last.reason, tok::TEXT_TERTIARY));
+                }
+            }
+            body
+        },
+    )
+}
+
 /// Under the chips, each tag's description (its scope), with Describe, or
 /// the editor for the one being described.
 fn descriptions(slot: Slot, extras: &Rc<Extras>, item: &Item, tags_: Vec<String>) -> View {
@@ -809,6 +991,32 @@ pub(super) fn links_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item)
         move |_, _| {
             let facts = extras.facts(&view, &item);
             let mut out = column().w_full().gap(2.);
+            if let Some(held) = &facts.held {
+                out = out.child(
+                    column()
+                        .id(slot.id("held"))
+                        .w_full()
+                        .gap(2.)
+                        .child(
+                            text(format!("Held at {}", held.transition))
+                                .id(slot.id("held-transition"))
+                                .text_size(crate::theme::TEXT_SM)
+                                .text_color(tok::WARNING),
+                        )
+                        .children(held.reasons.iter().enumerate().map(|(n, reason)| {
+                            text(reason.clone())
+                                .id(slot.id(&format!("held-{n}")))
+                                .text_size(crate::theme::TEXT_XS)
+                                .text_color(tok::TEXT_SECONDARY)
+                        }))
+                        .child(
+                            text(held.rule.clone())
+                                .id(slot.id("held-rule"))
+                                .text_size(crate::theme::TEXT_XS)
+                                .text_color(tok::TEXT_TERTIARY),
+                        ),
+                );
+            }
             let mut previous = String::new();
             for link in facts.links {
                 let shown = if link.label == previous { "" } else { link.label.as_str() };
@@ -1075,6 +1283,216 @@ pub(super) fn obligations_section(_slot: Slot, saved: &Rc<SavedCollection>, item
                                 )
                                 .child(sources),
                         ),
+                );
+            }
+            body
+        },
+    )
+}
+
+/// Where one product obligation stands, as a short phrase.
+pub(super) fn standing_text(obligation: &product::ProductObligation) -> String {
+    match (obligation.state, obligation.verified_revision) {
+        (State::NotImplemented, _) => "Not implemented".to_string(),
+        (State::Changed, verified) => format!("Changed since r{} (now r{})", verified.unwrap_or(1), obligation.current_revision),
+        (State::Current, verified) => format!("Current at r{}", verified.unwrap_or(obligation.current_revision)),
+    }
+}
+
+const GROUPS: [(State, &str); 3] = [(State::NotImplemented, "Not implemented"), (State::Changed, "Changed"), (State::Current, "Current")];
+
+fn difference_view(slot: Slot, key: &str, segments: &[product::Segment]) -> View {
+    let mut line = row().id(slot.id(&format!("implements-diff-{key}"))).w_full().flex_wrap().gap(3.).items_start();
+    for segment in segments {
+        let (shown, color) = match segment.change {
+            Change::Same => (segment.text.clone(), tok::TEXT_TERTIARY),
+            Change::Removed => (format!("\u{2212}{}", segment.text), tok::DANGER),
+            Change::Added => (format!("+{}", segment.text), tok::SUCCESS),
+        };
+        line = line.child(text(shown).text_size(crate::theme::TEXT_XS).text_color(color));
+    }
+    line
+}
+
+fn short(id: &uuid::Uuid) -> String {
+    id.simple().to_string()[..8].to_string()
+}
+
+/// REQ-PRODUCT-02 in the inspector. A product definition: each obligation with
+/// where it stands and which open task has it, and what no open task has
+/// chosen. A task: the picker of what it implements (Not implemented, Changed
+/// with the difference since the verified revision, Current collapsed), each
+/// row a button that chooses or drops it, and Take the change set (T).
+pub(super) fn product_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+    let extras = saved.extras.clone();
+    let mut key = stamp(saved);
+    let current = extras.show_current.clone();
+    switch(
+        move || (key(), current.get()),
+        move |_, _| {
+            let mut body = column().w_full().gap(2.);
+            let Some(scope) = extras.scope(&item.id) else { return body };
+            let editable = extras.editable(&item);
+            if let Some(product) = &scope.product
+                && !product.obligations.is_empty()
+            {
+                body = body.child(label("Obligations and the work that implements them"));
+                for obligation in &product.obligations {
+                    let id = short(&obligation.id);
+                    let mut sources = row().flex_wrap().gap(4.).child(chip(standing_text(obligation)));
+                    for task in &obligation.chosen_by {
+                        let name = scope.tasks.get(&task.to_string()).cloned().unwrap_or_else(|| task.to_string());
+                        sources = sources.child(chip(format!("Chosen by {name}")));
+                    }
+                    if product.unclaimed.contains(&obligation.id) {
+                        sources = sources.child(chip("No open task has chosen it".to_string()));
+                    }
+                    body = body.child(
+                        column()
+                            .id(slot.id(&format!("product-obligation-{id}")))
+                            .w_full()
+                            .gap(3.)
+                            .py(3.)
+                            .child(text(obligation.body.clone()).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM))
+                            .child(sources),
+                    );
+                }
+                let open = product.unclaimed.len();
+                body = body.child(
+                    text(if open == 0 {
+                        "Every obligation that needs work is chosen by an open task.".to_string()
+                    } else {
+                        format!("{open} not implemented or changed, and chosen by no open task.")
+                    })
+                    .id(slot.id("product-unclaimed"))
+                    .text_size(crate::theme::TEXT_XS)
+                    .text_color(tok::TEXT_TERTIARY),
+                );
+            }
+            for named in &scope.pickers {
+                let task = item.id.to_string();
+                let product_key = short(&named.picker.product);
+                body = body.child(label(&format!("Implements {}", named.name)));
+                let shown_current = extras.show_current.clone();
+                let needs_work = named.picker.rows.iter().any(|r| r.obligation.state.needs_work() && !r.chosen);
+                if editable {
+                    let (take, task_for_take) = (extras.clone(), task.clone());
+                    body = body.child(
+                        row()
+                            .w_full()
+                            .gap(6.)
+                            .items_center()
+                            .child(
+                                control("Take the change set")
+                                    .id(slot.id(&format!("implements-take-{product_key}")))
+                                    .accessible_label(format!("Take the change set of {} (T)", named.name))
+                                    .on_click(move || {
+                                        take.take_change_set(&task_for_take);
+                                    }),
+                            )
+                            .child(
+                                text(if needs_work { "Chooses every not implemented and changed obligation." } else { "Nothing new or changed to take." })
+                                    .text_size(crate::theme::TEXT_XS)
+                                    .text_color(tok::TEXT_TERTIARY),
+                            ),
+                    );
+                }
+                let reveal = shown_current.get();
+                for (state, title) in GROUPS {
+                    let rows: Vec<&product::PickerRow> = named.picker.rows.iter().filter(|r| r.obligation.state == state).collect();
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    if state == State::Current && !reveal {
+                        let toggle = shown_current.clone();
+                        body = body.child(
+                            link_button(
+                                slot.id(&format!("implements-current-{product_key}")),
+                                &format!("Current ({}), show", rows.len()),
+                                format!("Show the {} obligations that are already current, to choose one for rework", rows.len()),
+                            )
+                            .on_click(move || {
+                                toggle.set(true);
+                            }),
+                        );
+                        continue;
+                    }
+                    let mut heading = row().w_full().gap(8.).items_center().child(
+                        text(format!("{title} ({})", rows.len()))
+                            .id(slot.id(&format!("implements-group-{}-{product_key}", state.label().replace(' ', "-"))))
+                            .text_size(crate::theme::TEXT_XS)
+                            .font_weight(500)
+                            .text_color(tok::TEXT_SECONDARY),
+                    );
+                    if state == State::Current {
+                        let toggle = shown_current.clone();
+                        heading = heading.child(
+                            link_button(slot.id(&format!("implements-current-hide-{product_key}")), "Hide", "Collapse the current obligations".into())
+                                .on_click(move || {
+                                    toggle.set(false);
+                                }),
+                        );
+                    }
+                    body = body.child(heading.mt(4.));
+                    for picked in rows {
+                        let id = short(&picked.obligation.id);
+                        let chosen = picked.chosen;
+                        let (pick, task_id, obligation_id) = (extras.clone(), task.clone(), picked.obligation.id.to_string());
+                        let mark = if chosen {
+                            div().pt(1.).text_color(tok::ACCENT).child(crate::icons::icon("check-circle", 14.))
+                        } else {
+                            div().mt(2.).w(12.).h(12.).shrink_0().rounded(6.).border(1.).border_color(tok::BORDER_STRONG)
+                        };
+                        let mut text_column = column().grow().min_w(0.).gap(3.).child(
+                            text(picked.obligation.body.clone()).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM),
+                        );
+                        let mut notes = row().flex_wrap().gap(4.).child(chip(standing_text(&picked.obligation)));
+                        if let Some(at) = picked.chosen_revision {
+                            notes = notes.child(chip(if at == picked.obligation.current_revision {
+                                format!("Chosen at r{at}")
+                            } else {
+                                format!("Chosen at r{at}, now r{}", picked.obligation.current_revision)
+                            }));
+                        }
+                        for other in picked.obligation.chosen_by.iter().filter(|t| t.to_string() != task) {
+                            let name = scope.tasks.get(&other.to_string()).cloned().unwrap_or_else(|| other.to_string());
+                            notes = notes.child(chip(format!("Also chosen by {name}")));
+                        }
+                        text_column = text_column.child(notes);
+                        if state == State::Changed && !picked.difference.is_empty() {
+                            text_column = text_column.child(difference_view(slot, &id, &picked.difference));
+                        }
+                        let mut row_button = button()
+                            .id(slot.id(&format!("implements-row-{id}")))
+                            .accessible_label(format!(
+                                "{}. {}. {}",
+                                picked.obligation.body,
+                                standing_text(&picked.obligation),
+                                if chosen { "Chosen. Press to take it off this task" } else { "Not chosen. Press to choose it" }
+                            ))
+                            .w_full()
+                            .p(4.)
+                            .rounded(4.)
+                            .gap(8.)
+                            .items_start()
+                            .justify_start()
+                            .bg(rgba(0))
+                            .hover(|style| style.bg(tok::HOVER))
+                            .child(mark)
+                            .child(text_column);
+                        if editable {
+                            row_button = row_button.on_click(move || pick.toggle_choice(&task_id, &obligation_id, chosen));
+                        }
+                        body = body.child(row_button);
+                    }
+                }
+            }
+            if scope.pickers.is_empty() && scope.product.is_none() && editable && item.kind == "Task" {
+                body = body.child(
+                    text("Link this task to a product definition (L) to choose what it implements.")
+                        .id(slot.id("implements-hint"))
+                        .text_size(crate::theme::TEXT_XS)
+                        .text_color(tok::TEXT_TERTIARY),
                 );
             }
             body

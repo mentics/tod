@@ -137,6 +137,18 @@ pub enum Command {
     RedoLast,
     /// Redo exactly this entry, refused unless it was undone most recently; its label.
     RedoEntry { entry_id: Uuid },
+    /// Undo (`back`) or redo one entry, answering with a `StepOutcome`: done,
+    /// or the conflict it meets (nothing changed), which the caller settles by
+    /// sending the same command with a `resolution`.
+    StepEntry {
+        entry_id: Uuid,
+        back: bool,
+        #[serde(default)]
+        resolution: Option<tod_store::fleet::command_log::Resolution>,
+    },
+    /// Put a change of the user's on the undo stack, with the inverse the
+    /// caller captured (a settings file's earlier text).
+    RecordUndo { entry: tod_store::fleet::command_log::CommandEntry },
     SwitchDatabase { path: PathBuf },
     /// A write outside the mutation queue.
     Maintenance { op: Maintenance },

@@ -55,7 +55,13 @@ neighbouring slot, **⌘⌥⇧ arrows** push its edge, **⌘P** sets the focused
 panel, **⌘Z / ⌘⇧Z** undo and redo the window's layout changes and, interleaved by
 time, the user's data changes on `tod-agentd`'s undo stack (shared by every window
 on the data root; the Layout menu names what is next; see
-[undo-and-activity.md](../../doc/redesign/undo-and-activity.md)). Every change saves itself to
+[undo-and-activity.md](../../doc/redesign/undo-and-activity.md)). Each stack keeps its last
+512 steps, the data stack survives a `tod-agentd` restart (`undo_stack` in `tod.db`), and
+undoing a data step goes to where it happened (the item's inspector, the settings page, the
+notices). Links, settings pages (also from any other panel), Files locations, workflow runs a
+person started and notices read are on the data stack. When an undo or redo meets a later change,
+an in-window prompt names who changed what and when and offers Keep theirs, Take mine or Undo
+both (↑ ↓ or 1–3, Enter; Esc leaves everything as it is). Every change saves itself to
 the data root's `tod.db` (the smoke test keeps its views in memory). Opening Tasks,
 Lifecycle, Workflows, or a chat from anywhere shows it in its slot.
 
@@ -156,7 +162,26 @@ on the marked items, else the focused one, a member no item has any more is
 listed to be removed, and a list is in its own order unless a Sort chip says
 otherwise. **Create from selection** (widget, Set Panel menu, palette) opens, in another slot (the next empty one, else a new one to the right; the source is untouched), an
 `<unsaved>` manual list of the marked rows. A manual list takes no
-criteria. Not built: nesting/group editing beyond chips.
+criteria. **Nest by** and **Group by** are chips like the rest: `Nest by Part of`
+follows the outline, `Nest by <relationship>` (any type's name or reverse label,
+suggested from the data root's types; an unknown one is refused) puts an item
+under the first item in the group it is that relationship to, a parent outside
+the group leaves the child at the group's top level, and a cycle is entered at
+its first member and never repeats a row (`tod_core::collection::model::rows_in`).
+`Group by Lifecycle phase` joins Item type and Status, and items with no value
+sit under **No value**. An item with several parents shows once, under the first;
+one row per placement is not built. **Agent sessions** (`tod_core::collection::sessions`):
+the type **Agent session** is opt-in like Activity; each live `chat` or
+`protocol:*` activity lease is an item with Model, Running (time) and Task columns
+and its cost so far; the shipped **Agent sessions running** collection lists them,
+and the status bar's **N agents working** opens it (or the same query `<unsaved>`
+when the root has deleted it) beside the focused slot. A count opens its panel in
+the next empty slot, else a new one to the right (`Shell::open_count`). The running
+time is read when the list loads, so it advances on the next change notice.
+**Blocked by** holds the item's next transition until each target is released or
+done (`tod_core::relationship_hold`, a gate criterion on every move; rule from the
+type's stored effect); the inspector shows the held transition, the rule and one
+reason per link.
 
 **Self-improvement** (REQ-IMPROVE/ANALYZE/MEASURE-01, `collection/improve.rs`,
 `live/improve.rs`, `tod_core::self_improvement::{items,detail,analysis,metrics}`).
@@ -185,11 +210,20 @@ measure (throughput, cycle time, rework, human interruptions, agent cost), a
 saved view, an alert threshold and the comparison days; the Metric item shows the
 group before and after the version took effect with each group's tasks and
 window, and other changes nearby; a breach makes an Alert item linking the tasks
-behind it (alerts are items, there is no attention queue). Not built: creating
-the improvement task from a finding.
+behind it (alerts are items, there is no attention queue). **Create an improvement
+task** (on an analysis, one action per finding, and on a pattern) makes a task
+beside the one the finding is about, with Spec and Lifecycle and the finding as
+its details (`tod_core::self_improvement::detail::create_task`, no model); the
+link is kept (`tod_store::improvement_local`, `improvement_tasks`) and the
+finding lists the tasks made from it. A lesson's conversation link reopens its
+session and scrolls the transcript to the message it was captured at
+(`tod.chat.focus`, answered in `chat/ds/transcript.luau`). Agent cost never adds
+a turn with no known price to the total: it counts them and shows their tokens by
+model.
 
-**Shell extras.** The shipped **Resolve blockers** and **Shepherding** views
-each have an inspector following the panel. **Layout › Resize Slot…** grows or
+**Shell extras.** No Resolve blockers or Shepherding view is shipped: the
+user makes one (a view, then Set Panel), and an inspector can follow its panel.
+**Layout › Resize Slot…** grows or
 shrinks the focused slot at each edge that has a divider. The status bar counts tasks that need you and
 tasks being shepherded; each count opens its panel. F1 shows the keys of the
 focused panel plus the Anywhere keys (Esc closes it). **⇧F1**, or the dialog's
@@ -242,7 +276,7 @@ requests, Pull requests, Workflows (an entry point: the editor calls
 (`settings::model::Item`) over `tod.yml` (`tod_store::TodSettings`) or, for Cloud
 sandboxes' workspace and image, `sandboxes.toml`. Each change saves at once off the
 UI thread; a bad value is refused beside the field and the saved one stays; folded
-**Advanced** sections say how many were changed. **Secret fields** (`settings/secrets.rs`: Linear, GitHub, Claude subscription, Codex subscription and API key on Accounts; Blaxel on Cloud sandboxes) show whether a key is set and where (system keychain, encrypted file, or the environment) and never the value: Add/Replace takes it through a masked field, Remove asks first, and everything goes through `tod_store::credentials::CredentialStore` off the UI thread, with errors under the field (a Codex change is also sent to the existing sandboxes, as the old app did). **List editors** (`settings/list_editor.rs`, an item of `Kind::List`: the entries are the item's value as JSON, so the model saves, refuses and resets them like any item) cover review bots (`pr_readiness.bots`, every field the old app's text list lacked), commands that fix a check, how repositories ship (ordered), replaced commands (`sandboxes.toml`) and databases (`[[database]]` in `sandboxes.toml`, checked by `Database::validate`); entries fold to a line, **Save list** writes them all and the store's refusal shows under the list. Not built: per-owner GitHub tokens (the old app has one token; routes live on the orchestrator), Cloudflare Access sites, and database Services. **Locations** is a manager: list,
+**Advanced** sections say how many were changed. **Secret fields** (`settings/secrets.rs`: Linear, GitHub, Claude subscription, Codex subscription and API key on Accounts; Blaxel on Cloud sandboxes) show whether a key is set and where (system keychain, encrypted file, or the environment) and never the value: Add/Replace takes it through a masked field, Remove asks first, and everything goes through `tod_store::credentials::CredentialStore` off the UI thread, with errors under the field (a Codex change is also sent to the existing sandboxes, as the old app did). **List editors** (`settings/list_editor.rs`, an item of `Kind::List`: the entries are the item's value as JSON, so the model saves, refuses and resets them like any item) cover review bots (`pr_readiness.bots`, every field the old app's text list lacked), commands that fix a check, how repositories ship (ordered), replaced commands (`sandboxes.toml`) and databases (`[[database]]` in `sandboxes.toml`, checked by `Database::validate`); entries fold to a line, **Save list** writes them all and the store's refusal shows under the list. Also built (`settings/github_tokens.rs`, `cloudflare.rs`, `services.rs`, `presets.rs`, `blaxel_check.rs`, `dyn_secrets.rs`): a GitHub token for each repository or owner (`tod_store::orchestrator_github`; core picks the token, `tod_core::orchestrator_github::token_for`), Sites behind Cloudflare Access (`cloudflared` sign-in off the UI thread), Services (`[[service]]` in `sandboxes.toml`, each credential a masked row), Environment presets (`environment-presets.toml`), Blaxel **Sign in with** and a **Connection** check; every secret change is an Activity item of kind **Setting** (field only, never the value; `machine_settings::secret_changes`). **Locations** is a manager: list,
 add, edit and delete `FilesPlace`s, picking a running container or a sandbox, with
 what a change touches (tasks that picked it, worktrees and sandboxes to remove) shown
 and confirmed first; a location with uncommitted work refuses with its reason
@@ -263,19 +297,27 @@ has a **Notifications** row: **Mute** stops every kind for it, **Unmute** turns 
 notice, as the Shepherd is.
 **Keyboard shortcuts** lists the commands that have no key, each with a field
 (also in `tod.db`): Change, press the keys, Esc keeps the old, Delete removes,
-a combination in use names its owner. The palette does not run those keys yet. A data root that
+a combination in use names its owner. The palette runs those keys, and Shift+Enter on a palette command gives it one. A data root that
 has `zgx-notifications.json` or `zgx-command-keys.json` from an older build has each
 taken in once on first open (marked in `machine_settings_imported`); the file is left
 in place and never read again.
-Not built: search results with live controls, undo of a setting from anywhere,
-the secret fields, list editors (GitHub tokens, databases, services, presets, review
-bots, check fixes, shipping), Blaxel sign-in and connection check, provider order as an
-ordered list (a menu of presets instead), toggle tags (journey milestones), Test
-sending, adapters, and "tod is in front".
+Settings search lists each match as the control itself, operable in place. Provider order
+is an ordered list (drag, or Shift+arrows), journey milestones are toggle tags (keys
+too), and Notifications has Test sending (through the daemon), the adapters (desktop;
+Slack later, no phone) and Permission (opens the system settings); "tod is in front" is
+the daemon's.
 
 The Views, Layout and Set Panel menus work by keys too (↑/↓, Enter, Esc); **New
 View…** and **Rename View…** ask for a name in place. F1 is a dialog of keycaps
 by section: the focused panel's, Slots, Anywhere.
+
+**Tag check** (`collection/inspect_more.rs`, `tag_check_section`, under the Tags row). A tagged
+task reads its tags live, so a change to a tag's description or obligations is in effect for
+it at once, wherever it runs. The section says whether the task has looked at the change: the
+differences since it last checked, one line each, and the last check's answer (no action
+needed, re-verify some obligations, sent back to a phase, or the check failed) with its
+reason and when. It is read with the rest of the item's history (`tod_core::collection::detail`,
+`tod_store::tag_checks`), so it is empty for an item with neither.
 
 **Tags, relationships and history in the inspector** (`collection/inspect_more.rs`).
 **E** (or Tags › Edit) edits the tags as comma-separated text; the preview lists the
@@ -296,7 +338,10 @@ none was recorded. `tod-cli relationships` gives agents the same types and links
 A `Blocked by` link shows whether its target is done; it does not yet hold a
 lifecycle transition.
 
-Whether Activity is its own panel or a collection is still **Open** (`doc/redesign/undo-and-activity.md`).
+Activity is a collection, not a panel type (decided in `doc/redesign/undo-and-activity.md`): the
+shipped **Activity** collection lists the data root's Edit, Event and Session items, and the
+inspector's Activity section opens it filtered to the item. Not built there: reversing a
+direct edit, and undo-to-here.
 
 ## Links
 
@@ -327,6 +372,10 @@ marks, and collapsed groups. In either slot, click the config name or press
 completes a unique field match, and Enter applies the chip or returns to an
 unresolved field. Changes to the named config save immediately and appear in
 both panels.
+
+### Implements (REQ-PRODUCT-02)
+
+The inspector of a task linked to a product definition shows **Implements <product>**: the product's obligations as *Not implemented*, *Changed* (with the words removed and added since the verified revision) and *Current* (collapsed, **Show** to choose one for rework). Each row is a button (Tab, Enter) that chooses or drops the obligation; **Take the change set** (`T`) chooses every not-implemented and changed one. A choice is a link by id at the current revision. The product's inspector lists each obligation's standing, the open tasks that chose it, and those no open task has chosen. Link a task to a product first (`L`). Smoke: `smoke_product` walks the acceptance steps.
 
 ## Existing TOD workspace
 
@@ -399,7 +448,7 @@ The bundled Luau chat view and design system come from Zeron (MIT). See
 
 ## Lifecycle
 
-**Settings › Process** holds **Workflows** (the editor below) and **Lifecycle** (the task in focus); neither is a Set Panel entry or a slot panel (`src/lifecycle_settings.rs`). Under the editor, **Improvement proposals** cite the lessons recorded against the open workflow, take a reason, replay the draft over a recorded run, and close when a revision is published (`tod_core::lifecycle::workflow::proposal`, machine-local `workflow_proposals`).
+**Settings › Process** holds **Workflows** (the editor below) and **Lifecycle** (the task in focus); neither is a Set Panel entry or a slot panel (`src/lifecycle_settings.rs`). Under the editor, **Improvement proposals** cite the lessons recorded against the open workflow, take a reason, replay the draft over a recorded run, and close when a revision is published (`tod_core::lifecycle::workflow::proposal`, machine-local `workflow_proposals`). A published proposal shows its **measurement against its cohort** (`proposal::measure`, no model): the runs of the revision it was published as next to the runs of the revision it was based on, each side with its run and task counts and window, revisits, visits, elapsed and waiting time and reported cost per run, and the other proposals and revisions published meanwhile; a side with no runs says it is not comparable.
 
 Open **Lifecycle** in Settings. The diagram shows the Default
 lifecycle, including review and fix work and the paths that send a task back.

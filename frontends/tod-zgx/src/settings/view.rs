@@ -5,7 +5,7 @@ use super::model::{Doc, Item, Kind, Model, Section, on_off};
 use crate::{icons::icon, shell::settings::{card, setting_row, toggle}, theme};
 use zgx::theme::tok;
 use zgx::{
-    compose::{View, button, component, column, prelude::*, row, switch, text, text_input},
+    compose::{View, button, component, column, prelude::*, row, switch, switch_keeping_focus, text, text_input},
     input::{EventContext, EventPhase, InputEvent, Key},
 };
 
@@ -25,7 +25,8 @@ fn shown<S: Doc>(model: &Model<S>, item: &'static Item<S>) -> Shown {
 pub fn item_row<S: Doc>(model: &Model<S>, item: &'static Item<S>) -> View {
     let watch = model.clone();
     let build = model.clone();
-    switch(
+    // A control drawn again when its value changes keeps the keyboard.
+    switch_keeping_focus(
         move || shown(&watch, item),
         move |(value, unmet, error), _| {
             let Some(value) = value else {
@@ -65,6 +66,8 @@ fn control<S: Doc>(model: &Model<S>, item: &'static Item<S>, value: &str) -> Vie
         Kind::Menu(options) => choice(model, item, options, value, true),
         Kind::Integer { unit } => integer(model, item, value, unit),
         Kind::Text { placeholder } => text_field(model, item, value, placeholder),
+        Kind::Tags(options) => super::chips::tags(model, item, options, value),
+        Kind::Order(options) => super::chips::order(model, item, options, value),
         Kind::List(_) => text("Open the list to edit it.").text_size(theme::TEXT_SM).text_color(tok::TEXT_DISABLED).into(),
     }
 }

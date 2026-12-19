@@ -192,6 +192,18 @@ impl Config {
         Ok(self.services.clone())
     }
 
+    /// Replaces the declared services with `services`; refuses the whole
+    /// list when one could not work or a name is repeated, changing nothing.
+    pub fn set_services(&mut self, services: Vec<crate::service::Service>) -> Result<()> {
+        let mut names = std::collections::HashSet::new();
+        for svc in &services {
+            svc.validate()?;
+            anyhow::ensure!(names.insert(svc.name.as_str()), "service {} is listed twice", svc.name);
+        }
+        self.services = services;
+        Ok(())
+    }
+
     /// Adds `service`, or replaces the one of its name; refuses one that could not work.
     pub fn upsert_service(&mut self, service: crate::service::Service) -> Result<()> {
         service.validate()?;

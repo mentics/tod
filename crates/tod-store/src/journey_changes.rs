@@ -418,6 +418,26 @@ pub fn item_links_triggers_sql() -> String {
     sql
 }
 
+/// Triggers for `node_chosen_obligations` (`tod_store::implements`; one row per
+/// obligation a task chose, journaled for the task). `obligation_revisions` is
+/// left out: every row is derived by trigger from a `node_obligations` write,
+/// which is already journaled, so a revision adds nothing the journey lacks.
+pub fn chosen_obligations_triggers_sql() -> String {
+    let t = "node_chosen_obligations";
+    let mut sql = String::new();
+    for (op, event, rec) in [("insert", "INSERT", "NEW"), ("update", "UPDATE", "NEW"), ("delete", "DELETE", "OLD")] {
+        sql.push_str(&format!(
+            "
+        CREATE TRIGGER IF NOT EXISTS trg_journey_{t}_{op} AFTER {event} ON {t} BEGIN
+            INSERT INTO journey_changes (node_id, tbl, row_id, op, at)
+            VALUES ({rec}.node_id, '{t}', hex({rec}.id), '{op}', {NOW});
+        END;
+        "
+        ));
+    }
+    sql
+}
+
 /// Triggers for `node_environment` (one row per node).
 pub fn environment_triggers_sql() -> String {
     node_keyed_triggers("node_environment")

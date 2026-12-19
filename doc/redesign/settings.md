@@ -25,7 +25,7 @@ Every setting the redesign needs, from the [existing app](../../crates/tod-store
 
 **Acceptance** — With tod behind another app, a decision arrives on the desktop. Click it and answer. Ten tasks held up by one outage send one notification.
 
-Notifications go to the desktop only. There is no phone delivery; Slack will be supported later. (The choices above are saved in the data root's `tod.db`, machine-local; command shortcuts are saved there too.) Not built: the Permission button.
+Notifications go to the desktop only. There is no phone delivery; Slack will be supported later. (The choices above are saved in the data root's `tod.db`, machine-local; command shortcuts are saved there too.) **Built**: Test sending (one real notification through the daemon's delivery, requested in `tod.db` and answered by the daemon), the adapters list (Desktop; Slack not built yet; no phone), and the Permission button (opens the system's notification settings; macOS does not let a program read the grant, so the status says to check that terminal-notifier is allowed).
 
 **Delivery** — `tod-agentd` runs `tod_core::notifications::pass` on each tick, no model. It finds events from facts the store holds: `decision` (a node's next actor is You for a request or permission), `stopped` (You for a failure, stop, or a request whose run ended), `review` (You, a draft ready), `done`, `incident` (one per open incident, not per parked task), `suggest` (an open suggestion), `reply` (a freeform chat the user has written in whose latest turn is the agent's words) and `metric` (a watched metric whose latest window is past its threshold; one event per episode, so a recovery and a later breach are two). Each is told once (`notification_delivered` in `tod.db`, so a restart does not repeat it). A kind's first look records what already holds as its baseline and tells nobody. Every event of a kind that is not Off becomes a **notice** (`notices` in `tod.db`), which the ZGX app lists from its status bar with an unread count; each opens its task, and reading one marks it read. A kind set to Desktop is also sent to the system once. Quiet hours hold desktop events until they end; "Wait to group" sends what has waited that long as one notification, several as one summary.
 
@@ -46,9 +46,18 @@ Notifications go to the desktop only. There is no phone delivery; Slack will be 
 
 **Acceptance** — Set Search tod to ⌘J. The search button shows ⌘J, ⌘K does nothing, and undo puts it back.
 
-**Open** — Giving a shortcut to any palette command, from the palette. (Settings lists commands that have no key and records one for each; the palette does not run it yet.)
+**Built** — Giving a shortcut to any palette command, from the palette: Shift+Enter on a command row, then the keys. Saved with the other command shortcuts (`tod.db`, machine-local); the window runs a command by its recorded key.
 
-**Built** — Secret fields (Linear, GitHub, Claude and Codex subscriptions, Codex API key, Blaxel) go through the credential store, masked, never read back; Remove asks first. List editors (Review bots, Commands that fix a check, How repositories ship, Replaced commands, Databases) fold each entry to a line, open it in place and save the whole list, showing the store's refusal under it. **Not built:** a GitHub token for each repository or owner (one token for all repositories; the per-repository routes belong to the orchestrator), Sites behind Cloudflare Access, Services, Environment presets; recording a secret change in Activity. A read-only window follows changes made to the data root by watching its database files.
+**Built** — Secret fields (Linear, GitHub, Claude and Codex subscriptions, Codex API key, Blaxel) go through the credential store, masked, never read back; Remove asks first. List editors (Review bots, Commands that fix a check, How repositories ship, Replaced commands, Databases, Services, Environment presets, a GitHub token for each repository or owner) fold each entry to a line, open it in place and save the whole list, showing the store's refusal under it. A read-only window follows changes made to the data root by watching its database files.
+
+- **GitHub token for each repository or owner** is the existing app's list (`tod_store::orchestrator_github`: names and patterns in `orchestrator-github.json`, each token in the credential store under its entry, never in the file). A row under the list adds, replaces or removes each entry's token; removing an entry removes its token. Which token reads a repository is core's rule (`tod_core::orchestrator_github::token_for`: the most specific of `owner/repo`, `owner/*`, `*`, else the one token for all repositories; a route whose token is missing is an error, never another token), and the page's **Which token?** asks it and shows where the token comes from, never the token. **Send** puts the tokens in the orchestrator's proxy (`apply`) and shows its refusal, with a way to send anyway.
+- **Sites behind Cloudflare Access** (`tod_store::cloudflare_access`): the signed-in sites with when each expires (an expired one says so), **Sign in** to a new address or **Sign in again** (one, or every site), **Remove** asks first. The sign-in is `cloudflared`'s, in the background, and its real error shows beside the button.
+- **Services** are `[[service]]` in `sandboxes.toml`, checked by `Service::validate`; each service's credential is a row below the list (`Sandboxes::set_service_token`), removed with its service.
+- **Environment presets** are the user's `environment-presets.toml` (`environment_presets::save_user_presets`, each checked as the entry it makes); a preset with the id of a shipped one replaces it.
+- **Blaxel**: **Sign in with** (Blaxel CLI or API key) and a **Connection** check, in the background, that signs in and counts the workspace's sandboxes, or shows the real error.
+- **Activity**: every secret set or removed anywhere above (and the fixed secret fields) is an item of kind **Setting** in the Activity collection ("Set secret: GitHub token acme"), from the machine-local `secret_changes` table. It records the field, never the value, and says it cannot be undone. A failure to record it is shown beside the secret, not dropped.
+
+**Not built:** the Blaxel connection is not run automatically after a change; the golden-sandbox refresh button and commit-as fields of Cloud sandboxes are not on this page.
 
 ## Controls
 
@@ -60,8 +69,8 @@ Notifications go to the desktop only. There is no phone delivery; Slack will be 
 | Integer field | Whole numbers, with unit and range | Enter to edit; ↑ ↓ step by 1, Shift by 10 |
 | Text field | Text, checked as it is saved | Enter to edit and save, Escape to put back |
 | Secret field | Add, Replace, Remove | Enter |
-| Toggle tags | Any number from a fixed set | Click (**Open**: keys) |
-| Ordered list | A priority order | Shift ↑ ↓ to move, Delete to remove |
+| Toggle tags | Any number from a fixed set | Click, or ← → to move and Space or Enter to toggle (decided) |
+| Ordered list | A priority order | Drag, or Shift ↑ ↓ to move, Delete to remove |
 | List editor | Entries with several fields, opened in place | → opens, ← closes, Delete to remove |
 | Shortcut field | One key combination | Enter, then press the keys; Escape keeps the old one, Delete removes it |
 | Button with status | Something to run, with its last result | Enter |

@@ -23,6 +23,7 @@ mod doc_sync;
 mod guidance;
 mod suggest;
 mod relationships;
+mod tagcheck;
 mod tags;
 mod improve;
 mod improve_mine;
@@ -41,6 +42,7 @@ mod runner;
 mod stats;
 mod stats_usage;
 mod obligations;
+mod implements;
 mod phase;
 mod plan;
 mod pr;
@@ -137,6 +139,7 @@ const NOUNS: &[(&str, &str)] = &[
     ("environment", crate::environment::USAGE),
     ("decisions", crate::decisions::USAGE),
     ("triage", crate::triage::USAGE),
+    ("tagcheck", crate::tagcheck::USAGE),
     ("lessons", crate::lessons::USAGE),
     ("notices", crate::notices::USAGE),
     ("shepherd", crate::shepherd::USAGE),
@@ -432,6 +435,7 @@ fn run_with(args: &[String], env: operator::Env) -> anyhow::Result<String> {
         "environment" => environment::run(invocation),
         "decisions" => decisions::run_with(invocation, env),
         "triage" => triage::run(invocation),
+        "tagcheck" => tagcheck::run(invocation),
         "lessons" => lessons::run(invocation),
         "notices" => notices::run(invocation, env),
         "shepherd" => shepherd::run(invocation, env),

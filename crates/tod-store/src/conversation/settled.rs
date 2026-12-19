@@ -68,6 +68,9 @@ pub fn check_conversation_agent(
     if matches!(conversation.protocol, ProtocolKind::Attribution | ProtocolKind::Efficiency) {
         bail!("refused: this reader may only record its assigned lessons");
     }
+    if conversation.protocol == ProtocolKind::TagChange {
+        bail!("refused: a tag check edits nothing; it answers with one `tod-cli tagcheck answer` verb");
+    }
     if conversation.protocol == ProtocolKind::Triage {
         bail!("refused: a triage session edits nothing; it answers, escalates or converts the request it reads (`tod-cli triage`)");
     }

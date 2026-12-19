@@ -86,13 +86,14 @@ pub fn add_delete_sandbox(conn: &Connection) -> Result<()> {
 /// the two cheap sessions of the escalation ladder (`doc/requests/design.md`
 /// sections 5 and 4.2): the quick fix of one failing check (`quick_fix`) and
 /// the small-change review of its commit in `pr_draft` (`small_review`).
-pub const PHASES: [&str; 24] = [
+pub const PHASES: [&str; 25] = [
     "proposed",
     "design",
     "guidance",
     "incident",
     DIAGNOSIS,
     "triage",
+    TAG_CHANGE,
     "process_review",
     ATTRIBUTION,
     EFFICIENCY,
@@ -177,6 +178,12 @@ pub const TRIAGE: &str = "triage";
 pub const TRIAGE_DEFAULT_MODEL: &str = "sonnet";
 pub const TRIAGE_DEFAULT_EFFORT: &str = "low";
 
+/// The tag-change check (`tod_core::conversation::tag_change`): one small,
+/// fast session per tagged task whose tag changed, past `planning`, which
+/// answers with no action, re-verify some obligations, or send the task back.
+/// Only its model and effort are configured; it runs on the cheap tier.
+pub const TAG_CHANGE: &str = "tag_change";
+
 /// One cheap session that attributes the findings of a completed review.
 pub const ATTRIBUTION: &str = "attribution";
 pub const EFFICIENCY: &str = "efficiency";
@@ -198,7 +205,7 @@ pub const QUICK_FIX_DEFAULT_EFFORT: &str = CHEAP_DEFAULT_EFFORT;
 /// only a model and effort: the guidance selector, the quick fix and the
 /// small-change review.
 pub fn agent_only(phase: &str) -> bool {
-    phase == GUIDANCE || phase == QUICK_FIX || phase == SMALL_REVIEW || phase == INCIDENT || phase == DIAGNOSIS || phase == TRIAGE || phase == PROCESS_REVIEW || phase == ATTRIBUTION || phase == EFFICIENCY
+    phase == GUIDANCE || phase == QUICK_FIX || phase == SMALL_REVIEW || phase == INCIDENT || phase == DIAGNOSIS || phase == TRIAGE || phase == TAG_CHANGE || phase == PROCESS_REVIEW || phase == ATTRIBUTION || phase == EFFICIENCY
 }
 
 /// The model and effort a phase's session runs on when no node sets them:

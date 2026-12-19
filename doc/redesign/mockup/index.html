@@ -589,11 +589,16 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
         { k: 'nSuggest', l: 'tod suggests something', h: 'Follow-up work, or a change to its own guidance.', t: 'seg', o: NOTIFY, d: 'off' }
       ] },
       { title: 'Desktop notifications', rows: [
-        { k: 'nTest', l: 'Permission', h: 'macOS decides whether tod may show them.', t: 'action', b: 'Send a test', busy: 'Sending…', done: 'Sent', st: 'Allowed' },
+        { k: 'nPerm', l: 'Permission', h: 'macOS decides whether tod may show them.', t: 'action', b: 'Open notification settings', busy: 'Opening…', done: 'Opened. Allow terminal-notifier in the list.', st: 'Check that terminal-notifier is allowed' },
+        { k: 'nTest', l: 'Test sending', h: 'Sends one notification through tod’s background service, as a real one goes.', t: 'action', b: 'Send a test notification', busy: 'Sending…', done: 'Sent. If nothing appeared, check Permission.', st: '' },
         { k: 'nAway', l: 'Only when tod isn’t in front', h: 'In front, they wait, and show in tod meanwhile.', t: 'switch', d: true },
         { k: 'nSound', l: 'Play a sound', h: 'The system’s notification sound.', t: 'switch', d: false },
         { k: 'nBadge', l: 'Count on the app icon', h: 'How many decisions are waiting.', t: 'switch', d: true },
         { k: 'nGroup', l: 'Wait to group', h: 'Several within this time arrive as one. 0 sends each at once.', t: 'int', d: 10, min: 0, max: 600, u: 's' }
+      ] },
+      { title: 'Ways to be told', note: 'Desktop only for now. Slack will be added later.', rows: [
+        { k: 'nAdDesktop', l: 'Desktop delivery', h: 'macOS notifications through terminal-notifier: a click opens the task and a settled one is cleared.', t: 'info', v: 'Available' },
+        { k: 'nAdSlack', l: 'Slack delivery', h: 'Not built yet.', t: 'info', v: 'Not available' }
       ] },
       { title: 'Quiet hours', rows: [
         { k: 'nQuiet', l: 'Use quiet hours', h: 'Desktop notifications wait, then arrive as one summary.', t: 'switch', d: false },
@@ -1205,13 +1210,13 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
     'Component breakdown': [{ kind: 'filter', f: 'Tag', op: 'is', v: 'Design' }, { kind: 'show', fields: ['Phase', 'Agent cost'] }, { kind: 'sort', f: 'Agent cost', dir: 'desc' }, { kind: 'nest', f: 'Part of' }]
   };
   var SUGGEST = ['Tag is Design', 'Tag is Keyboard-first', 'Tag is Backend', 'Type is Task', 'Type is not Task', 'Type is Requirement', 'Status is Blocked', 'Status is Needs decision', 'Status is Stalled', 'Phase is Review', 'Agent cost > $10', 'Agent cost < $10', 'Text contains export', 'Completed is last month',
-    'Group by Type', 'Group by Phase', 'Group by Status', 'Nest by Part of', 'Sort by Name', 'Sort by Agent cost descending', 'Show Phase, Agent cost', 'Show Tags, Agent cost, Phase', 'Show ID, Tags'];
+    'Group by Type', 'Group by Phase', 'Group by Status', 'Nest by Part of', 'Nest by Exercised by', 'Nest by Shares interaction with', 'Sort by Name', 'Sort by Agent cost descending', 'Show Phase, Agent cost', 'Show Tags, Agent cost, Phase', 'Show ID, Tags'];
 
   function parseChip(text) {
     var t = text.trim(), m;
     if ((m = /^(?:sort|order) by\s+(.+?)(\s+desc(?:ending)?|\s+asc(?:ending)?)?$/i.exec(t))) return { kind: 'sort', f: titleField(m[1]), dir: m[2] && /desc/i.test(m[2]) ? 'desc' : 'asc' };
     if ((m = /^group by\s+(.+)$/i.exec(t))) return { kind: 'group', f: titleField(m[1]) };
-    if ((m = /^nest by\s+(.+)$/i.exec(t))) return { kind: 'nest', f: 'Part of' };
+    if ((m = /^nest by\s+(.+)$/i.exec(t))) return { kind: 'nest', f: /^part of$/i.test(m[1].trim()) ? 'Part of' : m[1].trim().replace(/^./, function (c) { return c.toUpperCase(); }) };
     if ((m = /^(?:show|columns)\s+(.+)$/i.exec(t))) return { kind: 'show', fields: m[1].split(',').map(function (s) { return titleField(s.trim()); }).filter(Boolean) };
     if ((m = /^(tag|type|status|phase|text|agent cost|cost|completed)\s+(is not|is|contains|>|<|=)\s+(.+)$/i.exec(t))) return { kind: 'filter', f: titleField(m[1]), op: m[2].toLowerCase(), v: m[3] };
     return null;
@@ -1288,8 +1293,6 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
       var sl = function (id, kind, config) { var p = kind ? { kind: kind } : null; if (config) p.config = config; return { id: id, panel: p }; }, sp = function (axis, ratio, a, b) { return { axis: axis, ratio: ratio, a: a, b: b }; };
       return {
         'Workbench': sp('h', 0.385, sl('s1', 'collection', 'Design work'), sp('h', 0.5, sl('s2', 'inspector'), sl('s3', 'conversation'))),
-        'Shepherding': sp('h', 0.56, sl('h1', 'shepherd'), sl('h2', 'inspector')),
-        'Resolve blockers': sp('h', 0.7, sl('b1', 'blockers'), sl('b2', 'conversation')),
         'Agent watch': sp('h', 0.5, sp('v', 0.5, sl('w1', 'collection', 'Agents working'), sl('w2', 'collection', 'Needs my decision')), sl('w3', 'conversation'))
       };
     }
@@ -1688,7 +1691,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
         S.hist = S.hist.slice(0, S.pos);
         if (marks && last && last.marks && last.slot === S.focus) { last.a = now; last.label = describe(JSON.parse(last.b), JSON.parse(now)); if (last.a === last.b) S.hist.pop(); }
         else S.hist.push({ id: ++histN, label: hint || describe(JSON.parse(b.d), JSON.parse(now)), t: Date.now(), b: b.d, a: now, vb: b.view, va: S.viewName, fb: b.focus, fa: S.focus, marks: marks, slot: S.focus });
-        if (S.hist.length > 200) S.hist.shift(); S.pos = S.hist.length;
+        if (S.hist.length > 512) S.hist.shift(); S.pos = S.hist.length;
       }
       hint = null; S.base = { d: now, view: S.viewName, focus: S.focus };
     }
@@ -1839,18 +1842,20 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
     function visibleRows() {
       var list = results(), rows = [];
       var g = S.chips.filter(function (c) { return c.kind === 'group'; })[0];
-      var nest = S.chips.some(function (c) { return c.kind === 'nest'; });
+      var nestChip = S.chips.filter(function (c) { return c.kind === 'nest'; })[0], nest = !!nestChip;
+      // Nest by Part of follows the outline; any other label is a relationship read from the item's own end.
+      function parentsOf(it) { return nestChip.f && nestChip.f !== 'Part of' ? (it.rel[nestChip.f] || []) : (it.rel['Part of'] || it.rel['Owned by'] || it.rel['Exercises'] || it.rel['Implements'] || []); }
       function pushItems(items, key) {
         if (!nest) { items.forEach(function (it) { rows.push({ kind: 'item', id: it.id, item: it, group: key, depth: 0 }); }); return; }
         var ids = items.map(function (i) { return i.id; });
-        var roots = items.filter(function (it) { var p = (it.rel['Part of'] || it.rel['Owned by'] || it.rel['Exercises'] || it.rel['Implements'] || []).filter(function (x) { return ids.indexOf(x) >= 0; }); return !p.length; });
+        var roots = items.filter(function (it) { var p = parentsOf(it).filter(function (x) { return ids.indexOf(x) >= 0; }); return !p.length; });
         var seen = {};
         (function walk(level, depth) {
           level.forEach(function (it) {
             if (seen[it.id]) return; seen[it.id] = 1;
             rows.push({ kind: 'item', id: it.id, item: it, group: key, depth: depth });
             if (S.collapsed['n:' + it.id]) return;
-            var kids = items.filter(function (k) { return (k.rel['Part of'] || k.rel['Owned by'] || k.rel['Exercises'] || k.rel['Implements'] || []).indexOf(it.id) >= 0; });
+            var kids = items.filter(function (k) { return parentsOf(k).indexOf(it.id) >= 0; });
             walk(kids, depth + 1);
           });
         })(roots, 0);

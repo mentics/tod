@@ -158,7 +158,7 @@ pub fn dispute_target(phase: &str) -> Option<&'static str> {
 
 /// The protocols whose sessions may send a node back. An implementation
 /// session only for a dispute (see the module docs).
-pub const SENDERS: [ProtocolKind; 7] = [
+pub const SENDERS: [ProtocolKind; 8] = [
     ProtocolKind::Implementation,
     ProtocolKind::Phase,
     ProtocolKind::Evaluate,
@@ -166,6 +166,7 @@ pub const SENDERS: [ProtocolKind; 7] = [
     ProtocolKind::Review,
     ProtocolKind::Fix,
     ProtocolKind::Triage,
+    ProtocolKind::TagChange,
 ];
 
 /// The error for a session (or none) that may not send a node back.
@@ -183,6 +184,7 @@ pub fn sender_noun(protocol: &str) -> &'static str {
         "review" => "review session",
         "fix" => "fix session",
         "triage" => "triage session",
+        "tag_change" => "tag check",
         _ => "agent session",
     }
 }

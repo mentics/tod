@@ -14,7 +14,27 @@ tod-cli --data-root <DATA_ROOT> obligations deleted    --node <UUID> [--by user|
 tod-cli --data-root <DATA_ROOT> obligations history    <ID>
 tod-cli --data-root <DATA_ROOT> obligations restore    <r-N>... | --node <UUID> --by user|agent|<SESSION>
 tod-cli --data-root <DATA_ROOT> obligations check-refs [--node <UUID>]
+tod-cli --data-root <DATA_ROOT> obligations revisions  <ID>
+tod-cli --data-root <DATA_ROOT> obligations scope      --task <NODE> --product <NODE>
+tod-cli --data-root <DATA_ROOT> obligations unclaimed  --product <NODE>
+tod-cli --data-root <DATA_ROOT> obligations choose     --task <NODE> <ID>...
+tod-cli --data-root <DATA_ROOT> obligations unchoose   --task <NODE> <ID>...
+tod-cli --data-root <DATA_ROOT> obligations take-change-set --task <NODE> --product <NODE>
 ```
+
+A **product definition** (a node with obligations and no lifecycle) gives a
+task none of its obligations: a task implements a change to the product, not
+all of it. `scope` lists the product's obligations for a task as `Not
+implemented` (no passing verdict at any revision), `Changed` (revised since the
+newest revision a passing verdict checked; the words removed and added are
+shown) and `Current`, each marked `[x]` once the task chose it. `choose` links
+obligations to the task by id, never as a copy, at their current revision: the
+task's gates count them, and your verdicts on them (`verdicts record`) are the
+product's. `take-change-set` chooses every not-implemented and changed one and
+`unchoose` removes what the task will not cover. `unclaimed` lists what no open
+task has chosen. `revisions` lists every earlier text of one obligation; each
+edit of the text is a new revision, and a passing verdict records the revision
+it checked.
 
 `list` needs `--node` or `--search`. Without `--node` it searches every node's
 obligations, best match first, and each line names the obligation's node as

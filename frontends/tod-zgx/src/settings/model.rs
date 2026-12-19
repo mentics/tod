@@ -26,6 +26,20 @@ pub type Store = Option<FleetAccess>;
 pub trait Doc: Clone + PartialEq + Default + Send + 'static {
     fn load(root: &Path, store: &Store) -> Result<Self, String>;
     fn save(&self, root: &Path, store: &Store) -> Result<(), String>;
+    /// The files `save` writes, for undo: their text before and after is the
+    /// step on the data stack. Empty for a document kept in `tod.db`, whose
+    /// writes the daemon captures itself.
+    fn files(_root: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// The settings page this document is shown on, which undo goes back to.
+    fn page() -> &'static str {
+        "General"
+    }
+    /// The page the item `id` is shown on, when the document is shown on several.
+    fn page_of(_id: &str) -> &'static str {
+        Self::page()
+    }
     /// Whether the whole document is acceptable once a change is applied.
     fn check(&self) -> Result<(), String> {
         Ok(())
@@ -48,6 +62,21 @@ pub enum Kind {
     /// (`settings.md`, "List editor"). The value is the entries as JSON
     /// ([`encode_rows`]), so the model saves, refuses and resets it as any other.
     List(&'static ListSpec),
+    /// Any number from a fixed set, each its own toggle: (value, label). The
+    /// value is the chosen ones, comma-separated, in the set's order.
+    Tags(&'static [(&'static str, &'static str)]),
+    /// A priority order over a fixed set: (value, label). The value is the
+    /// ones in use, comma-separated, first used first; the others are left
+    /// out. [`DEFAULT_ORDER`] is the value of "no order set".
+    Order(&'static [(&'static str, &'static str)]),
+}
+
+/// An [`Kind::Order`] item's value while no order is set.
+pub const DEFAULT_ORDER: &str = "default";
+
+/// The keys of a comma-separated value, in the value's order.
+pub fn split_keys(value: &str) -> Vec<&str> {
+    value.split(',').map(str::trim).filter(|key| !key.is_empty()).collect()
 }
 
 /// One field of a list entry. With `choices` it is picked, otherwise typed.
@@ -128,6 +157,9 @@ pub struct Model<S: Doc> {
     /// Why each item's last edit was refused (or could not be saved), by item id.
     pub errors: Signal<BTreeMap<&'static str, String>>,
     loading: Signal<bool>,
+    /// Where each keyboard-driven control's cursor was (a control is drawn
+    /// again when its value changes), by item id.
+    cursors: Arc<Mutex<BTreeMap<&'static str, usize>>>,
     /// Saves take turns: each reads the file again, applies its one change and writes.
     saving: Arc<Mutex<()>>,
 }
@@ -142,6 +174,7 @@ impl<S: Doc> Clone for Model<S> {
             load_error: self.load_error.clone(),
             errors: self.errors.clone(),
             loading: self.loading.clone(),
+            cursors: self.cursors.clone(),
             saving: self.saving.clone(),
         }
     }
@@ -157,7 +190,25 @@ impl<S: Doc> Model<S> {
             load_error: cx.ui.signal(String::new()),
             errors: cx.ui.signal(BTreeMap::new()),
             loading: cx.ui.signal(false),
+            cursors: Arc::default(),
             saving: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// Where `item`'s control's cursor was left.
+    pub fn cursor(&self, item: &'static str) -> usize {
+        self.cursors.lock().ok().and_then(|c| c.get(item).copied()).unwrap_or(0)
+    }
+
+    /// Whether `item`'s control has been used, so it had the keyboard.
+    pub fn has_cursor(&self, item: &'static str) -> bool {
+        self.cursors.lock().is_ok_and(|c| c.contains_key(item))
+    }
+
+    /// Remember where `item`'s control's cursor is.
+    pub fn remember(&self, item: &'static str, at: usize) {
+        if let Ok(mut cursors) = self.cursors.lock() {
+            cursors.insert(item, at);
         }
     }
 
@@ -216,7 +267,10 @@ impl<S: Doc> Model<S> {
                 let mut fresh = S::load(&root, &store)?;
                 (item.write)(&mut fresh, &value)?;
                 fresh.check()?;
+                let files = S::files(&root);
+                let before: Vec<Option<String>> = files.iter().map(|file| std::fs::read_to_string(file).ok()).collect();
                 fresh.save(&root, &store)?;
+                record_file_change(&store, S::page_of(item.id), item.name, &files, before)?;
                 Ok(fresh)
             },
             move |result| match result {
@@ -249,6 +303,38 @@ impl<S: Doc> Model<S> {
     }
 }
 
+/// Put a settings file change on the data stack, so ⌘Z anywhere undoes it and
+/// goes to its page (REQ-UNDO-01): each file's text before is what undo writes
+/// back. Nothing when no file changed or the window has no store.
+pub fn record_file_change(
+    store: &Store,
+    page: &str,
+    item: &str,
+    files: &[PathBuf],
+    before: Vec<Option<String>>,
+) -> Result<(), String> {
+    let Some(access) = store else { return Ok(()) };
+    let mut inverses = Vec::new();
+    for (file, before) in files.iter().zip(before) {
+        let after = std::fs::read_to_string(file).ok();
+        if before != after {
+            inverses.push(tod_store::fleet::writer::FleetMutation::RestoreFile {
+                path: file.to_string_lossy().to_string(),
+                content: before,
+            });
+        }
+    }
+    if inverses.is_empty() {
+        return Ok(());
+    }
+    let entry = tod_store::fleet::command_log::CommandEntry::new(
+        &format!("Changed {item} · {page}"),
+        inverses,
+        Some(tod_store::fleet::command_log::Target { kind: "setting".into(), id: page.to_string() }),
+    );
+    access.run(|fleet, _| fleet.record_undo(entry.clone()).map_err(|error| format!("The change was saved but could not be put on the undo stack. {error:#}")))
+}
+
 /// `on` or `off`, as a switch reads.
 pub fn on_off(value: bool) -> String {
     if value { "on" } else { "off" }.to_string()
@@ -274,6 +360,13 @@ pub fn parse_int(text: &str, min: u64, max: u64, unit: &str) -> Result<u64, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_split_in_the_values_order() {
+        assert_eq!(split_keys("claude, open_ai"), ["claude", "open_ai"]);
+        assert!(split_keys("").is_empty());
+        assert!(split_keys(DEFAULT_ORDER) == [DEFAULT_ORDER]);
+    }
 
     #[test]
     fn whole_numbers_are_checked_against_their_range() {

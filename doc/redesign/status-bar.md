@@ -22,7 +22,7 @@ The collection is ordinary data and configuration: its query ("sessions that are
 
 **Acceptance** — With two agents running, click "2 agents working". A collection opens beside the focused slot listing both sessions with model, cost and running time. Select one: the inspector shows the session, and Enter on its task opens the task.
 
-**Open** — Agent sessions are not yet items a collection can list. Making them items (with model, cost, running time and task as fields) is the work this needs.
+**Resolved** — Agent sessions are items of the type **Agent session**: one per live agent turn (a chat or a lifecycle protocol session; the autopilot's own run is not one), with the model, cost so far, running time and task as fields. The default collection is **Agent sessions running** (`frontends/tod-zgx/defaults/`; older data roots receive it once). A session in a cloud sandbox holds its lease there and is not listed on this machine.
 
 ## Notices
 

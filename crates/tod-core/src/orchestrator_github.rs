@@ -89,6 +89,40 @@ pub fn secrets(root: &Path, config: &Config) -> Result<Vec<KeyedSecret>> {
         .collect()
 }
 
+/// Where the token that reads a repository comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenSource {
+    /// A token the user gave for this repository or its owner (the entry's id and label).
+    Route { id: String, label: String },
+    /// The one token for all repositories (Settings → Accounts → GitHub).
+    All,
+}
+
+/// The token a GitHub call about `owner/repo` is made with, and where it
+/// came from. Core owns this choice (GitHub calls stay in `tod-core`): the
+/// most specific route of the user's per-repository tokens
+/// (`owner/repo`, then `owner/*`, then `*`), else the one token for all
+/// repositories; `None` when neither is set. A route whose token is not in
+/// the credential store is an error, never a silent fall back to another
+/// token (that would read a repository with credentials the user did not
+/// choose for it).
+pub fn token_for(root: &Path, owner: &str, repo: &str) -> Result<Option<(TokenSource, String)>> {
+    let config = Config::load(root)?;
+    config.check()?;
+    if let Some(secret) = config.routes().secret_for(owner, repo) {
+        let entry = config
+            .tokens
+            .iter()
+            .find(|e| secret_name(&e.id) == secret)
+            .with_context(|| format!("the route to {secret} names no token"))?;
+        let value = token(root, &entry.id)
+            .with_context(|| format!("the GitHub token {:?} (for {owner}/{repo}) has no token stored: enter it again", entry.label))?;
+        return Ok(Some((TokenSource::Route { id: entry.id.clone(), label: entry.label.clone() }, value)));
+    }
+    let store = tod_store::credentials::CredentialStore::from_data_root(root);
+    Ok(store.get(tod_store::credentials::CredentialKind::GithubToken).map(|value| (TokenSource::All, value)))
+}
+
 /// Sends the configured tokens to the orchestrator's proxy and its routes to
 /// the orchestrator. Refuses ([`Refused`]) rather than drop a secret this root
 /// has no token for, unless `remove_others`. Blocks on the network: never call
@@ -131,6 +165,28 @@ pub fn apply(root: &Path, remove_others: bool) -> Result<Applied> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_most_specific_route_chooses_the_token_and_the_all_repositories_token_is_the_rest() {
+        use tod_store::orchestrator_github::{Entry, set_token};
+        let dir = tod_test_util::scratch_dir(format!("tod-token-for-{}", uuid::Uuid::new_v4()));
+        let entry = |id: &str, repos: &[&str]| Entry { id: id.into(), label: id.into(), repos: repos.iter().map(|s| s.to_string()).collect() };
+        Config { tokens: vec![entry("acme", &["acme/*"]), entry("app", &["acme/app"])] }.save(&dir).unwrap();
+        // Nothing stored for a route is an error, not another token.
+        assert!(token_for(&dir, "acme", "app").is_err());
+        set_token(&dir, "acme", "acme-token").unwrap();
+        set_token(&dir, "app", "app-token").unwrap();
+        let (source, value) = token_for(&dir, "Acme", "app").unwrap().unwrap();
+        assert_eq!((source, value.as_str()), (TokenSource::Route { id: "app".into(), label: "app".into() }, "app-token"));
+        assert_eq!(token_for(&dir, "acme", "other").unwrap().unwrap().1, "acme-token");
+        // A repository no route names uses the token for all repositories, if there is one.
+        if std::env::var_os("GITHUB_TOKEN").is_none() {
+            assert_eq!(token_for(&dir, "elsewhere", "x").unwrap(), None);
+            tod_store::credentials::CredentialStore::from_data_root(&dir).set(tod_store::credentials::CredentialKind::GithubToken, "all-token").unwrap();
+            assert_eq!(token_for(&dir, "elsewhere", "x").unwrap(), Some((TokenSource::All, "all-token".to_string())));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn set(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|s| s.to_string()).collect()

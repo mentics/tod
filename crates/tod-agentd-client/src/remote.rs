@@ -122,6 +122,21 @@ impl RemoteWriter for DaemonWriter {
         label_of(response.value, "redo")
     }
 
+    fn step_entry(
+        &self,
+        entry_id: Uuid,
+        back: bool,
+        resolution: Option<tod_store::fleet::command_log::Resolution>,
+    ) -> Result<tod_store::fleet::command_log::StepOutcome> {
+        let response = self.call(Command::StepEntry { entry_id, back, resolution })?;
+        serde_json::from_value(response.value.unwrap_or_default()).context("tod-agentd's answer to an undo was not understood")
+    }
+
+    fn record_undo(&self, entry: tod_store::fleet::command_log::CommandEntry) -> Result<()> {
+        self.call(Command::RecordUndo { entry })?;
+        Ok(())
+    }
+
     fn history(&self) -> Result<Vec<tod_store::fleet::command_log::EntrySummary>> {
         let response = self.call(Command::History)?;
         serde_json::from_value(response.value.unwrap_or_default())

@@ -222,6 +222,17 @@ impl tod_store::fleet::writer::RemoteWriter for RefusingWriter {
     fn redo_entry(&self, _: uuid::Uuid) -> anyhow::Result<String> {
         self.refuse()
     }
+    fn step_entry(
+        &self,
+        _: uuid::Uuid,
+        _: bool,
+        _: Option<tod_store::fleet::command_log::Resolution>,
+    ) -> anyhow::Result<tod_store::fleet::command_log::StepOutcome> {
+        self.refuse()
+    }
+    fn record_undo(&self, _: tod_store::fleet::command_log::CommandEntry) -> anyhow::Result<()> {
+        self.refuse()
+    }
     fn history(&self) -> anyhow::Result<Vec<tod_store::fleet::command_log::EntrySummary>> {
         self.refuse()
     }
@@ -469,6 +480,7 @@ impl Backend {
                 label: entry.label,
                 at: entry.created_at,
                 undone_at: entry.undone_at,
+                target: entry.target.map(|t| (t.kind, t.id)),
             })
             .collect()
     }
@@ -476,14 +488,23 @@ impl Backend {
     /// Undo (`back`) or redo the data change `id`, through `tod-agentd`, off
     /// the UI thread: its label. Refused, naming it, when another change
     /// came after it.
-    pub fn data_step(&self, id: String, back: bool) -> tokio::task::JoinHandle<Result<String, String>> {
+    pub fn data_step(
+        &self,
+        id: String,
+        back: bool,
+        resolution: Option<tod_store::fleet::command_log::Resolution>,
+    ) -> tokio::task::JoinHandle<Result<crate::shell::view::StepResult, String>> {
+        use crate::shell::view::StepResult;
+        use tod_store::fleet::command_log::StepOutcome;
         let access = self.access.clone();
         self.runtime.spawn_blocking(move || {
             refuse_write(if back { "Undo" } else { "Redo" })?;
             let id: uuid::Uuid = id.parse().map_err(|_| format!("{id} is not a change on the undo stack."))?;
             let (_opening, session) = access.open().map_err(|error| format!("{error}"))?;
-            let done = if back { session.fleet.undo_entry(id) } else { session.fleet.redo_entry(id) };
-            done.map_err(|error| format!("{error:#}"))
+            match session.fleet.step_entry(id, back, resolution).map_err(|error| format!("{error:#}"))? {
+                StepOutcome::Done(label) => Ok(StepResult::Done(label)),
+                StepOutcome::Conflict(conflict) => Ok(StepResult::Conflict(conflict)),
+            }
         })
     }
 
@@ -1922,6 +1943,9 @@ impl Backend {
 pub(crate) struct WorkflowProposalsResult {
     pub proposals: Vec<tod_core::lifecycle::workflow::proposal::Proposal>,
     pub candidates: Vec<tod_core::lifecycle::workflow::proposal::Candidate>,
+    /// Each published proposal's measurement against its cohort, in words (or
+    /// why it could not be made), by proposal id.
+    pub measurements: std::collections::BTreeMap<String, String>,
     pub notice: String,
 }
 
@@ -1962,9 +1986,22 @@ impl Backend {
                         "Proposal declined.".into()
                     }
                 };
+                let proposals = proposal::list(fleet, Some(&workflow))?;
+                let measurements = proposals
+                    .iter()
+                    .filter(|p| p.status == "published")
+                    .map(|p| {
+                        let text = match proposal::measure(fleet, &p.id) {
+                            Ok(measured) => measured.summary(),
+                            Err(error) => format!("Could not measure it. {error:#}"),
+                        };
+                        (p.id.clone(), text)
+                    })
+                    .collect();
                 Ok(WorkflowProposalsResult {
-                    proposals: proposal::list(fleet, Some(&workflow))?,
+                    proposals,
                     candidates: proposal::candidates(fleet, &workflow)?,
+                    measurements,
                     notice,
                 })
             };
@@ -2146,6 +2183,32 @@ impl crate::collection::InspectorStore for Backend {
                         at,
                     }),
                 )
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"))
+        });
+        job(work)
+    }
+
+    fn scope(&self, item: &str) -> crate::collection::Job<tod_core::collection::product::Scope> {
+        let (access, item) = (self.access.clone(), item.to_string());
+        let work = self.runtime.spawn_blocking(move || -> Result<_, String> {
+            let node: uuid::Uuid = item.parse().map_err(|_| format!("{item} is not a node"))?;
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            session
+                .fleet
+                .read(|conn| tod_core::collection::product::scope(conn, node))
+                .map_err(|error| format!("{error:#}"))
+        });
+        job(work)
+    }
+
+    fn implement(&self, op: tod_core::collection::product::Op) -> crate::collection::Job<()> {
+        let access = self.access.clone();
+        let work = self.runtime.spawn_blocking(move || -> Result<(), String> {
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            session
+                .fleet
+                .interview(tod_store::interview::ACTOR_USER, tod_store::interview::InterviewCommand::Implements(op))
                 .map(|_| ())
                 .map_err(|error| format!("{error:#}"))
         });

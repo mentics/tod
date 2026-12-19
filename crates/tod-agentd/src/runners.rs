@@ -148,6 +148,7 @@ struct Inner {
     checkout_pass_running: std::sync::atomic::AtomicBool,
     /// One attribution background pass at a time, independent of run slots.
     attributing: std::sync::atomic::AtomicBool,
+    tag_checking: std::sync::atomic::AtomicBool,
     efficiency_running: std::sync::atomic::AtomicBool,
     mining: std::sync::atomic::AtomicBool,
     /// Blocks on supervised nodes in flight or owed a wake (gap 173).
@@ -359,6 +360,7 @@ impl Runners {
                 checkout_retries: Mutex::new(Default::default()),
                 checkout_pass_running: std::sync::atomic::AtomicBool::new(false),
                 attributing: std::sync::atomic::AtomicBool::new(false),
+                tag_checking: std::sync::atomic::AtomicBool::new(false),
                 efficiency_running: std::sync::atomic::AtomicBool::new(false),
                 mining: std::sync::atomic::AtomicBool::new(false),
                 cloud_blocks: Default::default(),
@@ -829,6 +831,10 @@ impl Runners {
     fn notification_pass(&self) {
         let store = &self.inner.store;
         let root = store.paths().root().to_path_buf();
+        // "Test sending" asks from Settings, answered whatever the kinds are set to.
+        if let Err(error) = tod_core::notifications::serve_test_requests(store, &tod_core::notifications::System, now_ms()) {
+            tracing::error!("{error:#}");
+        }
         match tod_core::notifications::pass(store, &root, now_ms(), &self.inner.notifications) {
             Ok(report) => {
                 for key in report.told {
@@ -1039,6 +1045,7 @@ impl Runners {
         self.process_review_pass();
         self.capture_review_stays();
         self.attribution_pass();
+        self.tag_change_pass();
         tod_core::efficiency::refresh_collected(&self.inner.store);
         self.efficiency_pass();
         self.inner.linear_prerequisites.lock().expect("Linear blocker refresh").tick(self.inner.store.clone());
@@ -1136,6 +1143,53 @@ impl Runners {
         if let Err(err) = spawned {
             self.inner.attributing.store(false, Release);
             tracing::error!("could not start the attribution pass: {err:#}");
+        }
+    }
+
+    /// The check of what a changed tag means for the tasks carrying it
+    /// (`tod_core::tag_change`): found deterministically each tick, one small
+    /// session per task and change, on a thread so the tick never waits on it.
+    fn tag_change_pass(&self) {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        if self.inner.tag_checking.swap(true, Acquire) {
+            return;
+        }
+        let owed = match tod_core::tag_change::due(&self.inner.store, now_ms()) {
+            Ok(owed) if !owed.is_empty() => true,
+            Ok(_) => false,
+            Err(err) => {
+                tracing::error!("could not look for tag changes to check: {err:#}");
+                false
+            }
+        };
+        if !owed {
+            self.inner.tag_checking.store(false, Release);
+            return;
+        }
+        let inner = self.inner.clone();
+        let spawned = std::thread::Builder::new().name("tod-agentd-tag-change".into()).spawn(move || {
+            struct ReleasePass<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for ReleasePass<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            let _pass = ReleasePass(&inner.tag_checking);
+            let result = (|| -> anyhow::Result<()> {
+                let fleet = &inner.store;
+                let config = config(fleet.paths().root()).map_err(anyhow::Error::msg)?;
+                let mut agent = tod_core::conversation::SharedAgentAccess(&inner.agent);
+                let answered = tod_core::tag_change::pass(fleet, config, &mut agent, now_ms())?;
+                tracing::info!(answered, "checked what changed tags mean for the tasks carrying them");
+                Ok(())
+            })();
+            if let Err(err) = result {
+                tracing::error!("the tag-change pass failed: {err:#}");
+            }
+        });
+        if let Err(err) = spawned {
+            self.inner.tag_checking.store(false, Release);
+            tracing::error!("could not start the tag-change pass: {err:#}");
         }
     }
 

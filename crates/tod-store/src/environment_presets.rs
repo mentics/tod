@@ -135,6 +135,53 @@ pub fn save_user_file(data_root: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// The presets in the user's own file only (none when there is no file).
+pub fn user_presets(data_root: &Path) -> Result<Vec<Preset>> {
+    let path = user_file(data_root);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&text, true).with_context(|| format!("{}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(anyhow::anyhow!("read {}: {e}", path.display())),
+    }
+}
+
+/// Replace the user's presets file with `presets`, after each makes a valid
+/// entry and no `id` is repeated. The file is rewritten whole (a comment in a
+/// hand-edited one is not kept); a list that is empty removes it.
+pub fn save_user_presets(data_root: &Path, presets: &[Preset]) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for preset in presets {
+        anyhow::ensure!(!preset.id.trim().is_empty(), "a preset needs an id");
+        anyhow::ensure!(
+            preset.id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')),
+            "the id {:?} may hold only letters, digits, '-' and '_'",
+            preset.id
+        );
+        anyhow::ensure!(seen.insert(preset.id.as_str()), "the id {:?} is used twice", preset.id);
+        preset.to_entry().validate().map_err(|e| anyhow::anyhow!("{}: {e}", preset.id))?;
+    }
+    let path = user_file(data_root);
+    if presets.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(anyhow::anyhow!("remove {}: {e}", path.display())),
+        };
+    }
+    #[derive(Serialize)]
+    struct Out<'a> {
+        preset: &'a [Preset],
+    }
+    let text = format!(
+        "# Your presets, in the same format as tod's bundled ones. A preset with the\n# same `id` replaces the bundled one.\n\n{}",
+        toml::to_string(&Out { preset: presets }).context("write the presets")?
+    );
+    parse(&text, true)?;
+    std::fs::create_dir_all(data_root)?;
+    std::fs::write(&path, text)?;
+    Ok(())
+}
+
 /// What a test call found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestOutcome {
@@ -233,5 +280,34 @@ mod tests {
         let outcome = test_call(&entry, "secret");
         assert!(!outcome.ok);
         assert!(outcome.message.contains("host"), "{}", outcome.message);
+    }
+
+    #[test]
+    fn the_users_presets_are_saved_whole_and_refused_when_one_could_not_work() {
+        let dir = tod_test_util::scratch_dir(format!("tod-presets-{}", uuid::Uuid::new_v4()));
+        assert!(user_presets(&dir).unwrap().is_empty());
+        let mine = Preset {
+            id: "my-api".into(),
+            label: "My API".into(),
+            description: "d".into(),
+            hosts: vec!["api.example.com".into()],
+            auth: "header:x-api-key".into(),
+            name: String::new(),
+            env_var: "MY_API_KEY".into(),
+            test_url: Some("https://{host}/me".into()),
+            variables: Default::default(),
+            user_defined: true,
+        };
+        save_user_presets(&dir, std::slice::from_ref(&mine)).unwrap();
+        assert_eq!(user_presets(&dir).unwrap(), vec![mine.clone()]);
+        assert!(load(&dir).unwrap().iter().any(|p| p.id == "my-api"));
+        let mut bad = mine.clone();
+        bad.hosts = vec!["*.example.com".into()];
+        assert!(save_user_presets(&dir, &[bad]).unwrap_err().to_string().contains("exact host"));
+        assert!(save_user_presets(&dir, &[mine.clone(), mine.clone()]).unwrap_err().to_string().contains("twice"));
+        assert_eq!(user_presets(&dir).unwrap().len(), 1, "a refused list leaves the saved one");
+        save_user_presets(&dir, &[]).unwrap();
+        assert!(!user_file(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
