@@ -20,6 +20,7 @@ use std::{
 use tod_core::collection::{
     detail::Detail,
     links::{End, Links},
+    product::{self, Change, Op, Scope, State},
     tags::{self, TagEffect},
 };
 use zgx::{
@@ -75,6 +76,11 @@ pub(crate) trait InspectorStore {
     fn unlink(&self, link: &str) -> Job<()>;
     /// Set a tag's description, defining the tag when it is new.
     fn describe_tag(&self, tag: &str, description: &str) -> Job<()>;
+    /// What the item is to REQ-PRODUCT-02: a product's obligations and where
+    /// each stands, and a task's picker of what it implements.
+    fn scope(&self, item: &str) -> Job<Scope>;
+    /// Choose, unchoose or take the change set for a task.
+    fn implement(&self, op: Op) -> Job<()>;
 }
 
 pub(super) struct Extras {
@@ -83,6 +89,10 @@ pub(super) struct Extras {
     pub taxonomy: Signal<Rc<Taxonomy>>,
     details: RefCell<HashMap<String, Detail>>,
     loading: RefCell<HashSet<String>>,
+    scopes: RefCell<HashMap<String, Scope>>,
+    scope_loading: RefCell<HashSet<String>>,
+    /// Whether the picker lists the obligations that are already current.
+    pub show_current: Signal<bool>,
     /// Bumped when something the sections show was loaded.
     pub version: Signal<u64>,
     /// The item whose tags are being edited, and the words.
@@ -108,6 +118,9 @@ impl Extras {
             taxonomy: runtime.signal(Rc::new(Taxonomy::default())),
             details: RefCell::default(),
             loading: RefCell::default(),
+            scopes: RefCell::default(),
+            scope_loading: RefCell::default(),
+            show_current: runtime.signal(false),
             version: runtime.signal(0),
             editing_tags: runtime.signal(None),
             tags_text: runtime.signal(String::new()),
@@ -134,6 +147,8 @@ impl Extras {
         let Some(store) = self.store.clone() else { return };
         self.details.borrow_mut().clear();
         self.loading.borrow_mut().clear();
+        self.scopes.borrow_mut().clear();
+        self.scope_loading.borrow_mut().clear();
         let job = store.taxonomy();
         let me = self.clone();
         self.tasks.spawn(async move {
@@ -176,6 +191,83 @@ impl Extras {
             });
         }
         None
+    }
+
+    /// The item's product scope (REQ-PRODUCT-02), asking for it the first time.
+    /// Only nodes have one.
+    pub fn scope(self: &Rc<Self>, item: &str) -> Option<Scope> {
+        if let Some(found) = self.scopes.borrow().get(item) {
+            return Some(found.clone());
+        }
+        let store = self.store.clone()?;
+        if item.parse::<uuid::Uuid>().is_err() {
+            return None;
+        }
+        if self.scope_loading.borrow_mut().insert(item.to_string()) {
+            let job = store.scope(item);
+            let me = self.clone();
+            let item = item.to_string();
+            self.tasks.spawn(async move {
+                match job.await {
+                    Ok(scope) => {
+                        me.scopes.borrow_mut().insert(item.clone(), scope);
+                    }
+                    Err(error) => {
+                        me.error.set(format!("Could not read what this item implements. {error}"));
+                    }
+                }
+                me.scope_loading.borrow_mut().remove(&item);
+                me.bump();
+            });
+        }
+        None
+    }
+
+    /// Run a choice, then read everything again. A refusal is shown.
+    pub fn implement(self: &Rc<Self>, op: Op, what: &'static str) {
+        let Some(store) = self.store.clone() else {
+            self.error.set("This data root cannot be written from here.".into());
+            return;
+        };
+        let job = store.implement(op);
+        let me = self.clone();
+        self.tasks.spawn(async move {
+            match job.await {
+                Ok(()) => {
+                    me.error.set(String::new());
+                    me.refresh();
+                }
+                Err(error) => {
+                    me.error.set(format!("Could not {what}. {error}"));
+                }
+            }
+        });
+    }
+
+    /// Choose or drop one obligation for a task.
+    pub fn toggle_choice(self: &Rc<Self>, task: &str, obligation: &str, chosen: bool) {
+        let (Ok(task), Ok(obligation)) = (task.parse(), obligation.parse()) else {
+            self.error.set("Only nodes implement obligations.".into());
+            return;
+        };
+        if chosen {
+            self.implement(Op::Unchoose { task, obligations: vec![obligation] }, "take this obligation off the task");
+        } else {
+            self.implement(Op::Choose { task, obligations: vec![obligation], at: now_ms() }, "choose this obligation");
+        }
+    }
+
+    /// Take the change set of every product the task chooses from. Returns
+    /// whether there was a picker to take it from.
+    pub fn take_change_set(self: &Rc<Self>, task: &str) -> bool {
+        let Some(scope) = self.scopes.borrow().get(task).cloned() else { return false };
+        let Ok(task) = task.parse() else { return false };
+        let mut any = false;
+        for named in &scope.pickers {
+            any = true;
+            self.implement(Op::TakeChangeSet { task, product: named.picker.product, at: now_ms() }, "take the change set");
+        }
+        any
     }
 
     fn context<R>(self: &Rc<Self>, item: &str, then: impl FnOnce(&inspector::Context<'_>) -> R) -> R {
@@ -339,14 +431,16 @@ impl Extras {
     }
 
     /// A key typed in the inspector while no form is open. Returns whether it
-    /// was a shortcut: `e` edits the tags, `l` makes a link.
-    pub fn shortcut(&self, key: &str, item: &Item) -> bool {
+    /// was a shortcut: `e` edits the tags, `l` makes a link, `t` takes the change set.
+    pub fn shortcut(self: &Rc<Self>, key: &str, item: &Item) -> bool {
         if self.forms_open() || !self.editable(item) {
             return false;
         }
         match key {
             "e" | "E" => self.edit_tags(item),
             "l" | "L" => self.start_link(item),
+            // Take the change set of the products this task implements.
+            "t" | "T" => return self.take_change_set(item.id.as_ref()),
             _ => return false,
         }
         true
