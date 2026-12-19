@@ -4013,7 +4013,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         #[cfg(feature = "live")]
         if settings::has_model() {
             let shell = app.shell.borrow().clone().expect("shell attached");
-            settings::smoke_controls(ui, view, &shell);
+            settings_controls_check(ui, app, view);
             settings::smoke_index(&shell);
             // Palette jumps: a section is a result; choosing it opens Settings on its page,
             // scrolled to it, with its first control focused.

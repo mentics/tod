@@ -46,7 +46,7 @@ impl Doc for Services {
 static FIELDS: &[Field] = &[
     Field { id: "name", label: "Name", placeholder: "What the agent asks for: hatchet-prod", choices: &[] },
     Field { id: "kind", label: "Kind", placeholder: "", choices: &[("hatchet", "Hatchet"), ("redis", "Redis"), ("api", "Web API")] },
-    Field { id: "url", label: "Address", placeholder: "https://… or redis://host:6379", choices: &[] },
+    Field { id: "url", label: "Address", placeholder: "a host (api.example.com) or a full address (https://…, redis://host:6379)", choices: &[] },
     Field { id: "tenant", label: "Tenant", placeholder: "Hatchet only: the tenant id", choices: &[] },
     Field { id: "username", label: "User", placeholder: "Redis only: empty for the default user", choices: &[] },
     Field { id: "db", label: "Database number", placeholder: "Redis only", choices: &[] },
@@ -60,7 +60,7 @@ static LIST: ListSpec = ListSpec {
     fields: FIELDS,
     ordered: false,
     summary: |v| if v[0].is_empty() { "New service".to_string() } else { format!("{} · {} · {}", v[0], v[1], v[2]) },
-    blank: || vec!["".into(), "api".into(), "https://".into(), "".into(), "".into(), "".into(), "".into(), "".into(), "".into()],
+    blank: || vec!["".into(), "api".into(), "".into(), "".into(), "".into(), "".into(), "".into(), "".into(), "".into()],
 };
 
 fn optional(text: &str) -> Option<String> {
@@ -76,6 +76,46 @@ fn kind_of(text: &str) -> Result<ServiceKind, String> {
     }
 }
 
+/// A bare host gets its kind's scheme (`redis://` for Redis, else `https://`); a
+/// full address keeps its own, which must suit the kind. Anything that is not a
+/// host with an optional port and path is refused, saying why.
+fn normalize_address(text: &str, kind: &ServiceKind) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("the address is empty.".into());
+    }
+    let redis = matches!(kind, ServiceKind::Redis);
+    let (scheme, rest) = match text.split_once("://") {
+        Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest),
+        None => (if redis { "redis" } else { "https" }.to_string(), text),
+    };
+    let allowed: &[&str] = if redis { &["redis", "rediss"] } else { &["https", "http"] };
+    if !allowed.contains(&scheme.as_str()) {
+        return Err(format!("the address {text:?} starts with {scheme}://, but {} needs {}.", if redis { "Redis" } else { "this kind" }, allowed.iter().map(|s| format!("{s}://")).collect::<Vec<_>>().join(" or ")));
+    }
+    if rest.contains("://") {
+        return Err(format!("the address {text:?} has a second scheme (://) in it."));
+    }
+    if rest.chars().any(char::is_whitespace) {
+        return Err(format!("the address {text:?} has a space in it."));
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let (name, port) = match host.rsplit_once(':') {
+        Some((name, port)) if !host.ends_with(']') => (name, Some(port)),
+        _ => (host, None),
+    };
+    if name.is_empty() {
+        return Err(format!("the address {text:?} has no host."));
+    }
+    if let Some(port) = port
+        && port.parse::<u16>().is_err()
+    {
+        return Err(format!("the port {port:?} in {text:?} is not a number from 0 to 65535."));
+    }
+    Ok(format!("{scheme}://{rest}"))
+}
+
 fn write(doc: &mut Services, value: &str) -> Result<(), String> {
     let mut out: Vec<Service> = Vec::new();
     for (index, v) in decode_rows(value)?.into_iter().enumerate() {
@@ -84,10 +124,11 @@ fn write(doc: &mut Services, value: &str) -> Result<(), String> {
             Some(text) => Some(text.parse::<u32>().map_err(|_| format!("Service {n}: the database number {text:?} is not a number."))?),
             None => None,
         };
+        let kind = kind_of(&v[1]).map_err(|e| format!("Service {n}: {e}"))?;
         let service = Service {
             name: v[0].trim().to_string(),
-            kind: kind_of(&v[1]).map_err(|e| format!("Service {n}: {e}"))?,
-            url: v[2].trim().to_string(),
+            kind,
+            url: normalize_address(&v[2], &kind).map_err(|e| format!("Service {n}: {e}"))?,
             tenant: optional(&v[3]),
             username: optional(&v[4]),
             tls_name: None,
@@ -185,6 +226,21 @@ impl Vault for Credentials {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_a_bare_host_or_a_full_url_with_one_scheme() {
+        let api = ServiceKind::Api;
+        assert_eq!(normalize_address("api.example.com", &api).unwrap(), "https://api.example.com");
+        assert_eq!(normalize_address(" https://api.example.com/x ", &api).unwrap(), "https://api.example.com/x");
+        assert_eq!(normalize_address("cache:6379", &ServiceKind::Redis).unwrap(), "redis://cache:6379");
+        assert_eq!(normalize_address("rediss://cache:6379", &ServiceKind::Redis).unwrap(), "rediss://cache:6379");
+        assert!(normalize_address("https://https://a.com", &api).unwrap_err().contains("second scheme"));
+        assert!(normalize_address("redis://a", &api).unwrap_err().contains("needs https://"));
+        assert!(normalize_address("https://", &api).unwrap_err().contains("no host"));
+        assert!(normalize_address("a b.com", &api).unwrap_err().contains("space"));
+        assert!(normalize_address("a.com:port", &api).unwrap_err().contains("port"));
+        assert!(normalize_address("", &api).unwrap_err().contains("empty"));
+    }
 
     fn row(name: &str, kind: &str, url: &str, tenant: &str, allow: &str) -> String {
         encode_rows(&[vec![name.into(), kind.into(), url.into(), tenant.into(), "".into(), "".into(), allow.into(), "".into(), "".into()]])
