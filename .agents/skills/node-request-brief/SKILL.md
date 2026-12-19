@@ -78,7 +78,7 @@ Get the data root from `install.toml`. Read it, never write it.
 
 - Load `artifact-design` first (the theme tokens, light and dark, a 16 px
   gutter at phone width). Load `artifact-diagramming` for the SVG.
-- Write the file in the scratchpad as `briefs/<ticket>.html`, with a title
+- Write the file in the session scratch directory (`$AGENT_SCRATCH_DIR`; `agent-scratch path` prints it) as `briefs/<ticket>.html`, with a title
   like `ENG-1234 decision` and the icon `question`.
 - Publish it with the Artifact tool, and give the user the link with a
   one-line summary of the question.

@@ -569,7 +569,7 @@ check was primary renders that line in `show`, and is counted by `stats`.
 - [ ] A release build (`--no-default-features`) still captures a screenshot
       for a report on Windows.
 - [ ] End to end by hand: `tod-journeys init` on one machine, paste the code
-      into a scratch app (`--data-root .local/agent/scratchpad/tod/root-journeys
+      into a scratch app (`--data-root "$AGENT_SCRATCH_DIR/tod-root-journeys"
       --agent mock --no-focus`), turn sending on, move a node into `active`,
       and file a report. `tod-journeys pull --once` receives both,
       acknowledges them, and `show` renders them. The app marks both entries
