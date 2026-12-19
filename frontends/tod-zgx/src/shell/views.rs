@@ -331,9 +331,11 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_views_are_default_blockers_and_shepherding() {
+    fn the_only_shipped_view_is_default() {
+        // Resolve blockers and Shepherding are views the user makes themselves
+        // (`doc/redesign/supervision.md`); a new data root is not given them.
         let views = Views::shipped();
-        assert_eq!(views.names().collect::<Vec<_>>(), ["Default", "Resolve blockers", "Shepherding"]);
+        assert_eq!(views.names().collect::<Vec<_>>(), ["Default"]);
     }
 
     #[test]
@@ -399,18 +401,18 @@ mod tests {
             ]
         );
         saved.borrow_mut().clear();
-        views.switch(3).unwrap();
+        views.switch(1).unwrap();
         assert!(views.delete().unwrap());
         assert_eq!(
             saved.borrow().as_slice(),
-            [Write::Current("Mine".into()), Write::Delete("Mine".into()), Write::Current("Shepherding".into())]
+            [Write::Current("Mine".into()), Write::Delete("Mine".into()), Write::Current("Default".into())]
         );
     }
 
     #[test]
     fn a_reload_keeps_the_current_view_and_replaces_a_deleted_one() {
         let mut views = Views::shipped();
-        views.switch(2).unwrap();
+        views.create("Shepherding", None).unwrap().unwrap();
         let rows = |names: &[&str]| -> Vec<(String, serde_json::Value)> {
             names.iter().map(|n| (n.to_string(), serde_json::to_value(Layout::empty()).unwrap())).collect()
         };

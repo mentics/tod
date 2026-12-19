@@ -76,22 +76,29 @@ pub enum Action {
     /// the change set's reverse does: refused, naming what, when something
     /// changed it since.
     Reverse(i64),
+    /// Make a task that acts on one finding of an analysis (`finding` is its
+    /// position in the report), or on a pattern (`None`), linked to it.
+    TaskFromFinding { item: String, finding: Option<usize>, text: String },
 }
 
 impl Action {
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> String {
+        if let Self::TaskFromFinding { text, .. } = self {
+            return format!("Create an improvement task: {}", short(text, 60));
+        }
         match self {
-            Self::Decline(_) => "Decline this lesson",
-            Self::Reopen(_) => "Reopen this lesson",
-            Self::Repeat(_) => "Repeat with a later window",
-            Self::RepeatFresh(_) => "Repeat on the view's fresh matches",
-            Self::DeleteAnalysis(_) => "Delete this analysis",
-            Self::Schedule { daily: true, .. } => "Repeat every day on the view's fresh matches",
-            Self::Schedule { daily: false, .. } => "Stop repeating it every day",
-            Self::TookEffect(_) => "Its version took effect now",
-            Self::DeleteMetric(_) => "Stop watching this metric",
-            Self::WatchFor(_) => "Watch a metric for this change",
-            Self::Reverse(_) => "Reverse this change",
+            Self::Decline(_) => "Decline this lesson".into(),
+            Self::Reopen(_) => "Reopen this lesson".into(),
+            Self::Repeat(_) => "Repeat with a later window".into(),
+            Self::RepeatFresh(_) => "Repeat on the view's fresh matches".into(),
+            Self::DeleteAnalysis(_) => "Delete this analysis".into(),
+            Self::Schedule { daily: true, .. } => "Repeat every day on the view's fresh matches".into(),
+            Self::Schedule { daily: false, .. } => "Stop repeating it every day".into(),
+            Self::TookEffect(_) => "Its version took effect now".into(),
+            Self::DeleteMetric(_) => "Stop watching this metric".into(),
+            Self::WatchFor(_) => "Watch a metric for this change".into(),
+            Self::Reverse(_) => "Reverse this change".into(),
+            Self::TaskFromFinding { .. } => unreachable!("handled above"),
         }
     }
 }
@@ -320,11 +327,16 @@ fn pattern_detail(conn: &Connection, id: Uuid) -> Result<Detail> {
             section("Lessons behind it", evidence),
             section("Sessions behind it", sessions),
             section("Changes made for it", changes),
+            section("Tasks made from it", task_lines(conn, &items::pattern_id(id))?),
         ]
         .into_iter()
         .flatten()
         .collect(),
-        actions: Vec::new(),
+        actions: vec![Action::TaskFromFinding {
+            item: items::pattern_id(id),
+            finding: None,
+            text: pattern_finding(&pattern),
+        }],
     })
 }
 
@@ -485,11 +497,15 @@ fn analysis_detail(conn: &Connection, found: &Analysis) -> Result<Detail> {
         actions.push(Action::RepeatFresh(found.id.clone()));
         actions.push(Action::Schedule { id: found.id.clone(), daily: found.every_hours.is_none() });
     }
+    for (n, finding) in report.findings.iter().enumerate() {
+        actions.push(Action::TaskFromFinding { item: items::analysis_id(&found.id), finding: Some(n), text: finding.text.clone() });
+    }
     actions.push(Action::DeleteAnalysis(found.id.clone()));
     Ok(Detail {
         sections: [
             section("Input", input),
             section("Findings", findings),
+            section("Tasks made from findings", task_lines(conn, &items::analysis_id(&found.id))?),
             section("Figures", figures),
             section("Later runs", later),
             section("Definitions", definitions),
@@ -582,6 +598,82 @@ pub fn of(conn: &Connection, id: &str, context: &Context<'_>) -> Result<Option<D
             metric_detail(conn, &found, members, context.now, alert)?
         }
     }))
+}
+
+/// The tasks made from the findings of `source`, each followable.
+fn task_lines(conn: &Connection, source: &str) -> Result<Vec<Line>> {
+    improvement_local::tasks_for(conn, source)?
+        .into_iter()
+        .map(|link| {
+            Ok(linked(
+                "Task",
+                format!("{} (for: {})", node_title(conn, link.task)?, short(&link.finding, 100)),
+                Link::Item(link.task.to_string()),
+            ))
+        })
+        .collect()
+}
+
+/// A pattern's words as a finding: what went wrong and where.
+fn pattern_finding(pattern: &patterns::Pattern) -> String {
+    format!("{} (target: {})", pattern.cause, pattern.target)
+}
+
+/// Make a task that acts on a finding, below the task the finding is about
+/// (the same parent and list, right after it), with Spec and Lifecycle, the
+/// finding's words as its details, and a link back so the finding shows it.
+/// Deterministic: no model. Writes as the user; off the UI thread.
+pub fn create_task(fleet: &FleetStore, item: &str, finding: Option<usize>) -> Result<Uuid> {
+    use tod_store::outline::{Capability, CreatePosition, EXTRA_CONTENT_DETAILS, OutlineMutation, repos::OutlineRepo};
+    let (anchor, text) = fleet.read(|conn| {
+        let text = match items::parse(item) {
+            Some(Id::Analysis(id)) => {
+                let found = improvement_local::analysis(conn, &id)?.context("that analysis is gone")?;
+                let report = analysis::report_of(&found)?;
+                let n = finding.context("name which finding of the analysis the task is for")?;
+                report.findings.get(n).with_context(|| format!("the analysis has no finding {}", n + 1))?.text.clone()
+            }
+            Some(Id::Pattern(id)) => pattern_finding(&patterns::history(conn, id)?.0),
+            _ => bail!("only a finding of an analysis or a pattern can have a task made from it"),
+        };
+        Ok((node_for(conn, item)?, text))
+    })?;
+    let entry = fleet
+        .read(|conn| OutlineRepo::new(conn).get_entry(anchor))?
+        .with_context(|| format!("the task {anchor} the finding is about has no outline entry"))?;
+    let task = Uuid::new_v4();
+    let title = format!("Improve: {}", short(&text, 80));
+    let commands = [
+        OutlineMutation::CreateNode {
+            node_id: Some(task),
+            list_id: entry.list_id,
+            parent_id: entry.parent_id,
+            anchor_id: Some(anchor),
+            position: CreatePosition::Below,
+            title,
+        },
+        OutlineMutation::EnableCapabilities { node_id: task, capabilities: vec![Capability::Spec, Capability::Lifecycle] },
+        OutlineMutation::SetExtraContent {
+            node_id: task,
+            content_type: EXTRA_CONTENT_DETAILS.to_string(),
+            body: format!("Made from a finding of {item}:\n\n{text}\n"),
+        },
+    ];
+    for mutation in commands {
+        fleet.interview(ACTOR_USER, InterviewCommand::Outline { mutation })?;
+    }
+    fleet
+        .interview(
+            ACTOR_USER,
+            InterviewCommand::ImprovementLocal(improvement_local::Op::LinkTask {
+                task,
+                source: item.to_string(),
+                finding: text,
+                at: chrono::Utc::now().timestamp_millis(),
+            }),
+        )
+        .with_context(|| format!("the task {task} was made, but its link to the finding was not recorded"))?;
+    Ok(task)
 }
 
 /// The task a lesson captured from `item` is recorded on.
@@ -712,5 +804,77 @@ mod tests {
         });
         assert_eq!(chat, Some((Some("s1".to_string()), Some(4))));
         assert_eq!(detail.actions, vec![Action::Decline(lesson.id)]);
+    }
+
+    #[test]
+    fn a_task_made_from_a_finding_is_linked_and_listed_under_it() {
+        let root = tod_test_util::scratch_dir("tod-detail-finding-task");
+        std::fs::create_dir_all(&root).unwrap();
+        let fleet = FleetStore::open(&root).unwrap();
+        let node = Uuid::new_v4();
+        fleet.enqueue_outline(OutlineMutation::CreateList { slug: "t".into(), title: "T".into() }).unwrap();
+        fleet.writer().flush().unwrap();
+        let list_id = fleet.list_outline_lists().unwrap()[0].id;
+        fleet
+            .enqueue_outline(OutlineMutation::CreateNode {
+                node_id: Some(node),
+                list_id,
+                parent_id: None,
+                anchor_id: None,
+                position: CreatePosition::Below,
+                title: "Task one".into(),
+            })
+            .unwrap();
+        fleet.writer().flush().unwrap();
+        fleet.reload_if_stale().unwrap();
+        let report = analysis::Report {
+            findings: vec![
+                analysis::Finding { text: "Reviews were sent back twice".into(), examples: Vec::new() },
+                analysis::Finding { text: "Briefs ran long".into(), examples: Vec::new() },
+            ],
+            ..Default::default()
+        };
+        fleet
+            .interview(
+                ACTOR_USER,
+                InterviewCommand::ImprovementLocal(improvement_local::Op::PutAnalysis {
+                    analysis: Analysis {
+                        id: "a1".into(),
+                        name: "Reviews".into(),
+                        parent: None,
+                        source: "selection".into(),
+                        members: vec![node.to_string()],
+                        window_from: None,
+                        window_to: 5,
+                        definitions: Vec::new(),
+                        report: serde_json::to_value(&report).unwrap(),
+                        every_hours: None,
+                        created_at: 5,
+                    },
+                }),
+            )
+            .unwrap();
+        let item = items::analysis_id("a1");
+        let before = fleet.read(|conn| of(conn, &item, &context())).unwrap().unwrap();
+        let offered: Vec<_> = before.actions.iter().filter(|a| matches!(a, Action::TaskFromFinding { .. })).collect();
+        assert_eq!(offered.len(), 2, "one task action per finding");
+        assert!(create_task(&fleet, &item, None).is_err(), "an analysis needs the finding named");
+        assert!(create_task(&fleet, &item, Some(5)).is_err());
+        let task = create_task(&fleet, &item, Some(1)).unwrap();
+        fleet.reload_if_stale().unwrap();
+        let (title, sibling) = fleet
+            .read(|conn| {
+                let nodes = NodeRepo::new(conn);
+                let entry = tod_store::outline::repos::OutlineRepo::new(conn).get_entry(task)?.unwrap();
+                Ok((nodes.get(task)?.unwrap().title, entry.list_id == list_id && entry.parent_id.is_none()))
+            })
+            .unwrap();
+        assert_eq!(title, "Improve: Briefs ran long");
+        assert!(sibling, "made next to the task the finding is about");
+        let after = fleet.read(|conn| of(conn, &item, &context())).unwrap().unwrap();
+        let listed = after.sections.iter().find(|s| s.heading == "Tasks made from findings").expect("the tasks section");
+        assert_eq!(listed.lines[0].link, Some(Link::Item(task.to_string())));
+        let origin = fleet.read(|conn| improvement_local::task_origin(conn, task)).unwrap().unwrap();
+        assert_eq!((origin.source.as_str(), origin.finding.as_str()), (item.as_str(), "Briefs ran long"));
     }
 }

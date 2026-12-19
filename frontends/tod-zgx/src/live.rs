@@ -1922,6 +1922,9 @@ impl Backend {
 pub(crate) struct WorkflowProposalsResult {
     pub proposals: Vec<tod_core::lifecycle::workflow::proposal::Proposal>,
     pub candidates: Vec<tod_core::lifecycle::workflow::proposal::Candidate>,
+    /// Each published proposal's measurement against its cohort, in words (or
+    /// why it could not be made), by proposal id.
+    pub measurements: std::collections::BTreeMap<String, String>,
     pub notice: String,
 }
 
@@ -1962,9 +1965,22 @@ impl Backend {
                         "Proposal declined.".into()
                     }
                 };
+                let proposals = proposal::list(fleet, Some(&workflow))?;
+                let measurements = proposals
+                    .iter()
+                    .filter(|p| p.status == "published")
+                    .map(|p| {
+                        let text = match proposal::measure(fleet, &p.id) {
+                            Ok(measured) => measured.summary(),
+                            Err(error) => format!("Could not measure it. {error:#}"),
+                        };
+                        (p.id.clone(), text)
+                    })
+                    .collect();
                 Ok(WorkflowProposalsResult {
-                    proposals: proposal::list(fleet, Some(&workflow))?,
+                    proposals,
                     candidates: proposal::candidates(fleet, &workflow)?,
+                    measurements,
                     notice,
                 })
             };

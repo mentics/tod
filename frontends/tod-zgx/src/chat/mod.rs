@@ -35,6 +35,9 @@ pub(crate) struct Context {
     /// Open this session of the conversation, when it has it (a lesson's
     /// evidence leads to the session it was captured in).
     pub session: Option<Uuid>,
+    /// Scroll the open session to this message (1-based, as a lesson's
+    /// `turn` counts them) once it is shown.
+    pub focus_turn: Option<i64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -164,6 +167,8 @@ pub(crate) struct Slot {
     updated: Signal<u64>,
     scroll: Signal<f32>,
     tasks: zgx_desktop::TaskSpawner,
+    /// How many times a message has been asked for (`tod.chat.focus`).
+    focus_count: std::cell::Cell<u64>,
     /// Records a lesson from this conversation (Improve this).
     improve: Rc<RefCell<Option<ChatImprove>>>,
     improving: Signal<bool>,
@@ -225,6 +230,7 @@ impl Slot {
             updated,
             scroll: cx.ui.signal(0.),
             tasks: cx.tasks.clone(),
+            focus_count: Default::default(),
             improve: Default::default(),
             improving: cx.ui.signal(false),
             improve_text: cx.ui.signal(String::new()),
@@ -317,6 +323,7 @@ impl Slot {
                 .as_ref()
                 .is_some_and(|item| item.context == context)
         }) {
+            self.ask_focus(context.focus_turn);
             self.updated.update(|revision| *revision += 1);
             return;
         }
@@ -371,11 +378,24 @@ impl Slot {
             launch.cwd = None;
         }
         self.bridge.select(launch, session);
+        let focus = context.focus_turn;
         self.placement.set(Some(Placement {
             context,
             session: id,
             archived,
         }));
+        self.ask_focus(focus);
+    }
+
+    /// Ask the transcript to scroll to message `turn` (1-based); the
+    /// transcript clears the ask when it has.
+    fn ask_focus(&self, turn: Option<i64>) {
+        let Some(turn) = turn.filter(|turn| *turn >= 1) else { return };
+        let count = self.focus_count.get() + 1;
+        self.focus_count.set(count);
+        self.host
+            .shared("tod.chat.focus", zgx_script::Value::Nil)
+            .set(bridge::value(serde_json::json!({ "n": count, "row": turn })));
     }
 
     fn sessions(&self, key: &str) -> io::Result<Vec<(Uuid, String, bool)>> {

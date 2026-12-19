@@ -823,7 +823,7 @@ impl State {
     }
 }
 
-fn value(json: Json) -> Value {
+pub(super) fn value(json: Json) -> Value {
     Value::from_json(&json.to_string()).unwrap_or(Value::Nil)
 }
 
