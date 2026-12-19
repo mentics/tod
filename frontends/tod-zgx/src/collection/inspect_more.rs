@@ -809,6 +809,32 @@ pub(super) fn links_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item)
         move |_, _| {
             let facts = extras.facts(&view, &item);
             let mut out = column().w_full().gap(2.);
+            if let Some(held) = &facts.held {
+                out = out.child(
+                    column()
+                        .id(slot.id("held"))
+                        .w_full()
+                        .gap(2.)
+                        .child(
+                            text(format!("Held at {}", held.transition))
+                                .id(slot.id("held-transition"))
+                                .text_size(crate::theme::TEXT_SM)
+                                .text_color(tok::WARNING),
+                        )
+                        .children(held.reasons.iter().enumerate().map(|(n, reason)| {
+                            text(reason.clone())
+                                .id(slot.id(&format!("held-{n}")))
+                                .text_size(crate::theme::TEXT_XS)
+                                .text_color(tok::TEXT_SECONDARY)
+                        }))
+                        .child(
+                            text(held.rule.clone())
+                                .id(slot.id("held-rule"))
+                                .text_size(crate::theme::TEXT_XS)
+                                .text_color(tok::TEXT_TERTIARY),
+                        ),
+                );
+            }
             let mut previous = String::new();
             for link in facts.links {
                 let shown = if link.label == previous { "" } else { link.label.as_str() };
