@@ -438,6 +438,20 @@ pub enum Mutation {
     },
 }
 
+/// For the mutations a person makes to a run (start it on a task, take one
+/// over, detach it, cancel it): what undo calls it, and the run. `None` for the
+/// engine's own steps (dispatching, claiming an agent, deciding, completing),
+/// which have effects outside the database and are never undone.
+pub fn user_mutation(mutation: &Mutation) -> Option<(&'static str, String)> {
+    match mutation {
+        Mutation::Assign { run, .. } => Some(("Started a workflow run", run.to_string())),
+        Mutation::Adopt { run, .. } => Some(("Adopted a workflow run", run.to_string())),
+        Mutation::Detach { checkpoint, .. } => Some(("Detached a workflow run", checkpoint.run.to_string())),
+        Mutation::Cancel { checkpoint } => Some(("Cancelled a workflow run", checkpoint.run.to_string())),
+        _ => None,
+    }
+}
+
 fn active(conn: &Connection, run: Uuid, visit: u64) -> Result<RunRow> {
     let run = get(conn, run)?.context("Workflow run no longer exists.")?;
     ensure!(!run.status.is_terminal(), "Workflow run has ended.");

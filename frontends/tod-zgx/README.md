@@ -55,7 +55,13 @@ neighbouring slot, **⌘⌥⇧ arrows** push its edge, **⌘P** sets the focused
 panel, **⌘Z / ⌘⇧Z** undo and redo the window's layout changes and, interleaved by
 time, the user's data changes on `tod-agentd`'s undo stack (shared by every window
 on the data root; the Layout menu names what is next; see
-[undo-and-activity.md](../../doc/redesign/undo-and-activity.md)). Every change saves itself to
+[undo-and-activity.md](../../doc/redesign/undo-and-activity.md)). Each stack keeps its last
+512 steps, the data stack survives a `tod-agentd` restart (`undo_stack` in `tod.db`), and
+undoing a data step goes to where it happened (the item's inspector, the settings page, the
+notices). Links, settings pages (also from any other panel), Files locations, workflow runs a
+person started and notices read are on the data stack. When an undo or redo meets a later change,
+an in-window prompt names who changed what and when and offers Keep theirs, Take mine or Undo
+both (↑ ↓ or 1–3, Enter; Esc leaves everything as it is). Every change saves itself to
 the data root's `tod.db` (the smoke test keeps its views in memory). Opening Tasks,
 Lifecycle, Workflows, or a chat from anywhere shows it in its slot.
 
@@ -295,11 +301,9 @@ a combination in use names its owner. The palette does not run those keys yet. A
 has `zgx-notifications.json` or `zgx-command-keys.json` from an older build has each
 taken in once on first open (marked in `machine_settings_imported`); the file is left
 in place and never read again.
-Not built: search results with live controls, undo of a setting from anywhere,
-per-owner GitHub tokens, Cloudflare Access sites, database Services, Environment
-presets, recording a secret change in Activity, Blaxel sign-in and connection check,
-provider order as an ordered list (a menu of presets instead), toggle tags (journey
-milestones), Test sending, adapters, and the Permission button.
+Not built: search results with live controls, provider order as an ordered list (a
+menu of presets instead), toggle tags (journey milestones), Test sending, adapters, and
+the Permission button.
 
 The Views, Layout and Set Panel menus work by keys too (↑/↓, Enter, Esc); **New
 View…** and **Rename View…** ask for a name in place. F1 is a dialog of keycaps

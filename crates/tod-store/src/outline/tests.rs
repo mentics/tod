@@ -3562,3 +3562,162 @@ fn the_users_outline_write_through_the_interview_path_is_undoable_and_an_agents_
     drop(store);
     let _ = fs::remove_dir_all(root);
 }
+
+// --- Undo: depth, conflicts, rows, persistence (REQ-UNDO-01) ---
+
+fn done_ids(store: &FleetStore) -> Vec<Uuid> {
+    store.command_log().lock().unwrap().entries().iter().map(|e| e.id).collect()
+}
+
+#[test]
+fn the_data_stack_keeps_the_last_512_actions() {
+    let mut log = crate::fleet::command_log::CommandLog::new();
+    for i in 0..600 {
+        log.push(
+            format!("change {i}"),
+            vec![crate::fleet::writer::FleetMutation::UpdateTaskTitle { id: "a".into(), title: format!("{i}") }],
+        );
+    }
+    assert_eq!(log.entries().len(), 512);
+    assert_eq!(log.entries()[0].label, "change 88");
+}
+
+#[test]
+fn a_change_made_since_is_a_conflict_and_keep_theirs_skips_the_undo() {
+    use crate::fleet::command_log::{ConflictKind, Resolution, StepOutcome};
+    let (store, root, list_id) = setup_store_with_list();
+    let node = create_node_in(&store, list_id, None, "First");
+    rename(&store, node, "Second");
+    let older = *done_ids(&store).last().unwrap();
+    rename(&store, node, "Third");
+
+    let StepOutcome::Conflict(conflict) = store.step_entry(older, true, None).unwrap() else { panic!("a conflict") };
+    assert_eq!(conflict.kind, ConflictKind::Newer);
+    assert_eq!(conflict.since.len(), 1);
+    assert_eq!(conflict.since[0].who, "user");
+    assert!(conflict.since[0].label.contains("Third"));
+    assert!(conflict.choices.contains(&Resolution::TakeMine));
+    assert_eq!(title_of(&store, node), "Third", "asking changed nothing");
+    assert!(done_ids(&store).contains(&older));
+
+    let StepOutcome::Done(_) = store.step_entry(older, true, Some(Resolution::KeepTheirs)).unwrap() else { panic!("done") };
+    assert_eq!(title_of(&store, node), "Third", "theirs kept");
+    assert!(!done_ids(&store).contains(&older), "the skipped step leaves the stack");
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn take_mine_undoes_out_of_order_overwriting_the_later_change() {
+    use crate::fleet::command_log::{Resolution, StepOutcome};
+    let (store, root, list_id) = setup_store_with_list();
+    let node = create_node_in(&store, list_id, None, "First");
+    rename(&store, node, "Second");
+    let older = *done_ids(&store).last().unwrap();
+    rename(&store, node, "Third");
+    let StepOutcome::Done(_) = store.step_entry(older, true, Some(Resolution::TakeMine)).unwrap() else { panic!("done") };
+    assert_eq!(title_of(&store, node), "First", "mine overwrote theirs");
+    // And the undo is on the redo stack, redoable by id.
+    assert!(store.command_log().lock().unwrap().undone_entry(older).is_some());
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn undo_both_undoes_the_later_change_and_this_one_and_redo_both_puts_them_back() {
+    use crate::fleet::command_log::{Resolution, StepOutcome};
+    let (store, root, list_id) = setup_store_with_list();
+    let node = create_node_in(&store, list_id, None, "First");
+    rename(&store, node, "Second");
+    let older = *done_ids(&store).last().unwrap();
+    rename(&store, node, "Third");
+    let newer = *done_ids(&store).last().unwrap();
+    let StepOutcome::Done(_) = store.step_entry(older, true, Some(Resolution::Both)).unwrap() else { panic!("done") };
+    assert_eq!(title_of(&store, node), "First");
+    // "Third" was undone first, so redoing it before "Second" meets that one.
+    let StepOutcome::Conflict(conflict) = store.step_entry(newer, false, None).unwrap() else { panic!("a conflict") };
+    assert!(!conflict.back);
+    assert_eq!(conflict.since.len(), 1);
+    let StepOutcome::Done(_) = store.step_entry(newer, false, Some(Resolution::Both)).unwrap() else { panic!("done") };
+    assert_eq!(title_of(&store, node), "Third");
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_link_is_undone_and_redone_by_the_rows_it_changed() {
+    use crate::interview::{ACTOR_USER, InterviewCommand};
+    use crate::relationships::Op;
+    let (store, root, list_id) = setup_store_with_list();
+    let a = create_node_in(&store, list_id, None, "A");
+    let b = create_node_in(&store, list_id, None, "B");
+    let type_id = crate::relationships::type_id("relates to");
+    let link_count = |store: &FleetStore| store.read(|conn| Ok(crate::relationships::links(conn)?.len())).unwrap();
+    let ty = store
+        .read(|conn| Ok(crate::relationships::types(conn)?.into_iter().next().map(|t| t.id)))
+        .unwrap()
+        .unwrap_or(type_id);
+    let before = link_count(&store);
+    store.interview(ACTOR_USER, InterviewCommand::Relationships(Op::Link { type_id: ty, from: a, to: vec![b], at: 1 })).unwrap();
+    assert_eq!(link_count(&store), before + 1);
+    let entry = store.command_log().lock().unwrap().entries().last().cloned().unwrap();
+    assert_eq!(entry.place().map(|t| (t.kind, t.id)), Some(("link".to_string(), a.to_string())));
+    store.undo_last().unwrap().expect("undone");
+    assert_eq!(link_count(&store), before);
+    store.redo_last().unwrap().expect("redone");
+    assert_eq!(link_count(&store), before + 1);
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_changed_settings_page_and_read_notices_are_undone_and_an_agent_s_change_is_not() {
+    use crate::interview::{ACTOR_USER, InterviewCommand};
+    use crate::machine_settings::{Op, Notifications};
+    let (store, root, _) = setup_store_with_list();
+    let before = store.read(|c| crate::machine_settings::notifications(c)).unwrap();
+    let mut changed = Notifications::default();
+    changed.sound = !before.sound;
+    store.interview(ACTOR_USER, InterviewCommand::MachineSettings(Op::PutNotifications { prefs: changed.clone(), at: 1 })).unwrap();
+    assert_eq!(store.read(|c| crate::machine_settings::notifications(c)).unwrap().sound, changed.sound);
+    let target = store.command_log().lock().unwrap().entries().last().unwrap().place().unwrap();
+    assert_eq!((target.kind.as_str(), target.id.as_str()), ("setting", "Notifications"));
+    store.undo_last().unwrap().expect("undone");
+    assert_eq!(store.read(|c| crate::machine_settings::notifications(c)).unwrap().sound, before.sound);
+    // An agent's write is never on the stack.
+    let n = store.command_log().lock().unwrap().entries().len();
+    store.interview("agent:x", InterviewCommand::MachineSettings(Op::PutNotifications { prefs: changed, at: 2 })).ok();
+    assert_eq!(store.command_log().lock().unwrap().entries().len(), n);
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_stack_survives_a_restart_through_tod_db() {
+    use crate::fleet::command_log::persist;
+    let (store, root, list_id) = setup_store_with_list();
+    let node = create_node_in(&store, list_id, None, "First");
+    rename(&store, node, "Second");
+    rename(&store, node, "Third");
+    store.undo_last().unwrap().expect("undone");
+    let want: Vec<(String, bool)> =
+        store.command_log().lock().unwrap().summaries().into_iter().map(|s| (s.label, s.undone_at.is_some())).collect();
+    persist::save_now(&store.command_log(), store.paths().db()).unwrap();
+    drop(store);
+
+    // A new process: a fresh log, loaded from the data root.
+    let again = FleetStore::open(&root).unwrap();
+    assert!(again.command_log().lock().unwrap().entries().is_empty(), "nothing before it is loaded");
+    persist::start(&again.command_log(), again.paths().db()).unwrap();
+    let got: Vec<(String, bool)> =
+        again.command_log().lock().unwrap().summaries().into_iter().map(|s| (s.label, s.undone_at.is_some())).collect();
+    assert_eq!(got, want);
+    // And it still undoes and redoes what it kept.
+    assert_eq!(again.redo_last().unwrap().as_deref(), Some("Renamed \"Second\" to \"Third\""));
+    assert_eq!(title_of(&again, node), "Third");
+    again.undo_last().unwrap().expect("undone");
+    again.undo_last().unwrap().expect("undone");
+    assert_eq!(title_of(&again, node), "First");
+    drop(again);
+    let _ = fs::remove_dir_all(root);
+}

@@ -22,6 +22,35 @@ impl Doc for TodSettings {
         self.sync_treehouse_config(&paths).map_err(|error| format!("Saved, but Treehouse's own settings could not be updated. {error:#}"))
     }
 
+    fn files(root: &Path) -> Vec<PathBuf> {
+        vec![TodPaths::at(root).settings_path()]
+    }
+
+    fn page() -> &'static str {
+        "General"
+    }
+
+    fn page_of(id: &str) -> &'static str {
+        let on = |sections: &'static [Section<TodSettings>]| sections.iter().any(|section| section.items.iter().any(|item| item.id == id));
+        if on(AGENTS) {
+            "Agents"
+        } else if on(ACCOUNTS) {
+            "Accounts"
+        } else if on(LOCATION_SETTINGS) {
+            "Locations"
+        } else if on(SANDBOX_IDLE) {
+            "Cloud sandboxes"
+        } else if on(REVIEWS) {
+            "Reviews and requests"
+        } else if on(PULL_REQUESTS) {
+            "Pull requests"
+        } else if on(DATA) {
+            "Data and privacy"
+        } else {
+            "General"
+        }
+    }
+
     fn check(&self) -> Result<(), String> {
         self.validate().map_err(|error| format!("{error:#}"))
     }

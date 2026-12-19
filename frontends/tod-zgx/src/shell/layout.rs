@@ -1039,6 +1039,8 @@ pub struct DataStep {
     pub at: i64,
     /// When it was undone, for one on the redo stack.
     pub undone_at: Option<i64>,
+    /// Where it happened (kind, id), so undoing it goes there.
+    pub target: Option<(String, String)>,
 }
 
 /// What the next ⌘Z or ⌘⇧Z takes: a step of the window's, or a data change.
@@ -1119,7 +1121,7 @@ pub struct History {
 }
 
 impl History {
-    const LIMIT: usize = 200;
+    const LIMIT: usize = 512;
 
     pub fn new() -> Self {
         History { past: Vec::new(), future: Vec::new(), chain_at: 0 }
@@ -1347,7 +1349,7 @@ mod tests {
     }
 
     fn data(id: &str, at: i64, undone_at: Option<i64>) -> DataStep {
-        DataStep { id: id.into(), label: format!("Change {id}"), at, undone_at }
+        DataStep { id: id.into(), label: format!("Change {id}"), at, undone_at, target: None }
     }
 
     #[test]

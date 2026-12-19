@@ -26,6 +26,20 @@ pub type Store = Option<FleetAccess>;
 pub trait Doc: Clone + PartialEq + Default + Send + 'static {
     fn load(root: &Path, store: &Store) -> Result<Self, String>;
     fn save(&self, root: &Path, store: &Store) -> Result<(), String>;
+    /// The files `save` writes, for undo: their text before and after is the
+    /// step on the data stack. Empty for a document kept in `tod.db`, whose
+    /// writes the daemon captures itself.
+    fn files(_root: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// The settings page this document is shown on, which undo goes back to.
+    fn page() -> &'static str {
+        "General"
+    }
+    /// The page the item `id` is shown on, when the document is shown on several.
+    fn page_of(_id: &str) -> &'static str {
+        Self::page()
+    }
     /// Whether the whole document is acceptable once a change is applied.
     fn check(&self) -> Result<(), String> {
         Ok(())
@@ -216,7 +230,10 @@ impl<S: Doc> Model<S> {
                 let mut fresh = S::load(&root, &store)?;
                 (item.write)(&mut fresh, &value)?;
                 fresh.check()?;
+                let files = S::files(&root);
+                let before: Vec<Option<String>> = files.iter().map(|file| std::fs::read_to_string(file).ok()).collect();
                 fresh.save(&root, &store)?;
+                record_file_change(&store, S::page_of(item.id), item.name, &files, before)?;
                 Ok(fresh)
             },
             move |result| match result {
@@ -247,6 +264,38 @@ impl<S: Doc> Model<S> {
     pub fn reset(&self, item: &'static Item<S>) {
         self.change(item, (item.read)(&S::default()));
     }
+}
+
+/// Put a settings file change on the data stack, so ⌘Z anywhere undoes it and
+/// goes to its page (REQ-UNDO-01): each file's text before is what undo writes
+/// back. Nothing when no file changed or the window has no store.
+pub fn record_file_change(
+    store: &Store,
+    page: &str,
+    item: &str,
+    files: &[PathBuf],
+    before: Vec<Option<String>>,
+) -> Result<(), String> {
+    let Some(access) = store else { return Ok(()) };
+    let mut inverses = Vec::new();
+    for (file, before) in files.iter().zip(before) {
+        let after = std::fs::read_to_string(file).ok();
+        if before != after {
+            inverses.push(tod_store::fleet::writer::FleetMutation::RestoreFile {
+                path: file.to_string_lossy().to_string(),
+                content: before,
+            });
+        }
+    }
+    if inverses.is_empty() {
+        return Ok(());
+    }
+    let entry = tod_store::fleet::command_log::CommandEntry::new(
+        &format!("Changed {item} · {page}"),
+        inverses,
+        Some(tod_store::fleet::command_log::Target { kind: "setting".into(), id: page.to_string() }),
+    );
+    access.run(|fleet, _| fleet.record_undo(entry.clone()).map_err(|error| format!("The change was saved but could not be put on the undo stack. {error:#}")))
 }
 
 /// `on` or `off`, as a switch reads.
