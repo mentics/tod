@@ -984,6 +984,24 @@ fn tag_editor(slot: Slot, saved: &Rc<SavedCollection>, extras: &Rc<Extras>, item
 
 /// The relationships (both directions), each followable.
 pub(super) fn links_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+    let (reveal, id) = (saved.clone(), item.id.to_string());
+    column()
+        .w_full()
+        .id(slot.id("links-section"))
+        .on_mount(move |node| {
+            // Undoing a link change opens the source item here: scroll to it.
+            if reveal.reveal_links.borrow().as_deref() == Some(id.as_str()) {
+                reveal.reveal_links.borrow_mut().take();
+                let later = node.clone();
+                node.after_layout(move || {
+                    later.scroll_into_view(zgx::compose::ScrollIntoView { block: zgx::compose::RowAlign::Start, ..Default::default() });
+                });
+            }
+        })
+        .child(links_rows(slot, saved, item))
+}
+
+fn links_rows(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     let (view, extras) = (saved.clone(), saved.extras.clone());
     let mut key = stamp(saved);
     switch(

@@ -319,7 +319,7 @@ impl Shared {
 
     /// Settings › Shepherding: the switch that turns it on and off, and its limits.
     pub fn settings_view(&self) -> View {
-        use crate::shell::settings::{card, number_field, section, setting_row, toggle};
+        use crate::shell::settings::{card, number_field, section_block, setting_row, toggle};
         use zgx::theme::tok;
         let read = self.clone();
         let shared = self.clone();
@@ -344,8 +344,7 @@ impl Shared {
                 column()
                     .w_full()
                     .gap(10.)
-                    .child(section("Shepherd"))
-                    .child(card(vec![
+                    .child(section_block("Shepherd", vec![card(vec![
                         setting_row(
                             "Shepherd",
                             &format!("Gets stalled tasks moving again, with no model. Now: {}.", board.status()),
@@ -367,15 +366,14 @@ impl Shared {
                                 limit.0.apply_limits(&limit.1);
                             }),
                         ),
-                    ]))
-                    .child(section("Blockers"))
-                    .child(card(vec![setting_row(
+                    ]).into()]))
+                    .child(section_block("Blockers", vec![card(vec![setting_row(
                         "Let an agent try first",
                         "A blocker reaches you only if an agent can't clear it.",
                         toggle("shepherd-setting-triage", triage, move |next| {
                             set_triage.act(Act::Triage(next));
                         }),
-                    )]))
+                    )]).into()]))
                     .children((!error.is_empty()).then(|| {
                         text(error.clone()).id("shepherd-setting-error").text_size(crate::theme::TEXT_SM).text_color(tok::DANGER)
                     }))

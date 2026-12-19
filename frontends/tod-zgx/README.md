@@ -41,8 +41,7 @@ Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.
 **Option/Alt+↑/↓** jumps between sections. **Shift+Enter** opens actions.
 **Escape** returns to the previous palette page or workspace focus.
 
-Without a data root the app stops and says so (only `--smoke-test` runs without one, on a scratch root it seeds and removes). Command frequency is
-saved separately from app data. Pass `-- --state <file>` to choose the frequency file.
+Without a data root the app stops and says so (only `--smoke-test` runs without one, on a scratch root it seeds and removes). Command frequency is kept in the data root's `tod.db` (`tod_store::machine_settings`, table `command_uses`, machine-local like the command shortcuts), read when the app starts and added to off the UI thread as commands run (each window adds only what it counted). A `--state <file>` from an older build is taken in once on first open (marked in `machine_settings_imported`) and then never read; a window with no data root, and `--read-only`, keep their counts for the session only or in that file.
 
 ## Shell: slots and views
 
@@ -61,7 +60,10 @@ undoing a data step goes to where it happened (the item's inspector, the setting
 notices). Links, settings pages (also from any other panel), Files locations, workflow runs a
 person started and notices read are on the data stack. When an undo or redo meets a later change,
 an in-window prompt names who changed what and when and offers Keep theirs, Take mine or Undo
-both (↑ ↓ or 1–3, Enter; Esc leaves everything as it is). Every change saves itself to
+both (↑ ↓ or 1–3, Enter; Esc leaves everything as it is). Undoing a workflow run that already
+handed an action to an agent asks differently: it says it cannot reverse what the run did outside
+tod and offers to leave the run as it is or restore its rows anyway (`ConflictKind::External`).
+Undoing a link change opens the source item's inspector scrolled to its Links section. Every change saves itself to
 the data root's `tod.db` (the smoke test keeps its views in memory). Opening Tasks,
 Lifecycle, Workflows, or a chat from anywhere shows it in its slot.
 
@@ -169,15 +171,20 @@ under the first item in the group it is that relationship to, a parent outside
 the group leaves the child at the group's top level, and a cycle is entered at
 its first member and never repeats a row (`tod_core::collection::model::rows_in`).
 `Group by Lifecycle phase` joins Item type and Status, and items with no value
-sit under **No value**. An item with several parents shows once, under the first;
-one row per placement is not built. **Agent sessions** (`tod_core::collection::sessions`):
+sit under **No value**. An item with several parents shows one row under each parent
+(`RowKey::Placed` for every placement after the first, so a row's key and element id
+are its own; marking marks the item, so it reads marked on each row). **Agent sessions** (`tod_core::collection::sessions`):
 the type **Agent session** is opt-in like Activity; each live `chat` or
 `protocol:*` activity lease is an item with Model, Running (time) and Task columns
 and its cost so far; the shipped **Agent sessions running** collection lists them,
 and the status bar's **N agents working** opens it (or the same query `<unsaved>`
 when the root has deleted it) beside the focused slot. A count opens its panel in
 the next empty slot, else a new one to the right (`Shell::open_count`). The running
-time is read when the list loads, so it advances on the next change notice.
+time advances every second while a session is listed (`SavedCollection::clock`, a once-a-second
+signal the Running cells read; no storage read). A session in a cloud sandbox is listed too,
+from the node's synced `conversation_live` row (schema v166 adds the turn's start and the
+conversation's cost so far, which the supervisor writes) while its `cloud_activity` beat is
+fresh; the Model column says **cloud**, and it appears with the turn's first output.
 **Blocked by** holds the item's next transition until each target is released or
 done (`tod_core::relationship_hold`, a gate criterion on every move; rule from the
 type's stored effect); the inspector shows the held transition, the rule and one
@@ -269,11 +276,24 @@ not overwritten. The panels follow it too: their colours are zgx theme tokens (`
 restyles every view at once. The lifecycle graph's arrows are drawn on a canvas and
 read the theme when drawn.
 
+**Pages and sections.** The one list of every Settings page and its sections is the table in
+`doc/redesign/settings.md` ("Pages and sections"); `--smoke-test` checks the window's pages against it
+(`settings::smoke_index`) and `cargo test` checks the page order and the sections drawn from settings lists. A page lists its
+section titles (`shell::settings::Page::sections`) and marks each heading with `shell::settings::section_block`
+(or `anchored`). Every page and every section is a palette result (`Shell::palette_offer`; a section's id is
+`settings:<page>#<section>`, `tod_palette::Kind::SettingsSection`, found by searching, not listed for an empty query):
+choosing it runs `Shell::open_settings_section`, which opens Settings in the focused slot, shows the page, scrolls to the
+section and focuses its first control (waiting for a page that is still loading its document).
+
 **More Settings pages** (`src/settings/`, with a data root): General, Notifications,
-Agents, Accounts, Locations, Databases and services, Cloud sandboxes, Reviews and
+Agents, Accounts, Locations, Databases and services, Cloud sandboxes, Environment presets, Reviews and
 requests, Pull requests, Workflows (an entry point: the editor calls
 `settings::provide_workflows_editor`), Data and privacy, and Changed from default
-(each with a button that puts its default back). Pages are lists of items
+(each with a button that puts its default back). **Cloud sandboxes** also has the Blaxel **Connection** check, which runs by itself
+(debounced, off the UI thread) after the workspace, the way to sign in or the API key changes
+(`settings/blaxel_check.rs`), a **Golden sandboxes** Refresh button that runs `refresh_all_goldens` (what `tod-sandbox golden refresh`
+runs) off the UI thread with each step shown and the real error on failure (`settings/golden_refresh.rs`), and **Commit as** /
+**Commit email**, the author of sandbox commits kept in `tod.db` (`tod_store::git_identity`). Pages are lists of items
 (`settings::model::Item`) over `tod.yml` (`tod_store::TodSettings`) or, for Cloud
 sandboxes' workspace and image, `sandboxes.toml`. Each change saves at once off the
 UI thread; a bad value is refused beside the field and the saved one stays; folded
@@ -376,7 +396,7 @@ both panels.
 
 ### Implements (REQ-PRODUCT-02)
 
-The inspector of a task linked to a product definition shows **Implements <product>**: the product's obligations as *Not implemented*, *Changed* (with the words removed and added since the verified revision) and *Current* (collapsed, **Show** to choose one for rework). Each row is a button (Tab, Enter) that chooses or drops the obligation; **Take the change set** (`T`) chooses every not-implemented and changed one. A choice is a link by id at the current revision. The product's inspector lists each obligation's standing, the open tasks that chose it, and those no open task has chosen. Link a task to a product first (`L`). Smoke: `smoke_product` walks the acceptance steps.
+The inspector of a task linked to a product definition shows **Implements <product>**: the product's obligations as *Not implemented*, *Changed* (with the words removed and added since the verified revision) and *Current* (collapsed, **Show** to choose one for rework). Each row is a button (Tab, Enter) that chooses or drops the obligation; **Take the change set** (`T`) chooses every not-implemented and changed one. A choice is a link by id at the current revision. The product's inspector lists each obligation's standing, the open tasks that chose it, and those no open task has chosen. Link a task to a product first (`L`). A task's lifecycle baseline counts what it chose, like its own obligations (choosing or dropping one after `ready` sends it back to design). The [mockup](../../doc/redesign/mockup/README.md#demo-paths) shows the same picker and both conflict prompts. Smoke: `smoke_product` walks the acceptance steps.
 
 ## Existing TOD workspace
 
@@ -463,6 +483,21 @@ operator-driven **Default phases**. Default phases maps the existing phase order
 and shows rework and redesign as explicit routes. Most steps take operator
 confirmation. Its review gate reads the task checkout. Its merge and release
 gates use linked GitHub pull requests and their repository policy.
+The graph is edited in place (`src/lifecycle_editor/graph.rs`; design in
+`doc/redesign/lifecycles.md`, "Editing the graph in place"). Click a step or an
+arrow, or move with the arrow keys, then act on it: **A** adds a step after it
+and opens its name, **C** connects it to another (arrows choose, Enter
+connects), **Enter** renames a step or types an arrow's condition as one line
+(`findings > 0 and approved = false`, or `otherwise`), **O** toggles otherwise,
+**I** inserts a step in an arrow, **E** makes a step the start, **Delete**
+removes a step with its arrows or an arrow, **N** jumps to the next problem,
+**⌘Z** undoes the draft's last edit (one per edit). A small toolbar under the
+selection does the same by pointer. What blocks publishing (a step off the
+start, with no way out, only looping, an arrow without a destination or a
+condition) is outlined on the graph with its reason under it, and Publish
+refuses with the first reason. The operations, problems, layout and navigation
+are `tod_core::lifecycle::workflow::edit`.
+
 **Try automated Default** opens the candidate with native task actions and
 phase mappings. In **Task workflow run**, select a mapped workflow to preview
 adoption at the task's current phase. **Preview return to legacy runner**

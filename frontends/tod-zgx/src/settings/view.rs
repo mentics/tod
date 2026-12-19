@@ -236,6 +236,11 @@ fn text_field<S: Doc>(model: &Model<S>, item: &'static Item<S>, value: &str, pla
 /// A section: its heading, note and card. An advanced one is folded behind a
 /// button that says how many of its settings were changed.
 pub fn section_view<S: Doc>(model: &Model<S>, section: &'static Section<S>) -> View {
+    let inner = section_inner(model, section);
+    if section.title.is_empty() { inner } else { crate::shell::settings::anchored(section.title, inner) }
+}
+
+fn section_inner<S: Doc>(model: &Model<S>, section: &'static Section<S>) -> View {
     let rows = |model: &Model<S>| card(section.items.iter().map(|item| item_row(model, item)).collect());
     let mut out = column().w_full().gap(8.);
     if !section.title.is_empty() {

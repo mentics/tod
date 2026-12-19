@@ -74,6 +74,19 @@ pub struct Baseline {
     /// again, or `tod-cli tags from-ancestors --apply` records them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<BaselineTag>>,
+    /// The product obligations the task had chosen at the snapshot
+    /// (`crate::implements`, REQ-PRODUCT-02), judged like its own. `None` in
+    /// snapshots taken before the baseline counted them: not judged on them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<Vec<BaselineObligation>>,
+}
+
+/// The product obligations `node_id` has chosen, as a baseline records them.
+pub fn chosen_now(conn: &Connection, node_id: Uuid) -> Result<Vec<BaselineObligation>> {
+    Ok(crate::implements::chosen_obligations(conn, node_id)?
+        .into_iter()
+        .map(|o| BaselineObligation { id: o.id, kind: o.kind, body: o.body, acts_in: o.acts_in })
+        .collect())
 }
 
 /// One of a node's tags at a snapshot: the parts a change to which a node
@@ -150,6 +163,7 @@ impl<'a> BaselineRepo<'a> {
                 |row| row.get(0),
             )?,
             tags: Some(tags_now(self.conn, node_id)?),
+            chosen: Some(chosen_now(self.conn, node_id)?),
         };
         self.write(node_id, &baseline)
     }

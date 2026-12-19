@@ -877,6 +877,84 @@ pub fn set_account_settings(root: &Path, workspace: &str, default_image: &str) -
     sandboxes.save()
 }
 
+/// The machine and orchestrator settings of the Blaxel account
+/// (`doc/redesign/settings.md`, Cloud sandboxes). Empty text means unset
+/// where the account allows it (`owner`, `orchestrator_volume`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Machine {
+    pub region: String,
+    pub memory_mb: u32,
+    pub owner: String,
+    pub scheduler: tod_sandbox::config::SchedulerKind,
+    pub orchestrator: String,
+    pub orchestrator_volume: String,
+    pub claude_token_via: tod_sandbox::config::ClaudeTokenVia,
+}
+
+impl Default for Machine {
+    fn default() -> Self {
+        Self::of(&Account::new(""), tod_sandbox::config::SchedulerKind::default())
+    }
+}
+
+impl Machine {
+    fn of(acct: &Account, scheduler: tod_sandbox::config::SchedulerKind) -> Self {
+        Self {
+            region: acct.region.clone(),
+            memory_mb: acct.memory_mb,
+            owner: acct.owner.clone().unwrap_or_default(),
+            scheduler,
+            orchestrator: acct.orchestrator.clone(),
+            orchestrator_volume: acct.orchestrator_volume.clone().unwrap_or_default(),
+            claude_token_via: acct.claude_token_via,
+        }
+    }
+}
+
+/// The machine settings set up in this data root; the account's defaults when
+/// there is none. Reads the file only.
+pub fn machine_settings(root: &Path) -> Machine {
+    let sandboxes = Sandboxes::load(root).ok();
+    match sandboxes {
+        Some(s) => match s.config.blaxel.as_ref() {
+            Some(acct) => Machine::of(acct, s.config.scheduler),
+            None => Machine { scheduler: s.config.scheduler, ..Machine::default() },
+        },
+        None => Machine::default(),
+    }
+}
+
+/// Record the machine settings, refusing an empty region or orchestrator and a
+/// memory under 1,024 MB. Needs a workspace set up, like the rest of the account.
+pub fn set_machine_settings(root: &Path, machine: &Machine) -> Result<()> {
+    if machine.region.trim().is_empty() {
+        bail!("the region is empty");
+    }
+    if machine.orchestrator.trim().is_empty() {
+        bail!("the orchestrator needs a name");
+    }
+    if machine.memory_mb < 1024 {
+        bail!("memory is under 1,024 MB");
+    }
+    let mut sandboxes = Sandboxes::load(root)?;
+    let scheduler = machine.scheduler;
+    let Some(acct) = sandboxes.config.blaxel.as_mut() else {
+        if machine == &Machine::default() {
+            return Ok(());
+        }
+        bail!("set up a Blaxel workspace above first: these are kept with it");
+    };
+    let blank = |text: &str| Some(text.trim().to_string()).filter(|t| !t.is_empty());
+    acct.region = machine.region.trim().to_string();
+    acct.memory_mb = machine.memory_mb;
+    acct.owner = blank(&machine.owner);
+    acct.orchestrator = machine.orchestrator.trim().to_string();
+    acct.orchestrator_volume = blank(&machine.orchestrator_volume);
+    acct.claude_token_via = machine.claude_token_via;
+    sandboxes.config.scheduler = scheduler;
+    sandboxes.save()
+}
+
 /// The command redirects set up in this data root, as the Settings field
 /// shows them: `COMMAND=PATH` entries joined by `; `. Reads the file only.
 pub fn command_redirects(root: &Path) -> String {
@@ -1689,5 +1767,31 @@ mod ready_gate_tests {
         assert!(second.try_lock().is_err(), "the gate is taken while a caller makes the sandbox ready");
         drop(held);
         assert!(second.try_lock().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod machine_settings_tests {
+    use super::*;
+
+    #[test]
+    fn the_machine_settings_are_kept_with_the_account_and_refused_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(machine_settings(root), Machine::default());
+        let mut machine = Machine { region: "us-pdx-1".into(), memory_mb: 8192, ..Machine::default() };
+        assert!(set_machine_settings(root, &machine).unwrap_err().to_string().contains("workspace"));
+        set_account_settings(root, "acme", "").unwrap();
+        machine.scheduler = tod_sandbox::config::SchedulerKind::Blaxel;
+        machine.orchestrator_volume = "orch-data".into();
+        machine.claude_token_via = tod_sandbox::config::ClaudeTokenVia::Env;
+        set_machine_settings(root, &machine).unwrap();
+        assert_eq!(machine_settings(root), machine);
+        machine.orchestrator_volume = String::new();
+        machine.owner = String::new();
+        set_machine_settings(root, &machine).unwrap();
+        assert_eq!(machine_settings(root), machine, "an empty volume or owner is unset");
+        assert!(set_machine_settings(root, &Machine { memory_mb: 512, ..machine.clone() }).is_err());
+        assert!(set_machine_settings(root, &Machine { region: " ".into(), ..machine }).is_err());
     }
 }

@@ -21,6 +21,9 @@ pub struct Page {
     pub name: &'static str,
     pub about: &'static str,
     pub keywords: &'static str,
+    /// The titles of its sections, in page order: each is a palette result that
+    /// opens the page and scrolls to it ([`section_block`] marks the heading).
+    pub sections: Vec<&'static str>,
     pub build: Rc<dyn Fn() -> View>,
 }
 
@@ -35,6 +38,68 @@ pub struct SearchEntry {
     pub build: Rc<dyn Fn() -> View>,
 }
 
+/// A Settings jump waiting for its section to be on screen.
+struct Jump {
+    page: String,
+    key: String,
+    at: std::time::Instant,
+}
+
+/// How long a jump waits for its section to appear (a page loads its document first).
+const JUMP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+thread_local! {
+    /// The sections on screen, by (page, section key).
+    static ANCHORS: RefCell<std::collections::HashMap<(String, String), zgx::compose::NodeHandle>> = RefCell::default();
+    static JUMP: RefCell<Option<Jump>> = const { RefCell::new(None) };
+    /// The page being built: what a section made now belongs to.
+    static SHOWN: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+/// A section's name as a key: lower case, one dash between its words.
+pub fn section_key(title: &str) -> String {
+    title.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+/// Mark `view` as the section called `title` of the page being shown, so a
+/// palette result can scroll to it and focus its first control.
+pub fn anchored(title: &str, view: View) -> View {
+    let (page, key) = (SHOWN.get(), section_key(title));
+    let mount_key = key.clone();
+    view.id(format!("settings-section-{key}")).on_mount(move |node| {
+        ANCHORS.with(|anchors| anchors.borrow_mut().insert((page.to_string(), mount_key.clone()), node.clone()));
+        let waiting = JUMP.with(|jump| {
+            let mut jump = jump.borrow_mut();
+            let hit = jump.as_ref().is_some_and(|j| j.page == page && j.key == mount_key && j.at.elapsed() < JUMP_WAIT);
+            if hit { jump.take() } else { None }
+        });
+        if waiting.is_some() {
+            arrive(&node);
+        }
+    })
+}
+
+/// Scroll to a section and focus its first control, once the frame is laid out.
+fn arrive(node: &zgx::compose::NodeHandle) {
+    let node = node.clone();
+    let later = node.clone();
+    node.after_layout(move || {
+        later.scroll_into_view(zgx::compose::ScrollIntoView::default());
+        // A section with nothing to focus (a note) stays where it scrolled to.
+        later.focus_with(false);
+    });
+}
+
+/// A titled section of a page: its heading over `children`, which a palette
+/// result can jump to.
+pub fn section_block(title: &str, children: Vec<View>) -> View {
+    let mut out = column().w_full().gap(8.).child(section(title));
+    for child in children {
+        out = out.child(child);
+    }
+    anchored(title, out.into())
+}
+
 /// Whether every word of `query` is in `haystack` (both lower case).
 fn has_all_words(haystack: &str, query: &str) -> bool {
     query.split_whitespace().all(|word| haystack.contains(word))
@@ -46,7 +111,63 @@ const MAX_RESULTS: usize = 40;
 /// The groups of the page list, in order (`settings.md`).
 const GROUPS: [&str; 5] = ["You", "Agents", "Workspaces", "Process", "Data"];
 
+/// The pages in the order the page list shows them within each group
+/// (`doc/redesign/settings.md`, "Pages and sections", which the smoke test
+/// checks this against); a page not named here comes last.
+pub const PAGE_ORDER: [&str; 18] = [
+    "Appearance",
+    "General",
+    "Notifications",
+    "Keyboard shortcuts",
+    "Agents",
+    "Accounts",
+    "Locations",
+    "Cloud sandboxes",
+    "Databases and services",
+    "Environment presets",
+    "Workflows",
+    "Lifecycle",
+    "Reviews and requests",
+    "Pull requests",
+    "Shepherding",
+    "Self-improvement",
+    "Data and privacy",
+    "Changed from default",
+];
+
 impl Shell {
+    /// Every page with its group and sections, in the page list's order.
+    pub fn settings_index(&self) -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
+        let pages = self.pages.borrow();
+        let mut out = Vec::new();
+        for group in GROUPS {
+            let mut in_group: Vec<&Page> = pages.iter().filter(|page| page.group == group).collect();
+            in_group.sort_by_key(|page| PAGE_ORDER.iter().position(|name| *name == page.name).unwrap_or(usize::MAX));
+            out.extend(in_group.into_iter().map(|page| (page.group, page.name, page.sections.clone())));
+        }
+        out
+    }
+
+    /// Show the section `section` of the Settings page `page`: the page opens
+    /// in the Settings column, scrolls to the section and focuses its first
+    /// control. False when there is no such page or section.
+    pub fn open_settings_section(&self, page: &str, section: &str) -> bool {
+        let found = self.pages.borrow().iter().find(|p| p.name == page).and_then(|p| p.sections.iter().find(|s| **s == section).map(|s| (p.name, *s)));
+        let Some((page, section)) = found else { return false };
+        let key = section_key(section);
+        self.set_settings(true);
+        // A search would show its results instead of the page.
+        self.settings_query.set(String::new());
+        let already = self.settings_page.with_untracked(|p| *p == page);
+        self.show_settings_page(page);
+        let on_screen = already.then(|| ANCHORS.with(|a| a.borrow().get(&(page.to_string(), key.clone())).cloned())).flatten().filter(|n| n.is_mounted());
+        match on_screen {
+            Some(node) => arrive(&node),
+            None => JUMP.with(|jump| *jump.borrow_mut() = Some(Jump { page: page.to_string(), key, at: std::time::Instant::now() })),
+        }
+        true
+    }
+
     /// Show the Settings page called `name`.
     pub fn show_settings_page(&self, name: &'static str) {
         self.settings_page.set(name);
@@ -78,6 +199,7 @@ impl Shell {
             name: "Appearance",
             about: "How tod looks.",
             keywords: "theme dark light monochrome hover delay colour",
+            sections: Vec::new(),
             build: Rc::new(move || appearance(&shell)),
         });
         let (theme_shell, hover_shell, follow_shell) = (self.clone(), self.clone(), self.clone());
@@ -110,12 +232,16 @@ impl Shell {
             name: "Keyboard shortcuts",
             about: "Keys you can change. Every hint follows.",
             keywords: "keys shortcut follow pin",
+            sections: vec!["Pinned panels", "Commands you can give a key", "Views and slots", "Panels", "Palette commands"],
             build: Rc::new(move || {
-                card(vec![setting_row(
-                    "What a panel follows",
-                    "Opens the pin of an inspector or conversation.",
-                    follow_key_field(&shell),
-                )])
+                section_block(
+                    "Pinned panels",
+                    vec![card(vec![setting_row(
+                        "What a panel follows",
+                        "Opens the pin of an inspector or conversation.",
+                        follow_key_field(&shell),
+                    )])],
+                )
             }),
         });
     }
@@ -148,14 +274,13 @@ impl Shell {
     /// The pages a search keeps, grouped and in list order.
     fn visible_pages(&self, query: &str) -> Vec<(&'static str, &'static str)> {
         let query = query.trim().to_lowercase();
-        let pages = self.pages.borrow();
         let mut out = Vec::new();
-        for group in GROUPS {
-            for page in pages.iter().filter(|page| page.group == group) {
-                let haystack = format!("{} {} {}", page.name, page.about, page.keywords).to_lowercase();
-                if query.is_empty() || query.split_whitespace().all(|word| haystack.contains(word)) {
-                    out.push((group, page.name));
-                }
+        for (group, name, _) in self.settings_index() {
+            let pages = self.pages.borrow();
+            let Some(page) = pages.iter().find(|page| page.name == name) else { continue };
+            let haystack = format!("{} {} {}", page.name, page.about, page.keywords).to_lowercase();
+            if query.is_empty() || query.split_whitespace().all(|word| haystack.contains(word)) {
+                out.push((group, page.name));
             }
         }
         out
@@ -436,10 +561,13 @@ impl Shell {
                         };
                         (page.about, page.build.clone())
                     };
+
                     let t = content.tk();
                     // A long page scrolls inside its frame.
                     component(move |cx| {
                         let offset = cx.state(0f32);
+                        // What the page builds now (its sections) belongs to it.
+                        SHOWN.set(name);
                         scroll(offset)
                             .id(format!("settings-page-{}", name.to_lowercase().replace(' ', "-")))
                             .w_full()

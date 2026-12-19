@@ -14,3 +14,8 @@ Online copies, for comments: [full screen](https://claude.ai/artifact/KzUzGnQDTN
 - `index.html` is generated. After editing the source, run `python3 doc/redesign/mockup/build.py` and commit both.
 - Each `components/<Name>/` holds that component's notes and its preview card for the design system page. The previews run only there, where the bundle is loaded for them.
 - Change the [document that owns the behavior](../README.md#keep-the-mockup-and-the-app-in-step) in the same piece of work.
+
+## Demo paths
+
+- **Choose what a task implements** (REQ-PRODUCT-02): open the **Exercise the query bar** task in an inspector. Its **Implements · Query bar** section lists the product's obligations as not implemented, changed (with the words that differ) and current (collapsed: **Show current**). Choose rows, or **Take the change set** (`T` with the inspector focused); ⌘Z undoes it. Open **Query bar** itself to see each obligation's standing, who chose it and which ones no open task has chosen.
+- **Undo asks per conflict** (REQ-UNDO-01): ⌘K, type `undo conflict`, Enter. It shows who changed what since, when, the before and after, and **keep theirs / take mine / undo both** (↑ ↓ or 1–3, Enter, Esc keeps everything). ⌘K, `undo prompt for a workflow run` shows the other form: a run that already acted outside tod, which says what undo cannot reverse and offers to leave the run as it is or restore its rows anyway.

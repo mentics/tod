@@ -23,6 +23,9 @@ pub enum Kind {
     View,
     /// A page of Settings.
     SettingsPage,
+    /// One section of a Settings page (its scope is the page). Found by
+    /// searching; an empty query does not list them.
+    SettingsSection,
 }
 
 impl Kind {
@@ -39,7 +42,7 @@ impl Kind {
             Self::Component => "Component",
             Self::Outline => "Outline",
             Self::View => "View",
-            Self::SettingsPage => "Settings",
+            Self::SettingsPage | Self::SettingsSection => "Settings",
         }
     }
 
@@ -49,7 +52,7 @@ impl Kind {
     fn rank(self) -> u8 {
         match self {
             Self::View | Self::Collection => 1,
-            Self::SettingsPage => 2,
+            Self::SettingsPage | Self::SettingsSection => 2,
             _ => ITEM_RANK,
         }
     }
@@ -373,6 +376,11 @@ impl Palette {
             let search = self.page.mode == Mode::Search;
             if search {
                 for item in self.items.iter() {
+                    // Sections are found by name: listing every one of them
+                    // with nothing typed would bury the commands.
+                    if item.kind == Kind::SettingsSection && query.is_empty() {
+                        continue;
+                    }
                     let group = if targets.contains(&item.id) {
                         0
                     } else if scope.is_some() && item.scope.as_ref() == scope.as_ref() {
@@ -661,5 +669,21 @@ mod tests {
         assert_eq!(kinds[0], "Command");
         assert!(kinds[1..3].contains(&"View") && kinds[1..3].contains(&"Settings"), "{kinds:?}");
         assert!(kinds[3..].iter().all(|kind| *kind == "Task" || *kind == "Lesson"), "{kinds:?}");
+    }
+
+    #[test]
+    fn a_settings_section_is_found_by_name_and_not_listed_for_nothing() {
+        let section = Item {
+            id: "settings:Cloud sandboxes#Golden sandboxes".into(),
+            title: "Golden sandboxes".into(),
+            kind: Kind::SettingsSection,
+            scope: Some("Cloud sandboxes".into()),
+        };
+        let mut palette = Palette::new(vec![section], vec![global("new-collection", "New collection")], Context::default(), BTreeMap::new(), None);
+        assert!(palette.rows().iter().all(|row| row.kind != "Settings"), "an empty query lists no sections");
+        palette.set_query("golden".into());
+        let row = &palette.rows()[0];
+        assert_eq!((row.kind, row.title.as_str(), row.detail.as_str()), ("Settings", "Golden sandboxes", "Cloud sandboxes"));
+        assert_eq!(row.effect, Effect::Open("settings:Cloud sandboxes#Golden sandboxes".into()));
     }
 }

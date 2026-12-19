@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub mod actions;
 pub mod catalog;
+pub mod edit;
 pub mod migration;
 pub mod native;
 pub mod proposal;

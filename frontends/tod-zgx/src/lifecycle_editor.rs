@@ -1,8 +1,6 @@
-use std::{
-    collections::{BTreeMap, VecDeque},
-    rc::Rc,
-};
+use std::{collections::BTreeMap, rc::Rc};
 use tod_core::lifecycle::workflow::{
+    edit,
     Comparison, Condition, Decision, Definition, FORMAT_VERSION, Field, Node, NodeKind,
     Observation, Observations, Operand, Revision, Route, Source, Trace, Value, ValueType,
     builtin::{ACTIONS, MANUAL, PROVIDERS},
@@ -20,11 +18,12 @@ use crate::{ACCENT, BACKGROUND, INK, LINE, MUTED, PANEL, control};
 
 const BLUE: zgx::theme::ColorToken = zgx::theme::tok::INFO;
 const WARNING: zgx::theme::ColorToken = zgx::theme::tok::WARNING;
-const BOX_WIDTH: f32 = 148.;
-const BOX_HEIGHT: f32 = 54.;
-const COLUMN_STEP: f32 = 190.;
-const ROW_STEP: f32 = 106.;
-const GRAPH_WIDTH: f32 = 404.;
+
+/// What the draft's undo keeps (`doc/redesign/undo-and-activity.md`).
+const UNDO_LIMIT: usize = 512;
+
+mod graph;
+use graph::{GraphFocus, Mode};
 
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -80,6 +79,12 @@ pub struct Editor {
     examples: Signal<Observations>,
     preview: Signal<Option<Trace>>,
     undo: Signal<Vec<Definition>>,
+    /// What the graph is doing besides showing: typing a name or a condition,
+    /// or drawing an arrow.
+    mode: Signal<Mode>,
+    /// The text being typed in the graph.
+    typed: Signal<String>,
+    graph_focus: GraphFocus,
 }
 
 type Dispatch = Rc<dyn Fn(Event)>;
@@ -108,6 +113,9 @@ impl Editor {
             examples: runtime.signal(BTreeMap::new()),
             preview: runtime.signal(None),
             undo: runtime.signal(Vec::new()),
+            mode: runtime.signal(Mode::Idle),
+            typed: runtime.signal(String::new()),
+            graph_focus: GraphFocus::default(),
         }
     }
 
@@ -135,6 +143,7 @@ impl Editor {
             self.examples.set(BTreeMap::new());
             self.preview.set(None);
             self.undo.set(Vec::new());
+            self.mode.set(Mode::Idle);
         }
         self.definition.set(definition);
         self.browsing.set(false);
@@ -187,12 +196,22 @@ impl Editor {
         self.details_offset.set(0.);
     }
 
+    /// One step on the draft's own undo stack, the last `UNDO_LIMIT` kept.
+    fn remember(&self, previous: Definition) {
+        self.undo.update(|history| {
+            history.push(previous);
+            if history.len() > UNDO_LIMIT {
+                history.remove(0);
+            }
+        });
+    }
+
     fn change(&self, edit: impl FnOnce(&mut Definition)) {
         let previous = self.definition.get();
         let mut next = previous.clone();
         edit(&mut next);
         if previous != next {
-            self.undo.update(|history| history.push(previous));
+            self.remember(previous);
             self.definition.set(next);
             self.preview.set(None);
             self.message.set(String::new());
@@ -208,7 +227,22 @@ impl Editor {
         // still contains edits made on an unsaved draft.
         previous.revision = self.definition.with(|draft| draft.revision.clone());
         self.undo.set(history);
-        self.select(Selection::Node(previous.entry.clone()));
+        let kept = match self.selection.get() {
+            Selection::Node(id) if previous.nodes.contains_key(&id) => Selection::Node(id),
+            Selection::Route { from, route }
+                if previous
+                    .nodes
+                    .get(&from)
+                    .is_some_and(|node| node.routes.iter().any(|r| r.id == route)) =>
+            {
+                Selection::Route { from, route }
+            }
+            Selection::Fields => Selection::Fields,
+            Selection::Preview => Selection::Preview,
+            _ => Selection::Node(previous.entry.clone()),
+        };
+        self.mode.set(Mode::Idle);
+        self.select(kept);
         self.definition.set(previous);
         self.preview.set(None);
         self.status("Undid the last edit.".into());
@@ -219,37 +253,22 @@ impl Editor {
         self.examples.set(BTreeMap::new());
         self.preview.set(None);
         self.undo.set(Vec::new());
+        self.mode.set(Mode::Idle);
         self.select(Selection::Node(definition.entry.clone()));
         self.title.set(title);
         self.definition.set(definition);
         self.message.set(String::new());
     }
 
+    #[cfg(test)]
+    /// A new loose step, selected (the toolbar's Add step with nothing to add it after).
     fn add_node(&self) {
-        let id = new_id("step");
-        self.change(|draft| {
-            if draft.nodes.is_empty() {
-                draft.entry = id.clone();
-            }
-            draft.nodes.insert(
-                id.clone(),
-                Node {
-                    label: "New step".into(),
-                    kind: NodeKind::Decision,
-                    outputs: BTreeMap::new(),
-                    routes: Vec::new(),
-                },
-            );
+        let mut created = String::new();
+        self.apply(|draft| {
+            created = edit::add_loose(draft);
+            Ok(())
         });
-        // The diagram follows new nodes beyond the first viewport.
-        let index = self.definition.with(|draft| {
-            diagram_order(draft)
-                .iter()
-                .position(|key| key == &id)
-                .unwrap_or_default()
-        });
-        self.diagram_offset.set((index / 2) as f32 * ROW_STEP);
-        self.select(Selection::Node(id));
+        self.select_graph(Selection::Node(created));
     }
 
     fn submit(&self, publish: bool, dispatch: &Dispatch) {
@@ -262,9 +281,29 @@ impl Editor {
             self.status("Enter a workflow name.".into());
             return;
         }
-        if publish && let Err(errors) = validate(&definition).validate() {
-            self.status(format!("{} · {}", errors[0].location, errors[0].message));
-            return;
+        if publish {
+            let problems = edit::problems(&definition);
+            if let Some(first) = problems.first() {
+                // Marked on the graph where it is; the selection goes there.
+                let place = problems.iter().find_map(|problem| match &problem.target {
+                    edit::Target::Node(id) => Some(Selection::Node(id.clone())),
+                    edit::Target::Route { from, route } => Some(Selection::Route {
+                        from: from.clone(),
+                        route: route.clone(),
+                    }),
+                    edit::Target::Workflow => None,
+                });
+                if let Some(place) = place {
+                    self.select_graph(place);
+                }
+                self.status(format!(
+                    "Not published: {} ({} problem{} marked on the graph.)",
+                    first.message,
+                    problems.len(),
+                    if problems.len() == 1 { "" } else { "s" }
+                ));
+                return;
+            }
         }
         dispatch(if publish {
             Event::Publish { title, definition }
@@ -275,8 +314,6 @@ impl Editor {
 
     pub fn view(&self, dispatch: impl Fn(Event) + 'static) -> View {
         let dispatch: Dispatch = Rc::new(dispatch);
-        let graph = self.clone();
-        let graph_data = self.definition.clone();
         let details = self.clone();
         let data = self.definition.clone();
         let selected = self.selection.clone();
@@ -294,24 +331,11 @@ impl Editor {
                     .grow()
                     .min_h(0.)
                     .gap(12.)
-                    .child(
-                        scroll(self.diagram_offset.clone())
-                            .id("workflow-diagram")
-                            .w(GRAPH_WIDTH + 16.)
-                            .h_full()
-                            .rounded(8.)
-                            .bg(PANEL)
-                            .border(1.)
-                            .border_color(LINE)
-                            .child(switch(
-                                move || graph_data.get(),
-                                move |definition, _| graph.diagram(&definition),
-                            )),
-                    )
+                    .child(self.graph_pane())
                     .child(
                         column()
                             .id("workflow-inspector")
-                            .grow()
+                            .w(340.)
                             .min_w(0.)
                             .h_full()
                             .rounded(8.)
@@ -387,9 +411,12 @@ impl Editor {
                     .bg(PANEL),
             )
             .child(
-                control("Add node")
+                control("Add step")
                     .id("workflow-add-node")
-                    .on_click(move || add.add_node()),
+                    .on_click(move || {
+                        add.add_after_selected();
+                        add.focus_graph();
+                    }),
             )
             .child(
                 control("Undo")
@@ -640,18 +667,6 @@ impl Editor {
             )
     }
 
-    fn diagram(&self, draft: &Definition) -> View {
-        diagram(draft, |part| {
-            let active = self.selection.clone();
-            let selected = part.selection.clone();
-            let editor = self.clone();
-            let selection = part.selection.clone();
-            graph_item(button(), part, "workflow")
-                .reactive_style(move || graph_colors(active.get() == selected))
-                .on_click(move || editor.select(selection.clone()))
-        })
-    }
-
     fn inspector(
         &self,
         draft: &Definition,
@@ -693,13 +708,7 @@ impl Editor {
             .child(hint(format!("Node ID  {id}")).selectable(true))
             .child(control("Rename node").on_click(move || {
                 let name = new_name.get();
-                if !name.trim().is_empty() {
-                    editor.change(|draft| {
-                        if let Some(node) = draft.nodes.get_mut(&node_id) {
-                            node.label = name.trim().into();
-                        }
-                    });
-                }
+                editor.apply(|draft| edit::rename(draft, &node_id, &name));
             }));
 
         let editor = self.clone();
@@ -783,16 +792,7 @@ impl Editor {
             &node.kind,
             kinds,
             move |kind| {
-                editor.change(|draft| {
-                    if let Some(node) = draft.nodes.get_mut(&node_id) {
-                        if let NodeKind::Action { action } = &kind {
-                            for &(name, ty) in native::required_outputs(&action.id) {
-                                node.outputs.entry(name.into()).or_insert(ty);
-                            }
-                        }
-                        node.kind = kind;
-                    }
-                });
+                editor.apply(|draft| edit::set_kind(draft, &node_id, kind).map(|_| ()));
             },
         ));
         if id != draft.entry {
@@ -878,25 +878,12 @@ impl Editor {
                 &String::new(),
                 choices,
                 move |to| {
-                    let route_id = new_id("route");
-                    editor.change(|draft| {
-                        if let Some(node) = draft.nodes.get_mut(&node_id) {
-                            let when = node
-                                .routes
-                                .iter()
-                                .any(|route| route.when.is_none())
-                                .then(empty_condition);
-                            node.routes.push(Route {
-                                id: route_id.clone(),
-                                to,
-                                when,
-                            });
-                        }
-                    });
-                    editor.select(Selection::Route {
-                        from: node_id.clone(),
-                        route: route_id,
-                    });
+                    if let Some(route) = editor.apply(|draft| edit::connect(draft, &node_id, &to)) {
+                        editor.select_graph(Selection::Route {
+                            from: node_id.clone(),
+                            route,
+                        });
+                    }
                 },
             ));
         }
@@ -917,20 +904,10 @@ impl Editor {
     }
 
     fn delete_node(&self, id: &str) {
-        self.change(|draft| {
-            draft.nodes.remove(id);
-            draft.task_phases.remove(id);
-            draft.adoption_points.retain(|_, node| node != id);
-            for node in draft.nodes.values_mut() {
-                node.routes.retain(|route| route.to != id);
-            }
-            if draft.entry == id {
-                draft.entry = draft.nodes.keys().next().cloned().unwrap_or_default();
-            }
-        });
-        self.select(Selection::Node(
-            self.definition.with(|draft| draft.entry.clone()),
-        ));
+        if self.apply(|draft| edit::delete_node(draft, id)).is_some() {
+            let entry = self.definition.with(|draft| draft.entry.clone());
+            self.select_graph(Selection::Node(entry));
+        }
     }
 
     fn route_form(&self, draft: &Definition, from: &str, route_id: &str, cx: &mut Context) -> View {
@@ -973,11 +950,7 @@ impl Editor {
             view = view
                 .child(self.condition_view(draft, condition, from, route_id, Vec::new(), cx))
                 .child(control("Use otherwise").on_click(move || {
-                    editor.change(|draft| {
-                        if let Some(route) = route_mut(draft, &from_id, &edit) {
-                            route.when = None;
-                        }
-                    });
+                    editor.apply(|draft| edit::set_otherwise(draft, &from_id, &edit, true));
                 }));
         } else {
             view = view
@@ -1008,38 +981,16 @@ impl Editor {
                 control("Delete route")
                     .id("workflow-route-delete")
                     .on_click(move || {
-                        editor.change(|draft| {
-                            if let Some(node) = draft.nodes.get_mut(&from_id) {
-                                node.routes.retain(|route| route.id != edit);
-                            }
-                        });
+                        editor.apply(|draft| edit::delete_route(draft, &from_id, &edit));
                         editor.select(Selection::Node(from_id.clone()));
                     }),
             )
     }
 
     fn insert_node(&self, from: &str, route_id: &str) {
-        let id = new_id("step");
-        self.change(|draft| {
-            let Some(route) = route_mut(draft, from, route_id) else {
-                return;
-            };
-            let destination = std::mem::replace(&mut route.to, id.clone());
-            draft.nodes.insert(
-                id.clone(),
-                Node {
-                    label: "New step".into(),
-                    kind: NodeKind::Decision,
-                    outputs: BTreeMap::new(),
-                    routes: vec![Route {
-                        id: new_id("route"),
-                        to: destination,
-                        when: None,
-                    }],
-                },
-            );
-        });
-        self.select(Selection::Node(id));
+        if let Some(id) = self.apply(|draft| edit::insert_on(draft, from, route_id)) {
+            self.select_graph(Selection::Node(id));
+        }
     }
 
     fn condition_view(
@@ -1677,10 +1628,6 @@ fn first_comparison(draft: &Definition) -> Condition {
     }
 }
 
-fn empty_condition() -> Condition {
-    Condition::All(Vec::new())
-}
-
 fn blank() -> Definition {
     Definition {
         task_phases: BTreeMap::new(),
@@ -1712,171 +1659,22 @@ fn validate(definition: &Definition) -> Definition {
     draft
 }
 
-struct GraphPart {
-    selection: Selection,
-    id: String,
-    title: String,
-    label: String,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
-
-fn graph_item(view: View, part: GraphPart, prefix: &str) -> View {
-    view.id(format!("{prefix}-{}", part.id))
-        .accessible_label(part.label)
-        .absolute()
-        .left(part.x)
-        .top(part.y)
-        .w(part.w)
-        .h(part.h)
-        .items_center()
-        .justify_center()
-        .rounded(6.)
-        .border(1.)
-        .px(4.)
-        .child(
-            text(part.title)
-                .text_size(12.)
-                .text_color(INK)
-                .text_wrap(true),
-        )
-}
-
-fn graph_colors(active: bool) -> Styles {
-    Styles::new()
-        .bg(if active { ACCENT } else { BACKGROUND })
-        .border_color(if active { BLUE } else { LINE })
-}
-
 #[cfg(feature = "live")]
 pub fn run_diagram(definition: &Definition, current: &str) -> View {
-    diagram(definition, |mut part| {
-        let active = matches!(&part.selection, Selection::Node(id) if id == current);
-        if active {
-            part.label.push_str(", current step");
-        }
-        graph_item(div(), part, "workflow-execution")
-            .bg(if active { ACCENT } else { BACKGROUND })
-            .border_color(if active { BLUE } else { LINE })
-    })
-}
-
-fn diagram(draft: &Definition, mut item: impl FnMut(GraphPart) -> View) -> View {
-    let ids = diagram_order(draft);
-    let positions: BTreeMap<_, _> = ids
-        .iter()
-        .enumerate()
-        .map(|(index, id)| {
-            (
-                id.clone(),
-                (
-                    31. + (index % 2) as f32 * COLUMN_STEP,
-                    28. + (index / 2) as f32 * ROW_STEP,
-                ),
-            )
-        })
-        .collect();
-    let height = (ids.len().div_ceil(2) as f32 * ROW_STEP + 28.).max(130.);
-    let mut edges = Vec::new();
-    let mut controls = Vec::new();
-    for id in ids {
-        let node = &draft.nodes[&id];
-        let (x, y) = positions[&id];
-        let selection = Selection::Node(id.clone());
-        let label = format!("{} · {}", node.label, kind_label(&node.kind));
-        controls.push(item(GraphPart {
-            selection,
-            id: format!("node-{id}"),
-            title: node.label.clone(),
-            label,
-            x,
-            y,
-            w: BOX_WIDTH,
-            h: BOX_HEIGHT,
-        }));
-        for (index, route) in node.routes.iter().enumerate() {
-            let Some(&(to_x, to_y)) = positions.get(&route.to) else {
-                continue;
-            };
-            let level = 14. + index.min(4) as f32 * 6.;
-            let start = (x + BOX_WIDTH / 2., y + BOX_HEIGHT);
-            let end = (to_x + BOX_WIDTH / 2., to_y);
-            let rail = if x == to_x {
-                x + BOX_WIDTH + 10.
-            } else if x < to_x {
-                191.
-            } else {
-                208.
-            };
-            let bend = y + BOX_HEIGHT + level;
-            let landing = to_y - 10.;
-            let path = vec![
-                start,
-                (start.0, bend),
-                (rail, bend),
-                (rail, landing),
-                (end.0, landing),
-                end,
-            ];
-            controls.push(item(GraphPart {
-                selection: Selection::Route {
-                    from: id.clone(),
-                    route: route.id.clone(),
-                },
-                id: format!("route-{}", route.id),
-                title: if route.when.is_some() { "◇" } else { "→" }.into(),
-                label: format!(
-                    "Route from {} to {}",
-                    node.label, draft.nodes[&route.to].label
-                ),
-                x: rail - 11.,
-                y: bend - 10.,
-                w: 22.,
-                h: 20.,
-            }));
-            edges.push(path);
-        }
-    }
-    overlay()
-        .w(GRAPH_WIDTH)
-        .h(height)
-        .child(
-            canvas(move |_| {
-                let mut canvas = Canvas::new();
-                for points in &edges {
-                    arrow(&mut canvas, points);
-                }
-                canvas
-            })
-            .w_full()
-            .h_full(),
-        )
-        .children_vec(controls)
-}
-
-fn diagram_order(draft: &Definition) -> Vec<String> {
-    let mut result = Vec::new();
-    let mut queue = VecDeque::from([draft.entry.as_str()]);
-    while let Some(id) = queue.pop_front() {
-        if let Some(node) = draft.nodes.get(id)
-            && !result.iter().any(|known| known == id)
-        {
-            result.push(id.to_owned());
-            queue.extend(node.routes.iter().map(|route| route.to.as_str()));
-        }
-    }
-    for id in draft.nodes.keys() {
-        if !result.contains(id) {
-            result.push(id.clone());
-        }
-    }
-    result
-}
-
-fn new_id(prefix: &str) -> String {
-    format!("{prefix}-{}", uuid::Uuid::new_v4())
+    graph::draw(
+        definition,
+        &graph::Paint::none(),
+        |mut part| {
+            let active = matches!(&part.selection, Selection::Node(id) if id == current);
+            if active {
+                part.label.push_str(", current step");
+            }
+            graph::graph_item(div(), part, "workflow-execution")
+                .bg(if active { ACCENT } else { BACKGROUND })
+                .border_color(if active { BLUE } else { LINE })
+        },
+        |_, _| Vec::new(),
+    )
 }
 
 fn kind_label(kind: &NodeKind) -> String {
@@ -2049,36 +1847,57 @@ fn picker<T: Clone + PartialEq + 'static>(
     )
 }
 
-fn arrow(canvas: &mut Canvas, points: &[(f32, f32)]) {
-    let mut path = Path::builder();
-    let (x, y) = points[0];
-    path.move_to(x, y);
-    for &(x, y) in &points[1..] {
-        path.line_to(x, y);
-    }
-    let [(a, b), (x, y)] = points[points.len() - 2..] else {
-        return;
+/// The window's smoke check of the graph's keyboard path, on the real view:
+/// add a step and name it, draw an arrow, delete, undo.
+pub fn smoke_check(ui: &mut zgx::widgets::Ui, view: &zgx::compose::ViewHandle, shell: &crate::shell::view::Shell, editor: &Editor) {
+    use zgx::input::{InputEvent, Key, Modifiers};
+    let press = |ui: &mut zgx::widgets::Ui, key: Key, modifiers: Modifiers| {
+        ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers, repeat: false });
+        ui.dispatch(InputEvent::KeyUp { key, modifiers });
+        ui.prepare_frame();
     };
-    let dx = (x - a).clamp(-1., 1.);
-    let dy = (y - b).clamp(-1., 1.);
-    path.move_to(x - 5. * dx + 3. * dy, y - 5. * dy - 3. * dx);
-    path.line_to(x, y);
-    path.line_to(x - 5. * dx - 3. * dy, y - 5. * dy + 3. * dx);
-    if let Ok(path) = path.build() {
-        canvas.stroke(
-            path,
-            rgba(crate::theme::theme().text_secondary),
-            Stroke {
-                width: 1.4,
-                ..Stroke::default()
-            },
-        );
-    }
+    let ordinary = Modifiers::default();
+    let primary = Modifiers { meta: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..ordinary };
+    let counts = |editor: &Editor| editor.definition.with(|d| (d.nodes.len(), d.nodes.values().map(|n| n.routes.len()).sum::<usize>()));
+    shell.show_settings_page("Workflows");
+    ui.prepare_frame();
+    let graph = view.find("workflow-graph").expect("the Workflows page shows the graph");
+    assert!(view.find("workflow-node-start").is_some(), "the start step is drawn");
+    assert!(ui.input.focus(&ui.scene, Some(graph)), "the graph takes the keyboard");
+    assert_eq!(counts(editor), (1, 0));
+
+    // A adds a step after the selected one and opens its name in the box.
+    press(ui, Key::Character("a".into()), ordinary);
+    assert_eq!(counts(editor), (2, 1), "A added a step and an arrow to it");
+    assert!(view.find("workflow-node-step-1-input").is_some(), "its name is typed in its box");
+    ui.dispatch(InputEvent::Text("Review".into()));
+    press(ui, Key::Enter, ordinary);
+    assert!(view.find("workflow-node-step-1-input").is_none(), "Enter keeps the name");
+    assert_eq!(editor.definition.with(|d| d.nodes["step-1"].label.clone()), "Review");
+    assert!(view.find("workflow-graph-problems").is_some());
+
+    // C draws an arrow from the new step back to the start: arrows pick, Enter connects.
+    press(ui, Key::Character("c".into()), ordinary);
+    press(ui, Key::ArrowUp, ordinary);
+    press(ui, Key::Enter, ordinary);
+    assert_eq!(counts(editor), (2, 2), "C, an arrow key and Enter drew an arrow");
+    assert!(view.find("workflow-tool-condition").is_some(), "the new arrow is selected, with its toolbar");
+
+    // Delete removes the selected arrow, and undo brings it back.
+    press(ui, Key::Delete, ordinary);
+    assert_eq!(counts(editor), (2, 1), "Delete removed the arrow");
+    press(ui, Key::Character("z".into()), primary);
+    assert_eq!(counts(editor), (2, 2), "undo brought it back");
+    press(ui, Key::Character("z".into()), primary);
+    press(ui, Key::Character("z".into()), primary);
+    press(ui, Key::Character("z".into()), primary);
+    assert_eq!(counts(editor), (1, 0), "undo goes back through every edit");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zgx::input::{Key, Modifiers};
 
     #[test]
     fn save_reply_adopts_persisted_identity_without_reverting_intervening_edits() {
@@ -2134,5 +1953,175 @@ mod tests {
         assert_eq!(inserted.routes[0].to, old.to);
         assert!(inserted.routes[0].when.is_none());
         assert!(validate(&definition).validate().is_ok());
+    }
+
+    fn press(editor: &Editor, key: Key) -> bool {
+        editor.key(&key, Modifiers::default(), false)
+    }
+
+    fn letter(editor: &Editor, letter: &str) -> bool {
+        press(editor, Key::Character(letter.into()))
+    }
+
+    fn selected_node(editor: &Editor) -> String {
+        match editor.selection.get() {
+            Selection::Node(id) => id,
+            other => panic!("expected a node, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_keyboard_adds_names_connects_deletes_and_undoes() {
+        let runtime = Runtime::new();
+        let editor = Editor::in_runtime(&runtime);
+        assert_eq!(selected_node(&editor), "start");
+
+        // A adds a step after the selected one and opens its name.
+        assert!(letter(&editor, "a"));
+        let first = selected_node(&editor);
+        assert_eq!(editor.mode.get(), Mode::Rename(first.clone()));
+        editor.typed.set("Review".into());
+        assert!(press(&editor, Key::Enter));
+        assert_eq!(editor.mode.get(), Mode::Idle);
+        let draft = editor.definition.get();
+        assert_eq!(draft.nodes[&first].label, "Review");
+        assert_eq!(draft.nodes["start"].routes[0].to, first);
+        assert_eq!(editor.undo.get().len(), 2, "adding and naming are one step each");
+
+        // A second step, then C draws an arrow back to the start with arrows
+        // and Enter.
+        assert!(letter(&editor, "a"));
+        let second = selected_node(&editor);
+        assert_ne!(second, first);
+        editor.typed.set("Fix".into());
+        press(&editor, Key::Enter);
+        assert!(letter(&editor, "c"));
+        assert!(matches!(editor.mode.get(), Mode::Connect { .. }));
+        assert!(press(&editor, Key::ArrowUp), "the arrow moves the target");
+        assert!(press(&editor, Key::ArrowUp));
+        let Mode::Connect { from, target } = editor.mode.get() else {
+            panic!("still connecting")
+        };
+        assert_eq!((from.as_str(), target.as_str()), (second.as_str(), "start"));
+        assert!(press(&editor, Key::Enter));
+        assert_eq!(editor.mode.get(), Mode::Idle);
+        let draft = editor.definition.get();
+        assert_eq!(draft.nodes[&second].routes[0].to, "start");
+        assert!(matches!(editor.selection.get(), Selection::Route { .. }), "the new arrow is selected");
+
+        // Escape steps from the arrow to its step; Delete removes the step and
+        // its arrows.
+        assert!(press(&editor, Key::Escape));
+        assert_eq!(selected_node(&editor), second);
+        assert!(press(&editor, Key::Delete));
+        let draft = editor.definition.get();
+        assert!(!draft.nodes.contains_key(&second));
+        assert!(draft.nodes.values().all(|node| node.routes.iter().all(|r| r.to != second)));
+
+        // Undo, by key, brings the step and its arrow back, one edit at a time.
+        let undo = Modifiers {
+            meta: cfg!(target_os = "macos"),
+            control: !cfg!(target_os = "macos"),
+            ..Modifiers::default()
+        };
+        assert!(editor.key(&Key::Character("z".into()), undo, false));
+        let draft = editor.definition.get();
+        assert!(draft.nodes.contains_key(&second));
+        assert_eq!(draft.nodes[&second].routes[0].to, "start");
+        assert!(editor.key(&Key::Character("z".into()), undo, false));
+        assert_eq!(editor.definition.with(|d| d.nodes[&second].routes.len()), 0);
+    }
+
+    #[test]
+    fn escape_leaves_a_name_as_it_was_and_an_empty_name_is_refused() {
+        let runtime = Runtime::new();
+        let editor = Editor::in_runtime(&runtime);
+        press(&editor, Key::Enter);
+        assert_eq!(editor.mode.get(), Mode::Rename("start".into()));
+        assert_eq!(editor.typed.get(), "Start");
+        editor.typed.set("Other".into());
+        press(&editor, Key::Escape);
+        assert_eq!(editor.definition.with(|d| d.nodes["start"].label.clone()), "Start");
+        assert!(editor.undo.get().is_empty());
+        press(&editor, Key::Enter);
+        editor.typed.set("  ".into());
+        press(&editor, Key::Enter);
+        assert_eq!(editor.mode.get(), Mode::Rename("start".into()), "stays to be fixed");
+        assert_eq!(editor.message.get(), "A step needs a name.");
+    }
+
+    #[test]
+    fn a_condition_is_typed_on_its_arrow() {
+        let runtime = Runtime::new();
+        let editor = Editor::in_runtime(&runtime);
+        let starter = tod_core::lifecycle::workflow::builtin::review_workflow();
+        let (from, route) = starter
+            .nodes
+            .iter()
+            .flat_map(|(id, node)| node.routes.iter().map(move |r| (id.clone(), r.clone())))
+            .find(|(_, r)| r.when.as_ref().is_some_and(|c| edit::editable_inline(&starter, c)))
+            .map(|(id, r)| (id, r.id))
+            .expect("the review workflow has a condition that reads as one line");
+        editor.reset("Review and fix".into(), starter.clone());
+        editor.select(Selection::Route { from: from.clone(), route: route.clone() });
+
+        press(&editor, Key::Enter);
+        assert!(matches!(editor.mode.get(), Mode::Condition { .. }));
+        let shown = editor.typed.get();
+        // Keeping what the graph shows changes nothing.
+        press(&editor, Key::Enter);
+        assert_eq!(editor.definition.get(), starter);
+        assert!(editor.undo.get().is_empty());
+
+        // A condition the workflow cannot read stays open, with the reason.
+        press(&editor, Key::Enter);
+        editor.typed.set("nonsense".into());
+        press(&editor, Key::Enter);
+        assert!(matches!(editor.mode.get(), Mode::Condition { .. }));
+        assert!(!editor.message.get().is_empty());
+        editor.typed.set(shown);
+        press(&editor, Key::Enter);
+        assert_eq!(editor.mode.get(), Mode::Idle);
+
+        // O makes it the otherwise route, and back to a condition: one step each.
+        let others = starter.nodes[&from].routes.iter().any(|r| r.id != route && r.when.is_none());
+        letter(&editor, "o");
+        if others {
+            assert!(!editor.message.get().is_empty(), "one otherwise route per step");
+        } else {
+            assert!(editor.definition.with(|d| d.nodes[&from].routes.iter().find(|r| r.id == route).unwrap().when.is_none()));
+            assert_eq!(editor.undo.get().len(), 1);
+        }
+    }
+
+    #[test]
+    fn publishing_is_refused_with_the_reason_and_the_selection_goes_to_it() {
+        let runtime = Runtime::new();
+        let editor = Editor::in_runtime(&runtime);
+        editor.title.set("Draft".into());
+        letter(&editor, "a");
+        press(&editor, Key::Enter);
+        editor.select(Selection::Node("start".into()));
+        let sent = Rc::new(std::cell::Cell::new(0));
+        let counter = sent.clone();
+        let dispatch: Dispatch = Rc::new(move |_| counter.set(counter.get() + 1));
+        editor.submit(true, &dispatch);
+        assert_eq!(sent.get(), 0, "nothing was sent");
+        assert!(editor.message.get().starts_with("Not published: "), "{}", editor.message.get());
+        assert!(matches!(editor.selection.get(), Selection::Node(id) if id != "start"), "the selection is on the step that needs a way out");
+        // A draft may be saved while it has problems.
+        editor.submit(false, &dispatch);
+        assert_eq!(sent.get(), 1);
+    }
+
+    #[test]
+    fn every_builtin_workflow_has_no_problems_to_publish() {
+        for definition in [
+            tod_core::lifecycle::workflow::builtin::review_workflow(),
+            tod_core::lifecycle::workflow::builtin::default_template(),
+            tod_core::lifecycle::workflow::builtin::automated_default(),
+        ] {
+            assert_eq!(edit::problems(&definition), Vec::new());
+        }
     }
 }

@@ -66,9 +66,11 @@ impl OutlinePanel {
             items: cx.ui.signal(Rc::from([])),
             answerer: None,
             decision_error: cx.ui.signal(String::new()),
+            reveal_links: Default::default(),
             correcting: cx.ui.signal(None),
             correction_text: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
+            clock: cx.ui.signal(0),
             configs: cx.ui.signal(super::model::Configs { collections: vec![Config {
                 id: String::new(),
                 name: String::new(),
@@ -173,10 +175,7 @@ impl OutlinePanel {
         if !self.ready() {
             return None;
         }
-        let item_id = |key: &RowKey| match key {
-            RowKey::Item(id) => Some(id.to_string()),
-            RowKey::Group(_) => None,
-        };
+        let item_id = |key: &RowKey| key.item_id().map(|id| id.to_string());
         Some(self.collection.panel.with(|panel| {
             Context {
                 focused: panel.cursor.as_ref().and_then(item_id),

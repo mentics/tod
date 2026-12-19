@@ -23,6 +23,7 @@ pub fn register(app: &App, shell: &shell::view::Shell, cx: &mut WindowContext, e
         name: WORKFLOWS,
         about: "Define lifecycles, gate them on typed values, preview, publish and assign them.",
         keywords: "lifecycle workflow gate route node publish revision assign preview draft import export",
+        sections: Vec::new(),
         build: Rc::new(move || {
             let events = editor_events.clone();
             let view = editor.workflow_editor.view(move |event: lifecycle_editor::Event| events.workflow_event(event));
@@ -48,6 +49,7 @@ pub fn register(app: &App, shell: &shell::view::Shell, cx: &mut WindowContext, e
         name: LIFECYCLE,
         about: "The task in focus: where it is in its lifecycle, what blocks it, and each phase's agent.",
         keywords: "lifecycle phase gate agent skills model effort checks task run",
+        sections: Vec::new(),
         build: Rc::new(move || page(panel.lifecycle.view(&panel))),
     });
     let kept = app.effects.clone();

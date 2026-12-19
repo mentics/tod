@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Current fleet schema epoch stored in `PRAGMA user_version`.
-pub const CURRENT_USER_VERSION: i32 = 165;
+pub const CURRENT_USER_VERSION: i32 = 166;
 
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
@@ -1339,6 +1339,14 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
         crate::sync::install(conn)?;
         conn.pragma_update(None, "user_version", 165)?;
     }
+    if version < 166 {
+        // When a cloud turn began and what its conversation had spent
+        // (`crate::conversation_live`), so this machine can list the cloud's
+        // running agent sessions. The sync triggers are remade with the column.
+        crate::conversation_live::add_session_columns(conn)?;
+        crate::sync::install(conn)?;
+        conn.pragma_update(None, "user_version", 166)?;
+    }
     // Other branches (the task panel) numbered their own steps 66–67 at the
     // same time as 66–70 above, so a store may be past a version without
     // having these. Every one is idempotent: make sure of them all.
@@ -1388,6 +1396,7 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     // The reply a cloud supervisor has in flight (`crate::conversation_live`):
     // synced, and not journaled, for the same reason.
     conn.execute_batch(crate::conversation_live::CREATE_TABLE)?;
+    crate::conversation_live::add_session_columns(conn)?;
     conn.execute_batch(crate::conversation_usage::CREATE_TABLE)?;
     // Machine-local lease bookkeeping: no sync, no journey trigger
     // (`crate::activity`).

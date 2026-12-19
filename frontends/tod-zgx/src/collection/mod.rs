@@ -127,10 +127,17 @@ struct SavedCollection {
     answerer: Option<Answerer>,
     /// Why the last answer was not recorded.
     decision_error: Signal<String>,
+    /// An item whose inspector should scroll to its links when it opens
+    /// (undoing a link change goes there). Taken by the section that shows them.
+    reveal_links: RefCell<Option<String>>,
     /// The answered decision whose correction is being written, and the words.
     correcting: Signal<Option<String>>,
     correction_text: Signal<String>,
     tasks: zgx_desktop::TaskSpawner,
+    /// The wall clock in milliseconds, advanced once a second while a listed
+    /// item has a running time (an agent session): the Running cells read it,
+    /// so they advance with no read of the data root.
+    clock: Signal<i64>,
     /// Every saved collection; each pane shows the one its slot names.
     configs: Signal<model::Configs>,
     /// Collections nobody has saved (`<unsaved>`), by their working id: a
@@ -196,7 +203,28 @@ pub(super) struct Refresh {
 
 const REFRESH_FAILED: &str = "Could not refresh from the data. ";
 
+/// The wall clock in milliseconds.
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
 impl SavedCollection {
+    /// Advances [`Self::clock`] once a second while any listed item has a
+    /// running time. It reads no storage and holds nothing but two signals,
+    /// so it never blocks the UI thread and ends with the window.
+    fn run_clock(&self) {
+        let (clock, items) = (self.clock.clone(), self.items.clone());
+        clock.set(wall_ms());
+        self.tasks.spawn(async move {
+            loop {
+                zgx::timer::sleep(std::time::Duration::from_secs(1)).await;
+                if items.with(|items| items.iter().any(|item| item.session.is_some())) {
+                    clock.set(wall_ms());
+                }
+            }
+        });
+    }
+
     /// Show `item`'s activity: the Activity collection narrowed to it, as an
     /// `<unsaved>` collection in another slot. Why it could not is shown in
     /// the inspector.
@@ -367,7 +395,7 @@ impl SavedCollection {
         let find = |id: &str| items.iter().find(|item| item.id.as_ref() == id).cloned();
         for panel in self.panes() {
             panel.update(|panel| {
-                if let Some(RowKey::Item(id)) = &panel.cursor
+                if let Some(id) = panel.cursor.as_ref().and_then(RowKey::item_id)
                     && find(id).is_none()
                 {
                     panel.cursor = None;
@@ -736,7 +764,7 @@ impl Collection {
         }
         let visible: BTreeSet<_> = self.saved.rows(&config, &BTreeSet::new())
             .into_iter()
-            .map(|row| row.key)
+            .map(|row| row.key.mark_key())
             .collect();
         self.saved.runtime.batch(|| {
             // Only the panes showing this collection change with it.
@@ -893,9 +921,15 @@ impl Collection {
         let marked = self.panel.with(|panel| panel.marked.clone());
         self.rows()
             .into_iter()
-            .filter(|row| marked.contains(&row.key))
+            .filter(|row| marked.contains(&row.key.mark_key()))
             .filter_map(|row| row.item.map(|item| item.id.to_string()))
-            .collect()
+            .fold(Vec::new(), |mut ids, id| {
+                // An item shown under several parents is one item.
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+                ids
+            })
     }
 
     /// Create from selection: a manual list of the marked items, `<unsaved>`,
@@ -993,9 +1027,9 @@ impl Collection {
             return marked;
         }
         let cursor = self.panel.with(|panel| panel.cursor.clone());
-        match cursor {
-            Some(RowKey::Item(id)) => vec![id.to_string()],
-            _ => Vec::new(),
+        match cursor.as_ref().and_then(RowKey::item_id) {
+            Some(id) => vec![id.to_string()],
+            None => Vec::new(),
         }
     }
 
@@ -1028,7 +1062,7 @@ impl Collection {
             self.fail("A Sort chip orders this list. Remove it to order the list by hand.");
             return;
         }
-        let Some(RowKey::Item(id)) = self.panel.with(|panel| panel.cursor.clone()) else {
+        let Some(id) = self.panel.with(|panel| panel.cursor.as_ref().and_then(RowKey::item_id).cloned()) else {
             self.fail("Focus an item first.");
             return;
         };
@@ -1365,7 +1399,7 @@ impl Collection {
                 panel.marked.clone_from(baseline);
                 for row in &rows[(*anchor).min(to)..=(*anchor).max(to)] {
                     if row.item.is_some() {
-                        panel.marked.insert(row.key.clone());
+                        panel.marked.insert(row.key.mark_key());
                     }
                 }
             } else {
@@ -1482,8 +1516,8 @@ impl Collection {
                 let before = self.panel.with(|panel| panel.marked.clone());
                 self.panel.update(|panel| {
                     panel.range = None;
-                    if !panel.marked.remove(&row.key) {
-                        panel.marked.insert(row.key.clone());
+                    if !panel.marked.remove(&row.key.mark_key()) {
+                        panel.marked.insert(row.key.mark_key());
                     }
                 });
                 let after = self.panel.with(|panel| panel.marked.clone());
@@ -2428,6 +2462,8 @@ fn row_node_id(slot: Slot, key: &RowKey) -> String {
     let key = match key {
         RowKey::Group(name) => format!("row-group-{name}"),
         RowKey::Item(id) => format!("row-item-{id}"),
+        // One placement: the ancestry makes the id its own.
+        RowKey::Placed { path, id } => format!("row-item-{id}-under-{path}"),
     };
     slot.id(&key)
 }
@@ -2630,6 +2666,29 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
     } else {
         div().w(24.)
     };
+    // Nested by a relationship, a row offers that item's relationship details:
+    // the inspector, which lists each link (type, other end, who made it).
+    let nested_by_link = collection.config().chips.iter().any(|chip| matches!(chip, Chip::NestBy(_)));
+    let details_link = (nested_by_link && item.item.is_some() && (item.depth > 0 || matches!(item.key, RowKey::Placed { .. }))).then(|| {
+        let (open, row_item) = (collection.clone(), item.clone());
+        button()
+            .id(format!("{id_text}-relationships"))
+            .shrink_0()
+            .h(ROW_HEIGHT)
+            .px(6.)
+            .focusable(false)
+            .focus_on_press(false)
+            .accessible_label(format!("Relationship details for {}", item.name))
+            .bg(rgba(0))
+            .items_center()
+            .text_color(MUTED)
+            .text_size(11.)
+            .child(text("Relationships"))
+            .on_click(move || {
+                open.activate(&row_item);
+                open.focus(|focus| focus.list.as_ref());
+            })
+    });
     let action = collection.clone();
     let activate = item.clone();
     row()
@@ -2643,7 +2702,7 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
             state.with(|panel| {
                 if focused.get() && panel.cursor.as_ref() == Some(&key) {
                     Styles::new().bg(CURSOR)
-                } else if panel.marked.contains(&key) {
+                } else if panel.marked.contains(&key.mark_key()) {
                     Styles::new().bg(zgx::theme::tok::SELECTION_ITEM)
                 } else {
                     Styles::new().bg(rgba(0))
@@ -2688,17 +2747,25 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
                     action.focus(|focus| focus.list.as_ref());
                 }),
         )
+        .children(details_link)
         .children(columns.iter().copied().map(|column| match heading {
             // A group heading carries the column labels (`CollectionRow`).
             // The first heading's labels are the columns' headers.
             Some(_) => header_cell(collection, column, true, first_heading),
-            None => column_cell(
-                collection,
-                column,
-                item.item
-                    .as_ref()
-                    .map_or_else(String::new, |item| column.value(item)),
-            ),
+            None => match item.item.as_ref().filter(|item| column == Column::Running && item.session.is_some()) {
+                // A running time moves on by itself, from the start time.
+                Some(running) => {
+                    let (collection, running, clock) = (collection.clone(), running.clone(), collection.saved.clock.clone());
+                    zgx::compose::switch(move || clock.get(), move |_, _| column_cell(&collection, column, column.value(&running)))
+                }
+                None => column_cell(
+                    collection,
+                    column,
+                    item.item
+                        .as_ref()
+                        .map_or_else(String::new, |item| column.value(item)),
+                ),
+            },
         }))
 }
 
@@ -3585,9 +3652,11 @@ impl Panels {
             items: cx.ui.signal(data.items.clone()),
             answerer: data.answerer.clone(),
             decision_error: cx.ui.signal(String::new()),
+            reveal_links: RefCell::new(None),
             correcting: cx.ui.signal(None),
             correction_text: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
+            clock: cx.ui.signal(0),
             configs: cx.ui.signal(data.configs.clone()),
             unsaved: cx.ui.signal(BTreeMap::new()),
             next_unsaved: Cell::new(0),
@@ -3612,6 +3681,7 @@ impl Panels {
         if let Some(refresh) = data.refresh.borrow_mut().take() {
             saved.follow(refresh);
         }
+        saved.run_clock();
         Self {
             shepherd: shepherd::Shared::new(saved.clone(), recorder.clone()),
             recorder,
@@ -3752,6 +3822,11 @@ impl Panels {
     /// Where the panels record the user's actions so ⌘Z undoes them.
     pub fn set_recorder(&self, record: Rc<dyn Fn(crate::shell::layout::Action)>) {
         *self.recorder.borrow_mut() = Some(record);
+    }
+
+    /// The next inspector to open on `item` scrolls to its links.
+    pub fn reveal_links(&self, item: &str) {
+        *self.saved.reveal_links.borrow_mut() = Some(item.to_string());
     }
 
     /// How the status bar's notices and the inspector's mute reach the data root.
@@ -4230,6 +4305,7 @@ impl Panels {
             if let Some(index) = rows
                 .iter()
                 .position(|row| matches!(&row.key, RowKey::Item(id) if id == &item.id))
+                .or_else(|| rows.iter().position(|row| row.key.item_id() == Some(&item.id)))
             {
                 collection.move_row(&rows, index, index, false);
             }
@@ -4306,7 +4382,7 @@ impl Panels {
     /// how many were marked.
     pub fn smoke_mark(&self, slot: crate::shell::layout::SlotId, count: usize) -> usize {
         let pane = self.pane(Slot(slot));
-        let keys: Vec<RowKey> = pane.rows().into_iter().filter(|row| row.item.is_some()).take(count).map(|row| row.key).collect();
+        let keys: Vec<RowKey> = pane.rows().into_iter().filter(|row| row.item.is_some()).take(count).map(|row| row.key.mark_key()).collect();
         let marked = keys.len();
         pane.panel.update(|panel| panel.marked.extend(keys));
         marked
@@ -5203,6 +5279,95 @@ fn smoke_test(
         assert!(view.find(&slot.id("column-agent-cost")).is_none());
     }
     smoke_manage(ui, collection, view);
+    smoke_placements(ui, collection, view);
+}
+
+/// An item with several parents shows one row under each, each with a key and
+/// element id of its own; marking acts on the item, so every row of it reads
+/// marked, and the keyboard moves through the rows. Leaves the collection as it was.
+fn click_id(ui: &mut zgx::widgets::Ui, view: &ViewHandle, id: &str) {
+    ui.prepare_frame();
+    ui.prepare_frame();
+    let node = view.find(id).unwrap_or_else(|| panic!("missing {id}"));
+    let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{id} is hidden"));
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+    ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+    ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+}
+
+fn smoke_placements(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewHandle) {
+    use tod_core::collection::links::{Effect, Link, Links, RelationshipType};
+    let press = |ui: &mut zgx::widgets::Ui, key: Key| {
+        let modifiers = Modifiers::default();
+        ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers, repeat: false });
+        ui.dispatch(InputEvent::KeyUp { key, modifiers });
+    };
+    let uuid = |name: &str| uuid::Uuid::parse_str(&crate::smoke_support::id(name)).expect("seeded ids are uuids");
+    let (a, b, c) = (
+        uuid(crate::smoke_support::CHILD_A),
+        uuid(crate::smoke_support::CHILD_B),
+        uuid(crate::smoke_support::CHILD_C),
+    );
+    let blocked = RelationshipType {
+        id: uuid::Uuid::new_v4(),
+        name: "Blocked by".into(),
+        reverse_name: "Blocks".into(),
+        effect: Effect::Blocks,
+        from_kinds: vec![],
+        to_kinds: vec![],
+    };
+    let link = |from, to| Link { id: uuid::Uuid::new_v4(), type_id: blocked.id, from, to, created_by: "user".into(), created_at: 0 };
+    let links = Links::build(vec![blocked.clone()], &[link(c, a), link(c, b)]);
+    let held = collection.saved.extras.taxonomy.get();
+    collection.saved.extras.taxonomy.update(|taxonomy| *taxonomy = Rc::new(Taxonomy { links: links.clone(), ..(**taxonomy).clone() }));
+    let before = collection.config();
+    let mut nested = before.clone();
+    nested.chips = vec![Chip::NestBy("Blocked by".into())];
+    assert!(collection.edit(nested, 0, "Nest by Blocked by"));
+    ui.prepare_frame();
+
+    let c_id = crate::smoke_support::id(crate::smoke_support::CHILD_C);
+    let rows: Vec<Row> = collection.rows().into_iter().filter(|row| row.key.item_id() == Some(&c_id)).collect();
+    assert_eq!(rows.len(), 2, "the item with two parents shows once under each");
+    assert_ne!(rows[0].key, rows[1].key);
+    let ids: Vec<String> = rows.iter().map(|row| row_node_id(collection.slot, &row.key)).collect();
+    assert_ne!(ids[0], ids[1], "each placement has an element id of its own");
+    for id in &ids {
+        assert!(view.find(id).is_some(), "{id} is in the tree");
+    }
+
+    // Each placed row offers the item's relationship details: it selects the item.
+    for id in &ids {
+        assert!(view.find(&format!("{id}-relationships")).is_some(), "{id} offers its relationship details");
+    }
+    let at = collection.rows().iter().position(|row| row.key == rows[1].key).unwrap();
+    collection.reveal_row(at);
+    click_id(ui, view, &format!("{}-relationships", ids[1]));
+    assert_eq!(
+        collection.saved.selections.with(|selections| selections.selected(collection.slot.0).map(str::to_string)),
+        Some(c_id.to_string()),
+        "the link opens the item in the inspector"
+    );
+
+    // Marking the second placement marks the item, which both rows show.
+    collection.focus(|focus| focus.list.as_ref());
+    collection.panel.update(|panel| panel.cursor = Some(rows[1].key.clone()));
+    press(ui, Key::Space);
+    assert_eq!(collection.marked_ids(), [c_id.to_string()], "one item is marked, once");
+    assert_eq!(collection.panel.with(|panel| panel.marked.len()), 1);
+    assert_eq!(collection.panel.with(|panel| panel.cursor.clone()), Some(rows[1].key.clone()), "the cursor stays on its row");
+    // The arrows move row by row, through the placements.
+    press(ui, Key::ArrowUp);
+    let moved = collection.panel.with(|panel| panel.cursor.clone());
+    assert_ne!(moved.as_ref(), Some(&rows[1].key));
+    // Unmarking from the first placement clears it everywhere.
+    collection.panel.update(|panel| panel.cursor = Some(rows[0].key.clone()));
+    press(ui, Key::Space);
+    assert!(collection.panel.with(|panel| panel.marked.is_empty()));
+
+    collection.panel.update(|panel| panel.marked.clear());
+    assert!(collection.edit(before, 0, "Restore"));
+    collection.saved.extras.taxonomy.update(|taxonomy| *taxonomy = held.clone());
 }
 
 /// Resizing columns, undo, and unsaved / saved / copied / renamed / deleted

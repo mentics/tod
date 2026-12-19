@@ -127,6 +127,9 @@ struct Hook<'a> {
     last_parts: Vec<tod_agent::ReplyPart>,
     /// The reply in flight last sent to the app, and when.
     live_sent: Option<(std::time::Instant, Vec<tod_agent::ReplyPart>)>,
+    /// When the turn in flight was first seen (ms): its start in the row the
+    /// app lists the session from. Cleared at each boundary.
+    turn_started: Option<i64>,
 }
 
 /// The least time between two sends of the reply in flight: each carries the
@@ -334,6 +337,7 @@ impl StepHook for Hook<'_> {
         let (Some(conversation), parts) = (turn.conversation_id, &turn.status.parts) else {
             return None;
         };
+        let started = *self.turn_started.get_or_insert_with(tod_store::outline::uuid_blob::now_ms);
         if parts.is_empty() {
             return None;
         }
@@ -346,7 +350,7 @@ impl StepHook for Hook<'_> {
             .replica
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .set_live_turn(self.node, conversation, parts);
+            .set_live_turn(self.node, conversation, parts, started);
         match sent {
             // Kept even when it failed, so a broken send is retried every
             // `LIVE_EVERY`, not on every poll.
@@ -363,6 +367,7 @@ impl StepHook for Hook<'_> {
         // A turn ended or a step did: what was in flight is stored now, or
         // gone. The push below carries the deletion.
         self.live_sent = None;
+        self.turn_started = None;
         self.progress.mark();
         self.replica.lock().unwrap_or_else(|e| e.into_inner()).clear_live_turn(self.node)?;
         if signal::take_poke() {
@@ -863,6 +868,7 @@ pub fn wake(config: Config) -> Result<Woke> {
         progress: &progress,
         last_parts: Vec::new(),
         live_sent: None,
+        turn_started: None,
     };
     // Asked for while the supervisor slept: this run starts in a new session.
     // The request is saved in the autopilot's state (and survives a failure

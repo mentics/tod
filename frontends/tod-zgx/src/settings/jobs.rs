@@ -29,3 +29,41 @@ pub fn run<T: Send + 'static>(
         done(result);
     });
 }
+
+/// What a job with progress sends back.
+enum Message<T> {
+    Progress(String),
+    Done(Result<T, String>),
+}
+
+/// [`run`] for work that reports where it is: `work` is given a function to call
+/// with each line of progress, which `progress` receives on the window's thread.
+pub fn run_progress<T: Send + 'static>(
+    tasks: &TaskSpawner,
+    work: impl FnOnce(&mut dyn FnMut(&str)) -> Result<T, String> + Send + 'static,
+    progress: impl Fn(String) + 'static,
+    done: impl FnOnce(Result<T, String>) + 'static,
+) {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let reporter = send.clone();
+        let result = work(&mut |line| {
+            // The window closed: nobody is left to tell.
+            let _ = reporter.send(Message::Progress(line.to_string()));
+        });
+        let _ = send.send(Message::Done(result));
+    });
+    tasks.spawn(async move {
+        let result = loop {
+            match receive.try_recv() {
+                Ok(Message::Progress(line)) => progress(line),
+                Ok(Message::Done(result)) => break result,
+                Err(mpsc::TryRecvError::Empty) => zgx::timer::sleep(Duration::from_millis(40)).await,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    break Err("The work stopped before it finished.".into());
+                }
+            }
+        };
+        done(result);
+    });
+}
