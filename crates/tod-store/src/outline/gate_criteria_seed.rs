@@ -63,7 +63,7 @@ pub const GATE_CRITERIA: &[GateCriterionSeed] = &[
         from_state: "design",
         to_state: "planning",
         slug: crate::outline::DESIGN_CONSTRAINTS_CRITERION_SLUG,
-        label: "Constraints (this node's and every inherited one) — two questions, yes to both passes: 1. Is the design free of anything a constraint forbids? 2. Does the design do everything a constraint requires? If either is no, set this row's `outcome: fail` (so `result: blocked`) and, in its `detail`, name each constraint and what in the design breaks or misses it.",
+        label: "Constraints (this node's and every one its tags carry) — two questions, yes to both passes: 1. Is the design free of anything a constraint forbids? 2. Does the design do everything a constraint requires? If either is no, set this row's `outcome: fail` (so `result: blocked`) and, in its `detail`, name each constraint and what in the design breaks or misses it.",
         sort_order: 1,
     },
     GateCriterionSeed {
@@ -184,7 +184,7 @@ pub const GATE_CRITERIA: &[GateCriterionSeed] = &[
         from_state: "planning",
         to_state: "ready",
         slug: "planning-ready.constraints-satisfied",
-        label: "Constraints (this node's and every inherited one) — two questions, yes to both passes: 1. Is the plan free of anything a constraint forbids? 2. Does the plan do everything a constraint requires? If either is no, set this row's `outcome: fail` (so `result: blocked`) and, in its `detail`, name each constraint and what in the plan breaks or misses it.",
+        label: "Constraints (this node's and every one its tags carry) — two questions, yes to both passes: 1. Is the plan free of anything a constraint forbids? 2. Does the plan do everything a constraint requires? If either is no, set this row's `outcome: fail` (so `result: blocked`) and, in its `detail`, name each constraint and what in the plan breaks or misses it.",
         sort_order: 4,
     },
     GateCriterionSeed {
@@ -331,7 +331,7 @@ pub const GATE_CRITERIA: &[GateCriterionSeed] = &[
         from_state: "verifying",
         to_state: "review",
         slug: "verifying-review.constraints-hold",
-        label: "Constraints (this node's and every inherited one) — two questions, yes to both passes: 1. Is the implementation free of anything a constraint forbids? 2. Does the implementation do everything a constraint requires? If either is no, set this row's `outcome: fail` (so `result: blocked`) and, in its `detail`, name each constraint and what in the implementation breaks or misses it.",
+        label: "Constraints (this node's and every one its tags carry) — two questions, yes to both passes: 1. Is the implementation free of anything a constraint forbids? 2. Does the implementation do everything a constraint requires? If either is no, set this row's `outcome: fail` (so `result: blocked`) and, in its `detail`, name each constraint and what in the implementation breaks or misses it.",
         sort_order: 3,
     },
     GateCriterionSeed {

@@ -37,6 +37,7 @@ pub fn role_for(kind: ProtocolKind) -> AgentRole {
         | ProtocolKind::Incident
         | ProtocolKind::Diagnose
         | ProtocolKind::Triage
+        | ProtocolKind::TagChange
         | ProtocolKind::ProcessReview
         | ProtocolKind::Attribution
         | ProtocolKind::Efficiency
@@ -76,6 +77,7 @@ pub fn phase_for(
         ProtocolKind::Incident => lifecycle_config::INCIDENT.to_string(),
         ProtocolKind::Diagnose => lifecycle_config::DIAGNOSIS.to_string(),
         ProtocolKind::Triage => lifecycle_config::TRIAGE.to_string(),
+        ProtocolKind::TagChange => lifecycle_config::TAG_CHANGE.to_string(),
         ProtocolKind::ProcessReview => lifecycle_config::PROCESS_REVIEW.to_string(),
         ProtocolKind::Attribution => lifecycle_config::ATTRIBUTION.to_string(),
         ProtocolKind::Efficiency => lifecycle_config::EFFICIENCY.to_string(),

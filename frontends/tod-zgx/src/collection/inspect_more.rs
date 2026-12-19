@@ -737,6 +737,55 @@ pub(super) fn tags_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) 
     )
 }
 
+/// What a tagged task's tags changed since it last checked them, and what the
+/// last check answered (REQ-TAG-01, "tag changes reach tagged items at once"):
+/// the change is already read live; this says whether the task has looked at
+/// it, and what the small check on it decided. Nothing for an item with no
+/// pending change and no check.
+pub(super) fn tag_check_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+    let (view, extras) = (saved.clone(), saved.extras.clone());
+    let mut key = stamp(saved);
+    switch(
+        move || key(),
+        move |_, _| {
+            let mut body = column().w_full().gap(2.);
+            let Some(check) = extras.facts(&view, &item).tag_check else { return body };
+            body = body.child(label("Tag check"));
+            let now = now_ms();
+            let note = |id: String, words: String, color| {
+                text(words).id(id).selectable(true).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM).text_color(color)
+            };
+            if check.pending.is_empty() {
+                body = body.child(note(slot.id("tag-check-state"), "Up to date with its tags.".into(), tok::TEXT_TERTIARY));
+            } else {
+                body = body.child(note(
+                    slot.id("tag-check-state"),
+                    "A tag changed since this task last checked. The change is already in effect for it; the check decides whether it must act.".into(),
+                    tok::WARNING,
+                ));
+                for (n, change) in check.pending.iter().enumerate() {
+                    body = body.child(note(slot.id(&format!("tag-check-pending-{n}")), change.clone(), tok::TEXT_SECONDARY));
+                }
+            }
+            if let Some(last) = check.last {
+                let color = if last.failed { tok::DANGER } else { tok::TEXT_SECONDARY };
+                body = body.child(
+                    row()
+                        .id(slot.id("tag-check-last"))
+                        .w_full()
+                        .gap(8.)
+                        .child(text(format!("Last check: {}", last.headline)).grow().min_w(0.).text_wrap(true).text_size(crate::theme::TEXT_SM).text_color(color))
+                        .child(text(when(last.at_ms, now)).shrink_0().text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_TERTIARY)),
+                );
+                if !last.reason.trim().is_empty() {
+                    body = body.child(note(slot.id("tag-check-reason"), last.reason, tok::TEXT_TERTIARY));
+                }
+            }
+            body
+        },
+    )
+}
+
 /// Under the chips, each tag's description (its scope), with Describe, or
 /// the editor for the one being described.
 fn descriptions(slot: Slot, extras: &Rc<Extras>, item: &Item, tags_: Vec<String>) -> View {

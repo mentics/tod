@@ -42,6 +42,10 @@ pub struct Detail {
     /// The transition a relationship holds the item at, and why
     /// (`tod_core::relationship_hold`); `None` when nothing holds it.
     pub held: Option<Held>,
+    /// What the item's tags changed since it last checked them, and what the
+    /// last check answered (`tod_store::tag_checks`); `None` for an item with
+    /// neither.
+    pub tag_check: Option<TagCheck>,
 }
 
 /// A held transition in words, for the inspector.
@@ -53,6 +57,26 @@ pub struct Held {
     pub rule: String,
     /// One sentence per link that holds.
     pub reasons: Vec<String>,
+}
+
+/// A tagged task's standing with its tags' changes.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TagCheck {
+    /// What changed since the task last checked, one line each; empty when it
+    /// is up to date.
+    pub pending: Vec<String>,
+    /// The latest check, whatever it answered.
+    pub last: Option<TagChecked>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TagChecked {
+    pub at_ms: i64,
+    /// The answer in a few words.
+    pub headline: String,
+    pub reason: String,
+    /// The check failed or its send-back was stopped: it needs a look.
+    pub failed: bool,
 }
 
 /// The most lines shown.
@@ -95,7 +119,15 @@ pub fn load(conn: &Connection, node: Uuid) -> Result<Detail> {
             reasons: held.holds.iter().map(crate::relationship_hold::Hold::why).collect(),
         }
     });
-    Ok(Detail { cost: spent.label(), unpriced: spent.unpriced_lines(), activity: lines, obligations, held })
+    let pending = tod_store::tag_checks::pending(conn, node)?;
+    let last = tod_store::tag_checks::latest(conn, node)?.map(|(at_ms, checked)| TagChecked {
+        at_ms,
+        headline: checked.headline(),
+        failed: matches!(checked.answer.as_str(), tod_store::tag_checks::FAILED | tod_store::tag_checks::STOPPED),
+        reason: checked.reason,
+    });
+    let tag_check = (!pending.is_empty() || last.is_some()).then_some(TagCheck { pending, last });
+    Ok(Detail { cost: spent.label(), unpriced: spent.unpriced_lines(), activity: lines, obligations, held, tag_check })
 }
 
 /// Milliseconds since the epoch, whichever unit a source recorded: seconds and

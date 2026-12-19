@@ -49,6 +49,8 @@ pub struct Facts {
     pub held: Option<tod_core::collection::detail::Held>,
     /// Newest first: `(when in ms, what, failed)`.
     pub activity: Vec<(i64, String, bool)>,
+    /// A tagged task's tag changes since it last checked, and the last check's answer.
+    pub tag_check: Option<tod_core::collection::detail::TagCheck>,
 }
 
 pub fn facts(item: &Item, items: &[Item], ctx: &Context<'_>) -> Facts {
@@ -84,7 +86,8 @@ pub fn facts(item: &Item, items: &[Item], ctx: &Context<'_>) -> Facts {
         .unwrap_or_default();
     // Newest first across every source, whatever order they came in.
     activity.sort_by(|a, b| b.0.cmp(&a.0));
-    Facts { fields, unpriced, links: links(item, items, ctx), obligations, held: ctx.detail.and_then(|detail| detail.held.clone()), activity }
+    let tag_check = ctx.detail.and_then(|detail| detail.tag_check.clone());
+    Facts { fields, unpriced, links: links(item, items, ctx), obligations, held: ctx.detail.and_then(|detail| detail.held.clone()), activity, tag_check }
 }
 
 fn link(label: &str, other: &Item) -> Link {
@@ -260,6 +263,20 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_change_not_yet_checked_and_the_last_answer_are_carried_through() {
+        use tod_core::collection::detail::{TagCheck, TagChecked};
+        let items = all();
+        let check = TagCheck {
+            pending: vec!["Tag pay's description changed from \"a\" to \"b\"".into()],
+            last: Some(TagChecked { at_ms: 7, headline: "No action needed".into(), reason: "Wording only".into(), failed: false }),
+        };
+        let detail = Detail { tag_check: Some(check.clone()), ..Default::default() };
+        let shown = facts(get(&items, "task-b"), &items, &Context { detail: Some(&detail), ..ctx() });
+        assert_eq!(shown.tag_check, Some(check));
+        assert_eq!(facts(get(&items, "task-b"), &items, &ctx()).tag_check, None, "nothing loaded, nothing shown");
+    }
+
+    #[test]
     fn the_stores_cost_and_activity_are_shown_and_a_missing_cost_is_left_out() {
         let items = all();
         let detail = Detail {
@@ -272,6 +289,7 @@ mod tests {
                 rule: tod_core::relationship_hold::BLOCKS_RULE.into(),
                 reasons: vec!["Blocked by B: not resolved yet".into()],
             }),
+            ..Default::default()
         };
         let ctx = Context { detail: Some(&detail), ..ctx() };
         let shown = facts(get(&items, "task-b"), &items, &ctx);

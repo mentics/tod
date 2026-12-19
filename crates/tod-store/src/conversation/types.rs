@@ -145,6 +145,7 @@ str_enum!(
         SmallReview => "small_review",
         Incident => "incident",
         Triage => "triage",
+        TagChange => "tag_change",
         ProcessReview => "process_review",
         Attribution => "attribution",
         Efficiency => "efficiency",

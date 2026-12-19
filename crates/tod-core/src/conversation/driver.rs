@@ -288,9 +288,10 @@ impl ConversationDriver {
     /// Take the lease for the turn that just started. A failure to record it
     /// is told to the user (a notice), not dropped.
     fn start_lease(&mut self, fleet: &FleetStore) {
-        // Attribution has its own batch claim. A lifecycle lease would
-        // block the node's runner or let its Stop cancel unrelated work.
-        if matches!(self.protocol.kind(), ProtocolKind::Attribution | ProtocolKind::Efficiency) {
+        // Attribution has its own batch claim, and the tag check its own
+        // once-per-change record. A lifecycle lease would block the node's
+        // runner or let its Stop cancel unrelated work.
+        if matches!(self.protocol.kind(), ProtocolKind::Attribution | ProtocolKind::Efficiency | ProtocolKind::TagChange) {
             return;
         }
         let Some(node) = self.focus.node_id() else {
@@ -2014,6 +2015,29 @@ pub(crate) fn drive_assigned<A: AgentAccess + ?Sized>(
     fleet: &FleetStore, config: ConversationConfig, agent: &mut A, conversation: Uuid, starter: &str,
 ) -> Result<()> {
     drive_reader(fleet, config, agent, conversation, starter, None)
+}
+
+/// Run one fresh conversation of `kind` about `focus` to the end of its first
+/// turn, from a daemon pass (the tag-change check): the driver is made here,
+/// sent `starter`, polled until the turn ends, then closed. Returns the
+/// conversation, so the caller can read what it recorded. A turn that fails,
+/// asks for a permission or passes its deadline is the error.
+pub(crate) fn drive_new<A: AgentAccess + ?Sized>(
+    fleet: &FleetStore, config: ConversationConfig, agent: &mut A, focus: Focus, kind: ProtocolKind, starter: &str,
+) -> Result<Option<Uuid>> {
+    let mut driver = ConversationDriver::new(config, focus, kind);
+    let result = poll_assigned(fleet, agent, &mut driver, starter, None);
+    let conversation = driver.conversation_id();
+    if driver.status().running && let Err(cleanup) = driver.cancel(fleet, agent) {
+        return match result {
+            Ok(()) => Err(cleanup),
+            Err(err) => Err(err.context(format!("canceling the session also failed: {cleanup:#}"))),
+        };
+    }
+    if let Some(id) = conversation {
+        agent.with(|provider| provider.close_session(&ConversationDriver::session_key(id)));
+    }
+    result.map(|()| conversation)
 }
 
 pub(crate) fn drive_assigned_capped<A: AgentAccess + ?Sized>(

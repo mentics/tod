@@ -98,6 +98,7 @@ pub mod improvement_spend;
 pub mod backfill;
 pub mod settings;
 pub mod sync;
+pub mod tag_checks;
 pub mod triage;
 pub mod verification;
 pub mod node_events;

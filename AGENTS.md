@@ -997,7 +997,24 @@ valid), or every constraint of one node it holds (`HoldItem`).
 them (`DynamicBlock::TagContext`; the gap-belongs-on-the-tag rule is there).
 Changes reach the nodes carrying the tag: `tod_core::impact` (cloud nodes),
 `tod_store::incoming` (`via = tag`) and the lifecycle baseline's `tags`
-(`tod_core::lifecycle_validity`). Gates count only own obligations. The old
+(`tod_core::lifecycle_validity`). Gates count only own obligations. Every
+reader takes a tag by reference, live: no place (this machine, a dev container,
+a cloud sandbox) keeps a copy, and nothing reaches a node by sitting "under"
+another. A tag change is checked once per tagged task past `planning` and not
+`done` (`tod_store::tag_checks`, `tod_core::tag_change`, schema-free: the
+baseline's `tags` are what the task last checked, and the difference is the
+change). The daemon's tick (`tag_change_pass`, never the UI thread) skips a
+node a run is working on and runs ONE small session per node
+(`ProtocolKind::TagChange`, lifecycle config key `tag_change`, Haiku at low
+effort; `conversation::tag_change`, recipe `TAG_CHANGE`) that sees only the
+tag's difference and the task's state and ends with one `tod-cli tagcheck
+answer`: `no-action`, `reverify` (a send-back to `verifying` naming the
+obligations whose verdicts reopen) or `send-back --to <phase>`, both through
+`tod_store::send_back` with its loop guard. The answer is a `tag_check`
+Activity entry (`node_timeline::KIND_TAG_CHECK`) and brings the baseline's tags
+up to date; a failed check is recorded as failed and tried again after 30
+minutes, never dropped. The ZGX inspector shows the pending change and the last
+answer (`collection::detail::TagCheck`). The old
 ancestor inheritance is converted only by `tod-cli tags from-ancestors
 --apply` (`tod_store::tag_migration`; preview without `--apply`), never on
 upgrade.
