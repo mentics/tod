@@ -70,6 +70,20 @@ pub struct NoticesHook {
     pub read: Rc<dyn Fn(Option<&str>)>,
 }
 
+pub use super::layout::DataStep;
+use super::layout::Next;
+
+/// The store's undo and redo stacks, which ⌘Z and ⌘⇧Z interleave with the
+/// window's own steps by time (REQ-UNDO-01).
+#[derive(Clone)]
+pub struct DataHistory {
+    /// The stacks as this window last heard of them: the undo stack oldest
+    /// first, then the redo stack oldest undo first. In memory: no storage.
+    pub steps: Rc<dyn Fn() -> Vec<DataStep>>,
+    /// Undo (`true`) or redo the step with this id, off the UI thread: its label.
+    pub run: Rc<dyn Fn(String, bool) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>>>>>,
+}
+
 /// A command the shell offers the palette: its id (`run_palette_command`),
 /// label, shortcut and the words it is also found by.
 #[derive(Clone, Debug)]
@@ -214,6 +228,9 @@ pub struct Shell {
     /// The collection commands and the unsaved-collection question.
     collection_ops: Rc<std::cell::RefCell<Option<CollectionOps>>>,
     guard: Rc<std::cell::RefCell<Option<Guard>>>,
+    /// The data changes ⌘Z also undoes, and the one being undone or redone now.
+    data: Rc<std::cell::RefCell<Option<DataHistory>>>,
+    data_busy: Rc<std::cell::RefCell<Option<String>>>,
 }
 
 /// The width a slot needs before its title bar shows the panel it follows.
@@ -250,6 +267,8 @@ impl Shell {
             settings_finding: cx.ui.signal(false),
             settings_in_page: cx.ui.signal(false),
             key_hook: Default::default(),
+            data: Default::default(),
+            data_busy: Default::default(),
             settings_list_node: Default::default(),
             status: Default::default(),
             notices: Default::default(),
@@ -725,9 +744,64 @@ impl Shell {
         self.guarded_step(false);
     }
 
+    /// The data changes ⌘Z also reaches (`None`: only the window's own steps).
+    /// The one set before.
+    pub fn set_data_history(&self, data: Option<DataHistory>) -> Option<DataHistory> {
+        std::mem::replace(&mut *self.data.borrow_mut(), data)
+    }
+
+    /// Which comes next for an undo (`back`) or redo ([`super::layout::next_step`]).
+    fn next_step(&self, back: bool) -> Option<Next> {
+        let data = self.data.borrow().clone();
+        let steps = data.map(|data| (data.steps)()).unwrap_or_default();
+        let (next, stale) = self.state.with_untracked(|state| super::layout::next_step(back, &state.history, &steps));
+        if stale {
+            self.state.update(|state| state.history.end_redo_chain());
+        }
+        next
+    }
+
+    /// What ⌘Z (`back`) or ⌘⇧Z would do now, for the menu and the keys list.
+    pub fn next_label(&self, back: bool) -> Option<String> {
+        match self.next_step(back)? {
+            Next::Window => self.state.with_untracked(|state| state.history.next_label(back)),
+            Next::Data(step) => Some(step.label),
+        }
+    }
+
+    /// Undo or redo a data change off the UI thread, one at a time; the
+    /// result is a toast, a failure the window's error.
+    fn data_step(&self, step: DataStep, back: bool) {
+        if let Some(running) = self.data_busy.borrow().clone() {
+            self.toast(format!("Still working on: {running}"));
+            return;
+        }
+        let Some(data) = self.data.borrow().clone() else { return };
+        *self.data_busy.borrow_mut() = Some(step.label.clone());
+        let job = (data.run)(step.id.clone(), back);
+        let shell = self.clone();
+        self.tasks.spawn(async move {
+            let result = job.await;
+            *shell.data_busy.borrow_mut() = None;
+            match result {
+                Ok(label) => shell.toast(format!("{}: {label}", if back { "Undid" } else { "Redid" })),
+                Err(error) => {
+                    shell.state.update(|state| {
+                        state.error = format!("Could not {} \"{}\". {error}", if back { "undo" } else { "redo" }, step.label);
+                    });
+                }
+            }
+        });
+    }
+
     /// An undo or redo that removes or replaces a panel holding an `<unsaved>`
     /// collection asks first, as closing it does.
     fn guarded_step(&self, back: bool) {
+        match self.next_step(back) {
+            None => return self.toast(format!("Nothing to {}", if back { "undo" } else { "redo" })),
+            Some(Next::Data(step)) => return self.data_step(step, back),
+            Some(Next::Window) => {}
+        }
         let changing: Vec<SlotId> = self.state.with_untracked(|state| {
             let current = state.views.layout();
             match state.history.next_layout(back) {
@@ -918,7 +992,14 @@ impl Shell {
                 .map(|(label, id, action)| Entry {
                     divided: id == "layout-follow" || id == "layout-undo" || id == "layout-keys",
                     ..entry(
-                        label.to_string(),
+                        // Undo and Redo name what they would do.
+                        match (id, self.next_label(id == "layout-undo")) {
+                            ("layout-undo" | "layout-redo", Some(next)) => {
+                                let (verb, keys) = label.split_once("  ").unwrap_or((label, ""));
+                                format!("{verb}: {next}  {keys}")
+                            }
+                            _ => label.to_string(),
+                        },
                         id.to_string(),
                         Rc::new(move |s: &Shell| {
                             s.close_menu();

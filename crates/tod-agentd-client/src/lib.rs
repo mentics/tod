@@ -131,6 +131,12 @@ pub enum Command {
     UndoLast,
     /// Undo back through an entry; the labels, newest first, are the `value`.
     UndoThrough { entry_id: Uuid },
+    /// Undo exactly this entry, refused unless it is the newest; its label is the `value`.
+    UndoEntry { entry_id: Uuid },
+    /// Redo the most recently undone change; its label (or null) is the `value`.
+    RedoLast,
+    /// Redo exactly this entry, refused unless it was undone most recently; its label.
+    RedoEntry { entry_id: Uuid },
     SwitchDatabase { path: PathBuf },
     /// A write outside the mutation queue.
     Maintenance { op: Maintenance },

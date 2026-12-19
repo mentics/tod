@@ -674,7 +674,9 @@ enum WriterCommand {
     Undo {
         inverses: Vec<FleetMutation>,
         reverses: Option<i64>,
-        respond: oneshot::Sender<Result<()>>,
+        /// A redo: the mutations are recorded as the user's own new actions.
+        redo: bool,
+        respond: oneshot::Sender<Result<Replay>>,
     },
     SwitchDatabase {
         path: PathBuf,
@@ -695,6 +697,14 @@ pub trait RemoteWriter: Send + Sync {
     fn undo_last(&self) -> Result<Option<String>>;
     /// Undo back through `entry_id`, labels newest-first.
     fn undo_through(&self, entry_id: Uuid) -> Result<Vec<String>>;
+    /// Undo exactly `entry_id`, refused unless it is the newest change; its label.
+    fn undo_entry(&self, entry_id: Uuid) -> Result<String>;
+    /// Redo the most recently undone change; its label.
+    fn redo_last(&self) -> Result<Option<String>>;
+    /// Redo exactly `entry_id`, refused unless it was undone most recently; its label.
+    fn redo_entry(&self, entry_id: Uuid) -> Result<String>;
+    /// The undo stack, oldest first, then the redo stack.
+    fn history(&self) -> Result<Vec<crate::fleet::command_log::EntrySummary>>;
     fn switch_database(&self, path: &Path) -> Result<()>;
     /// A write that does not go through the mutation queue
     /// ([`crate::fleet::maintenance::Maintenance`]); its result.
@@ -896,11 +906,29 @@ impl FleetWriter {
     /// Apply a Ctrl+Z entry's inverses in one transaction, after anything
     /// still pending. When the undone mutation recorded action `reverses`,
     /// its outline inverse is recorded as that action's reversal.
+    /// Apply an undo entry's inverses as the user (the first outline one
+    /// recorded as the reversal of `reverses`), returning what would put
+    /// them back: a redo.
     pub fn apply_undo(
         &self,
         inverses: Vec<FleetMutation>,
         reverses: Option<i64>,
-    ) -> Result<(), FleetWriterError> {
+    ) -> Result<Replay, FleetWriterError> {
+        self.replay(inverses, reverses, false)
+    }
+
+    /// Apply a redo entry's mutations as the user's own new actions,
+    /// returning what would undo them again.
+    pub fn apply_redo(&self, mutations: Vec<FleetMutation>) -> Result<Replay, FleetWriterError> {
+        self.replay(mutations, None, true)
+    }
+
+    fn replay(
+        &self,
+        inverses: Vec<FleetMutation>,
+        reverses: Option<i64>,
+        redo: bool,
+    ) -> Result<Replay, FleetWriterError> {
         let local = self.local()?;
         let (respond, rx) = oneshot::channel();
         local
@@ -908,14 +936,14 @@ impl FleetWriter {
             .send(WriterCommand::Undo {
                 inverses,
                 reverses,
+                redo,
                 respond,
             })
             .map_err(|_| FleetWriterError::Closed)?;
-        local
+        Ok(local
             .runtime
             .block_on(rx)
-            .map_err(|_| FleetWriterError::Closed)??;
-        Ok(())
+            .map_err(|_| FleetWriterError::Closed)??)
     }
 
     pub fn commit_notify(&self) -> Arc<tokio::sync::Notify> {
@@ -1009,7 +1037,7 @@ async fn writer_loop(
                         debounce_deadline = Some(tokio::time::Instant::now() + debounce);
                     }
                     Some(WriterCommand::Interview { command, actor, respond }) => {
-                        let result = run_interview(&conn, &media_root, &actor, &command);
+                        let result = run_interview(&conn, &media_root, &actor, &command, &command_log);
                         let committed = result.is_ok();
                         let _ = respond.send(result);
                         if committed {
@@ -1046,11 +1074,11 @@ async fn writer_loop(
                             commit_notify.notify_waiters();
                         }
                     }
-                    Some(WriterCommand::Undo { inverses, reverses, respond }) => {
+                    Some(WriterCommand::Undo { inverses, reverses, redo, respond }) => {
                         let batch = std::mem::take(&mut pending);
                         debounce_deadline = None;
                         let result = flush_batch(&conn, &media_root, &batch, ACTOR_USER, &command_log)
-                            .and_then(|()| run_undo(&conn, &media_root, &inverses, reverses));
+                            .and_then(|()| run_undo(&conn, &media_root, &inverses, reverses, redo));
                         let committed = result.is_ok();
                         let _ = respond.send(result);
                         if committed {
@@ -1206,29 +1234,84 @@ fn flush_batch_inner(
     Ok(())
 }
 
-/// Apply one Ctrl+Z entry's inverses as the user, in one transaction. The
-/// first outline inverse of a recorded action is recorded as its reversal.
+/// What applying an undo or redo entry did: the mutations that put it back
+/// (`None` when one of them could not be captured, so it cannot be put back),
+/// and the action row a redo recorded.
+#[derive(Debug, Clone, Default)]
+pub struct Replay {
+    pub inverses: Option<Vec<FleetMutation>>,
+    pub action_id: Option<i64>,
+}
+
+/// Apply one Ctrl+Z entry's mutations as the user, in one transaction,
+/// capturing the inverse of each first (as a user's edit is captured) so the
+/// step can be put back. An undo records its first outline mutation as the
+/// reversal of `reverses`; a redo records its outline mutations as the user's
+/// own new actions.
 fn run_undo(
     conn: &Arc<Mutex<Connection>>,
     media_root: &Path,
-    inverses: &[FleetMutation],
+    mutations: &[FleetMutation],
     mut reverses: Option<i64>,
-) -> Result<()> {
+    redo: bool,
+) -> Result<Replay> {
     let guard = conn.lock().expect("fleet writer connection mutex");
     let tx = guard.unchecked_transaction()?;
-    for inverse in inverses {
-        match (inverse, reverses) {
+    // The inverses of each mutation, in the order they were applied.
+    let mut captured: Option<Vec<Vec<FleetMutation>>> = Some(Vec::new());
+    let mut action_id = None;
+    for mutation in mutations {
+        // A create gets its id now, as a user's edit does in `flush_batch`.
+        let normalized;
+        let mutation = match mutation {
+            FleetMutation::Outline(m) => {
+                normalized = FleetMutation::Outline(crate::conversation::normalize(m.clone()));
+                &normalized
+            }
+            other => other,
+        };
+        let pre = capture_inverse_before(&guard, mutation)?;
+        let applied = match (mutation, reverses) {
             (FleetMutation::Outline(m), Some(original)) => {
-                crate::conversation::record_undo(&guard, original, m, media_root)?;
                 reverses = None;
+                crate::conversation::record_undo(&guard, original, m, media_root)?
             }
-            _ => {
-                inverse.execute_with_outcome(&guard, media_root)?;
+            (FleetMutation::Outline(m), None) if redo => {
+                crate::conversation::record_direct(&guard, ACTOR_USER, m, media_root)?
             }
+            _ => crate::conversation::Applied {
+                archive_id: mutation.execute_with_outcome(&guard, media_root)?,
+                action_id: None,
+            },
+        };
+        if redo {
+            action_id = action_id.or(applied.action_id);
+        }
+        let entry = match (pre, mutation) {
+            (Some(entry), _) => Some(entry),
+            (None, FleetMutation::Outline(crate::outline::OutlineMutation::DeleteNode { node_id })) => {
+                match applied.archive_id {
+                    Some(archive_id) => capture_inverse_after_delete(&guard, archive_id, *node_id)?,
+                    None => None,
+                }
+            }
+            (
+                None,
+                FleetMutation::Outline(crate::outline::OutlineMutation::RestoreNodeSubtree {
+                    root_node_id, ..
+                }),
+            ) => capture_inverse_after_restore(&guard, *root_node_id)?,
+            _ => None,
+        };
+        match (entry, captured.as_mut()) {
+            (Some(entry), Some(all)) => all.push(entry.inverses),
+            _ => captured = None,
         }
     }
     tx.commit()?;
-    Ok(())
+    // Putting the step back undoes its mutations newest first.
+    let inverses = captured.map(|all| all.into_iter().rev().flatten().collect());
+    Ok(Replay { inverses, action_id })
 }
 
 /// Record who is writing, for the interview change-log triggers. Always
@@ -1246,7 +1329,13 @@ fn run_interview(
     media_root: &Path,
     actor: &str,
     command: &InterviewCommand,
+    command_log: &Arc<Mutex<CommandLog>>,
 ) -> Result<serde_json::Value> {
+    if actor == ACTOR_USER
+        && let InterviewCommand::Outline { mutation } = command
+    {
+        return run_user_outline(conn, media_root, mutation, command_log);
+    }
     let guard = conn.lock().expect("fleet writer connection mutex");
     let tx = guard.unchecked_transaction()?;
     set_actor(&guard, actor)?;
@@ -1254,6 +1343,49 @@ fn run_interview(
     set_actor(&guard, ACTOR_USER)?;
     tx.commit()?;
     Ok(value)
+}
+
+/// The user's own outline write through the interview path (the ZGX
+/// inspector's, `tod-cli` run by a person): applied as `interview::execute`
+/// applies it, and put on the undo stack as a queued write of the user's is,
+/// so ⌘Z reaches it wherever it was made.
+fn run_user_outline(
+    conn: &Arc<Mutex<Connection>>,
+    media_root: &Path,
+    mutation: &OutlineMutation,
+    command_log: &Arc<Mutex<CommandLog>>,
+) -> Result<serde_json::Value> {
+    let guard = conn.lock().expect("fleet writer connection mutex");
+    let mutation = crate::conversation::normalize(mutation.clone());
+    let fleet = FleetMutation::Outline(mutation.clone());
+    let suppressed = command_log.lock().expect("command log mutex").is_suppressed();
+    let pre = if suppressed { None } else { capture_inverse_before(&guard, &fleet)? };
+    let tx = guard.unchecked_transaction()?;
+    set_actor(&guard, ACTOR_USER)?;
+    let applied = crate::conversation::record_direct(&guard, ACTOR_USER, &mutation, media_root)?;
+    tx.commit()?;
+    if suppressed {
+        return Ok(serde_json::json!({}));
+    }
+    let entry = match (pre, &mutation) {
+        (Some(entry), _) => Some(entry),
+        (None, OutlineMutation::DeleteNode { node_id }) => match applied.archive_id {
+            Some(archive_id) => capture_inverse_after_delete(&guard, archive_id, *node_id)?,
+            None => None,
+        },
+        (None, OutlineMutation::RestoreNodeSubtree { root_node_id, .. }) => {
+            capture_inverse_after_restore(&guard, *root_node_id)?
+        }
+        _ => None,
+    };
+    if let Some(entry) = entry {
+        command_log.lock().expect("command log mutex").push_for_action(
+            entry.label,
+            entry.inverses,
+            applied.action_id,
+        );
+    }
+    Ok(serde_json::json!({}))
 }
 
 #[cfg(test)]

@@ -106,6 +106,28 @@ impl RemoteWriter for DaemonWriter {
         Ok(serde_json::from_value(response.value.unwrap_or_default()).unwrap_or_default())
     }
 
+    fn undo_entry(&self, entry_id: Uuid) -> Result<String> {
+        let response = self.call(Command::UndoEntry { entry_id })?;
+        label_of(response.value, "undo")
+    }
+
+    fn redo_last(&self) -> Result<Option<String>> {
+        let response = self.call(Command::RedoLast)?;
+        serde_json::from_value(response.value.unwrap_or_default())
+            .context("tod-agentd's answer to a redo was not a label")
+    }
+
+    fn redo_entry(&self, entry_id: Uuid) -> Result<String> {
+        let response = self.call(Command::RedoEntry { entry_id })?;
+        label_of(response.value, "redo")
+    }
+
+    fn history(&self) -> Result<Vec<tod_store::fleet::command_log::EntrySummary>> {
+        let response = self.call(Command::History)?;
+        serde_json::from_value(response.value.unwrap_or_default())
+            .context("tod-agentd's undo history could not be read")
+    }
+
     fn switch_database(&self, path: &Path) -> Result<()> {
         self.call(Command::SwitchDatabase { path: path.to_path_buf() })?;
         Ok(())
@@ -140,12 +162,6 @@ impl DaemonWriter {
     pub fn runner_stop(&self, node: Uuid) -> Result<()> {
         self.call(Command::RunnerStop { node })?;
         Ok(())
-    }
-
-    /// The daemon's undo history, oldest first.
-    pub fn history(&self) -> Result<Vec<tod_store::fleet::command_log::EntrySummary>> {
-        let response = self.call(Command::History)?;
-        Ok(serde_json::from_value(response.value.unwrap_or_default()).unwrap_or_default())
     }
 
     /// Every node's runner state, as the daemon's JSON.
@@ -292,14 +308,12 @@ pub fn follow_changes_with(
                     Ok(mut connection) => {
                         note_connected(&root);
                         wait = RETRY_MIN;
+                        // The undo stacks as they are now, not only after the next change.
+                        mirror_history(&writer, history.as_ref());
                         while let Some(event) = connection.next_event() {
                             match event {
                                 Event::Changed { .. } => {
-                                    if let Some(log) = &history {
-                                        if let Ok(summaries) = writer.history() {
-                                            log.lock().expect("command log mutex").replace_with_summaries(summaries);
-                                        }
-                                    }
+                                    mirror_history(&writer, history.as_ref());
                                     let Some(notify) = notify.upgrade() else { return };
                                     notify.notify_waiters();
                                 }
@@ -337,4 +351,22 @@ pub fn open_store(data_root: &Path, executable: Option<&Path>) -> Result<FleetSt
     let store = FleetStore::open_client(data_root, writer, notify.clone()).map_err(|err| anyhow!("{err}"))?;
     follow_changes_with(data_root, &notify, Some(store.command_log()), executable.map(Path::to_path_buf))?;
     Ok(store)
+}
+
+/// The label an undo or redo of one entry answers with.
+fn label_of(value: Option<serde_json::Value>, what: &str) -> Result<String> {
+    value
+        .and_then(|value| value.as_str().map(str::to_string))
+        .ok_or_else(|| anyhow!("tod-agentd's answer to an {what} named no change"))
+}
+
+/// Copy the daemon's undo and redo stacks into a client's log. A failure to
+/// read them is said on stderr: the copy then stays as it was, and the next
+/// change reads it again.
+fn mirror_history(writer: &DaemonWriter, log: Option<&Arc<Mutex<tod_store::fleet::command_log::CommandLog>>>) {
+    let Some(log) = log else { return };
+    match writer.history() {
+        Ok(summaries) => log.lock().expect("command log mutex").replace_with_summaries(summaries),
+        Err(err) => eprintln!("tod: could not read tod-agentd's undo history: {err:#}"),
+    }
 }

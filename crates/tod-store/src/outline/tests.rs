@@ -3545,3 +3545,122 @@ fn reorder_in_a_lifecycle_grouped_parent_ignores_the_group_headers() {
     drop(store);
     let _ = fs::remove_dir_all(root);
 }
+
+fn title_of(store: &FleetStore, node: Uuid) -> String {
+    store
+        .read(|conn| Ok(crate::outline::repos::NodeRepo::new(conn).get(node)?.expect("node").title))
+        .unwrap()
+}
+
+fn rename(store: &FleetStore, node: Uuid, title: &str) {
+    store
+        .enqueue_outline(OutlineMutation::UpdateNodeTitle { node_id: node, title: title.into() })
+        .unwrap();
+    store.writer().flush().unwrap();
+    store.reload_if_stale().ok();
+}
+
+#[test]
+fn an_undone_change_is_redone_and_undone_again_under_one_id() {
+    let (store, root, list_id) = setup_store_with_list();
+    let node = create_node_in(&store, list_id, None, "First");
+    rename(&store, node, "Second");
+    let id = store.command_log().lock().unwrap().entries().last().unwrap().id;
+
+    assert_eq!(store.undo_entry(id).unwrap(), "Renamed \"First\" to \"Second\"");
+    assert_eq!(title_of(&store, node), "First");
+    let undone = store.command_log().lock().unwrap().summaries();
+    assert_eq!(undone.last().map(|s| (s.id, s.undone_at.is_some())), Some((id, true)));
+
+    assert_eq!(store.redo_entry(id).unwrap(), "Renamed \"First\" to \"Second\"");
+    assert_eq!(title_of(&store, node), "Second");
+    assert!(store.command_log().lock().unwrap().undone().is_empty());
+    assert_eq!(store.command_log().lock().unwrap().entries().last().unwrap().id, id, "the same step");
+
+    store.undo_entry(id).unwrap();
+    assert_eq!(title_of(&store, node), "First");
+    assert_eq!(store.redo_last().unwrap().as_deref(), Some("Renamed \"First\" to \"Second\""));
+    assert_eq!(title_of(&store, node), "Second");
+    assert_eq!(store.redo_last().unwrap(), None, "nothing more to redo");
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_new_change_ends_the_redo_chain() {
+    let (store, root, list_id) = setup_store_with_list();
+    let node = create_node_in(&store, list_id, None, "First");
+    rename(&store, node, "Second");
+    store.undo_last().unwrap().expect("undone");
+    assert_eq!(store.command_log().lock().unwrap().undone().len(), 1);
+    rename(&store, node, "Third");
+    assert!(store.command_log().lock().unwrap().undone().is_empty());
+    assert_eq!(store.redo_last().unwrap(), None);
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn only_the_newest_change_is_undone_by_id_and_the_refusal_names_what_came_after() {
+    let (store, root, list_id) = setup_store_with_list();
+    let node = create_node_in(&store, list_id, None, "First");
+    rename(&store, node, "Second");
+    let older = store.command_log().lock().unwrap().entries().last().unwrap().id;
+    rename(&store, node, "Third");
+    let error = store.undo_entry(older).unwrap_err().to_string();
+    assert!(error.contains("\"Renamed \"Second\" to \"Third\"\" came after it"), "{error}");
+    assert_eq!(title_of(&store, node), "Third", "nothing was undone");
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_deleted_subtree_is_restored_and_deleted_again_by_redo() {
+    let (store, root, list_id) = setup_store_with_list();
+    let parent = create_node_in(&store, list_id, None, "Parent");
+    create_node_in(&store, list_id, Some(parent), "Child");
+    store.enqueue_outline(OutlineMutation::DeleteNode { node_id: parent }).unwrap();
+    store.writer().flush().unwrap();
+    store.reload_if_stale().ok();
+    assert!(store.flatten_outline(list_id).unwrap().is_empty());
+    store.undo_last().unwrap().expect("undone");
+    store.reload_if_stale().ok();
+    assert_eq!(store.flatten_outline(list_id).unwrap().len(), 2, "both back");
+    store.redo_last().unwrap().expect("redone");
+    store.reload_if_stale().ok();
+    assert!(store.flatten_outline(list_id).unwrap().is_empty(), "deleted again");
+    store.undo_last().unwrap().expect("undone again");
+    store.reload_if_stale().ok();
+    assert_eq!(store.flatten_outline(list_id).unwrap().len(), 2, "and back again");
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_users_outline_write_through_the_interview_path_is_undoable_and_an_agents_is_not() {
+    use crate::interview::{ACTOR_AGENT, ACTOR_USER, InterviewCommand};
+    let (store, root, list_id) = setup_store_with_list();
+    let node = create_node_in(&store, list_id, None, "First");
+    let before = store.command_log().lock().unwrap().entries().len();
+    let rename = |actor: &str, title: &str| {
+        store
+            .interview(
+                actor,
+                InterviewCommand::Outline {
+                    mutation: OutlineMutation::UpdateNodeTitle { node_id: node, title: title.into() },
+                },
+            )
+            .unwrap();
+        store.reload_if_stale().ok();
+    };
+    rename(ACTOR_AGENT, "Agent's");
+    assert_eq!(store.command_log().lock().unwrap().entries().len(), before, "an agent's change is not the user's to undo");
+    rename(ACTOR_USER, "User's");
+    assert_eq!(store.command_log().lock().unwrap().entries().len(), before + 1);
+    assert_eq!(store.undo_last().unwrap().as_deref(), Some("Renamed \"Agent's\" to \"User's\""));
+    assert_eq!(title_of(&store, node), "Agent's");
+    store.redo_last().unwrap().expect("redone");
+    assert_eq!(title_of(&store, node), "User's");
+    drop(store);
+    let _ = fs::remove_dir_all(root);
+}

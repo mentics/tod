@@ -46,6 +46,9 @@ struct StoreAccess {
     /// views learn the data changed, and a store opened per operation would
     /// itself be a commit that announces a change.
     session: Mutex<Option<Arc<Session>>>,
+    /// The store's copy of the daemon's undo and redo stacks, once the store
+    /// is open: read on the UI thread, in memory (no storage).
+    history: std::sync::OnceLock<Arc<Mutex<tod_store::fleet::command_log::CommandLog>>>,
 }
 
 impl StoreAccess {
@@ -88,6 +91,7 @@ impl StoreAccess {
         };
         let fleet = tod_agentd_client::remote::open_store(&self.root, Some(executable))
             .map_err(|error| format!("Could not reach the TOD daemon for {}. {error:#}", self.root.display()))?;
+        let _ = self.history.set(fleet.command_log());
         Ok(Session { fleet, root: self.root.clone(), daemon: Some(tod_core::runner_operator::AgentDaemon::new(&self.root)) })
     }
 
@@ -207,6 +211,18 @@ impl tod_store::fleet::writer::RemoteWriter for RefusingWriter {
         self.refuse()
     }
     fn undo_through(&self, _: uuid::Uuid) -> anyhow::Result<Vec<String>> {
+        self.refuse()
+    }
+    fn undo_entry(&self, _: uuid::Uuid) -> anyhow::Result<String> {
+        self.refuse()
+    }
+    fn redo_last(&self) -> anyhow::Result<Option<String>> {
+        self.refuse()
+    }
+    fn redo_entry(&self, _: uuid::Uuid) -> anyhow::Result<String> {
+        self.refuse()
+    }
+    fn history(&self) -> anyhow::Result<Vec<tod_store::fleet::command_log::EntrySummary>> {
         self.refuse()
     }
     fn switch_database(&self, _: &Path) -> anyhow::Result<()> {
@@ -409,6 +425,7 @@ impl Backend {
                 executable,
                 opening: Mutex::new(()),
                 session: Mutex::new(None),
+                history: Default::default(),
             }),
             runtime: Arc::new(runtime),
         })
@@ -426,12 +443,50 @@ impl Backend {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         tod_store::set_data_root(root.clone());
         Ok(Self {
-            access: Arc::new(StoreAccess { root, executable: None, opening: Mutex::new(()), session: Mutex::new(None) }),
+            access: Arc::new(StoreAccess {
+                root,
+                executable: None,
+                opening: Mutex::new(()),
+                session: Mutex::new(None),
+                history: Default::default(),
+            }),
             runtime: Arc::new(runtime),
         })
     }
 
     /// Whether this window only reads.
+    /// The user's data changes ⌘Z and ⌘⇧Z reach (`tod_store::fleet::command_log`,
+    /// kept by `tod-agentd` for every window and `tod-cli` on this data root):
+    /// the undo stack oldest first, then the redo stack. Empty until the store
+    /// is open, and in a read-only window. In memory: safe on the UI thread.
+    pub fn data_steps(&self) -> Vec<crate::shell::view::DataStep> {
+        let Some(log) = self.access.history.get() else { return Vec::new() };
+        let summaries = log.lock().map(|log| log.summaries()).unwrap_or_default();
+        summaries
+            .into_iter()
+            .map(|entry| crate::shell::view::DataStep {
+                id: entry.id.to_string(),
+                label: entry.label,
+                at: entry.created_at,
+                undone_at: entry.undone_at,
+            })
+            .collect()
+    }
+
+    /// Undo (`back`) or redo the data change `id`, through `tod-agentd`, off
+    /// the UI thread: its label. Refused, naming it, when another change
+    /// came after it.
+    pub fn data_step(&self, id: String, back: bool) -> tokio::task::JoinHandle<Result<String, String>> {
+        let access = self.access.clone();
+        self.runtime.spawn_blocking(move || {
+            refuse_write(if back { "Undo" } else { "Redo" })?;
+            let id: uuid::Uuid = id.parse().map_err(|_| format!("{id} is not a change on the undo stack."))?;
+            let (_opening, session) = access.open().map_err(|error| format!("{error}"))?;
+            let done = if back { session.fleet.undo_entry(id) } else { session.fleet.redo_entry(id) };
+            done.map_err(|error| format!("{error:#}"))
+        })
+    }
+
     pub fn is_read_only(&self) -> bool {
         self.access.executable.is_none()
     }
