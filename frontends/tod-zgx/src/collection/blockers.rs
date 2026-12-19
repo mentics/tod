@@ -115,7 +115,7 @@ pub(super) fn queue(
         let ready = item.status == READY_FOR_YOU && !resolved.contains(item.id.as_ref());
         // "Needs a decision" with no question: a plan step handed back to the
         // user (`tod_core::attention`). It waits on them all the same.
-        let handoff = !asks && item.status == NEEDS_DECISION && !mine.iter().any(|d| d.trying);
+        let handoff = item.status == NEEDS_DECISION && mine.is_empty();
         if !asks && !ready && !handoff {
             if mine.iter().any(|d| d.trying) {
                 out.trying.push(item);

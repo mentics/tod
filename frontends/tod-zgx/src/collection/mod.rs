@@ -4300,11 +4300,11 @@ impl Panels {
     }
 
     /// Select `id` in the active pane, as Enter on its row would.
-    pub fn open_item(&self, id: &str) {
-        let Some(collection) = self.active() else { return };
+    pub fn open_item(&self, id: &str) -> bool {
+        let Some(collection) = self.active() else { return false };
         if self.has_collection(id) && !collection.items().iter().any(|item| item.id.as_ref() == id) {
             collection.open_collection(id, false);
-            return;
+            return true;
         }
         if let Some(item) = collection
             .items()
@@ -4321,8 +4321,11 @@ impl Panels {
                 collection.move_row(&rows, index, index, false);
             }
             self.saved.select(collection.slot, &item.id);
+            self.focus();
+            return true;
         }
         self.focus();
+        false
     }
 
     /// Open the saved collection `id` in the active collection panel, with its

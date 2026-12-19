@@ -49,7 +49,6 @@ pub enum Panel {
     Collection(String),
     Inspector,
     Conversation,
-    Tasks,
     Lifecycle,
     Workflows,
     Activity,
@@ -66,7 +65,7 @@ impl Panel {
     /// The keys that work in this panel (F1), as (keys, what they do).
     pub fn keys(&self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Panel::Collection(_) | Panel::Tasks => &[
+            Panel::Collection(_) => &[
                 ("↑ ↓", "Browse"),
                 ("← →", "Parent or collapse, expand"),
                 ("⇧↑ ⇧↓", "Mark a range"),
@@ -103,7 +102,6 @@ impl Panel {
             Panel::Collection(_) => "Collection",
             Panel::Inspector => "Inspector",
             Panel::Conversation => "Conversation",
-            Panel::Tasks => "Tasks",
             Panel::Lifecycle => "Lifecycle",
             Panel::Workflows => "Workflows",
             Panel::Activity => "Activity",
@@ -119,7 +117,6 @@ impl Panel {
             Panel::Collection(_) => "list",
             Panel::Inspector => "info-square",
             Panel::Conversation => "chat-round-line",
-            Panel::Tasks => "checklist",
             Panel::Lifecycle => "git-branch",
             Panel::Workflows => "widget",
             Panel::Activity => "clock-circle",
@@ -160,6 +157,7 @@ pub enum Node {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Layout {
     root: Node,
+    #[serde(deserialize_with = "lenient_panels")]
     panels: BTreeMap<SlotId, Option<Panel>>,
     focus: SlotId,
     next: SlotId,
@@ -185,6 +183,29 @@ pub struct Layout {
     /// The last focused slot that was not a Keys slot, whose keys it lists.
     #[serde(skip)]
     last_content: SlotId,
+}
+
+/// A saved slot's panel: one this build knows, or a name it no longer has (the
+/// legacy `Tasks` panel), which loads as an empty slot rather than failing the view.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedPanel {
+    Known(Panel),
+    Retired(String),
+}
+
+fn lenient_panels<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<SlotId, Option<Panel>>, D::Error> {
+    let saved = BTreeMap::<SlotId, Option<SavedPanel>>::deserialize(d)?;
+    Ok(saved
+        .into_iter()
+        .map(|(slot, panel)| {
+            let panel = match panel {
+                Some(SavedPanel::Known(panel)) => Some(panel),
+                Some(SavedPanel::Retired(_)) | None => None,
+            };
+            (slot, panel)
+        })
+        .collect())
 }
 
 /// A floating inspector (REQ-FOLLOW-01, "when no inspector shows the item").
@@ -1460,6 +1481,17 @@ mod tests {
         assert_eq!(layout.follow(1), Follow::Slot(0));
         layout.set_panel(0, Some(Panel::Conversation));
         assert_eq!(layout.follow(1), Follow::Any, "a conversation cannot be followed");
+    }
+
+    #[test]
+    fn a_saved_tasks_panel_loads_as_an_empty_slot() {
+        let layout = Layout::starter("c");
+        let mut value = serde_json::to_value(&layout).unwrap();
+        let panels = value["panels"].as_object_mut().unwrap();
+        let slot = panels.keys().next().unwrap().clone();
+        panels.insert(slot.clone(), serde_json::json!("Tasks"));
+        let loaded: Layout = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.panel(slot.parse().unwrap()), None);
     }
 
     #[test]

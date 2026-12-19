@@ -66,7 +66,6 @@ const RESULTS_HEIGHT: f32 = 300.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Surface {
-    Workspace,
     Collections,
     WorkflowRun,
     #[cfg(feature = "live")]
@@ -113,9 +112,7 @@ struct App {
     open: Signal<bool>,
     draft: Signal<String>,
     scroll: Signal<f32>,
-    task_scroll: Signal<f32>,
     error: Signal<String>,
-    list: Rc<RefCell<Option<NodeHandle>>>,
     input: Rc<RefCell<Option<NodeHandle>>>,
     usage_path: Option<PathBuf>,
     /// The command use counts already written to `tod.db`: only what this
@@ -239,17 +236,6 @@ impl App {
         Some(palette)
     }
 
-    fn focus_list(&self) {
-        if let Some(list) = self.list.borrow().as_ref() {
-            if !list.focus() {
-                let later = list.clone();
-                list.after_layout(move || {
-                    later.focus();
-                });
-            }
-        }
-    }
-
     fn show_collections(&self) {
         if let Some(panels) = &self.collections {
             self.surface.set(Surface::Collections);
@@ -333,7 +319,6 @@ impl App {
             .unwrap_or_else(|| COLLECTIONS.to_string());
         let first_collection: Rc<str> = first_collection.into();
         let panel_for = Rc::new(move |surface: Surface| match surface {
-            Surface::Workspace => Some(shell::layout::Panel::Tasks),
             Surface::Collections if has_collection => Some(shell::layout::Panel::Collection(first_collection.to_string())),
             _ => None,
         });
@@ -364,7 +349,6 @@ impl App {
             }
             last.replace(focused.clone());
             let wanted = match focused {
-                Some(shell::layout::Panel::Tasks) => Surface::Workspace,
                 Some(shell::layout::Panel::Collection(_)) if has_collection => Surface::Collections,
                 _ => return,
             };
@@ -473,24 +457,16 @@ impl App {
         });
     }
 
-    fn show_workspace(&self) {
-        self.surface.set(Surface::Workspace);
-        self.focus_list();
-    }
-
     /// Load the Lifecycle settings page for the task in focus.
     fn load_lifecycle(&self) {
         if self.lifecycle.busy.get() {
             return;
         }
         #[cfg(feature = "live")]
-        let outlined = if self.surface.get() == Surface::Collections {
-            self.outline
-                .as_ref()
-                .and_then(|outline| outline.palette_context()?.focused)
-        } else {
-            None
-        };
+        let outlined = self
+            .outline
+            .as_ref()
+            .and_then(|outline| outline.palette_context()?.focused);
         #[cfg(not(feature = "live"))]
         let outlined: Option<String> = None;
         #[cfg(feature = "live")]
@@ -498,7 +474,7 @@ impl App {
         #[cfg(not(feature = "live"))]
         let live = false;
         let snapshot = self.workspace.with(|workspace| {
-            let id = outlined.as_deref().unwrap_or(&workspace.detail);
+            let id = outlined.as_deref().unwrap_or_default();
             workspace
                 .record(id)
                 .filter(|record| {
@@ -1010,25 +986,20 @@ impl App {
             });
             return;
         }
-        let navigation = matches!(effect, Effect::Open(_));
-        let opens_workspace = navigation
-            || matches!(
-                &effect,
-                Effect::Run {
-                    command: "shortcuts",
-                    ..
-                }
-            );
+        let opened = match &effect {
+            Effect::Open(id) => Some(id.clone()),
+            _ => None,
+        };
         let mut workspace = self.workspace.get();
         match workspace.apply(effect) {
             Ok(()) => {
-                if !navigation {
+                if opened.is_none() {
                     self.save_frequency(&mut workspace);
                 }
                 self.workspace.set(workspace);
                 self.open.set(false);
-                if opens_workspace {
-                    self.show_workspace();
+                if let Some(id) = opened {
+                    self.show_item(&id);
                 }
             }
             Err(error) => {
@@ -1234,47 +1205,6 @@ impl App {
         self.commit(palette, index);
     }
 
-    fn workspace_key(&self, event: &mut EventContext) {
-        if self.open.get() || event.phase == EventPhase::Bubble {
-            return;
-        }
-        let InputEvent::KeyDown {
-            key,
-            modifiers,
-            repeat,
-        } = &event.event
-        else {
-            return;
-        };
-        match key {
-            Key::ArrowUp | Key::ArrowDown => {
-                self.workspace.update(|workspace| {
-                    workspace.move_cursor(*key == Key::ArrowDown, modifiers.alt)
-                });
-            }
-            Key::Space if !repeat => {
-                self.workspace.update(|workspace| {
-                    let id = workspace.cursor.clone();
-                    if workspace
-                        .visible_tasks()
-                        .iter()
-                        .any(|row| row.item.id == id)
-                    {
-                        workspace.toggle_mark(&id);
-                    }
-                });
-            }
-            Key::Enter if modifiers.shift && !repeat => self.open(None, true),
-            Key::Enter if !repeat => {
-                let id = self.workspace.with(|workspace| workspace.cursor.clone());
-                self.open_item(id);
-            }
-            _ => return,
-        }
-        event.prevent_default();
-        event.stop_propagation();
-    }
-
     /// The conversation's pin moved it to `id`. An item with no record has no
     /// conversation to show; the one open stays.
     fn follow_chat(&self, id: &str) {
@@ -1388,8 +1318,19 @@ impl App {
                 let mut workspace = self.workspace.get();
                 workspace.message = error;
                 self.workspace.set(workspace);
-                self.show_workspace();
             }
+        }
+    }
+
+    /// Select `id` in the open collection panel, or say it is not there.
+    fn show_item(&self, id: &str) {
+        let Some(panels) = &self.collections else {
+            self.error.set("This window has no collection panels.".into());
+            return;
+        };
+        self.surface.set(Surface::Collections);
+        if !panels.open_item(id) {
+            self.error.set("That item is not in the open collection.".into());
         }
     }
 
@@ -1399,11 +1340,16 @@ impl App {
             return;
         }
         let mut workspace = self.workspace.get();
-        if let Err(error) = workspace.apply(Effect::Open(id)) {
-            workspace.message = error;
+        match workspace.apply(Effect::Open(id.clone())) {
+            Ok(()) => {
+                self.workspace.set(workspace);
+                self.show_item(&id);
+            }
+            Err(error) => {
+                workspace.message = error;
+                self.workspace.set(workspace);
+            }
         }
-        self.workspace.set(workspace);
-        self.show_workspace();
     }
 }
 
@@ -1742,179 +1688,6 @@ fn palette_view(app: &App) -> View {
         )
 }
 
-fn task_list(app: &App) -> View {
-    let mount = app.list.clone();
-    let keys = app.clone();
-    let rows = app.workspace.clone();
-    let selection = app.workspace.clone();
-    let row_app = app.clone();
-    column()
-        .id("task-list")
-        .accessible_label("Task rows")
-        .focusable(true)
-        .grow()
-        .gap(2.)
-        .active_descendant(move || {
-            Some(format!(
-                "task-{}",
-                selection.with(|workspace| workspace.cursor.clone())
-            ))
-        })
-        .on_mount(move |node| {
-            mount.replace(Some(node));
-        })
-        .on_event(move |event| keys.workspace_key(event))
-        .child(
-            scroll(app.task_scroll.clone())
-                .grow()
-                .min_h(0.)
-                .child(switch(
-                    move || rows.get(),
-                    move |workspace, _| {
-                        let mut list = column().gap(3.).w_full();
-                        let mut last_group = None;
-                        let records = workspace.visible_tasks();
-                        if records.is_empty() {
-                            return list.child(text("No tasks in this collection.").p(7.));
-                        }
-                        for record in records {
-                            let id = record.item.id;
-                            if !workspace.is_live() && last_group != record.item.scope {
-                                if let Some(group) = &record.item.scope {
-                                    list = list.child(
-                                        text(group.clone())
-                                            .p(5.)
-                                            .text_size(12.)
-                                            .text_color(MUTED),
-                                    );
-                                }
-                                last_group = record.item.scope;
-                            }
-                            let mark_id = id.clone();
-                            let open_id = id.clone();
-                            let explicit_id = id.clone();
-                            let open = row_app.clone();
-                            let mark = row_app.clone();
-                            let actions = row_app.clone();
-                            let active = workspace.cursor == id;
-                            let mut row = row()
-                                .id(format!("task-{id}"))
-                                .h(34.)
-                                .gap(6.)
-                                .px(3.)
-                                .w_full()
-                                .items_center()
-                                .rounded(5.)
-                                .bg(if active { ACCENT } else { PANEL })
-                                .on_event(move |event| {
-                                    if event.phase != EventPhase::Bubble
-                                        && matches!(
-                                            event.event,
-                                            InputEvent::PointerDown {
-                                                button: PointerButton::Secondary,
-                                                ..
-                                            }
-                                        )
-                                    {
-                                        actions.open(Some(&explicit_id), true);
-                                        event.prevent_default();
-                                        event.stop_propagation();
-                                    }
-                                })
-                                .child(
-                                    control(if workspace.selected.contains(&id) {
-                                        "☑"
-                                    } else {
-                                        "☐"
-                                    })
-                                    .id(format!("mark-{id}"))
-                                    .accessible_label(format!("Mark {}", record.item.title))
-                                    .on_click(move || {
-                                        mark.workspace
-                                            .update(|workspace| workspace.toggle_mark(&mark_id));
-                                        mark.focus_list();
-                                    }),
-                                )
-                                .child(
-                                    button()
-                                        .grow()
-                                        .id(format!("open-{id}"))
-                                        .h(30.)
-                                        .child(text(record.item.title))
-                                        .on_click(move || open.open_item(open_id.clone())),
-                                )
-                                .child(text(record.status).text_size(12.).text_color(MUTED));
-                            if active && workspace.is_live() {
-                                row = row.on_mount(|node| {
-                                    let later = node.clone();
-                                    node.after_layout(move || {
-                                        later.scroll_into_view(
-                                            zgx::compose::ScrollIntoView::default(),
-                                        );
-                                    });
-                                });
-                            }
-                            list = list.child(row);
-                        }
-                        list
-                    },
-                )),
-        )
-}
-
-fn workspace_view(app: &App) -> View {
-    let chips = app.workspace.clone();
-    let chip_app = app.clone();
-    let detail = app.workspace.clone();
-    let detail_app = app.clone();
-    column().id("task-workspace").w_full().h_full().gap(14.)
-        .child(switch(move || chips.get(), move |workspace, _| {
-            let chips = row().gap(6.);
-            if workspace.is_live() {
-                let app = chip_app.clone();
-                return chips.child(
-                    control("All tasks")
-                        .id("all-live-tasks")
-                        .bg(if workspace.collection.is_empty() { ACCENT } else { PANEL })
-                        .on_click(move || {
-                            app.workspace.update(Workspace::show_all_tasks);
-                            app.focus_list();
-                        }),
-                );
-            }
-            chips.children(workspace.collections().map(|record| {
-                let id = record.item.id.clone();
-                let app = chip_app.clone();
-                control(record.item.title.clone()).bg(if workspace.collection == id { ACCENT } else { PANEL })
-                    .on_click(move || app.open_item(id.clone()))
-            }))
-        }))
-        .child(row().gap(18.).grow().min_h(0.)
-            .child(task_list(app))
-            .child(switch(move || detail.get(), move |workspace, _| {
-                let (title, body) = if workspace.detail == "shortcuts" {
-                    ("Keyboard shortcuts".into(), "⌘/Ctrl+K searches across tod. Arrow keys move by row. Option/Alt+↑/↓ moves by section. Enter opens or runs. Shift+Enter opens actions. Esc goes back.".into())
-                } else {
-                    workspace.record(&workspace.detail).map_or((String::new(), String::new()), |record| {
-                        (record.item.title.clone(), record.description.clone())
-                    })
-                };
-                let mut detail = column().w(290.).p(14.).gap(8.).rounded(7.).bg(PANEL)
-                    .child(text(title).text_size(20.).text_wrap(true))
-                    .child(text(body).text_wrap(true).text_color(MUTED));
-                if let Some(record) = workspace.record(&workspace.detail)
-                    && matches!(record.item.kind, tod_palette::Kind::Task | tod_palette::Kind::Node | tod_palette::Kind::ProductDefinition)
-                {
-                    let id = record.item.id.clone();
-                    let app = detail_app.clone();
-                    detail = detail.child(control("Chat with an agent about this")
-                        .id("chat-about-this")
-                        .on_click(move || app.open_chat(&id)));
-                }
-                detail
-            })))
-}
-
 /// Pages that cover the slots (below the title bar) while their surface shows.
 fn pages_layer(pages: View, surface: Signal<Surface>) -> View {
     column()
@@ -1962,37 +1735,6 @@ fn surface_style(active: &Signal<Surface>, surface: Surface) -> Styles {
     }
 }
 
-fn surface_tabs(app: &App) -> View {
-    let tasks = app.clone();
-    let collections = app.clone();
-    let active_tasks = app.surface.clone();
-    let active_collections = app.surface.clone();
-    row()
-        .gap(5.)
-        .child(
-            control("Tasks")
-                .id("show-tasks")
-                .reactive_style(move || {
-                    Styles::new().bg(if active_tasks.get() == Surface::Workspace {
-                        ACCENT
-                    } else {
-                        PANEL
-                    })
-                })
-                .on_click(move || tasks.show_workspace()),
-        )
-        .child(
-            control("Collection panels")
-                .id("show-collections")
-                .reactive_style(move || {
-                    let active = active_collections.get();
-                    let selected = active == Surface::Collections;
-                    Styles::new().bg(if selected { ACCENT } else { PANEL })
-                })
-                .on_click(move || collections.show_collections()),
-        )
-}
-
 fn mount(
     cx: &mut WindowContext,
     chat: chat::Slot,
@@ -2032,7 +1774,7 @@ fn mount(
         workflow_busy: cx.ui.signal(false),
         #[cfg(feature = "live")]
         outline,
-        surface: cx.ui.signal(Surface::Workspace),
+        surface: cx.ui.signal(Surface::Collections),
         effects: Default::default(),
         shell: Default::default(),
         quiet_chat: Default::default(),
@@ -2043,9 +1785,7 @@ fn mount(
         open: cx.ui.signal(false),
         draft: cx.ui.signal(String::new()),
         scroll: cx.ui.signal(0.),
-        task_scroll: cx.ui.signal(0.),
         error: cx.ui.signal(String::new()),
-        list: Default::default(),
         input: Default::default(),
         usage_path,
         #[cfg(feature = "live")]
@@ -2074,11 +1814,6 @@ fn mount(
     let mut hosted: Vec<shell::view::Hosted> = Vec::new();
     // Full-window pages that cover the slots while their surface is shown.
     let mut pages = overlay().w_full().grow().min_h(0.);
-    hosted.push(shell::view::Hosted {
-        panel: shell::layout::Panel::Tasks,
-        title: "Tasks".into(),
-        body: shell::view::Body::Once(workspace_view(&app)),
-    });
     let workflow_run = page_surface(&app, Surface::WorkflowRun, app.workflow_runs.view(&app));
     pages = pages.child(workflow_run);
     #[cfg(feature = "live")]
@@ -2088,7 +1823,7 @@ fn mount(
         let assets = app.workflow_assets.view(
             move |action| actions.workflow_assets_command(action),
             move || {
-                back.surface.set(Surface::Workspace);
+                back.surface.set(Surface::Collections);
             },
         );
         pages = pages.child(page_surface(&app, Surface::WorkflowActions, assets));
@@ -3452,7 +3187,7 @@ fn smoke_starter() -> shell::layout::Layout {
 fn live_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
     let item = app.workspace.with(|workspace| {
         workspace
-            .visible_tasks()
+            .tasks()
             .into_iter()
             .next()
             .expect("seed a live fixture")
@@ -3468,10 +3203,7 @@ fn live_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
         Effect::Open(item.id.clone())
     );
     press(ui, Key::Enter, Modifiers::default());
-    assert_eq!(
-        app.workspace.with(|workspace| workspace.detail.clone()),
-        item.id
-    );
+    assert!(app.surface.get() == Surface::Collections, "opening a task shows the collections");
     #[cfg(feature = "live")]
     {
         // The data-root Settings controls and a shortcut given from the palette:
