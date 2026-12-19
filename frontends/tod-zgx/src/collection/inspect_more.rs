@@ -945,8 +945,26 @@ pub(super) fn obligations_section(_slot: Slot, saved: &Rc<SavedCollection>, item
 }
 
 /// The item's own changes over time, newest first.
+/// The id of the Activity collection the inspector's Activity section opens
+/// (shipped in `defaults/collections.json`; the user's to change or delete).
+pub(super) const ACTIVITY_COLLECTION: &str = "activity";
+
+/// The chips of the Activity collection narrowed to one item: its own query,
+/// and `Text contains <id>` (an Edit's and an Event's id holds its item's).
+/// None of it is made up here: a data root without the collection is told so.
+pub(super) fn activity_chips(configs: &tod_core::collection::model::Configs, item: &str) -> Result<Vec<tod_core::collection::model::Chip>, String> {
+    use tod_core::collection::model::{Chip, Field, Operator};
+    let activity = configs.get(ACTIVITY_COLLECTION).ok_or_else(|| {
+        format!("This data root has no Activity collection (id {ACTIVITY_COLLECTION}), so there is nothing to show this item's activity in.")
+    })?;
+    let mut chips = activity.chips.clone();
+    chips.push(Chip::Filter { field: Field::Text, operator: Operator::Contains, value: item.to_string() });
+    Ok(chips)
+}
+
 pub(super) fn activity_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     let (view, extras) = (saved.clone(), saved.extras.clone());
+    let opener = saved.clone();
     let mut key = stamp(saved);
     switch(
         move || key(),
@@ -956,7 +974,19 @@ pub(super) fn activity_section(slot: Slot, saved: &Rc<SavedCollection>, item: It
             if facts.activity.is_empty() {
                 return body;
             }
-            body = body.child(label("Activity"));
+            let open = opener.clone();
+            let id = item.id.to_string();
+            body = body.child(
+                row()
+                    .w_full()
+                    .gap(8.)
+                    .items_center()
+                    .child(label("Activity"))
+                    .child(
+                        link_button(slot.id("activity-open"), "Show all", "Show this item's activity in the Activity collection (A)".into())
+                            .on_click(move || open.open_activity(slot, &id)),
+                    ),
+            );
             let now = now_ms();
             for (n, (at, what, failed)) in facts.activity.into_iter().enumerate() {
                 body = body.child(

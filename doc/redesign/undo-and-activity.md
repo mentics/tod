@@ -47,7 +47,9 @@ What fits and what does not:
 | The user's undo stack (`CommandLog`) | No: 50 entries, in the daemon's memory, lost on restart. It does not meet "the stack survives a restart" |
 | ZGX layout, view and collection edits (the shell's own undo) | No: in-memory in the window, not in the data root. Needs persisting before any list can show it |
 
-**Open** — A direct edit cannot be reversed from Activity, nor can undo-to-here ("choose the third and return to that point") be offered, because that needs one persisted, ordered stack of undoable actions that includes layout, views and settings. Until that exists the Edit and Event rows are the record, and a conversation's changes are the reversible part. Also open: a row-level **Reverse** that forces past a conflict, and the inspector's Activity section linking to this collection filtered to the item (needs a shell command that opens a collection with one extra criterion in the next slot).
+**Open** — A direct edit cannot be reversed from Activity, nor can undo-to-here ("choose the third and return to that point") be offered, because that needs one persisted, ordered stack of undoable actions that includes layout, views and settings. Until that exists the Edit and Event rows are the record, and a conversation's changes are the reversible part. Also open: a row-level **Reverse** that forces past a conflict.
+
+**Decided, for now:** the inspector's Activity section links to this collection filtered to the item. **Show all** (or **A** in the inspector) opens the data root's **Activity** collection (id `activity`) with one more criterion, `Text contains <the item's id>` (an Edit's and an Event's id holds its item's), as an `<unsaved>` collection in the next slot, the way Create from selection opens a list. A data root without that collection says so and opens nothing. Revisit if this proves awkward.
 
 **Acceptance** — Make five changes, choose the third in Activity, and return to that point in one step. Redo to the latest.
 

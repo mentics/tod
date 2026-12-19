@@ -6,7 +6,11 @@
 //! chips).
 //!
 //! What a new data root starts with is shipped configuration, written once by
-//! `Op::Seed`; after that the rows are the user's to change or delete.
+//! `Op::Seed`; after that the rows are the user's to change or delete. A
+//! default shipped later reaches an older data root once, through
+//! `Op::ApplyDefaults`: each set of such defaults has a version, the data root
+//! records the latest it received (`saved_defaults_state`), and every step is
+//! conditional, so nothing the user changed or deleted is put back.
 //!
 //! Machine-local, not synced, not journaled: they arrange this machine's
 //! windows and name no node.
@@ -33,6 +37,11 @@ pub const CREATE_TABLES: &str = "
         id          INTEGER PRIMARY KEY CHECK (id = 1),
         current     TEXT,
         seeded_at   INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS saved_defaults_state (
+        id          INTEGER PRIMARY KEY CHECK (id = 1),
+        version     INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
     );
 ";
 
@@ -66,7 +75,21 @@ pub struct Views {
 pub enum Op {
     /// Write the shipped (or imported) configuration, once: refused when the
     /// data root already has it, so nothing the user changed is put back.
-    Seed { collections: Vec<Collection>, views: Vec<View>, current: Option<String>, at: i64 },
+    /// `defaults_version` is the version of the shipped defaults the
+    /// configuration already holds, so none of them is offered again.
+    Seed {
+        collections: Vec<Collection>,
+        views: Vec<View>,
+        current: Option<String>,
+        #[serde(default)]
+        defaults_version: i64,
+        at: i64,
+    },
+    /// Bring a data root the shipped defaults of `version`, once: nothing is
+    /// done when it already received that version (or a later one). Each step
+    /// is applied only where the user left things as they were shipped, and
+    /// the answer lists what was applied and what was left, and why.
+    ApplyDefaults { version: i64, steps: Vec<DefaultStep>, at: i64 },
     /// Add a collection, or change the one with its id.
     PutCollection { collection: Collection, at: i64 },
     /// Delete a collection; refused while the Shepherd takes tasks from it.
@@ -81,6 +104,84 @@ pub enum Op {
     RenameView { from: String, to: String },
     /// The view a window opens with.
     SetCurrent { name: String },
+}
+
+/// One change a set of shipped defaults makes to an older data root.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultStep {
+    /// Add a collection the data root lacks. Left when one with its id or its
+    /// name is already there.
+    AddCollection(Collection),
+    /// Change a collection's chips from `from` to `to`, only while they are
+    /// still exactly `from` (as shipped): a collection the user changed or
+    /// deleted is left as it is.
+    ReplaceChips { id: String, from: serde_json::Value, to: serde_json::Value },
+}
+
+/// The version of the shipped defaults the data root has received; 0 when none.
+pub fn defaults_version(conn: &Connection) -> Result<i64> {
+    let has_state = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'saved_defaults_state'",
+        [],
+        |row| row.get::<_, i64>(0),
+    )? > 0;
+    if !has_state {
+        return Ok(0);
+    }
+    Ok(conn
+        .query_row("SELECT version FROM saved_defaults_state WHERE id = 1", [], |row| row.get(0))
+        .optional()?
+        .unwrap_or(0))
+}
+
+fn record_defaults_version(conn: &Connection, version: i64, at: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO saved_defaults_state (id, version, updated_at) VALUES (1, ?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET version = MAX(version, ?1), updated_at = ?2",
+        params![version, at],
+    )?;
+    Ok(())
+}
+
+/// Apply one step, saying what happened.
+fn apply_default_step(conn: &Connection, step: &DefaultStep, at: i64) -> Result<serde_json::Value> {
+    use serde_json::json;
+    match step {
+        DefaultStep::AddCollection(collection) => {
+            let present: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM saved_collections WHERE id = ?1 OR name = ?2 COLLATE NOCASE LIMIT 1",
+                    params![collection.id, collection.name],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(id) = present {
+                return Ok(json!({ "step": "add_collection", "id": collection.id, "applied": false,
+                    "why": format!("the data root already has collection {id} by that id or name") }));
+            }
+            apply(conn, &Op::PutCollection { collection: collection.clone(), at })?;
+            Ok(json!({ "step": "add_collection", "id": collection.id, "applied": true }))
+        }
+        DefaultStep::ReplaceChips { id, from, to } => {
+            let Some(stored) = collection(conn, id)? else {
+                return Ok(json!({ "step": "replace_chips", "id": id, "applied": false,
+                    "why": "the data root has no such collection" }));
+            };
+            if &stored.chips == to {
+                return Ok(json!({ "step": "replace_chips", "id": id, "applied": false, "why": "it already has them" }));
+            }
+            if &stored.chips != from {
+                return Ok(json!({ "step": "replace_chips", "id": id, "applied": false,
+                    "why": "it was changed since it was shipped" }));
+            }
+            conn.execute(
+                "UPDATE saved_collections SET chips = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, to.to_string(), at],
+            )?;
+            Ok(json!({ "step": "replace_chips", "id": id, "applied": true }))
+        }
+    }
 }
 
 fn has_tables(conn: &Connection) -> Result<bool> {
@@ -176,10 +277,11 @@ fn exists(conn: &Connection, name: &str) -> Result<bool> {
 
 pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
     match op {
-        Op::Seed { collections, views, current, at } => {
+        Op::Seed { collections, views, current, defaults_version, at } => {
             if self::views(conn)?.seeded {
                 bail!("this data root already has its views and collections");
             }
+            record_defaults_version(conn, *defaults_version, *at)?;
             for (position, collection) in collections.iter().enumerate() {
                 conn.execute(
                     "INSERT INTO saved_collections (id, name, chips, position, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -188,6 +290,17 @@ pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
                 )?;
             }
             put_views(conn, views, current.as_deref(), *at)?;
+        }
+        Op::ApplyDefaults { version, steps, at } => {
+            if defaults_version(conn)? >= *version {
+                return Ok(serde_json::json!({ "ok": true, "version": version, "steps": [] }));
+            }
+            let mut done = Vec::new();
+            for step in steps {
+                done.push(apply_default_step(conn, step, *at)?);
+            }
+            record_defaults_version(conn, *version, *at)?;
+            return Ok(serde_json::json!({ "ok": true, "version": version, "steps": done }));
         }
         Op::PutCollection { collection, at } => {
             if collection.id.trim().is_empty() || collection.name.trim().is_empty() {
@@ -294,9 +407,11 @@ mod tests {
             collections: vec![collection.clone()],
             views: vec![view("Default"), view("Shepherding")],
             current: Some("Default".into()),
+            defaults_version: 3,
             at: 1,
         };
         apply(&conn, &seed).unwrap();
+        assert_eq!(defaults_version(&conn).unwrap(), 3, "a new root holds the defaults it was seeded with");
         apply(&conn, &Op::PutView { name: "Mine".into(), layout: view("Mine").layout, at: 2 }).unwrap();
         apply(&conn, &Op::SetCurrent { name: "Mine".into() }).unwrap();
         for gone in ["Default", "Shepherding"] {
@@ -307,6 +422,48 @@ mod tests {
         assert_eq!(read.views, vec![view("Mine")]);
         assert_eq!(read.current.as_deref(), Some("Mine"));
         assert_eq!(collections(&conn).unwrap(), vec![collection]);
+    }
+
+    #[test]
+    fn shipped_defaults_reach_an_older_root_once_and_never_undo_the_users_changes() {
+        use serde_json::json;
+        let conn = db();
+        let shipped = json!([{ "Group": "Status" }]);
+        let ordered = json!([{ "Group": "Status" }, { "GroupOrder": ["Done"] }]);
+        let put = |id: &str, name: &str, chips: serde_json::Value| {
+            apply(&conn, &Op::PutCollection { collection: Collection { id: id.into(), name: name.into(), chips }, at: 1 })
+                .unwrap();
+        };
+        put("tasks", "Tasks", shipped.clone());
+        put("mine", "Mine", json!([{ "Group": "Kind" }]));
+        put("mine-too", "Lessons", json!([]));
+        assert_eq!(defaults_version(&conn).unwrap(), 0);
+        let activity = Collection { id: "activity".into(), name: "Activity".into(), chips: json!([]) };
+        let steps = vec![
+            DefaultStep::AddCollection(activity.clone()),
+            DefaultStep::ReplaceChips { id: "tasks".into(), from: shipped.clone(), to: ordered.clone() },
+            DefaultStep::ReplaceChips { id: "mine".into(), from: shipped.clone(), to: ordered.clone() },
+            DefaultStep::ReplaceChips { id: "gone".into(), from: shipped.clone(), to: ordered.clone() },
+            // A collection named as the user's own is never added beside it.
+            DefaultStep::AddCollection(Collection { id: "lessons".into(), name: "lessons".into(), chips: json!([]) }),
+        ];
+        let op = Op::ApplyDefaults { version: 1, steps, at: 2 };
+        let answer = apply(&conn, &op).unwrap();
+        let applied: Vec<bool> = answer["steps"].as_array().unwrap().iter().map(|s| s["applied"].as_bool().unwrap()).collect();
+        assert_eq!(applied, [true, true, false, false, false], "{answer}");
+        assert_eq!(collection(&conn, "activity").unwrap(), Some(activity));
+        assert_eq!(collection(&conn, "tasks").unwrap().unwrap().chips, ordered);
+        assert_eq!(collection(&conn, "mine").unwrap().unwrap().chips, json!([{ "Group": "Kind" }]), "changed by the user");
+        assert!(collection(&conn, "lessons").unwrap().is_none());
+        assert_eq!(defaults_version(&conn).unwrap(), 1);
+
+        // Received once: what the user deletes or changes afterwards stays so.
+        apply(&conn, &Op::DeleteCollection { id: "activity".into() }).unwrap();
+        put("tasks", "Tasks", shipped.clone());
+        let again = apply(&conn, &op).unwrap();
+        assert_eq!(again["steps"], json!([]));
+        assert!(collection(&conn, "activity").unwrap().is_none(), "a default the user deleted stays deleted");
+        assert_eq!(collection(&conn, "tasks").unwrap().unwrap().chips, shipped);
     }
 
     #[test]

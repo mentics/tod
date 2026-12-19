@@ -448,6 +448,24 @@ impl Backend {
         })?)
     }
 
+    /// The version of the shipped defaults the data root has received
+    /// (`tod_store::saved_views::defaults_version`).
+    pub fn saved_defaults_version(&self) -> Result<i64, Box<dyn std::error::Error>> {
+        let _entered = self.runtime.enter();
+        let (_opening, session) = self.access.open()?;
+        Ok(session.fleet.read(tod_store::saved_views::defaults_version)?)
+    }
+
+    /// Write one change and return the store's answer, now. For the shipped
+    /// defaults an older data root receives before the window opens.
+    pub fn write_saved_answer(&self, op: tod_store::saved_views::Op) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let _entered = self.runtime.enter();
+        let (_opening, session) = self.access.open()?;
+        Ok(session
+            .fleet
+            .interview(tod_store::interview::ACTOR_USER, tod_store::interview::InterviewCommand::SavedViews(op))?)
+    }
+
     /// The saved views and collections again, off the UI thread (after
     /// another process may have changed them).
     pub fn reload_saved(
@@ -489,6 +507,7 @@ impl Backend {
                     tod_store::saved_views::Op::PutCollection { collection, .. } => format!("the collection {}", collection.name),
                     tod_store::saved_views::Op::DeleteCollection { id } => format!("the deletion of collection {id}"),
                     tod_store::saved_views::Op::Seed { .. } => "the shipped views".to_string(),
+                    tod_store::saved_views::Op::ApplyDefaults { version, .. } => format!("the shipped defaults (version {version})"),
                 };
                 let written = access.shared().map_err(|error| error.to_string()).and_then(|session| {
                     session

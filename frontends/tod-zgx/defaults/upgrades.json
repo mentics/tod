@@ -1,0 +1,13 @@
+{
+  "upgrades": [
+    {
+      "version": 1,
+      "note": "The Activity collection, and the order of the status groups in Tasks and Needs my decision.",
+      "steps": [
+        { "add_collection": "activity" },
+        { "add_chip": { "collection": "tasks", "chip": "GroupOrder" } },
+        { "add_chip": { "collection": "needs-my-decision", "chip": "GroupOrder" } }
+      ]
+    }
+  ]
+}

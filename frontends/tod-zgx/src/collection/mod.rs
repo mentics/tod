@@ -194,6 +194,31 @@ pub(super) struct Refresh {
 const REFRESH_FAILED: &str = "Could not refresh from the data. ";
 
 impl SavedCollection {
+    /// Show `item`'s activity: the Activity collection narrowed to it, as an
+    /// `<unsaved>` collection in another slot. Why it could not is shown in
+    /// the inspector.
+    fn open_activity(&self, slot: Slot, item: &str) {
+        let chips = match self.configs.with(|configs| inspect_more::activity_chips(configs, item)) {
+            Ok(chips) => chips,
+            Err(error) => {
+                self.extras.error.set(error);
+                return;
+            }
+        };
+        let open = self.open_beside.borrow().clone();
+        match open {
+            Some(open) if open(slot.0, chips) => {
+                self.extras.error.set(String::new());
+            }
+            Some(_) => {
+                self.extras.error.set("Could not open the item's activity in another slot.".into());
+            }
+            None => {
+                self.extras.error.set("This window cannot open another slot for the item's activity.".into());
+            }
+        }
+    }
+
     /// The id of the collection `slot` shows: its panel's, else (no layout
     /// yet) the first saved one.
     fn config_id_of(&self, slot: Slot) -> String {
@@ -4319,6 +4344,12 @@ impl Panels {
                     event.prevent_default();
                     return;
                 }
+                // A: this item's activity, in the Activity collection beside.
+                if value.eq_ignore_ascii_case("a") && item.parse::<uuid::Uuid>().is_ok() {
+                    key_saved.open_activity(slot, &item);
+                    event.prevent_default();
+                    return;
+                }
                 let all = key_saved.decisions.get();
                 let Some(open) = decision::for_item(&all, &item).into_iter().find(|d| d.answer.is_none()) else {
                     return;
@@ -4495,6 +4526,49 @@ impl Panels {
             ui.prepare_frame();
         }
         assert!(view.find(&slot.id("link-form")).is_none(), "the form closes");
+        self.smoke_inspector_activity(slot, &shown);
+    }
+
+    /// The inspector's Activity section opens the data root's Activity
+    /// collection narrowed to the item in another slot; without that
+    /// collection it says so and opens nothing.
+    fn smoke_inspector_activity(&self, slot: Slot, shown: &Item) {
+        // The data root's own Activity collection; a smoke run that holds only
+        // the panel's collection is given the shipped one for this check.
+        let configs = self.saved.configs.get();
+        if configs.get(inspect_more::ACTIVITY_COLLECTION).is_none() {
+            let shipped = crate::saved::shipped_collections();
+            let activity = shipped.get(inspect_more::ACTIVITY_COLLECTION).expect("an Activity collection ships").clone();
+            self.saved.configs.update(|all| all.collections.push(activity));
+        }
+        let opened: Rc<RefCell<Option<Vec<Chip>>>> = Default::default();
+        let window_hook = self.saved.open_beside.borrow().clone();
+        let record = opened.clone();
+        *self.saved.open_beside.borrow_mut() = Some(Rc::new(move |_source, chips| {
+            *record.borrow_mut() = Some(chips);
+            true
+        }));
+        self.saved.open_activity(slot, &shown.id);
+        let chips = opened.borrow_mut().take().unwrap_or_else(|| panic!("the item's activity opens beside: {}", self.saved.extras.error.get()));
+        let config = Config { id: "smoke-activity".into(), name: UNSAVED.into(), chips };
+        let items = self.saved.items.get();
+        let listed: Vec<&Item> = tod_core::collection::selected(&items, &config)
+            .into_iter()
+            .filter_map(|id| items.iter().find(|item| item.id == id))
+            .collect();
+        assert!(!listed.is_empty(), "the seeded item has activity");
+        assert!(
+            listed.iter().all(|item| model::ACTIVITY_KINDS.contains(&item.kind) && item.id.contains(shown.id.as_ref())),
+            "only this item's activity: {:?}",
+            listed.iter().map(|item| item.id.to_string()).collect::<Vec<_>>()
+        );
+        self.saved.configs.update(|all| all.collections.retain(|c| c.id != inspect_more::ACTIVITY_COLLECTION));
+        self.saved.open_activity(slot, &shown.id);
+        assert!(opened.borrow().is_none(), "nothing opens without an Activity collection");
+        assert!(self.saved.extras.error.get().contains("no Activity collection"), "and the inspector says why");
+        self.saved.configs.set(configs);
+        self.saved.extras.error.set(String::new());
+        *self.saved.open_beside.borrow_mut() = window_hook;
     }
 
     /// Smoke check for self-improvement: a lesson item shows its evidence from

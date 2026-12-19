@@ -71,6 +71,82 @@ pub fn shipped_collections() -> Configs {
 
 pub const SHIPPED_COLLECTIONS: &str = include_str!("../defaults/collections.json");
 
+/// Defaults shipped after a data root was made (`defaults/upgrades.json`):
+/// each set has a version, and a data root receives each set once.
+pub const SHIPPED_UPGRADES: &str = include_str!("../defaults/upgrades.json");
+
+#[derive(serde::Deserialize)]
+struct Upgrades {
+    upgrades: Vec<Upgrade>,
+}
+
+#[derive(serde::Deserialize)]
+struct Upgrade {
+    version: i64,
+    steps: Vec<UpgradeStep>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum UpgradeStep {
+    /// Add the shipped collection with this id.
+    AddCollection(String),
+    /// Give the shipped collection its chip of this kind, where the data root
+    /// still has that collection as it was shipped without it.
+    AddChip { collection: String, chip: String },
+}
+
+fn upgrades() -> Vec<Upgrade> {
+    let upgrades: Upgrades = serde_json::from_str(SHIPPED_UPGRADES).expect("defaults/upgrades.json is a valid set of upgrades");
+    upgrades.upgrades
+}
+
+/// The version of the shipped defaults this build holds: a new data root is
+/// seeded with all of them, so it is recorded as having received them.
+pub fn shipped_defaults_version() -> i64 {
+    upgrades().iter().map(|upgrade| upgrade.version).max().unwrap_or(0)
+}
+
+/// What an older data root, which received the defaults up to `received`, is
+/// still owed: one store write per version, oldest first, each a set of
+/// conditional steps (`tod_store::saved_views::DefaultStep`).
+pub fn owed_defaults(received: i64) -> Result<Vec<Op>, String> {
+    use tod_store::saved_views::DefaultStep;
+    let shipped = shipped_collections();
+    let mut out = Vec::new();
+    let mut owed: Vec<Upgrade> = upgrades().into_iter().filter(|upgrade| upgrade.version > received).collect();
+    owed.sort_by_key(|upgrade| upgrade.version);
+    for upgrade in owed {
+        let mut steps = Vec::new();
+        for step in upgrade.steps {
+            let id = match &step {
+                UpgradeStep::AddCollection(id) | UpgradeStep::AddChip { collection: id, .. } => id,
+            };
+            let config = shipped.get(id).ok_or_else(|| {
+                format!("defaults/upgrades.json version {} names collection {id}, which is not shipped", upgrade.version)
+            })?;
+            let row = row_of(config);
+            steps.push(match step {
+                UpgradeStep::AddCollection(_) => DefaultStep::AddCollection(row),
+                UpgradeStep::AddChip { chip, collection } => {
+                    let chips = row.chips.as_array().cloned().unwrap_or_default();
+                    let is_kind = |c: &serde_json::Value| c.get(&chip).is_some() || c.as_str() == Some(chip.as_str());
+                    if !chips.iter().any(is_kind) {
+                        return Err(format!(
+                            "defaults/upgrades.json version {} adds a {chip} chip to {collection}, which ships none",
+                            upgrade.version
+                        ));
+                    }
+                    let from: Vec<serde_json::Value> = chips.iter().filter(|c| !is_kind(c)).cloned().collect();
+                    DefaultStep::ReplaceChips { id: collection, from: serde_json::Value::Array(from), to: row.chips }
+                }
+            });
+        }
+        out.push(Op::ApplyDefaults { version: upgrade.version, steps, at: now() });
+    }
+    Ok(out)
+}
+
 /// A collections file from an older build, if there is one: a set of
 /// collections, or one collection without an id (read as `legacy_id`).
 pub fn legacy_collections(path: &std::path::Path, legacy_id: &str) -> std::io::Result<Option<Configs>> {
@@ -124,8 +200,19 @@ pub fn open(backend: &crate::live::Backend, root: &std::path::Path) -> Result<Sa
                 collections: seeded_rows,
                 views: seeded_views,
                 current: Some(views.current_name().to_string()),
+                defaults_version: shipped_defaults_version(),
                 at: now(),
             })?;
+            (stored, rows) = backend.saved_config()?;
+        }
+    } else if !backend.is_read_only() {
+        // An older data root receives the defaults shipped since it was made,
+        // once each. A read-only window leaves them for the next one that writes.
+        let owed = owed_defaults(backend.saved_defaults_version()?)?;
+        if !owed.is_empty() {
+            for op in owed {
+                backend.write_saved_answer(op)?;
+            }
             (stored, rows) = backend.saved_config()?;
         }
     }
@@ -288,6 +375,54 @@ fn apply(
 
 #[cfg(test)]
 mod tests {
+    /// A data root seeded before the Activity collection and the status group
+    /// order shipped receives them once, and keeps what its user changed.
+    #[cfg(feature = "live")]
+    #[test]
+    fn an_older_root_receives_the_defaults_shipped_since_once() {
+        use tod_store::saved_views::{self as store, Op};
+        let scratch = crate::smoke_support::Scratch::new().unwrap();
+        let conn = tod_store::fleet::schema::open_writer_connection(&scratch.path().join("tod.db")).unwrap();
+        // As an older build seeded it: no Activity, no group order, version 0.
+        let shipped = super::shipped_collections();
+        let older: Vec<store::Collection> = shipped
+            .collections
+            .iter()
+            .filter(|c| c.id != "activity")
+            .map(|c| {
+                let mut row = super::row_of(c);
+                let kept: Vec<serde_json::Value> =
+                    row.chips.as_array().unwrap().iter().filter(|chip| chip.get("GroupOrder").is_none()).cloned().collect();
+                row.chips = serde_json::Value::Array(kept);
+                row
+            })
+            .collect();
+        let view = store::View { name: "Default".into(), layout: serde_json::json!({}) };
+        store::apply(&conn, &Op::Seed { collections: older, views: vec![view], current: None, defaults_version: 0, at: 1 }).unwrap();
+        // The user reordered Needs my decision's groups themselves.
+        let mut mine = store::collection(&conn, "needs-my-decision").unwrap().unwrap();
+        mine.chips.as_array_mut().unwrap().push(serde_json::json!({ "GroupOrder": ["Ready for you"] }));
+        store::apply(&conn, &Op::PutCollection { collection: mine.clone(), at: 2 }).unwrap();
+
+        let owed = super::owed_defaults(store::defaults_version(&conn).unwrap()).unwrap();
+        assert_eq!(owed.len(), 1);
+        for op in &owed {
+            store::apply(&conn, op).unwrap();
+        }
+        let row = |id: &str| store::collection(&conn, id).unwrap();
+        assert_eq!(row("activity").map(|c| c.chips), Some(super::row_of(shipped.get("activity").unwrap()).chips));
+        assert_eq!(row("tasks").unwrap().chips, super::row_of(shipped.get("tasks").unwrap()).chips, "Tasks has the group order");
+        assert_eq!(row("needs-my-decision").unwrap(), mine, "the user's own order is kept");
+        assert_eq!(store::defaults_version(&conn).unwrap(), super::shipped_defaults_version());
+        assert!(super::owed_defaults(super::shipped_defaults_version()).unwrap().is_empty(), "nothing is owed twice");
+    }
+
+    #[test]
+    fn every_shipped_upgrade_names_shipped_collections_and_chips() {
+        assert!(super::shipped_defaults_version() >= 1);
+        super::owed_defaults(0).expect("defaults/upgrades.json reads against defaults/collections.json");
+    }
+
     #[test]
     fn the_shipped_collections_are_tasks_then_the_task_ones_then_self_improvement() {
         let ids: Vec<String> = super::shipped_collections().collections.into_iter().map(|c| c.id).collect();
