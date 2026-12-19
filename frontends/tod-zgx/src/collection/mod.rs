@@ -131,6 +131,10 @@ struct SavedCollection {
     correcting: Signal<Option<String>>,
     correction_text: Signal<String>,
     tasks: zgx_desktop::TaskSpawner,
+    /// The wall clock in milliseconds, advanced once a second while a listed
+    /// item has a running time (an agent session): the Running cells read it,
+    /// so they advance with no read of the data root.
+    clock: Signal<i64>,
     /// Every saved collection; each pane shows the one its slot names.
     configs: Signal<model::Configs>,
     /// Collections nobody has saved (`<unsaved>`), by their working id: a
@@ -197,6 +201,22 @@ pub(super) struct Refresh {
 const REFRESH_FAILED: &str = "Could not refresh from the data. ";
 
 impl SavedCollection {
+    /// Advances [`Self::clock`] once a second while any listed item has a
+    /// running time. It reads no storage and holds nothing but two signals,
+    /// so it never blocks the UI thread and ends with the window.
+    fn run_clock(&self) {
+        let (clock, items) = (self.clock.clone(), self.items.clone());
+        clock.set(tod_core::collection::model::now_ms());
+        self.tasks.spawn(async move {
+            loop {
+                zgx::timer::sleep(std::time::Duration::from_secs(1)).await;
+                if items.with(|items| items.iter().any(|item| item.session.is_some())) {
+                    clock.set(tod_core::collection::model::now_ms());
+                }
+            }
+        });
+    }
+
     /// Show `item`'s activity: the Activity collection narrowed to it, as an
     /// `<unsaved>` collection in another slot. Why it could not is shown in
     /// the inspector.
@@ -367,7 +387,7 @@ impl SavedCollection {
         let find = |id: &str| items.iter().find(|item| item.id.as_ref() == id).cloned();
         for panel in self.panes() {
             panel.update(|panel| {
-                if let Some(RowKey::Item(id)) = &panel.cursor
+                if let Some(id) = panel.cursor.as_ref().and_then(RowKey::item_id)
                     && find(id).is_none()
                 {
                     panel.cursor = None;
@@ -736,7 +756,7 @@ impl Collection {
         }
         let visible: BTreeSet<_> = self.saved.rows(&config, &BTreeSet::new())
             .into_iter()
-            .map(|row| row.key)
+            .map(|row| row.key.mark_key())
             .collect();
         self.saved.runtime.batch(|| {
             // Only the panes showing this collection change with it.
@@ -893,9 +913,15 @@ impl Collection {
         let marked = self.panel.with(|panel| panel.marked.clone());
         self.rows()
             .into_iter()
-            .filter(|row| marked.contains(&row.key))
+            .filter(|row| marked.contains(&row.key.mark_key()))
             .filter_map(|row| row.item.map(|item| item.id.to_string()))
-            .collect()
+            .fold(Vec::new(), |mut ids, id| {
+                // An item shown under several parents is one item.
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+                ids
+            })
     }
 
     /// Create from selection: a manual list of the marked items, `<unsaved>`,
@@ -993,9 +1019,9 @@ impl Collection {
             return marked;
         }
         let cursor = self.panel.with(|panel| panel.cursor.clone());
-        match cursor {
-            Some(RowKey::Item(id)) => vec![id.to_string()],
-            _ => Vec::new(),
+        match cursor.as_ref().and_then(RowKey::item_id) {
+            Some(id) => vec![id.to_string()],
+            None => Vec::new(),
         }
     }
 
@@ -1028,7 +1054,7 @@ impl Collection {
             self.fail("A Sort chip orders this list. Remove it to order the list by hand.");
             return;
         }
-        let Some(RowKey::Item(id)) = self.panel.with(|panel| panel.cursor.clone()) else {
+        let Some(id) = self.panel.with(|panel| panel.cursor.as_ref().and_then(RowKey::item_id).cloned()) else {
             self.fail("Focus an item first.");
             return;
         };
@@ -1365,7 +1391,7 @@ impl Collection {
                 panel.marked.clone_from(baseline);
                 for row in &rows[(*anchor).min(to)..=(*anchor).max(to)] {
                     if row.item.is_some() {
-                        panel.marked.insert(row.key.clone());
+                        panel.marked.insert(row.key.mark_key());
                     }
                 }
             } else {
@@ -1482,8 +1508,8 @@ impl Collection {
                 let before = self.panel.with(|panel| panel.marked.clone());
                 self.panel.update(|panel| {
                     panel.range = None;
-                    if !panel.marked.remove(&row.key) {
-                        panel.marked.insert(row.key.clone());
+                    if !panel.marked.remove(&row.key.mark_key()) {
+                        panel.marked.insert(row.key.mark_key());
                     }
                 });
                 let after = self.panel.with(|panel| panel.marked.clone());
@@ -2428,6 +2454,8 @@ fn row_node_id(slot: Slot, key: &RowKey) -> String {
     let key = match key {
         RowKey::Group(name) => format!("row-group-{name}"),
         RowKey::Item(id) => format!("row-item-{id}"),
+        // One placement: the ancestry makes the id its own.
+        RowKey::Placed { path, id } => format!("row-item-{id}-under-{path}"),
     };
     slot.id(&key)
 }
@@ -2643,7 +2671,7 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
             state.with(|panel| {
                 if focused.get() && panel.cursor.as_ref() == Some(&key) {
                     Styles::new().bg(CURSOR)
-                } else if panel.marked.contains(&key) {
+                } else if panel.marked.contains(&key.mark_key()) {
                     Styles::new().bg(zgx::theme::tok::SELECTION_ITEM)
                 } else {
                     Styles::new().bg(rgba(0))
@@ -2692,13 +2720,20 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
             // A group heading carries the column labels (`CollectionRow`).
             // The first heading's labels are the columns' headers.
             Some(_) => header_cell(collection, column, true, first_heading),
-            None => column_cell(
-                collection,
-                column,
-                item.item
-                    .as_ref()
-                    .map_or_else(String::new, |item| column.value(item)),
-            ),
+            None => match item.item.as_ref().filter(|item| column == Column::Running && item.session.is_some()) {
+                // A running time moves on by itself, from the start time.
+                Some(running) => {
+                    let (collection, running, clock) = (collection.clone(), running.clone(), collection.saved.clock.clone());
+                    zgx::compose::switch(move || clock.get(), move |_, _| column_cell(&collection, column, column.value(&running)))
+                }
+                None => column_cell(
+                    collection,
+                    column,
+                    item.item
+                        .as_ref()
+                        .map_or_else(String::new, |item| column.value(item)),
+                ),
+            },
         }))
 }
 
@@ -3588,6 +3623,7 @@ impl Panels {
             correcting: cx.ui.signal(None),
             correction_text: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
+            clock: cx.ui.signal(0),
             configs: cx.ui.signal(data.configs.clone()),
             unsaved: cx.ui.signal(BTreeMap::new()),
             next_unsaved: Cell::new(0),
@@ -3612,6 +3648,7 @@ impl Panels {
         if let Some(refresh) = data.refresh.borrow_mut().take() {
             saved.follow(refresh);
         }
+        saved.run_clock();
         Self {
             shepherd: shepherd::Shared::new(saved.clone(), recorder.clone()),
             recorder,
@@ -4230,6 +4267,7 @@ impl Panels {
             if let Some(index) = rows
                 .iter()
                 .position(|row| matches!(&row.key, RowKey::Item(id) if id == &item.id))
+                .or_else(|| rows.iter().position(|row| row.key.item_id() == Some(&item.id)))
             {
                 collection.move_row(&rows, index, index, false);
             }
@@ -4306,7 +4344,7 @@ impl Panels {
     /// how many were marked.
     pub fn smoke_mark(&self, slot: crate::shell::layout::SlotId, count: usize) -> usize {
         let pane = self.pane(Slot(slot));
-        let keys: Vec<RowKey> = pane.rows().into_iter().filter(|row| row.item.is_some()).take(count).map(|row| row.key).collect();
+        let keys: Vec<RowKey> = pane.rows().into_iter().filter(|row| row.item.is_some()).take(count).map(|row| row.key.mark_key()).collect();
         let marked = keys.len();
         pane.panel.update(|panel| panel.marked.extend(keys));
         marked

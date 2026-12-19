@@ -571,7 +571,7 @@ pub(super) fn analyze_button(collection: &Collection) -> View {
 pub(super) fn analyze(target: &Collection, ops: &Ops, result: &Signal<Option<Result<String, String>>>) {
     let marked: Vec<Arc<str>> = target
         .panel
-        .with(|panel| panel.marked.iter().filter_map(|key| if let RowKey::Item(id) = key { Some(id.clone()) } else { None }).collect());
+        .with(|panel| panel.marked.iter().filter_map(|key| key.item_id().cloned()).collect());
     let (source, members) = if marked.is_empty() {
         let members = target.rows().into_iter().filter_map(|row| row.item.map(|item| item.id)).collect::<Vec<_>>();
         (format!("view:{}", target.config_id()), members)

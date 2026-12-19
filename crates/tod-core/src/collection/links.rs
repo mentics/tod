@@ -290,6 +290,36 @@ mod tests {
     }
 
     #[test]
+    fn an_item_with_several_parents_shows_once_under_each_with_keys_of_its_own() {
+        let (a, b, c, d) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (_, blocked) = kinds();
+        // C is blocked by A and by B; D is blocked by C.
+        let links = Links::build(
+            vec![blocked.clone()],
+            &[link(&blocked, c, a), link(&blocked, c, b), link(&blocked, d, c)],
+        );
+        let items = vec![item(a, "A"), item(b, "B"), item(c, "C"), item(d, "D")];
+        let config = with(vec![model::Chip::NestBy("Blocked by".into())]);
+        let rows = model::rows_in(&items, &links, &config, &BTreeSet::new());
+        assert_eq!(
+            shown(&rows),
+            [("A".into(), 0), ("C".into(), 1), ("D".into(), 2), ("B".into(), 0), ("C".into(), 1), ("D".into(), 2)]
+        );
+        let keys: BTreeSet<_> = rows.iter().map(|r| r.key.clone()).collect();
+        assert_eq!(keys.len(), rows.len(), "every placement has its own key");
+        assert_eq!(rows[1].key, model::RowKey::item(c.to_string()), "the first placement keeps the item key");
+        assert!(matches!(rows[4].key, model::RowKey::Placed { .. }));
+        assert!(matches!(rows[5].key, model::RowKey::Placed { .. }), "what sits below a later placement is placed too");
+        // Every row of one item marks as that item.
+        assert_eq!(rows[1].key.mark_key(), rows[4].key.mark_key());
+        assert_eq!(rows[4].key.item_id().map(|id| id.as_ref()), Some(c.to_string().as_str()));
+        // Folding one placement leaves the other open.
+        let folded = BTreeSet::from([rows[4].key.clone()]);
+        let rows = model::rows_in(&items, &links, &config, &folded);
+        assert_eq!(rows.len(), 5, "only the later C's child is hidden");
+    }
+
+    #[test]
     fn nest_by_part_of_still_follows_the_outline_and_a_chip_parses() {
         assert_eq!(model::Chip::from_parts(model::Field::Nest, model::Operator::By, "Part of"), Some(model::Chip::Nest));
         assert_eq!(
