@@ -256,7 +256,7 @@ impl Shell {
             .w(200.)
             .shrink_0()
             .on_event(move |event: &mut EventContext| {
-                if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::PointerDown { .. }) {
+                if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::PointerDown { .. } | InputEvent::Focus) {
                     in_page.set(false);
                 }
             })
@@ -397,7 +397,9 @@ impl Shell {
             .grow()
             .min_w(0.)
             .on_event(move |event: &mut EventContext| {
-                if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::PointerDown { .. }) {
+                // Keyboard focus moving into a control (Tab) puts the arrow keys
+                // on that control, as a click does.
+                if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::PointerDown { .. } | InputEvent::Focus) {
                     in_page.set(true);
                 }
             })

@@ -2822,7 +2822,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if smoke && !smoke_result.get() {
         return Err("Native ZGX smoke test failed".into());
     }
+    #[cfg(feature = "live")]
+    if scratch_run {
+        // The checks that need a data root (Settings controls, a shortcut given
+        // from the palette) run on a second scratch root, in a new process of
+        // this same program: `--seed-smoke-root`, then `--smoke-test --data-root
+        // <it> --read-only`. Nothing else is read or written.
+        let dir = std::env::temp_dir().join(format!("tod-zgx-smoke-{}", std::process::id()));
+        let guard = scopeguard_remove(dir.clone());
+        let exe = std::env::current_exe()?;
+        let run = |args: &[&std::ffi::OsStr]| std::process::Command::new(&exe).args(args).status();
+        if !run(&["--seed-smoke-root".as_ref(), dir.as_os_str()])?.success() {
+            return Err("Could not seed the second scratch data root".into());
+        }
+        if !run(&["--smoke-test".as_ref(), "--data-root".as_ref(), dir.as_os_str(), "--read-only".as_ref()])?.success() {
+            return Err("Native ZGX smoke test failed on the seeded scratch data root".into());
+        }
+        drop(guard);
+    }
     Ok(())
+}
+
+/// Removes a scratch directory when dropped.
+#[cfg(feature = "live")]
+struct RemoveOnDrop(PathBuf);
+
+#[cfg(feature = "live")]
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("Could not remove the scratch data root {}. {error}", self.0.display());
+        }
+    }
+}
+
+#[cfg(feature = "live")]
+fn scopeguard_remove(dir: PathBuf) -> RemoveOnDrop {
+    RemoveOnDrop(dir)
 }
 
 /// A second window, opened as the user would (Layout › New Window), shows the
@@ -3294,6 +3330,85 @@ fn live_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
         app.workspace.with(|workspace| workspace.detail.clone()),
         item.id
     );
+    #[cfg(feature = "live")]
+    {
+        // The data-root Settings controls and a shortcut given from the palette:
+        // these need a data root, so they run here (and on the scratch root the
+        // plain `--smoke-test` seeds and re-runs this on).
+        let primary = Modifiers {
+            meta: cfg!(target_os = "macos"),
+            control: !cfg!(target_os = "macos"),
+            ..Default::default()
+        };
+        assert!(settings::has_model(), "a data root registers the data-root Settings pages");
+        press(ui, Key::Character(",".into()), primary);
+        settings_controls_check(ui, app, view);
+        press(ui, Key::Escape, Modifiers::default());
+        palette_shortcut_check(ui, app, view, primary);
+    }
+}
+
+/// The Settings controls that take keys (provider order, journey milestones),
+/// over a document the check provides. Runs only on a window with a data root.
+#[cfg(feature = "live")]
+fn settings_controls_check(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
+    if !settings::has_model() {
+        return;
+    }
+    let shell = app.shell.borrow().clone().expect("shell attached");
+    settings::smoke_controls(ui, view, &shell);
+}
+
+/// Giving a palette command a key from the palette (Shift+Enter), then running
+/// the command by that key. Runs only on a window with a data root.
+#[cfg(feature = "live")]
+fn palette_shortcut_check(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, primary: Modifiers) {
+    if !settings::has_model() {
+        return;
+    }
+    let ordinary = Modifiers::default();
+    // Giving a palette command a key, from the palette; the window then runs it by that key.
+    let shell = app.shell.borrow().clone().expect("shell attached");
+    let alt = Modifiers { alt: true, ..primary };
+    let keys_ui = app.command_keys.borrow().clone().expect("a data root keeps shortcuts");
+    press(ui, Key::Character("k".into()), primary);
+    ui.dispatch(InputEvent::Text("split right".into()));
+    let palette = app.current().unwrap();
+    let row = &palette.rows()[palette.active().unwrap()];
+    assert_eq!(row.kind, "Command");
+    assert_eq!(row.effect, Effect::Run { command: "shell:layout:layout-split-right", targets: Vec::new() });
+    press(ui, Key::Enter, Modifiers { shift: true, ..ordinary });
+    ui.prepare_frame();
+    assert!(app.assigning.get().is_some() && view.find("palette-assigning").is_some(), "Shift+Enter on a command waits for its keys");
+    // Until the saved keys are read nothing can be given; it says so and keeps waiting.
+    press(ui, Key::Character("j".into()), alt);
+    ui.prepare_frame();
+    assert!(view.find("palette-assigning-error").is_some(), "a refusal shows under the prompt");
+    press(ui, Key::Escape, ordinary);
+    ui.prepare_frame();
+    assert!(app.assigning.get().is_none() && app.open.get(), "Escape stops giving a key and keeps the palette");
+    press(ui, Key::Escape, ordinary);
+    ui.prepare_frame();
+    assert!(!app.open.get());
+    // With the keys read, a key given to Split right runs it, and the palette shows it on the row.
+    keys_ui.keys().set(Some(settings::command_keys::CommandKeys {
+        keys: [("split-right".to_string(), appearance::Shortcut { key: 'j', primary: true, alt: true, shift: false })].into(),
+    }));
+    let before = shell.layout().slots().count();
+    press(ui, Key::Character("j".into()), alt);
+    ui.prepare_frame();
+    assert_eq!(shell.layout().slots().count(), before + 1, "the window runs a command by its key");
+    shell.undo();
+    ui.prepare_frame();
+    assert_eq!(shell.layout().slots().count(), before);
+    press(ui, Key::Character("k".into()), primary);
+    ui.dispatch(InputEvent::Text("split right".into()));
+    let palette = app.current().unwrap();
+    let row = &palette.rows()[palette.active().unwrap()];
+    assert_eq!(row.shortcut, appearance::Shortcut { key: 'j', primary: true, alt: true, shift: false }.label(), "a command shows its key wherever it is offered");
+    press(ui, Key::Escape, ordinary);
+    keys_ui.keys().set(Some(Default::default()));
+
 }
 
 fn press(ui: &mut zgx::widgets::Ui, key: Key, modifiers: Modifiers) {
@@ -3755,10 +3870,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         ui.prepare_frame();
         assert!(view.find("theme-light").is_some(), "an empty search shows the page again");
         #[cfg(feature = "live")]
-        if settings::has_model() {
-            let shell = app.shell.borrow().clone().expect("shell attached");
-            settings::smoke_controls(ui, view, &shell);
-        }
+        settings_controls_check(ui, app, view);
         shell.show_settings_page("Appearance");
         ui.prepare_frame();
     }
@@ -3766,49 +3878,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     assert!(view.find("theme-light").is_none(), "Escape closes Settings");
 
     #[cfg(feature = "live")]
-    if settings::has_model() {
-        // Giving a palette command a key, from the palette; the window then runs it by that key.
-        let shell = app.shell.borrow().clone().expect("shell attached");
-        let alt = Modifiers { alt: true, ..primary };
-        let keys_ui = app.command_keys.borrow().clone().expect("a data root keeps shortcuts");
-        press(ui, Key::Character("k".into()), primary);
-        ui.dispatch(InputEvent::Text("split right".into()));
-        let palette = app.current().unwrap();
-        let row = &palette.rows()[palette.active().unwrap()];
-        assert_eq!(row.kind, "Command");
-        assert_eq!(row.effect, Effect::Run { command: "shell:layout:layout-split-right", targets: Vec::new() });
-        press(ui, Key::Enter, Modifiers { shift: true, ..ordinary });
-        ui.prepare_frame();
-        assert!(app.assigning.get().is_some() && view.find("palette-assigning").is_some(), "Shift+Enter on a command waits for its keys");
-        // Until the saved keys are read nothing can be given; it says so and keeps waiting.
-        press(ui, Key::Character("j".into()), alt);
-        ui.prepare_frame();
-        assert!(view.find("palette-assigning-error").is_some(), "a refusal shows under the prompt");
-        press(ui, Key::Escape, ordinary);
-        ui.prepare_frame();
-        assert!(app.assigning.get().is_none() && app.open.get(), "Escape stops giving a key and keeps the palette");
-        press(ui, Key::Escape, ordinary);
-        ui.prepare_frame();
-        assert!(!app.open.get());
-        // With the keys read, a key given to Split right runs it, and the palette shows it on the row.
-        keys_ui.keys().set(Some(settings::command_keys::CommandKeys {
-            keys: [("split-right".to_string(), appearance::Shortcut { key: 'j', primary: true, alt: true, shift: false })].into(),
-        }));
-        let before = shell.layout().slots().count();
-        press(ui, Key::Character("j".into()), alt);
-        ui.prepare_frame();
-        assert_eq!(shell.layout().slots().count(), before + 1, "the window runs a command by its key");
-        shell.undo();
-        ui.prepare_frame();
-        assert_eq!(shell.layout().slots().count(), before);
-        press(ui, Key::Character("k".into()), primary);
-        ui.dispatch(InputEvent::Text("split right".into()));
-        let palette = app.current().unwrap();
-        let row = &palette.rows()[palette.active().unwrap()];
-        assert_eq!(row.shortcut, appearance::Shortcut { key: 'j', primary: true, alt: true, shift: false }.label(), "a command shows its key wherever it is offered");
-        press(ui, Key::Escape, ordinary);
-        keys_ui.keys().set(Some(Default::default()));
-    }
+    palette_shortcut_check(ui, app, view, primary);
 
     // A decision card in the inspector: answered by click or by number key, and reopened.
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::GRANDCHILD));
