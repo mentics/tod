@@ -3399,6 +3399,7 @@ fn inspect_item(
             .child(inspect_more::links_section(slot, saved, item.clone()))
             .child(inspect_more::link_section(slot, saved, item.clone()))
             .child(inspect_more::obligations_section(slot, saved, item.clone()))
+            .child(inspect_more::product_section(slot, saved, item.clone()))
             .child(inspect_more::activity_section(slot, saved, item.clone()));
         // Notices for a task: mute them, of every kind.
         if item.id.parse::<uuid::Uuid>().is_ok() && let Some(notices) = saved.notices.borrow().clone() {
@@ -4527,6 +4528,60 @@ impl Panels {
         }
         assert!(view.find(&slot.id("link-form")).is_none(), "the form closes");
         self.smoke_inspector_activity(slot, &shown);
+    }
+
+    /// REQ-PRODUCT-02, the acceptance walk in the inspector in `slot`: a task
+    /// linked to a product shows its obligations as not implemented, changed
+    /// (with the difference) and current (collapsed); Take the change set
+    /// chooses the first two; one is removed; the product then lists it as
+    /// chosen by no open task. The rows are buttons and T takes the change set.
+    pub fn smoke_product(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId, task: &str, product: &str) {
+        let slot = Slot(slot);
+        let extras = self.saved.extras.clone();
+        let has = |name: &str| view.find(&slot.id(name)).is_some();
+        let short = product.replace('-', "")[..8].to_string();
+        let show = |ui: &mut zgx::widgets::Ui, item: &str| {
+            self.open_item(item);
+            extras.smoke_load_scope(item);
+            ui.prepare_frame();
+        };
+        show(ui, task);
+        assert!(has("implements-hint"), "an unlinked task says to link a product");
+        // Link the task to the product, as the link form does.
+        extras.smoke_link(task, "Exercises", product);
+        show(ui, task);
+        assert!(has(&format!("implements-take-{short}")), "the linked task offers Take the change set");
+        // Not implemented (2), Changed (1, with its difference), Current (1, collapsed).
+        assert!(has(&format!("implements-group-not-implemented-{short}")), "not implemented obligations are grouped");
+        assert!(has(&format!("implements-group-changed-{short}")), "changed obligations are grouped");
+        assert!(!has(&format!("implements-group-current-{short}")), "current ones are collapsed");
+        assert!(has(&format!("implements-current-{short}")), "and can be shown to choose one for rework");
+        let rows = extras.scope_for_smoke(task).unwrap().pickers.remove(0).picker.rows;
+        assert_eq!(rows.iter().filter(|r| r.chosen).count(), 0, "nothing is chosen automatically");
+        let changed = rows.iter().find(|r| r.obligation.state == tod_core::collection::product::State::Changed).expect("one changed");
+        assert!(!changed.difference.is_empty(), "a changed one carries its difference");
+        assert!(has(&format!("implements-diff-{}", changed.obligation.id.simple().to_string()[..8].to_string())), "and the picker shows it");
+        // T takes the change set.
+        let shown = self.saved.items.get().iter().find(|i| i.id.as_ref() == task).cloned().expect("the task is listed");
+        assert!(extras.shortcut("t", &shown), "T takes the change set");
+        // The take ran as a task; the smoke runs the same op now.
+        extras.smoke_implement(tod_core::collection::product::Op::TakeChangeSet {
+            task: task.parse().unwrap(),
+            product: product.parse().unwrap(),
+            at: 0,
+        });
+        show(ui, task);
+        let chosen: Vec<_> = extras.scope_for_smoke(task).unwrap().pickers.remove(0).picker.rows.into_iter().filter(|r| r.chosen).collect();
+        assert_eq!(chosen.len(), 3, "the change set is the three not implemented or changed");
+        // Remove one.
+        let removed = chosen[0].obligation.id;
+        extras.smoke_implement(tod_core::collection::product::Op::Unchoose { task: task.parse().unwrap(), obligations: vec![removed] });
+        // The product lists it as chosen by no open task.
+        show(ui, product);
+        let scope = extras.scope_for_smoke(product).expect("the product's scope loaded");
+        assert!(has("product-unclaimed"), "the product says what no open task has chosen");
+        assert_eq!(scope.product.unwrap().unclaimed, vec![removed], "the removed one is listed as chosen by no open task");
+        show(ui, task);
     }
 
     /// The inspector's Activity section opens the data root's Activity

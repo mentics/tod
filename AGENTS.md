@@ -1002,6 +1002,15 @@ ancestor inheritance is converted only by `tod-cli tags from-ancestors
 --apply` (`tod_store::tag_migration`; preview without `--apply`), never on
 upgrade.
 
+**Implements** (`tod_store::implements`, schema v165; `doc/redesign/product-definitions.md`,
+REQ-PRODUCT-02): a task gets no obligation of a product definition; it chooses
+them (`node_chosen_obligations`, by id, with the revision chosen). Obligations
+keep revisions (`obligation_revisions`, written by trigger on every body
+change), a verdict records the revision it checked, and a product obligation is
+not implemented, changed or current from that. `VerdictRepo::standings` and the
+`proposed`/`planning` gates count chosen obligations. `tod-cli obligations
+scope|choose|unchoose|take-change-set|unclaimed|revisions`.
+
 **Groups** (`Capability::Groups`, `tod_store::groups`, table `node_groups`)
 has one setting, `by_lifecycle`. The node tree then shows the node's children
 under a header per lifecycle state, in lifecycle order, made only while a child

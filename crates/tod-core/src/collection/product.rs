@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use rusqlite::Connection;
 use tod_store::implements;
-pub use tod_store::implements::{Change, Op, Picker, PickerRow, ProductObligation, Segment, State};
+pub use tod_store::implements::{Change, Op, diff, Picker, PickerRow, ProductObligation, Segment, State};
 use tod_store::outline::repos::NodeRepo;
 use tod_store::outline::types::Capability;
 use uuid::Uuid;

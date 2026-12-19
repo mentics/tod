@@ -2152,6 +2152,32 @@ impl crate::collection::InspectorStore for Backend {
         job(work)
     }
 
+    fn scope(&self, item: &str) -> crate::collection::Job<tod_core::collection::product::Scope> {
+        let (access, item) = (self.access.clone(), item.to_string());
+        let work = self.runtime.spawn_blocking(move || -> Result<_, String> {
+            let node: uuid::Uuid = item.parse().map_err(|_| format!("{item} is not a node"))?;
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            session
+                .fleet
+                .read(|conn| tod_core::collection::product::scope(conn, node))
+                .map_err(|error| format!("{error:#}"))
+        });
+        job(work)
+    }
+
+    fn implement(&self, op: tod_core::collection::product::Op) -> crate::collection::Job<()> {
+        let access = self.access.clone();
+        let work = self.runtime.spawn_blocking(move || -> Result<(), String> {
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            session
+                .fleet
+                .interview(tod_store::interview::ACTOR_USER, tod_store::interview::InterviewCommand::Implements(op))
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"))
+        });
+        job(work)
+    }
+
     fn unlink(&self, link: &str) -> crate::collection::Job<()> {
         let (access, link) = (self.access.clone(), link.to_string());
         let work = self.runtime.spawn_blocking(move || -> Result<(), String> {

@@ -3406,6 +3406,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::PARENT));
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_inspector(ui, view, 1);
+    app.collections.as_ref().unwrap().smoke_product(ui, view, 1, &smoke_support::id(smoke_support::CHILD_C), &smoke_support::id(smoke_support::SPEC_1));
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::GRANDCHILD));
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_improvement(ui, view, 0, 1);

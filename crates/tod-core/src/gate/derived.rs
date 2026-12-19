@@ -17,7 +17,6 @@ use tod_store::outline::repos::PlanStepRepo;
 use tod_store::outline::repos::NodeRepo;
 use tod_store::outline::repos::plan_steps::{STATUS_FAILED, STATUS_IMPLEMENTED, STATUS_VERIFIED};
 use tod_store::outline::repos::obligations::KIND_REQUIREMENT;
-use tod_store::outline::repos::ObligationRepo;
 use tod_store::github::{NodePr, NodePrRepo};
 use tod_store::outline::{
     ACTIVE_VERIFYING_PLAN_IMPLEMENTED_SLUG, GateCriterion, OUTCOME_FAIL, OUTCOME_PASS, PLANNING_READY_REQUIREMENTS_TRACEABLE_SLUG,
@@ -1103,6 +1102,7 @@ fn pr_merged_outcome(conn: &Connection, node_id: Uuid) -> Result<DerivedOutcome>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tod_store::outline::repos::ObligationRepo;
 
     #[test]
     fn a_stale_certificate_with_nothing_describable_still_says_why() {
@@ -1959,6 +1959,7 @@ mod tests {
 #[cfg(test)]
 mod readiness_tests {
     use super::*;
+    use tod_store::outline::repos::ObligationRepo;
     use crate::pr_readiness::Assessment;
     use tod_store::github::{IssueComment, PrSnapshot, PrStatus, ReviewThread};
     use tod_store::{PrReadinessSettings, PrReviewBotSettings};

@@ -553,8 +553,95 @@ pub fn inspector() -> Rc<dyn InspectorStore> {
         links: RefCell<Vec<Named>>,
         effects: Vec<TagEffect>,
         tags: RefCell<Vec<tod_core::collection::tags::Tag>>,
+        /// Spec item 1's obligations: (id, every revision's text, newest revision verified).
+        product: RefCell<Vec<(Uuid, Vec<String>, Option<i64>)>>,
+        /// (task, obligation, revision chosen).
+        chosen: RefCell<Vec<(Uuid, Uuid, i64)>>,
+    }
+    impl Memory {
+        fn obligation(&self, id: Uuid, bodies: &[String], verified: Option<i64>) -> tod_core::collection::product::ProductObligation {
+            use tod_core::collection::product::{ProductObligation, State};
+            let current = bodies.len() as i64;
+            let state = State::of(current, verified);
+            ProductObligation {
+                id,
+                kind: "requirement".into(),
+                body: bodies.last().cloned().unwrap_or_default(),
+                current_revision: current,
+                verified_revision: verified,
+                state,
+                verified_body: (state == State::Changed).then(|| bodies[verified.unwrap_or(1) as usize - 1].clone()),
+                chosen_by: self.chosen.borrow().iter().filter(|c| c.1 == id).map(|c| c.0).collect(),
+            }
+        }
     }
     impl InspectorStore for Memory {
+        fn scope(&self, item: &str) -> Job<tod_core::collection::product::Scope> {
+            use tod_core::collection::product::{NamedPicker, Picker, PickerRow, ProductScope, Scope, diff};
+            let spec = id(SPEC_1);
+            let mut scope = Scope::default();
+            let obligations: Vec<_> = self.product.borrow().iter().map(|(id, bodies, verified)| self.obligation(*id, bodies, *verified)).collect();
+            let product_id: Uuid = spec.parse().expect("the seeded id is a uuid");
+            let names = [CHILD_A, CHILD_B, CHILD_C, GRANDCHILD];
+            for name in names {
+                scope.tasks.insert(id(name).to_string(), name.to_string());
+            }
+            if item == spec.as_ref() {
+                let unclaimed = obligations.iter().filter(|o| o.state.needs_work() && o.chosen_by.is_empty()).map(|o| o.id).collect();
+                scope.product = Some(ProductScope { obligations, unclaimed });
+            } else if let Ok(task) = item.parse::<Uuid>() {
+                let linked = self.links.borrow().iter().any(|l| (l.from == item && l.to == spec.as_ref()) || (l.to == item && l.from == spec.as_ref()));
+                if linked {
+                    let mine: Vec<(Uuid, i64)> = self.chosen.borrow().iter().filter(|c| c.0 == task).map(|c| (c.1, c.2)).collect();
+                    let rows = obligations
+                        .into_iter()
+                        .map(|obligation| PickerRow {
+                            chosen: mine.iter().any(|m| m.0 == obligation.id),
+                            chosen_revision: mine.iter().find(|m| m.0 == obligation.id).map(|m| m.1),
+                            difference: obligation.verified_body.as_deref().map(|old| diff(old, &obligation.body)).unwrap_or_default(),
+                            obligation,
+                        })
+                        .collect();
+                    scope.pickers.push(NamedPicker { name: SPEC_1.into(), picker: Picker { task, product: product_id, rows } });
+                }
+            }
+            Box::pin(async move { Ok(scope) })
+        }
+
+        fn implement(&self, op: tod_core::collection::product::Op) -> Job<()> {
+            use tod_core::collection::product::{Op, State};
+            let result = (|| {
+                let mut chosen = self.chosen.borrow_mut();
+                match op {
+                    Op::Choose { task, obligations, .. } => {
+                        for o in obligations {
+                            let revision = self.product.borrow().iter().find(|p| p.0 == o).ok_or("no such obligation")?.1.len() as i64;
+                            if !chosen.iter().any(|c| c.0 == task && c.1 == o) {
+                                chosen.push((task, o, revision));
+                            }
+                        }
+                    }
+                    Op::Unchoose { task, obligations } => chosen.retain(|c| !(c.0 == task && obligations.contains(&c.1))),
+                    Op::TakeChangeSet { task, .. } => {
+                        let wanted: Vec<_> = self
+                            .product
+                            .borrow()
+                            .iter()
+                            .filter(|(_, bodies, verified)| State::of(bodies.len() as i64, *verified).needs_work())
+                            .map(|(id, bodies, _)| (*id, bodies.len() as i64))
+                            .collect();
+                        for (o, revision) in wanted {
+                            if !chosen.iter().any(|c| c.0 == task && c.1 == o) {
+                                chosen.push((task, o, revision));
+                            }
+                        }
+                    }
+                }
+                Ok::<(), String>(())
+            })();
+            Box::pin(async move { result })
+        }
+
         fn taxonomy(&self) -> Job<Taxonomy> {
             let taxonomy = Taxonomy {
                 links: Links::build_named(self.types.borrow().clone(), &self.links.borrow()),
@@ -665,6 +752,19 @@ pub fn inspector() -> Rc<dyn InspectorStore> {
             })
             .collect(),
         tags: RefCell::new(Vec::new()),
+        product: RefCell::new(
+            [
+                (vec!["Opens from the keyboard"], Some(1)),
+                (vec!["Shows results as you type", "Shows results as you type, ranked by recent use"], Some(1)),
+                (vec!["Keeps its focus ring visible"], None),
+                (vec!["Restores focus when it closes"], None),
+                (vec!["Names every control for screen readers"], Some(1)),
+            ]
+            .into_iter()
+            .map(|(bodies, verified)| (Uuid::new_v4(), bodies.into_iter().map(String::from).collect(), verified))
+            .collect(),
+        ),
+        chosen: RefCell::new(Vec::new()),
     })
 }
 
