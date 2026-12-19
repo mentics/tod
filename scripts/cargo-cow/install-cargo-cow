@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Sets up a git repository so every new worktree starts with a copy-on-write
+# clone of an existing cargo target/ (see clone-cargo-target).
+#
+# Usage: install-cargo-cow [REPO ...]   (default: the current directory's repo)
+#
+# For each repository it copies clone-cargo-target and dedupe-cargo-targets into
+# <git common dir>/cargo-cow/, so the hook finds them wherever the repository is
+# (this machine, or a dev container that mounts it) with nothing on the PATH,
+# and adds a marked block to the post-checkout hook (in core.hooksPath when that
+# is set). The block runs only for `git worktree add` (git passes an all-zero
+# old ref), whoever runs it: Claude, Codex, Cursor, tod, Treehouse, by hand. A
+# failure is shown on stderr and never fails the checkout. Running it again
+# updates the scripts and the block in place.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+begin="# >>> cargo-cow (installed by install-cargo-cow; edit it there) >>>"
+end="# <<< cargo-cow <<<"
+block="$begin
+case \"\$1\" in *[!0]*) ;; *) if [ \"\$3\" = 1 ]; then
+    c=\"\$(git rev-parse --git-common-dir)/cargo-cow/clone-cargo-target\"
+    if [ -x \"\$c\" ]; then \"\$c\" --if-needed >&2 || echo \"post-checkout: clone-cargo-target failed\" >&2
+    else echo \"post-checkout: \$c is missing: run install-cargo-cow again\" >&2; fi
+fi ;; esac
+$end"
+
+[[ $# -gt 0 ]] || set -- .
+for repo in "$@"; do
+    top="$(git -C "$repo" rev-parse --show-toplevel)" || { echo "install-cargo-cow: $repo is not a git repository" >&2; exit 1; }
+    common="$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd)"
+    hooks="$(cd "$top" && git rev-parse --git-path hooks)"
+    [[ $hooks == /* ]] || hooks="$top/$hooks"
+    mkdir -p "$common/cargo-cow" "$hooks"
+    install -m 755 "$here/clone-cargo-target" "$here/dedupe-cargo-targets" "$common/cargo-cow/"
+
+    hook="$hooks/post-checkout"
+    if [[ ! -e $hook ]]; then
+        printf '#!/bin/sh\n' >"$hook"
+    elif grep -q 'clone-cargo-target' "$hook" && ! grep -qF "$begin" "$hook"; then
+        echo "install-cargo-cow: $hook already runs clone-cargo-target outside a cargo-cow block: remove those lines, then run this again" >&2
+        exit 1
+    fi
+    # Replace an existing block in place; else add it before a trailing `exit`
+    # (if the hook ends with one, so the block still runs), else at the end.
+    BEGIN_MARK="$begin" END_MARK="$end" BLOCK="$block" awk '
+        { lines[NR] = $0 }
+        END {
+            b = ENVIRON["BEGIN_MARK"]; e = ENVIRON["END_MARK"]; blk = ENVIRON["BLOCK"]
+            for (i = 1; i <= NR; i++) if (lines[i] == b) { s = i; break }
+            if (s) {
+                for (i = s; i <= NR; i++) if (lines[i] == e) { t = i; break }
+                for (i = 1; i < s; i++) print lines[i]
+                print blk
+                for (i = t + 1; i <= NR; i++) print lines[i]
+                exit
+            }
+            n = NR
+            while (n > 0 && (lines[n] ~ /^[ \t]*$/ || lines[n] ~ /^[ \t]*exit( 0)?[ \t]*$/)) n--
+            for (i = 1; i <= n; i++) print lines[i]
+            print blk
+            for (i = n + 1; i <= NR; i++) print lines[i]
+        }' "$hook" >"$hook.cargo-cow.tmp"
+    mv "$hook.cargo-cow.tmp" "$hook"
+    chmod +x "$hook"
+    echo "install-cargo-cow: $top: hook $hook, scripts in $common/cargo-cow/"
+done

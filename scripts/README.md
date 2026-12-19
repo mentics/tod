@@ -78,6 +78,30 @@ once, exits 0 when everything is fine and nonzero when not, and prints why. A
 | `blaxel-sandboxes` | 2 min | one orchestrator and one of each golden; no stale `tod-*` node sandboxes (`bl`) |
 | `db-query-prod-kb` | 15 min | `db-query prod-kb "SELECT 1"` in `~/dev/git/workspace` through its direnv environment |
 
+## Worktree builds: `cargo-cow/`
+
+Each new worktree starts with a copy-on-write clone of an existing `target/`
+(APFS clonefile on macOS, a reflink on btrfs/xfs in Linux containers), so only
+the workspace crates compile (`cargo build -p tod` in a fresh worktree: 18
+crates, under 2 minutes), and the clone takes no disk until files change. It
+works for any Cargo repository, not only this one:
+
+- `cargo-cow/install-cargo-cow [REPO ...]`: copies the two scripts below into
+  the repository's git directory and adds a `post-checkout` block that runs on
+  every `git worktree add`, whoever runs it. Run again to update.
+- `cargo-cow/clone-cargo-target [--from DIR] [DIR]`: the clone itself. The
+  source is the main checkout when it has a build, else the worktree that built
+  most recently; one cargo is building in is passed over. Never copies in full
+  when the filesystem cannot clone.
+- `cargo-cow/dedupe-cargo-targets [--dry-run] [DIR ...]`: for worktrees that
+  already have builds, replaces identical files across their `target/`s with
+  clones. Recovers less than cloning up front: only registry dependencies built
+  the same way are identical.
+
+A dev container can clone only on a Linux filesystem (a named volume, or the
+container's own filesystem). A bind mount of a host directory cannot: clone
+there from the host instead.
+
 ## Helpers (called by the above; rarely run directly)
 
 - `build-sandbox-binaries.sh`: builds the Linux sandbox binaries.

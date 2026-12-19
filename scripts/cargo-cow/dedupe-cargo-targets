@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Replace identical files in cargo target/ directories with copy-on-write clones.
+
+Worktrees of one repository each build their own target/, and most of what is in
+them (every registry dependency, built with the same compiler and flags) is the
+same bytes. This finds files with identical contents across the given
+directories and makes every copy after the first a clone of it (APFS clonefile
+on macOS; a FICLONE reflink on btrfs/xfs), so they share their disk blocks until
+one is written. Each replaced file keeps its own permissions and timestamps, so
+cargo's fingerprints see no change.
+
+Usage: dedupe-cargo-targets [--dry-run] [--min-size BYTES] [DIR ...]
+  DIR         directories to dedupe across (default: the target/ of every
+              worktree of the repository the current directory is in).
+  --dry-run   only report what would be cloned and how many bytes it covers.
+  --min-size  ignore files smaller than this (default 16384).
+
+Never falls back to copying: a filesystem that cannot clone is an error. A
+target/ that cargo is building in (its .cargo-lock is held) is left out, and
+said so. A file with more than one hard link (cargo links its final binaries)
+is left alone, since replacing one name would not free the shared inode.
+APFS cannot report whether two files already share blocks, so a second run
+clones the same files again (harmlessly) and the space actually freed is only
+what the volume's free space shows, which this prints.
+"""
+
+import argparse
+import ctypes
+import ctypes.util
+import errno
+import fcntl
+import glob
+import hashlib
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from collections import defaultdict
+
+FICLONE = 0x40049409  # Linux _IOW(0x94, 9, int)
+CLONE_NOFOLLOW = 0x0001
+CLONE_NOOWNERCOPY = 0x0002
+
+
+class CloneUnsupported(Exception):
+    pass
+
+
+def make_cloner():
+    """Return clone(src, dst) for this OS: dst must not exist."""
+    if platform.system() == "Darwin":
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        clonefile = libc.clonefile
+        clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+        clonefile.restype = ctypes.c_int
+
+        def clone(src, dst):
+            if clonefile(os.fsencode(src), os.fsencode(dst), CLONE_NOFOLLOW | CLONE_NOOWNERCOPY) != 0:
+                e = ctypes.get_errno()
+                if e in (errno.ENOTSUP, errno.EXDEV):
+                    raise CloneUnsupported(f"{src} -> {dst}: {os.strerror(e)}")
+                raise OSError(e, os.strerror(e), dst)
+
+        return clone
+
+    def clone(src, dst):
+        with open(src, "rb") as s, open(dst, "xb") as d:
+            try:
+                fcntl.ioctl(d.fileno(), FICLONE, s.fileno())
+            except OSError as e:
+                os.unlink(dst)
+                if e.errno in (errno.EOPNOTSUPP, errno.ENOTTY, errno.EXDEV, errno.EINVAL):
+                    raise CloneUnsupported(f"{src} -> {dst}: {e.strerror}") from None
+                raise
+
+    return clone
+
+
+def default_dirs():
+    try:
+        out = subprocess.run(
+            ["git", "worktree", "list", "--porcelain"], check=True, capture_output=True, text=True
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as e:
+        sys.exit(f"dedupe-cargo-targets: no DIR given and not in a git repository: {e}")
+    dirs = []
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            t = os.path.join(line[len("worktree "):], "target")
+            if os.path.isdir(t):
+                dirs.append(t)
+    return dirs
+
+
+def busy_lock(target):
+    """The .cargo-lock cargo holds while building in target, or None."""
+    for path in sorted(glob.glob(os.path.join(target, "**", ".cargo-lock"), recursive=True)):
+        with open(path, "rb") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return path
+            fcntl.flock(f, fcntl.LOCK_UN)
+    return None
+
+
+def file_hash(path, limit=None):
+    h = hashlib.blake2b(digest_size=20)
+    with open(path, "rb") as f:
+        left = limit
+        while True:
+            chunk = f.read(1 << 20 if left is None else min(1 << 20, left))
+            if not chunk:
+                break
+            h.update(chunk)
+            if left is not None:
+                left -= len(chunk)
+                if left <= 0:
+                    break
+    return h.digest()
+
+
+def human(n):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1024 or unit == "TB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
+        n /= 1024
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("dirs", nargs="*")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--min-size", type=int, default=16384)
+    args = ap.parse_args()
+
+    dirs = [os.path.abspath(d) for d in (args.dirs or default_dirs())]
+    if not dirs:
+        sys.exit("dedupe-cargo-targets: no target/ directories found")
+    for d in dirs:
+        if not os.path.isdir(d):
+            sys.exit(f"dedupe-cargo-targets: {d} is not a directory")
+
+    usable = []
+    for d in dirs:
+        lock = busy_lock(d)
+        if lock:
+            print(f"left out {d}: cargo is building there ({lock} is locked)", file=sys.stderr)
+        else:
+            usable.append(d)
+    if len(usable) < 2 and len(dirs) > 1:
+        print("fewer than two directories left: still deduping within them", file=sys.stderr)
+
+    by_size = defaultdict(list)
+    linked = linked_bytes = 0
+    for root in usable:
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for name in filenames:
+                p = os.path.join(dirpath, name)
+                try:
+                    st = os.lstat(p)
+                except FileNotFoundError:
+                    continue
+                if not os.path.isfile(p) or os.path.islink(p) or st.st_size < args.min_size:
+                    continue
+                if st.st_nlink > 1:
+                    linked += 1
+                    linked_bytes += st.st_size
+                    continue
+                by_size[st.st_size].append((p, st))
+
+    candidates = {s: fs for s, fs in by_size.items() if len(fs) > 1}
+    groups = []
+    for size, files in candidates.items():
+        by_head = defaultdict(list)
+        for p, st in files:
+            try:
+                by_head[file_hash(p, 65536)].append((p, st))
+            except FileNotFoundError:
+                pass
+        for same_head in by_head.values():
+            if len(same_head) < 2:
+                continue
+            if size <= 65536:
+                groups.append((size, same_head))
+                continue
+            by_full = defaultdict(list)
+            for p, st in same_head:
+                try:
+                    by_full[file_hash(p)].append((p, st))
+                except FileNotFoundError:
+                    pass
+            groups.extend((size, g) for g in by_full.values() if len(g) > 1)
+
+    dup_files = sum(len(g) - 1 for _, g in groups)
+    dup_bytes = sum(size * (len(g) - 1) for size, g in groups)
+    print(f"{dup_files} duplicate files, {human(dup_bytes)}, across {len(usable)} director{'y' if len(usable) == 1 else 'ies'}")
+    if linked:
+        print(f"left alone: {linked} hard-linked files ({human(linked_bytes)})")
+    if args.dry_run or not groups:
+        return
+
+    clone = make_cloner()
+    free_before = shutil.disk_usage(usable[0]).free
+    done = changed = 0
+    for _size, group in groups:
+        group.sort(key=lambda f: f[1].st_mtime_ns)
+        src = group[0][0]
+        for dst, st in group[1:]:
+            try:
+                now = os.lstat(dst)
+            except FileNotFoundError:
+                changed += 1
+                continue
+            if (now.st_ino, now.st_size, now.st_mtime_ns) != (st.st_ino, st.st_size, st.st_mtime_ns):
+                changed += 1
+                continue
+            tmp = f"{dst}.dedupe-{os.getpid()}"
+            try:
+                clone(src, tmp)
+            except CloneUnsupported as e:
+                sys.exit(f"dedupe-cargo-targets: this filesystem cannot clone files ({e}); nothing more was changed")
+            try:
+                os.chmod(tmp, st.st_mode & 0o7777)
+                os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+                os.replace(tmp, dst)
+            except BaseException:
+                if os.path.lexists(tmp):
+                    os.unlink(tmp)
+                raise
+            done += 1
+    freed = shutil.disk_usage(usable[0]).free - free_before
+    print(f"cloned {done} files" + (f"; {changed} changed while running and were left alone" if changed else ""))
+    print(f"volume free space grew by {human(freed)}")
+
+
+if __name__ == "__main__":
+    main()
