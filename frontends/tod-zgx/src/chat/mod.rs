@@ -191,6 +191,24 @@ impl Slot {
         self.bridge.has_unsent()
     }
 
+    /// Smoke checks: an archived conversation of `turns` messages (odd ones the
+    /// user's), as the tod store's sessions arrive, to open at a message. An
+    /// archived session starts no agent.
+    #[cfg(feature = "live")]
+    pub fn archived_session_for_smoke(turns: usize) -> Session {
+        let mut session = Session::new(None);
+        session.updated = 1;
+        session.messages = (1..=turns)
+            .map(|n| bridge::Message::plain(n, format!("Message {n}. {}", "It carries enough words to take a few lines in the transcript. ".repeat(4))))
+            .collect();
+        session
+    }
+
+    #[cfg(feature = "live")]
+    pub fn session_id(session: &Session) -> Uuid {
+        session.id
+    }
+
     /// Smoke checks: put `text` in the composer as typing would.
     pub fn set_draft_for_smoke(&self, text: &str) {
         self.host.shared("chat.composer.text", "").set(zgx_script::Value::from(text));

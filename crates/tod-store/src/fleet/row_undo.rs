@@ -292,7 +292,7 @@ pub fn tracked_mutation(mutation: &FleetMutation) -> Option<Tracked> {
             tables: GIT_IDENTITY_TABLES,
             label: "Changed Commit as".into(),
             // Settings → Cloud sandboxes, at the section holding the two fields.
-            target: Some(Target { kind: "setting".into(), id: "Cloud sandboxes#Commit author".into() }),
+            target: Some(Target { kind: "setting".into(), id: "Cloud sandboxes#Commit author".into(), also: None }),
         }),
         FleetMutation::DeleteFilesPlace { id } => Some(Tracked {
             tables: PLACE_TABLES,

@@ -105,6 +105,24 @@ impl Message {
         }
     }
 
+    /// A finished text message, for the smoke test's seeded conversation.
+    pub(super) fn plain(n: usize, text: String) -> Self {
+        let user = n % 2 == 1;
+        Self {
+            id: format!("turn-{n}"),
+            user,
+            harness: Harness::Claude,
+            switch: None,
+            model: String::new(),
+            blocks: if user { Vec::new() } else { vec![Block::Text { id: format!("turn-{n}-answer"), text: text.clone() }] },
+            text,
+            at: String::new(),
+            streaming: false,
+            started: n as f64,
+            worked: None,
+        }
+    }
+
     pub(super) fn opening(&self) -> Option<&str> {
         self.user.then_some(&self.text)
     }

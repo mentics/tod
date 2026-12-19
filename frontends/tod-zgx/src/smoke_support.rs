@@ -45,6 +45,10 @@ pub const SPEC_3: &str = "Spec item 3";
 
 /// The tags the seeded items carry. The first two are the collection's default
 /// tag and a tag the shipped relationship starters give a tag effect.
+/// The long conversation `--seed-smoke-root` seeds on `CHILD_A`: its number of
+/// messages, and the one a lesson was captured at.
+pub const CONVERSATION_TURNS: i64 = 40;
+pub const LESSON_TURN: i64 = 31;
 pub const TAGS: [&str; 3] = ["Design", "Keyboard-first", "Specification"];
 
 static SEEDED: OnceLock<BTreeMap<String, String>> = OnceLock::new();
@@ -237,6 +241,59 @@ pub fn seed(root: &Path) -> Result<BTreeMap<String, String>, Error> {
     Ok(ids)
 }
 
+/// For `--seed-smoke-root` only (a lesson adds tags and Lessons items the
+/// in-memory smoke test's counts do not expect): a long conversation on
+/// `CHILD_A`, and a lesson captured at message `LESSON_TURN` of it, whose
+/// evidence links to that message (the `tod.chat.focus` ask).
+fn seed_chat_fixture(root: &Path, ids: &BTreeMap<String, String>) -> Result<(), Error> {
+    let chat_node: Uuid = ids[CHILD_A].parse()?;
+    let conversation = Uuid::new_v4();
+    {
+        let fleet = FleetStore::open(root).map_err(|error| format!("Could not open the scratch data root. {error}"))?;
+        let made = fleet
+            .interview(
+                tod_store::interview::ACTOR_USER,
+                InterviewCommand::Lessons(tod_store::lessons::Op::Add {
+                    node: chat_node,
+                    text: "The agent should have asked before changing the group".into(),
+                    category: None,
+                    target: String::new(),
+                }),
+            )
+            .map_err(|error| format!("Could not seed the lesson. {error:#}"))?;
+        let lesson: Uuid = made["id"].as_str().ok_or("the seeded lesson has no id")?.parse()?;
+        fleet
+            .interview(
+                tod_store::interview::ACTOR_USER,
+                InterviewCommand::ImprovementLocal(tod_store::improvement_local::Op::RecordOrigin {
+                    lesson,
+                    origin: tod_store::improvement_local::Origin {
+                        surface: "chat".into(),
+                        key: chat_node.to_string(),
+                        session: conversation.to_string(),
+                        turn: Some(LESSON_TURN),
+                        excerpt: format!("Message {LESSON_TURN} of the conversation"),
+                    },
+                    at: tod_store::outline::now_ms(),
+                }),
+            )
+            .map_err(|error| format!("Could not seed the lesson's origin. {error:#}"))?;
+        fleet.writer().flush()?;
+    }
+    // The conversation itself: many messages, so the transcript has to scroll
+    // to reach the one the lesson names.
+    use tod_store::conversation::{ConversationRepo, Focus, ProtocolKind, TurnRole};
+    let conn = tod_store::fleet::schema::open_writer_connection(&root.join("tod.db"))?;
+    let repo = ConversationRepo::new(&conn);
+    repo.create_with_id(conversation, Focus::Node(chat_node), ProtocolKind::Outline, None, None, None)?;
+    for n in 1..=CONVERSATION_TURNS {
+        let (role, who) = if n % 2 == 1 { (TurnRole::User, "You") } else { (TurnRole::Agent, "Agent") };
+        let body = format!("{who} message {n}. {}", "It carries enough words to take a few lines in the transcript, so that forty of them are taller than the window. ".repeat(2));
+        repo.append_turn(conversation, role, &body)?;
+    }
+    Ok(())
+}
+
 /// Seed a directory that does not exist yet or is empty (never a data root in
 /// use), for `--seed-smoke-root`.
 pub fn seed_new_root(dir: &Path) -> Result<(), Error> {
@@ -244,7 +301,8 @@ pub fn seed_new_root(dir: &Path) -> Result<(), Error> {
         return Err(format!("{} is not empty; seed a new directory", dir.display()).into());
     }
     std::fs::create_dir_all(dir)?;
-    seed(dir)?;
+    let ids = seed(dir)?;
+    seed_chat_fixture(dir, &ids)?;
     Ok(())
 }
 

@@ -1959,7 +1959,6 @@ mod tests {
 #[cfg(test)]
 mod readiness_tests {
     use super::*;
-    use tod_store::outline::repos::ObligationRepo;
     use crate::pr_readiness::Assessment;
     use tod_store::github::{IssueComment, PrSnapshot, PrStatus, ReviewThread};
     use tod_store::{PrReadinessSettings, PrReviewBotSettings};

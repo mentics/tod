@@ -1,4 +1,5 @@
-//! What a turn's tokens cost at Anthropic's and OpenAI's list prices (US dollars).
+//! What a turn's tokens cost at list prices (US dollars): Anthropic, OpenAI,
+//! Google Gemini (which Antigravity's turns report) and TypeSafe Jev.
 //!
 //! The agents report tokens, not money (Claude Code's own running cost, where
 //! it writes one, covers a whole process, not a turn), so a turn's cost is its
@@ -70,6 +71,9 @@ pub fn rates_for(model: &str) -> Option<Rates> {
             rates(3.0, 15.0, 0.30)
         });
     }
+    if let Some(r) = other_provider(id) {
+        return Some(r);
+    }
     if id.contains("haiku") {
         return Some(if is_alias || has(&["5-5", "5.5"]) {
             rates(0.10, 0.50, 0.01)
@@ -131,6 +135,52 @@ pub fn format_usd(micros: u64) -> String {
     }
 }
 
+/// Rates with explicit cache prices: providers other than Anthropic charge
+/// no premium to write a cache, so a write costs what input costs.
+const fn flat(input: f64, output: f64, cache_read: f64) -> Rates {
+    Rates { input, output, cache_read, cache_write: input }
+}
+
+/// Google Gemini (also what Antigravity's turns report: its plans are
+/// subscriptions, so the API list price is the measure, as for Claude) and
+/// TypeSafe. Gemini rates are https://aistudio.google.com/docs/pricing as read
+/// 2026-12-18: paid Standard tier, text, prompts under 200k tokens; output
+/// includes thinking. A Gemini id not on that page (gemini-4-argon) stays
+/// unpriced. Known gaps: 3.8/3.6 Flash double on 2027-01-01 and Gemini 4 cache
+/// writes cost 1.25x input from 2027-01-12; update the rates then.
+fn other_provider(id: &str) -> Option<Rates> {
+    // Ids may carry a version or date suffix (`gemini-3.1-pro-preview-06-05`).
+    let gemini = [
+        ("gemini-4-carbon", flat(4.0, 20.0, 0.20)),
+        ("gemini-4-neon", flat(3.0, 15.0, 0.15)),
+        ("gemini-4-hydrogen", flat(1.50, 7.50, 0.075)),
+        ("gemini-helium", flat(1.50, 7.50, 0.075)),
+        ("gemini-3.8-flash", flat(0.75, 3.75, 0.075)),
+        ("gemini-3.6-flash", flat(0.75, 3.75, 0.075)),
+        ("gemini-3.5-flash-lite", flat(0.30, 2.50, 0.03)),
+        ("gemini-3.1-flash-lite", flat(0.25, 1.50, 0.025)),
+        ("gemini-3.1-pro", flat(2.0, 12.0, 0.20)),
+        ("gemini-3-flash", flat(0.50, 3.0, 0.05)),
+        ("gemini-2.5-flash-lite", flat(0.10, 0.40, 0.01)),
+        // Decision 1 and 2: input only, no output tokens, no caching.
+        ("gemini-decision-2", flat(0.10, 0.0, 0.10)),
+        ("gemini-decision-1", flat(0.10, 0.0, 0.10)),
+    ];
+    if id.starts_with("gemini-") {
+        // Longest prefix first, so `gemini-3.8-flash-tts` never reads as Flash.
+        return gemini
+            .iter()
+            .filter(|(name, _)| id == *name || id.strip_prefix(name).is_some_and(|rest| rest.starts_with(['-', '@']) && !rest.contains("tts") && !rest.contains("image") && !rest.contains("live")))
+            .max_by_key(|(name, _)| name.len())
+            .map(|(_, r)| *r);
+    }
+    if id.starts_with("jev") || id.starts_with("typesafe/jev") {
+        // TypeSafe Jev: input only, output free.
+        return Some(flat(0.042, 0.0, 0.042));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,9 +235,25 @@ mod tests {
     #[test]
     fn an_unknown_model_is_unpriced() {
         assert_eq!(rates_for("gpt-5"), None);
+        assert_eq!(rates_for("gemini-1.5-pro"), None);
         assert_eq!(rates_for("cursor-auto"), None);
         assert_eq!(price(&TokenCounts { input: 5, ..Default::default() }, None), None);
         assert_eq!(price(&TokenCounts { input: 5, ..Default::default() }, Some("auto")), None);
+    }
+
+    #[test]
+    fn gemini_and_jev_are_priced() {
+        let r = |m| rates_for(m).map(|r| (r.input, r.output, r.cache_read));
+        assert_eq!(r("gemini-decision-2"), Some((0.10, 0.0, 0.10)));
+        assert_eq!(r("gemini-4-neon"), Some((3.0, 15.0, 0.15)));
+        assert_eq!(r("gemini-4-carbon"), Some((4.0, 20.0, 0.20)));
+        assert_eq!(r("gemini-3.1-pro-preview"), Some((2.0, 12.0, 0.20)));
+        assert_eq!(r("gemini-3.5-flash-lite"), Some((0.30, 2.50, 0.03)));
+        assert_eq!(r("gemini-3.8-flash"), Some((0.75, 3.75, 0.075)));
+        // Not on Google's page, or not a text model: unpriced, never guessed.
+        assert_eq!(r("gemini-4-argon"), None);
+        assert_eq!(r("gemini-3.8-flash-tts"), None);
+        assert_eq!(r("jev-1.16"), Some((0.042, 0.0, 0.042)));
     }
 
     #[test]

@@ -29,6 +29,18 @@
           "add_collection": "running-sessions"
         }
       ]
+    },
+    {
+      "version": 3,
+      "note": "Activity also lists the secrets set or removed in Settings (kind Setting).",
+      "steps": [
+        {
+          "replace_kinds": {
+            "collection": "activity",
+            "was": "Edit, Event"
+          }
+        }
+      ]
     }
   ]
 }
