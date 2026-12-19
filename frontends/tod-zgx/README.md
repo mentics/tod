@@ -482,6 +482,21 @@ operator-driven **Default phases**. Default phases maps the existing phase order
 and shows rework and redesign as explicit routes. Most steps take operator
 confirmation. Its review gate reads the task checkout. Its merge and release
 gates use linked GitHub pull requests and their repository policy.
+The graph is edited in place (`src/lifecycle_editor/graph.rs`; design in
+`doc/redesign/lifecycles.md`, "Editing the graph in place"). Click a step or an
+arrow, or move with the arrow keys, then act on it: **A** adds a step after it
+and opens its name, **C** connects it to another (arrows choose, Enter
+connects), **Enter** renames a step or types an arrow's condition as one line
+(`findings > 0 and approved = false`, or `otherwise`), **O** toggles otherwise,
+**I** inserts a step in an arrow, **E** makes a step the start, **Delete**
+removes a step with its arrows or an arrow, **N** jumps to the next problem,
+**⌘Z** undoes the draft's last edit (one per edit). A small toolbar under the
+selection does the same by pointer. What blocks publishing (a step off the
+start, with no way out, only looping, an arrow without a destination or a
+condition) is outlined on the graph with its reason under it, and Publish
+refuses with the first reason. The operations, problems, layout and navigation
+are `tod_core::lifecycle::workflow::edit`.
+
 **Try automated Default** opens the candidate with native task actions and
 phase mappings. In **Task workflow run**, select a mapped workflow to preview
 adoption at the task's current phase. **Preview return to legacy runner**

@@ -2062,6 +2062,12 @@ impl Shell {
                 // A key the shell handled is the shell's until released: its
                 // release never reaches a panel (which may act on a release).
                 match &event.event {
+                    // A surface with its own undo (the workflow graph) keeps ⌘Z.
+                    InputEvent::KeyDown { key: Key::Character(c), modifiers, .. }
+                        if modifiers.primary_shortcut() && c.eq_ignore_ascii_case("z") && crate::undo_scope::owns(event.target) =>
+                    {
+                        return;
+                    }
                     InputEvent::KeyDown { key, modifiers, repeat: _ } if shell.key(key, *modifiers) => {
                         held.borrow_mut().push(key.clone());
                     }
