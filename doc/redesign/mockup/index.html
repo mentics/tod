@@ -589,11 +589,16 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
         { k: 'nSuggest', l: 'tod suggests something', h: 'Follow-up work, or a change to its own guidance.', t: 'seg', o: NOTIFY, d: 'off' }
       ] },
       { title: 'Desktop notifications', rows: [
-        { k: 'nTest', l: 'Permission', h: 'macOS decides whether tod may show them.', t: 'action', b: 'Send a test', busy: 'Sending…', done: 'Sent', st: 'Allowed' },
+        { k: 'nPerm', l: 'Permission', h: 'macOS decides whether tod may show them.', t: 'action', b: 'Open notification settings', busy: 'Opening…', done: 'Opened. Allow terminal-notifier in the list.', st: 'Check that terminal-notifier is allowed' },
+        { k: 'nTest', l: 'Test sending', h: 'Sends one notification through tod’s background service, as a real one goes.', t: 'action', b: 'Send a test notification', busy: 'Sending…', done: 'Sent. If nothing appeared, check Permission.', st: '' },
         { k: 'nAway', l: 'Only when tod isn’t in front', h: 'In front, they wait, and show in tod meanwhile.', t: 'switch', d: true },
         { k: 'nSound', l: 'Play a sound', h: 'The system’s notification sound.', t: 'switch', d: false },
         { k: 'nBadge', l: 'Count on the app icon', h: 'How many decisions are waiting.', t: 'switch', d: true },
         { k: 'nGroup', l: 'Wait to group', h: 'Several within this time arrive as one. 0 sends each at once.', t: 'int', d: 10, min: 0, max: 600, u: 's' }
+      ] },
+      { title: 'Ways to be told', note: 'Desktop only for now. Slack will be added later.', rows: [
+        { k: 'nAdDesktop', l: 'Desktop delivery', h: 'macOS notifications through terminal-notifier: a click opens the task and a settled one is cleared.', t: 'info', v: 'Available' },
+        { k: 'nAdSlack', l: 'Slack delivery', h: 'Not built yet.', t: 'info', v: 'Not available' }
       ] },
       { title: 'Quiet hours', rows: [
         { k: 'nQuiet', l: 'Use quiet hours', h: 'Desktop notifications wait, then arrive as one summary.', t: 'switch', d: false },

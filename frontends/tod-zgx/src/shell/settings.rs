@@ -24,6 +24,25 @@ pub struct Page {
     pub build: Rc<dyn Fn() -> View>,
 }
 
+/// One setting a search can show: the control itself, operable in place
+/// (`settings.md`, REQ-SETTINGS-01). Built when shown, from the page's own model.
+pub struct SearchEntry {
+    pub page: &'static str,
+    pub name: String,
+    pub hint: String,
+    /// Other words it is found by: its section and the labels of its choices.
+    pub words: String,
+    pub build: Rc<dyn Fn() -> View>,
+}
+
+/// Whether every word of `query` is in `haystack` (both lower case).
+fn has_all_words(haystack: &str, query: &str) -> bool {
+    query.split_whitespace().all(|word| haystack.contains(word))
+}
+
+/// The most settings a search lists.
+const MAX_RESULTS: usize = 40;
+
 /// The groups of the page list, in order (`settings.md`).
 const GROUPS: [&str; 5] = ["You", "Agents", "Workspaces", "Process", "Data"];
 
@@ -61,6 +80,30 @@ impl Shell {
             keywords: "theme dark light monochrome hover delay colour",
             build: Rc::new(move || appearance(&shell)),
         });
+        let (theme_shell, hover_shell, follow_shell) = (self.clone(), self.clone(), self.clone());
+        self.add_settings_entries(vec![
+            SearchEntry {
+                page: "Appearance",
+                name: "Theme".into(),
+                hint: "Monochrome uses no colour; greyed out still means inactive.".into(),
+                words: "dark light monochrome colour".into(),
+                build: Rc::new(move || setting_row("Theme", "Monochrome uses no colour; greyed out still means inactive.", theme_choice(&theme_shell))),
+            },
+            SearchEntry {
+                page: "Appearance",
+                name: "Hover delay".into(),
+                hint: "How long to hover before information appears.".into(),
+                words: "tooltip milliseconds".into(),
+                build: Rc::new(move || setting_row("Hover delay", "How long to hover before information appears.", hover_field(&hover_shell))),
+            },
+            SearchEntry {
+                page: "Keyboard shortcuts",
+                name: "What a panel follows".into(),
+                hint: "Opens the pin of an inspector or conversation.".into(),
+                words: "key shortcut pin follow".into(),
+                build: Rc::new(move || setting_row("What a panel follows", "Opens the pin of an inspector or conversation.", follow_key_field(&follow_shell))),
+            },
+        ]);
         let shell = self.clone();
         self.add_settings_page(Page {
             group: "You",
@@ -75,6 +118,31 @@ impl Shell {
                 )])
             }),
         });
+    }
+
+    /// Add settings a search can show as controls.
+    pub fn add_settings_entries(&self, entries: Vec<SearchEntry>) {
+        self.search_entries.borrow_mut().extend(entries);
+    }
+
+    /// The settings a search finds, those named by it first, then those found
+    /// by their description or choices; at most [`MAX_RESULTS`].
+    fn search_results(&self, query: &str) -> Vec<(&'static str, View)> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let entries = self.search_entries.borrow();
+        let mut named = Vec::new();
+        let mut described = Vec::new();
+        for entry in entries.iter() {
+            if has_all_words(&entry.name.to_lowercase(), &query) {
+                named.push(entry);
+            } else if has_all_words(&format!("{} {} {} {}", entry.name, entry.hint, entry.words, entry.page).to_lowercase(), &query) {
+                described.push(entry);
+            }
+        }
+        named.into_iter().chain(described).take(MAX_RESULTS).map(|entry| (entry.page, (entry.build)())).collect()
     }
 
     /// The pages a search keeps, grouped and in list order.
@@ -291,6 +359,31 @@ impl Shell {
             ))
     }
 
+    /// What a search finds: each setting as its own control, its page named
+    /// above it, in a column that scrolls.
+    fn settings_results_view(&self, query: &str) -> View {
+        let found = self.search_results(query);
+        let t = self.tk();
+        let mut results = column().w_full().p(20.).gap(10.);
+        if found.is_empty() {
+            results = results.child(text("No setting matches. The page list shows pages that do.").id("settings-no-results").text_size(theme::TEXT_MD).text_color(rgba(t.text_secondary)));
+        }
+        for (index, (page, control)) in found.into_iter().enumerate() {
+            results = results.child(
+                column()
+                    .id(format!("settings-result-{index}"))
+                    .w_full()
+                    .gap(4.)
+                    .child(text(page).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary)))
+                    .child(card(vec![control])),
+            );
+        }
+        component(move |cx| {
+            let offset = cx.state(0f32);
+            scroll(offset).id("settings-results").w_full().grow().min_h(0.).child(results).into()
+        })
+    }
+
     fn settings_content(&self) -> View {
         View::from(self.settings_content_frame())
     }
@@ -309,17 +402,30 @@ impl Shell {
                 }
             })
             .child_at_title(switch(
-                move || shell.settings_page.get(),
-                |name, _| text(name).text_size(theme::TEXT_MD).font_weight(500),
+                move || (shell.settings_page.get(), shell.settings_query.get().trim().to_string()),
+                |(name, query), _| {
+                    let title = if query.is_empty() { name.to_string() } else { format!("Results for “{query}”") };
+                    text(title).id("settings-title").text_size(theme::TEXT_MD).font_weight(500)
+                },
             ))
             .child(switch(
                 {
                     let content = content.clone();
-                    move || (content.state.with(|s| s.settings), content.settings_page.get())
+                    move || {
+                        (
+                            content.state.with(|s| s.settings),
+                            content.settings_page.get(),
+                            content.settings_query.get().trim().to_string(),
+                            content.state.with(|s| s.appearance.theme),
+                        )
+                    }
                 },
-                move |(open, name), _| {
+                move |(open, name, query, _), _| {
                     if !open {
                         return column();
+                    }
+                    if !query.is_empty() {
+                        return content.settings_results_view(&query);
                     }
                     let (about, build) = {
                         let pages = content.pages.borrow();
@@ -588,7 +694,8 @@ fn keycap_text(shell: &Shell, keys: &str) -> View {
         })
 }
 
-fn appearance(shell: &Shell) -> View {
+/// The theme choice: a segmented control.
+fn theme_choice(shell: &Shell) -> View {
     let t = shell.tk();
     let current = shell.state.with(|s| s.appearance);
     // A segmented control: the chosen theme has a tick as well as a fill (CON-VISUAL-01).
@@ -620,8 +727,12 @@ fn appearance(shell: &Shell) -> View {
                 .on_click(move || shell.set_appearance(|a| a.theme = id)),
         );
     }
+    themes.into()
+}
+
+fn appearance(shell: &Shell) -> View {
     card(vec![
-        setting_row("Theme", "Monochrome uses no colour; greyed out still means inactive.", themes),
+        setting_row("Theme", "Monochrome uses no colour; greyed out still means inactive.", theme_choice(shell)),
         setting_row("Hover delay", "How long to hover before information appears.", hover_field(shell)),
     ])
 }

@@ -297,13 +297,15 @@ has a **Notifications** row: **Mute** stops every kind for it, **Unmute** turns 
 notice, as the Shepherd is.
 **Keyboard shortcuts** lists the commands that have no key, each with a field
 (also in `tod.db`): Change, press the keys, Esc keeps the old, Delete removes,
-a combination in use names its owner. The palette does not run those keys yet. A data root that
+a combination in use names its owner. The palette runs those keys, and Shift+Enter on a palette command gives it one. A data root that
 has `zgx-notifications.json` or `zgx-command-keys.json` from an older build has each
 taken in once on first open (marked in `machine_settings_imported`); the file is left
 in place and never read again.
-Not built: search results with live controls, provider order as an ordered list (a
-menu of presets instead), toggle tags (journey milestones), Test sending, adapters, and
-the Permission button.
+Settings search lists each match as the control itself, operable in place. Provider order
+is an ordered list (drag, or Shift+arrows), journey milestones are toggle tags (keys
+too), and Notifications has Test sending (through the daemon), the adapters (desktop;
+Slack later, no phone) and Permission (opens the system settings); "tod is in front" is
+the daemon's.
 
 The Views, Layout and Set Panel menus work by keys too (↑/↓, Enter, Esc); **New
 View…** and **Rename View…** ask for a name in place. F1 is a dialog of keycaps

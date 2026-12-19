@@ -670,6 +670,108 @@ pub fn send_test(deliver: &dyn Deliver) -> Result<()> {
         .map(|_| ())
 }
 
+/// Answer the "Test sending" asks Settings recorded (`Op::RequestTest`): send
+/// one notification through `deliver` for each and record how it went. This is
+/// the daemon's, run on every tick whatever the kinds are set to, so the user
+/// can see that delivery works before relying on it. A test is sent even while
+/// tod is in front: the user asked for it. A failure is recorded for the app
+/// to show and also returned, so the daemon logs it.
+pub fn serve_test_requests(fleet: &FleetStore, deliver: &dyn Deliver, now: i64) -> Result<usize> {
+    let waiting = fleet.read(machine_settings::pending_tests)?;
+    let mut failures: Vec<String> = Vec::new();
+    for test in &waiting {
+        let outcome = send_test(deliver);
+        let error = outcome.as_ref().err().map(|e| format!("{e:#}"));
+        if let Some(error) = &error {
+            failures.push(error.clone());
+        }
+        fleet.interview(ACTOR, InterviewCommand::MachineSettings(Op::RecordTest { id: test.id, error, at: now }))?;
+    }
+    if let Some(first) = failures.first() {
+        bail!("a test notification could not be sent: {first}");
+    }
+    Ok(waiting.len())
+}
+
+/// One way a notification can reach the user, and whether it works here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adapter {
+    pub name: &'static str,
+    /// Whether tod can send through it on this system.
+    pub available: bool,
+    /// What it does, or why it is not available.
+    pub note: String,
+}
+
+/// The ways to be told: the desktop now, Slack later. There is no phone delivery.
+pub fn adapters() -> Vec<Adapter> {
+    let desktop = if cfg!(target_os = "macos") {
+        #[cfg(target_os = "macos")]
+        let clickable = terminal_notifier().is_some();
+        #[cfg(not(target_os = "macos"))]
+        let clickable = false;
+        if clickable {
+            Adapter { name: "Desktop", available: true, note: "macOS notifications through terminal-notifier: a click opens the task and a settled one is cleared.".into() }
+        } else {
+            Adapter {
+                name: "Desktop",
+                available: true,
+                note: "macOS notifications through osascript: no click action and none can be cleared. Install terminal-notifier (brew install terminal-notifier) for both.".into(),
+            }
+        }
+    } else {
+        Adapter { name: "Desktop", available: false, note: "Desktop notifications are only built for macOS.".into() }
+    };
+    vec![desktop, Adapter { name: "Slack", available: false, note: "Not built yet.".into() }]
+}
+
+/// Whether the system lets tod's notifications through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Permission {
+    Granted,
+    Denied,
+    /// The system does not say; why, and what to look at instead.
+    Unknown(String),
+}
+
+/// Whether macOS has permission to show tod's notifications, where that can be read.
+///
+/// macOS keeps this per application in a store no program may read, so it is
+/// [`Permission::Unknown`] on macOS, saying which entry to look for in System
+/// Settings. Elsewhere desktop delivery is not built, so there is nothing to allow.
+pub fn permission() -> Permission {
+    #[cfg(target_os = "macos")]
+    {
+        let who = if terminal_notifier().is_some() { "terminal-notifier" } else { "Script Editor (osascript)" };
+        Permission::Unknown(format!(
+            "macOS does not let a program read this. Open notification settings and check that {who} is allowed. Test sending shows whether one arrives."
+        ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Permission::Unknown("Desktop notifications are only built for macOS, so there is nothing to allow.".into())
+    }
+}
+
+/// The macOS settings page where notifications are allowed per application.
+pub const NOTIFICATION_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+
+/// Open the system's notification settings, or say why it cannot.
+pub fn open_permission_settings() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("open").arg(NOTIFICATION_SETTINGS_URL).output().context("could not run open to show the notification settings")?;
+        if !out.status.success() {
+            bail!("open could not show the notification settings: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        bail!("there are no system notification settings to open: desktop notifications are only built for macOS")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1155,5 +1257,31 @@ mod tests {
         w.breaches.push(Breach { id: "rework".into(), name: "Rework is above its threshold".into(), summary: "5.00".into() });
         run(&fleet, &mut w, &prefs, 7, 12, &spy, &away(), &state).unwrap();
         assert_eq!(spy.sent().len(), 2);
+    }
+
+    #[test]
+    fn a_requested_test_is_sent_once_and_its_outcome_recorded() {
+        let (fleet, _root) = store();
+        let spy = Spy::default();
+        assert_eq!(serve_test_requests(&fleet, &spy, 1).unwrap(), 0);
+        assert!(spy.sent.borrow().is_empty());
+        fleet.interview("user", InterviewCommand::MachineSettings(Op::RequestTest { at: 2 })).unwrap();
+        assert_eq!(serve_test_requests(&fleet, &spy, 3).unwrap(), 1);
+        assert_eq!(spy.sent.borrow().len(), 1);
+        assert_eq!(spy.sent.borrow()[0].title, "tod test notification");
+        let done = fleet.read(machine_settings::latest_test).unwrap().unwrap();
+        assert_eq!((done.done_at, done.error), (Some(3), None));
+        // Answered: the next pass sends nothing.
+        assert_eq!(serve_test_requests(&fleet, &spy, 4).unwrap(), 0);
+        assert_eq!(spy.sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn adapters_name_the_desktop_and_slack_and_never_a_phone() {
+        let all = adapters();
+        assert_eq!(all.iter().map(|a| a.name).collect::<Vec<_>>(), ["Desktop", "Slack"]);
+        assert!(!all[1].available);
+        assert!(all.iter().all(|a| !a.name.to_lowercase().contains("phone") && !a.note.to_lowercase().contains("phone")));
+        assert!(matches!(permission(), Permission::Unknown(_)));
     }
 }

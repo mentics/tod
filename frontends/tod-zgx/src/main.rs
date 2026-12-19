@@ -103,6 +103,11 @@ struct App {
     /// following a selection, which must not take keyboard focus.
     quiet_chat: Rc<std::cell::Cell<bool>>,
     palette: Signal<Option<Palette>>,
+    /// The palette command waiting for the keys to give it (Shift+Enter on it).
+    assigning: Signal<Option<Assigning>>,
+    /// Command shortcuts, given from the palette or in Settings; the window runs a command by its key.
+    #[cfg(feature = "live")]
+    command_keys: Rc<RefCell<Option<settings::CommandKeysUi>>>,
     open: Signal<bool>,
     draft: Signal<String>,
     scroll: Signal<f32>,
@@ -117,11 +122,38 @@ struct App {
     tasks: zgx_desktop::TaskSpawner,
 }
 
+/// A palette command being given a key: which, and what the last key pressed said.
+#[derive(Clone, PartialEq)]
+struct Assigning {
+    id: String,
+    label: String,
+    /// Why the last key was refused; empty while waiting for the first.
+    message: String,
+}
+
 impl App {
+    /// The key of palette command `id` as the person set it, else `built_in`.
+    fn shortcut_of(&self, id: &str, built_in: &str) -> String {
+        #[cfg(feature = "live")]
+        if let Some(label) = self.command_keys.borrow().as_ref().and_then(|keys| keys.label_of(id)) {
+            return label;
+        }
+        let _ = id;
+        built_in.to_string()
+    }
+
     fn open(&self, invoked: Option<&str>, actions: bool) {
         self.draft.set(String::new());
         self.error.set(String::new());
+        self.assigning.set(None);
         self.scroll.set(0.);
+        let Some(palette) = self.build_palette(invoked, actions) else { return };
+        self.palette.set(Some(palette));
+        self.open.set(true);
+    }
+
+    /// The palette as it would open now, for the focused panel and selection.
+    fn build_palette(&self, invoked: Option<&str>, actions: bool) -> Option<Palette> {
         let mut extra: Vec<tod_palette::Item> = self
             .collections
             .as_ref()
@@ -138,7 +170,8 @@ impl App {
                     label: intern(&command.label),
                     plural: None,
                     aliases: intern(&command.aliases),
-                    detail: intern(&command.shortcut),
+                    detail: "",
+                    shortcut: intern(&self.shortcut_of(&command.id, &command.shortcut)),
                     target: tod_palette::Target::Global,
                 })
                 .collect();
@@ -170,11 +203,22 @@ impl App {
             }
             self.outline.as_ref()?.palette_context()
         });
-        self.palette
-            .set(Some(self.workspace.with(|workspace| {
-                workspace.palette(invoked, actions, extra, commands, context)
-            })));
-        self.open.set(true);
+        let shortcuts = self.workspace_command_keys();
+        Some(self.workspace.with(|workspace| workspace.palette(invoked, actions, extra, commands, context, &shortcuts)))
+    }
+
+    /// The keys of the commands the workspace defines, by command id.
+    fn workspace_command_keys(&self) -> BTreeMap<&'static str, &'static str> {
+        let mut keys = BTreeMap::new();
+        #[cfg(feature = "live")]
+        if let Some(ui) = self.command_keys.borrow().as_ref() {
+            for id in workspace::command_ids() {
+                if let Some(label) = ui.label_of(id) {
+                    keys.insert(id, intern(&label));
+                }
+            }
+        }
+        keys
     }
 
     fn current(&self) -> Option<Palette> {
@@ -242,8 +286,19 @@ impl App {
     }
 
     /// Keep the shell showing what the app's surface and chat ask for.
+    /// A command ran, from the palette, a menu or its key: it counts toward ranking
+    /// (`doc/ui/command-palette.md`: by command, whatever the target).
+    fn record_command_use(&self, id: &str) {
+        let mut workspace = self.workspace.get();
+        workspace.record_use(id);
+        self.save_frequency(&mut workspace);
+        self.workspace.set(workspace);
+    }
+
     fn attach_shell(&self, shell: &shell::view::Shell, cx: &mut WindowContext) {
         *self.shell.borrow_mut() = Some(shell.clone());
+        let used = self.clone();
+        shell.set_command_used(Rc::new(move |id| used.record_command_use(id)));
         let surface = self.surface.clone();
         let follow = shell.clone();
         let has_collection = self.collections.is_some() || {
@@ -992,6 +1047,14 @@ impl App {
         else {
             return;
         };
+        if self.assigning.with_untracked(Option::is_some) {
+            // The keys go to the command being given one, not to the search field.
+            if !*repeat && self.assign_key(key, *modifiers) {
+                event.prevent_default();
+                event.stop_propagation();
+            }
+            return;
+        }
         let Some(mut palette) = self.current() else {
             return;
         };
@@ -1003,7 +1066,11 @@ impl App {
             }
             Key::Enter if !repeat => {
                 if modifiers.shift {
-                    self.actions();
+                    if palette.active().is_some_and(|index| matches!(palette.rows()[index].effect, Effect::Run { .. }) && palette.rows()[index].kind == "Command") {
+                        self.start_assigning(&palette);
+                    } else {
+                        self.actions();
+                    }
                 } else if let Some(index) = palette.active() {
                     self.commit(palette, index);
                 }
@@ -1013,6 +1080,106 @@ impl App {
         }
         event.prevent_default();
         event.stop_propagation();
+    }
+
+    /// Shift+Enter on a command: wait for the keys to give it
+    /// (`settings.md`: giving a shortcut to any palette command, from the palette).
+    fn start_assigning(&self, palette: &Palette) {
+        let Some(index) = palette.active() else { return };
+        let row = &palette.rows()[index];
+        let Effect::Run { command, .. } = &row.effect else { return };
+        #[cfg(feature = "live")]
+        if self.command_keys.borrow().is_none() {
+            self.error.set("This window has no data root to keep shortcuts in.".into());
+            return;
+        }
+        #[cfg(not(feature = "live"))]
+        {
+            let _ = command;
+            self.error.set("This window has no data root to keep shortcuts in.".into());
+            return;
+        }
+        #[cfg(feature = "live")]
+        {
+            self.error.set(String::new());
+            self.assigning.set(Some(Assigning { id: (*command).to_string(), label: row.title.clone(), message: String::new() }));
+        }
+    }
+
+    /// A key pressed while a command waits for its keys: Esc keeps what it had,
+    /// Delete takes its key away, a letter or digit with ⌘ or ⌥ gives it, or
+    /// says why not (a key in use names its owner). True when the key was used.
+    fn assign_key(&self, key: &Key, modifiers: Modifiers) -> bool {
+        let Some(Assigning { id, label, .. }) = self.assigning.with_untracked(Clone::clone) else { return false };
+        #[cfg(not(feature = "live"))]
+        {
+            let _ = (key, modifiers, id, label);
+            self.assigning.set(None);
+            return true;
+        }
+        #[cfg(feature = "live")]
+        {
+            let Some(keys) = self.command_keys.borrow().clone() else {
+                self.assigning.set(None);
+                return true;
+            };
+            let refuse = |message: String| {
+                self.assigning.set(Some(Assigning { id: id.clone(), label: label.clone(), message }));
+            };
+            match key {
+                Key::Escape => {
+                    self.assigning.set(None);
+                }
+                Key::Delete | Key::Backspace => match keys.take_away(&id) {
+                    Ok(()) => {
+                        self.assigning.set(None);
+                    }
+                    Err(error) => refuse(error),
+                },
+                Key::Character(c) => {
+                    match appearance::Shortcut::record(c, modifiers.primary_shortcut(), modifiers.alt, modifiers.shift)
+                        .and_then(|shortcut| keys.give(&id, shortcut))
+                    {
+                        Ok(()) => {
+                            self.assigning.set(None);
+                        }
+                        Err(error) => refuse(error),
+                    }
+                }
+                // A modifier alone waits for the letter.
+                _ => {}
+            }
+            true
+        }
+    }
+
+    /// Run the command whose key was pressed, as the palette would run it from
+    /// here: for the focused panel and the selected items, asking which when a
+    /// task is ambiguous. A command that does not apply here says so.
+    #[cfg(feature = "live")]
+    fn run_command_key(&self, id: &str) {
+        let Some(palette) = self.build_palette(None, false) else { return };
+        let found = palette
+            .rows()
+            .iter()
+            .position(|row| row.kind == "Command" && matches!(&row.effect, Effect::Run { command, .. } if *command == id));
+        let Some(index) = found else {
+            let name = self
+                .shell
+                .borrow()
+                .as_ref()
+                .and_then(|shell| shell.palette_offer().commands.into_iter().find(|command| command.id == id).map(|command| command.label))
+                .unwrap_or_else(|| id.to_string());
+            self.workspace.update(|workspace| workspace.message = format!("{name} does not apply here: select what it acts on first."));
+            return;
+        };
+        let more_than_one = palette.rows()[index].detail.starts_with("Choose one task");
+        if more_than_one {
+            // Which task is a question: the palette shows it.
+            self.draft.set(String::new());
+            self.open.set(true);
+        }
+        self.commit(palette, index);
     }
 
     fn workspace_key(&self, event: &mut EventContext) {
@@ -1234,7 +1401,7 @@ fn result(app: &App, index: usize, row: ResultRow, active: bool) -> View {
     let detail = (!row.detail.is_empty()).then(|| format!(" · {}", row.detail));
     button()
         .id(format!("palette-result-{index}"))
-        .accessible_label(format!("{} {} {}", row.title, row.detail, row.kind))
+        .accessible_label(format!("{} {} {} {}", row.title, row.detail, row.shortcut, row.kind))
         .h(ROW_HEIGHT)
         .w_full()
         .px(8.)
@@ -1258,6 +1425,18 @@ fn result(app: &App, index: usize, row: ResultRow, active: bool) -> View {
                             text(detail).min_w(0.).text_size(13.).text_color(tok::TEXT_TERTIARY).text_overflow(TextOverflow::Ellipsis)
                         })),
                 )
+                .children((!row.shortcut.is_empty()).then(|| {
+                    text(row.shortcut.clone())
+                        .id(format!("palette-result-{index}-shortcut"))
+                        .shrink_0()
+                        .px(4.)
+                        .h(16.)
+                        .rounded(4.)
+                        .border(1.)
+                        .border_color(tok::BORDER_STRONG)
+                        .text_size(10.)
+                        .text_color(tok::TEXT_SECONDARY)
+                }))
                 .child(text(row.kind).shrink_0().text_size(11.).text_color(tok::TEXT_TERTIARY)),
         )
         .on_click(move || {
@@ -1355,7 +1534,9 @@ fn palette_view(app: &App) -> View {
     let keys = app.clone();
     let actions = app.clone();
     let show_actions = app.clone();
+    let show_key = app.clone();
     let error = app.error.clone();
+    let assigning = app.assigning.clone();
     modal("Command palette", app.open.clone())
         .id("command-palette")
         .modal_placement(zgx::compose::ModalPlacement {
@@ -1443,6 +1624,31 @@ fn palette_view(app: &App) -> View {
                 .text_size(12.)
                 .text_color(zgx::theme::tok::DANGER),
         )
+        .child(switch_or_none(
+            move || assigning.get(),
+            |assigning, _| {
+                assigning.map(|Assigning { label, message, .. }| {
+                    zgx::compose::column()
+                        .id("palette-assigning")
+                        .w_full()
+                        .px(14.)
+                        .py(6.)
+                        .gap(2.)
+                        .bg(tok::HOVER)
+                        .child(
+                            text(format!("Press the keys for {label}: ⌘ or ⌥ with a letter or digit. Esc keeps what it had, Delete removes its key."))
+                                .id("palette-assigning-say")
+                                .w_full()
+                                .text_wrap(true)
+                                .text_size(12.)
+                                .text_color(tok::TEXT_SECONDARY),
+                        )
+                        .children((!message.is_empty()).then(|| {
+                            text(message).id("palette-assigning-error").w_full().text_wrap(true).selectable(true).text_size(12.).text_color(tok::DANGER)
+                        }))
+                })
+            },
+        ))
         .child(div().w_full().h(1.).bg(tok::BORDER))
         .child(
             row()
@@ -1453,6 +1659,13 @@ fn palette_view(app: &App) -> View {
                 .child(key_hint("↑↓", "move"))
                 .child(key_hint("⌥↑↓", "section"))
                 .child(key_hint("↵", "open or run"))
+                .child(switch_or_none(
+                    {
+                        let command = show_key.clone();
+                        move || command.current().is_some_and(|palette| palette.active().is_some_and(|index| palette.rows()[index].kind == "Command"))
+                    },
+                    |show, _| show.then(|| key_hint("⇧↵", "give it a key")),
+                ))
                 .child(switch_or_none(
                     move || {
                         show_actions.current().is_some_and(|palette| {
@@ -1770,6 +1983,9 @@ fn mount(
         shell: Default::default(),
         quiet_chat: Default::default(),
         palette: cx.ui.signal(None),
+        assigning: cx.ui.signal(None),
+        #[cfg(feature = "live")]
+        command_keys: Default::default(),
         open: cx.ui.signal(false),
         draft: cx.ui.signal(String::new()),
         scroll: cx.ui.signal(0.),
@@ -2135,7 +2351,9 @@ fn mount(
         });
         #[cfg(feature = "live")]
         let registered = if let Some(backend) = &app.backend {
-            settings::register(&shell, cx, backend.root().to_path_buf(), Some(backend.fleet_access()), links_view.clone());
+            let keys = settings::register(&shell, cx, backend.root().to_path_buf(), Some(backend.fleet_access()), links_view.clone());
+            keys.load();
+            *app.command_keys.borrow_mut() = Some(keys);
             true
         } else {
             false
@@ -2190,6 +2408,26 @@ fn mount(
                     shortcut.open(None, false);
                     event.prevent_default();
                     event.stop_propagation();
+                    return;
+                }
+                // A command given a key runs by it, unless a shortcut is being recorded.
+                #[cfg(feature = "live")]
+                if event.phase != EventPhase::Bubble
+                    && let InputEvent::KeyDown { key: Key::Character(key), modifiers, repeat: false } = &event.event
+                    && (modifiers.primary_shortcut() || modifiers.alt)
+                    && !shortcut.open.get()
+                    && !shortcut.shell.borrow().as_ref().is_some_and(|shell| shell.is_recording_keys())
+                {
+                    let command = shortcut
+                        .command_keys
+                        .borrow()
+                        .as_ref()
+                        .and_then(|keys| keys.command_for(key, modifiers.primary_shortcut(), modifiers.alt, modifiers.shift));
+                    if let Some(command) = command {
+                        shortcut.run_command_key(&command);
+                        event.prevent_default();
+                        event.stop_propagation();
+                    }
                 }
             })
             .font_family("Geist")
@@ -3481,11 +3719,96 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         shell.start_recording();
         press(ui, Key::Character("p".into()), alt);
         assert_eq!(shell.state.with_untracked(|s| s.appearance.follow_key.key), 'p', "set back to ⌘⌥P");
+        // Find a setting (/): each result is the control itself, with its page named.
+        shell.show_settings_page("Appearance");
+        ui.prepare_frame();
+        press(ui, Key::Character("/".into()), ordinary);
+        ui.dispatch(InputEvent::Text("hover".into()));
+        ui.prepare_frame();
+        assert!(view.find("settings-result-0").is_some(), "a search lists the settings it finds");
+        assert!(view.find("hover-delay").is_some(), "the Hover delay result is its own field, operable in place");
+        assert!(view.find("theme-light").is_none(), "a result is only what matched");
+        for _ in 0..5 {
+            press(ui, Key::Backspace, ordinary);
+        }
+        #[cfg(feature = "live")]
+        let found_by_name = settings::has_model();
+        #[cfg(not(feature = "live"))]
+        let found_by_name = false;
+        if found_by_name {
+            ui.dispatch(InputEvent::Text("provider order".into()));
+            ui.prepare_frame();
+            assert!(view.find("settings-result-0").is_some(), "a setting of a page that reads the data root is found by name too");
+            for _ in 0.."provider order".len() {
+                press(ui, Key::Backspace, ordinary);
+            }
+        }
+        ui.dispatch(InputEvent::Text("zzzz".into()));
+        ui.prepare_frame();
+        assert!(view.find("settings-no-results").is_some(), "no match says so");
+        for _ in 0..4 {
+            press(ui, Key::Backspace, ordinary);
+        }
+        for _ in 0..5 {
+            press(ui, Key::Backspace, ordinary);
+        }
+        ui.prepare_frame();
+        assert!(view.find("theme-light").is_some(), "an empty search shows the page again");
+        #[cfg(feature = "live")]
+        if settings::has_model() {
+            let shell = app.shell.borrow().clone().expect("shell attached");
+            settings::smoke_controls(ui, view, &shell);
+        }
         shell.show_settings_page("Appearance");
         ui.prepare_frame();
     }
     press(ui, Key::Escape, ordinary);
     assert!(view.find("theme-light").is_none(), "Escape closes Settings");
+
+    #[cfg(feature = "live")]
+    if settings::has_model() {
+        // Giving a palette command a key, from the palette; the window then runs it by that key.
+        let shell = app.shell.borrow().clone().expect("shell attached");
+        let alt = Modifiers { alt: true, ..primary };
+        let keys_ui = app.command_keys.borrow().clone().expect("a data root keeps shortcuts");
+        press(ui, Key::Character("k".into()), primary);
+        ui.dispatch(InputEvent::Text("split right".into()));
+        let palette = app.current().unwrap();
+        let row = &palette.rows()[palette.active().unwrap()];
+        assert_eq!(row.kind, "Command");
+        assert_eq!(row.effect, Effect::Run { command: "shell:layout:layout-split-right", targets: Vec::new() });
+        press(ui, Key::Enter, Modifiers { shift: true, ..ordinary });
+        ui.prepare_frame();
+        assert!(app.assigning.get().is_some() && view.find("palette-assigning").is_some(), "Shift+Enter on a command waits for its keys");
+        // Until the saved keys are read nothing can be given; it says so and keeps waiting.
+        press(ui, Key::Character("j".into()), alt);
+        ui.prepare_frame();
+        assert!(view.find("palette-assigning-error").is_some(), "a refusal shows under the prompt");
+        press(ui, Key::Escape, ordinary);
+        ui.prepare_frame();
+        assert!(app.assigning.get().is_none() && app.open.get(), "Escape stops giving a key and keeps the palette");
+        press(ui, Key::Escape, ordinary);
+        ui.prepare_frame();
+        assert!(!app.open.get());
+        // With the keys read, a key given to Split right runs it, and the palette shows it on the row.
+        keys_ui.keys().set(Some(settings::command_keys::CommandKeys {
+            keys: [("split-right".to_string(), appearance::Shortcut { key: 'j', primary: true, alt: true, shift: false })].into(),
+        }));
+        let before = shell.layout().slots().count();
+        press(ui, Key::Character("j".into()), alt);
+        ui.prepare_frame();
+        assert_eq!(shell.layout().slots().count(), before + 1, "the window runs a command by its key");
+        shell.undo();
+        ui.prepare_frame();
+        assert_eq!(shell.layout().slots().count(), before);
+        press(ui, Key::Character("k".into()), primary);
+        ui.dispatch(InputEvent::Text("split right".into()));
+        let palette = app.current().unwrap();
+        let row = &palette.rows()[palette.active().unwrap()];
+        assert_eq!(row.shortcut, appearance::Shortcut { key: 'j', primary: true, alt: true, shift: false }.label(), "a command shows its key wherever it is offered");
+        press(ui, Key::Escape, ordinary);
+        keys_ui.keys().set(Some(Default::default()));
+    }
 
     // A decision card in the inspector: answered by click or by number key, and reopened.
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::GRANDCHILD));

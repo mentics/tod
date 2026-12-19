@@ -231,6 +231,7 @@ pub fn items_of(conn: &Connection) -> Result<Vec<Item>> {
             tags: Arc::from(["User".to_string(), "Secret".to_string()]),
             cost: None,
             unpriced: 0,
+            session: None,
             parent: None,
             detail: None,
             at: millis(change.at),

@@ -14,4 +14,4 @@ The palette finds items, saved collections, and commands. A command applies to t
 
 **Acceptance** — Press ⌘K, type part of a collection's name, set it as the focused slot's panel, and see focus return to that slot. Run a command that acts on marked rows and see its scope first.
 
-**Open** — How results are ranked, whether recent use influences them, and the full command list. Until settled, follow what the docs say and order the rest alphabetically.
+**Decided** — Ranking is the order above with the bounded frequency boost (counted by command, from the palette, menus and keys), alphabetical otherwise; recent use does not influence it. Shift+Enter on a command gives it a shortcut. **Open** — the full command list.
