@@ -547,6 +547,104 @@ pub fn route_summary(draft: &Definition, route: &Route) -> String {
     }
 }
 
+/// Read a condition typed on a route: `field op value`, several joined by
+/// `and` or by `or` (not both). The value is `true`/`false`, a whole number,
+/// text (quoted, or bare when it has no spaces), or another data source. Only
+/// what `route_summary` writes is read back, so typing what the graph shows
+/// changes nothing.
+pub fn parse_condition(draft: &Definition, text: &str) -> Result<Condition> {
+    let text = text.trim();
+    let (parts, any) = if text.contains(" or ") {
+        if text.contains(" and ") {
+            return refuse("Use and, or or, not both: edit mixed conditions in the panel.");
+        }
+        (text.split(" or ").collect::<Vec<_>>(), true)
+    } else {
+        (text.split(" and ").collect::<Vec<_>>(), false)
+    };
+    let mut clauses = Vec::new();
+    for part in parts {
+        clauses.push(parse_comparison(draft, part.trim())?);
+    }
+    Ok(match (clauses.len(), any) {
+        (1, _) => clauses.remove(0),
+        (_, true) => Condition::Any(clauses),
+        (_, false) => Condition::All(clauses),
+    })
+}
+
+fn parse_comparison(draft: &Definition, text: &str) -> Result<Condition> {
+    const OPERATORS: [(&str, Comparison); 9] = [
+        ("<=", Comparison::LessOrEqual),
+        (">=", Comparison::GreaterOrEqual),
+        ("!=", Comparison::NotEqual),
+        ("≤", Comparison::LessOrEqual),
+        ("≥", Comparison::GreaterOrEqual),
+        ("≠", Comparison::NotEqual),
+        ("=", Comparison::Equal),
+        ("<", Comparison::Less),
+        (">", Comparison::Greater),
+    ];
+    let Some((at, symbol, op)) = text
+        .char_indices()
+        .find_map(|(at, _)| {
+            OPERATORS
+                .iter()
+                .find(|(symbol, _)| text[at..].starts_with(symbol))
+                .map(|(symbol, op)| (at, *symbol, *op))
+        })
+    else {
+        return refuse(format!(
+            "\"{text}\" needs a comparison: a data source, then =, ≠, <, ≤, > or ≥, then a value."
+        ));
+    };
+    let name = text[..at].trim();
+    let value = text[at + symbol.len()..].trim();
+    let Some(field) = draft.fields.get(name) else {
+        return refuse(format!("\"{name}\" is not a data source of this workflow."));
+    };
+    if value.is_empty() {
+        return refuse("Give a value to compare with.");
+    }
+    let right = if let Some(quoted) = value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
+        Operand::Literal(Value::Text(quoted.into()))
+    } else if draft.fields.contains_key(value) {
+        Operand::Field(value.into())
+    } else {
+        match field.value_type {
+            ValueType::Boolean => match value {
+                "true" => Operand::Literal(Value::Boolean(true)),
+                "false" => Operand::Literal(Value::Boolean(false)),
+                _ => return refuse(format!("{name} is true or false.")),
+            },
+            ValueType::Integer => match value.parse() {
+                Ok(number) => Operand::Literal(Value::Integer(number)),
+                Err(_) => return refuse(format!("{name} is compared with a whole number.")),
+            },
+            ValueType::Text => Operand::Literal(Value::Text(value.into())),
+        }
+    };
+    Ok(Condition::Compare {
+        left: Operand::Field(name.into()),
+        op,
+        right,
+    })
+}
+
+/// Whether typing `route_summary` back reads as the same condition, so the
+/// route can be edited as one line on the graph.
+pub fn editable_inline(draft: &Definition, condition: &Condition) -> bool {
+    let route = Route {
+        id: String::new(),
+        to: String::new(),
+        when: Some(condition.clone()),
+    };
+    parse_condition(draft, &route_summary(draft, &route)).as_ref() == Ok(condition)
+}
+
 // ---------------------------------------------------------------------------
 // Layout and navigation
 
@@ -942,5 +1040,51 @@ mod tests {
         });
         assert_eq!(route_summary(&draft, &route), "findings > 0");
         draft.entry = "start".into();
+    }
+
+    #[test]
+    fn conditions_typed_on_a_route_read_back_and_round_trip() {
+        let mut draft = valid();
+        draft.fields.insert(
+            "findings".into(),
+            super::super::Field {
+                value_type: ValueType::Integer,
+                source: super::super::Source::Provider {
+                    binding: "task".into(),
+                    field: "findings".into(),
+                },
+            },
+        );
+        draft.fields.insert(
+            "approved".into(),
+            super::super::Field {
+                value_type: ValueType::Boolean,
+                source: super::super::Source::Provider {
+                    binding: "task".into(),
+                    field: "approved".into(),
+                },
+            },
+        );
+        let parsed = parse_condition(&draft, "findings > 0 and approved = false").unwrap();
+        assert!(editable_inline(&draft, &parsed));
+        assert_eq!(
+            route_summary(
+                &draft,
+                &Route { id: "r".into(), to: "x".into(), when: Some(parsed.clone()) }
+            ),
+            "findings > 0 and approved = false"
+        );
+        assert!(parse_condition(&draft, "findings > 0 or approved = true").is_ok());
+        assert!(parse_condition(&draft, "findings > 0 or approved = true and findings = 1").is_err());
+        assert!(parse_condition(&draft, "missing = 1").unwrap_err().0.contains("not a data source"));
+        assert!(parse_condition(&draft, "findings = many").is_err());
+        assert!(parse_condition(&draft, "approved = maybe").is_err());
+        assert!(parse_condition(&draft, "findings").is_err());
+        assert!(parse_condition(&draft, "findings >").is_err());
+        assert!(!editable_inline(&draft, &Condition::All(Vec::new())));
+        assert!(!editable_inline(
+            &draft,
+            &Condition::Not(Box::new(parse_condition(&draft, "findings > 0").unwrap()))
+        ));
     }
 }
