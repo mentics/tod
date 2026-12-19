@@ -407,8 +407,12 @@ impl GraphView {
         .w(MINI.0)
         .h(MINI.1)
         .rounded(6.)
-        .border(1.)
         .border_color(LINE)
+        .reactive_style({
+            // The frame goes with the drawing: nothing at all while every step is in view.
+            let framed = self.clone();
+            move || Styles::new().border(if framed.minimap_shown() { 1. } else { 0. })
+        })
         .pointer_events_when(move || shown.minimap_shown())
         .on_mount(move |node| {
             mount.replace(Some(node));
