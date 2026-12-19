@@ -279,7 +279,7 @@ its task id in `state.md`). It syncs every 15 seconds and exits with JSON
 A shepherd's or fixer's return wakes you too; handle it, then start a new
 wait if none is running. Never `sleep` or poll in the foreground.
 
-Keep `.local/agent/scratchpad/shepherd/state.md` for what the ledger doesn't
+Keep `~/.local/agent/scratchpad/shared/tod/shepherd/state.md` (the directory `agent-scratch shared tod shepherd` makes; durable across sessions) for what the ledger doesn't
 hold: the manager wait's task id, fixer and verifier agent ids, commits not yet deployed, briefs given to
 the user. Read it and `L owners` first after a compaction.
 
