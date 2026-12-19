@@ -2053,13 +2053,13 @@ fn mount(
         // ⌘Z also reaches the user's data changes on the store's undo stack.
         if let Some(backend) = app.backend.clone() {
             let (steps, run) = (backend.clone(), backend);
-            shell.set_data_history(shell::view::DataHistory {
+            shell.set_data_history(Some(shell::view::DataHistory {
                 steps: Rc::new(move || steps.data_steps()),
                 run: Rc::new(move |id, back| {
                     let job = run.data_step(id, back);
                     Box::pin(async move { job.await.map_err(|error| format!("The worker failed. {error}"))? })
                 }),
-            });
+            }));
         }
         let counts = panels.clone();
         shell.set_status(Rc::new(move || counts.status_counts()));
@@ -2855,6 +2855,23 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
         shell.set_window_opener(real);
     }
     shell.focus(start.focus());
+    shell.state.update(|s| s.history = history.clone());
+
+    // ⌘Z takes the newer of the window's last step and the store's last data
+    // change, and the Layout menu names it (REQ-UNDO-01).
+    let now = shell::layout::now_ms();
+    let fake = |at: i64| shell::view::DataHistory {
+        steps: Rc::new(move || {
+            vec![shell::view::DataStep { id: "d".into(), label: "Renamed \"A\" to \"B\"".into(), at, undone_at: None }]
+        }),
+        run: Rc::new(|_, _| panic!("only named here, not run")),
+    };
+    let real = shell.set_data_history(Some(fake(now + 60_000)));
+    assert_eq!(shell.next_label(true).as_deref(), Some("Renamed \"A\" to \"B\""), "the newer data change comes first");
+    shell.set_data_history(Some(fake(0)));
+    shell.state.update(|s| s.history.record(start.clone()));
+    assert_eq!(shell.next_label(true).as_deref(), Some("Layout change"), "the newer layout change comes first");
+    shell.set_data_history(real);
     shell.state.update(|s| s.history = history);
 }
 

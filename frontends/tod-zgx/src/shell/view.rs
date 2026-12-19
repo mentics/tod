@@ -744,8 +744,10 @@ impl Shell {
         self.guarded_step(false);
     }
 
-    pub fn set_data_history(&self, data: DataHistory) {
-        *self.data.borrow_mut() = Some(data);
+    /// The data changes ⌘Z also reaches (`None`: only the window's own steps).
+    /// The one set before.
+    pub fn set_data_history(&self, data: Option<DataHistory>) -> Option<DataHistory> {
+        std::mem::replace(&mut *self.data.borrow_mut(), data)
     }
 
     /// Which comes next for an undo (`back`) or redo ([`super::layout::next_step`]).

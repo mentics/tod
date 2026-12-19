@@ -52,7 +52,10 @@ default). The title bar has the view picker (**⌘⌥V**: switch, new copy, dele
 the **Layout** menu (**⌘⌥L**: split right or below, remove, set the panel,
 undo, redo), **Search tod** (**⌘K**) and Settings. **⌘⌥←→↑↓** focuses a
 neighbouring slot, **⌘⌥⇧ arrows** push its edge, **⌘P** sets the focused slot's
-panel, **⌘Z / ⌘⇧Z** undo and redo layout changes. Every change saves itself to
+panel, **⌘Z / ⌘⇧Z** undo and redo the window's layout changes and, interleaved by
+time, the user's data changes on `tod-agentd`'s undo stack (shared by every window
+on the data root; the Layout menu names what is next; see
+[undo-and-activity.md](../../doc/redesign/undo-and-activity.md)). Every change saves itself to
 the data root's `tod.db` (the smoke test keeps its views in memory). Opening Tasks,
 Lifecycle, Workflows, or a chat from anywhere shows it in its slot.
 

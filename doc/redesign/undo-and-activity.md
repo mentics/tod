@@ -22,7 +22,22 @@ One record of actions drives undo, redo, and the activity trail. Everything is s
 
 **Acceptance** — Remove a slot, undo, and see its panel, size, and marks return. Redo, and it goes again. Delete a view, edit a collection, switch views, then undo twice and see both restored.
 
-**Open** — How far back the stack goes. Whether undo is per window or shared by all windows.
+**Built: one history over two stacks.** ⌘Z and ⌘⇧Z interleave, by time, the window's own steps (layout, views, collection chips, marks, Shepherd changes: `shell::layout::History`, in the window's memory) with the user's data changes on `tod-agentd`'s undo stack (the existing app's [command log](../../crates/tod-store/src/fleet/command_log.rs), which every window and the existing app on the data root share). Each undo takes the newer of the two; each redo takes the one undone last (`shell::layout::next_step`). A new step of either kind ends the redo chain for both. The Layout menu names what Undo and Redo would do.
+
+- The command log now has redo: an undo captures the inverse of what it applied, the entry moves to a redo stack under the same id, and a new change of the user's clears that stack (`FleetStore::redo_last`, `undo_entry`, `redo_entry`, served by `tod-agentd`).
+- A data change is undone by its id, and only when it is the newest on the stack. Otherwise the refusal names what came after it (in another window, the existing app, or this window's own later change still being saved).
+- On the data stack: every queued outline or task write of the user's, and the user's own outline writes through the interview path (the inspector's tags, the obligations and plan panels of the existing app). An agent's writes, `tod-cli`'s (an agent's unless it says otherwise) and the app's own batched writes are never on it.
+- Not yet undoable: links (relationships have no captured inverse), settings pages, Files locations, workflow runs, notices. A tag added to an item without Tags is two steps (enable Tags, set the tags). Recorded, not undoable by design: answers to requests, a draft marked ready or sent back.
+- Not built: undo going to where the action happened, and the stack surviving a restart. The data stack lives in `tod-agentd`'s memory (50 entries, kept while the app is closed, lost when the daemon restarts); the window's steps are lost when it closes.
+
+**Open** — How far back the stack goes. The window's steps are per window and the data stack is shared by every window on the data root; whether that split is right.
+
+**Open: conflicts.** Today an undo or redo whose inverse no longer applies fails and says why, leaving the data as it was, and a data change that is not the newest is refused, naming what came after. The options for doing better:
+
+1. **Undo past it.** Offer to undo everything after it too (the existing app's undo-through), listed first.
+2. **Ask per conflict.** Show what changed since (who, when, before and after) and offer: keep theirs (skip this undo), take mine (undo anyway, overwriting), or undo both.
+3. **Merge per field.** Undo only the fields nobody has changed since, and say which were kept.
+4. **Compensate.** Where a change cannot be reversed, offer a new action that restores the earlier state as a fresh change, recorded as such.
 
 ## REQ-SAVE-01 · Save every action automatically
 
@@ -44,7 +59,7 @@ What fits and what does not:
 | `node_timeline` (phase changes, gates, checks, send-backs, notes) | Yes, as Event. Recorded, not reversible (a send-back is moved forward again, not undone) |
 | Conversations | Yes, as Session, so edits nest under the session that made them |
 | `journey_changes` (raw row feed, about 3 rows per Edit) | No: unreadable without per-table text and not reversible; stays merged into the inspector's own history |
-| The user's undo stack (`CommandLog`) | No: 50 entries, in the daemon's memory, lost on restart. It does not meet "the stack survives a restart" |
+| The user's undo stack (`CommandLog`) | No: 50 entries and a redo stack, in the daemon's memory, lost when it restarts. It does not meet "the stack survives a restart". ⌘Z reaches it (REQ-UNDO-01) |
 | ZGX layout, view and collection edits (the shell's own undo) | No: in-memory in the window, not in the data root. Needs persisting before any list can show it |
 
 **Open** — A direct edit cannot be reversed from Activity, nor can undo-to-here ("choose the third and return to that point") be offered, because that needs one persisted, ordered stack of undoable actions that includes layout, views and settings. Until that exists the Edit and Event rows are the record, and a conversation's changes are the reversible part. Also open: a row-level **Reverse** that forces past a conflict, and the inspector's Activity section linking to this collection filtered to the item (needs a shell command that opens a collection with one extra criterion in the next slot).
@@ -66,7 +81,7 @@ The UI thread only handles input and draws. Every action shows its result at onc
 | | Existing app | Redesign |
 |---|---|---|
 | Undo | Ctrl+Z, off the UI thread | ⌘Z |
-| Redo | None | ⌘⇧Z |
+| Redo | None (core has it now: the command log's redo stack) | ⌘⇧Z |
 | Covers | Outline and task data | Also layout, views, collections, marks, settings |
 | Kept | Latest 50, in memory | Across restarts |
 | List | Command history window, undo through an entry | Activity panel, undo or redo to an entry |
