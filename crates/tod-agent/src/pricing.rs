@@ -1,4 +1,4 @@
-//! What a turn's tokens cost at Anthropic's list prices (US dollars).
+//! What a turn's tokens cost at Anthropic's and OpenAI's list prices (US dollars).
 //!
 //! The agents report tokens, not money (Claude Code's own running cost, where
 //! it writes one, covers a whole process, not a turn), so a turn's cost is its
@@ -38,6 +38,9 @@ pub fn rates_for(model: &str) -> Option<Rates> {
     let head = lower.split(" (").next().unwrap_or(&lower).trim();
     let id = head.strip_prefix("claude-").unwrap_or(head);
     let is_alias = !id.chars().any(|c| c.is_ascii_digit());
+    if let Some(r) = openai_rates(head) {
+        return Some(r);
+    }
     let has = |needles: &[&str]| needles.iter().any(|n| id.contains(n));
     if id.contains("fable") || id.contains("mythos") {
         return Some(if has(&["5-1", "5.1"]) {
@@ -77,6 +80,34 @@ pub fn rates_for(model: &str) -> Option<Rates> {
         });
     }
     None
+}
+
+/// OpenAI's GPT models (what Codex runs), by exact id: `rates(input, output,
+/// cached input)` per million tokens, Standard tier, short context (up to 272K
+/// input tokens in a request).
+///
+/// Source: https://developers.openai.com/api/docs/pricing (Standard table),
+/// cross-checked against https://help-lb.openai.com/en/articles/20001415,
+/// both read 2026-12-18. The cache-write rate stays 1.25 x input (OpenAI's
+/// 30-minute cache write on gpt-6.2-astra is $10 on $8 input); Codex records
+/// none today. Known gap: a request over 272K input tokens is billed at the
+/// higher Long rates (2x input, 1.5x output on gpt-6.x), and tod stores per
+/// turn totals, not per request, so such turns come out low.
+/// An id not listed here (gpt-6-terra, gpt-6.2-luna, the specialized
+/// variants) stays unpriced.
+fn openai_rates(id: &str) -> Option<Rates> {
+    Some(match id {
+        "gpt-6.3-astra" | "gpt-6.2-astra" => rates(8.0, 40.0, 0.40),
+        "gpt-6.2-sol" | "gpt-6.1-sol" => rates(2.0, 10.0, 0.10),
+        "gpt-6-sol" => rates(2.0, 10.0, 0.20),
+        "gpt-6.1-terra" => rates(1.0, 5.0, 0.05),
+        "gpt-6-luna" => rates(0.10, 0.50, 0.01),
+        "gpt-6-astra" => rates(10.0, 50.0, 1.0),
+        "gpt-5.6-sol" => rates(5.0, 30.0, 0.50),
+        "gpt-5.6-terra" => rates(2.0, 12.0, 0.20),
+        "gpt-5.6-luna" => rates(0.20, 1.20, 0.02),
+        _ => return None,
+    })
 }
 
 /// What `counts` cost on `model`; `None` when the model is unknown.
@@ -125,6 +156,26 @@ mod tests {
     }
 
     #[test]
+    fn openai_models_price_by_exact_id_as_the_agent_names_them() {
+        let r = rates_for("gpt-6.2-sol (6.2 Sol)").unwrap();
+        assert_eq!((r.input, r.output, r.cache_read), (2.0, 10.0, 0.10));
+        let r = rates_for("gpt-6-astra (6 Astra)").unwrap();
+        assert_eq!((r.input, r.output, r.cache_read), (10.0, 50.0, 1.0));
+        let r = rates_for("gpt-6.2-astra (6.2 Astra)").unwrap();
+        assert_eq!((r.input, r.output, r.cache_read), (8.0, 40.0, 0.40));
+        assert_eq!(rates_for("gpt-6.1-terra (6.1 Terra)").unwrap().output, 5.0);
+        assert_eq!(rates_for("gpt-6-luna (6 Luna)").unwrap().cache_read, 0.01);
+        assert_eq!(rates_for("gpt-5.6-sol (5.6 Sol)").unwrap().output, 30.0);
+        assert_eq!(rates_for("gpt-5.6-terra (5.6 Terra)").unwrap().input, 2.0);
+        assert_eq!(rates_for("gpt-5.6-luna (Legacy fast model for simpler tasks.)").unwrap().output, 1.2);
+        // Not on the price page: stays unpriced, never zero.
+        assert_eq!(rates_for("gpt-6-terra (6 Terra)"), None);
+        assert_eq!(rates_for("gpt-6.2-luna"), None);
+        let counts = TokenCounts { input: 1_000_000, output: 1_000_000, cache_read: 1_000_000, ..Default::default() };
+        assert_eq!(price(&counts, Some("gpt-6.2-sol (6.2 Sol)")).unwrap().micros, 2_000_000 + 10_000_000 + 100_000);
+    }
+
+    #[test]
     fn money_reads_in_dollars_and_cents() {
         assert_eq!(format_usd(0), "$0.00");
         assert_eq!(format_usd(4_000), "<$0.01");
@@ -134,6 +185,7 @@ mod tests {
     #[test]
     fn an_unknown_model_is_unpriced() {
         assert_eq!(rates_for("gpt-5"), None);
+        assert_eq!(rates_for("cursor-auto"), None);
         assert_eq!(price(&TokenCounts { input: 5, ..Default::default() }, None), None);
         assert_eq!(price(&TokenCounts { input: 5, ..Default::default() }, Some("auto")), None);
     }
