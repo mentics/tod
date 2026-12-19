@@ -557,13 +557,26 @@ pub(super) fn analyze_button(collection: &Collection) -> View {
                 Some(Err(error)) => small(error).id(slot.id("analysis-error")),
             },
         ))
-        .child(
-            push_button(slot.id("analyze"), "Analyze".into(), {
-                let result = result.clone();
-                move || analyze(&target, &ops, &result)
-            })
-                .accessible_description("Analyze the marked items, or every item in this collection"),
-        )
+        .child({
+            use zgx::theme::tok;
+            // A quiet icon in the title bar, as the mockup's header has no
+            // labelled buttons: the label is its tooltip and accessible name.
+            button()
+                .id(slot.id("analyze"))
+                .size(crate::theme::CONTROL_HEIGHT_SM, crate::theme::CONTROL_HEIGHT_SM)
+                .rounded(crate::theme::RADIUS_MD)
+                .items_center()
+                .justify_center()
+                .text_color(tok::TEXT_TERTIARY)
+                .hover(|style| style.bg(tok::BUTTON_HOVER).text_color(tok::TEXT_PRIMARY))
+                .child(crate::icons::icon("magic-stick", 14.))
+                .tooltip(zgx::compose::Tooltip::from("Analyze the marked items, or every item in this collection"))
+                .accessible_label("Analyze")
+                .on_click({
+                    let result = result.clone();
+                    move || analyze(&target, &ops, &result)
+                })
+        })
 }
 
 /// Ask for an analysis of the marked rows, else of everything the collection

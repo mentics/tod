@@ -87,7 +87,17 @@ pub fn load(conn: &Connection, node: Uuid) -> Result<Detail> {
     for entry in TimelineRepo::new(conn).list(node)? {
         lines.push(Line { at_ms: entry.at, text: entry.title, failed: entry.failed });
     }
-    lines.extend(journal(conn, node)?);
+    // A phase change is in the timeline (`proposed → active`) and in the
+    // journal (`Moved from proposed to active`): show it once, as the timeline
+    // has it.
+    let timeline: Vec<(String, i64)> = lines.iter().map(|l| (l.text.clone(), millis(l.at_ms))).collect();
+    lines.extend(journal(conn, node)?.into_iter().filter(|line| {
+        let Some((from, to)) = line.text.strip_prefix("Moved from ").and_then(|rest| rest.split_once(" to ")) else {
+            return true;
+        };
+        let arrow = format!("{from} → {to}");
+        !timeline.iter().any(|(text, at)| *text == arrow && (at - millis(line.at_ms)).abs() < 60_000)
+    }));
     let mut stmt = conn.prepare(
         "SELECT session_name, created_at FROM conversations WHERE COALESCE(focus_node_id, focus_id) = ?1",
     )?;

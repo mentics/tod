@@ -1509,6 +1509,8 @@ pub(super) fn product_section(slot: Slot, saved: &Rc<SavedCollection>, item: Ite
                 body = body.child(
                     text("Link this task to a product definition (L) to choose what it implements.")
                         .id(slot.id("implements-hint"))
+                        .w_full()
+                        .text_wrap(true)
                         .text_size(crate::theme::TEXT_XS)
                         .text_color(tok::TEXT_TERTIARY),
                 );
