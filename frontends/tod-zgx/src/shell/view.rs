@@ -197,6 +197,8 @@ pub struct Shell {
     titles: Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Rc<dyn Fn(SlotId) -> View>>>>,
     /// Settings' pages, its own and those other parts of the app own.
     pub(super) pages: Rc<std::cell::RefCell<Vec<super::settings::Page>>>,
+    /// Every setting a search can show as its own control (`SearchEntry`).
+    pub(super) search_entries: Rc<std::cell::RefCell<Vec<super::settings::SearchEntry>>>,
     /// The Settings page shown, the page list's search, and where its keys go.
     pub(super) settings_page: Signal<&'static str>,
     pub(super) settings_query: Signal<String>,
@@ -207,6 +209,9 @@ pub struct Shell {
     pub(super) settings_in_page: Signal<bool>,
     /// Gets each key first while set: Settings' shortcut recorder (true when it took the key).
     key_hook: Rc<std::cell::RefCell<Option<Rc<dyn Fn(&Key, Modifiers) -> bool>>>>,
+    /// Told the palette id of every menu command run, from a menu, a key or
+    /// the palette, so the palette can rank commands by how often they are used.
+    command_used: Rc<std::cell::RefCell<Option<Rc<dyn Fn(&str)>>>>,
     pub(super) settings_list_node: Rc<std::cell::RefCell<Option<zgx::compose::NodeHandle>>>,
     /// The status bar's counts, each with the panel it opens. Read reactively.
     status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, Panel)>>>>>,
@@ -259,6 +264,7 @@ impl Shell {
             collection_ops: Default::default(),
             guard: Default::default(),
             pages: Default::default(),
+            search_entries: Default::default(),
             titles: Default::default(),
             settings_page: cx.ui.signal("Appearance"),
             settings_query: cx.ui.signal(String::new()),
@@ -267,6 +273,7 @@ impl Shell {
             settings_finding: cx.ui.signal(false),
             settings_in_page: cx.ui.signal(false),
             key_hook: Default::default(),
+            command_used: Default::default(),
             data: Default::default(),
             data_busy: Default::default(),
             settings_list_node: Default::default(),
@@ -947,8 +954,42 @@ impl Shell {
         }
     }
 
-    /// The entries of the Views, Layout and Set Panel menus, in order.
+    /// Be told each menu command that runs (its palette id).
+    pub fn set_command_used(&self, hook: Rc<dyn Fn(&str)>) {
+        *self.command_used.borrow_mut() = Some(hook);
+    }
+
+    /// Whether Settings is waiting for a key to record, so no command should run on one.
+    pub fn is_recording_keys(&self) -> bool {
+        self.key_hook.borrow().is_some() || self.state.with_untracked(|state| state.recording.is_some())
+    }
+
+    /// The entries of the Views, Layout and Set Panel menus, in order. Running
+    /// one counts as a use of that palette command, however it was reached.
     fn entries(&self, menu: Menu) -> Vec<Entry> {
+        let name = match menu {
+            Menu::Layout => "layout",
+            Menu::SetPanel => "panel",
+            Menu::Views => "views",
+            _ => return self.menu_entries(menu),
+        };
+        self.menu_entries(menu)
+            .into_iter()
+            .map(|mut entry| {
+                let (inner, id, used) = (entry.run.clone(), format!("shell:{name}:{}", entry.id), self.command_used.clone());
+                entry.run = Rc::new(move |shell: &Shell| {
+                    let hook = used.borrow().clone();
+                    if let Some(hook) = hook {
+                        hook(&id);
+                    }
+                    inner(shell);
+                });
+                entry
+            })
+            .collect()
+    }
+
+    fn menu_entries(&self, menu: Menu) -> Vec<Entry> {
         let entry = |label: String, id: String, run: Rc<dyn Fn(&Shell)>| Entry { label, id, checked: false, divided: false, run };
         match menu {
             Menu::Views => {

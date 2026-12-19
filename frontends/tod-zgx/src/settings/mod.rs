@@ -7,12 +7,14 @@
 //! and the workflow editor (`lifecycle_settings`).
 
 pub mod command_keys;
+mod chips;
 mod databases;
 mod jobs;
 mod list_editor;
 mod locations;
 pub mod model;
 mod notifications;
+mod notify_tools;
 mod sandbox_account;
 mod secrets;
 mod tod_items;
@@ -55,10 +57,107 @@ fn keywords<S: 'static>(extra: &str, sections: &[&'static [Section<S>]]) -> &'st
     Box::leak(words.into_boxed_str())
 }
 
+thread_local! {
+    /// The window's `tod.yml` model, for the smoke test to give a document and drive.
+    static SMOKE_MODEL: std::cell::RefCell<Option<Model<TodSettings>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The window's smoke check of the keyboard controls: toggle tags and the ordered
+/// list take keys over a document the check provides (nothing is read or saved).
+pub fn smoke_controls(ui: &mut zgx::widgets::Ui, view: &zgx::compose::ViewHandle, shell: &Shell) {
+    let model = SMOKE_MODEL.with(|slot| slot.borrow().clone()).expect("the pages are registered");
+    let press = |ui: &mut zgx::widgets::Ui, key: Key, shift: bool| {
+        let modifiers = Modifiers { shift, ..Default::default() };
+        ui.dispatch(zgx::input::InputEvent::KeyDown { key: key.clone(), modifiers, repeat: false });
+        ui.dispatch(zgx::input::InputEvent::KeyUp { key, modifiers });
+        ui.prepare_frame();
+    };
+    let mut doc = TodSettings::default();
+    doc.agent_provider_order = Some(vec![tod_agent::AgentPlatform::Claude, tod_agent::AgentPlatform::OpenAi]);
+    model.doc.set(Some(doc));
+
+    // Provider order: an ordered list, moved by keys.
+    shell.show_settings_page("Agents");
+    ui.prepare_frame();
+    assert!(view.find("setting-provider_order-row-claude").is_some() && view.find("setting-provider_order-row-open_ai").is_some(), "the providers are an ordered list");
+    assert!(view.find("setting-provider_order-grip-claude").is_some(), "each can be dragged");
+    let list = view.find("setting-provider_order").expect("the list is one control");
+    assert!(ui.input.focus(&ui.scene, Some(list)), "the list takes the keyboard");
+    press(ui, Key::ArrowDown, false);
+    assert_eq!(model.cursor("provider_order"), 1, "↓ moves over the items");
+    press(ui, Key::ArrowUp, false);
+    assert_eq!(model.cursor("provider_order"), 0);
+
+    // Milestones: toggle tags, moved over and toggled by keys.
+    shell.show_settings_page("Data and privacy");
+    ui.prepare_frame();
+    let advanced = view.find("settings-advanced-journey-details").expect("Journey details is folded");
+    let bounds = ui.scene.borrow().visible_bounds(advanced).expect("on screen");
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+    let button = zgx::input::PointerButton::Primary;
+    ui.dispatch(zgx::input::InputEvent::PointerDown { x, y, button });
+    ui.dispatch(zgx::input::InputEvent::PointerUp { x, y, button });
+    ui.prepare_frame();
+    assert!(view.find("setting-journey_milestones-review").is_some(), "every phase is a tag");
+    let strip = view.find("setting-journey_milestones").expect("the tags are one control");
+    assert!(ui.input.focus(&ui.scene, Some(strip)), "the tags take the keyboard");
+    press(ui, Key::ArrowRight, false);
+    press(ui, Key::ArrowRight, false);
+    assert_eq!(model.cursor("journey_milestones"), 2, "→ moves over the tags");
+    press(ui, Key::ArrowLeft, false);
+    assert_eq!(model.cursor("journey_milestones"), 1);
+    model.errors.update(|errors| {
+        errors.clear();
+    });
+    model.doc.set(None);
+}
+
+/// The words a search also finds `item` by: its section and its choices.
+fn choice_words<S: 'static>(section: &str, item: &model::Item<S>) -> String {
+    use model::Kind;
+    let labels: Vec<&str> = match &item.kind {
+        Kind::Segmented(options) | Kind::Menu(options) | Kind::Tags(options) | Kind::Order(options) => options.iter().map(|(_, label)| *label).collect(),
+        _ => Vec::new(),
+    };
+    format!("{section} {}", labels.join(" "))
+}
+
+/// Every item of `sections` as a search result: the control itself, over `model`.
+fn entries<S: model::Doc>(page: &'static str, model: &Model<S>, sections: &'static [Section<S>]) -> Vec<crate::shell::settings::SearchEntry> {
+    let mut out = Vec::new();
+    for section in sections {
+        for item in section.items {
+            let model = model.clone();
+            out.push(crate::shell::settings::SearchEntry {
+                page,
+                name: item.name.to_string(),
+                hint: item.hint.to_string(),
+                words: choice_words(section.title, item),
+                build: Rc::new(move || {
+                    model.ensure_loaded();
+                    view::item_row(&model, item)
+                }),
+            });
+        }
+    }
+    out
+}
+
 /// Register every page this module owns. `links` is the General page's `tod://`
 /// link registration (the app's own, which needs the platform).
-pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Option<FleetAccess>, links: Rc<dyn Fn() -> View>) {
+pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Option<FleetAccess>, links: Rc<dyn Fn() -> View>) -> CommandKeysUi {
     let tod: Model<TodSettings> = Model::new(cx, root.clone(), access.clone());
+    SMOKE_MODEL.with(|slot| *slot.borrow_mut() = Some(tod.clone()));
+    // Every setting a search can show as its own control (REQ-SETTINGS-01).
+    let mut found = Vec::new();
+    found.extend(entries("General", &tod, tod_items::GENERAL));
+    found.extend(entries("Agents", &tod, tod_items::AGENTS));
+    found.extend(entries("Accounts", &tod, tod_items::ACCOUNTS));
+    found.extend(entries("Locations", &tod, tod_items::LOCATION_SETTINGS));
+    found.extend(entries("Cloud sandboxes", &tod, tod_items::SANDBOX_IDLE));
+    found.extend(entries("Reviews and requests", &tod, tod_items::REVIEWS));
+    found.extend(entries("Pull requests", &tod, tod_items::PULL_REQUESTS));
+    found.extend(entries("Data and privacy", &tod, tod_items::DATA));
     let page = |group: &'static str, name: &'static str, about: &'static str, keywords: &'static str, build: Rc<dyn Fn() -> View>| {
         shell.add_settings_page(Page { group, name, about, keywords, build });
     };
@@ -73,6 +172,8 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
     );
 
     let prefs: Model<notifications::Prefs> = Model::new(cx, root.clone(), access.clone());
+    found.extend(entries("Notifications", &prefs, notifications::SECTIONS));
+    let notify = notify_tools::Tools::new(cx, access.clone());
     page(
         "You",
         "Notifications",
@@ -83,6 +184,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
                 .w_full()
                 .gap(14.)
                 .child(view::page_view(&prefs, notifications::SECTIONS))
+                .child(notify.view())
                 .child(
                     text("These choices are saved in this data root and read by tod-agentd, which sends the desktop ones. Install terminal-notifier (brew install terminal-notifier) so a click opens the task and a settled one is cleared; without it the desktop notification cannot do either. Muting a task is in its inspector. The work still counts in the status bar however you choose.")
                         .id("notify-note")
@@ -153,6 +255,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
     }
 
     let account: Model<sandbox_account::Account> = Model::new(cx, root.clone(), access.clone());
+    found.extend(entries("Cloud sandboxes", &account, sandbox_account::SECTIONS));
     let blaxel = secrets.clone();
     let m = tod.clone();
     page(
@@ -173,6 +276,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
     );
 
     let databases: Model<databases::Databases> = Model::new(cx, root.clone(), access.clone());
+    found.extend(entries("Databases and services", &databases, databases::SECTIONS));
     page(
         "Workspaces",
         "Databases and services",
@@ -244,9 +348,13 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         Rc::new(move || changed_page(&m)),
     );
 
+    shell.add_settings_entries(found);
+
     // Keyboard shortcuts: the commands that have no key, each with its own field.
     let keys = CommandKeysUi::new(cx, root, access.clone(), shell.clone());
-    shell.extend_settings_page("Keyboard shortcuts", Rc::new(move || keys.view()));
+    let shown = keys.clone();
+    shell.extend_settings_page("Keyboard shortcuts", Rc::new(move || shown.view()));
+    keys
 }
 
 fn path_text(id: &str, path: &std::path::Path) -> View {
@@ -327,7 +435,7 @@ fn shown_value(value: &str) -> String {
 
 /// The page's "Commands without a key" section: one shortcut field each.
 #[derive(Clone)]
-struct CommandKeysUi {
+pub struct CommandKeysUi {
     root: PathBuf,
     store: model::Store,
     shell: Shell,
@@ -353,7 +461,8 @@ impl CommandKeysUi {
         }
     }
 
-    fn load(&self) {
+    /// Read the saved keys, off the UI thread, unless they are read.
+    pub fn load(&self) {
         if self.keys.with_untracked(Option::is_some) {
             return;
         }
@@ -366,6 +475,43 @@ impl CommandKeysUi {
                 me.error.set(error);
             }
         });
+    }
+
+    /// The saved keys: `None` until read.
+    pub fn keys(&self) -> Signal<Option<CommandKeys>> {
+        self.keys.clone()
+    }
+
+    /// The palette command whose key is this one, by its palette id.
+    pub fn command_for(&self, key: &str, primary: bool, alt: bool, shift: bool) -> Option<String> {
+        self.keys.with_untracked(|keys| {
+            keys.as_ref()?.keys.iter().find(|(_, shortcut)| shortcut.matches(key, primary, alt, shift)).map(|(id, _)| command_keys::palette_id(id))
+        })
+    }
+
+    /// The label of the key of palette command `palette_id`.
+    pub fn label_of(&self, palette_id: &str) -> Option<String> {
+        let id = command_keys::storage_id(palette_id);
+        self.keys.with_untracked(|keys| keys.as_ref()?.keys.get(&id).map(|shortcut| shortcut.label()))
+    }
+
+    /// Give palette command `palette_id` the key, or say why not (a key in use
+    /// names its owner). Saved off the UI thread.
+    pub fn give(&self, palette_id: &str, shortcut: Shortcut) -> Result<(), String> {
+        crate::live::refuse_write("Giving a shortcut")?;
+        let mut keys = self.keys.with_untracked(|k| k.clone()).ok_or_else(|| "The shortcuts are still loading.".to_string())?;
+        keys.assign(&command_keys::storage_id(palette_id), shortcut, self.follow())?;
+        self.write(keys);
+        Ok(())
+    }
+
+    /// Take the key of palette command `palette_id` away. Saved off the UI thread.
+    pub fn take_away(&self, palette_id: &str) -> Result<(), String> {
+        crate::live::refuse_write("Removing a shortcut")?;
+        let mut keys = self.keys.with_untracked(|k| k.clone()).ok_or_else(|| "The shortcuts are still loading.".to_string())?;
+        keys.remove(&command_keys::storage_id(palette_id));
+        self.write(keys);
+        Ok(())
     }
 
     fn follow(&self) -> Shortcut {
@@ -484,6 +630,24 @@ impl CommandKeysUi {
                 if !rows.is_empty() {
                     out = out.child(card(rows));
                 }
+                // Keys given from the palette to commands this page does not list.
+                let others: Vec<String> = keys.keys.keys().filter(|id| !COMMANDS.iter().any(|c| c.id == id.as_str())).cloned().collect();
+                if !others.is_empty() {
+                    let offered = me.shell.palette_offer().commands;
+                    out = out.child(section("Other palette commands"));
+                    let rows = others
+                        .iter()
+                        .map(|id| {
+                            let name = offered
+                                .iter()
+                                .find(|c| c.id == command_keys::palette_id(id))
+                                .map_or_else(|| command_keys::readable(id), |c| c.label.clone());
+                            let command = other_command(id, &name);
+                            me.command_row(command, keys.keys.get(id).copied(), recording.as_ref().filter(|(r, _)| *r == command.id).map(|(_, say)| say.clone()))
+                        })
+                        .collect();
+                    out = out.child(card(rows));
+                }
                 out.into()
             },
         );
@@ -492,7 +656,7 @@ impl CommandKeysUi {
             .gap(8.)
             .child(section("Commands you can give a key"))
             .child(
-                text("A command with no key can be given one here. Enter on Change, then press the keys; Esc keeps the old one, Delete removes it. Keys do nothing yet until the palette runs them.")
+                text("A command with no key can be given one here. Enter on Change, then press the keys; Esc keeps the old one, Delete removes it. Any other palette command can be given a key from the palette: highlight it and press Shift+Enter. The palette runs a command by its key.")
                     .w_full()
                     .text_wrap(true)
                     .text_size(theme::TEXT_SM)
@@ -552,6 +716,24 @@ pub fn smoke_check() {
     let key = Shortcut { key: 'j', primary: true, alt: true, shift: false };
     keys.assign("pin", key, Shortcut::follow()).expect("a free combination");
     assert!(keys.assign("pause", key, Shortcut::follow()).unwrap_err().contains("Pin task"));
+}
+
+/// A command given a key from the palette that Settings does not list, as a row.
+/// Kept for the life of the program, one for each id and name.
+fn other_command(id: &str, name: &str) -> &'static command_keys::Command {
+    thread_local! {
+        static KNOWN: std::cell::RefCell<std::collections::BTreeMap<(String, String), &'static command_keys::Command>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    }
+    KNOWN.with(|known| {
+        *known.borrow_mut().entry((id.to_string(), name.to_string())).or_insert_with(|| {
+            Box::leak(Box::new(command_keys::Command {
+                id: crate::intern(id),
+                name: crate::intern(name),
+                hint: "Given a key from the palette.",
+                group: "Other palette commands",
+            }))
+        })
+    })
 }
 
 /// Every secret the Accounts page offers has its own id, and a value with a space is refused before it is sent.

@@ -107,6 +107,8 @@ pub struct Command {
     pub aliases: &'static str,
     /// What a command with no target says beside its name (its shortcut, say).
     pub detail: &'static str,
+    /// The command's key, shown on its row wherever it is offered.
+    pub shortcut: &'static str,
     pub target: Target,
 }
 
@@ -126,6 +128,8 @@ pub struct ResultRow {
     pub kind: &'static str,
     pub effect: Effect,
     pub offers_actions: bool,
+    /// A command's key, when it has one.
+    pub shortcut: String,
     choose_target: bool,
 }
 
@@ -359,6 +363,7 @@ impl Palette {
                                 targets: vec![id.clone()],
                             },
                             offers_actions: false,
+                            shortcut: String::new(),
                             choose_target: false,
                         },
                     ));
@@ -389,6 +394,7 @@ impl Palette {
                             kind: item.kind.label(),
                             effect: Effect::Open(item.id.clone()),
                             offers_actions: true,
+                            shortcut: String::new(),
                             choose_target: false,
                         },
                     ));
@@ -456,6 +462,7 @@ impl Palette {
                             targets: ids,
                         },
                         offers_actions: false,
+                        shortcut: command.shortcut.to_string(),
                         choose_target,
                     },
                 ));
@@ -580,6 +587,7 @@ mod tests {
                     plural: None,
                     aliases: "",
                     detail: "",
+                    shortcut: "",
                     target: Target::One(Kind::Task),
                 },
                 Command {
@@ -588,6 +596,7 @@ mod tests {
                     plural: None,
                     aliases: "",
                     detail: "",
+                    shortcut: "",
                     target: Target::Global,
                 },
             ],
@@ -611,7 +620,7 @@ mod tests {
     }
 
     fn global(id: &'static str, label: &'static str) -> Command {
-        Command { id, label, plural: None, aliases: "", detail: "", target: Target::Global }
+        Command { id, label, plural: None, aliases: "", detail: "", shortcut: "", target: Target::Global }
     }
 
     fn item(id: &str, title: &str, kind: Kind) -> Item {

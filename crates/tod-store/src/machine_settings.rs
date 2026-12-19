@@ -89,6 +89,15 @@ pub const CREATE_TABLES: &str = "
         node        BLOB PRIMARY KEY NOT NULL,
         at          INTEGER NOT NULL
     );
+    -- Test sending in Settings: the app asks, `tod-agentd` sends one
+    -- notification through its own delivery and records how it went, so the
+    -- app can show it. Machine-local, like the rest.
+    CREATE TABLE IF NOT EXISTS notification_tests (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        requested_at  INTEGER NOT NULL,
+        done_at       INTEGER,
+        error         TEXT
+    );
     CREATE TABLE IF NOT EXISTS machine_settings_imported (
         name        TEXT PRIMARY KEY NOT NULL,
         at          INTEGER NOT NULL
@@ -234,6 +243,40 @@ pub enum Op {
     ReadNotices { keys: Vec<String>, all: bool, at: i64 },
     /// Mute a task (every kind) or turn it back on.
     Mute { node: Uuid, muted: bool, at: i64 },
+    /// The user asks the daemon to send one test notification now.
+    RequestTest { at: i64 },
+    /// The daemon's own record: test `id` was sent (`error` is `None`) or
+    /// could not be.
+    RecordTest { id: i64, error: Option<String>, at: i64 },
+}
+
+/// One request for a test notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestRun {
+    pub id: i64,
+    pub requested_at: i64,
+    /// When the daemon answered; `None` while it has not.
+    pub done_at: Option<i64>,
+    /// Why it could not be sent.
+    pub error: Option<String>,
+}
+
+fn test_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<TestRun> {
+    Ok(TestRun { id: row.get(0)?, requested_at: row.get(1)?, done_at: row.get(2)?, error: row.get(3)? })
+}
+
+/// The test notifications the daemon has not answered, oldest first.
+pub fn pending_tests(conn: &Connection) -> Result<Vec<TestRun>> {
+    let mut stmt = conn.prepare("SELECT id, requested_at, done_at, error FROM notification_tests WHERE done_at IS NULL ORDER BY id")?;
+    let rows = stmt.query_map([], test_run)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The latest request for a test notification, answered or not.
+pub fn latest_test(conn: &Connection) -> Result<Option<TestRun>> {
+    Ok(conn
+        .query_row("SELECT id, requested_at, done_at, error FROM notification_tests ORDER BY id DESC LIMIT 1", [], test_run)
+        .optional()?)
 }
 
 /// A notice to add.
@@ -458,6 +501,14 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
             }
             return Ok(serde_json::Value::Null);
         }
+        Op::RecordTest { id, error, at } => {
+            let found = conn.execute(
+                "UPDATE notification_tests SET done_at = ?2, error = ?3 WHERE id = ?1 AND done_at IS NULL",
+                params![id, at, error],
+            )?;
+            ensure!(found > 0, "there is no unanswered test notification {id}");
+            return Ok(serde_json::Value::Null);
+        }
         Op::SetMatters { opened, closed, at } => {
             for (matter, key) in opened {
                 conn.execute("INSERT OR REPLACE INTO notification_matters (matter, event_key, at) VALUES (?1, ?2, ?3)", params![matter, key, at])?;
@@ -498,6 +549,13 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                 ensure!(found > 0, "there is no notice {key}");
             }
         }
+        Op::RequestTest { at } => {
+            // One at a time: a second ask while one waits is the same ask.
+            let waiting: i64 = conn.query_row("SELECT COUNT(*) FROM notification_tests WHERE done_at IS NULL", [], |r| r.get(0))?;
+            if waiting == 0 {
+                conn.execute("INSERT INTO notification_tests (requested_at) VALUES (?1)", [at])?;
+            }
+        }
         Op::Mute { node, muted, at } => {
             if *muted {
                 conn.execute("INSERT OR REPLACE INTO notification_muted (node, at) VALUES (?1, ?2)", params![uuid_to_blob(*node), at])?;
@@ -505,7 +563,7 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                 conn.execute("DELETE FROM notification_muted WHERE node = ?1", [uuid_to_blob(*node)])?;
             }
         }
-        Op::RecordDelivered { .. } | Op::AddNotices { .. } | Op::NoticesDelivered { .. } | Op::SettleNotices { .. } | Op::SetMatters { .. } => {
+        Op::RecordDelivered { .. } | Op::AddNotices { .. } | Op::NoticesDelivered { .. } | Op::SettleNotices { .. } | Op::SetMatters { .. } | Op::RecordTest { .. } => {
             unreachable!("handled above")
         }
     }
@@ -520,6 +578,28 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(CREATE_TABLES).unwrap();
         conn
+    }
+
+    #[test]
+    fn a_test_notification_is_asked_once_and_answered_once() {
+        let conn = conn();
+        assert!(latest_test(&conn).unwrap().is_none());
+        run_op(&conn, "user", &Op::RequestTest { at: 1 }).unwrap();
+        run_op(&conn, "user", &Op::RequestTest { at: 2 }).unwrap();
+        let waiting = pending_tests(&conn).unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].requested_at, 1);
+        let id = waiting[0].id;
+        run_op(&conn, "tod-agentd", &Op::RecordTest { id, error: Some("no notifier".into()), at: 3 }).unwrap();
+        assert!(pending_tests(&conn).unwrap().is_empty());
+        let done = latest_test(&conn).unwrap().unwrap();
+        assert_eq!((done.done_at, done.error.as_deref()), (Some(3), Some("no notifier")));
+        assert!(run_op(&conn, "tod-agentd", &Op::RecordTest { id, error: None, at: 4 }).is_err());
+        // Once answered, a new ask is a new test.
+        run_op(&conn, "user", &Op::RequestTest { at: 5 }).unwrap();
+        assert_eq!(pending_tests(&conn).unwrap().len(), 1);
+        // An agent session cannot ask the daemon to notify the user.
+        assert!(run_op(&conn, "conversation:00000000-0000-0000-0000-000000000000", &Op::RequestTest { at: 6 }).is_err());
     }
 
     #[test]

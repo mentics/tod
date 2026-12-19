@@ -163,13 +163,8 @@ macro_rules! role_items {
 static CODING: [TodItem; 3] = role_items!(AgentRole::Default, "coding_provider", "coding_model", "coding_effort", "Coding agent", "For work started from a task.");
 static CHAT: [TodItem; 3] = role_items!(AgentRole::Chat, "chat_provider", "chat_model", "chat_effort", "Chat agent", "For conversations you start.");
 
-const ORDERS: &[(&str, &str)] = &[
-    ("default", "By role"),
-    ("claude", "Claude"),
-    ("open_ai", "Codex"),
-    ("claude,open_ai", "Claude, then Codex"),
-    ("open_ai,claude", "Codex, then Claude"),
-];
+/// The providers tod can order by usage left: the ones with a usage meter.
+const ORDERED: &[(&str, &str)] = &[("claude", "Claude"), ("open_ai", "Codex")];
 
 pub static AGENTS: &[Section<S>] = &[
     Section {
@@ -179,18 +174,33 @@ pub static AGENTS: &[Section<S>] = &[
         items: &[Item {
             id: "provider_order",
             name: "Provider order",
-            hint: "A provider left out is never used. By role keeps each role’s own provider.",
-            kind: Kind::Menu(ORDERS),
+            hint: "Remove a provider to keep tod from using it. Drag, or Shift ↑ ↓, to change the order.",
+            kind: Kind::Order(ORDERED),
             needs: None,
             read: |s| match &s.agent_provider_order {
                 None => "default".to_string(),
                 Some(list) => list.iter().map(|p| platform_key(*p)).collect::<Vec<_>>().join(","),
             },
             write: |s, v| {
-                s.agent_provider_order = if v == "default" {
+                s.agent_provider_order = if v == super::model::DEFAULT_ORDER {
                     None
                 } else {
-                    Some(v.split(',').map(parse_platform).collect::<Result<Vec<_>, _>>()?)
+                    let keys = super::model::split_keys(v);
+                    if keys.is_empty() {
+                        return Err("Keep at least one provider, or use each role’s own.".into());
+                    }
+                    let mut seen = Vec::new();
+                    for key in keys {
+                        let platform = parse_platform(key)?;
+                        if !ORDERED.iter().any(|(k, _)| *k == key) {
+                            return Err(format!("{} cannot be ordered by usage left.", platform.label()));
+                        }
+                        if seen.contains(&platform) {
+                            return Err(format!("{} is listed twice.", platform.label()));
+                        }
+                        seen.push(platform);
+                    }
+                    Some(seen)
                 };
                 Ok(())
             },
@@ -670,6 +680,25 @@ const fn hours_slice(from: usize) -> [(&'static str, &'static str); 24] {
 
 // ---- Data -----------------------------------------------------------------
 
+/// Every lifecycle phase, in order: what can close a chapter of a journey.
+const MILESTONES: &[(&str, &str)] = &[
+    ("proposed", "Proposed"),
+    ("design", "Design"),
+    ("planning", "Planning"),
+    ("ready", "Ready"),
+    ("active", "Active"),
+    ("verifying", "Verifying"),
+    ("review", "Review"),
+    ("pr", "PR"),
+    ("pr_draft", "PR draft"),
+    ("pr_review", "PR review"),
+    ("approved", "Approved"),
+    ("merged", "Merged"),
+    ("released", "Released"),
+    ("learn", "Learn"),
+    ("done", "Done"),
+];
+
 const LOG_LEVELS: &[(&str, &str)] = &[("error", "Errors"), ("info", "Normal"), ("debug", "Debug"), ("trace", "Everything")];
 
 pub static DATA: &[Section<S>] = &[
@@ -710,7 +739,27 @@ pub static DATA: &[Section<S>] = &[
         title: "Journey details",
         note: "",
         advanced: true,
-        items: &[int!("journey_storage", "Journey storage", "The oldest are removed first.", 1, 1_048_576, "MB", journeys.storage_cap_mb)],
+        items: &[
+            int!("journey_storage", "Journey storage", "The oldest are removed first.", 1, 1_048_576, "MB", journeys.storage_cap_mb),
+            Item {
+                id: "journey_milestones",
+                name: "Milestones",
+                hint: "Entering one of these phases closes a chapter of the journey.",
+                kind: Kind::Tags(MILESTONES),
+                needs: None,
+                read: |s| {
+                    MILESTONES.iter().map(|(k, _)| *k).filter(|k| s.journeys.milestone_states.iter().any(|m| m == k)).collect::<Vec<_>>().join(",")
+                },
+                write: |s, v| {
+                    let chosen = super::model::split_keys(v);
+                    if let Some(bad) = chosen.iter().find(|k| !MILESTONES.iter().any(|(m, _)| m == *k)) {
+                        return Err(format!("{bad} is not a lifecycle phase."));
+                    }
+                    s.journeys.milestone_states = MILESTONES.iter().map(|(k, _)| *k).filter(|k| chosen.contains(k)).map(str::to_string).collect();
+                    Ok(())
+                },
+            },
+        ],
     },
     Section {
         title: "Files",
