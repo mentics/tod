@@ -102,7 +102,11 @@ impl Editor {
         let signal = runtime.signal(definition.clone());
         let size = signal.clone();
         Self {
-            view: crate::graph_view::GraphView::new(runtime, move || size.with_untracked(graph::content_size)),
+            view: {
+                let boxes = signal.clone();
+                crate::graph_view::GraphView::new(runtime, move || size.with_untracked(graph::content_size))
+                    .with_boxes(move || boxes.with_untracked(graph::step_boxes))
+            },
             drag: runtime.signal(None),
             selection: runtime.signal(Selection::Node(definition.entry.clone())),
             definition: signal,
@@ -1668,7 +1672,9 @@ fn validate(definition: &Definition) -> Definition {
 #[cfg(feature = "live")]
 pub fn run_diagram(runtime: &Runtime, definition: &Definition, current: &str) -> View {
     let owned = definition.clone();
-    let view = crate::graph_view::GraphView::new(runtime, move || graph::content_size(&owned));
+    let boxed = definition.clone();
+    let view = crate::graph_view::GraphView::new(runtime, move || graph::content_size(&owned))
+        .with_boxes(move || graph::step_boxes(&boxed));
     // It opens with the run's current step in view.
     let selection = Selection::Node(current.to_owned());
     graph::reveal_in(&view, definition, &selection);
@@ -1969,11 +1975,23 @@ pub fn smoke_check(ui: &mut zgx::widgets::Ui, view: &zgx::compose::ViewHandle, s
     editor.select_graph(Selection::Node(last.clone()));
     ui.prepare_frame();
     assert!(editor.view.camera().shows((rect.0, rect.1, graph::BOX_WIDTH, graph::BOX_HEIGHT), viewport), "the selection is kept in view");
+    // The overview shows while part of the graph is out of view; pressing in it moves the view.
+    assert!(editor.view.minimap_shown(), "the overview shows for a graph wider than the window");
+    let before = editor.view.camera().pan;
+    let mini = view.find("graph-view-minimap").expect("the overview is drawn");
+    let mb = ui.scene.borrow().visible_bounds(mini).expect("the overview shows");
+    let (mx, my) = (mb.x + 6., mb.y + mb.height / 2.);
+    ui.dispatch(InputEvent::PointerMove { x: mx, y: my });
+    ui.dispatch(InputEvent::PointerDown { x: mx, y: my, button: primary_button });
+    ui.dispatch(InputEvent::PointerUp { x: mx, y: my, button: primary_button });
+    ui.prepare_frame();
+    assert!(editor.view.camera().pan.0 > before.0, "pressing the left of the overview moves the view left: {before:?} -> {:?}", editor.view.camera().pan);
     // F fits the whole graph.
     press(ui, Key::Character("f".into()), ordinary);
     let camera = editor.view.camera();
     assert!(camera.zoom < 1., "fit zooms out to show a graph wider than the window: {camera:?} {viewport:?} {content:?} {:?}", editor.mode.get());
     assert!(camera.shows((0., 0., content.0, content.1), viewport), "fit shows all of it: {camera:?}");
+    assert!(!editor.view.minimap_shown(), "all of it in view: the overview is hidden");
     press(ui, Key::Character("0".into()), ordinary);
     assert!((editor.view.camera().zoom - 1.).abs() < 1e-3, "0 returns to 100%");
     // Dragging the background pans, and the wheel pans.

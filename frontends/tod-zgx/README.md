@@ -496,7 +496,7 @@ selection does the same by pointer, and the handle under a selected step draws
 an arrow: drag it onto another step (a dashed line follows, the step under it is
 ringed; a click on the handle starts connecting by key instead). The graph sits
 in `graph_view::GraphView` (also the run view's diagram): drag the background or
-scroll to pan, pinch or Ctrl and the wheel to zoom, **F** fits the whole graph,
+scroll to pan, pinch or Ctrl and the wheel to zoom, **F** fits the whole graph (a small overview in the corner shows the whole graph and the visible part while some is out of view; press or drag in it to move the view),
 **0** is 100%, **+** **-** zoom, corner buttons do the same; selecting keeps the
 step in view, and a graph wider than the window is never clipped. Esc leaves a
 name, condition or arrow in progress before it closes Settings. What blocks publishing (a step off the

@@ -130,6 +130,59 @@ impl Camera {
     }
 }
 
+/// The size of the overview in the corner.
+pub const MINI: (f32, f32) = (132., 92.);
+
+/// The overview's own geometry: the whole graph scaled into `MINI`, centred.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Minimap {
+    pub scale: f32,
+    pub origin: (f32, f32),
+}
+
+impl Minimap {
+    pub fn of(content: (f32, f32)) -> Self {
+        let scale = (MINI.0 / content.0.max(1.)).min(MINI.1 / content.1.max(1.));
+        Self {
+            scale,
+            origin: ((MINI.0 - content.0 * scale) / 2., (MINI.1 - content.1 * scale) / 2.),
+        }
+    }
+
+    pub fn rect(&self, r: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+        (
+            self.origin.0 + r.0 * self.scale,
+            self.origin.1 + r.1 * self.scale,
+            r.2 * self.scale,
+            r.3 * self.scale,
+        )
+    }
+
+    /// A point in the overview as a point of the graph.
+    pub fn to_content(&self, p: (f32, f32)) -> (f32, f32) {
+        ((p.0 - self.origin.0) / self.scale, (p.1 - self.origin.1) / self.scale)
+    }
+}
+
+impl Camera {
+    /// The part of the graph in the viewport (content `x, y, w, h`).
+    pub fn visible(&self, viewport: (f32, f32)) -> (f32, f32, f32, f32) {
+        let (x, y) = self.to_content((0., 0.));
+        (x, y, viewport.0 / self.zoom, viewport.1 / self.zoom)
+    }
+
+    /// The overview shows only when some of the graph is out of view.
+    pub fn needs_minimap(&self, content: (f32, f32), viewport: (f32, f32)) -> bool {
+        viewport.0 > 0. && !self.shows((0., 0., content.0, content.1), viewport)
+    }
+
+    /// Put the content point `p` in the middle of the viewport.
+    pub fn center_on(&mut self, p: (f32, f32), content: (f32, f32), viewport: (f32, f32)) {
+        self.pan = (viewport.0 / 2. - p.0 * self.zoom, viewport.1 / 2. - p.1 * self.zoom);
+        self.clamp(content, viewport);
+    }
+}
+
 /// A graph's frame: its camera, and the node that is its viewport.
 #[derive(Clone)]
 pub struct GraphView {
@@ -142,6 +195,10 @@ pub struct GraphView {
     /// The background (the canvas under the steps), which a drag pans from.
     ground: Rc<RefCell<Vec<NodeId>>>,
     panning: Rc<RefCell<Option<(f32, f32)>>>,
+    /// The steps' boxes at 100%, for the overview.
+    boxes: Rc<RefCell<Rc<dyn Fn() -> Vec<(f32, f32, f32, f32)>>>>,
+    overview: Rc<RefCell<Option<NodeHandle>>>,
+    steering: Rc<std::cell::Cell<bool>>,
 }
 
 impl GraphView {
@@ -153,7 +210,29 @@ impl GraphView {
             content: Rc::new(content),
             ground: Rc::default(),
             panning: Rc::default(),
+            boxes: Rc::new(RefCell::new(Rc::new(Vec::new))),
+            overview: Rc::default(),
+            steering: Rc::default(),
         }
+    }
+
+    /// What the overview draws for the steps.
+    pub fn with_boxes(self, boxes: impl Fn() -> Vec<(f32, f32, f32, f32)> + 'static) -> Self {
+        *self.boxes.borrow_mut() = Rc::new(boxes);
+        self
+    }
+
+    pub fn minimap_shown(&self) -> bool {
+        self.camera.get().needs_minimap((self.content)(), self.size())
+    }
+
+    /// Move the view so the overview point `local` is centred.
+    fn steer(&self, local: (f32, f32)) {
+        let content = (self.content)();
+        let at = Minimap::of(content).to_content(local);
+        let mut camera = self.camera.get();
+        camera.center_on(at, content, self.size());
+        self.camera.set(camera);
     }
 
     pub fn camera(&self) -> Camera {
@@ -266,7 +345,93 @@ impl GraphView {
                     .reactive_style(placed)
                     .child(content),
             )
+            .child(self.minimap())
             .child(self.controls())
+    }
+
+    /// The overview: the whole graph small, the visible part outlined; a press
+    /// or drag in it moves the view. Hidden while all the graph is in view.
+    fn minimap(&self) -> View {
+        let draw = self.clone();
+        let shown = self.clone();
+        let events = self.clone();
+        let mount = self.overview.clone();
+        canvas(move |_| {
+            let mut canvas = zgx::canvas::Canvas::new();
+            if !draw.minimap_shown() {
+                return canvas;
+            }
+            let palette = crate::theme::theme();
+            let content = (draw.content)();
+            let map = Minimap::of(content);
+            let rectangle = |r: (f32, f32, f32, f32)| {
+                zgx::canvas::Path::rectangle(zgx::scene::Rect { x: r.0, y: r.1, width: r.2, height: r.3 })
+            };
+            canvas.fill(rectangle((0., 0., MINI.0, MINI.1)), rgba(palette.surface_raised));
+            let boxes = draw.boxes.borrow().clone();
+            for step in boxes() {
+                let r = map.rect(step);
+                canvas.fill(rectangle((r.0, r.1, r.2.max(2.), r.3.max(2.))), rgba(palette.text_tertiary));
+            }
+            let view = draw.camera.get().visible(draw.size());
+            let r = map.rect(view);
+            let r = (r.0.max(0.), r.1.max(0.), r.2.min(MINI.0 - r.0.max(0.)), r.3.min(MINI.1 - r.1.max(0.)));
+            canvas.stroke(
+                rectangle((r.0 + 0.5, r.1 + 0.5, (r.2 - 1.).max(1.), (r.3 - 1.).max(1.))),
+                rgba(palette.info),
+                zgx::canvas::Stroke { width: 1.5, ..zgx::canvas::Stroke::default() },
+            );
+            canvas
+        })
+        .id("graph-view-minimap")
+        .accessible_label("Overview of the whole graph: drag to move the view")
+        .absolute()
+        .left(8.)
+        .bottom(8.)
+        .w(MINI.0)
+        .h(MINI.1)
+        .rounded(6.)
+        .border(1.)
+        .border_color(LINE)
+        .pointer_events_when(move || shown.minimap_shown())
+        .on_mount(move |node| {
+            mount.replace(Some(node));
+        })
+        .on_event(move |event: &mut EventContext| events.overview_pointer(event))
+    }
+
+    fn overview_pointer(&self, event: &mut EventContext) {
+        if event.phase == EventPhase::Capture {
+            return;
+        }
+        let local = |x: f32, y: f32| {
+            self.overview
+                .borrow()
+                .as_ref()
+                .and_then(NodeHandle::window_bounds)
+                .map(|b| (x - b.x, y - b.y))
+        };
+        match event.event.clone() {
+            InputEvent::PointerDown { x, y, button: PointerButton::Primary } => {
+                self.steering.set(true);
+                event.capture_pointer();
+                if let Some(at) = local(x, y) {
+                    self.steer(at);
+                }
+            }
+            InputEvent::PointerMove { x, y } if self.steering.get() => {
+                if let Some(at) = local(x, y) {
+                    self.steer(at);
+                }
+            }
+            InputEvent::PointerUp { .. } | InputEvent::PointerCancel if self.steering.get() => {
+                self.steering.set(false);
+                event.release_pointer();
+            }
+            _ => return,
+        }
+        event.prevent_default();
+        event.stop_propagation();
     }
 
     fn controls(&self) -> View {
@@ -430,6 +595,34 @@ mod tests {
         // And back to the start.
         camera.reveal((24., 24., 148., 54.), NARROW);
         assert!(camera.shows((24., 24., 148., 54.), NARROW));
+    }
+
+    #[test]
+    fn the_overview_shows_only_when_part_of_the_graph_is_out_of_view() {
+        let fits = Camera::fit(WIDE, NARROW);
+        assert!(!fits.needs_minimap(WIDE, NARROW), "all in view: hidden");
+        assert!(Camera::default().needs_minimap(WIDE, NARROW), "cut off: shown");
+        assert!(!Camera::default().needs_minimap((200., 100.), (800., 600.)));
+        assert!(!Camera::default().needs_minimap(WIDE, (0., 0.)), "unknown size: hidden");
+    }
+
+    #[test]
+    fn the_overview_maps_the_whole_graph_and_the_view_and_steers() {
+        let map = Minimap::of(WIDE);
+        let whole = map.rect((0., 0., WIDE.0, WIDE.1));
+        assert!(whole.0 >= 0. && whole.0 + whole.2 <= MINI.0 + 1e-3 && whole.1 + whole.3 <= MINI.1 + 1e-3);
+        let camera = Camera::default();
+        let visible = camera.visible(NARROW);
+        assert_eq!(visible, (0., 0., 300., 400.));
+        let mut camera = camera;
+        // Clicking the far right of the overview centres the view there.
+        let right = map.rect((1300., 100., 0., 0.));
+        camera.center_on(map.to_content((right.0, right.1)), WIDE, NARROW);
+        let seen = camera.visible(NARROW);
+        assert!(seen.0 > 1000. - 1. && seen.0 + seen.2 <= WIDE.0 + 64. / camera.zoom + 1., "{seen:?}");
+        // Round trip.
+        let p = map.to_content((map.rect((500., 50., 0., 0.)).0, map.rect((500., 50., 0., 0.)).1));
+        assert!((p.0 - 500.).abs() < 1e-2 && (p.1 - 50.).abs() < 1e-2);
     }
 
     #[test]

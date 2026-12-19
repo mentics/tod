@@ -582,6 +582,15 @@ pub(super) fn content_size(draft: &Definition) -> (f32, f32) {
     (g.width, g.height)
 }
 
+/// Every step's box at 100%, for the overview.
+pub(super) fn step_boxes(draft: &Definition) -> Vec<(f32, f32, f32, f32)> {
+    geometry(draft)
+        .pos
+        .values()
+        .map(|&(x, y)| (x, y, BOX_WIDTH, BOX_HEIGHT))
+        .collect()
+}
+
 /// Bring a step (with its toolbar) or an arrow's label into `view`.
 pub(super) fn reveal_in(view: &GraphView, draft: &Definition, selection: &Selection) {
     let g = geometry(draft);
