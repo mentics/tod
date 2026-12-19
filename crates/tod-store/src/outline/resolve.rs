@@ -135,16 +135,27 @@ pub fn copy_capabilities(conn: &Connection, source_id: Uuid, target_id: Uuid) ->
         obl_repo.insert(&copy)?;
     }
 
-    conn.execute(
-        "INSERT OR IGNORE INTO node_extra_content (id, node_id, content_type, body, updated_at)
-         SELECT ?1, ?2, content_type, body, ?3 FROM node_extra_content WHERE node_id = ?4",
-        rusqlite::params![
-            uuid_to_blob(Uuid::new_v4()),
-            uuid_to_blob(target_id),
-            crate::outline::uuid_blob::now_ms(),
-            uuid_to_blob(source_id)
-        ],
-    )?;
+    // One id for every row of the copy would fail the primary key from the
+    // second content type on, and the OR IGNORE hid it: each takes the id its
+    // node and type give.
+    let contents: Vec<(String, String)> = {
+        let mut stmt = conn.prepare("SELECT content_type, body FROM node_extra_content WHERE node_id = ?1")?;
+        stmt.query_map([uuid_to_blob(source_id)], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for (content_type, body) in contents {
+        conn.execute(
+            "INSERT OR IGNORE INTO node_extra_content (id, node_id, content_type, body, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                uuid_to_blob(crate::natural_ids::extra_content_id(target_id, &content_type)),
+                uuid_to_blob(target_id),
+                content_type,
+                body,
+                crate::outline::uuid_blob::now_ms()
+            ],
+        )?;
+    }
 
     conn.execute(
         "INSERT OR IGNORE INTO node_media_links (node_id, media_id, role, label, ordinal)

@@ -347,7 +347,8 @@ fn insert(conn: &Connection, new: &NewLesson, event_key: &str) -> Result<Lesson>
     if summary.is_empty() {
         bail!("a lesson needs a summary: what went wrong, and what would have prevented it");
     }
-    let id = Uuid::new_v4();
+    // A lesson for a source event is the same lesson on every machine.
+    let id = if event_key.is_empty() { Uuid::new_v4() } else { crate::natural_ids::lesson_id(event_key) };
     let now = now_ms();
     let attribution = &new.attribution;
     conn.execute(

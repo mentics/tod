@@ -43,7 +43,14 @@ pub fn record(conn: &Connection, lesson: Uuid, miss: &Miss) -> Result<bool> {
         "INSERT INTO lesson_misses (id, node_id, lesson_id, phase, round, reviewer, lens, cause)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING",
         params![
-            uuid_to_blob(Uuid::new_v4()),
+            uuid_to_blob(crate::natural_ids::lesson_miss_id(
+                lesson,
+                &miss.phase,
+                miss.round,
+                miss.reviewer.as_deref(),
+                miss.lens.as_deref(),
+                &miss.cause,
+            )),
             uuid_to_blob(node),
             uuid_to_blob(lesson),
             miss.phase,

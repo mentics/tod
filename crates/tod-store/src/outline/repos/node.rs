@@ -479,7 +479,7 @@ impl<'a> NodeRepo<'a> {
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(node_id, content_type) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at, stale = 0",
             params![
-                uuid_to_blob(Uuid::new_v4()),
+                uuid_to_blob(crate::natural_ids::extra_content_id(node_id, content_type)),
                 uuid_to_blob(node_id),
                 content_type,
                 body,

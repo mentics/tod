@@ -81,7 +81,11 @@ pub fn record_head(conn: &Connection, head: &TurnHead) -> Result<()> {
         "INSERT INTO review_turn_heads (id, node_id, conversation_id, seq, edge, at, evidence)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(conversation_id, seq, edge) DO NOTHING",
         params![
-            uuid_to_blob(Uuid::new_v4()),
+            uuid_to_blob(crate::natural_ids::review_turn_head_id(
+                head.conversation,
+                head.seq,
+                if head.after { "after" } else { "before" },
+            )),
             uuid_to_blob(head.node),
             uuid_to_blob(head.conversation),
             head.seq,
@@ -153,7 +157,7 @@ pub fn enqueue(
         "INSERT INTO review_stays (id, node_id, phase, start_at, end_at)
          VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(node_id, phase, start_at) DO NOTHING",
         params![
-            uuid_to_blob(Uuid::new_v4()),
+            uuid_to_blob(crate::natural_ids::review_stay_id(node, phase, start_at)),
             uuid_to_blob(node),
             phase,
             start_at,

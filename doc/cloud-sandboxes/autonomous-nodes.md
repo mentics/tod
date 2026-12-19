@@ -216,6 +216,9 @@ row from the app whose previous contents no longer match its copy, it
 applies it (the app is primary) and records the conflict on the node, for the
 user and for that node's supervisor.
 
+The full rule (whole-row, no clocks, deletes, and how the same data made on
+two machines converges instead of being rejected) is in [sync.md](sync.md).
+
 ## Changes that affect a running node
 
 When the orchestrator applies a user's change, it checks it against that

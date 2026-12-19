@@ -98,7 +98,12 @@ pub(crate) fn record_lookups(
             "empty session lookup"
         );
         put.execute(params![
-            uuid_to_blob(Uuid::new_v4()),
+            uuid_to_blob(crate::natural_ids::session_lookup_id(
+                observation.conversation,
+                session,
+                &lookup.kind,
+                &lookup.key,
+            )),
             node.map(uuid_to_blob),
             conversation,
             session,
@@ -185,7 +190,7 @@ pub(crate) fn put_case(conn: &Connection, lesson: Uuid, case: &Case) -> Result<(
               calls = excluded.calls, cost_tokens = excluded.cost_tokens, estimated = excluded.estimated
          WHERE efficiency_cases.calls IS NOT excluded.calls OR efficiency_cases.cost_tokens IS NOT excluded.cost_tokens
             OR efficiency_cases.estimated != excluded.estimated",
-        params![uuid_to_blob(Uuid::new_v4()), uuid_to_blob(case.node), uuid_to_blob(lesson), uuid_to_blob(case.conversation),
+        params![uuid_to_blob(crate::natural_ids::efficiency_case_id(lesson, case.conversation, case.first_turn, case.last_turn)), uuid_to_blob(case.node), uuid_to_blob(lesson), uuid_to_blob(case.conversation),
             case.first_turn, case.last_turn, case.calls, case.cost_tokens, case.estimated],
     )?;
     Ok(())

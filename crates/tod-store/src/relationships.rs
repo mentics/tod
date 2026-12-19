@@ -233,7 +233,7 @@ pub fn tag_effect_id(tag: &str, obligation_id: &str) -> Uuid {
     derived_id(b"tod:tag_effect", &[tag.trim().to_lowercase().as_bytes(), obligation_id.trim().as_bytes()])
 }
 
-fn derived_id(namespace: &[u8], parts: &[&[u8]]) -> Uuid {
+pub(crate) fn derived_id(namespace: &[u8], parts: &[&[u8]]) -> Uuid {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(namespace);

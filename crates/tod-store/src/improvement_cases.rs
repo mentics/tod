@@ -121,7 +121,7 @@ pub(crate) fn record(
         "INSERT INTO improvement_cases (id, node_id, lesson_id, event_key, evidence, at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(node_id, event_key) DO NOTHING",
         params![
-            uuid_to_blob(Uuid::new_v4()),
+            uuid_to_blob(crate::natural_ids::improvement_case_id(node, key)),
             uuid_to_blob(node),
             lesson.map(uuid_to_blob),
             key,

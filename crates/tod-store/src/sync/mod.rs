@@ -41,6 +41,9 @@
 //! still applied (the sender wins, as the app is primary) and reported in
 //! [`ApplyReport::conflicts`].
 //!
+//! The whole rule, and how the same data made on two machines converges
+//! rather than being rejected, is in `doc/cloud-sandboxes/sync.md`.
+//!
 //! Tables keyed by an autoincrement integer (`obligation_verdicts`,
 //! `decision_answers`, ...) can collide when both sides insert between two
 //! syncs; that shows up as a conflict too (the receiver has a row where the
@@ -822,7 +825,10 @@ fn apply_one(
             tx.execute(&format!("DELETE FROM {qt} WHERE {clause}"), params_from_iter(key_values))?;
         }
         Some(row) => {
-            evict_unique_holders(tx, change, rest, info, row, parked, report)?;
+            if settle_unique_holders(tx, change, rest, info, row, parked, report)? {
+                // The other row won the uniqueness rule: this one is not applied.
+                return Ok(());
+            }
             let cols: Vec<(&String, &SqlValue)> = row
                 .iter()
                 .filter(|(c, _)| info.columns.contains(c))
@@ -949,6 +955,211 @@ fn apply_changes_with(
     Ok(report)
 }
 
+/// Tables whose unique constraint is a position (an ordinal, a sequence
+/// number) that two machines can both take for different items: the receiver
+/// moves its own to the end instead of deleting it.
+const POSITIONAL_TABLES: &[&str] = &["node_obligations", "node_plan_steps", "review_findings"];
+
+/// Tables whose unique constraint is a name (`slug`, case-insensitively).
+const SLUG_TABLES: &[&str] = &["nodes", "lists"];
+
+/// Runs `f` with the sync triggers on, so a change this side makes while
+/// applying one (moving its own row aside) is in the change log and reaches
+/// the other copies. When applying for a client (`apply_changes_from`) the
+/// triggers are already on and the entry is tagged with that client's origin.
+fn logged<T>(tx: &Connection, f: impl FnOnce() -> rusqlite::Result<T>) -> Result<T> {
+    let suppressed: bool = tx.query_row("SELECT suppress FROM sync_state WHERE id = 1", [], |r| r.get(0))?;
+    if suppressed {
+        tx.execute_batch("UPDATE sync_state SET suppress = 0 WHERE id = 1;")?;
+    }
+    let out = f();
+    if suppressed {
+        tx.execute_batch("UPDATE sync_state SET suppress = 1 WHERE id = 1;")?;
+    }
+    Ok(out?)
+}
+
+/// A free slug for the row that holds `wanted`'s name: `wanted-2`, `wanted-3`,
+/// ... cut so the whole is at most 40 characters, case-insensitively unused in
+/// `table`.
+fn free_slug(tx: &Connection, table: &str, wanted: &str, also_taken: &str) -> Result<String> {
+    for n in 2..10_000 {
+        let suffix = format!("-{n}");
+        let base: String = wanted.chars().take(40 - suffix.len()).collect();
+        let candidate = format!("{base}{suffix}");
+        let taken: bool = tx.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM {} WHERE lower(slug) = lower(?1))", quote(table)),
+            [&candidate],
+            |r| r.get(0),
+        )?;
+        if !taken && !candidate.eq_ignore_ascii_case(also_taken) {
+            return Ok(candidate);
+        }
+    }
+    bail!("no free slug near {wanted} in {table}")
+}
+
+/// What decides which of two rows keeps a uniqueness rule that cannot be a
+/// derived id: the same winner on every machine, so the copies agree.
+struct ContentRule {
+    table: &'static str,
+    /// Whether the rule covers this row (a partial index's condition).
+    applies: fn(&Row) -> bool,
+    /// The columns that must be unique, compared the way the index reads them.
+    clause: &'static str,
+    columns: &'static [&'static str],
+}
+
+fn text_of<'a>(row: &'a Row, col: &str) -> Option<&'a str> {
+    match row.get(col) {
+        Some(SqlValue::Text(t)) => Some(t),
+        _ => None,
+    }
+}
+
+const CONTENT_RULES: &[ContentRule] = &[
+    // `idx_improvement_lessons_event`: one lesson per source event.
+    ContentRule {
+        table: "improvement_lessons",
+        applies: |row| text_of(row, "event_key").is_some_and(|k| !k.is_empty()),
+        clause: "event_key = ?",
+        columns: &["event_key"],
+    },
+    // `idx_lesson_misses_case`: NULL reads as 0 (round) or '' (reviewer, lens).
+    ContentRule {
+        table: "lesson_misses",
+        applies: |_| true,
+        clause: "lesson_id = ? AND phase = ? AND COALESCE(round, 0) = COALESCE(?, 0) \
+                 AND COALESCE(reviewer, '') = COALESCE(?, '') AND COALESCE(lens, '') = COALESCE(?, '') AND cause = ?",
+        columns: &["lesson_id", "phase", "round", "reviewer", "lens", "cause"],
+    },
+    // `idx_overlay_review_open`: one open review per project and repository.
+    ContentRule {
+        table: "overlay_reviews",
+        applies: |row| matches!(row.get("applied_commit"), None | Some(SqlValue::Null)),
+        clause: "project = ? AND repository = ? AND applied_commit IS NULL",
+        columns: &["project", "repository"],
+    },
+];
+
+/// Settles every uniqueness constraint `row` would break, without rejecting
+/// the change (`doc/cloud-sandboxes/sync.md`, "Same data on two machines").
+/// Returns `true` when the row must not be applied because the other one won.
+fn settle_unique_holders(
+    tx: &Connection,
+    change: &Change,
+    later: &[Change],
+    info: &TableInfo,
+    row: &Row,
+    parked: &mut Vec<(String, Row)>,
+    report: &mut ApplyReport,
+) -> Result<bool> {
+    let table = change.table.as_str();
+    let qt = quote(table);
+    let (not_key, key_values) = key_clause(&change.key)?;
+    if SLUG_TABLES.contains(&table) {
+        // The name is unique without regard to case, which the plain index
+        // does not see. Two different things with the same name both stay:
+        // the local one is renamed, and goes to the other copies that way.
+        if let Some(slug) = text_of(row, "slug") {
+            let mut values: Vec<Value> = vec![Value::Text(slug.to_string())];
+            values.extend(key_values.iter().cloned());
+            let holders: Vec<(String, String)> = {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT {}, {} FROM {qt} WHERE lower(slug) = lower(?) AND NOT ({not_key})",
+                    json_of("", &info.key),
+                    json_of("", &info.columns)
+                ))?;
+                stmt.query_map(params_from_iter(values), |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            for (key_json, row_json) in holders {
+                let key = decode_row(&key_json)?;
+                let held = decode_row(&row_json)?;
+                let rewritten_later = later
+                    .iter()
+                    .any(|c| c.table == change.table && c.key == key && c.after.is_some());
+                let (kc, kv) = key_clause(&key)?;
+                if !rewritten_later {
+                    let current = text_of(&held, "slug").unwrap_or_default().to_string();
+                    let renamed = free_slug(tx, table, &current, slug)?;
+                    logged(tx, || {
+                        tx.execute(
+                            &format!("UPDATE {qt} SET slug = ?1 WHERE {kc}", kc = kc),
+                            params_from_iter(std::iter::once(Value::Text(renamed)).chain(kv)),
+                        )
+                    })?;
+                } else {
+                    // Its own change in this batch renames it; get out of the way meanwhile.
+                    let aside = free_slug(tx, table, &format!("tmp-{}", &Uuid::new_v4().simple().to_string()[..8]), slug)?;
+                    tx.execute(
+                        &format!("UPDATE {qt} SET slug = ?1 WHERE {kc}", kc = kc),
+                        params_from_iter(std::iter::once(Value::Text(aside)).chain(kv)),
+                    )?;
+                    parked.push((change.table.clone(), key.clone()));
+                }
+                report.conflicts.push(Conflict {
+                    node_id: change.node_id,
+                    table: change.table.clone(),
+                    key,
+                    expected: None,
+                    found: Some(held),
+                });
+            }
+        }
+    }
+    for rule in CONTENT_RULES.iter().filter(|r| r.table == table && (r.applies)(row)) {
+        if rule.columns.iter().any(|c| !row.contains_key(*c)) {
+            continue;
+        }
+        let mut values: Vec<Value> = rule
+            .columns
+            .iter()
+            .map(|c| to_sql(&row[*c]))
+            .collect::<Result<_>>()?;
+        values.extend(key_values.iter().cloned());
+        let holders: Vec<(String, String)> = {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT {}, {} FROM {qt} WHERE {} AND NOT ({not_key})",
+                json_of("", &info.key),
+                json_of("", &info.columns),
+                rule.clause
+            ))?;
+            stmt.query_map(params_from_iter(values), |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for (key_json, row_json) in holders {
+            let key = decode_row(&key_json)?;
+            let held = decode_row(&row_json)?;
+            let mine = info.key.iter().map(|c| row.get(c)).collect::<Vec<_>>();
+            let theirs = info.key.iter().map(|c| key.get(c)).collect::<Vec<_>>();
+            let incoming_wins = format!("{mine:?}") < format!("{theirs:?}");
+            if incoming_wins {
+                let (kc, kv) = key_clause(&key)?;
+                tx.execute(&format!("DELETE FROM {qt} WHERE {kc}"), params_from_iter(kv))?;
+                report.conflicts.push(Conflict {
+                    node_id: change.node_id,
+                    table: change.table.clone(),
+                    key,
+                    expected: None,
+                    found: Some(held),
+                });
+            } else {
+                report.conflicts.push(Conflict {
+                    node_id: change.node_id,
+                    table: change.table.clone(),
+                    key: change.key.clone(),
+                    expected: change.before.clone(),
+                    found: Some(held),
+                });
+                return Ok(true);
+            }
+        }
+    }
+    evict_unique_holders(tx, change, later, info, row, parked, report)?;
+    Ok(false)
+}
+
 /// Both sides can take the same value of a unique column that is not the key
 /// (two obligations appended at the same ordinal). The sender wins: a local
 /// row holding a value `row` needs under a (non-partial) unique index is
@@ -1022,6 +1233,32 @@ fn evict_unique_holders(
                 .iter()
                 .any(|c| c.table == change.table && c.key == key && c.after.is_some());
             let movable = cols.iter().find(|c| matches!(held.get(*c), Some(SqlValue::Integer(_))));
+            // Two obligations (plan steps, findings) appended at the same
+            // ordinal on two machines are two items: the local one moves to
+            // the end, it is not deleted with what hangs on it.
+            if let (true, Some(col)) = (POSITIONAL_TABLES.contains(&change.table.as_str()), movable) {
+                let qc = quote(col);
+                let mut same = vec!["1".to_string()];
+                let mut values: Vec<Value> = Vec::new();
+                for c in cols.iter().filter(|c| *c != col) {
+                    same.push(format!("{} IS ?", quote(c)));
+                    values.push(to_sql(&held[c])?);
+                }
+                values.extend(kv.iter().cloned());
+                let sql = format!(
+                    "UPDATE {qt} SET {qc} = (SELECT COALESCE(MAX({qc}), 0) + 1 FROM {qt} WHERE {same}) WHERE {kc}",
+                    same = same.join(" AND "),
+                );
+                logged(tx, || tx.execute(&sql, params_from_iter(values)))?;
+                report.conflicts.push(Conflict {
+                    node_id: change.node_id,
+                    table: change.table.clone(),
+                    key,
+                    expected: None,
+                    found: Some(held),
+                });
+                continue;
+            }
             if let (true, Some(col)) = (rewritten_later, movable) {
                 let qc = quote(col);
                 tx.execute(

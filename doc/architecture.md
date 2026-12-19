@@ -167,6 +167,9 @@ nothing.
 Machine-local tables (files locations, worktrees, sandboxes) are never
 synced. The user's database is primary; in the cloud the orchestrator holds
 a copy, and each supervisor a copy of that, synced around every step.
+What happens when two copies change or create the same thing (the conflict
+rule, ids derived from natural keys, the per-table audit) is in
+[cloud-sandboxes/sync.md](cloud-sandboxes/sync.md).
 
 Bundled, read-only assets resolve separately from the data root and hold no
 user data: `assets/process/` (role docs, agent definitions),

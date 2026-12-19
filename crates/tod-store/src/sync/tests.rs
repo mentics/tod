@@ -1130,3 +1130,379 @@ fn links_with_random_ids_are_rekeyed_by_the_migration() {
     assert!(last_seq(&conn).unwrap() > before, "the rewrite is in the change log, so other copies follow");
     let _ = std::fs::remove_dir_all(&a.root);
 }
+
+/// Syncs until nothing moves, as repeated rounds of the app and its hub do.
+fn settle(a: &mut Side, b: &mut Side) {
+    for _ in 0..3 {
+        sync(a, b);
+    }
+}
+
+fn assert_equal_with_no_rejects(a: &Side, b: &Side) {
+    assert_eq!(rejects(&a.conn()), 0, "rejects on a");
+    assert_eq!(rejects(&b.conn()), 0, "rejects on b");
+    assert_eq!(dump(&a.conn()), dump(&b.conn()));
+}
+
+fn count(conn: &Connection, sql: &str) -> i64 {
+    conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+/// Every unique constraint of a synced table beyond its primary key is in
+/// `natural_ids::AUDIT`, which the doc prints: a new one has to be decided.
+#[test]
+fn every_unique_constraint_of_a_synced_table_is_audited() {
+    let a = alone("audit");
+    let conn = a.conn();
+    let mut found = std::collections::BTreeSet::new();
+    for table in SYNCED_TABLES {
+        let mut stmt = conn
+            .prepare("SELECT COUNT(*) FROM pragma_index_list(?1) WHERE \"unique\" = 1 AND origin != 'pk'")
+            .unwrap();
+        let n: i64 = stmt.query_row([table], |r| r.get(0)).unwrap();
+        if n > 0 {
+            found.insert(table.to_string());
+        }
+    }
+    let audited: std::collections::BTreeSet<String> =
+        crate::natural_ids::AUDIT.iter().map(|a| a.table.to_string()).collect();
+    assert_eq!(found, audited, "a synced table's unique constraint is missing from natural_ids::AUDIT (or the reverse)");
+    for entry in crate::natural_ids::AUDIT {
+        assert!(SYNCED_TABLES.contains(&entry.table), "{} is not synced", entry.table);
+    }
+    let _ = std::fs::remove_dir_all(&a.root);
+}
+
+#[test]
+fn the_same_list_made_on_two_machines_is_one_list_and_its_nodes_stay_two() {
+    let (mut a, mut b) = pair();
+    for side in [&a, &b] {
+        side.apply(OutlineMutation::CreateList { slug: "Work".into(), title: "Work".into() });
+    }
+    let list = |side: &Side| side.fleet.list_outline_lists().unwrap().into_iter().find(|l| l.slug == "Work").unwrap().id;
+    assert_eq!(list(&a), list(&b), "the id comes from the slug");
+    for (side, title) in [(&a, "from a"), (&b, "from b")] {
+        side.apply(OutlineMutation::CreateNode {
+            node_id: None,
+            list_id: list(side),
+            parent_id: None,
+            anchor_id: None,
+            position: CreatePosition::Below,
+            title: title.into(),
+        });
+    }
+    settle(&mut a, &mut b);
+    assert_equal_with_no_rejects(&a, &b);
+    for side in [&a, &b] {
+        assert_eq!(count(&side.conn(), "SELECT COUNT(*) FROM lists WHERE slug = 'Work'"), 1);
+        assert_eq!(side.fleet.flatten_outline(list(side)).unwrap().len(), 2);
+    }
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn two_machines_that_name_two_different_tasks_alike_keep_both() {
+    let (mut a, mut b) = pair();
+    let one = create_node(&a, None, "Fix login");
+    let two = create_node(&b, None, "Fix login");
+    assert_ne!(one, two);
+    settle(&mut a, &mut b);
+    assert_equal_with_no_rejects(&a, &b);
+    for side in [&a, &b] {
+        assert_eq!(count(&side.conn(), "SELECT COUNT(*) FROM nodes WHERE title = 'Fix login'"), 2);
+        assert_eq!(count(&side.conn(), "SELECT COUNT(DISTINCT lower(slug)) FROM nodes WHERE title = 'Fix login'"), 2);
+    }
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn a_slug_that_differs_only_in_case_is_not_a_reject() {
+    let (mut a, mut b) = pair();
+    let one = create_node(&a, None, "x");
+    let two = create_node(&b, None, "y");
+    a.conn().execute("UPDATE nodes SET slug = 'Shared' WHERE id = ?1", [one.as_bytes().to_vec()]).unwrap();
+    b.conn().execute("UPDATE nodes SET slug = 'shared' WHERE id = ?1", [two.as_bytes().to_vec()]).unwrap();
+    settle(&mut a, &mut b);
+    assert_equal_with_no_rejects(&a, &b);
+    assert_eq!(count(&a.conn(), "SELECT COUNT(DISTINCT lower(slug)) FROM nodes WHERE id IN (SELECT id FROM nodes WHERE title IN ('x', 'y'))"), 2);
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn obligations_and_plan_steps_added_at_the_same_place_on_two_machines_all_stay() {
+    let (mut a, mut b) = pair();
+    let node = create_node(&a, None, "shared task");
+    sync(&mut a, &mut b);
+    for (side, text) in [(&a, "from a"), (&b, "from b")] {
+        obligation(side, node, text);
+        side.apply(OutlineMutation::CreatePlanStep {
+            step_id: None,
+            node_id: node,
+            after_id: None,
+            before: false,
+            body: text.into(),
+        });
+    }
+    settle(&mut a, &mut b);
+    assert_equal_with_no_rejects(&a, &b);
+    for side in [&a, &b] {
+        let conn = side.conn();
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM node_obligations WHERE body IN ('from a', 'from b')"), 2);
+        assert_eq!(count(&conn, "SELECT COUNT(DISTINCT ordinal) FROM node_obligations WHERE body IN ('from a', 'from b')"), 2);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM node_plan_steps WHERE body IN ('from a', 'from b')"), 2);
+        assert_eq!(count(&conn, "SELECT COUNT(DISTINCT ordinal) FROM node_plan_steps WHERE body IN ('from a', 'from b')"), 2);
+    }
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn findings_numbered_alike_on_two_machines_all_stay() {
+    let (mut a, mut b) = pair();
+    let node = create_node(&a, None, "reviewed");
+    sync(&mut a, &mut b);
+    for (side, text) in [(&a, "finding a"), (&b, "finding b")] {
+        side.conn()
+            .execute(
+                "INSERT INTO review_findings (id, node_id, seq, summary, status, created_at, updated_at)
+                 VALUES (?1, ?2, 1, ?3, 'open', 1, 1)",
+                rusqlite::params![Uuid::new_v4().as_bytes().to_vec(), node.as_bytes().to_vec(), text],
+            )
+            .unwrap();
+    }
+    settle(&mut a, &mut b);
+    assert_equal_with_no_rejects(&a, &b);
+    for side in [&a, &b] {
+        assert_eq!(count(&side.conn(), "SELECT COUNT(DISTINCT seq) FROM review_findings"), 2);
+    }
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn a_nodes_content_of_one_type_written_on_two_machines_is_one_row() {
+    use crate::outline::repos::NodeRepo;
+    let (mut a, mut b) = pair();
+    let node = create_node(&a, None, "has a summary");
+    sync(&mut a, &mut b);
+    NodeRepo::new(&a.conn()).set_extra_content(node, "summary", "written on a").unwrap();
+    NodeRepo::new(&b.conn()).set_extra_content(node, "summary", "written on b").unwrap();
+    settle(&mut a, &mut b);
+    assert_equal_with_no_rejects(&a, &b);
+    assert_eq!(count(&a.conn(), "SELECT COUNT(*) FROM node_extra_content WHERE content_type = 'summary'"), 1);
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn the_same_lesson_miss_case_and_review_stay_made_on_two_machines_are_one_row_each() {
+    use crate::lessons::{self, NewLesson, misses::Miss};
+    let (mut a, mut b) = pair();
+    let node = create_node(&a, None, "learns");
+    sync(&mut a, &mut b);
+    let conversation = Uuid::new_v4();
+    for side in [&a, &b] {
+        let conn = side.conn();
+        let lesson = lessons::record_once(
+            &conn,
+            &NewLesson {
+                node_id: node,
+                source: lessons::SOURCE_REVIEW.into(),
+                category: lessons::CATEGORY_APP_SHOULD_HANDLE.into(),
+                summary: "handle it".into(),
+                ..Default::default()
+            },
+            "review:finding-1",
+        )
+        .unwrap()
+        .unwrap();
+        lessons::misses::record(
+            &conn,
+            lesson.id,
+            &Miss { phase: "review".into(), round: None, reviewer: None, lens: None, cause: "missed".into() },
+        )
+        .unwrap();
+        crate::efficiency::put_case(
+            &conn,
+            lesson.id,
+            &crate::efficiency::Case {
+                node,
+                conversation,
+                first_turn: 1,
+                last_turn: 4,
+                calls: Some(3),
+                cost_tokens: Some(100),
+                estimated: false,
+            },
+        )
+        .unwrap();
+        crate::review_capture::enqueue(&conn, node, "review", 10, 20).unwrap();
+    }
+    settle(&mut a, &mut b);
+    assert_equal_with_no_rejects(&a, &b);
+    for side in [&a, &b] {
+        let conn = side.conn();
+        for table in ["improvement_lessons", "lesson_misses", "efficiency_cases", "review_stays"] {
+            assert_eq!(count(&conn, &format!("SELECT COUNT(*) FROM {table}")), 1, "{table}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn lessons_for_one_event_with_random_ids_are_settled_by_the_smaller_key_on_both_machines() {
+    let (mut a, mut b) = pair();
+    let node = create_node(&a, None, "old lessons");
+    sync(&mut a, &mut b);
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    for (side, id) in [(&a, ids[0]), (&b, ids[1])] {
+        side.conn()
+            .execute(
+                "INSERT INTO improvement_lessons (id, node_id, source, category, summary, created_at, updated_at, event_key)
+                 VALUES (?1, ?2, 'review', 'app_should_handle', 'old', 1, 1, 'review:legacy')",
+                rusqlite::params![id.as_bytes().to_vec(), node.as_bytes().to_vec()],
+            )
+            .unwrap();
+    }
+    settle(&mut a, &mut b);
+    assert_equal_with_no_rejects(&a, &b);
+    let kept: Vec<Vec<u8>> = {
+        let conn = a.conn();
+        let mut stmt = conn.prepare("SELECT id FROM improvement_lessons").unwrap();
+        stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+    };
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0], ids.iter().min().unwrap().as_bytes().to_vec());
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn two_open_overlay_reviews_for_one_project_leave_the_smaller_node_on_both_machines() {
+    let (mut a, mut b) = pair();
+    let one = create_node(&a, None, "overlay one");
+    let two = create_node(&b, None, "overlay two");
+    settle(&mut a, &mut b);
+    for (side, node) in [(&a, one), (&b, two)] {
+        side.conn()
+            .execute(
+                "INSERT INTO overlay_reviews (node_id, project, repository, upstream, evidence, created_at)
+                 VALUES (?1, 'proj', 'repo', 'abc', '[]', 1)",
+                [node.as_bytes().to_vec()],
+            )
+            .unwrap();
+    }
+    settle(&mut a, &mut b);
+    assert_equal_with_no_rejects(&a, &b);
+    let kept: Vec<u8> = a.conn().query_row("SELECT node_id FROM overlay_reviews", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, [one, two].iter().min().unwrap().as_bytes().to_vec());
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn rows_with_random_ids_are_rekeyed_by_the_migration_and_the_other_copy_follows() {
+    use crate::natural_ids as ids;
+    let (mut a, mut b) = pair();
+    let node = create_node(&a, None, "rekeyed");
+    let conversation = conversation(&a, crate::conversation::Focus::Node(node), "hello");
+    sync(&mut a, &mut b);
+    let conn = a.conn();
+    let random = || Uuid::new_v4().as_bytes().to_vec();
+    let (n, c) = (node.as_bytes().to_vec(), conversation.as_bytes().to_vec());
+    conn.execute(
+        "INSERT INTO node_extra_content (id, node_id, content_type, body, updated_at) VALUES (?1, ?2, 'summary', 'b', 1)",
+        rusqlite::params![random(), n],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO review_stays (id, node_id, phase, start_at, end_at) VALUES (?1, ?2, 'review', 5, 6)",
+        rusqlite::params![random(), n],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO review_turn_heads (id, node_id, conversation_id, seq, edge, at, evidence)
+         VALUES (?1, ?2, ?3, 1, 'before', 1, '{}')",
+        rusqlite::params![random(), n, c],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO improvement_cases (id, node_id, event_key, evidence, at) VALUES (?1, ?2, 'k', '{}', 1)",
+        rusqlite::params![random(), n],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO session_lookups (id, node_id, conversation_id, session, kind, lookup_key, calls, estimated_tokens, ended_at, profiled_at)
+         VALUES (?1, ?2, ?3, 's', 'file', 'f', 1, 1, 1, 1)",
+        rusqlite::params![random(), n, c],
+    )
+    .unwrap();
+    sync(&mut a, &mut b);
+    let before = last_seq(&conn).unwrap();
+    ids::migrate_163(&conn).unwrap();
+    assert!(last_seq(&conn).unwrap() > before, "the rewrite is in the change log, so the other copy follows");
+    let id = |sql: &str| -> Vec<u8> { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        id("SELECT id FROM node_extra_content WHERE content_type = 'summary'"),
+        ids::extra_content_id(node, "summary").as_bytes()
+    );
+    assert_eq!(id("SELECT id FROM review_stays"), ids::review_stay_id(node, "review", 5).as_bytes());
+    assert_eq!(id("SELECT id FROM improvement_cases"), ids::improvement_case_id(node, "k").as_bytes());
+    assert_eq!(id("SELECT id FROM review_turn_heads"), ids::review_turn_head_id(conversation, 1, "before").as_bytes());
+    assert_eq!(id("SELECT id FROM session_lookups"), ids::session_lookup_id(conversation, "s", "file", "f").as_bytes());
+    settle(&mut a, &mut b);
+    assert_equal_with_no_rejects(&a, &b);
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn a_list_with_a_random_id_is_rekeyed_with_its_outline_entries_and_the_other_copy_follows() {
+    use crate::natural_ids as ids;
+    let (mut a, mut b) = pair();
+    create_node(&a, None, "in the list");
+    let list = a.fleet.list_outline_lists().unwrap()[0].clone();
+    // Put the list back to a random id, as stores made before this step have.
+    let conn = a.conn();
+    let random = Uuid::new_v4();
+    conn.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+    conn.execute("UPDATE lists SET id = ?1", [random.as_bytes().to_vec()]).unwrap();
+    conn.execute("UPDATE outline_entries SET list_id = ?1", [random.as_bytes().to_vec()]).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+    settle(&mut a, &mut b);
+    ids::migrate_163(&conn).unwrap();
+    let now: Vec<u8> = conn.query_row("SELECT id FROM lists", [], |r| r.get(0)).unwrap();
+    assert_eq!(now, ids::list_id(&list.slug).as_bytes());
+    settle(&mut a, &mut b);
+    assert_eq!(rejects(&b.conn()), 0);
+    assert_eq!(count(&b.conn(), "SELECT COUNT(*) FROM lists"), 1);
+    assert_eq!(
+        count(&b.conn(), "SELECT COUNT(*) FROM outline_entries"),
+        count(&a.conn(), "SELECT COUNT(*) FROM outline_entries")
+    );
+    assert_eq!(dump(&a.conn()), dump(&b.conn()));
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn copying_a_nodes_capabilities_copies_every_content_type() {
+    use crate::outline::repos::NodeRepo;
+    let a = alone("copy-content");
+    let (from, to) = (create_node(&a, None, "source"), create_node(&a, None, "target"));
+    let conn = a.conn();
+    let repo = NodeRepo::new(&conn);
+    repo.set_extra_content(from, "summary", "s").unwrap();
+    repo.set_extra_content(from, "notes", "n").unwrap();
+    crate::outline::resolve::copy_capabilities(&conn, from, to).unwrap();
+    assert_eq!(
+        count(&conn, &format!("SELECT COUNT(*) FROM node_extra_content WHERE node_id = x'{}'", to.simple())),
+        2,
+        "the copy used one id for every row and the OR IGNORE dropped all but the first"
+    );
+    let _ = std::fs::remove_dir_all(&a.root);
+}
