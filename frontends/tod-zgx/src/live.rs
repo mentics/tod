@@ -222,6 +222,17 @@ impl tod_store::fleet::writer::RemoteWriter for RefusingWriter {
     fn redo_entry(&self, _: uuid::Uuid) -> anyhow::Result<String> {
         self.refuse()
     }
+    fn step_entry(
+        &self,
+        _: uuid::Uuid,
+        _: bool,
+        _: Option<tod_store::fleet::command_log::Resolution>,
+    ) -> anyhow::Result<tod_store::fleet::command_log::StepOutcome> {
+        self.refuse()
+    }
+    fn record_undo(&self, _: tod_store::fleet::command_log::CommandEntry) -> anyhow::Result<()> {
+        self.refuse()
+    }
     fn history(&self) -> anyhow::Result<Vec<tod_store::fleet::command_log::EntrySummary>> {
         self.refuse()
     }
@@ -469,6 +480,7 @@ impl Backend {
                 label: entry.label,
                 at: entry.created_at,
                 undone_at: entry.undone_at,
+                target: entry.target.map(|t| (t.kind, t.id)),
             })
             .collect()
     }
@@ -476,14 +488,23 @@ impl Backend {
     /// Undo (`back`) or redo the data change `id`, through `tod-agentd`, off
     /// the UI thread: its label. Refused, naming it, when another change
     /// came after it.
-    pub fn data_step(&self, id: String, back: bool) -> tokio::task::JoinHandle<Result<String, String>> {
+    pub fn data_step(
+        &self,
+        id: String,
+        back: bool,
+        resolution: Option<tod_store::fleet::command_log::Resolution>,
+    ) -> tokio::task::JoinHandle<Result<crate::shell::view::StepResult, String>> {
+        use crate::shell::view::StepResult;
+        use tod_store::fleet::command_log::StepOutcome;
         let access = self.access.clone();
         self.runtime.spawn_blocking(move || {
             refuse_write(if back { "Undo" } else { "Redo" })?;
             let id: uuid::Uuid = id.parse().map_err(|_| format!("{id} is not a change on the undo stack."))?;
             let (_opening, session) = access.open().map_err(|error| format!("{error}"))?;
-            let done = if back { session.fleet.undo_entry(id) } else { session.fleet.redo_entry(id) };
-            done.map_err(|error| format!("{error:#}"))
+            match session.fleet.step_entry(id, back, resolution).map_err(|error| format!("{error:#}"))? {
+                StepOutcome::Done(label) => Ok(StepResult::Done(label)),
+                StepOutcome::Conflict(conflict) => Ok(StepResult::Conflict(conflict)),
+            }
         })
     }
 

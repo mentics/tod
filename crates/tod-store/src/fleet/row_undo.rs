@@ -236,8 +236,8 @@ pub fn tracked_command(command: &InterviewCommand) -> Option<Tracked> {
             target: target("link", &crate::relationships::op_subject(op)),
         }),
         InterviewCommand::MachineSettings(op) => match op {
-            Settings::PutNotifications { .. } => Some(Tracked { tables: SETTINGS_TABLES, label: "Changed notification settings".into(), target: target("setting", "notifications") }),
-            Settings::PutCommandKeys { .. } => Some(Tracked { tables: SETTINGS_TABLES, label: "Changed keyboard shortcuts".into(), target: target("setting", "keys") }),
+            Settings::PutNotifications { .. } => Some(Tracked { tables: SETTINGS_TABLES, label: "Changed notification settings".into(), target: target("setting", "Notifications") }),
+            Settings::PutCommandKeys { .. } => Some(Tracked { tables: SETTINGS_TABLES, label: "Changed keyboard shortcuts".into(), target: target("setting", "Keyboard shortcuts") }),
             Settings::ReadNotices { all: true, .. } => Some(Tracked { tables: NOTICE_TABLES, label: "Marked all notices read".into(), target: target("notices", "") }),
             Settings::ReadNotices { keys, .. } => Some(Tracked { tables: NOTICE_TABLES, label: format!("Marked {} read", if keys.len() == 1 { "a notice".to_string() } else { format!("{} notices", keys.len()) }), target: target("notices", keys.first().map(String::as_str).unwrap_or("")) }),
             Settings::Mute { node, muted, .. } => Some(Tracked { tables: MUTE_TABLES, label: if *muted { "Muted a task".into() } else { "Unmuted a task".into() }, target: target("node", &node.to_string()) }),

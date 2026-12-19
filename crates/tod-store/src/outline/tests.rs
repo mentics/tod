@@ -3681,7 +3681,7 @@ fn a_changed_settings_page_and_read_notices_are_undone_and_an_agent_s_change_is_
     store.interview(ACTOR_USER, InterviewCommand::MachineSettings(Op::PutNotifications { prefs: changed.clone(), at: 1 })).unwrap();
     assert_eq!(store.read(|c| crate::machine_settings::notifications(c)).unwrap().sound, changed.sound);
     let target = store.command_log().lock().unwrap().entries().last().unwrap().place().unwrap();
-    assert_eq!((target.kind.as_str(), target.id.as_str()), ("setting", "notifications"));
+    assert_eq!((target.kind.as_str(), target.id.as_str()), ("setting", "Notifications"));
     store.undo_last().unwrap().expect("undone");
     assert_eq!(store.read(|c| crate::machine_settings::notifications(c)).unwrap().sound, before.sound);
     // An agent's write is never on the stack.

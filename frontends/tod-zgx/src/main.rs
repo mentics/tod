@@ -2055,8 +2055,8 @@ fn mount(
             let (steps, run) = (backend.clone(), backend);
             shell.set_data_history(Some(shell::view::DataHistory {
                 steps: Rc::new(move || steps.data_steps()),
-                run: Rc::new(move |id, back| {
-                    let job = run.data_step(id, back);
+                run: Rc::new(move |id, back, resolution| {
+                    let job = run.data_step(id, back, resolution);
                     Box::pin(async move { job.await.map_err(|error| format!("The worker failed. {error}"))? })
                 }),
             }));
@@ -2862,17 +2862,82 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     let now = shell::layout::now_ms();
     let fake = |at: i64| shell::view::DataHistory {
         steps: Rc::new(move || {
-            vec![shell::view::DataStep { id: "d".into(), label: "Renamed \"A\" to \"B\"".into(), at, undone_at: None }]
+            vec![shell::view::DataStep { id: "d".into(), label: "Renamed \"A\" to \"B\"".into(), at, undone_at: None, target: None }]
         }),
-        run: Rc::new(|_, _| panic!("only named here, not run")),
+        run: Rc::new(|_, _, _| panic!("only named here, not run")),
     };
     let real = shell.set_data_history(Some(fake(now + 60_000)));
     assert_eq!(shell.next_label(true).as_deref(), Some("Renamed \"A\" to \"B\""), "the newer data change comes first");
     shell.set_data_history(Some(fake(0)));
     shell.state.update(|s| s.history.record(start.clone()));
     assert_eq!(shell.next_label(true).as_deref(), Some("Layout change"), "the newer layout change comes first");
+    // An undo that meets a later change asks (REQ-UNDO-01, "ask per
+    // conflict"): an in-window prompt with the three choices and Cancel,
+    // operated by keys; nothing runs until one is chosen.
+    {
+        use tod_store::fleet::command_log::{Change, Conflict, ConflictKind, Resolution};
+        let asked: Rc<RefCell<Vec<Option<Resolution>>>> = Default::default();
+        let log = asked.clone();
+        shell.set_data_history(Some(shell::view::DataHistory {
+            steps: Rc::new(|| Vec::new()),
+            run: Rc::new(move |_, _, resolution| {
+                log.borrow_mut().push(resolution);
+                Box::pin(async { Ok(shell::view::StepResult::Done("Renamed".into())) })
+            }),
+        }));
+        let step = shell::view::DataStep { id: "d".into(), label: "Renamed \"A\" to \"B\"".into(), at: now, undone_at: None, target: None };
+        let conflict = Conflict {
+            entry_id: uuid::Uuid::new_v4(),
+            label: step.label.clone(),
+            back: true,
+            kind: ConflictKind::Newer,
+            since: vec![Change { who: "agent:claude".into(), at: now, label: "Renamed \"B\" to \"C\"".into() }],
+            reason: "\"Renamed B to C\" came after it and has to be undone first.".into(),
+            before: "A".into(),
+            after: "C".into(),
+            choices: vec![Resolution::KeepTheirs, Resolution::TakeMine, Resolution::Both],
+        };
+        shell.close_menu();
+        shell.show_conflict(step, true, conflict);
+        ui.prepare_frame();
+        assert!(view.find("undo-conflict").is_some(), "the prompt is in the window");
+        assert!(view.find("undo-conflict-since-0").is_some(), "it says who changed what since");
+        for choice in 0..4 {
+            assert!(view.find(&format!("undo-conflict-choice-{choice}")).is_some(), "three choices and Cancel");
+        }
+        // Esc keeps everything as it is: nothing was run.
+        press(ui, Key::Escape, Modifiers::default());
+        ui.prepare_frame();
+        assert!(view.find("undo-conflict").is_none() && asked.borrow().is_empty(), "Esc cancels and changes nothing");
+        // ⌘Z while it is open does not stack another question; the number keys choose.
+        let step = shell::view::DataStep { id: "d".into(), label: "x".into(), at: now, undone_at: None, target: None };
+        let again = Conflict { choices: vec![Resolution::KeepTheirs, Resolution::TakeMine, Resolution::Both], ..shell_conflict_for_smoke(now) };
+        shell.show_conflict(step, true, again);
+        ui.prepare_frame();
+        press(ui, Key::Character("z".into()), primary);
+        assert!(asked.borrow().is_empty(), "the prompt owns the keyboard");
+        press(ui, Key::ArrowDown, Modifiers::default());
+        press(ui, Key::Enter, Modifiers::default());
+        assert_eq!(asked.borrow().as_slice(), &[Some(Resolution::TakeMine)], "the arrow and Enter chose Take mine");
+        shell.close_conflict_for_smoke();
+    }
     shell.set_data_history(real);
     shell.state.update(|s| s.history = history);
+}
+
+fn shell_conflict_for_smoke(now: i64) -> tod_store::fleet::command_log::Conflict {
+    use tod_store::fleet::command_log::{Change, Conflict, ConflictKind, Resolution};
+    Conflict {
+        entry_id: uuid::Uuid::new_v4(),
+        label: "x".into(),
+        back: true,
+        kind: ConflictKind::Newer,
+        since: vec![Change { who: "user".into(), at: now, label: "y".into() }],
+        reason: "later".into(),
+        before: "a".into(),
+        after: "b".into(),
+        choices: vec![Resolution::KeepTheirs],
+    }
 }
 
 /// REQ-FOLLOW-01's acceptance: two pairs, each inspector changing only with its

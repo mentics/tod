@@ -24,6 +24,14 @@ impl Doc for Databases {
         let mut sandboxes = Sandboxes::load(root).map_err(|error| format!("{error:#}"))?;
         sandboxes.replace_databases(self.list.clone()).map_err(|error| format!("{error:#}"))
     }
+
+    fn files(root: &Path) -> Vec<std::path::PathBuf> {
+        vec![root.join("sandboxes.toml")]
+    }
+
+    fn page() -> &'static str {
+        "Databases and services"
+    }
 }
 
 static FIELDS: &[Field] = &[

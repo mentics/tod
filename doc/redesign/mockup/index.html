@@ -1688,7 +1688,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
         S.hist = S.hist.slice(0, S.pos);
         if (marks && last && last.marks && last.slot === S.focus) { last.a = now; last.label = describe(JSON.parse(last.b), JSON.parse(now)); if (last.a === last.b) S.hist.pop(); }
         else S.hist.push({ id: ++histN, label: hint || describe(JSON.parse(b.d), JSON.parse(now)), t: Date.now(), b: b.d, a: now, vb: b.view, va: S.viewName, fb: b.focus, fa: S.focus, marks: marks, slot: S.focus });
-        if (S.hist.length > 200) S.hist.shift(); S.pos = S.hist.length;
+        if (S.hist.length > 512) S.hist.shift(); S.pos = S.hist.length;
       }
       hint = null; S.base = { d: now, view: S.viewName, focus: S.focus };
     }

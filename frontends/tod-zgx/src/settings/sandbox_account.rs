@@ -23,6 +23,14 @@ impl Doc for Account {
         set_account_settings(root, &self.workspace, &self.image).map_err(|error| format!("{error:#}"))?;
         set_command_redirects(root, &self.redirects).map(|_| ()).map_err(|error| format!("{error:#}"))
     }
+
+    fn files(root: &Path) -> Vec<std::path::PathBuf> {
+        vec![root.join("sandboxes.toml")]
+    }
+
+    fn page() -> &'static str {
+        "Cloud sandboxes"
+    }
 }
 
 static REDIRECT_FIELDS: &[Field] = &[
