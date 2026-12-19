@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::links::Links;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -74,6 +74,10 @@ pub enum Chip {
         descending: bool,
     },
     Group(GroupField),
+    /// Nest by a relationship other than outline position: an item sits under
+    /// the item it is that relationship to (`Blocked by`, `Exercises`, any
+    /// type's name or reverse label). `Nest` is the same for `Part of`.
+    NestBy(String),
     /// The order of the groups the `Group` chip makes, by name: those listed
     /// come first, in this order, then the rest alphabetically. Without it
     /// every group is alphabetical. Data only: the strip shows and removes it.
@@ -129,7 +133,11 @@ pub fn phase_label(id: &str) -> String {
 pub enum GroupField {
     Kind,
     Status,
+    Phase,
 }
+
+/// The heading of the items that have no value for the grouped field.
+pub const NO_VALUE: &str = "No value";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum Column {
@@ -384,6 +392,8 @@ impl Chip {
             ),
             Self::Group(GroupField::Kind) => "Group by Item type".to_owned(),
             Self::Group(GroupField::Status) => "Group by Status".to_owned(),
+            Self::Group(GroupField::Phase) => "Group by Lifecycle phase".to_owned(),
+            Self::NestBy(label) => format!("Nest by {label}"),
             Self::GroupOrder(names) => format!("Group order {}", names.join(", ")),
             Self::Nest => "Nest by Part of".to_owned(),
             Self::Members(ids) => format!("Manual list of {} item{}", ids.len(), if ids.len() == 1 { "" } else { "s" }),
@@ -402,7 +412,7 @@ impl Chip {
             Self::Sort { .. } => "Sort by ".len(),
             Self::Group(_) => "Group by ".len(),
             Self::GroupOrder(_) => "Group order ".len(),
-            Self::Nest => "Nest by ".len(),
+            Self::Nest | Self::NestBy(_) => "Nest by ".len(),
             Self::Members(_) => "Manual list of ".len(),
         }
     }
@@ -419,7 +429,7 @@ impl Chip {
             Self::Sort { .. } => 2,
             Self::Group(_) => 3,
             Self::GroupOrder(_) => 3,
-            Self::Nest => 4,
+            Self::Nest | Self::NestBy(_) => 4,
             _ => 0,
         }
     }
@@ -453,9 +463,11 @@ impl Chip {
             (Field::Group, _) => match normalized.as_str() {
                 "item type" | "type" => Some(Self::Group(GroupField::Kind)),
                 "status" => Some(Self::Group(GroupField::Status)),
+                "lifecycle phase" | "phase" => Some(Self::Group(GroupField::Phase)),
                 _ => None,
             },
-            (Field::Nest, _) => (normalized == "part of").then_some(Self::Nest),
+            (Field::Nest, _) if normalized == "part of" => Some(Self::Nest),
+            (Field::Nest, _) => Some(Self::NestBy(value.split_whitespace().collect::<Vec<_>>().join(" "))),
             (Field::Cost, _) if value.parse::<u32>().is_err() => None,
             _ => Some(Self::Filter {
                 field,
@@ -745,19 +757,26 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
     // A manual list is in the user's order unless a Sort chip says otherwise.
     let manual = if sorted.is_none() { config.members() } else { None };
     let (sort_field, descending) = sorted.unwrap_or((SortField::Name, false));
-    let nest = config.chips.contains(&Chip::Nest);
-    let mut buckets = BTreeMap::<&str, Vec<&Item>>::new();
+    let nesting = config.chips.iter().find_map(|chip| match chip {
+        Chip::Nest => Some(None),
+        Chip::NestBy(label) => Some(Some(label.as_str())),
+        _ => None,
+    });
+    let nest = nesting.is_some();
+    let mut buckets = BTreeMap::<String, Vec<&Item>>::new();
     for item in items.iter().filter(matches) {
         let group = match group_field {
-            Some(GroupField::Kind) => item.kind,
-            Some(GroupField::Status) => item.status,
-            None => "",
+            Some(GroupField::Kind) => item.kind.to_string(),
+            Some(GroupField::Status) => item.status.to_string(),
+            Some(GroupField::Phase) => if item.phase.is_empty() { String::new() } else { phase_label(&item.phase) },
+            None => String::new(),
         };
+        let group = if group_field.is_some() && group.is_empty() { NO_VALUE.to_string() } else { group };
         buckets.entry(group).or_default().push(item);
     }
 
     // Alphabetical, unless a `GroupOrder` chip names some groups first.
-    let mut buckets: Vec<(&str, Vec<&Item>)> = buckets.into_iter().collect();
+    let mut buckets: Vec<(String, Vec<&Item>)> = buckets.into_iter().collect();
     if let Some(order) = config.chips.iter().find_map(|chip| match chip {
         Chip::GroupOrder(names) => Some(names),
         _ => None,
@@ -793,11 +812,11 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
             (if descending { order.reverse() } else { order }).then(by_name)
         });
         if group_field.is_some() {
-            let key = RowKey::Group(group.to_owned());
+            let key = RowKey::Group(group.clone());
             let open = !collapsed.contains(&key);
             output.push(Row {
                 key,
-                name: group.to_owned(),
+                name: group.clone(),
                 count: Some(members.len()),
                 item: None,
                 depth: 0,
@@ -809,19 +828,21 @@ pub fn rows_in(items: &[Item], links: &Links, config: &Config, collapsed: &BTree
             }
         }
         let mut visited = BTreeSet::new();
+        // The item each one sits under: the outline parent, or the first item
+        // (in the group's order) it is the chosen relationship to. A parent
+        // outside the group is no parent here, so the child is at the group's
+        // top level; a cycle is entered at its first member and stopped by
+        // `visited` before a row repeats in its own ancestry.
+        let parents = if nest { parents_in(&members, links, nesting.flatten()) } else { HashMap::new() };
         for item in members
             .iter()
-            .filter(|item| {
-                !nest
-                    || !members
-                        .iter()
-                        .any(|parent| item.parent.as_ref() == Some(&parent.id))
-            })
+            .filter(|item| !parents.contains_key(&item.id))
             .chain(&members)
         {
             append_row(
                 *item,
-                if nest { &members } else { &[] },
+                &members,
+                &parents,
                 0,
                 true,
                 collapsed,
@@ -873,9 +894,33 @@ fn qualify_same_names(rows: &mut [Row], names: &std::collections::HashMap<&str, 
     }
 }
 
+/// Who sits under whom among `members`: `child id -> parent id`, only for a
+/// parent that is itself a member. `by` is a relationship label (read from the
+/// child's end), `None` the outline's `Part of`.
+fn parents_in(members: &[&Item], links: &Links, by: Option<&str>) -> HashMap<Arc<str>, Arc<str>> {
+    let ids: BTreeSet<&str> = members.iter().map(|item| item.id.as_ref()).collect();
+    let mut out = HashMap::new();
+    for item in members {
+        let parent = match by {
+            None => item.parent.clone(),
+            Some(label) => links
+                .edges(&item.id)
+                .iter()
+                .filter(|edge| edge.label.eq_ignore_ascii_case(label))
+                .map(|edge| edge.other.clone())
+                .find(|other| ids.contains(other.as_ref()) && other.as_ref() != item.id.as_ref()),
+        };
+        if let Some(parent) = parent.filter(|parent| ids.contains(parent.as_ref())) {
+            out.insert(item.id.clone(), parent);
+        }
+    }
+    out
+}
+
 fn append_row(
     item: &Item,
     members: &[&Item],
+    parents: &HashMap<Arc<str>, Arc<str>>,
     depth: usize,
     visible: bool,
     collapsed: &BTreeSet<RowKey>,
@@ -888,7 +933,7 @@ fn append_row(
     let key = RowKey::item(item.id.clone());
     let descendants: Vec<_> = members
         .iter()
-        .filter(|child| child.parent.as_ref() == Some(&item.id))
+        .filter(|child| parents.get(&child.id) == Some(&item.id))
         .collect();
     let expanded = visible && !collapsed.contains(&key);
     if visible {
@@ -906,6 +951,7 @@ fn append_row(
         append_row(
             *child,
             members,
+            parents,
             depth + 1,
             expanded,
             collapsed,
