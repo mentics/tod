@@ -1308,7 +1308,6 @@ impl Shell {
                 let mut out: Vec<Entry> = self
                     .available
                     .iter()
-                    .filter(|(panel, _)| *panel != Panel::Tasks)
                     .cloned()
                     .map(|(panel, label)| {
                         entry(

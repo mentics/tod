@@ -26,8 +26,7 @@ cards follow the data: the app holds one store, as `tod` does, and reloads items
 statuses and waiting decisions on each of its change notices (`FleetStore::subscribe_changes`,
 which also covers commits from the daemon and `tod-cli`), once a burst of writes
 settles. Open items, cursors and folds stay put; an open item shows its new state,
-or closes if it is gone. A failed reload is shown in the panel. The palette's items and the old Tasks panel follow it too (the cursor and
-marks stay, and ones on deleted items are dropped). The lifecycle panel shows its open node's new
+or closes if it is gone. A failed reload is shown in the panel. The palette's items follow it too. The lifecycle panel shows its open node's new
 state in place (selection and scroll stay; nothing changes while a save runs or a field
 is being edited). An open workflow run follows on the same notices, as it did every
 3 seconds before, and only while it has no form open. Without a daemon the

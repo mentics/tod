@@ -38,12 +38,10 @@ pub const COMMANDS: &[Command] = &[
     Command { id: "new-collection", name: "New collection", hint: "In a collection panel.", group: "Panels" },
     Command { id: "open-collection", name: "Open collection", hint: "Shows a saved collection in the slot.", group: "Panels" },
     Command { id: "create-collection-from-selection", name: "Create collection from selection", hint: "A manual list of the marked items.", group: "Panels" },
-    Command { id: "pin", name: "Pin task", hint: "A palette command for the selected tasks.", group: "Palette commands" },
     Command { id: "pause", name: "Pause runner", hint: "A palette command for the selected task.", group: "Palette commands" },
     Command { id: "resume", name: "Resume runner", hint: "A palette command for the selected task.", group: "Palette commands" },
     Command { id: "conversation", name: "Chat with an agent about this", hint: "A palette command for the selected task.", group: "Palette commands" },
     Command { id: "edit-collection", name: "Edit collection", hint: "A palette command for the open collection.", group: "Palette commands" },
-    Command { id: "shortcuts", name: "Keyboard shortcuts", hint: "A palette command.", group: "Palette commands" },
 ];
 
 /// Settings' ids that the palette knows by another id: the layout and view
@@ -191,8 +189,8 @@ mod tests {
         let split = key('j', true, true, false);
         keys.assign("split-right", split, follow).unwrap();
         assert!(keys.assign("split-below", split, follow).unwrap_err().contains("Split right"));
-        assert!(keys.assign("pin", key('k', true, false, false), follow).unwrap_err().contains("Search tod"));
-        assert!(keys.assign("pin", follow, follow).unwrap_err().contains("What a panel follows"));
+        assert!(keys.assign("pause", key('k', true, false, false), follow).unwrap_err().contains("Search tod"));
+        assert!(keys.assign("pause", follow, follow).unwrap_err().contains("What a panel follows"));
         // A command may be given the key it already has.
         keys.assign("split-right", split, follow).unwrap();
         keys.remove("split-right");
@@ -203,14 +201,14 @@ mod tests {
     fn a_palette_command_is_kept_under_settings_id_when_it_has_one() {
         assert_eq!(storage_id("shell:layout:layout-split-right"), "split-right");
         assert_eq!(palette_id("split-right"), "shell:layout:layout-split-right");
-        assert_eq!(storage_id("pin"), "pin");
+        assert_eq!(storage_id("pause"), "pause");
         assert_eq!(storage_id("shell:layout:layout-span-left"), "shell:layout:layout-span-left");
         // A key on a command Settings does not list names it readably when it clashes.
         let follow = Shortcut::follow();
         let mut keys = CommandKeys::default();
         let span = key('u', true, true, false);
         keys.assign("shell:layout:layout-span-left", span, follow).unwrap();
-        assert!(keys.assign("pin", span, follow).unwrap_err().contains("Layout span left"));
+        assert!(keys.assign("pause", span, follow).unwrap_err().contains("Layout span left"));
     }
 
     #[test]
@@ -227,10 +225,10 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         assert_eq!(CommandKeys::legacy(&dir).unwrap(), None);
         let mut keys = CommandKeys::default();
-        keys.assign("pin", key('j', true, true, false), Shortcut::follow()).unwrap();
+        keys.assign("pause", key('j', true, true, false), Shortcut::follow()).unwrap();
         fs::write(dir.join(FILE), serde_json::to_string(&keys).unwrap()).unwrap();
         assert_eq!(CommandKeys::legacy(&dir).unwrap(), Some(keys.clone()));
-        assert_eq!(keys.to_stored().keys["pin"].key, 'j');
+        assert_eq!(keys.to_stored().keys["pause"].key, 'j');
         fs::write(dir.join(FILE), "nope").unwrap();
         assert!(CommandKeys::legacy(&dir).is_err());
         fs::remove_dir_all(dir).unwrap();
