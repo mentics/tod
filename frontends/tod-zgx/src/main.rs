@@ -361,6 +361,14 @@ impl App {
                 surface_of_focus.set(wanted);
             }
         });
+        let (keys_shell, keys_chat) = (shell.clone(), self.chat.clone());
+        let keys_effect = cx.ui.runtime.effect(move || {
+            let has = keys_shell.state.with(|state| {
+                let layout = state.views.layout();
+                layout.panel(layout.focus()) == Some(&shell::layout::Panel::Conversation)
+            });
+            keys_chat.set_has_keys(has);
+        });
         let visible = self.chat.visible_signal();
         let follow = shell.clone();
         let quiet = self.quiet_chat.clone();
@@ -369,7 +377,7 @@ impl App {
                 follow.reveal(&shell::layout::Panel::Conversation);
             }
         });
-        self.effects.borrow_mut().extend([surface_effect, focus_effect, chat_effect]);
+        self.effects.borrow_mut().extend([surface_effect, focus_effect, chat_effect, keys_effect]);
         // A conversation follows what it is pinned to (REQ-FOLLOW-01): it opens
         // the chat for the item it shows, as that changes.
         if let Some(panels) = self.collections.clone() {
@@ -1217,11 +1225,20 @@ impl App {
         if !self.chat.visible_signal().with_untracked(|visible| *visible) {
             self.quiet_chat.set(true);
         }
-        self.open_chat(id);
+        self.open_chat_at(id, None, None, None);
     }
 
+    /// The user asked for the conversation about `id`: its panel gets the keyboard.
     fn open_chat(&self, id: &str) {
+        self.reveal_chat();
         self.open_chat_at(id, None, None, None);
+    }
+
+    fn reveal_chat(&self) {
+        let shell = self.shell.borrow().clone();
+        if let Some(shell) = shell {
+            shell.reveal(&shell::layout::Panel::Conversation);
+        }
     }
 
     /// The conversation about `id`, at `session` when it has it, with `note`
@@ -1897,6 +1914,7 @@ fn mount(
                 (Some(turn), excerpt) => Some(format!("A lesson was captured here at message {turn}, after: \u{201c}{excerpt}\u{201d}")),
                 (None, _) => None,
             };
+            follow.reveal_chat();
             follow.open_chat_at(&link.item, session, link.turn, note);
         });
         match app.backend.clone() {

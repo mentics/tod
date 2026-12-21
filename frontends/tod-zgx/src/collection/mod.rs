@@ -2645,7 +2645,6 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
     // The pinned copy of a heading is not the row: it has no name of its own.
     let id = if pinned { format!("{}-pinned", row_node_id(collection.slot, &key)) } else { row_node_id(collection.slot, &key) };
     let id_text = id.clone();
-    let focused = collection.list_focused.clone();
     let disclosure = if item.expandable {
         let action = collection.clone();
         let branch = item.clone();
@@ -2699,16 +2698,17 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
     });
     let action = collection.clone();
     let activate = item.clone();
-    row()
+    // Hover is painted under the row, so it never replaces the cursor's or a
+    // mark's highlight (the mockup's `.z-row.cur`).
+    let line = row()
         .w_full()
         .h(ROW_HEIGHT)
         .pl(8. + item.depth.min(5) as f32 * 14.)
         .gap(5.)
         .items_center()
-        .hover(|style| style.bg(zgx::theme::tok::HOVER))
         .reactive_style(move || {
             state.with(|panel| {
-                if focused.get() && panel.cursor.as_ref() == Some(&key) {
+                if panel.cursor.as_ref() == Some(&key) {
                     Styles::new().bg(CURSOR)
                 } else if panel.marked.contains(&key.mark_key()) {
                     Styles::new().bg(zgx::theme::tok::SELECTION_ITEM)
@@ -2733,6 +2733,7 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
                 .focus_on_press(false)
                 .bg(rgba(0))
                 .hover(|style| style.bg(rgba(0)))
+                .active(|style| style.bg(rgba(0)))
                 .child(match heading {
                     // A group heading: its name and count, quieter than the rows.
                     Some(_) => text(item.name).text_size(12.).text_color(zgx::theme::tok::TEXT_SECONDARY),
@@ -2774,7 +2775,12 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
                         .map_or_else(String::new, |item| column.value(item)),
                 ),
             },
-        }))
+        }));
+    div()
+        .w_full()
+        .h(ROW_HEIGHT)
+        .hover(|style| style.bg(zgx::theme::tok::HOVER))
+        .child(line)
 }
 
 fn window_keys(
