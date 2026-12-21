@@ -93,6 +93,7 @@ impl OutlinePanel {
             improve: Default::default(),
             follow_chat: Default::default(),
             notices: Default::default(),
+            problem: Default::default(),
             open_link: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });

@@ -2,7 +2,8 @@
 //! operating system hands to this app, which then shows what it names.
 //!
 //! `tod://node/<key>` opens an item. `<key>` is the item's id, its slug, or
-//! its Linear identifier. A link only navigates: it never changes anything.
+//! its Linear identifier. `tod://notifications` opens the list of notices
+//! (what a summary notification opens). A link only navigates: it never changes anything.
 
 /// The URL scheme the app registers with the operating system.
 pub const SCHEME: &str = "tod";
@@ -14,6 +15,8 @@ pub const APP_ID: &str = "com.cofactr.tod.zgx";
 pub enum Link {
     /// Open the item whose id, slug or Linear identifier is the key.
     Node(String),
+    /// Show the list of notices.
+    Notices,
 }
 
 impl Link {
@@ -25,6 +28,7 @@ impl Link {
         let rest = rest.split(['?', '#']).next().unwrap_or_default();
         let mut parts = rest.trim_matches('/').split('/');
         match (parts.next(), parts.next(), parts.next()) {
+            (Some("notifications"), None, None) => Ok(Link::Notices),
             (Some("node"), Some(key), None) if !key.is_empty() => {
                 Ok(Link::Node(decode(key)?))
             }
@@ -87,6 +91,7 @@ mod tests {
     #[test]
     fn refuses_other_links() {
         assert!(Link::parse("https://node/x").is_err());
+        assert_eq!(Link::parse("tod://notifications"), Ok(Link::Notices));
         assert!(Link::parse("tod://node/").is_err());
         assert!(Link::parse("tod://node/a/b").is_err());
         assert!(Link::parse("tod://delete/a").is_err());

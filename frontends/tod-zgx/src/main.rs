@@ -1326,14 +1326,32 @@ impl App {
 
     /// Show what a `tod://` link names. A link only navigates.
     fn open_link(&self, url: &str) {
+        let shell = self.shell.borrow().clone();
         let target = link::Link::parse(url).and_then(|link| match link {
             link::Link::Node(key) => self
                 .workspace
                 .with(|workspace| workspace.resolve_link(&key))
-                .ok_or_else(|| format!("No item matches {url}.")),
+                .ok_or_else(|| format!("No item matches {url}."))
+                .map(Some),
+            link::Link::Notices => Ok(None),
         });
         match target {
-            Ok(id) => self.open_item(id),
+            // A task shows as a clicked notice does, whatever collection is open.
+            Ok(Some(id)) => {
+                let task = self.workspace.with(|workspace| workspace.record(&id).is_some_and(|record| record.item.kind == tod_palette::Kind::Task));
+                match shell.filter(|_| task) {
+                    Some(shell) => {
+                        shell.close_menu();
+                        shell.show_task(id);
+                    }
+                    None => self.open_item(id),
+                }
+            }
+            Ok(None) => {
+                if let Some(shell) = shell {
+                    shell.open_menu(shell::view::Menu::Notices);
+                }
+            }
             Err(error) => {
                 let mut workspace = self.workspace.get();
                 workspace.message = error;
@@ -2660,6 +2678,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let app = app.clone();
                 let links = window_links.clone();
                 let window = cx.window.clone();
+                #[cfg(all(feature = "live", unix))]
+                if let Some(backend) = app.backend.as_ref().filter(|_| !read_only)
+                    && let Err(error) = link_handler::listen(&tod_core::notifications::link_socket(backend.root()), links.clone())
+                {
+                    app.error.set(error);
+                }
                 cx.tasks.spawn(async move {
                     loop {
                         let waiting = std::mem::take(&mut *links.lock().unwrap());
@@ -3905,7 +3929,16 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         app.collections.as_ref().unwrap().smoke_blockers(ui, view, 4);
         shell.change(|layout| layout.set_panel(4, Some(Panel::Shepherd)));
         ui.prepare_frame();
-        app.collections.as_ref().unwrap().smoke_shepherd(ui, view, 4);
+        // The inspector in slot 1 follows the Shepherd while it is checked.
+        let follow = shell.layout().follow(1);
+        shell.change(|layout| {
+            layout.set_follow(1, shell::layout::Follow::Slot(4))
+        });
+        ui.prepare_frame();
+        app.collections.as_ref().unwrap().smoke_shepherd(ui, view, 4, 1);
+        shell.change(|layout| {
+            layout.set_follow(1, follow)
+        });
         shell.change(|layout| layout.set_panel(4, Some(Panel::Inspector)));
         ui.prepare_frame();
         // An inspector following a panel shows that panel's selected item, right

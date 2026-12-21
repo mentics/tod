@@ -558,10 +558,16 @@ fn evidence(state: &Rc<State>) -> View {
         move |any, _| {
             any.then(|| {
                 let (load, go) = (load.clone(), go.clone());
+                let listed = go.clone();
                 rows(
                     &go.saved.runtime.clone(),
                     move || match load.get() {
-                        Load::Ready(detail) => unique(detail.actions.into_iter().enumerate().map(|(n, action)| (action.label().to_string(), (n, action)))),
+                        Load::Ready(detail) => {
+                            // A problem's lesson has Mark fixed and Dismiss above instead.
+                            let problem = listed.saved.problem.borrow().as_ref().is_some_and(|p| p.is_problem(&listed.item.id));
+                            let kept = detail.actions.into_iter().filter(|a| !(problem && matches!(a, Action::Decline(_) | Action::Reopen(_))));
+                            unique(kept.enumerate().map(|(n, action)| (action.label().to_string(), (n, action))))
+                        }
                         _ => Vec::new(),
                     },
                     move |_, (n, action): (usize, Action)| {
