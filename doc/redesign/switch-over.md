@@ -20,11 +20,10 @@ Each step lands on main by itself and leaves a working app.
 
 The GPUI window starts these, and neither the ZGX app nor `tod-agentd` does:
 
-- the journey recorder (`tod_core::journey::start`). `tod-agentd` already calls `journey::record`, which does nothing without it;
 - transcript capture (`tod_core::run_transcript::spawn_capture`) and recording each agent session (`set_session_observer`);
 - closing conversation turns cut off when the app stopped (`CloseInterruptedConversationTurns`).
 
-They move to `tod-agentd`, which runs once per data root whichever window is open. The ZGX app also needs file logging, and to record `UserAction`s as `AGENTS.md` requires.
+They move to `tod-agentd`, which runs once per data root whichever window is open. The journey recorder also starts only there; journeys are deferred, so it stays off.
 
 ### 2. Swap the two apps
 
@@ -62,7 +61,7 @@ Rules for all of them:
 
 After the deletion, as ordinary work: incidents, transcripts, PR controls beyond ready drafts, pasted images, reversing a chat's changes, "This is confusing", Report a problem.
 
-**Decided** — Not rebuilt: the database viewer and command history. **Deferred:** journeys, both recording and sending. `tod_core::journey` and `tod-journey` stay in the code.
+**Decided** — Not rebuilt: the database viewer and command history. **Deferred:** journeys, both recording and sending. `tod_core::journey` and `tod-journey` stay in the code, and new actions need no `UserAction` record until then.
 
 ### 4. Delete
 
