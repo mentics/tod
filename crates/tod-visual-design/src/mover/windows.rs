@@ -1,7 +1,7 @@
 //! Windows mover: `EnumWindows` + `GetWindowTextW`, `SetWindowPos`.
 
 use super::{MoverError, WindowHandle, WindowMover};
-use crate::visual_design::placement::NativeRect;
+use crate::placement::NativeRect;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindowVisible,

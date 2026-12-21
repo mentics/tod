@@ -52,7 +52,7 @@ pub fn render(fb: &Feedback) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::visual_design::server::{Rect, Selection, Viewport};
+    use crate::server::{Rect, Selection, Viewport};
 
     #[test]
     fn comment_first_then_selections() {

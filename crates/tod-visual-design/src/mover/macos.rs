@@ -1,7 +1,7 @@
 //! macOS mover: `osascript` through System Events (needs Accessibility).
 
 use super::{MoverError, WindowHandle, WindowMover};
-use crate::visual_design::placement::NativeRect;
+use crate::placement::NativeRect;
 use std::process::Command;
 
 pub struct MacMover;

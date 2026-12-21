@@ -228,7 +228,7 @@ async fn request(ws: &mut Ws, id: u64, msg: String) -> Result<Value, CdpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::visual_design::server::{Rect, Selection, Viewport};
+    use crate::server::{Rect, Selection, Viewport};
 
     fn sel(x: f64, y: f64, w: f64, h: f64) -> Selection {
         Selection {

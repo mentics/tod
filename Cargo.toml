@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/tod-palette", "crates/tod-agent", "crates/tod-integration", "crates/tod-store", "crates/tod-core", "crates/tod-ui", "crates/tod-cli", "crates/tod", "crates/tod-journey", "crates/tod-journeys", "crates/tod-relay", "crates/tod-sandbox", "crates/tod-sandbox-cli", "crates/tod-zed-shim", "crates/tod-orchestrator", "crates/tod-supervisor", "crates/tod-agentd", "crates/tod-agentd-client", "crates/tod-problems", "crates/tod-test-util"]
+members = ["crates/tod-palette", "crates/tod-agent", "crates/tod-integration", "crates/tod-store", "crates/tod-core", "crates/tod-ui", "crates/tod-visual-design", "crates/tod-cli", "crates/tod", "crates/tod-journey", "crates/tod-journeys", "crates/tod-relay", "crates/tod-sandbox", "crates/tod-sandbox-cli", "crates/tod-zed-shim", "crates/tod-orchestrator", "crates/tod-supervisor", "crates/tod-agentd", "crates/tod-agentd-client", "crates/tod-problems", "crates/tod-test-util"]
 resolver = "2"
 
 # Dev profile (the one profile check, test, run and build use; see [profile.dev]):
@@ -83,6 +83,11 @@ debug = "line-tables-only"
 codegen-units = 256
 
 [profile.dev-fast.package.tod-ui]
+opt-level = 0
+debug = "line-tables-only"
+codegen-units = 256
+
+[profile.dev-fast.package.tod-visual-design]
 opt-level = 0
 debug = "line-tables-only"
 codegen-units = 256

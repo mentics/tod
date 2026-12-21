@@ -609,7 +609,7 @@ mod tests {
     /// Runs the JS logic tests when `node` is installed; skipped otherwise.
     #[test]
     fn selection_logic_js_passes_under_node() {
-        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/visual_design/selection.test.js");
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/selection.test.js");
         match std::process::Command::new("node").arg(&file).output() {
             Ok(out) => assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr)),
             Err(_) => eprintln!("node not found; skipping"),

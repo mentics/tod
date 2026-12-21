@@ -19,14 +19,10 @@ async-channel = "2.5"
 dirs = "6.0"
 fs2 = "0.4"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
-# `net` and `io-util` are for the CDP screenshot client (visual_design/cdp.rs).
 tokio = { version = "1", features = ["sync", "time", "rt", "macros", "net", "io-util", "rt-multi-thread"] }
-tokio-tungstenite = "0.24"
 futures-util = "0.3"
-ureq = { version = "3", features = ["json"] }
 # Async client behind `app::http` (gpui's remote image loading).
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
-base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 gpui = { version = "0.3.1", package = "gpui-pre" }
 gpui-component = "0.6.1"
@@ -39,7 +35,6 @@ gpui_platform = { version = "0.3.5", package = "gpui-pre-platform", features = [
 # PNG for screenshots and icons; the rest are the formats a pasted image may
 # come in (`ui::pasted_image`), all of which gpui already builds.
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "gif", "jpeg", "tiff", "webp"] }
-notify = "8.0"
 rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -52,6 +47,7 @@ tod-integration = { path = "../tod-integration" }
 tod-journey = { path = "../tod-journey" }
 tod-sandbox = { path = "../tod-sandbox" }
 tod-store = { path = "../tod-store" }
+tod-visual-design = { path = "../tod-visual-design" }
 tod-agentd-client = { path = "../tod-agentd-client" }
 tod-agentd = { path = "../tod-agentd" }
 tracing = "0.1"
@@ -67,8 +63,6 @@ tempfile = "3.10"
 gpui = { version = "0.3.1", package = "gpui-pre", features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# FSEvents can miss mockup edits. Use vnode notifications instead.
-notify = { version = "8.0", features = ["macos_kqueue"] }
 # Sets the Dock icon (`app::app_icon`). Same versions gpui's macOS backend uses.
 core-foundation = "0.9"
 core-graphics = "0.24"

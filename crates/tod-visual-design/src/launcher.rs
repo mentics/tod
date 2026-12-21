@@ -736,7 +736,7 @@ mod tests {
     }
 
     /// Real Chrome and window mover. Run by hand:
-    /// `cargo test -p tod-ui --lib launcher::tests::real_run -- --ignored --nocapture`.
+    /// `cargo test -p tod-visual-design --lib launcher::tests::real_run -- --ignored --nocapture`.
     /// Opens, hides, shows, then closes the window and checks nothing is left.
     #[test]
     #[ignore]

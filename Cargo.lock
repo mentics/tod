@@ -7844,7 +7844,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
- "base64 0.22.1",
  "chrono",
  "core-foundation 0.9.4",
  "core-graphics 0.24.0",
@@ -7858,7 +7857,6 @@ dependencies = [
  "gpui-pre-http-client",
  "gpui-pre-platform",
  "image",
- "notify 8.2.0",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -7879,13 +7877,30 @@ dependencies = [
  "tod-sandbox",
  "tod-store",
  "tod-test-util",
+ "tod-visual-design",
  "tokio",
- "tokio-tungstenite",
  "toml 0.8.23",
  "tracing",
  "tracing-appender",
  "tracing-rolling-file",
  "tracing-subscriber",
+ "uuid",
+ "windows 0.57.0",
+]
+
+[[package]]
+name = "tod-visual-design"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "image",
+ "notify 8.2.0",
+ "serde",
+ "serde_json",
+ "tod-test-util",
+ "tokio",
+ "tokio-tungstenite",
  "ureq",
  "uuid",
  "windows 0.57.0",

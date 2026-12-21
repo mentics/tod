@@ -1,4 +1,4 @@
-// Run: node crates/tod-ui/src/visual_design/selection.test.js
+// Run: node crates/tod-visual-design/src/selection.test.js
 const assert = require("assert");
 const S = require("./selection.js");
 function el(tagName, r, o = {}, kids = []) {

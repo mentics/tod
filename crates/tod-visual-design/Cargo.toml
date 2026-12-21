@@ -1,0 +1,31 @@
+[package]
+name = "tod-visual-design"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+notify = "8.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# The CDP screenshot client (cdp.rs).
+tokio = { version = "1", features = ["rt", "net", "io-util", "time"] }
+tokio-tungstenite = "0.24"
+ureq = { version = "3", features = ["json"] }
+uuid = { version = "1.0", features = ["v4"] }
+
+[dev-dependencies]
+tod-test-util = { path = "../tod-test-util" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# FSEvents can miss mockup edits. Use vnode notifications instead.
+notify = { version = "8.0", features = ["macos_kqueue"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.57", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
