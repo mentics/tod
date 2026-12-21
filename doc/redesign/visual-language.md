@@ -33,7 +33,7 @@ A task's type icon is a dashed rounded square, never a checkbox. An item with a 
 
 ## CON-VISUAL-03 · Type, spacing, and size
 
-- **Typefaces:** Geist for the UI and Geist Mono for IDs. Instrument Serif is only for display moments, such as empty states.
+- **Typefaces:** Geist for the UI and Geist Mono for IDs. Nothing else: headlines, empty states included, are Geist.
 - **Text sizes:** 13px body, 12px secondary, 11px labels.
 - **Spacing:** a 4px grid.
 - **Heights:** 32px controls, 24px controls in rows and cards, 28px rows.

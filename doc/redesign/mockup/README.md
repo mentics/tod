@@ -10,7 +10,7 @@ Online copies, for comments: [full screen](https://claude.ai/artifact/KzUzGnQDTN
 
 ## Changing it
 
-- `design-system/` is the source: `components/bundle.js` (every component and the window, namespace `TodZ`), `components/bundle.css`, `tokens.json` (colours, spacing, type), and `fonts/` (Geist and Instrument Serif, under the OFL texts beside them).
+- `design-system/` is the source: `components/bundle.js` (every component and the window, namespace `TodZ`), `components/bundle.css`, `tokens.json` (colours, spacing, type), and `fonts/` (Geist, under the OFL texts beside them).
 - `index.html` is generated. After editing the source, run `python3 doc/redesign/mockup/build.py` and commit both.
 - Each `components/<Name>/` holds that component's notes and its preview card for the design system page. The previews run only there, where the bundle is loaded for them.
 - Change the [document that owns the behavior](../README.md#keep-the-mockup-and-the-app-in-step) in the same piece of work.
