@@ -50,6 +50,7 @@ local ascii = require("@self/ascii")
 local material = require("@self/material")
 local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
+local Scrollbar = require("@self/scrollbar")
 
 -- A session, as its row in the sidebar's regular density shows it: its
 -- agent, its state (or when it last moved), its pull request, its project,
@@ -1918,6 +1919,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 	end
 
 	local list = ui.list {
+		scrollbar = Scrollbar,
 		id = "palette-list",
 		ref = list_ref,
 		w_full = true,

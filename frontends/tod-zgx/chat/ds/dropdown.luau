@@ -27,6 +27,7 @@ local Skeleton = require("@self/skeleton")
 local control = require("@self/control")
 local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
+local Scrollbar = require("@self/scrollbar")
 
 -- An item: its name, and the harness mark or icon it shows in place of its
 -- letter tile (a model's, a mode's), what it does (under its name), a muted
@@ -1522,6 +1523,7 @@ return ui.component(function(props: Props): Node
 							return #shown:get() > 0
 						end,
 						ui.list {
+							scrollbar = Scrollbar,
 							w_full = true,
 							h = h,
 							-- (Its inset; above and below, less the half gap each row

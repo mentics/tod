@@ -279,7 +279,10 @@ button.zw-navto:hover { background: var(--selected); }
 .zs-head { display: flex; align-items: center; margin-top: 8px; padding-left: 8px; }
 .zs-head .sp { flex: 1; }
 .zw-slot-body > * { flex-shrink: 0; }
-.zw-slot-body, .zc-log, .zp-list { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+/* Scrollbars never hide (visual-language.md): styled this way the browser draws them at rest too, whatever the system setting. scrollbar-width / scrollbar-color would turn this off. */
+::-webkit-scrollbar { width: 14px; height: 14px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); background-clip: padding-box; border: 4px solid transparent; border-radius: 7px; }
 .z-row.undone { color: var(--text-disabled); }
 .z-row.undone .ttl { text-decoration: line-through; }
 
@@ -391,7 +394,7 @@ button.zw-navto:hover { background: var(--selected); }
 .zb-g:first-child { padding-top: 2px; }
 .zb-g span { color: var(--text-tertiary); font-weight: 400; }
 .zb-r { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.zb-main { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); user-select: text; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.zb-main { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); user-select: text; }
 .zb-main > * { flex-shrink: 0; width: 100%; max-width: 760px; margin: 0 auto; }
 .zb-main h1 { font-size: 20px; line-height: 26px; font-weight: 600; margin-top: -6px; text-wrap: balance; }
 .zb-meta { display: flex; flex-wrap: wrap; gap: 2px var(--space-3); font-size: 12px; color: var(--text-tertiary); }

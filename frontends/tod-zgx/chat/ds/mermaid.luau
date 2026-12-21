@@ -19,6 +19,7 @@ local Icon = require("@self/icon")
 local IconButton = require("@self/icon_button").IconButton
 local Lightbox = require("@self/lightbox")
 local locale = require("@self/locale")
+local Scrollbar = require("@self/scrollbar")
 
 local M = {}
 
@@ -305,6 +306,7 @@ M.Diagram = ui.component(function(props: Props): Node
 			},
 			if showing_source
 				then ui.scroll_x {
+					scrollbar = Scrollbar,
 					w_full = true,
 					fade_x = { 16, 32 },
 					fade_overflow = true,

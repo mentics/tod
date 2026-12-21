@@ -46,6 +46,7 @@ local control = require("@self/control")
 local cargo = require("@self/composer_cargo")
 local locale = require("@self/locale")
 local Grid = require("@self/grid")
+local Scrollbar = require("@self/scrollbar")
 
 local M = {}
 
@@ -255,6 +256,7 @@ local function folding(open: () -> boolean, cap: number, body: Node, key: string
 		-- The scroll fills the clip: as tall as the body, or the cap, and
 		-- past the cap the body scrolls in it.
 		ui.scroll {
+			scrollbar = Scrollbar,
 			w_full = true,
 			grow = 1,
 			min_h = 1,

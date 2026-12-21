@@ -62,6 +62,7 @@ local SelectionMenu = require("@self/selection_menu")
 -- (Zoom eases as the lightbox's does: one system.)
 local Motion = require("@self/motion")
 local locale = require("@self/locale")
+local Scrollbar = require("@self/scrollbar")
 
 export type Status = "modified" | "added" | "untracked" | "renamed" | "deleted" | "conflict" | "ignored"
 export type Head = "line" | "stack" | "path"
@@ -1699,7 +1700,7 @@ local function component(props: Props): Node
 					return SelectionMenu { w_full = true, h_full = true, ui.scroll {
 						w_full = true,
 						h_full = true,
-						scrollbar = true,
+						scrollbar = Scrollbar,
 						items = "center",
 						ui.column {
 							w_full = true,

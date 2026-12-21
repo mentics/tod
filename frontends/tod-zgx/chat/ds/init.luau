@@ -165,7 +165,9 @@ return {
 	wallpaper = require("@self/wallpaper"),
 	-- A project's files beside the one they show, the tree hideable.
 	FilesPane = require("@self/files_pane"),
-	-- The app's scrollbar, floating over a scroll view's trailing edge.
+	-- The app's scrollbar, always shown: every scrolling view's `scrollbar`.
+	Scrollbar = require("@self/scrollbar"),
+	-- The same bar as a scroll view's sibling, for one whose clip would cut it.
 	Rail = require("@self/rail"),
 	Hero = onboarding.Hero,
 	StepHeader = onboarding.StepHeader,

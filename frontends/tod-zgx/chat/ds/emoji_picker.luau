@@ -17,7 +17,7 @@ local data = require("@self/emoji_data")
 local locale = require("@self/locale")
 local Icon = require("@self/icon")
 local SearchField = require("@self/search_field")
-local Rail = require("@self/rail")
+local Scrollbar = require("@self/scrollbar")
 
 export type Props = {
 	-- The emoji chosen now (ringed in the grid, shown at the foot).
@@ -315,6 +315,7 @@ return ui.component(function(props: Props): Node
 			w_full = true,
 			h_full = true,
 			offset = offset,
+			scrollbar = Scrollbar,
 			overscan = 4,
 			heights = function(): { number }
 				return heights:get()
@@ -353,9 +354,6 @@ return ui.component(function(props: Props): Node
 				return table.concat(names, ", ")
 			end,
 		},
-		Rail { offset = offset, extent = function(): number
-			return total:get()
-		end, view = seen, id = if props.id then `{props.id}-rail` else nil },
 		-- Nothing found: says so, where the grid was.
 		ui.show(function(): boolean
 			return #rows:get() == 0

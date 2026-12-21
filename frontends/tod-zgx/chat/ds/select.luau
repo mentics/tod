@@ -22,6 +22,7 @@ local control = require("@self/control")
 local material = require("@self/material")
 local field = require("@self/field")
 local locale = require("@self/locale")
+local Scrollbar = require("@self/scrollbar")
 
 -- (An option's label, line and group may be messages, `ui.t`, in a list
 -- given as a table; a function's list reads them as strings, as a state
@@ -335,7 +336,7 @@ return ui.component(function(props: Props): Node
 			if over or tall then
 				return list
 			end
-			return ui.scroll { w_full = true, max_h = VIEW, offset = offset, fade = { 12, 12 }, fade_overflow = true, list }
+			return ui.scroll { scrollbar = Scrollbar, w_full = true, max_h = VIEW, offset = offset, fade = { 12, 12 }, fade_overflow = true, list }
 		end,
 	})
 

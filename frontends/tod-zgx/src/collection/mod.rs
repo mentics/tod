@@ -1971,7 +1971,7 @@ fn config_view(collection: Collection) -> View {
                 .w_full()
                 .gap(6.)
                 .child(
-                    scroll(strip_offset)
+                    crate::list::scrolled(strip_offset)
                         .id(slot.id("chip-strip"))
                         .grow()
                         .min_w(0.)
@@ -1996,7 +1996,8 @@ fn config_view(collection: Collection) -> View {
                             },
                             move |(chips, edit), _| {
                                 let content = strip_content.clone();
-                                let mut line = row().w_full().flex_wrap().gap(5.).on_mount(move |node| {
+                                // The scrollbar draws over the right edge: chips stop short of it.
+                                let mut line = row().w_full().flex_wrap().gap(5.).pr(14.).on_mount(move |node| {
                                     let measured = node.clone();
                                     let content = content.clone();
                                     node.on_layout(move || {

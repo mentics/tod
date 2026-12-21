@@ -42,7 +42,7 @@ local Syntax = require("@self/syntax")
 -- path, and the opener the shell sets must be the one markdown reads.)
 local Motion = require("@self/motion")
 local Links = require("@ds/links")
-local Rail = require("@self/rail")
+local Scrollbar = require("@self/scrollbar")
 local FileIcon = require("@self/file_icons")
 -- LaTeX math: `$$…$$` and `$…$` read before markdown is (ds/math).
 local Math = require("@self/math")
@@ -992,17 +992,13 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx? }): Node
 	-- to come from here.)
 	local box, content = ui.ref(), ui.ref()
 	local offset = ui.use_state(0)
-	local over = ui.use_state(false)
 	return ui.column {
-		relative = true,
 		w_full = true,
-		on_hover = function(inside: boolean)
-			over:set(inside)
-		end,
 		ui.scroll_x {
 			class = "md-table",
 			ref = box,
 			offset = offset,
+			scrollbar = Scrollbar,
 			w_full = true,
 			wheel_across = true,
 			rounded = "$radius.xl",
@@ -1017,6 +1013,10 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx? }): Node
 			end,
 			ui.div {
 				ref = content,
+				-- (Room for the bar under the last row, when there is one.)
+				pb = function(): number
+					return if (content.width or 0) > math.max(0, (box.width or 0) - 2) + 0.5 then Scrollbar.strip else 0
+				end,
 				grid = true,
 				cols = function(): string
 					-- (Inside its border. Before it's been laid out, its widest.)
@@ -1033,19 +1033,6 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx? }): Node
 					cells,
 				},
 			},
-		},
-		Rail {
-			horizontal = true,
-			offset = offset,
-			extent = function(): number
-				return content.width or 0
-			end,
-			view = function(): number
-				return math.max(0, (box.width or 0) - 2)
-			end,
-			hint = function(): boolean
-				return over:get()
-			end,
 		},
 	}
 end)
@@ -1231,6 +1218,7 @@ local CodeBlock = ui.component(function(props: { lang: string, text: string, cla
 				return ui.column { w_full = true, min_w = 0, code_text(text, props.lang, true, props.find, props.veil) }
 			end
 			return ui.scroll_x {
+				scrollbar = Scrollbar,
 				w_full = true,
 				fade_x = { 16, 32 },
 				fade_overflow = true,

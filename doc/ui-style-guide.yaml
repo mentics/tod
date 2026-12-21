@@ -569,7 +569,7 @@ properties:
   anchor: "<corner> of target"
   target-reserve-bottom: space token the target leaves free below its content
   target-reserve-right: space token the target leaves free right of its content
-  scrollbar: "always-visible"
+  scrollbar: "always-visible"  # the only value: a scrollbar is never hidden, faded out, or shown only on scroll or hover
   overflow: "wrap | truncate-end (ellipsis) | single-line (no wrap, no ellipsis)"
   text-case: "sentence"
   text-max-words: number

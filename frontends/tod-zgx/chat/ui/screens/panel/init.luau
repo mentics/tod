@@ -1278,6 +1278,8 @@ M.Panel = ui.component(function(props: Props): Node
 		-- (The band's room: a scroll sized by nothing else is 320 wide.
 		-- Its empty part still moves the window, as nothing there takes a
 		-- press.)
+		-- no-scrollbar: the side panel's tabs, which tod never shows; give them a
+		-- bar and the room for one before it does.
 		strip.Frame(ui.scroll_x {
 			ref = strip_ref,
 			offset = strip_offset,

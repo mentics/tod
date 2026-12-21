@@ -56,9 +56,9 @@ local glass = require("@self/glass")
 local control = require("@self/control")
 local Quote = require("@self/quote")
 local SelectionMenu = require("@self/selection_menu")
-local Rail = require("@self/rail")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
+local Scrollbar = require("@self/scrollbar")
 
 export type Tool = Activity.Tool
 export type Message = {
@@ -1450,32 +1450,6 @@ local function Transcript(props: Props): Node
 		return messages:len()
 	end)
 
-	-- How long the conversation is, for its scrollbar: the rail over the
-	-- list, not the list's own bar, which its edge fades would fade with the
-	-- rows. As the list itself knows it: each row's height once it has been
-	-- measured (kept as it scrolls out of view), the estimate until then.
-	local sizes: { [string]: number } = {}
-	local known, seen_n = 0, 0
-	local sized = ui.state(`transcript_sized{kept}`, 0)
-	local function size_row(id: string, h: number)
-		local was = sizes[id]
-		if was == h then
-			return
-		end
-		if was then
-			known += h - was
-		else
-			known += h
-			seen_n += 1
-		end
-		sizes[id] = h
-		sized:set(sized:peek() + 1)
-	end
-	local function extent(): number
-		sized:get()
-		return known + math.max(0, count:get() - seen_n) * ESTIMATE
-	end
-
 	-- The runway. The last reply's row (its foot's room included) is always
 	-- at least as tall as the view less its prompt's row, so those two rows
 	-- fill the view exactly: at the end the last prompt's row starts at the
@@ -2369,7 +2343,6 @@ local function Transcript(props: Props): Node
 				if TRACING then
 					trace("row", m.id, size.h, need())
 				end
-				size_row(m.id, size.h)
 				put_back(m.id)
 				-- Its width changed (the view's did): its lines rewrapped this
 				-- frame; if the reading place is in it, put that back now.
@@ -2582,8 +2555,7 @@ local function Transcript(props: Props): Node
 			height = ESTIMATE,
 			estimate = ROW_ESTIMATE,
 			overscan = 3,
-			-- (Its scrollbar is the rail below, over it: a bar of its own
-			-- would fade at its edges with the rows.)
+			scrollbar = Scrollbar,
 			w_full = true,
 			h_full = true,
 			-- (Zeron's 24 under the title bar; at the foot, the band the
@@ -2609,10 +2581,7 @@ local function Transcript(props: Props): Node
 	-- Another chat shown (`session`): its list is made for it, and what was
 	-- the last chat's own here goes, as a transcript made for this one would
 	-- start: where it opens (its place kept, or its latest), its runway and
-	-- glide, the hover and a selection's bar, the reading place and its
-	-- sizes. (The list's own `on_mount` then opens it where it should.)
-	-- (Each chat shown in it, for the scrollbar.)
-	local placed = ui.use_state(0)
+	-- glide, the hover and a selection's bar, the reading place. (The list's own `on_mount` then opens it where it should.)
 	local function fresh(id: string?)
 		if id == showing then
 			return
@@ -2631,7 +2600,6 @@ local function Transcript(props: Props): Node
 			glide = nil
 		end
 		here, waiting, returning, reading = nil, nil, nil, nil
-		sizes, known, seen_n = {}, 0, 0
 		last_w, last_h = nil, nil
 		end_held = not restoring
 		wheeled_at, focused_at, resizing_until, resized_at = -math.huge, -math.huge, 0, -math.huge
@@ -2643,12 +2611,9 @@ local function Transcript(props: Props): Node
 			pin:set { id = "", h = 0 }
 			hover:set("")
 			spot:set(nil)
-			sized:set(sized:peek() + 1)
 		end)
 		-- (Its place told once it has stood 150 ms, as a view just made's.)
 		ui.after(150, rested)
-		-- (The scrollbar too: placing the next chat's rows is no scroll.)
-		placed:set(placed:peek() + 1)
 	end
 
 	return ui.overlay {
@@ -2686,24 +2651,6 @@ local function Transcript(props: Props): Node
 					end, { w_full = true, h_full = true })
 					else List(),
 			},
-		},
-		-- The scrollbar, over the list and never faded, running its whole
-		-- height: at the window's edge, beside the composer rather than
-		-- under it, so scrolled to the end it reaches the page's end.
-		Rail {
-			id = "transcript-rail",
-			offset = offset,
-			-- (Another chat's rows placing themselves: no scroll to show.)
-			settle = function(): number
-				return placed:get()
-			end,
-			extent = extent,
-			view = function(): number
-				return list.height or 0
-			end,
-			track = function(): number
-				return list.height or 0
-			end,
 		},
 		-- What a selection offers.
 		ui.presence(function()

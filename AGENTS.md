@@ -1052,6 +1052,8 @@ GPUI views live under `views/` (task list, obligations, agent panels, transcript
 
 [doc/ui-style-guide.yaml](doc/ui-style-guide.yaml) is the source of truth for how the UI looks. Implement each style once, named after its guide entry; views use those implementations, never raw colors, sizes, or spacing.
 
+**Never hide a scrollbar.** Any view that holds more than it shows has its scrollbar on screen all the time, never only while scrolling or hovered, whatever the system setting, in the app's one style ([visual language](doc/redesign/visual-language.md), "Scrollbars never hide").
+
 ### Redesign mockup
 
 The interactive mockup of the new ZGX app (`frontends/tod-zgx`) is checked in at [doc/redesign/mockup/](doc/redesign/mockup/README.md): open `index.html` in a browser (self-contained, no server). Edit its sources under `design-system/` (`components/bundle.js`, `bundle.css`, `tokens.json`), then run `python3 doc/redesign/mockup/build.py` and commit both; never edit `index.html` by hand. A design change updates the mockup, the owning `doc/redesign/` document, and the app together ([doc/redesign/README.md](doc/redesign/README.md#keep-the-mockup-and-the-app-in-step)).

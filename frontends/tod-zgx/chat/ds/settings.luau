@@ -33,6 +33,7 @@ local SearchField = require("@self/search_field")
 local EmptyState = require("@self/empty_state")
 local Button = require("@self/button")
 local skeleton = require("@self/skeleton")
+local Scrollbar = require("@self/scrollbar")
 
 local M = {}
 
@@ -754,6 +755,7 @@ function M.Nav(props: NavProps): Node
 	-- under them) when the window is too short for them all.
 	local function scrolled(): Node
 		return ui.scroll {
+			scrollbar = Scrollbar,
 			w_full = true,
 			grow = 1,
 			min_h = 0,

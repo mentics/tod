@@ -67,6 +67,7 @@ local Inline = require("@self/inline_block")
 local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
 local look = require("@self/look")
+local Scrollbar = require("@self/scrollbar")
 
 -- One thing standing between two lines: under `line`, drawn by `view`.
 export type Block = { key: string, line: number, [any]: any }
@@ -3063,7 +3064,7 @@ return ui.component(function(props: Props): Node
 				holding = nil
 				return nil
 			end,
-			scrollbar = true,
+			scrollbar = Scrollbar,
 			overscroll = "contain",
 			w_full = true,
 			h_full = true,

@@ -2649,6 +2649,9 @@ local function component(props: Props): Node
 		local last = st[#st]
 		return if last then math.max(0, last.y + ROW) else 0
 	end
+	-- no-scrollbar: its bar is the Rail over it, below, always shown too: the
+	-- engine's is the list's own child, so the list's clip under the stack
+	-- would cut it with the rows.
 	local list = ui.list {
 		ref = list_view,
 		clip_inset = function(): { number }
@@ -2666,9 +2669,6 @@ local function component(props: Props): Node
 			wanted = nil
 			return nil
 		end,
-		-- (Its scrollbar is the rail over it, below: the engine's bar is the
-		-- list's own child, so its fades and its clip under the stack would
-		-- take the bar with the rows.)
 		overscan = 4,
 		heights = function(): { number }
 			return heights:get()

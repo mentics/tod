@@ -27,6 +27,7 @@ local Icon = require("@self/icon")
 local FadeText = require("@self/fade_text")
 local Kbd = require("@self/kbd")
 local glass = require("@self/glass")
+local Scrollbar = require("@self/scrollbar")
 
 local M = {}
 
@@ -324,7 +325,7 @@ end
 -- scroll (its role, its label, its `offset`: a list whose highlight the
 -- keys move keeps it in view with `M.reveal`).
 function M.List(props: { lines: Node, h: any, before: { Node }?, [any]: any }): Node
-	local scroll: { [any]: any } = { w_full = true, overscroll = "contain" }
+	local scroll: { [any]: any } = { w_full = true, overscroll = "contain", scrollbar = Scrollbar }
 	for k, v in props do
 		if k ~= "lines" and k ~= "before" and k ~= "id" and type(k) ~= "number" then
 			scroll[k] = v

@@ -98,7 +98,11 @@ pub(crate) fn scrolled(offset: Signal<f32>) -> View {
     scroll(offset).scrollbar_style(scrollbar_style())
 }
 
-/// The app's scrollbar, for a list that builds its own viewport (a virtual list).
+/// The app's one scrollbar, for a list that builds its own viewport (a virtual
+/// list). It never hides: `hint` holds it shown where the system hides
+/// scrollbars at rest (`doc/redesign/visual-language.md`, "Scrollbars never
+/// hide"). `chat/ds/scrollbar.luau` is the same bar for the chat's views:
+/// change both together.
 pub(crate) fn scrollbar_style() -> ScrollbarStyle {
     ScrollbarStyle {
         platform: Some(false),
@@ -195,7 +199,97 @@ pub(crate) fn tip(view: View, words: impl Into<String>) -> View {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::path::{Path, PathBuf};
     use zgx::{compose::text, widgets::Ui};
+
+    fn sources(dir: &str, extension: &str) -> Vec<(PathBuf, String)> {
+        fn walk(dir: &Path, extension: &str, out: &mut Vec<(PathBuf, String)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, extension, out);
+                } else if path.extension().is_some_and(|e| e == extension) {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    out.push((path, text));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join(dir), extension, &mut out);
+        assert!(!out.is_empty(), "no .{extension} files under {dir}");
+        out
+    }
+
+    /// The table a Luau call opens on its first line, without what the tables
+    /// and functions in it hold: its own props.
+    fn own_props(lines: &[&str]) -> String {
+        let (mut depth, mut out) = (0, String::new());
+        for (n, line) in lines.iter().enumerate() {
+            let code = line.split("--").next().unwrap_or_default();
+            let code = if n == 0 { &code[code.find("ui.").unwrap_or(0)..] } else { code };
+            for c in code.chars() {
+                match c {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return out;
+                        }
+                    }
+                    c if depth == 1 => out.push(c),
+                    _ => {}
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Scrollbars never hide (`doc/redesign/visual-language.md`): every view
+    /// that scrolls carries the app's one always-shown bar. A view that cannot
+    /// yet says why in a `no-scrollbar:` comment just above it.
+    #[test]
+    fn every_scrolling_view_has_the_always_shown_scrollbar() {
+        let mut bare = Vec::new();
+        for (path, text) in sources("chat", "luau") {
+            let lines: Vec<&str> = text.lines().collect();
+            for (n, line) in lines.iter().enumerate() {
+                let code = line.split("--").next().unwrap_or_default();
+                if !["ui.scroll {", "ui.scroll_x {", "ui.list {"].iter().any(|call| code.contains(call)) {
+                    continue;
+                }
+                let excused = lines[n.saturating_sub(3)..n].iter().any(|line| line.contains("-- no-scrollbar:"));
+                let props = own_props(&lines[n..]);
+                // (`ancestor`: scrolled by the view around it, whose bar it is.)
+                if !excused
+                    && !props.contains("scrollbar = Scrollbar")
+                    && !props.contains("scrollbar = ds.Scrollbar")
+                    && !props.contains("virtualize = \"ancestor\"")
+                {
+                    bare.push(format!("{}:{}", path.display(), n + 1));
+                }
+            }
+        }
+        for (path, text) in sources("src", "rs") {
+            if path.ends_with("src/list.rs") {
+                continue;
+            }
+            for (n, line) in text.lines().enumerate() {
+                let call = line.trim_start();
+                if call.starts_with("scroll(") || call.starts_with("scroll_x(") || line.contains("compose::scroll") {
+                    bare.push(format!("{}:{}", path.display(), n + 1));
+                }
+            }
+        }
+        assert!(bare.is_empty(), "these scroll without the app's always-shown scrollbar:\n{}", bare.join("\n"));
+    }
+
+    /// Shown at rest, never scrolled, where the system hides scrollbars.
+    #[test]
+    fn the_scrollbar_shows_at_rest_where_the_system_hides_scrollbars() {
+        assert!(scrollbar_style().hint.is_some_and(|hint| hint()));
+        assert_ne!(scrollbar_style().always_overlay, Some(true));
+    }
 
     #[test]
     fn a_change_rebuilds_only_the_rows_that_changed_and_keeps_the_scroll() {
