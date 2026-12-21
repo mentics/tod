@@ -17,7 +17,7 @@ use tod_store::outline::{KIND_CONSTRAINT, KIND_REQUIREMENT, NodeObligation};
 use tod_store::verification::{VERDICT_FAILED, VERDICT_VERIFIED, method_proves_live};
 use uuid::Uuid;
 
-pub const NO_SECTION: &str = "<no section>";
+pub use tod_core::collection::work::{NO_SECTION, obligation_section};
 
 /// This list's name in an [`crate::ui::item_list::ItemDrag`] payload, so a
 /// drop target elsewhere in the app — a node on the task tree — can tell an
@@ -26,10 +26,6 @@ pub const DRAG_LIST: &str = "obligations";
 /// Tags the section-name text field so plain Enter commits it (unlike the
 /// multi-line obligation-body field, which reserves Enter for newlines).
 pub const SECTION_EDIT_TAG: &str = "ObligationsSectionEdit";
-
-pub fn obligation_section(ob: &NodeObligation) -> &str {
-    ob.section.as_deref().unwrap_or(NO_SECTION)
-}
 
 pub fn phase_row_key(phase: &str) -> String {
     format!("phase:{phase}")

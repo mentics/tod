@@ -26,6 +26,14 @@ pub enum InterviewCommand {
         mutation: OutlineMutation,
     },
 
+    /// Several outline writes the user made with one gesture (moving an
+    /// obligation into another section): all of them or none, and one step to
+    /// undo, named `label`. Only the user's.
+    OutlineSteps {
+        label: String,
+        mutations: Vec<OutlineMutation>,
+    },
+
     /// Advance or record evidence for an assigned user-defined workflow.
     WorkflowRun { mutation: crate::workflow_run::Mutation },
 
@@ -663,6 +671,15 @@ pub fn execute(
             // Outside a conversation: still recorded, as this actor's.
             let mutation = crate::conversation::normalize(mutation.clone());
             crate::conversation::record_direct(conn, actor, &mutation, media_root)?;
+            Ok(json!({}))
+        }
+
+        InterviewCommand::OutlineSteps { mutations, .. } => {
+            anyhow::ensure!(actor == ACTOR_USER, "Only the user makes several outline changes as one step.");
+            for mutation in mutations {
+                let mutation = crate::conversation::normalize(mutation.clone());
+                crate::conversation::record_direct(conn, actor, &mutation, media_root)?;
+            }
             Ok(json!({}))
         }
 

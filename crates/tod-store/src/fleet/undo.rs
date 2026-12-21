@@ -1,8 +1,9 @@
 //! Capture inverse mutations and labels for the command log.
 
 use crate::outline::DisplayTitle as _;
-use crate::fleet::command_log::CommandEntry;
+use crate::fleet::command_log::{CommandEntry, Target};
 use crate::fleet::repos::task::TaskRepo;
+use crate::fleet::row_undo;
 use crate::fleet::writer::FleetMutation;
 use crate::outline::archive::{self, NodeSubtreeArchive};
 use crate::outline::mutations::{
@@ -363,36 +364,6 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 })],
             }))
         }
-        OutlineMutation::UpdateObligationBody {
-            obligation_id,
-            body,
-        } => {
-            let old: Option<String> = conn
-                .query_row(
-                    "SELECT body FROM node_obligations WHERE id = ?1",
-                    params![uuid_to_blob(*obligation_id)],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let old = old.unwrap_or_default();
-            if old == *body {
-                return Ok(None);
-            }
-            Ok(Some(CommandEntry {
-                id: Uuid::new_v4(),
-                label: "Updated obligation".into(),
-                created_at: crate::outline::uuid_blob::now_ms(),
-                action_id: None,
-                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
-                target: None,
-                inverses: vec![FleetMutation::Outline(
-                    OutlineMutation::UpdateObligationBody {
-                        obligation_id: *obligation_id,
-                        body: old,
-                    },
-                )],
-            }))
-        }
         OutlineMutation::UpdateObligationVisualDesign { obligation_id, path } => {
             let old: Option<String> = conn
                 .query_row(
@@ -418,49 +389,6 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                         path: old,
                     },
                 )],
-            }))
-        }
-        OutlineMutation::DeleteObligation { obligation_id } => {
-            let row: Option<(Uuid, String, String, i32, Option<String>, String, i64, i64)> = conn
-                .query_row(
-                    "SELECT node_id, kind, body, ordinal, section, phase, created_at, updated_at
-                     FROM node_obligations WHERE id = ?1",
-                    params![uuid_to_blob(*obligation_id)],
-                    |row| {
-                        let node_blob: Vec<u8> = row.get(0)?;
-                        Ok((
-                            blob_to_uuid_sql(&node_blob)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                            row.get(5)?,
-                            row.get(6)?,
-                            row.get(7)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            let Some((node_id, kind, body, _ord, section, phase, _, _)) = row else {
-                return Ok(None);
-            };
-            Ok(Some(CommandEntry {
-                id: Uuid::new_v4(),
-                label: format!("Deleted obligation"),
-                created_at: crate::outline::uuid_blob::now_ms(),
-                action_id: None,
-                actor: crate::fleet::command_log::ACTOR_USER.to_string(),
-                target: None,
-                inverses: vec![FleetMutation::Outline(OutlineMutation::CreateObligation {
-                    obligation_id: Some(*obligation_id),
-                    node_id,
-                    kind,
-                    after_id: None,
-                    before: false,
-                    section,
-                    body,
-                    phase,
-                })],
             }))
         }
         OutlineMutation::MoveObligation {
@@ -496,6 +424,29 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 })],
             }))
         }
+        OutlineMutation::UpdateObligationBody { .. }
+        | OutlineMutation::DeleteObligation { .. }
+        | OutlineMutation::CreateObligation { .. }
+        | OutlineMutation::UpdateObligationSection { .. }
+        | OutlineMutation::UpdateObligationPhase { .. }
+        | OutlineMutation::UpdateObligationActsIn { .. }
+        | OutlineMutation::UpdateObligationCodeOnly { .. }
+        | OutlineMutation::SetObligationAuthority { .. }
+        | OutlineMutation::ReorderObligation { .. }
+        | OutlineMutation::RestoreObligationRow { .. }
+        | OutlineMutation::PlaceObligation { .. }
+        | OutlineMutation::RestorePlanStep { .. }
+        | OutlineMutation::PlacePlanStep { .. }
+        | OutlineMutation::CreatePlanStep { .. }
+        | OutlineMutation::UpdatePlanStepBody { .. }
+        | OutlineMutation::UpdatePlanStepStatus { .. }
+        | OutlineMutation::SetPlanStepPhase { .. }
+        | OutlineMutation::DeletePlanStep { .. }
+        | OutlineMutation::ReorderPlanStep { .. }
+        | OutlineMutation::AddPlanStepDependency { .. }
+        | OutlineMutation::RemovePlanStepDependency { .. }
+        | OutlineMutation::LinkPlanStepObligation { .. }
+        | OutlineMutation::UnlinkPlanStepObligation { .. } => capture_item_inverse(conn, m),
         OutlineMutation::RestoreNodeSubtree { .. } => Ok(None),
         OutlineMutation::DeleteNode { .. } => Ok(None),
         OutlineMutation::CreateList { .. }
@@ -513,31 +464,9 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
         | OutlineMutation::SetNodeLifecyclePrDraftReview { .. }
         | OutlineMutation::SetNodeGroups { .. }
         | OutlineMutation::EnableCapabilities { .. }
-        | OutlineMutation::CreateObligation { .. }
         | OutlineMutation::RestoreObligation { .. }
         | OutlineMutation::RenameObligationSection { .. }
-        | OutlineMutation::UpdateObligationSection { .. }
-        | OutlineMutation::UpdateObligationPhase { .. }
-        | OutlineMutation::UpdateObligationActsIn { .. }
-        | OutlineMutation::UpdateObligationCodeOnly { .. }
-        | OutlineMutation::SetObligationAuthority { .. }
-        | OutlineMutation::ReorderObligation { .. }
-        // Conversation reversal only; never on the Ctrl+Z history.
-        | OutlineMutation::RestoreObligationRow { .. }
-        | OutlineMutation::PlaceObligation { .. }
-        | OutlineMutation::RestorePlanStep { .. }
-        | OutlineMutation::PlacePlanStep { .. }
         | OutlineMutation::PlaceNode { .. }
-        | OutlineMutation::CreatePlanStep { .. }
-        | OutlineMutation::UpdatePlanStepBody { .. }
-        | OutlineMutation::UpdatePlanStepStatus { .. }
-        | OutlineMutation::SetPlanStepPhase { .. }
-        | OutlineMutation::DeletePlanStep { .. }
-        | OutlineMutation::ReorderPlanStep { .. }
-        | OutlineMutation::AddPlanStepDependency { .. }
-        | OutlineMutation::RemovePlanStepDependency { .. }
-        | OutlineMutation::LinkPlanStepObligation { .. }
-        | OutlineMutation::UnlinkPlanStepObligation { .. }
         | OutlineMutation::SetExtraContent { .. }
         | OutlineMutation::SetLifecycle { .. }
         | OutlineMutation::SetLifecycleByUser { .. }
@@ -555,6 +484,98 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
         | OutlineMutation::SetGeneratorAcceptConfig { .. }
         | OutlineMutation::AcceptGeneratedTicket { .. }
         | OutlineMutation::SetRefreshStatus { .. } => Ok(None),
+    }
+}
+
+/// The undo entry for a change to an obligation or a plan step, built as a
+/// conversation's reversal is (`conversation::item_inverse`) from the item as
+/// it is now. A delete also puts back the rows that go with the item (its
+/// verdicts, revisions, plan links, notes), and a rewording of an obligation
+/// the authority it had: the user's edit makes it theirs. `None` when there is
+/// nothing to change (the item is gone, or is as the edit would leave it).
+fn capture_item_inverse(conn: &Connection, mutation: &OutlineMutation) -> Result<Option<CommandEntry>> {
+    use crate::conversation::{Entity, EntitySnapshot, classify, item_inverse, snapshot};
+    use OutlineMutation as M;
+    let (entity, id) = match mutation {
+        M::RestoreObligationRow { obligation_id, .. } => (Entity::Obligation, *obligation_id),
+        M::RestorePlanStep { step_id, .. } => (Entity::PlanStep, *step_id),
+        other => match classify(other) {
+            Some((_, entity, id)) => (entity, id),
+            None => return Ok(None),
+        },
+    };
+    let before = snapshot(conn, entity, id)?;
+    let node = match (mutation, &before) {
+        (M::CreateObligation { node_id, .. } | M::CreatePlanStep { node_id, .. }, None) => *node_id,
+        (
+            M::RestoreObligationRow { snapshot, .. } | M::RestorePlanStep { snapshot, .. },
+            None,
+        ) => snapshot.node_id(id),
+        // Making what is already there, which the write itself refuses.
+        (
+            M::CreateObligation { .. }
+            | M::CreatePlanStep { .. }
+            | M::RestoreObligationRow { .. }
+            | M::RestorePlanStep { .. },
+            Some(_),
+        ) => return Ok(None),
+        (_, Some(state)) => state.node_id(id),
+        (_, None) => return Ok(None),
+    };
+    let inverse = item_inverse(mutation, id, before.as_ref(), None)?;
+    if serde_json::to_value(&inverse)? == serde_json::to_value(mutation)? {
+        return Ok(None);
+    }
+    let mut inverses = vec![FleetMutation::Outline(inverse)];
+    match (mutation, &before) {
+        (M::DeleteObligation { .. }, _) => {
+            inverses.extend(row_undo::rows_of(conn, row_undo::OBLIGATION_ROWS, id)?)
+        }
+        (M::DeletePlanStep { .. }, _) => {
+            inverses.extend(row_undo::rows_of(conn, row_undo::PLAN_STEP_ROWS, id)?)
+        }
+        (
+            M::UpdateObligationBody { .. }
+            | M::UpdateObligationSection { .. }
+            | M::UpdateObligationPhase { .. }
+            | M::UpdateObligationActsIn { .. }
+            | M::UpdateObligationCodeOnly { .. },
+            Some(EntitySnapshot::Obligation { authority, .. }),
+        ) if authority != crate::outline::repos::obligations::AUTHORITY_USER => {
+            inverses.push(FleetMutation::Outline(M::SetObligationAuthority {
+                obligation_id: id,
+                authority: authority.clone(),
+            }))
+        }
+        _ => {}
+    }
+    Ok(Some(CommandEntry::new(item_label(mutation), inverses, Some(Target::new("node", &node.to_string())))))
+}
+
+/// What a change to an obligation or plan step is called on the undo stack.
+fn item_label(mutation: &OutlineMutation) -> &'static str {
+    use OutlineMutation as M;
+    match mutation {
+        M::CreateObligation { .. } => "Added obligation",
+        M::RestoreObligationRow { .. } => "Restored obligation",
+        M::DeleteObligation { .. } => "Deleted obligation",
+        M::PlaceObligation { .. } | M::ReorderObligation { .. } => "Moved obligation",
+        M::SetObligationAuthority { authority, .. }
+            if authority == crate::outline::repos::obligations::AUTHORITY_APPROVED =>
+        {
+            "Approved obligation"
+        }
+        M::UpdateObligationBody { .. }
+        | M::UpdateObligationSection { .. }
+        | M::UpdateObligationPhase { .. }
+        | M::UpdateObligationActsIn { .. }
+        | M::UpdateObligationCodeOnly { .. }
+        | M::SetObligationAuthority { .. } => "Updated obligation",
+        M::CreatePlanStep { .. } => "Added plan step",
+        M::RestorePlanStep { .. } => "Restored plan step",
+        M::DeletePlanStep { .. } => "Deleted plan step",
+        M::PlacePlanStep { .. } | M::ReorderPlanStep { .. } => "Moved plan step",
+        _ => "Updated plan step",
     }
 }
 

@@ -12,6 +12,7 @@ pub mod product;
 pub mod sessions;
 pub mod tags;
 pub mod title;
+pub mod work;
 
 use tod_store::outline::DisplayTitle as _;
 use std::{collections::{BTreeSet, HashMap}, sync::Arc};

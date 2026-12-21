@@ -453,6 +453,9 @@ button.zw-navto:hover { background: var(--selected); }
 .zw-slot.aim { outline: 2px dashed var(--focus-edge, var(--accent)); outline-offset: -2px; }
 
 /* REQ-PRODUCT-02 picker and the undo conflict prompt */
+.zi-work { display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; border-radius: var(--radius-sm); cursor: pointer; }
+.zi-work:hover { background: var(--hover); }
+.zi-work.on { background: var(--selected); }
 .zi-impl { display: flex; flex-direction: column; gap: 2px; padding: 8px; }
 .zi-pick { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border-radius: var(--radius-md); cursor: pointer; }
 .zi-pick:hover { background: var(--hover); }

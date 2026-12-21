@@ -45,7 +45,7 @@ Each is a session of its own, in its own worktree, merged to main when done. The
 |---|---|
 | Stuck requests | Give or decline a credential, retry a setup, answer a plan-step hand-off |
 | Outline editing | Create (also from a Linear ticket), rename, describe, move, and delete an item, with what a delete removes shown first |
-| Obligations, plan steps, findings | See and edit all three |
+| Obligations, plan steps, findings | **Built**: [in the inspector](panel-types.md#a-tasks-work-in-the-inspector) |
 | Runner actions | Start, Stop now, Check now, Migrate to…, Reset environment, and the rest of `tod_core::runner_menu` |
 | Task setup | Capabilities, Files location, branch, checks, and lifecycle state; commit or discard a location's uncommitted work |
 | Suggestions and opening work | Accept and dismiss suggestions; open a task's terminal and code editor |

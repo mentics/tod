@@ -643,6 +643,16 @@ pub fn inspector() -> Rc<dyn InspectorStore> {
             }
         }
     }
+    // The seeded items have no obligations, plan or findings of their own.
+    impl crate::collection::WorkStore for Memory {
+        fn work(&self, _item: &str) -> Job<tod_core::collection::work::Work> {
+            Box::pin(async { Ok(Default::default()) })
+        }
+
+        fn edit(&self, _command: tod_store::interview::InterviewCommand) -> Job<()> {
+            Box::pin(async { Err("the smoke store holds no obligations, plan or findings".into()) })
+        }
+    }
     impl InspectorStore for Memory {
         fn scope(&self, item: &str) -> Job<tod_core::collection::product::Scope> {
             use tod_core::collection::product::{NamedPicker, Picker, PickerRow, ProductScope, Scope, diff};

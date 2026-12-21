@@ -21,6 +21,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use inverse::item_inverse;
 pub use inverse::{inverse, reverse_actions};
 pub use project::{dependents, net_changes, stale};
 pub use record::{

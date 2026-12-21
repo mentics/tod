@@ -2117,6 +2117,27 @@ impl Backend {
 }
 
 
+impl crate::collection::WorkStore for Backend {
+    fn work(&self, item: &str) -> crate::collection::Job<tod_core::collection::work::Work> {
+        let (access, item) = (self.access.clone(), item.to_string());
+        let work = self.runtime.spawn_blocking(move || -> Result<_, String> {
+            let node: uuid::Uuid = item.parse().map_err(|_| format!("{item} is not a node"))?;
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            session.fleet.read(|conn| tod_core::collection::work::load(conn, node)).map_err(|error| format!("{error:#}"))
+        });
+        job(work)
+    }
+
+    fn edit(&self, command: tod_store::interview::InterviewCommand) -> crate::collection::Job<()> {
+        let access = self.access.clone();
+        let work = self.runtime.spawn_blocking(move || -> Result<(), String> {
+            let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
+            session.fleet.interview(tod_store::interview::ACTOR_USER, command).map(|_| ()).map_err(|error| format!("{error:#}"))
+        });
+        job(work)
+    }
+}
+
 /// The inspector's relationships, tag effects, tags and history, in the data
 /// root. Every call runs on a blocking worker, never on the UI thread.
 impl crate::collection::InspectorStore for Backend {

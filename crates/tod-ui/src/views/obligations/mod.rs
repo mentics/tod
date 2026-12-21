@@ -36,6 +36,7 @@ use rows::{
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use tod_core::collection::work::{landing_index, move_target};
 use tod_store::conversation::NetOp;
 use tod_store::fleet::FleetStore;
 use tod_store::interview::{OBLIGATION_PHASES, PHASE_REQUIREMENTS, PHASE_UNKNOWN};
@@ -58,87 +59,6 @@ fn drop_allowed(dropped: &ItemDropped) -> bool {
     // third, and crossing that is the move this allows.
     let outer = |chain: &[String]| chain.iter().take(2).cloned().collect::<Vec<_>>();
     outer(&dropped.from.group) == outer(&dropped.group)
-}
-
-/// Where a dragged obligation lands in its kind's order, counting from 0 with
-/// the obligation itself already taken out — which is what
-/// [`OutlineMutation::PlaceObligation`] counts in, one higher.
-///
-/// The list reports the row a drop landed ahead of rather than an index,
-/// because the order runs across the whole kind while the rows are grouped by
-/// section inside it — an index counted off the rows would be an index into
-/// the wrong list. `before` of `None` is the end of the *target section*, which
-/// is the place just past its last obligation, not the end of the kind.
-fn landing_index(
-    items: &[NodeObligation],
-    moved: &NodeObligation,
-    kind: &str,
-    section: &str,
-    before: Option<&str>,
-) -> usize {
-    let order: Vec<&NodeObligation> = items
-        .iter()
-        .filter(|item| item.kind == kind && item.id != moved.id)
-        .collect();
-    if let Some(before) = before.and_then(|key| Uuid::parse_str(key).ok()) {
-        if let Some(at) = order.iter().position(|item| item.id == before) {
-            return at;
-        }
-    }
-    // Past the section's last obligation. A section with none left, or one
-    // that never had any, puts the row at the end of the kind: the only place
-    // there is nothing to measure against.
-    order
-        .iter()
-        .rposition(|item| obligation_section(item) == section)
-        .map_or(order.len(), |at| at + 1)
-}
-
-/// Where one step up or down lands `moved`, in the order the rows show: the
-/// section it ends in and the obligation it goes ahead of (`None` = the end of
-/// that section). `None` when it is already at the very top or bottom of its
-/// phase and kind.
-fn move_target(
-    items: &[NodeObligation],
-    moved: &NodeObligation,
-    up: bool,
-) -> Option<(String, Option<Uuid>)> {
-    let mut scope: Vec<&NodeObligation> = items
-        .iter()
-        .filter(|o| o.phase == moved.phase && o.kind == moved.kind)
-        .collect();
-    scope.sort_by_key(|o| o.ordinal);
-    // Sections in the order the rows show them: by first appearance.
-    let mut sections: Vec<&str> = Vec::new();
-    for o in &scope {
-        let s = obligation_section(o);
-        if !sections.contains(&s) {
-            sections.push(s);
-        }
-    }
-    let own = obligation_section(moved);
-    let in_section: Vec<&NodeObligation> = scope
-        .iter()
-        .copied()
-        .filter(|o| obligation_section(o) == own)
-        .collect();
-    let pos = in_section.iter().position(|o| o.id == moved.id)?;
-    let section_pos = sections.iter().position(|s| *s == own)?;
-    if up {
-        if pos > 0 {
-            return Some((own.to_string(), Some(in_section[pos - 1].id)));
-        }
-        let prev = sections.get(section_pos.checked_sub(1)?)?;
-        Some((prev.to_string(), None))
-    } else {
-        if in_section.get(pos + 1).is_some() {
-            let before = in_section.get(pos + 2).map(|o| o.id);
-            return Some((own.to_string(), before));
-        }
-        let next = sections.get(section_pos + 1)?;
-        let first = scope.iter().find(|o| obligation_section(o) == *next)?;
-        Some((next.to_string(), Some(first.id)))
-    }
 }
 
 const OBLIGATIONS_CONTEXT: &str = "Obligations";

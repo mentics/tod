@@ -17,5 +17,6 @@ Online copies, for comments: [full screen](https://claude.ai/artifact/KzUzGnQDTN
 
 ## Demo paths
 
+- **See and edit a task's work**: open **Merge duplicate suppliers** in an inspector. Its obligations, plan steps and review findings follow the fields; click a row for what can be done to it and the keys ([panel types](../panel-types.md#a-tasks-work-in-the-inspector)).
 - **Choose what a task implements** (REQ-PRODUCT-02): open the **Exercise the query bar** task in an inspector. Its **Implements · Query bar** section lists the product's obligations as not implemented, changed (with the words that differ) and current (collapsed: **Show current**). Choose rows, or **Take the change set** (`T` with the inspector focused); ⌘Z undoes it. Open **Query bar** itself to see each obligation's standing, who chose it and which ones no open task has chosen.
 - **Undo asks per conflict** (REQ-UNDO-01): ⌘K, type `undo conflict`, Enter. It shows who changed what since, when, the before and after, and **keep theirs / take mine / undo both** (↑ ↓ or 1–3, Enter, Esc keeps everything). ⌘K, `undo prompt for a workflow run` shows the other form: a run that already acted outside tod, which says what undo cannot reverse and offers to leave the run as it is or restore its rows anyway.

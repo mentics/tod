@@ -71,7 +71,7 @@ pub(crate) struct LinkRequest {
 }
 
 /// Where the inspector's own data is kept.
-pub(crate) trait InspectorStore {
+pub(crate) trait InspectorStore: super::work::WorkStore {
     fn taxonomy(&self) -> Job<Taxonomy>;
     fn detail(&self, item: &str) -> Job<Detail>;
     fn set_tags(&self, item: &str, tags: Vec<String>) -> Job<()>;
@@ -89,7 +89,7 @@ pub(crate) trait InspectorStore {
 /// What was loaded for each item. A refresh makes an entry old, not gone: it is
 /// still shown while it is read again, so the inspector keeps its height (and
 /// with it the place it is scrolled to).
-struct Cache<T> {
+pub(super) struct Cache<T> {
     held: RefCell<HashMap<String, (u64, T)>>,
     /// The generation each item is being read for.
     loading: RefCell<HashMap<String, u64>>,
@@ -103,13 +103,13 @@ impl<T> Default for Cache<T> {
 
 impl<T: Clone> Cache<T> {
     /// The last value read for `item`, however old.
-    fn get(&self, item: &str) -> Option<T> {
+    pub(super) fn get(&self, item: &str) -> Option<T> {
         self.held.borrow().get(item).map(|(_, value)| value.clone())
     }
 
     /// Whether `item` has to be read for `generation`. If so, it counts as
     /// being read until [`Cache::loaded`].
-    fn start(&self, item: &str, generation: u64) -> bool {
+    pub(super) fn start(&self, item: &str, generation: u64) -> bool {
         if self.held.borrow().get(item).is_some_and(|(held, _)| *held >= generation) {
             return false;
         }
@@ -117,7 +117,7 @@ impl<T: Clone> Cache<T> {
     }
 
     /// The read started for `generation` ended, with a value unless it failed.
-    fn loaded(&self, item: &str, generation: u64, value: Option<T>) {
+    pub(super) fn loaded(&self, item: &str, generation: u64, value: Option<T>) {
         let mut loading = self.loading.borrow_mut();
         if loading.get(item) == Some(&generation) {
             loading.remove(item);
@@ -136,13 +136,15 @@ impl<T: Clone> Cache<T> {
 }
 
 pub(super) struct Extras {
-    store: Option<Rc<dyn InspectorStore>>,
-    tasks: zgx_desktop::TaskSpawner,
+    pub(super) store: Option<Rc<dyn InspectorStore>>,
+    pub(super) tasks: zgx_desktop::TaskSpawner,
     pub taxonomy: Signal<Rc<Taxonomy>>,
     details: Cache<Detail>,
     scopes: Cache<Scope>,
     /// Counts refreshes: what was read before the last one is old.
-    generation: Cell<u64>,
+    pub(super) generation: Cell<u64>,
+    /// Obligations, plan steps and findings (`work`).
+    pub(super) work: super::work::Panel,
     /// Whether the picker lists the obligations that are already current.
     pub show_current: Signal<bool>,
     /// Bumped when something the sections show was loaded.
@@ -174,6 +176,7 @@ impl Extras {
             details: Cache::default(),
             scopes: Cache::default(),
             generation: Cell::new(0),
+            work: super::work::Panel::new(runtime),
             show_current: runtime.signal(false),
             version: runtime.signal(0),
             refreshed: runtime.signal(0),
@@ -192,7 +195,7 @@ impl Extras {
         extras
     }
 
-    fn bump(&self) {
+    pub(super) fn bump(&self) {
         self.version.update(|v| *v += 1);
     }
 
@@ -508,7 +511,7 @@ impl Extras {
 
     /// Whether a form is open, so typing in the inspector is text, not a key.
     pub fn forms_open(&self) -> bool {
-        self.editing_tags.with(Option::is_some) || self.linking.with(Option::is_some) || self.describing.with(Option::is_some)
+        self.editing_tags.with(Option::is_some) || self.linking.with(Option::is_some) || self.describing.with(Option::is_some) || self.work.taking_keys()
     }
 
     /// A key typed in the inspector while no form is open. Returns whether it
@@ -643,11 +646,11 @@ pub(super) fn pair(name: &str, value: View) -> View {
         .child(value.grow().min_w(0.))
 }
 
-fn chip(label: String) -> View {
+pub(super) fn chip(label: String) -> View {
     text(label).px(6.).h(18.).rounded(4.).bg(tok::HOVER).text_size(crate::theme::TEXT_XS).text_color(tok::TEXT_SECONDARY)
 }
 
-fn link_button(id: String, label_: &str, accessible: String) -> View {
+pub(super) fn link_button(id: String, label_: &str, accessible: String) -> View {
     button()
         .id(id)
         .accessible_label(accessible)
@@ -660,7 +663,7 @@ fn link_button(id: String, label_: &str, accessible: String) -> View {
         .child(text(label_.to_string()).text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT))
 }
 
-fn field_input(label_: &'static str, value: Signal<String>, id: String, accent: bool) -> View {
+pub(super) fn field_input(label_: &'static str, value: Signal<String>, id: String, accent: bool) -> View {
     text_input(label_, value)
         .id(id)
         .w_full()
@@ -1443,7 +1446,9 @@ pub(super) fn obligations_section(slot: Slot, saved: &Rc<SavedCollection>, item:
     rows(
         &saved.runtime,
         move || {
-            let obligations = facts().map(|f| f.obligations).unwrap_or_default();
+            // The item's own are in its Obligations section, where they are edited.
+            let mut obligations = facts().map(|f| f.obligations).unwrap_or_default();
+            obligations.retain(|o| !o.only_own());
             if obligations.is_empty() {
                 return Vec::new();
             }

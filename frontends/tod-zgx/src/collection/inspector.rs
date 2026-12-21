@@ -29,12 +29,22 @@ pub struct Link {
     pub blocking: Option<String>,
 }
 
+/// The source of an obligation written on the item itself.
+const OWN: &str = "Written on this task";
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Obligation {
     pub id: String,
     pub text: String,
     /// Every path that brings it to the item, each shown once.
     pub sources: Vec<String>,
+}
+
+impl Obligation {
+    /// Written on the item and brought to it by nothing else.
+    pub fn only_own(&self) -> bool {
+        self.sources == [OWN]
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -77,7 +87,7 @@ pub fn facts(item: &Item, items: &[Item], ctx: &Context<'_>) -> Facts {
     // The item's own, recorded on it: shown in whatever state it is in.
     for (id, text) in ctx.detail.map(|detail| detail.obligations.as_slice()).unwrap_or_default() {
         if !obligations.iter().any(|held| held.text == *text) {
-            obligations.push(Obligation { id: id.clone(), text: text.clone(), sources: vec!["Written on this task".into()] });
+            obligations.push(Obligation { id: id.clone(), text: text.clone(), sources: vec![OWN.into()] });
         }
     }
     let mut activity: Vec<(i64, String, bool)> = ctx
@@ -298,6 +308,7 @@ mod tests {
         assert!(shown.unpriced[0].contains("gpt-6.2-sol (1.2M tokens)"));
         let own = shown.obligations.iter().find(|o| o.id == "requirement-1").expect("its own obligation shows in any state");
         assert_eq!(own.sources, ["Written on this task"]);
+        assert!(own.only_own());
         assert_eq!(shown.activity[0].1, "Moved from active to review");
         assert_eq!(shown.held.as_ref().unwrap().transition, "Design to Planning");
         let none = facts(get(&items, "parent"), &items, &Context { detail: Some(&Detail::default()), ..self::ctx() });

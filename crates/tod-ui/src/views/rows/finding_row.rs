@@ -48,39 +48,7 @@ pub fn finding_columns() -> Vec<ColumnSpec> {
 /// The scores column's width: the longest value (`mechanical`) in a badge.
 pub const SCORES_COLUMN_WIDTH: Pixels = px(96.);
 
-/// One of a finding's three scores.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Score {
-    Importance,
-    Impact,
-    Complexity,
-}
-
-impl Score {
-    /// The values of the score, in the order a click goes through them.
-    pub fn values(self) -> &'static [&'static str] {
-        match self {
-            Self::Importance => &IMPORTANCES,
-            Self::Impact => &IMPACTS,
-            Self::Complexity => &COMPLEXITIES,
-        }
-    }
-
-    /// The value a click on `current` moves to (the first after the last).
-    pub fn next(self, current: &str) -> &'static str {
-        let values = self.values();
-        let at = values.iter().position(|v| *v == current).map_or(0, |i| i + 1);
-        values[at % values.len()]
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Importance => "importance",
-            Self::Impact => "impact",
-            Self::Complexity => "complexity",
-        }
-    }
-}
+pub use tod_core::collection::work::Score;
 
 /// What the user did on a finding row. A host's action type converts from it.
 #[derive(Debug, Clone, PartialEq, Eq)]

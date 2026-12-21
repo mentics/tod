@@ -6,6 +6,8 @@ mod completion;
 pub(crate) mod draft;
 pub(super) mod decision;
 mod inspect_more;
+mod work;
+pub(crate) use work::WorkStore;
 pub(crate) use inspect_more::{InspectorStore, Job, LinkRequest, Taxonomy};
 mod inspector;
 #[cfg(feature = "live")]
@@ -3647,6 +3649,7 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
         body = body
             .child(inspect_more::links_section(slot, saved, item.clone()))
             .child(inspect_more::link_section(slot, saved, item.clone()))
+            .child(work::sections(slot, saved, item.clone()))
             .child(inspect_more::obligations_section(slot, saved, item.clone()))
             .child(inspect_more::product_section(slot, saved, item.clone()))
             .child(inspect_more::activity_section(slot, saved, item.clone()));
@@ -4682,6 +4685,7 @@ impl Panels {
         let key_shown = shown_id.clone();
         let key_saved = saved.clone();
         let view_saved = saved.clone();
+        let home = saved.clone();
         // The floating inspector takes keyboard focus when it opens, so 1-9
         // answer its decision without a click.
         let floating = {
@@ -4694,6 +4698,7 @@ impl Panels {
             .h_full()
             .focusable(true)
             .on_mount(move |node| {
+                home.extras.work.home(slot, node.clone());
                 if floating() && !node.focus() {
                     let later = node.clone();
                     node.after_layout(move || {
@@ -4704,6 +4709,14 @@ impl Panels {
             .on_event(move |event| {
                 // Number keys answer the open decision, only while focus is in this slot.
                 if event.phase == EventPhase::Bubble {
+                    return;
+                }
+                // While a correction is typed, its keys are text.
+                if key_saved.correcting.with(Option::is_none)
+                    && let Some(item) = key_shown().and_then(|id| inspect_more::shown_item(&key_saved, &id))
+                    && key_saved.extras.work_key(slot, &item, event)
+                {
+                    event.prevent_default();
                     return;
                 }
                 let InputEvent::KeyDown { key: Key::Character(value), modifiers, .. } = &event.event else {

@@ -1375,6 +1375,11 @@ fn run_interview(
     {
         return run_user_outline(conn, media_root, mutation, command_log);
     }
+    if actor == ACTOR_USER
+        && let InterviewCommand::OutlineSteps { label, mutations } = command
+    {
+        return run_user_steps(conn, media_root, label, mutations, command_log);
+    }
     let guard = conn.lock().expect("fleet writer connection mutex");
     // The user's own writes of rows (relationships, settings, notices, workflow
     // runs) are undone by what they changed.
@@ -1439,6 +1444,43 @@ fn run_user_outline(
     if let Some(mut entry) = entry {
         entry.action_id = applied.action_id;
         command_log.lock().expect("command log mutex").push_entry(entry);
+    }
+    Ok(serde_json::json!({}))
+}
+
+/// [`InterviewCommand::OutlineSteps`]: every write in one transaction, and one
+/// undo entry that puts them all back, newest first.
+fn run_user_steps(
+    conn: &Arc<Mutex<Connection>>,
+    media_root: &Path,
+    label: &str,
+    mutations: &[OutlineMutation],
+    command_log: &Arc<Mutex<CommandLog>>,
+) -> Result<serde_json::Value> {
+    let guard = conn.lock().expect("fleet writer connection mutex");
+    let suppressed = command_log.lock().expect("command log mutex").is_suppressed();
+    let tx = guard.unchecked_transaction()?;
+    set_actor(&guard, ACTOR_USER)?;
+    let mut captured: Vec<crate::fleet::command_log::CommandEntry> = Vec::new();
+    for mutation in mutations {
+        let mutation = crate::conversation::normalize(mutation.clone());
+        let pre = if suppressed {
+            None
+        } else {
+            capture_inverse_before(&guard, &FleetMutation::Outline(mutation.clone()))?
+        };
+        let applied = crate::conversation::record_direct(&guard, ACTOR_USER, &mutation, media_root)?;
+        if let Some(mut entry) = pre {
+            entry.action_id = applied.action_id;
+            captured.push(entry);
+        }
+    }
+    tx.commit()?;
+    // The last write is undone first, so the step is its reversal.
+    if let Some(mut step) = captured.pop() {
+        step.label = label.to_string();
+        step.inverses.extend(captured.into_iter().rev().flat_map(|entry| entry.inverses));
+        command_log.lock().expect("command log mutex").push_entry(step);
     }
     Ok(serde_json::json!({}))
 }

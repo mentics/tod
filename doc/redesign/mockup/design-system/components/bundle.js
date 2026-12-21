@@ -1571,6 +1571,49 @@
       return out;
     }
 
+    /* a task's own obligations, plan steps and review findings: one cursor over all three, what can be done
+       under the row it is on (doc/redesign/panel-types.md, "A task's work in the inspector") */
+    var WORK = {
+      'WORK-DEDUPE': {
+        ob: [
+          { id: 'o1', g: 'Requirements', text: 'Two suppliers with the same tax number are offered as one company.', chips: ['Verified', 'yours'] },
+          { id: 'o2', g: 'Requirements', text: 'Merging keeps every part, price and order of both.', chips: ['Failed'], bad: 1, why: 'Evidence: orders placed before 2024 stay on the merged-away supplier.', agent: 1 },
+          { id: 'o3', g: 'Constraints', text: 'A merge can be reversed for 30 days.', chips: ['Not verified', 'approved'] }
+        ],
+        st: [
+          { id: 's1', text: 'Find candidates by tax number, then by name and address.', st: 'Verified' },
+          { id: 's2', text: 'Move parts, prices and orders in one transaction.', st: 'Failed', bad: 1 },
+          { id: 's3', text: 'Keep the merged-away row and its links for 30 days.', st: 'Done' }
+        ],
+        fi: [
+          { id: 'f1', text: 'The merge locks the whole orders table.', at: 'src/suppliers/merge.rs:118', st: 'Open', sc: ['major', 'high impact', 'involved'] },
+          { id: 'f2', text: 'The name comparison is written twice.', at: 'src/suppliers/match.rs:40', st: 'Left', sc: ['minor', 'low impact', 'simple'] }
+        ],
+        cov: [['Correctness', '1 finding'], ['Data and migrations', 'nothing found'], ['Saturation pass', 'not recorded', 1]]
+      }
+    };
+    function workSection(it) {
+      var w = WORK[it.id]; if (!w) return '';
+      var acts = function (list) { return '<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px">' + list.map(function (a) { return Button({ label: a[0], size: 'sm', hint: a[1], act: 'toast', arg: a[2] }); }).join('') + '</div>'; };
+      var edit = [['Edit', '↵', 'Edits the text in place; ⌘Z undoes the save'], ['Add below', 'N', 'Opens an empty row below this one'], ['Move up', '⌥↑', 'Moved up'], ['Move down', '⌥↓', 'Moved down'], ['Delete', '⌫', 'Deleted; ⌘Z brings it back']];
+      var rowOf = function (r, chips, more) {
+        var on = S.workCur === it.id + r.id;
+        return '<div class="zi-work' + (on ? ' on' : '') + '" data-act="workcur" data-arg="' + it.id + r.id + '"><div>' + esc(r.text) + '</div>' + (r.at ? '<div class="z-sm z-ter z-mono">' + esc(r.at) + '</div>' : '') + '<div style="display:flex;gap:4px;flex-wrap:wrap">' + chips + '</div>' + (on ? more : '') + '</div>';
+      };
+      var head = function (t, add) { return '<div class="zi-sec z-label">' + t + '<span style="flex:1"></span>' + (add ? '<span class="z-link" data-act="toast" data-arg="Opens an empty row at the end">Add</span>' : '') + '</div>'; };
+      var g = '', done = w.st.filter(function (r) { return !r.bad; }).length;
+      return head('Obligations (' + w.ob.length + ')', 1) + w.ob.map(function (r) {
+        var h = r.g !== g ? '<div class="z-sm z-sec">' + r.g + '</div>' : ''; g = r.g;
+        return h + rowOf(r, r.chips.map(function (c, i) { return Badge({ label: c, tone: r.bad && !i ? 'danger' : '' }); }).join(''), (r.why ? '<div class="z-sm z-sec">' + esc(r.why) + '</div>' : '') + acts(r.agent ? edit.slice(0, 1).concat([['Approve', 'P', 'Approved: agents may no longer change it']], edit.slice(1)) : edit));
+      }).join('') +
+        head('Plan steps (' + done + ' of ' + w.st.length + ' done)', 1) + w.st.map(function (r, i) { return rowOf({ id: r.id, text: (i + 1) + '. ' + r.text }, Badge({ label: r.st, tone: r.bad ? 'danger' : '' }), acts([['Status', 'S', 'Offers the statuses, chosen with 1–9']].concat(edit))); }).join('') +
+        head('Review findings (' + w.fi.filter(function (r) { return r.st === 'Open'; }).length + ' open of ' + w.fi.length + ')') + w.fi.map(function (r) {
+          return rowOf(r, Badge({ label: r.st, tone: r.st === 'Open' ? 'accent' : '' }) + r.sc.map(function (c) { return Badge({ label: c }); }).join(''),
+            acts([['Status', 'S', r.st === 'Left' ? 'Reopen it: it then has to be fixed' : 'Out of scope, or declined']].concat([['Importance', 'I'], ['Impact', 'M'], ['Complexity', 'C']].map(function (a) { return [a[0], a[1], 'Next ' + a[0].toLowerCase()]; }))));
+        }).join('') +
+        '<div class="z-sm z-sec">What the latest review covered</div>' + w.cov.map(function (c) { return '<div class="z-sm" style="display:flex;gap:8px;padding:0 8px"><span class="z-sec" style="width:150px">' + c[0] + '</span><span' + (c[2] ? ' style="color:var(--danger)"' : ' class="z-ter"') + '>' + c[1] + '</span></div>'; }).join('');
+    }
+
     /* REQ-PRODUCT-02: a task chooses which obligations of a product item it implements (doc/redesign/product-definitions.md).
        Each obligation keeps revisions; "ver" is the newest revision a passing verdict checked, "prev" the wording then. */
     var PRODUCT = {
@@ -1677,6 +1720,7 @@
           '<dt>Tags</dt><dd>' + (it.tags || []).map(function (t) { return Badge({ label: t, tone: t === 'Keyboard-first' ? 'accent' : '' }); }).join('') + '<span class="z-link z-sm" data-act="toast" data-arg="Edit tags shows manual and automatic tags">Edit</span></dd>' +
           (it.cost != null ? '<dt>Agent cost</dt><dd>$' + it.cost.toFixed(2) + '</dd>' : '') +
           Object.keys(it.rel).map(function (k) { return '<dt>' + esc(k) + '</dt><dd>' + relLinks(it.rel[k]) + '</dd>'; }).join('') + '</dl>' +
+          workSection(it) +
           (ob.length ? '<div class="zi-sec z-label">Effective obligations</div>' + ob.map(function (o) { var x = byId(o.id); return '<div class="zi-ob">' + icon(x && x.type === 'Constraint' ? 'con' : 'req', 'z-ter') + '<span><span class="z-link" data-act="inspect" data-arg="' + o.id + '">' + esc(x ? x.title : o.id) + '</span> <span class="z-mono z-ter">' + esc(o.id) + '</span></span><span class="src">' + Badge({ label: o.src, tone: /^Tag/.test(o.src) ? 'accent' : '' }) + '</span></div>'; }).join('') : '') +
           (recOf(it.id) ? '' : '<div class="zi-sec z-label" style="display:flex;gap:8px">Activity<span class="z-link" data-act="toast" data-arg="Opens the Activity collection narrowed to this item (Text contains its id) in the next slot">Show all</span></div><div class="z-sm z-sec" style="display:flex;flex-direction:column;gap:4px;padding:0 8px">' +
           (it.type === 'Task' ? '<span>Review agent recorded 2 findings · 25m</span><span>You moved it to Review · 2h</span><span>Implement agent finished 6 steps · 3h</span>' : '<span>Revision 2 saved · yesterday</span><span>Linked to ' + esc((it.rel['Exercised by'] || ['a task'])[0]) + ' · 3d</span>') + '</div>') +
@@ -2528,6 +2572,7 @@
         case 'krec': case 'ktake': case 'kcancel': settingsAct(a, arg); break;
         case 'setsel': pickStop(arg); break;
         case 'stog': case 'sseg': case 'smulti': case 'sopen': case 'spick': case 'sreset': case 'sdo': case 'secedit': case 'secdel': case 'seccancel': case 'secgone': case 'sadd': case 'sdel': case 'smove': case 'sunuse': case 'suse': settingsAct(a, arg); break;
+        case 'workcur': S.workCur = arg; break;
         case 'impl': case 'impltake': case 'implcur': var isl = t.closest('[data-slot]'); implAct(a, arg, isl && isl.getAttribute('data-slot')); break;
         case 'cflchoose': cflChoose(+arg); return;
         case 'cflcancel': S.conflict = null; el.focus(); toast('Nothing changed'); return;

@@ -210,6 +210,40 @@ pub fn file_entry(label: &str, target: Option<Target>, path: &str, before: Optio
     Some(CommandEntry::new(label, vec![FleetMutation::RestoreFile { path: path.to_string(), content: before }], target))
 }
 
+/// The rows that are deleted with an obligation (`ON DELETE CASCADE`): the
+/// table, and the columns that name it. `node_references` is left out: it is
+/// derived again from the text.
+pub const OBLIGATION_ROWS: &[(&str, &[&str])] = &[
+    ("obligation_revisions", &["obligation_id"]),
+    ("node_chosen_obligations", &["obligation_id"]),
+    ("node_plan_step_obligations", &["obligation_id"]),
+    ("obligation_verdicts", &["obligation_id"]),
+];
+
+/// The rows that are deleted with a plan step.
+pub const PLAN_STEP_ROWS: &[(&str, &[&str])] = &[
+    ("node_plan_step_notes", &["step_id"]),
+    ("node_plan_step_deps", &["step_id", "depends_on_step_id"]),
+    ("node_plan_step_obligations", &["step_id"]),
+];
+
+/// The `RestoreRows` that put back every row of `tables` naming item `id`, for
+/// undoing its deletion after the item itself is back.
+pub fn rows_of(conn: &Connection, tables: &[(&str, &[&str])], id: uuid::Uuid) -> Result<Vec<FleetMutation>> {
+    let wanted = Cell::Blob(crate::outline::uuid_blob::uuid_to_blob(id));
+    let mut out = Vec::new();
+    for (table, names) in tables {
+        let put: Vec<Row> = read_rows(conn, table)?
+            .into_iter()
+            .filter(|row| names.iter().any(|name| row.get(*name) == Some(&wanted)))
+            .collect();
+        if !put.is_empty() {
+            out.push(FleetMutation::RestoreRows { table: (*table).to_string(), put, remove: Vec::new() });
+        }
+    }
+    Ok(out)
+}
+
 /// The tables a user's write touches, its label, and where it happened, for a
 /// write that is rows in tables. `None` for one that is not undoable this way.
 pub struct Tracked {
@@ -224,6 +258,7 @@ const NOTICE_TABLES: &[&str] = &["notices"];
 const MUTE_TABLES: &[&str] = &["notification_muted"];
 const PLACE_TABLES: &[&str] = &["files_places", "node_files"];
 const GIT_IDENTITY_TABLES: &[&str] = &["git_identity"];
+const FINDING_TABLES: &[&str] = &["review_findings", "review_rejections"];
 const WORKFLOW_TABLES: &[&str] = &["workflow_runs", "workflow_visits", "workflow_traces"];
 
 /// Where a relationship change happened. A link goes to the item it is from,
@@ -254,6 +289,18 @@ fn link_ends(before: &Snapshot, id: &str) -> Option<(String, String)> {
     })
 }
 
+/// The node of the finding `id`, as `before` had it.
+fn finding_node(before: &Snapshot, id: &str) -> Option<String> {
+    use crate::outline::uuid_blob::{blob_to_uuid, uuid_to_blob};
+    let wanted = Cell::Blob(uuid_to_blob(id.parse::<uuid::Uuid>().ok()?));
+    let (_, rows) = before.tables.get("review_findings")?;
+    let (_, row) = rows.iter().find(|(_, row)| row.get("id") == Some(&wanted))?;
+    match row.get("node_id") {
+        Some(Cell::Blob(bytes)) => blob_to_uuid(bytes).ok().map(|node| node.to_string()),
+        _ => None,
+    }
+}
+
 /// The user's writes through the interview path that are undone by rows.
 pub fn tracked_command(command: &InterviewCommand) -> Option<Tracked> {
     use crate::machine_settings::Op as Settings;
@@ -272,6 +319,17 @@ pub fn tracked_command(command: &InterviewCommand) -> Option<Tracked> {
             Settings::Mute { node, muted, .. } => Some(Tracked { tables: MUTE_TABLES, label: if *muted { "Muted a task".into() } else { "Unmuted a task".into() }, target: target("node", &node.to_string()) }),
             _ => None,
         },
+        // The finding's node is read from its row ([`entry`]).
+        InterviewCommand::RespondReviewFinding { finding_id, status, .. } => Some(Tracked {
+            tables: FINDING_TABLES,
+            label: format!("Marked a finding {}", status.trim().replace('_', " ")),
+            target: target("finding", &finding_id.to_string()),
+        }),
+        InterviewCommand::RescoreReviewFinding { finding_id, .. } => Some(Tracked {
+            tables: FINDING_TABLES,
+            label: "Scored a finding".into(),
+            target: target("finding", &finding_id.to_string()),
+        }),
         InterviewCommand::WorkflowRun { mutation } => {
             let (label, run) = crate::workflow_run::user_mutation(mutation)?;
             Some(Tracked { tables: WORKFLOW_TABLES, label: label.into(), target: Some(Target::new("workflow_run", &run)) })
@@ -316,6 +374,12 @@ pub fn entry(tracked: Tracked, before: &Snapshot, after: &Snapshot) -> Option<Co
         && let Some((from, to)) = link_ends(before, &t.id)
     {
         *t = Target { also: Some(to), ..Target::new("links", &from) };
+    }
+    // A finding is shown in its task's inspector.
+    if let Some(t) = target.as_mut().filter(|t| t.kind == "finding")
+        && let Some(node) = finding_node(before, &t.id)
+    {
+        *t = Target::new("node", &node);
     }
     Some(CommandEntry::new(&tracked.label, inverses, target))
 }

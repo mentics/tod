@@ -21,16 +21,24 @@ pub fn inverse(action: &ActionRow) -> Result<Vec<OutlineMutation>> {
     if action.entity == Entity::Capabilities {
         return capabilities_inverse(action);
     }
+    item_inverse(&action.mutation, action.entity_id, action.before.as_ref(), action.archive_id)
+        .map(|inverse| vec![inverse])
+        .with_context(|| format!("action {} cannot be reversed", action.id))
+}
+
+/// The mutation that undoes `mutation` on item `id`, whose state was `before`
+/// it (and, for a node delete, the archive it kept). A conversation's reversal
+/// and Ctrl+Z (`fleet::undo`) share it.
+pub(crate) fn item_inverse(
+    mutation: &OutlineMutation,
+    id: Uuid,
+    before: Option<&EntitySnapshot>,
+    archive_id: Option<Uuid>,
+) -> Result<OutlineMutation> {
     use OutlineMutation as M;
-    let id = action.entity_id;
-    let before = || {
-        action
-            .before
-            .clone()
-            .with_context(|| format!("action {} recorded no prior state", action.id))
-    };
-    let wrong = || anyhow::anyhow!("action {} recorded the wrong kind of state", action.id);
-    let inverse = match &action.mutation {
+    let before = || before.cloned().context("no prior state was recorded");
+    let wrong = || anyhow::anyhow!("the wrong kind of state was recorded");
+    Ok(match mutation {
         M::CreateNode { .. } | M::RestoreNodeSubtree { .. } => M::DeleteNode { node_id: id },
         M::CreateObligation { .. } | M::RestoreObligationRow { .. } => {
             M::DeleteObligation { obligation_id: id }
@@ -38,9 +46,7 @@ pub fn inverse(action: &ActionRow) -> Result<Vec<OutlineMutation>> {
         M::CreatePlanStep { .. } | M::RestorePlanStep { .. } => M::DeletePlanStep { step_id: id },
 
         M::DeleteNode { .. } => M::RestoreNodeSubtree {
-            archive_id: action
-                .archive_id
-                .with_context(|| format!("action {} kept no archive", action.id))?,
+            archive_id: archive_id.context("no archive was kept")?,
             root_node_id: id,
         },
         M::DeleteObligation { .. } => M::RestoreObligationRow {
@@ -76,7 +82,7 @@ pub fn inverse(action: &ActionRow) -> Result<Vec<OutlineMutation>> {
             else {
                 return Err(wrong());
             };
-            match &action.mutation {
+            match mutation {
                 M::UpdateObligationBody { .. } => M::UpdateObligationBody {
                     obligation_id: id,
                     body,
@@ -128,7 +134,7 @@ pub fn inverse(action: &ActionRow) -> Result<Vec<OutlineMutation>> {
             else {
                 return Err(wrong());
             };
-            match &action.mutation {
+            match mutation {
                 M::UpdatePlanStepBody { .. } => M::UpdatePlanStepBody { step_id: id, body },
                 M::SetPlanStepPhase { .. } => M::SetPlanStepPhase { step_id: id, phase },
                 M::UpdatePlanStepStatus { .. } => M::UpdatePlanStepStatus {
@@ -207,9 +213,8 @@ pub fn inverse(action: &ActionRow) -> Result<Vec<OutlineMutation>> {
             _ => return Err(wrong()),
         },
 
-        other => bail!("action {} has no inverse ({other:?})", action.id),
-    };
-    Ok(vec![inverse])
+        other => bail!("it has no inverse ({other:?})"),
+    })
 }
 
 /// Undo a change to a node's capabilities: disable what it enabled, restore
