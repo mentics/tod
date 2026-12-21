@@ -29,7 +29,7 @@ Facts that held before and still shape the code:
   evaluations), then `lifecycle::advance` when clear. Check now calls the same
   two functions (`tod_core::lifecycle::check_now`). No view has a gate button
   or a `LifecycleController::check_gate`: `LifecycleController` only reloads
-  the criteria last recorded, and `crates/tod-ui/src/conversation/` is gone.
+  the criteria last recorded, and `crates/deprecated/tod-ui/src/conversation/` is gone.
 - **Supervised nodes take requests.** `node_requests` kinds are `run`,
   `fresh_session`, `check_now`, `keep_going`, `pause`, `stop_now` and
   `fresh_budget`, fixed by a SQL `CHECK`.
