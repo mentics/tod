@@ -9,17 +9,26 @@
 use super::{jobs, secrets};
 use crate::{
     live::{FleetAccess, refuse_write},
-    shell::settings::setting_row,
+    shell::settings::{keyed_card, setting_row},
     theme,
 };
 use std::{path::{Path, PathBuf}, sync::Arc};
 use zgx::{
-    compose::{View, button, column, prelude::*, row, switch, text, text_input},
+    compose::{View, button, column, component, prelude::*, row, switch, switch_keeping_focus, switch_or_none, text, text_input},
     input::{EventContext, EventPhase, InputEvent, Key},
     reactive::Signal,
     theme::tok,
 };
 use zgx_desktop::{TaskSpawner, WindowContext};
+
+/// What a row offers under its Set or Not set.
+#[derive(Clone, PartialEq)]
+enum Controls {
+    Editing,
+    Confirming,
+    Busy,
+    Offered,
+}
 
 /// One entry that can hold a secret.
 #[derive(Clone, PartialEq, Debug)]
@@ -138,79 +147,136 @@ impl DynSecrets {
         );
     }
 
-    /// The rows, one for each entry, over a note when there are none.
+    /// The rows, one for each entry, over a note when there are none. A row
+    /// changes only its own part, so a token being typed stays.
     pub fn view(&self, none: &'static str) -> View {
-        let me = self.clone();
-        let (rows, error, notes, busy, editing, confirming) =
-            (self.rows.clone(), self.error.clone(), self.notes.clone(), self.busy.clone(), self.editing.clone(), self.confirming.clone());
         let id = self.id;
-        switch(
-            move || (rows.get(), error.get(), notes.get(), busy.get(), editing.get(), confirming.get()),
-            move |(rows, error, notes, busy, editing, confirming), _| {
-                let mut out = column().w_full().gap(6.);
-                if !error.is_empty() {
-                    out = out.child(text(error).id(format!("{id}-error")).w_full().text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::DANGER));
-                }
-                let Some(rows) = rows else {
-                    return out.child(text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY)).into();
-                };
-                if rows.is_empty() {
-                    return out.child(text(none).id(format!("{id}-none")).w_full().text_wrap(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY)).into();
-                }
-                let views = rows
-                    .iter()
-                    .map(|entry| {
-                        let key = entry.key.clone();
-                        let mut stack = column().gap(6.).items_end().child(
-                            text(if entry.set { "Set" } else { "Not set" })
-                                .id(format!("{id}-{key}-status"))
-                                .text_size(theme::TEXT_SM)
-                                .text_color(if entry.set { tok::TEXT_SECONDARY } else { tok::TEXT_TERTIARY }),
-                        );
-                        if editing.as_deref() == Some(key.as_str()) {
-                            stack = stack.child(me.editor(entry));
-                        } else if confirming.as_deref() == Some(key.as_str()) {
-                            let (yes, no, entry) = (me.clone(), me.clone(), entry.clone());
-                            stack = stack
-                                .child(text(format!("Remove the token of {}? It can’t be undone.", entry.label)).id(format!("{id}-{key}-ask")).text_size(theme::TEXT_SM))
-                                .child(
-                                    row()
-                                        .gap(8.)
-                                        .child(action(format!("{id}-{key}-remove-yes"), "Remove", move || {
-                                            yes.confirming.set(None);
-                                            yes.run(entry.key.clone(), entry.label.clone(), "removed", None);
-                                        }))
-                                        .child(action(format!("{id}-{key}-remove-no"), "Keep it", move || { no.confirming.set(None); })),
-                                );
-                        } else if !busy {
-                            let (set, remove, entry) = (me.clone(), me.clone(), entry.clone());
-                            let mut buttons = row().gap(8.).child(action(format!("{id}-{key}-set"), if entry.set { "Replace" } else { "Add" }, {
-                                let key = entry.key.clone();
-                                move || {
-                                    set.typed.set(String::new());
-                                    set.confirming.set(None);
-                                    set.error.set(String::new());
-                                    set.editing.set(Some(key.clone()));
-                                }
-                            }));
-                            if entry.set {
-                                let key = entry.key.clone();
-                                buttons = buttons.child(action(format!("{id}-{key}-remove"), "Remove", move || {
-                                    remove.editing.set(None);
-                                    remove.confirming.set(Some(key.clone()));
-                                }));
-                            }
-                            stack = stack.child(buttons);
-                        }
-                        if let Some(note) = notes.get(&key) {
-                            stack = stack.child(text(note.clone()).id(format!("{id}-{key}-note")).max_w(320.).text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY));
-                        }
-                        setting_row(&entry.label, &entry.hint, stack.into())
-                    })
-                    .collect::<Vec<_>>();
-                out.child(crate::shell::settings::card(views)).into()
+        let (rows, loaded, me) = (self.rows.clone(), self.rows.clone(), self.clone());
+        let error = self.error.clone();
+        let error = switch_or_none(
+            move || error.get(),
+            move |error, _| {
+                (!error.is_empty())
+                    .then(|| text(error).id(format!("{id}-error")).w_full().text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::DANGER))
             },
-        )
+        );
+        let list = switch(
+            move || loaded.with(|rows| rows.as_ref().map(Vec::is_empty)),
+            move |empty, cx| match empty {
+                None => text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY),
+                Some(true) => text(none).id(format!("{id}-none")).w_full().text_wrap(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY),
+                Some(false) => {
+                    let (rows, me) = (rows.clone(), me.clone());
+                    keyed_card(
+                        &cx.runtime(),
+                        move || {
+                            // Keyed by the entry and, should a file name one twice, which time.
+                            let mut seen = std::collections::BTreeMap::new();
+                            let entries = rows.get().unwrap_or_default();
+                            entries
+                                .into_iter()
+                                .map(|entry| {
+                                    let n = seen.entry(entry.key.clone()).or_insert(0);
+                                    *n += 1;
+                                    ((entry.key.clone(), *n), entry)
+                                })
+                                .collect()
+                        },
+                        move |_, entry| me.row(entry),
+                    )
+                }
+            },
+        );
+        column().w_full().gap(6.).child(error).child(list).into()
+    }
+
+    /// [`Self::view`], reading the entries again each time `doc` (the list they
+    /// follow) changes.
+    pub fn view_following<T: Clone + PartialEq + 'static>(&self, none: &'static str, doc: Signal<T>) -> View {
+        let (me, view) = (self.clone(), self.view(none));
+        component(move |cx| {
+            let runtime = cx.runtime();
+            let again = runtime.clone();
+            cx.retain(runtime.effect(move || {
+                doc.with(|_| ());
+                again.untracked(|| me.refresh());
+            }));
+            view
+        })
+    }
+
+    fn row(&self, entry: Entry) -> View {
+        let (id, key) = (self.id, entry.key.clone());
+        let (editing, confirming, busy) = (self.editing.clone(), self.confirming.clone(), self.busy.clone());
+        let (me, shown, mine) = (self.clone(), entry.clone(), key.clone());
+        let controls = switch_keeping_focus(
+            move || {
+                if editing.with(|editing| editing.as_deref() == Some(mine.as_str())) {
+                    Controls::Editing
+                } else if confirming.with(|confirming| confirming.as_deref() == Some(mine.as_str())) {
+                    Controls::Confirming
+                } else if busy.get() {
+                    Controls::Busy
+                } else {
+                    Controls::Offered
+                }
+            },
+            move |controls, _| {
+                let (entry, key) = (shown.clone(), shown.key.clone());
+                match controls {
+                    Controls::Editing => me.editor(&entry),
+                    Controls::Confirming => {
+                        let (yes, no) = (me.clone(), me.clone());
+                        column()
+                            .gap(6.)
+                            .items_end()
+                            .child(text(format!("Remove the token of {}? It can’t be undone.", entry.label)).id(format!("{id}-{key}-ask")).text_size(theme::TEXT_SM))
+                            .child(
+                                row()
+                                    .gap(8.)
+                                    .child(action(format!("{id}-{key}-remove-yes"), "Remove", move || {
+                                        yes.confirming.set(None);
+                                        yes.run(entry.key.clone(), entry.label.clone(), "removed", None);
+                                    }))
+                                    .child(action(format!("{id}-{key}-remove-no"), "Keep it", move || { no.confirming.set(None); })),
+                            )
+                    }
+                    Controls::Busy => column(),
+                    Controls::Offered => {
+                        let (set, remove) = (me.clone(), me.clone());
+                        let mut buttons = row().gap(8.).child(action(format!("{id}-{key}-set"), if entry.set { "Replace" } else { "Add" }, {
+                            let key = key.clone();
+                            move || {
+                                set.typed.set(String::new());
+                                set.confirming.set(None);
+                                set.error.set(String::new());
+                                set.editing.set(Some(key.clone()));
+                            }
+                        }));
+                        if entry.set {
+                            let again = key.clone();
+                            buttons = buttons.child(action(format!("{id}-{key}-remove"), "Remove", move || {
+                                remove.editing.set(None);
+                                remove.confirming.set(Some(again.clone()));
+                            }));
+                        }
+                        buttons
+                    }
+                }
+            },
+        );
+        let (notes, noted, of) = (self.notes.clone(), key.clone(), key.clone());
+        let note = switch_or_none(
+            move || notes.with(|notes| notes.get(&noted).cloned()),
+            move |note, _| {
+                note.map(|note| text(note).id(format!("{id}-{of}-note")).max_w(320.).text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
+            },
+        );
+        let status = text(if entry.set { "Set" } else { "Not set" })
+            .id(format!("{id}-{key}-status"))
+            .text_size(theme::TEXT_SM)
+            .text_color(if entry.set { tok::TEXT_SECONDARY } else { tok::TEXT_TERTIARY });
+        setting_row(&entry.label, &entry.hint, column().gap(6.).items_end().child(status).child(controls).child(note).into())
     }
 
     fn editor(&self, entry: &Entry) -> View {

@@ -10,7 +10,7 @@
 use super::jobs;
 use crate::live::FleetAccess;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -157,6 +157,8 @@ pub struct Model<S: Doc> {
     /// Why each item's last edit was refused (or could not be saved), by item id.
     pub errors: Signal<BTreeMap<&'static str, String>>,
     loading: Signal<bool>,
+    /// The advanced sections that are unfolded, by their first item's id.
+    pub unfolded: Signal<BTreeSet<&'static str>>,
     /// Where each keyboard-driven control's cursor was (a control is drawn
     /// again when its value changes), by item id.
     cursors: Arc<Mutex<BTreeMap<&'static str, usize>>>,
@@ -174,6 +176,7 @@ impl<S: Doc> Clone for Model<S> {
             load_error: self.load_error.clone(),
             errors: self.errors.clone(),
             loading: self.loading.clone(),
+            unfolded: self.unfolded.clone(),
             cursors: self.cursors.clone(),
             saving: self.saving.clone(),
         }
@@ -190,6 +193,7 @@ impl<S: Doc> Model<S> {
             load_error: cx.ui.signal(String::new()),
             errors: cx.ui.signal(BTreeMap::new()),
             loading: cx.ui.signal(false),
+            unfolded: cx.ui.signal(BTreeSet::new()),
             cursors: Arc::default(),
             saving: Arc::new(Mutex::new(())),
         }

@@ -6,7 +6,7 @@
 //! runs git, Docker or the network runs off the UI thread.
 
 use super::jobs;
-use crate::{live::FleetAccess, shell::settings::{card, setting_row, toggle}, theme};
+use crate::{live::FleetAccess, shell::settings::{card, keyed_card, setting_row, toggle}, theme};
 use tod_agent::devcontainer;
 use tod_store::{
     TodPaths, TodSettings,
@@ -18,7 +18,7 @@ use tod_store::{
     },
 };
 use zgx::{
-    compose::{View, button, column, prelude::*, row, switch, text, text_input},
+    compose::{View, button, column, component, prelude::*, row, switch, switch_keeping_focus, switch_or_none, text, text_input},
     reactive::Signal,
     theme::tok,
 };
@@ -42,6 +42,31 @@ enum Mode {
     List,
     Edit,
     Confirm(Change, PlaceImpact),
+}
+
+/// A row of the form.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Field {
+    Name,
+    RunsIn,
+    Repository,
+    Container,
+    OnHost,
+    Treehouse,
+    From,
+    Fork,
+    Image,
+    Clone,
+    Worktree,
+}
+
+/// What the list of locations shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Saved {
+    /// Not read yet; whether the read failed.
+    NotRead(bool),
+    None,
+    Some,
 }
 
 /// A location and how many tasks picked it.
@@ -338,9 +363,10 @@ impl Locations {
     pub fn view(&self) -> View {
         let me = self.clone();
         let watch = self.clone();
+        // Only the mode: each view follows its own data in place.
         switch(
-            move || (watch.mode.get(), watch.places.get().is_some()),
-            move |(mode, _), _| match mode {
+            move || watch.mode.get(),
+            move |mode, _| match mode {
                 Mode::List => me.list_view(),
                 Mode::Edit => me.edit_view(),
                 Mode::Confirm(change, impact) => me.confirm_view(change, impact),
@@ -382,27 +408,42 @@ impl Locations {
         let failed = self.error.clone();
         let retry = self.clone();
         out.child(switch(
-            move || (listed.get(), failed.with(|e| !e.is_empty())),
-            move |(places, failed), _| {
-                let Some(places) = places else {
-                    // Never "Loading…" for good: a failed read says so (above) and can be tried again.
-                    if failed {
-                        let again = retry.clone();
-                        return small_button("locations-retry", "Try again", move || {
-                            again.error.set(String::new());
-                            again.reload();
-                        });
-                    }
-                    return text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY).into();
-                };
-                if places.is_empty() {
-                    return text("No locations yet. A task picks one to say where its files are made.")
-                        .id("locations-empty")
-                        .text_size(theme::TEXT_SM)
-                        .text_color(tok::TEXT_TERTIARY)
-                        .into();
+            move || match listed.with(|places| places.as_ref().map(Vec::is_empty)) {
+                None => Saved::NotRead(failed.with(|e| !e.is_empty())),
+                Some(true) => Saved::None,
+                Some(false) => Saved::Some,
+            },
+            move |state, cx| match state {
+                // Never "Loading…" for good: a failed read says so (above) and can be tried again.
+                Saved::NotRead(true) => {
+                    let again = retry.clone();
+                    small_button("locations-retry", "Try again", move || {
+                        again.error.set(String::new());
+                        again.reload();
+                    })
                 }
-                card(places.iter().enumerate().map(|(index, (place, used))| me.list_row(index, place, *used)).collect()).into()
+                Saved::NotRead(false) => text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY),
+                Saved::None => text("No locations yet. A task picks one to say where its files are made.")
+                    .id("locations-empty")
+                    .text_size(theme::TEXT_SM)
+                    .text_color(tok::TEXT_TERTIARY),
+                Saved::Some => {
+                    let (places, rows) = (me.places.clone(), me.clone());
+                    keyed_card(
+                        &cx.runtime(),
+                        move || {
+                            places.with(|places| {
+                                places
+                                    .iter()
+                                    .flatten()
+                                    .enumerate()
+                                    .map(|(index, (place, used))| (place.id.clone(), (index, place.clone(), *used)))
+                                    .collect()
+                            })
+                        },
+                        move |_, (index, place, used)| rows.list_row(index, &place, used),
+                    )
+                }
             },
         ))
         .into()
@@ -433,28 +474,41 @@ impl Locations {
         )
     }
 
+    /// The form, built once: rows come and go with the choices above them, and
+    /// the fields that stay keep their focus and text.
     fn edit_view(&self) -> View {
-        let me = self.clone();
-        let watch = self.clone();
         let title = if self.editing.with_untracked(Option::is_some) { "Edit location" } else { "New location" };
         let (save, cancel) = (self.clone(), self.clone());
+        let me = self.clone();
+        let form = component(move |cx| {
+            let (runs_in, fork, rows) = (me.runs_in.clone(), me.fork.clone(), me.clone());
+            keyed_card(
+                &cx.runtime(),
+                move || {
+                    let runs_in = runs_in.get();
+                    let mut out = vec![(Field::Name, false), (Field::RunsIn, false), (Field::Repository, runs_in == RunsIn::Sandbox)];
+                    let more: &[Field] = match runs_in {
+                        RunsIn::Machine => &[Field::Worktree],
+                        RunsIn::Container => &[Field::Container, Field::OnHost, Field::Treehouse, Field::Worktree],
+                        RunsIn::Sandbox if fork.get() => &[Field::From, Field::Fork, Field::Clone],
+                        RunsIn::Sandbox => &[Field::From, Field::Image, Field::Clone],
+                    };
+                    out.extend(more.iter().map(|field| (*field, false)));
+                    out
+                },
+                move |row, sandbox| rows.form_row(row, sandbox),
+            )
+        });
+        let (watch, choices) = (self.runs_in.clone(), self.clone());
+        let choices = switch_or_none(
+            move || watch.get() != RunsIn::Machine,
+            move |elsewhere, _| elsewhere.then(|| choices.choices_view()),
+        );
         column()
             .w_full()
             .gap(8.)
             .child(crate::shell::settings::section(title))
-            .child(switch(
-                move || {
-                    (
-                        watch.runs_in.get(),
-                        watch.fork.get(),
-                        watch.repo_on_host.get(),
-                        watch.use_worktree.get(),
-                        watch.choices.get(),
-                        watch.choices_error.get(),
-                    )
-                },
-                move |(runs_in, fork, on_host, worktree, choices, choices_error), _| me.form(runs_in, fork, on_host, worktree, choices, choices_error),
-            ))
+            .child(column().w_full().gap(8.).child(form).child(choices))
             .child(self.message())
             .child(
                 row()
@@ -468,71 +522,57 @@ impl Locations {
             .into()
     }
 
-    fn form(&self, runs_in: RunsIn, fork: bool, on_host: bool, worktree: bool, choices: Vec<(String, String)>, choices_error: String) -> View {
-        let mut rows = vec![
-            setting_row("Name", "What a task’s location picker shows.", field("location-name", "Name", &self.name, "Main repository")),
-            setting_row("Runs in", "Where the files are and work runs.", self.runs_in_choice(runs_in)),
-            setting_row(
+    fn form_row(&self, which: Field, sandbox: bool) -> View {
+        match which {
+            Field::Name => setting_row("Name", "What a task’s location picker shows.", field("location-name", "Name", &self.name, "Main repository")),
+            Field::RunsIn => {
+                let (watch, me) = (self.runs_in.clone(), self.clone());
+                let choice = switch_keeping_focus(move || watch.get(), move |runs_in, _| me.runs_in_choice(runs_in));
+                setting_row("Runs in", "Where the files are and work runs.", choice)
+            }
+            Field::Repository => setting_row(
                 "Repository",
-                if runs_in == RunsIn::Sandbox { "A directory in the sandbox, or empty when a GitHub address is given below." } else { "The workspace directory." },
+                if sandbox { "A directory in the sandbox, or empty when a GitHub address is given below." } else { "The workspace directory." },
                 field("location-repo", "Repository", &self.repo, "~/dev/project"),
             ),
-        ];
-        match runs_in {
-            RunsIn::Machine => {}
-            RunsIn::Container => {
-                rows.push(setting_row("Container", "A running dev container. tod never starts one.", field("location-container", "Container", &self.container, "Choose or type a name")));
-                rows.push(setting_row(
-                    "Repository is on this computer",
-                    "Mounted into the container; git runs here.",
-                    flag("location-on-host", on_host, {
-                        let me = self.clone();
-                        move |on| {
-                            me.repo_on_host.set(on);
-                        }
-                    }),
-                ));
-                rows.push(setting_row(
-                    "Treehouse in the container",
-                    "An absolute path in the container. Empty finds it on the container’s PATH.",
-                    field("location-treehouse", "Treehouse", &self.treehouse, "The one on the container’s PATH"),
-                ));
+            Field::Container => setting_row("Container", "A running dev container. tod never starts one.", field("location-container", "Container", &self.container, "Choose or type a name")),
+            Field::OnHost => setting_row("Repository is on this computer", "Mounted into the container; git runs here.", self.switched("location-on-host", &self.repo_on_host)),
+            Field::Treehouse => setting_row(
+                "Treehouse in the container",
+                "An absolute path in the container. Empty finds it on the container’s PATH.",
+                field("location-treehouse", "Treehouse", &self.treehouse, "The one on the container’s PATH"),
+            ),
+            Field::From => {
+                let (watch, me) = (self.fork.clone(), self.clone());
+                let choice = switch_keeping_focus(move || watch.get(), move |fork, _| me.from_choice(fork));
+                setting_row("Starts from", "What each task’s sandbox is made from.", choice)
             }
-            RunsIn::Sandbox => {
-                rows.push(setting_row("Starts from", "What each task’s sandbox is made from.", self.from_choice(fork)));
-                if fork {
-                    rows.push(setting_row(
-                        "Sandbox to fork",
-                        "`golden` forks the repository’s golden sandbox.",
-                        field("location-fork", "Sandbox to fork", &self.fork_name, "golden"),
-                    ));
-                } else {
-                    rows.push(setting_row("Image", "Empty uses the default image (Cloud sandboxes).", field("location-image", "Image", &self.image, "Default image")));
-                }
-                rows.push(setting_row(
-                    "Repository address",
-                    "The GitHub HTTPS address tod clones, or whose golden is forked.",
-                    field("location-clone", "Repository address", &self.clone_url, "https://github.com/owner/repo"),
-                ));
-            }
+            Field::Fork => setting_row(
+                "Sandbox to fork",
+                "`golden` forks the repository’s golden sandbox.",
+                field("location-fork", "Sandbox to fork", &self.fork_name, "golden"),
+            ),
+            Field::Image => setting_row("Image", "Empty uses the default image (Cloud sandboxes).", field("location-image", "Image", &self.image, "Default image")),
+            Field::Clone => setting_row(
+                "Repository address",
+                "The GitHub HTTPS address tod clones, or whose golden is forked.",
+                field("location-clone", "Repository address", &self.clone_url, "https://github.com/owner/repo"),
+            ),
+            Field::Worktree => setting_row("A worktree for each task", "Each task works in a worktree of its own.", self.switched("location-worktree", &self.use_worktree)),
         }
-        if runs_in != RunsIn::Sandbox {
-            rows.push(setting_row(
-                "A worktree for each task",
-                "Each task works in a worktree of its own.",
-                flag("location-worktree", worktree, {
-                    let me = self.clone();
-                    move |on| {
-                        me.use_worktree.set(on);
-                    }
-                }),
-            ));
-        }
-        let mut out = column().w_full().gap(8.).child(card(rows));
-        if runs_in != RunsIn::Machine {
-            out = out.child(self.choices_view(runs_in, choices, choices_error));
-        }
-        out.into()
+    }
+
+    fn switched(&self, id: &'static str, value: &Signal<bool>) -> View {
+        let (watch, set) = (value.clone(), value.clone());
+        switch_keeping_focus(
+            move || watch.get(),
+            move |on, _| {
+                let set = set.clone();
+                flag(id, on, move |on| {
+                    set.set(on);
+                })
+            },
+        )
     }
 
     fn runs_in_choice(&self, current: RunsIn) -> View {
@@ -566,49 +606,68 @@ impl Locations {
     }
 
     /// The running containers or the workspace's sandboxes, to pick one by a click.
-    fn choices_view(&self, runs_in: RunsIn, choices: Vec<(String, String)>, error: String) -> View {
-        let what = if runs_in == RunsIn::Sandbox { "sandboxes" } else { "running containers" };
-        let mut list = column().gap(4.).child(
-            row()
-                .gap(8.)
-                .items_center()
-                .child(text(format!("Your {what}")).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
-                .child({
-                    let me = self.clone();
-                    small_button("location-refresh", "Refresh", move || me.refresh_choices())
-                }),
+    fn choices_view(&self) -> View {
+        let (watch, me) = (self.runs_in.clone(), self.clone());
+        let heading = switch(
+            move || watch.get() == RunsIn::Sandbox,
+            |sandbox, _| {
+                let what = if sandbox { "sandboxes" } else { "running containers" };
+                text(format!("Your {what}")).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY)
+            },
         );
-        if !error.is_empty() {
-            list = list.child(text(error).id("locations-choices-error").selectable(true).text_wrap(true).text_size(theme::TEXT_SM).text_color(tok::DANGER));
-        }
-        let mut chips = row().flex_wrap().gap(6.);
-        for (index, (name, detail)) in choices.into_iter().enumerate() {
-            let me = self.clone();
-            let picked = name.clone();
-            chips = chips.child(
-                button()
-                    .id(format!("location-choice-{index}"))
-                    .accessible_label(format!("{name}, {detail}"))
-                    .h(theme::CONTROL_HEIGHT_SM + 4.)
-                    .px(10.)
-                    .rounded(theme::RADIUS_MD)
-                    .items_center()
-                    .gap(6.)
-                    .bg(tok::BUTTON_BG)
-                    .hover(|style| style.bg(tok::BUTTON_HOVER))
-                    .child(text(name).text_size(theme::TEXT_SM))
-                    .child(text(detail).text_size(theme::TEXT_XS).text_color(tok::TEXT_TERTIARY))
-                    .on_click(move || {
-                        if runs_in == RunsIn::Sandbox {
-                            me.fork.set(true);
-                            me.fork_name.set(picked.clone());
-                        } else {
-                            me.container.set(picked.clone());
-                        }
-                    }),
-            );
-        }
-        list.child(chips).into()
+        let refresh = small_button("location-refresh", "Refresh", move || me.refresh_choices());
+        let failed = self.choices_error.clone();
+        let error = switch_or_none(
+            move || failed.get(),
+            |error, _| {
+                (!error.is_empty())
+                    .then(|| text(error).id("locations-choices-error").selectable(true).text_wrap(true).text_size(theme::TEXT_SM).text_color(tok::DANGER))
+            },
+        );
+        let me = self.clone();
+        let chips = component(move |cx| {
+            let choices = me.choices.clone();
+            crate::list::rows(
+                &cx.runtime(),
+                move || choices.get().into_iter().enumerate().map(|(index, (name, detail))| (name, (index, detail))).collect(),
+                move |name: String, (index, detail)| me.choice(index, name, detail),
+            )
+            .flex_row()
+            .flex_wrap()
+            .gap(6.)
+        });
+        column()
+            .gap(4.)
+            .child(row().gap(8.).items_center().child(heading).child(refresh))
+            .child(error)
+            .child(chips)
+            .into()
+    }
+
+    fn choice(&self, index: usize, name: String, detail: String) -> View {
+        let me = self.clone();
+        let picked = name.clone();
+        button()
+            .id(format!("location-choice-{index}"))
+            .accessible_label(format!("{name}, {detail}"))
+            .h(theme::CONTROL_HEIGHT_SM + 4.)
+            .px(10.)
+            .rounded(theme::RADIUS_MD)
+            .items_center()
+            .gap(6.)
+            .bg(tok::BUTTON_BG)
+            .hover(|style| style.bg(tok::BUTTON_HOVER))
+            .child(text(name).text_size(theme::TEXT_SM))
+            .child(text(detail).text_size(theme::TEXT_XS).text_color(tok::TEXT_TERTIARY))
+            .on_click(move || {
+                if me.runs_in.get() == RunsIn::Sandbox {
+                    me.fork.set(true);
+                    me.fork_name.set(picked.clone());
+                } else {
+                    me.container.set(picked.clone());
+                }
+            })
+            .into()
     }
 
     /// What the change touches, before it is made (the old Locations dialog's
