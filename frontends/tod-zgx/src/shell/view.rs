@@ -3,6 +3,7 @@
 //! once and positioned by their slot's rectangle, so a panel keeps its state when
 //! the arrangement changes.
 
+use crate::collection::shepherd::InView;
 use super::{
     layout::{Anchor, Axis, Dir, Follow, History, Layout, PUSH_STEP, Panel, SlotId},
     views::Views,
@@ -69,6 +70,54 @@ pub struct NoticesHook {
     pub unread: Rc<dyn Fn() -> usize>,
     pub lines: Rc<dyn Fn() -> (Vec<NoticeLine>, String)>,
     pub read: Rc<dyn Fn(Option<&str>)>,
+}
+
+/// A viewport as tall as `content`, until what holds it is full: then it
+/// scrolls. (A scroll view takes no height from its content by itself.)
+fn fitted(height: Signal<f32>, offset: Signal<f32>, content: View) -> View {
+    let read = height.clone();
+    let content = content.on_mount(move |node| {
+        let measured = node.clone();
+        node.on_layout(move || {
+            if let Some(scene) = measured.scene() {
+                let tall = scene.borrow().bounds(measured.node()).height;
+                height.set(tall);
+            }
+        });
+    });
+    crate::list::scrolled(offset)
+        .focusable(false)
+        .min_h(0.)
+        .flex_shrink(1.)
+        .reactive_style(move || Styles::new().h(read.get()))
+        .child(content)
+}
+
+/// One row of the Notifications popup.
+#[derive(Clone, PartialEq)]
+enum NoticeRow {
+    Problem(String),
+    Empty,
+    /// The notice and its place in the list, which names its element.
+    Notice(usize, NoticeLine),
+}
+
+/// The popup's rows, each notice keyed by its own key.
+fn notice_rows((lines, problem): (Vec<NoticeLine>, String)) -> Vec<(String, NoticeRow)> {
+    let mut out = Vec::new();
+    if !problem.is_empty() {
+        out.push(("problem".to_string(), NoticeRow::Problem(problem)));
+    }
+    if lines.is_empty() {
+        out.push(("empty".to_string(), NoticeRow::Empty));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (i, line) in lines.into_iter().enumerate() {
+        if seen.insert(line.key.clone()) {
+            out.push((format!("notice:{}", line.key), NoticeRow::Notice(i, line)));
+        }
+    }
+    out
 }
 
 pub use super::layout::DataStep;
@@ -1166,7 +1215,6 @@ impl Shell {
     fn conflict_dialog(&self) -> View {
         let t = theme::theme();
         let Some(prompt) = self.undo_conflict.borrow().clone() else { return div() };
-        let index = self.state.with_untracked(|s| s.menu_index);
         let verb = if prompt.back { "undo" } else { "redo" };
         let c = &prompt.conflict;
         let mut list = column()
@@ -1201,14 +1249,11 @@ impl Shell {
         let labels: Vec<String> = c.choices.iter().map(|r| resolution_label(*r, prompt.back, c.kind)).chain(std::iter::once("Cancel".to_string())).collect();
         for (i, label) in labels.into_iter().enumerate() {
             let shell = self.clone();
-            let mut item = menu_item(format!("{}  {}", label, i + 1))
+            let item = menu_item(format!("{}  {}", label, i + 1))
                 .id(format!("undo-conflict-choice-{i}"))
                 .accessible_label(label)
                 .on_click(move || shell.conflict_choice(i));
-            if i == index {
-                item = item.bg(rgba(t.hover));
-            }
-            list = list.child(item);
+            list = list.child(self.highlighted(item, i, t.hover));
         }
         column()
             .absolute()
@@ -1907,7 +1952,6 @@ impl Shell {
         let slot = self.guard.borrow().as_ref().and_then(|guard| guard.queue.first().copied());
         let layout = self.layout();
         let panel = slot.and_then(|slot| layout.panel_name(slot)).unwrap_or_else(|| "this panel".into());
-        let index = self.state.with_untracked(|s| s.menu_index);
         let error = self.name_error.clone();
         let mut list = column()
             .id("unsaved-dialog")
@@ -1945,11 +1989,8 @@ impl Shell {
             }));
         for (i, (label, id)) in [("Save", "unsaved-save"), ("Discard", "unsaved-discard"), ("Cancel", "unsaved-cancel")].into_iter().enumerate() {
             let shell = shell.clone();
-            let mut item = menu_item(label).id(id).accessible_label(label).on_click(move || shell.unsaved_choice(i));
-            if i == index {
-                item = item.bg(rgba(t.hover));
-            }
-            list = list.child(item);
+            let item = menu_item(label).id(id).accessible_label(label).on_click(move || shell.unsaved_choice(i));
+            list = list.child(self.highlighted(item, i, t.hover));
         }
         column()
             .absolute()
@@ -2980,9 +3021,19 @@ impl Shell {
     fn menus(&self) -> View {
         let shell = self.clone();
         let state = self.state.clone();
-        switch_or_none(move || state.with(|s| (s.menu, s.appearance.theme, s.menu_index)), move |(menu, _, _), _| {
+        // Built again for another menu (or another panel's unsaved question),
+        // not as the highlight moves: its rows follow that in place.
+        let asked = self.clone();
+        let select = move || {
+            let unsaved = asked.guard.borrow().as_ref().and_then(|guard| guard.queue.first().copied());
+            state.with(|s| (s.menu, s.appearance.theme, unsaved))
+        };
+        let state = self.state.clone();
+        switch_or_none(select, move |(menu, _, _), cx| {
             let menu = menu?;
             let t = theme::theme();
+            let runtime = cx.runtime();
+            let in_view = InView::default();
             let mut list = column().gap(2.).p(6.).w(240.);
             match menu {
                 Menu::Views | Menu::Layout | Menu::SetPanel | Menu::Resize | Menu::Source(_) | Menu::OpenCollection => {
@@ -3004,27 +3055,50 @@ impl Shell {
                         _ => "Set panel".to_string(),
                     };
                     list = list.child(menu_heading(&heading));
-                    let index = shell.state.with_untracked(|s| s.menu_index);
-                    for (i, entry) in shell.entries(menu).into_iter().enumerate() {
-                        if entry.divided {
-                            list = list.child(div().w_full().h(1.).my(4.).bg(rgba(t.border)));
-                        }
-                        let run = entry.run.clone();
-                        let shell = shell.clone();
-                        let mut item = menu_item(entry.label)
-                            .id(entry.id)
-                            .on_click(move || run(&shell));
-                        if matches!(menu, Menu::Views | Menu::Source(_) | Menu::OpenCollection) {
-                            item = item.pl(24.);
-                            if entry.checked {
-                                item = item.child(icon("check", 14.).absolute().left(6.));
-                            }
-                        }
-                        if i == index {
-                            item = item.bg(rgba(t.hover));
-                        }
-                        list = list.child(item);
-                    }
+                    let (read, seen) = (shell.clone(), state.clone());
+                    let (draw, shown) = (shell.clone(), in_view.clone());
+                    list = list.child(
+                        crate::list::rows(
+                            &runtime,
+                            move || {
+                                seen.with(|_| ());
+                                read.entries(menu)
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, e)| (e.id, (i, e.label, e.checked, e.divided)))
+                                    .collect()
+                            },
+                            move |id: String, (i, label, checked, divided)| {
+                                let (shell, shown, run) = (draw.clone(), shown.clone(), id.clone());
+                                let mounted = id.clone();
+                                let mut item = menu_item(label)
+                                    .id(id)
+                                    .on_mount(move |node| shown.mounted(&mounted, node))
+                                    .on_click(move || {
+                                        if let Some(entry) = shell.entries(menu).into_iter().find(|e| e.id == run) {
+                                            (entry.run)(&shell);
+                                        }
+                                    });
+                                if matches!(menu, Menu::Views | Menu::Source(_) | Menu::OpenCollection) {
+                                    item = item.pl(24.);
+                                    if checked {
+                                        item = item.child(icon("check", 14.).absolute().left(6.));
+                                    }
+                                }
+                                let item = draw.highlighted(item, i, theme::theme().hover);
+                                if !divided {
+                                    return item;
+                                }
+                                column()
+                                    .w_full()
+                                    .child(div().w_full().h(1.).my(4.).bg(rgba(theme::theme().border)))
+                                    .child(item)
+                            },
+                        )
+                        .flex_col()
+                        .w_full()
+                        .gap(2.),
+                    );
                 }
                 Menu::NameView(rename) => {
                     let name = shell.name_text.clone();
@@ -3079,94 +3153,92 @@ impl Shell {
                                     .tooltip(Tooltip::from("Close").delay(shell.hover_delay())),
                             ),
                     );
-                    let shell_rows = shell.clone();
-                    list = list.child(switch(move || (hook_all.lines)(), move |(lines, problem), _| {
-                        let t = theme::theme();
-                        let mut out = column().w_full().gap(2.);
-                        if !problem.is_empty() {
-                            out = out.child(text(problem).id("notices-problem").selectable(true).text_size(theme::TEXT_SM).text_color(rgba(t.danger)).px(8.));
-                        }
-                        if lines.is_empty() {
-                            return out.child(text("Nothing has been told yet.").id("notices-empty").text_size(theme::TEXT_SM).text_color(rgba(t.text_tertiary)).px(8.));
-                        }
-                        for (i, line) in lines.into_iter().enumerate() {
-                            let (open, hook) = (shell_rows.clone(), hook.clone());
-                            let (key, node) = (line.key.clone(), line.node.clone());
-                            let color = if line.settled { t.text_tertiary } else { t.text_primary };
-                            let mut entry = button()
-                                .id(format!("notice-{i}"))
-                                .accessible_label(format!("{}. {}{}", line.subject, line.wanted, if line.unread { " (unread)" } else { "" }))
-                                .w_full()
-                                .min_h(theme::CONTROL_HEIGHT_SM + 8.)
-                                .px(8.)
-                                .py(4.)
-                                .gap(10.)
-                                .rounded(theme::RADIUS_SM)
-                                .items_center()
-                                .bg(rgba(0))
-                                .hover(|style| style.bg(rgba(theme::theme().hover)))
-                                .child(
-                                    div()
-                                        .w(8.)
-                                        .h(8.)
-                                        .rounded(4.)
-                                        .shrink_0()
-                                        .bg(rgba(if line.unread { t.accent } else { 0 })),
-                                )
-                                .child(
-                                    column()
-                                        .grow()
-                                        .min_w(0.)
-                                        .child(text(line.subject.clone()).text_size(theme::TEXT_MD).font_weight(if line.unread { 600 } else { 400 }).text_color(rgba(color)))
-                                        .child(
-                                            text(if line.settled { format!("{}  (settled)", line.wanted) } else { line.wanted.clone() })
-                                                .text_size(theme::TEXT_SM)
-                                                .text_color(rgba(t.text_secondary)),
-                                        ),
-                                )
-                                .child(text(line.when.clone()).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary)));
-                            entry = entry.on_click(move || {
-                                (hook.read)(Some(&key));
-                                if let Some(node) = node.clone() {
-                                    open.close_menu();
-                                    open.show_task(node);
-                                }
-                            });
-                            out = out.child(entry);
-                        }
-                        out
-                    }));
+                    let (read, draw) = (hook_all.clone(), shell.clone());
+                    let rows = crate::list::rows(
+                        &runtime,
+                        move || notice_rows((read.lines)()),
+                        move |_, row| draw.notice_row(row, &hook),
+                    )
+                    .flex_col()
+                    .w_full()
+                    .gap(2.);
+                    list = list.child(fitted(cx.state(0.), cx.state(0.), rows).id("notices-rows").w_full());
                 }
                 Menu::Follow => {
-                    let (layout, index) = shell.state.with(|s| (s.views.layout().clone(), s.menu_index));
+                    let layout = shell.state.with_untracked(|s| s.views.layout().clone());
                     let slot = layout.focus();
-                    let current = layout.follow(slot);
                     list = list.child(
                         text(format!("{} follows", layout.panel_name(slot).unwrap_or_default()))
                             .text_size(theme::TEXT_XS)
                             .text_color(rgba(t.text_tertiary))
                             .px(8.),
                     );
-                    for (i, (label, follow)) in shell.follow_entries(&layout, slot).into_iter().enumerate() {
-                        let shell = shell.clone();
-                        let mark = if follow == current { "✓" } else { " " };
-                        let mut item = menu_item(format!("{mark} {}  {label}", i + 1))
-                            .id(format!("follow-{i}"))
-                            .on_click(move || shell.set_follow(slot, follow.clone()));
-                        if i == index {
-                            item = item.bg(rgba(t.selected));
-                        }
-                        list = list.child(item);
-                    }
+                    let (read, seen) = (shell.clone(), state.clone());
+                    let (draw, shown) = (shell.clone(), in_view.clone());
+                    list = list.child(
+                        crate::list::rows(
+                            &runtime,
+                            move || {
+                                let layout = seen.with(|s| s.views.layout().clone());
+                                let current = layout.follow(slot);
+                                read.follow_entries(&layout, slot)
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, (label, follow))| {
+                                        let chosen = follow == current;
+                                        (format!("follow-{i}"), (i, label, follow, chosen))
+                                    })
+                                    .collect()
+                            },
+                            move |id: String, (i, label, follow, chosen): (usize, String, Follow, bool)| {
+                                let (shell, shown, mounted) = (draw.clone(), shown.clone(), id.clone());
+                                let mark = if chosen { "✓" } else { " " };
+                                let item = menu_item(format!("{mark} {}  {label}", i + 1))
+                                    .id(id)
+                                    .on_mount(move |node| shown.mounted(&mounted, node))
+                                    .on_click(move || shell.set_follow(slot, follow.clone()));
+                                draw.highlighted(item, i, theme::theme().selected)
+                            },
+                        )
+                        .flex_col()
+                        .w_full()
+                        .gap(2.),
+                    );
                 }
             }
+            // The highlighted row stays in view as the keys move it.
+            let (follower, seen, mut last) = (shell.clone(), state.clone(), None);
+            let follow = runtime.effect(move || {
+                let index = seen.with(|s| s.menu_index);
+                if last.replace(index) == Some(index) {
+                    return;
+                }
+                let id = match menu {
+                    Menu::Follow => Some(format!("follow-{index}")),
+                    Menu::Notices => None,
+                    _ => follower.entries(menu).into_iter().nth(index).map(|e| e.id),
+                };
+                if let Some(id) = id {
+                    in_view.show(&id);
+                }
+            });
+            // A menu taller than the window scrolls. Notices scroll their own
+            // rows, under their heading.
+            let body = if menu == Menu::Notices {
+                list.min_h(0.).flex_shrink(1.)
+            } else {
+                let width = if matches!(menu, Menu::NameView(_)) { 280. } else { 240. };
+                fitted(cx.state(0.), cx.state(0.), list).w(width)
+            };
             let panel = column()
                 .absolute()
                 .rounded(theme::RADIUS_LG)
                 .border(1.)
                 .border_color(rgba(t.border_strong))
                 .bg(rgba(t.menu))
-                .child(list);
+                .max_h_percent(90.)
+                .on_mount(move |node| node.retain(follow))
+                .child(body);
             // The source menu opens under its slot's title, at the left.
             if let Menu::Source(slot) = menu
                 && let Some(rect) = shell.state.with_untracked(|s| s.views.layout().rects().get(&slot).copied())
@@ -3210,6 +3282,63 @@ impl Shell {
             }
             Some(panel.top(8.).left(if menu == Menu::Layout { 98. } else { 8. }))
         })
+    }
+
+    /// `item`, filled while the open menu's highlight is on row `index`.
+    fn highlighted(&self, item: View, index: usize, color: u32) -> View {
+        let state = self.state.clone();
+        item.reactive_style(move || {
+            if state.with(|s| s.menu_index) == index { Styles::new().bg(rgba(color)) } else { Styles::new() }
+        })
+    }
+
+    fn notice_row(&self, row_of: NoticeRow, hook: &NoticesHook) -> View {
+        let t = theme::theme();
+        let (i, line) = match row_of {
+            NoticeRow::Problem(problem) => {
+                return text(problem).id("notices-problem").selectable(true).text_size(theme::TEXT_SM).text_color(rgba(t.danger)).px(8.);
+            }
+            NoticeRow::Empty => {
+                return text("Nothing has been told yet.").id("notices-empty").text_size(theme::TEXT_SM).text_color(rgba(t.text_tertiary)).px(8.);
+            }
+            NoticeRow::Notice(i, line) => (i, line),
+        };
+        let (open, hook) = (self.clone(), hook.clone());
+        let (key, node) = (line.key.clone(), line.node.clone());
+        let color = if line.settled { t.text_tertiary } else { t.text_primary };
+        button()
+            .id(format!("notice-{i}"))
+            .accessible_label(format!("{}. {}{}", line.subject, line.wanted, if line.unread { " (unread)" } else { "" }))
+            .w_full()
+            .min_h(theme::CONTROL_HEIGHT_SM + 8.)
+            .shrink_0()
+            .px(8.)
+            .py(4.)
+            .gap(10.)
+            .rounded(theme::RADIUS_SM)
+            .items_center()
+            .bg(rgba(0))
+            .hover(|style| style.bg(rgba(theme::theme().hover)))
+            .child(div().w(8.).h(8.).rounded(4.).shrink_0().bg(rgba(if line.unread { t.accent } else { 0 })))
+            .child(
+                column()
+                    .grow()
+                    .min_w(0.)
+                    .child(text(line.subject.clone()).text_size(theme::TEXT_MD).font_weight(if line.unread { 600 } else { 400 }).text_color(rgba(color)))
+                    .child(
+                        text(if line.settled { format!("{}  (settled)", line.wanted) } else { line.wanted.clone() })
+                            .text_size(theme::TEXT_SM)
+                            .text_color(rgba(t.text_secondary)),
+                    ),
+            )
+            .child(text(line.when.clone()).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary)))
+            .on_click(move || {
+                (hook.read)(Some(&key));
+                if let Some(node) = node.clone() {
+                    open.close_menu();
+                    open.show_task(node);
+                }
+            })
     }
 
     fn error_bar(&self) -> View {
@@ -3520,3 +3649,38 @@ const ANYWHERE_KEYS: &[(&str, &str)] = &[
     ("F1", "Show keys here"),
     ("⇧F1", "Keep keys open in a slot, or close it"),
 ];
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+    use zgx::widgets::Ui;
+
+    #[test]
+    fn a_menu_is_as_tall_as_its_rows_until_the_window_is_full_then_scrolls() {
+        let mut ui = Ui::new(400., 200.);
+        let count = ui.signal(2);
+        let (height, offset) = (ui.signal(0.), ui.signal(0.));
+        let read = count.clone();
+        let runtime = ui.runtime.clone();
+        let rows = crate::list::rows(
+            &runtime,
+            move || (0..read.get()).map(|n| (n, ())).collect(),
+            |n: i32, ()| text("row").id(format!("row-{n}")).h(20.).shrink_0(),
+        )
+        .flex_col()
+        .w_full();
+        let view = ui.mount(div().w_full().h(200.).child(
+            column().absolute().top(0.).max_h_percent(90.).child(fitted(height, offset, rows).id("viewport").w(240.)),
+        ));
+        let tall = |ui: &mut Ui| {
+            ui.prepare_frame();
+            ui.prepare_frame();
+            ui.scene.borrow().bounds(view.find("viewport").unwrap()).height
+        };
+        assert_eq!(tall(&mut ui), 40.);
+        count.set(30);
+        assert_eq!(tall(&mut ui), 180.);
+        count.set(3);
+        assert_eq!(tall(&mut ui), 60.);
+    }
+}
