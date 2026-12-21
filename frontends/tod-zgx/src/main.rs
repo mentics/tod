@@ -3068,14 +3068,30 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     press(ui, Key::Enter, ordinary);
     ui.prepare_frame();
     ui.prepare_frame();
-    // None of this view's inspectors follows the panel here (they are held on
-    // items), so the item keeps showing in the floating one; closing it leaves
-    // the collection panel that selected it in focus.
-    assert_eq!(shell.layout().float().and_then(|f| f.item.clone()).as_deref(), Some(child.as_ref()), "still shown");
-    shell.close_float();
-    ui.prepare_frame();
+    assert!(view.find("float-inspector").is_none(), "going there closes the floating panel");
     let listing = shell.layout().focus();
     assert!(matches!(shell.layout().panel(listing), Some(shell::layout::Panel::Collection(_))), "the collection panel has focus");
+    // To another view: the floating panel does not come along.
+    let original = shell.state.with_untracked(|s| s.views.current_index());
+    shell.state.update(|s| {
+        let _ = s.views.create("Navigate copy", Some(original));
+    });
+    let copy = shell.state.with_untracked(|s| s.views.current_index());
+    shell.switch_view(original);
+    ui.prepare_frame();
+    shell.show_task(child.to_string());
+    ui.prepare_frame();
+    shell.open_navigate(child.to_string());
+    ui.prepare_frame();
+    press(ui, Key::ArrowDown, ordinary);
+    press(ui, Key::Enter, ordinary);
+    ui.prepare_frame();
+    ui.prepare_frame();
+    assert_eq!(shell.state.with_untracked(|s| s.views.current_index()), copy, "the second entry is the other view");
+    assert!(view.find("float-inspector").is_none(), "no floating panel in the view gone to");
+    shell.delete_view();
+    shell.switch_view(original);
+    ui.prepare_frame();
     shell.open_navigate("no-such-item".into());
     ui.prepare_frame();
     assert!(view.find("navigate-none").is_some(), "it says when no view lists the item");
