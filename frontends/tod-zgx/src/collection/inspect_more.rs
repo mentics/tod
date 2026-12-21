@@ -10,8 +10,8 @@
 //! is not rebuilt when something else loads.
 
 use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
+    cell::{Cell, RefCell},
+    collections::HashMap,
     future::Future,
     pin::Pin,
     rc::Rc,
@@ -83,14 +83,63 @@ pub(crate) trait InspectorStore {
     fn implement(&self, op: Op) -> Job<()>;
 }
 
+/// What was loaded for each item. A refresh makes an entry old, not gone: it is
+/// still shown while it is read again, so the inspector keeps its height (and
+/// with it the place it is scrolled to).
+struct Cache<T> {
+    held: RefCell<HashMap<String, (u64, T)>>,
+    /// The generation each item is being read for.
+    loading: RefCell<HashMap<String, u64>>,
+}
+
+impl<T> Default for Cache<T> {
+    fn default() -> Self {
+        Self { held: RefCell::default(), loading: RefCell::default() }
+    }
+}
+
+impl<T: Clone> Cache<T> {
+    /// The last value read for `item`, however old.
+    fn get(&self, item: &str) -> Option<T> {
+        self.held.borrow().get(item).map(|(_, value)| value.clone())
+    }
+
+    /// Whether `item` has to be read for `generation`. If so, it counts as
+    /// being read until [`Cache::loaded`].
+    fn start(&self, item: &str, generation: u64) -> bool {
+        if self.held.borrow().get(item).is_some_and(|(held, _)| *held >= generation) {
+            return false;
+        }
+        self.loading.borrow_mut().insert(item.to_string(), generation) != Some(generation)
+    }
+
+    /// The read started for `generation` ended, with a value unless it failed.
+    fn loaded(&self, item: &str, generation: u64, value: Option<T>) {
+        let mut loading = self.loading.borrow_mut();
+        if loading.get(item) == Some(&generation) {
+            loading.remove(item);
+        }
+        let Some(value) = value else { return };
+        let mut held = self.held.borrow_mut();
+        if held.get(item).is_none_or(|(held, _)| *held <= generation) {
+            held.insert(item.to_string(), (generation, value));
+        }
+    }
+
+    fn clear(&self) {
+        self.held.borrow_mut().clear();
+        self.loading.borrow_mut().clear();
+    }
+}
+
 pub(super) struct Extras {
     store: Option<Rc<dyn InspectorStore>>,
     tasks: zgx_desktop::TaskSpawner,
     pub taxonomy: Signal<Rc<Taxonomy>>,
-    details: RefCell<HashMap<String, Detail>>,
-    loading: RefCell<HashSet<String>>,
-    scopes: RefCell<HashMap<String, Scope>>,
-    scope_loading: RefCell<HashSet<String>>,
+    details: Cache<Detail>,
+    scopes: Cache<Scope>,
+    /// Counts refreshes: what was read before the last one is old.
+    generation: Cell<u64>,
     /// Whether the picker lists the obligations that are already current.
     pub show_current: Signal<bool>,
     /// Bumped when something the sections show was loaded.
@@ -116,10 +165,9 @@ impl Extras {
             store,
             tasks,
             taxonomy: runtime.signal(Rc::new(Taxonomy::default())),
-            details: RefCell::default(),
-            loading: RefCell::default(),
-            scopes: RefCell::default(),
-            scope_loading: RefCell::default(),
+            details: Cache::default(),
+            scopes: Cache::default(),
+            generation: Cell::new(0),
             show_current: runtime.signal(false),
             version: runtime.signal(0),
             editing_tags: runtime.signal(None),
@@ -141,14 +189,11 @@ impl Extras {
         self.version.update(|v| *v += 1);
     }
 
-    /// Read the taxonomy again and forget every loaded history (the data
+    /// Read the taxonomy again and mark every loaded history old (the data
     /// changed). A failure is shown.
     pub fn refresh(self: &Rc<Self>) {
         let Some(store) = self.store.clone() else { return };
-        self.details.borrow_mut().clear();
-        self.loading.borrow_mut().clear();
-        self.scopes.borrow_mut().clear();
-        self.scope_loading.borrow_mut().clear();
+        self.generation.set(self.generation.get() + 1);
         let job = store.taxonomy();
         let me = self.clone();
         self.tasks.spawn(async move {
@@ -167,60 +212,49 @@ impl Extras {
         });
     }
 
-    /// The item's loaded history, asking for it the first time.
+    /// The item's loaded history, asking for it the first time and again after
+    /// a refresh.
     pub fn detail(self: &Rc<Self>, item: &str) -> Option<Detail> {
-        if let Some(found) = self.details.borrow().get(item) {
-            return Some(found.clone());
-        }
-        let store = self.store.clone()?;
-        if self.loading.borrow_mut().insert(item.to_string()) {
+        let generation = self.generation.get();
+        if let Some(store) = self.store.clone()
+            && self.details.start(item, generation)
+        {
             let job = store.detail(item);
             let me = self.clone();
             let item = item.to_string();
             self.tasks.spawn(async move {
-                match job.await {
-                    Ok(detail) => {
-                        me.details.borrow_mut().insert(item.clone(), detail);
-                    }
-                    Err(error) => {
-                        me.error.set(format!("Could not read the history. {error}"));
-                    }
+                let read = job.await;
+                if let Err(error) = &read {
+                    me.error.set(format!("Could not read the history. {error}"));
                 }
-                me.loading.borrow_mut().remove(&item);
+                me.details.loaded(&item, generation, read.ok());
                 me.bump();
             });
         }
-        None
+        self.details.get(item)
     }
 
-    /// The item's product scope (REQ-PRODUCT-02), asking for it the first time.
-    /// Only nodes have one.
+    /// The item's product scope (REQ-PRODUCT-02), asking for it the first time
+    /// and again after a refresh. Only nodes have one.
     pub fn scope(self: &Rc<Self>, item: &str) -> Option<Scope> {
-        if let Some(found) = self.scopes.borrow().get(item) {
-            return Some(found.clone());
-        }
-        let store = self.store.clone()?;
-        if item.parse::<uuid::Uuid>().is_err() {
-            return None;
-        }
-        if self.scope_loading.borrow_mut().insert(item.to_string()) {
+        let generation = self.generation.get();
+        if let Some(store) = self.store.clone()
+            && item.parse::<uuid::Uuid>().is_ok()
+            && self.scopes.start(item, generation)
+        {
             let job = store.scope(item);
             let me = self.clone();
             let item = item.to_string();
             self.tasks.spawn(async move {
-                match job.await {
-                    Ok(scope) => {
-                        me.scopes.borrow_mut().insert(item.clone(), scope);
-                    }
-                    Err(error) => {
-                        me.error.set(format!("Could not read what this item implements. {error}"));
-                    }
+                let read = job.await;
+                if let Err(error) = &read {
+                    me.error.set(format!("Could not read what this item implements. {error}"));
                 }
-                me.scope_loading.borrow_mut().remove(&item);
+                me.scopes.loaded(&item, generation, read.ok());
                 me.bump();
             });
         }
-        None
+        self.scopes.get(item)
     }
 
     /// Smoke checks run inside the event loop, which cannot drain spawned
@@ -238,7 +272,7 @@ impl Extras {
     pub fn smoke_load_scope(&self, item: &str) {
         let store = self.store.clone().expect("a store");
         let scope = Self::now(store.scope(item)).expect("the scope loads");
-        self.scopes.borrow_mut().insert(item.to_string(), scope);
+        self.scopes.loaded(item, self.generation.get(), Some(scope));
         self.bump();
     }
 
@@ -246,7 +280,7 @@ impl Extras {
     pub fn smoke_implement(&self, op: Op) {
         let store = self.store.clone().expect("a store");
         Self::now(store.implement(op)).expect("the choice is made");
-        self.scopes.borrow_mut().clear();
+        self.scopes.clear();
     }
 
     /// Link `from` to `target` by `label` now.
@@ -254,12 +288,12 @@ impl Extras {
         let store = self.store.clone().expect("a store");
         let request = LinkRequest { from: from.into(), label: label.into(), define: None, targets: vec![target.into()] };
         Self::now(store.link(request)).expect("the link is made");
-        self.scopes.borrow_mut().clear();
+        self.scopes.clear();
     }
 
     /// The loaded scope of an item, without asking for it (smoke checks).
     pub fn scope_for_smoke(&self, item: &str) -> Option<Scope> {
-        self.scopes.borrow().get(item).cloned()
+        self.scopes.get(item)
     }
 
     /// Run a choice, then read everything again. A refusal is shown.
@@ -299,7 +333,7 @@ impl Extras {
     /// Take the change set of every product the task chooses from. Returns
     /// whether there was a picker to take it from.
     pub fn take_change_set(self: &Rc<Self>, task: &str) -> bool {
-        let Some(scope) = self.scopes.borrow().get(task).cloned() else { return false };
+        let Some(scope) = self.scopes.get(task) else { return false };
         let Ok(task) = task.parse() else { return false };
         let mut any = false;
         for named in &scope.pickers {
@@ -1264,7 +1298,7 @@ fn link_form(slot: Slot, saved: &Rc<SavedCollection>, extras: &Rc<Extras>, item:
         )
 }
 
-pub(super) fn obligations_section(_slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+pub(super) fn obligations_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     let (view, extras) = (saved.clone(), saved.extras.clone());
     let mut key = stamp(saved);
     switch(
@@ -1293,13 +1327,23 @@ pub(super) fn obligations_section(_slot: Slot, saved: &Rc<SavedCollection>, item
                                 .grow()
                                 .min_w(0.)
                                 .gap(3.)
+                                .child(crate::markdown::view(
+                                    &obligation.text,
+                                    &slot.id(&format!("obligation-{}", obligation.id)),
+                                    crate::theme::TEXT_SM,
+                                    400,
+                                ))
+                                // The id is a reference, not part of the sentence.
                                 .child(
-                                    text(format!("{}  {}", obligation.text, obligation.id))
-                                        .w_full()
-                                        .text_wrap(true)
-                                        .text_size(crate::theme::TEXT_SM),
-                                )
-                                .child(sources),
+                                    sources.items_center().child(
+                                        text(obligation.id.clone())
+                                            .id(slot.id(&format!("obligation-{}-id", obligation.id)))
+                                            .selectable(true)
+                                            .font_family("Geist Mono")
+                                            .text_size(10.)
+                                            .text_color(tok::TEXT_TERTIARY),
+                                    ),
+                                ),
                         ),
                 );
             }
@@ -1371,7 +1415,7 @@ pub(super) fn product_section(slot: Slot, saved: &Rc<SavedCollection>, item: Ite
                             .w_full()
                             .gap(3.)
                             .py(3.)
-                            .child(text(obligation.body.clone()).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM))
+                            .child(crate::markdown::view(&obligation.body, &slot.id(&format!("product-obligation-{id}-body")), crate::theme::TEXT_SM, 400))
                             .child(sources),
                     );
                 }
@@ -1462,7 +1506,7 @@ pub(super) fn product_section(slot: Slot, saved: &Rc<SavedCollection>, item: Ite
                             div().mt(2.).w(12.).h(12.).shrink_0().rounded(6.).border(1.).border_color(tok::BORDER_STRONG)
                         };
                         let mut text_column = column().grow().min_w(0.).gap(3.).child(
-                            text(picked.obligation.body.clone()).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM),
+                            crate::markdown::static_view(&picked.obligation.body, &slot.id(&format!("implements-body-{id}")), crate::theme::TEXT_SM, 400),
                         );
                         let mut notes = row().flex_wrap().gap(4.).child(chip(standing_text(&picked.obligation)));
                         if let Some(at) = picked.chosen_revision {
@@ -1639,5 +1683,24 @@ mod tests {
         assert_eq!(ago(0, 25 * 60_000), "25m");
         assert_eq!(ago(0, 2 * 3_600_000 + 5), "2h");
         assert_eq!(ago(0, 3 * 86_400_000), "3d");
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::Cache;
+
+    #[test]
+    fn a_refresh_keeps_the_old_value_until_the_new_one_is_read() {
+        let cache = Cache::<u32>::default();
+        assert!(cache.start("a", 1));
+        assert!(!cache.start("a", 1), "already being read");
+        cache.loaded("a", 1, Some(10));
+        assert!(!cache.start("a", 1), "current");
+        assert!(cache.start("a", 2), "old after a refresh");
+        assert_eq!(cache.get("a"), Some(10));
+        cache.loaded("a", 2, Some(20));
+        cache.loaded("a", 1, Some(10));
+        assert_eq!(cache.get("a"), Some(20), "a late read never replaces a newer one");
     }
 }
