@@ -13,8 +13,9 @@ use super::protocol::{Protocol, ProtocolEnv, scratch_dir};
 use crate::context_manifest::OpeningContext;
 use crate::dynamic::DynamicContext;
 use anyhow::Result;
-use tod_store::conversation::{ConversationRepo, Focus, ProtocolKind, TurnRole};
+use tod_store::conversation::{ConversationRepo, Focus, ProtocolKind, TurnRole, agent_actor_for};
 use tod_store::fleet::Workdir;
+use tod_store::interview::ACTOR_ENV;
 use uuid::Uuid;
 
 pub struct DiagnoseProtocol;
@@ -102,7 +103,11 @@ impl Protocol for DiagnoseProtocol {
     }
 
     fn turn_env(&self, env: &ProtocolEnv<'_>) -> Vec<(String, String)> {
-        let mut vars = vec![(IMPLEMENT_CONVERSATION_ENV.to_string(), env.conversation_id.to_string())];
+        let mut vars = vec![
+            (IMPLEMENT_CONVERSATION_ENV.to_string(), env.conversation_id.to_string()),
+            // The store takes a diagnosis only from this session's own actor.
+            (ACTOR_ENV.to_string(), agent_actor_for(env.conversation_id)),
+        ];
         if let Ok(node) = node_id(env) {
             vars.push((IMPLEMENT_NODE_ENV.to_string(), node.to_string()));
         }

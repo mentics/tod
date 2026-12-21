@@ -667,7 +667,7 @@
   function isReady(p) { return readiness(p).every(function (r) { return r[0]; }); }
   function opsSeed() {
     var n = Date.now(), m = function (x) { return n - x * 60000; };
-    return { run: 'on', t0: m(134), hold: [], front: [], live: {}, cur: 'WORK-IMPORT', shut: { you: false, done: true }, gapOpen: null, spent: 41.2, moved: 9, tick: 0,
+    return { run: 'on', t0: m(134), hold: [], front: [], live: {}, cur: 'WORK-IMPORT', shut: { you: false, done: true }, spent: 41.2, moved: 9, tick: 0,
       pr: {
         'WORK-RATE': { n: 902, size: '186 lines in 5 files', checks: [13, 14], threads: 2, score: [3, 5, 4], own: 'clean', base: true, needs: null },
         'WORK-CACHE': { n: 897, size: '92 lines in 3 files', checks: [11, 14], threads: 1, score: [null, 5, 4], own: 'clean', base: false, needs: null },
@@ -945,7 +945,7 @@
     var FOLLOWS = { inspector: 1, conversation: 1 }, SOURCES = { collection: 1, shepherd: 1, blockers: 1, inspector: 1 };
     function selOf(id) {
       var s = slotOf(id), k = kindOf(id); if (k === 'inspector') return shownIn(s); if (S.sel[id]) return S.sel[id];
-      var c = k === 'shepherd' ? S.shep.cur : k === 'blockers' ? S.blk.cur : k === 'collection' ? (S.bound.collection === id ? S : S.pst[id] || {}).cursor : null; return c && byId(c) ? c : null;
+      var c = k === 'shepherd' ? S.shep.cur : k === 'blockers' ? S.blk.cur : k === 'collection' ? (S.bound.collection === id ? S : S.pst[id] || {}).cursor : null; return c && (byId(c) || c.indexOf('fix:') === 0) ? c : null;
     }
     function want(s) { var f = s.panel.follow; return !f ? S.inspect : f.item || selOf(f.slot); }
     function shownIn(s) { var n = S.nav[s.id], w = want(s); return n && n.w === w ? n.id : w; }
@@ -1060,7 +1060,7 @@
       var body = rows.map(function (r) {
         var cur = F && r.id === P0.cur || !F && r.id === P0.cur && r.id === S.inspect ? ' cur' : '';
         if (r.label) return '<div class="z-group' + cur + '" data-act="op-row" data-arg="' + r.id + '">' + icon(P0.shut[r.g] ? 'chevR' : 'chevD') + esc(r.label) + ' <span class="n">' + r.n + '</span>' + (r.g === 'held' ? '<span class="sp"></span><span class="n" title="Most tasks shepherded at once. Change it in Settings › Shepherding">' + r.n + ' of ' + max + ' at once</span>' : r.g === 'queue' ? '<span class="sp"></span><span class="n">' + (P0.run === 'on' ? (held.length >= max ? 'Waits for a free place' : 'Picked up in a moment') : 'Waits for you to ' + (P0.run === 'off' ? 'start' : 'resume')) + '</span>' : r.g === 'you' ? '<span class="sp"></span><span class="z-link" data-act="op-goto" data-arg="blockers">Resolve blockers</span>' : '') + '</div>';
-        if (r.gap) { var g = r.gap, gs = GAP_ST[g.st], open = P0.gapOpen === g.id; return '<div class="zo-row' + cur + '" data-act="op-row" data-arg="' + r.id + '">' + StatusIcon({ status: { working: 'Working', waiting: 'Waiting', done: 'Done' }[gs[0]] }).replace(/(aria-label|title)="[^"]*"/g, '$1="' + gs[1] + '"') + '<div class="m"><div class="ttl">' + esc(g.title) + '</div><div class="sub' + (open ? ' wrap' : '') + '">' + (open ? esc(g.text) + ' Holds up: ' + g.tasks.map(function (t) { return esc(titleOf(byId(t))); }).join(', ') + '.' : 'Holds up ' + g.tasks.length + (g.tasks.length === 1 ? ' task' : ' tasks')) + '</div></div><div class="e"><span>' + gs[1] + '</span></div></div>'; }
+        if (r.gap) { var g = r.gap, gs = GAP_ST[g.st]; return '<div class="zo-row' + cur + '" data-act="op-row" data-arg="' + r.id + '">' + StatusIcon({ status: { working: 'Working', waiting: 'Waiting', done: 'Done' }[gs[0]] }).replace(/(aria-label|title)="[^"]*"/g, '$1="' + gs[1] + '"') + '<div class="m"><div class="ttl">' + esc(g.title) + '</div><div class="sub">' + 'Holds up ' + g.tasks.length + (g.tasks.length === 1 ? ' task' : ' tasks') + '</div></div><div class="e"><span>' + gs[1] + '</span></div></div>'; }
         var it = byId(r.id), e = rowEnd(r);
         return '<div class="zo-row' + cur + '" data-act="op-row" data-arg="' + r.id + '">' + rowGlyph(r) + '<div class="m"><div class="ttl" title="' + esc(titleOf(it)) + '">' + esc(titleOf(it)) + '</div><div class="sub">' + esc(rowText(r)) + '</div></div><div class="e"><span>' + esc(it.phase) + '</span><span>' + esc(e.filter(Boolean).join(' · ')) + '</span></div></div>';
       }).join('');
@@ -1185,7 +1185,7 @@
         case 'more': openPick(inSlot('[data-act="op-more"]'), (S.shep.run === 'off' ? [] : [{ l: 'Stop shepherding', run: function () { shepRun('off'); } }]).concat([{ l: 'Shepherding settings', run: function () { openSettings('shepherding'); openPage('shepherding'); S.sf = 1; } }])); return true;
         case 'source': var sl = slotArg(arg), k = sl.panel.kind, now = opsSource(sl, k); openPick(inSlot('[data-act="op-source"]'), Object.keys(S.configs).map(function (c) { return { l: c, on: c === now, run: function () { sl.panel.source = c; hint = KIND[k][1] + ' now takes tasks from ' + c; } }; }), Object.keys(S.configs).indexOf(now)); return true;
         case 'menu': var m = S.menu.items[+arg]; S.menu = null; m.run(); if (S.menu) return true; break;
-        case 'row': S.shep.cur = arg; if (arg.indexOf('g:') === 0) S.shep.shut[arg.slice(2)] = !S.shep.shut[arg.slice(2)]; else if (arg.indexOf('fix:') === 0) S.shep.gapOpen = S.shep.gapOpen === arg.slice(4) ? null : arg.slice(4); else shepInspect(arg); break;
+        case 'row': S.shep.cur = arg; if (arg.indexOf('g:') === 0) S.shep.shut[arg.slice(2)] = !S.shep.shut[arg.slice(2)]; else shepInspect(arg); break;
         case 'goto': goPanel(arg); break; case 'hold': shepHold(arg); break; case 'front': shepFront(arg); break;
         case 'bl': blkGo(arg); break; case 'node': S.blk.node[S.blk.cur] = arg; break;
         case 'answer': blkAnswer(p[0], byId(p[0]).decision.options[+p[1]], s); break;
@@ -1202,7 +1202,7 @@
       if (e.metaKey || e.ctrlKey || e.altKey) return false; var s = slotOf(S.focus), d = k === 'ArrowDown' ? 1 : k === 'ArrowUp' ? -1 : 0, low = k.toLowerCase(), used = true, menu = false;
       if (kind === 'shepherd') {
         var rows = shepRows(s), c = S.shep.cur, i = rows.findIndex(function (r) { return r.id === c; }), g = rows[i] && rows[i].g, task = byId(c);
-        if (d) { if (rows[i + d]) { S.shep.cur = rows[i + d].id; if (byId(S.shep.cur)) shepInspect(S.shep.cur); } }
+        if (d) { if (rows[i + d]) { S.shep.cur = rows[i + d].id; if (byId(S.shep.cur) || S.shep.cur.indexOf('fix:') === 0) shepInspect(S.shep.cur); } }
         else if (k === 'ArrowLeft' || k === 'ArrowRight') { if (rows[i] && rows[i].label) S.shep.shut[g] = k === 'ArrowLeft'; else if (k === 'ArrowLeft' && g) S.shep.cur = 'g:' + g; }
         else if (k === 'Enter') { if (task) { shepInspect(c); showItem(c); } else if (c) opsAct('row', c); }
         else if (low === 'p') shepRun(S.shep.run === 'on' ? 'paused' : 'on'); else if (low === 'l' && task && g !== 'done' && g !== 'you') shepHold(c); else if (low === 'f' && g === 'queue' && task) shepFront(c); else used = false;
@@ -1641,8 +1641,16 @@
       render();
     }
     function showConflict(kind) { S.conflict = { kind: kind, i: 0 }; render(); }
+    /* a problem in tod, selected in the shepherd panel */
+    function renderGap(s, g) {
+      return slotOpen(s) + '<div class="zw-slot-head">' + slotKind('inspector') + '<span class="t" title="' + esc(g.title) + '">' + esc(g.title) + '</span>' + pinBtn(s) + '</div><div class="zw-slot-body" data-sk="fix:' + g.id + '" style="padding:12px;gap:10px">' +
+        '<div class="zi-desc">' + esc(g.text) + '</div><div class="zi-sec z-label">Problem in tod</div><div class="z-sm">' + GAP_ST[g.st][1] + '</div>' +
+        g.tasks.map(function (t) { return '<div class="z-sm z-sec">Stopped ' + esc(byId(t).title) + '</div>'; }).join('') + '</div></div>';
+    }
     function renderInspector(s) {
       var F = S.surface === 'view' && S.focus === s.id, it = byId(shownIn(s)), fs = s.panel.follow && s.panel.follow.slot;
+      var gap = S.shep.gaps.filter(function (g) { return 'fix:' + g.id === shownIn(s); })[0];
+      if (gap) return renderGap(s, gap);
       var body;
       if (!it) body = '<div class="z-sec" style="padding:24px;text-align:center">Select an item and press Enter</div>';
       else {

@@ -3874,7 +3874,16 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         app.collections.as_ref().unwrap().smoke_blockers(ui, view, 4);
         shell.change(|layout| layout.set_panel(4, Some(Panel::Shepherd)));
         ui.prepare_frame();
-        app.collections.as_ref().unwrap().smoke_shepherd(ui, view, 4);
+        // The inspector in slot 1 follows the Shepherd while it is checked.
+        let follow = shell.layout().follow(1);
+        shell.change(|layout| {
+            layout.set_follow(1, shell::layout::Follow::Slot(4))
+        });
+        ui.prepare_frame();
+        app.collections.as_ref().unwrap().smoke_shepherd(ui, view, 4, 1);
+        shell.change(|layout| {
+            layout.set_follow(1, follow)
+        });
         shell.change(|layout| layout.set_panel(4, Some(Panel::Inspector)));
         ui.prepare_frame();
         // An inspector following a panel shows that panel's selected item, right

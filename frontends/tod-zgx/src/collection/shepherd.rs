@@ -64,6 +64,14 @@ const FIXES: &str = "fixes";
 /// What the user marking a problem fixed records as what fixed it.
 pub(crate) const BY_USER: &str = "marked fixed by the user";
 
+/// The problem `item` (a lesson item) belongs to, and the board it is on.
+fn problem_of(board: Option<&Board>, item: &str) -> Option<(Fix, Board)> {
+    let lesson = item.strip_prefix("lesson:")?;
+    let board = board?;
+    let fix = board.fixes.iter().find(|fix| fix.lessons.iter().any(|l| l == lesson))?;
+    Some((fix.clone(), board.clone()))
+}
+
 impl Fix {
     /// Where the fix stands, in words.
     pub fn stage(&self) -> String {
@@ -210,8 +218,8 @@ enum Line {
     Group { id: String, group: String, name: String, count: usize, closed: bool },
     Task { id: Arc<str>, name: String, status: &'static str, phase: String, detail: String, first: bool },
     FixesNote,
-    /// A problem in tod; `tasks` is filled while the cursor is on it (`open`).
-    Problem { fix: Fix, open: bool, stalled: String, tasks: Vec<String> },
+    /// A problem in tod; the inspector shows the whole of the selected one.
+    Problem { fix: Fix, stalled: String },
 }
 
 /// Where the user's own actions go so ⌘Z undoes them (REQ-UNDO-01).
@@ -244,7 +252,7 @@ pub(crate) struct Shared {
 impl Shared {
     pub fn new(saved: Rc<SavedCollection>, recorder: Recorder) -> Self {
         let runtime = saved.runtime.clone();
-        Self {
+        let made = Self {
             recorder,
             inspect: Default::default(),
             slots_text: runtime.signal(String::new()),
@@ -255,7 +263,9 @@ impl Shared {
             ops: Default::default(),
             saved,
             watch: Default::default(),
-        }
+        };
+        *made.saved.problem.borrow_mut() = Some(made.clone());
+        made
     }
 
     /// Reach the data root through `ops`, and read it again whenever the
@@ -284,6 +294,63 @@ impl Shared {
                 });
             }
         }
+    }
+
+    /// The inspector's part for a lesson that is one of the problems the
+    /// Shepherd recorded: where the fix stands, the tasks it stopped, and what
+    /// can be done. Empty for any other item.
+    pub fn problem_section(&self, slot: Slot, item: String) -> View {
+        let shared = self.clone();
+        let board = self.board.clone();
+        switch(
+            move || problem_of(board.get().and_then(Result::ok).as_ref(), &item),
+            move |found, _| {
+                use zgx::theme::tok;
+                let Some((fix, board)) = found else { return column() };
+                let names = shared.saved.items.get();
+                let mut out = column()
+                    .w_full()
+                    .gap(2.)
+                    .child(crate::collection::inspect_more::label("Problem in tod"))
+                    .child(text(fix.stage()).id(slot.id("shepherd-stage")).text_size(crate::theme::TEXT_SM));
+                for id in &fix.tasks {
+                    let name = names.iter().find(|item| item.id == *id).map_or_else(|| id.to_string(), |item| item.name.to_string());
+                    let line = match board.tasks.iter().find(|t| t.id == *id) {
+                        Some(task) => format!("Stopped {name} · {}", label(&task.group)),
+                        None => format!("Stopped {name}"),
+                    };
+                    out = out.child(text(line).w_full().text_wrap(true).text_size(12.).text_color(tok::TEXT_SECONDARY));
+                }
+                let button = |name: &str, words: &str, act: Act| {
+                    let shared = shared.clone();
+                    control(words).id(slot.id(name)).on_click(move || {
+                        shared.act(act.clone());
+                    })
+                };
+                let mut actions = row().flex_wrap().gap(8.).pt(4.);
+                if fix.open() {
+                    actions = actions
+                        .child(button("shepherd-fixed", "Mark fixed · M", Act::Fixed(fix.lessons.clone())))
+                        .child(button("shepherd-dismiss", "Dismiss · X", Act::Dismiss(fix.lessons.clone())));
+                    out = out.child(actions).child(
+                        text("Mark it fixed once tod no longer does this: tasks waiting for it go back Up next.")
+                            .w_full()
+                            .text_wrap(true)
+                            .text_size(12.)
+                            .text_color(tok::TEXT_TERTIARY),
+                    );
+                } else if fix.status == "declined" {
+                    out = out.child(actions.child(button("shepherd-reopen", "Reopen · R", Act::Reopen(fix.lessons.clone()))));
+                }
+                out
+            },
+        )
+    }
+
+    /// Whether `item` is the lesson of a problem, which `problem_section` then
+    /// gives its own actions.
+    pub fn is_problem(&self, item: &str) -> bool {
+        problem_of(self.board_now().as_ref(), item).is_some()
     }
 
     pub fn board_now(&self) -> Option<Board> {
@@ -506,8 +573,10 @@ impl Shepherd {
         self.header.set(None);
         self.cursor.set((Some(id.clone()), index));
         self.in_view.show(id);
-        if !id.starts_with("fix:") {
-            self.shared.saved.select(self.slot, id);
+        // A problem is its lesson: the inspector shows that item.
+        match id.strip_prefix("fix:") {
+            Some(lesson) => self.shared.saved.select(self.slot, &format!("lesson:{lesson}")),
+            None => self.shared.saved.select(self.slot, id),
         }
     }
 
@@ -766,21 +835,11 @@ impl Shepherd {
             }
             for fix in board.fixes.iter().filter(|_| !closed) {
                 let key = fix.key();
-                let open = current.as_ref() == Some(&key);
                 let stalled = match fix.tasks.as_slice() {
                     [one] => format!("Stopped {}", name_of(one)),
                     tasks => format!("Stopped {} tasks", tasks.len()),
                 };
-                let tasks = fix
-                    .tasks
-                    .iter()
-                    .filter(|_| open)
-                    .map(|id| match every.iter().find(|t| t.id == *id) {
-                        Some(task) => format!("Stopped {} · {}", name_of(id), label(&task.group)),
-                        None => format!("Stopped {}", name_of(id)),
-                    })
-                    .collect();
-                out.push((key.to_string(), Line::Problem { fix: fix.clone(), open, stalled, tasks }));
+                out.push((key.to_string(), Line::Problem { fix: fix.clone(), stalled }));
             }
         }
         // A key given twice would be refused by the list.
@@ -922,7 +981,7 @@ impl Shepherd {
                 .text_wrap(true)
                 .text_size(12.)
                 .text_color(tok::TEXT_TERTIARY),
-            Line::Problem { fix, open, stalled, tasks } => {
+            Line::Problem { fix, stalled } => {
                 let key = fix.key();
                 let color = match fix.status.as_str() {
                     "applied" => tok::SUCCESS,
@@ -931,51 +990,21 @@ impl Shepherd {
                 };
                 let icon = fix.icon();
                 let mut body = column().grow().min_w(0.).gap(2.);
-                if open {
-                    // Under the cursor: all of it, its tasks and what can be done.
-                    body = body.child(text(fix.summary.clone()).w_full().text_size(crate::theme::TEXT_SM).text_wrap(true));
-                    for line in tasks {
-                        body = body.child(text(line).w_full().text_wrap(true).text_size(12.).text_color(tok::TEXT_SECONDARY));
-                    }
-                    let mut actions = row().gap(8.).pt(4.);
-                    let button = |name: &str, words: &str, act: Act| {
-                        let shared = self.shared.clone();
-                        control(words).id(slot.id(name)).on_click(move || {
-                            shared.act(act.clone());
-                        })
-                    };
-                    if fix.open() {
-                        actions = actions
-                            .child(button("shepherd-fixed", "Mark fixed · M", Act::Fixed(fix.lessons.clone())))
-                            .child(button("shepherd-dismiss", "Dismiss · X", Act::Dismiss(fix.lessons.clone())));
-                        body = body.child(
-                            text("Mark it fixed once tod no longer does this: tasks waiting for it go back Up next.")
-                                .w_full()
-                                .text_wrap(true)
-                                .text_size(12.)
-                                .text_color(tok::TEXT_TERTIARY),
-                        );
-                    } else if fix.status == "declined" {
-                        actions = actions.child(button("shepherd-reopen", "Reopen · R", Act::Reopen(fix.lessons.clone())));
-                    }
-                    body = body.child(actions);
-                } else {
-                    let title = fix.summary.lines().next().unwrap_or_default().to_string();
-                    body = body
-                        .child(
-                            text(title)
-                                .w_full()
-                                .text_size(crate::theme::TEXT_SM)
-                                .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
-                        )
-                        .child(
-                            text(stalled)
-                                .w_full()
-                                .text_size(12.)
-                                .text_color(tok::TEXT_SECONDARY)
-                                .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
-                        );
-                }
+                let title = fix.summary.lines().next().unwrap_or_default().to_string();
+                body = body
+                    .child(
+                        text(title)
+                            .w_full()
+                            .text_size(crate::theme::TEXT_SM)
+                            .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                    )
+                    .child(
+                        text(stalled)
+                            .w_full()
+                            .text_size(12.)
+                            .text_color(tok::TEXT_SECONDARY)
+                            .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                    );
                 let (clicked, in_view) = (self.clone(), self.in_view.clone());
                 let (click_key, mount_key) = (key.clone(), key.clone());
                 row()
