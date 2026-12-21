@@ -4039,7 +4039,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     ui.prepare_frame();
     assert!(!app.chat.has_unsent(), "clearing it releases the conversation");
     follow_smoke_test(ui, app, view, primary);
-    app.collections.as_ref().unwrap().smoke_reload(&smoke_support::id(smoke_support::CHILD_A), 1);
+    app.collections.as_ref().unwrap().smoke_reload(ui, view, &smoke_support::id(smoke_support::CHILD_A), 1);
 
     // The lifecycle panel follows its node's data, and only its node's.
     #[cfg(feature = "live")]
