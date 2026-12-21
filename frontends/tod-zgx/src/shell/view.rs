@@ -1835,22 +1835,20 @@ impl Shell {
     }
 
     /// Show view `index` with `item` selected in the collection panel in
-    /// `slot`. The peek gives way to the view's own inspector; a view with
-    /// none keeps showing the item in the floating one.
+    /// `slot`. The floating panel closes: you asked to go to the view.
     fn navigate_to(&self, index: usize, slot: SlotId, item: String) {
         let go: Rc<dyn Fn(&Shell)> = Rc::new(move |s: &Shell| {
             s.close_menu();
             s.close_float();
             if s.state.with_untracked(|state| state.views.current_index()) != index {
                 s.switch_view_now(index);
+                // The view being entered may still hold a floating panel of its own.
+                s.close_float();
             }
             s.focus(slot);
             let hook = s.navigate.borrow().clone();
             if let Some(hook) = hook {
                 (hook.select)(slot, &item);
-            }
-            if s.layout().detail_target(slot).is_none() {
-                s.show_task(item.clone());
             }
         });
         // Leaving a view closes its panels: an `<unsaved>` collection asks first.
