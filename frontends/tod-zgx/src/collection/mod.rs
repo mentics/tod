@@ -3488,7 +3488,8 @@ fn inspect_item(
 ) -> View {
     detail_scroll.set(0.);
     use zgx::theme::tok;
-    let mut body = column().w_full().gap(2.);
+    // The scrollbar draws over the viewport's right edge: keep text out from under it.
+    let mut body = column().w_full().gap(2.).pr(20.);
     if let Some(card) = decision_card(slot, saved, &item.id, true) {
         body = body.child(card.mb(4.));
     }
@@ -3511,7 +3512,7 @@ fn inspect_item(
     if !outline_node && let Some(detail) = item.detail.as_deref().filter(|detail| *detail != item.name.as_ref()) {
         body = body
             .child(inspect_more::label("Description"))
-            .child(text(detail).id(slot.id("inspector-description")).selectable(true).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM));
+            .child(crate::markdown::view(detail, &slot.id("inspector-description"), crate::theme::TEXT_SM, 400));
     }
     if !activity {
         body = body
@@ -3549,6 +3550,8 @@ fn inspect_item(
         );
     }
     column()
+        .w_full()
+        .min_w(0.)
         .grow()
         .min_h(0.)
         .gap(2.)

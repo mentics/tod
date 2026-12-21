@@ -1264,7 +1264,7 @@ fn link_form(slot: Slot, saved: &Rc<SavedCollection>, extras: &Rc<Extras>, item:
         )
 }
 
-pub(super) fn obligations_section(_slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+pub(super) fn obligations_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     let (view, extras) = (saved.clone(), saved.extras.clone());
     let mut key = stamp(saved);
     switch(
@@ -1293,13 +1293,23 @@ pub(super) fn obligations_section(_slot: Slot, saved: &Rc<SavedCollection>, item
                                 .grow()
                                 .min_w(0.)
                                 .gap(3.)
+                                .child(crate::markdown::view(
+                                    &obligation.text,
+                                    &slot.id(&format!("obligation-{}", obligation.id)),
+                                    crate::theme::TEXT_SM,
+                                    400,
+                                ))
+                                // The id is a reference, not part of the sentence.
                                 .child(
-                                    text(format!("{}  {}", obligation.text, obligation.id))
-                                        .w_full()
-                                        .text_wrap(true)
-                                        .text_size(crate::theme::TEXT_SM),
-                                )
-                                .child(sources),
+                                    sources.items_center().child(
+                                        text(obligation.id.clone())
+                                            .id(slot.id(&format!("obligation-{}-id", obligation.id)))
+                                            .selectable(true)
+                                            .font_family("Geist Mono")
+                                            .text_size(10.)
+                                            .text_color(tok::TEXT_TERTIARY),
+                                    ),
+                                ),
                         ),
                 );
             }
@@ -1371,7 +1381,7 @@ pub(super) fn product_section(slot: Slot, saved: &Rc<SavedCollection>, item: Ite
                             .w_full()
                             .gap(3.)
                             .py(3.)
-                            .child(text(obligation.body.clone()).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM))
+                            .child(crate::markdown::view(&obligation.body, &slot.id(&format!("product-obligation-{id}-body")), crate::theme::TEXT_SM, 400))
                             .child(sources),
                     );
                 }
@@ -1462,7 +1472,7 @@ pub(super) fn product_section(slot: Slot, saved: &Rc<SavedCollection>, item: Ite
                             div().mt(2.).w(12.).h(12.).shrink_0().rounded(6.).border(1.).border_color(tok::BORDER_STRONG)
                         };
                         let mut text_column = column().grow().min_w(0.).gap(3.).child(
-                            text(picked.obligation.body.clone()).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM),
+                            crate::markdown::static_view(&picked.obligation.body, &slot.id(&format!("implements-body-{id}")), crate::theme::TEXT_SM, 400),
                         );
                         let mut notes = row().flex_wrap().gap(4.).child(chip(standing_text(&picked.obligation)));
                         if let Some(at) = picked.chosen_revision {

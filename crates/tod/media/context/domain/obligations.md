@@ -35,6 +35,20 @@ beside any repository, so it cannot link to or name a file (a repo doc, a
 relative markdown link, a local path) — state what the file says instead. Such
 text is refused. URLs and `[[slug]]` task references are fine.
 
+## Write it to be scanned
+
+The app shows obligation text, requests and their options as Markdown. Never
+write a wall of text:
+
+- Start with one short sentence that says what must be true.
+- Put each condition, step or exception in its own `-` bullet, nested where
+  one belongs to another.
+- Put the reason in a last short paragraph starting `Why:`.
+- Mark commands, identifiers and hosts with backticks.
+
+Pass the text with real line breaks (a quoted multi-line argument). A single
+sentence needs none of this.
+
 ## Tags
 
 A task receives obligations only through its own tags, never from the tasks

@@ -3,7 +3,10 @@
 //! replies in the Luau chat panel (`chat/ds/markdown`); the Rust panels use
 //! this small renderer: paragraphs, headings, bullet and numbered lists,
 //! fenced code, and the inline marks bold, emphasis, code and links. Raw
-//! marks are never shown.
+//! marks are never shown. A long paragraph written with no structure at all
+//! is shown as its first sentence with the rest as bullets ([`outline`]).
+//! [`view`] is the one way the Rust panels draw prose someone wrote: use it
+//! rather than a plain `text` for any body, description, or reason.
 
 use zgx::{compose::prelude::*, theme::tok};
 
@@ -20,8 +23,8 @@ pub struct Run {
 pub enum Block {
     Heading(Vec<Run>),
     Paragraph(Vec<Run>),
-    /// A list item: its marker (`•` or `1.`) and its text.
-    Item(String, Vec<Run>),
+    /// A list item: its depth, its marker (`•` or `1.`) and its text.
+    Item(usize, String, Vec<Run>),
     Code(String),
 }
 
@@ -30,6 +33,8 @@ pub fn parse(source: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut paragraph: Vec<String> = Vec::new();
     let mut lines = source.lines().peekable();
+    // The indents of the lists that are open, outermost first.
+    let mut indents: Vec<usize> = Vec::new();
     let flush = |paragraph: &mut Vec<String>, blocks: &mut Vec<Block>| {
         if !paragraph.is_empty() {
             blocks.push(Block::Paragraph(inline(&paragraph.join(" "))));
@@ -55,13 +60,91 @@ pub fn parse(source: &str) -> Vec<Block> {
             blocks.push(Block::Heading(inline(heading.trim())));
         } else if let Some((marker, rest)) = list_marker(trimmed) {
             flush(&mut paragraph, &mut blocks);
-            blocks.push(Block::Item(marker, inline(rest)));
+            let indent = line.len() - line.trim_start().len();
+            if !matches!(blocks.last(), Some(Block::Item(..))) {
+                indents.clear();
+            }
+            while indents.last().is_some_and(|open| *open > indent) {
+                indents.pop();
+            }
+            if indents.last().is_none_or(|open| *open < indent) {
+                indents.push(indent);
+            }
+            blocks.push(Block::Item(indents.len() - 1, marker, inline(rest)));
+        } else if let Some(Block::Item(_, _, runs)) = blocks.last_mut()
+            && paragraph.is_empty()
+            && line.starts_with([' ', '\t'])
+        {
+            // A list item's text carried onto an indented line.
+            runs.push(Run { text: " ".into(), ..Run::default() });
+            runs.extend(inline(trimmed));
         } else {
             paragraph.push(trimmed.to_string());
         }
     }
     flush(&mut paragraph, &mut blocks);
     blocks
+}
+
+/// A paragraph at least this long is broken up.
+const LONG: usize = 240;
+
+/// `blocks`, with a source that is one long paragraph (nothing to scan: text
+/// written before agents were asked for structure) shown as its first sentence
+/// and then a bullet for each further one. The words are not changed.
+pub fn outline(blocks: Vec<Block>) -> Vec<Block> {
+    let [Block::Paragraph(runs)] = blocks.as_slice() else { return blocks };
+    if plain(runs).chars().count() < LONG {
+        return blocks;
+    }
+    let mut parts = sentences(runs);
+    if parts.len() < 3 {
+        return blocks;
+    }
+    let rest = parts.split_off(1);
+    parts
+        .into_iter()
+        .map(Block::Paragraph)
+        .chain(rest.into_iter().map(|part| Block::Item(0, "•".into(), part)))
+        .collect()
+}
+
+/// `runs` cut after each sentence or `;` clause, never inside code or brackets.
+fn sentences(runs: &[Run]) -> Vec<Vec<Run>> {
+    let mut parts = vec![Vec::new()];
+    let mut depth = 0usize;
+    for run in runs {
+        if run.code {
+            parts.last_mut().expect("one part").push(run.clone());
+            continue;
+        }
+        let chars: Vec<(usize, char)> = run.text.char_indices().collect();
+        let mut from = 0;
+        for (n, &(at, c)) in chars.iter().enumerate() {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                '.' | '?' | '!' | ';' if depth == 0 && chars.get(n + 1).is_some_and(|next| next.1 == ' ') => {
+                    let word = run.text[..at].rsplit([' ', '(']).next().unwrap_or("").to_lowercase();
+                    let abbreviated = c == '.' && matches!(word.as_str(), "e.g" | "i.e" | "vs" | "etc" | "cf" | "approx");
+                    if !abbreviated {
+                        let text = run.text[from..=at].trim().to_string();
+                        parts.last_mut().expect("one part").push(Run { text, ..run.clone() });
+                        parts.push(Vec::new());
+                        from = at + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let tail = &run.text[from..];
+        let tail = if parts.last().is_some_and(Vec::is_empty) { tail.trim_start() } else { tail };
+        if !tail.is_empty() {
+            parts.last_mut().expect("one part").push(Run { text: tail.to_string(), ..run.clone() });
+        }
+    }
+    parts.retain(|part| !part.is_empty());
+    parts
 }
 
 /// The fence (three or more backticks or tildes) a line opens, with any
@@ -184,29 +267,41 @@ fn spans(runs: &[Run], size: f32, weight: u16) -> Vec<TextSpan> {
 /// `source` as selectable, wrapping text of `size` and `weight`. `id` names
 /// the block for the inspect socket (parts get `-<n>` after it).
 pub fn view(source: &str, id: &str, size: f32, weight: u16) -> View {
-    let blocks = parse(source);
+    draw(source, id, size, weight, true)
+}
+
+/// [`view`] without text selection, for text inside something clicked as a
+/// whole (a button or a row), which selection would take the click from.
+pub fn static_view(source: &str, id: &str, size: f32, weight: u16) -> View {
+    draw(source, id, size, weight, false)
+}
+
+fn draw(source: &str, id: &str, size: f32, weight: u16, selectable: bool) -> View {
+    let blocks = outline(parse(source));
     if blocks.len() == 1
         && let Block::Paragraph(runs) = &blocks[0]
     {
-        return rich_text().id(id).selectable(true).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, weight)).into();
+        return rich_text().id(id).selectable(selectable).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, weight)).into();
     }
     let mut out = column().w_full().min_w(0.).gap(6.).id(id);
     for (n, block) in blocks.iter().enumerate() {
         let part = format!("{id}-{n}");
         out = out.child(match block {
             Block::Paragraph(runs) => {
-                rich_text().id(part).selectable(true).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, weight)).into()
+                rich_text().id(part).selectable(selectable).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, weight)).into()
             }
-            Block::Heading(runs) => rich_text().id(part).selectable(true).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, 600)).into(),
-            Block::Item(marker, runs) => row()
+            Block::Heading(runs) => rich_text().id(part).selectable(selectable).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, 600)).into(),
+            Block::Item(depth, marker, runs) => row()
                 .w_full()
+                .min_w(0.)
+                .pl(*depth as f32 * 16.)
                 .gap(6.)
                 .items_start()
                 .child(text(marker.clone()).min_w(14.).text_size(size).text_color(tok::TEXT_TERTIARY))
                 .child(
                     rich_text()
                         .id(part)
-                        .selectable(true)
+                        .selectable(selectable)
                         .grow()
                         .min_w(0.)
                         .text_wrap(true)
@@ -222,7 +317,7 @@ pub fn view(source: &str, id: &str, size: f32, weight: u16) -> View {
                 .font_family("Geist Mono")
                 .text_size((size - 1.).max(10.))
                 .text_wrap(true)
-                .selectable(true),
+                .selectable(selectable),
         });
     }
     out.into()
@@ -239,8 +334,8 @@ mod tests {
         let Block::Paragraph(runs) = &blocks[2] else { panic!() };
         assert_eq!(plain(runs), "Tried");
         assert!(runs[0].bold);
-        assert_eq!(blocks[3], Block::Item("•".into(), vec![Run { text: "one".into(), ..Run::default() }]));
-        let Block::Item(_, runs) = &blocks[4] else { panic!() };
+        assert_eq!(blocks[3], Block::Item(0, "•".into(), vec![Run { text: "one".into(), ..Run::default() }]));
+        let Block::Item(_, _, runs) = &blocks[4] else { panic!() };
         assert!(runs[0].code);
         assert_eq!(runs[0].text, "two");
     }
@@ -261,5 +356,32 @@ mod tests {
     fn language_after_fence_is_dropped_and_tilde_fences_work() {
         let blocks = parse("```sh\nls\n```\n~~~\nx\n~~~");
         assert_eq!(blocks, vec![Block::Code("ls".into()), Block::Code("x".into())]);
+    }
+
+    #[test]
+    fn lists_nest_and_carry_over_lines() {
+        let blocks = parse("- a\n  - b\n    more\n- c");
+        let shown: Vec<_> = blocks
+            .iter()
+            .map(|block| match block {
+                Block::Item(depth, _, runs) => (*depth, plain(runs)),
+                _ => panic!(),
+            })
+            .collect();
+        assert_eq!(shown, [(0, "a".into()), (1, "b more".into()), (0, "c".into())]);
+    }
+
+    #[test]
+    fn a_long_unstructured_paragraph_becomes_a_lead_and_bullets() {
+        let long = "The new instance runs alongside the old one (e.g. during a deploy. Or later) and takes the record; \
+            the old one is stopped only after `SHOW CLIENTS. Now` reports zero client connections on consecutive polls. \
+            pgdog cannot hand over live connections and during shutdown still accepts and then rejects new clients.";
+        let blocks = outline(parse(long));
+        assert_eq!(blocks.len(), 3, "{blocks:?}");
+        let Block::Paragraph(lead) = &blocks[0] else { panic!() };
+        assert!(plain(lead).ends_with("takes the record;"));
+        let Block::Item(_, _, second) = &blocks[1] else { panic!() };
+        assert!(second.iter().any(|run| run.code && run.text == "SHOW CLIENTS. Now"));
+        assert_eq!(outline(parse("Short. Still short. Very.")).len(), 1);
     }
 }

@@ -1009,9 +1009,9 @@ impl Panel {
         let id = decision.id;
         let mut form = section()
             .id(format!("workflow-decision-{id}"))
-            .child(text(decision.question).text_wrap(true));
+            .child(crate::markdown::view(&decision.question, &format!("workflow-decision-{id}-question"), crate::theme::TEXT_MD, 500));
         if let Some(detail) = decision.detail {
-            form = form.child(text(detail).text_wrap(true));
+            form = form.child(crate::markdown::view(&detail, &format!("workflow-decision-{id}-detail"), crate::theme::TEXT_SM, 400));
         }
         #[cfg(feature = "live")]
         {
