@@ -1414,37 +1414,58 @@ fn result_icon(kind: &str) -> &'static str {
     }
 }
 
-fn result(app: &App, index: usize, row: ResultRow, active: bool) -> View {
+/// One result row, built once for its place: typing and the arrow keys change
+/// what it says and how it is marked.
+fn result(app: &App, index: usize, row: Signal<PaletteLine>) -> View {
     let click = app.clone();
-    let detail = (!row.detail.is_empty()).then(|| format!(" · {}", row.detail));
+    let read = move |row: &Signal<PaletteLine>| match row.get() {
+        PaletteLine::Result { row, active } => (Some(row), active),
+        _ => (None, false),
+    };
+    let part = |say: fn(&ResultRow) -> String| {
+        let row = row.clone();
+        move || read(&row).0.as_ref().map(say).unwrap_or_default()
+    };
+    let shown_if = |filled: fn(&ResultRow) -> bool| {
+        let row = row.clone();
+        move || if read(&row).0.as_ref().is_some_and(filled) { Styles::new() } else { Styles::new().hidden() }
+    };
+    let (marked, icon) = (row.clone(), row.clone());
     button()
         .id(format!("palette-result-{index}"))
-        .accessible_label(format!("{} {} {} {}", row.title, row.detail, row.shortcut, row.kind))
+        .accessible_label_when(part(|row| format!("{} {} {} {}", row.title, row.detail, row.shortcut, row.kind)))
         .h(ROW_HEIGHT)
         .w_full()
         .px(8.)
         .rounded(6.)
         .bg(rgba(0))
-        .reactive_style(move || if active { Styles::new().bg(tok::SELECTION_ITEM) } else { Styles::new() })
-        .hover(move |style| style.bg(if active { tok::SELECTION_ITEM } else { tok::HOVER }))
+        .hover(|style| style.bg(tok::HOVER))
+        .reactive_style(move || if read(&marked).1 { Styles::new().bg(tok::SELECTION_ITEM) } else { Styles::new() })
         .child(
             zgx::compose::row()
                 .w_full()
                 .gap(10.)
                 .items_center()
-                .child(div().text_color(tok::TEXT_SECONDARY).child(icons::icon(result_icon(row.kind), 14.)))
+                .child(div().text_color(tok::TEXT_SECONDARY).child(switch(
+                    move || read(&icon).0.map_or("", |row| row.kind),
+                    |kind, _| icons::icon(result_icon(kind), 14.),
+                )))
                 .child(
                     zgx::compose::row()
                         .grow()
                         .min_w(0.)
                         .items_center()
-                        .child(text(row.title).shrink_0().max_w(360.).text_size(13.).text_overflow(TextOverflow::Ellipsis))
-                        .children(detail.map(|detail| {
-                            text(detail).min_w(0.).text_size(13.).text_color(tok::TEXT_TERTIARY).text_overflow(TextOverflow::Ellipsis)
-                        })),
+                        .child(text_signal(part(|row| row.title.clone())).shrink_0().max_w(360.).text_size(13.).text_overflow(TextOverflow::Ellipsis))
+                        .child(
+                            text_signal(part(|row| if row.detail.is_empty() { String::new() } else { format!(" · {}", row.detail) }))
+                                .min_w(0.)
+                                .text_size(13.)
+                                .text_color(tok::TEXT_TERTIARY)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ),
                 )
-                .children((!row.shortcut.is_empty()).then(|| {
-                    text(row.shortcut.clone())
+                .child(
+                    text_signal(part(|row| row.shortcut.clone()))
                         .id(format!("palette-result-{index}-shortcut"))
                         .shrink_0()
                         .px(4.)
@@ -1454,14 +1475,51 @@ fn result(app: &App, index: usize, row: ResultRow, active: bool) -> View {
                         .border_color(tok::BORDER_STRONG)
                         .text_size(10.)
                         .text_color(tok::TEXT_SECONDARY)
-                }))
-                .child(text(row.kind).shrink_0().text_size(11.).text_color(tok::TEXT_TERTIARY)),
+                        .reactive_style(shown_if(|row| !row.shortcut.is_empty())),
+                )
+                .child(text_signal(part(|row| row.kind.to_string())).shrink_0().text_size(11.).text_color(tok::TEXT_TERTIARY)),
         )
         .on_click(move || {
             if let Some(palette) = click.current() {
                 click.commit(palette, index);
             }
         })
+}
+
+/// A line of the palette's grouped list.
+#[derive(Clone, PartialEq)]
+enum PaletteLine {
+    /// A section's heading; empty where only its space is kept.
+    Heading(String),
+    Result { row: ResultRow, active: bool },
+    Nothing(&'static str),
+}
+
+/// Which line is which: a section's heading, or a result's place.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PaletteKey {
+    Heading(usize),
+    Result(usize),
+    Nothing,
+}
+
+fn palette_lines(palette: &Palette) -> Vec<(PaletteKey, PaletteLine)> {
+    let headed = palette.sections().len() > 1 || palette.title() == "Search tod";
+    let mut lines = Vec::new();
+    for (at, section) in palette.sections().iter().enumerate() {
+        let heading = if headed { section.heading.to_uppercase() } else { String::new() };
+        lines.push((PaletteKey::Heading(at), PaletteLine::Heading(heading)));
+        let end = palette.sections().get(at + 1).map_or(palette.rows().len(), |next| next.start);
+        for index in section.start..end {
+            let line = PaletteLine::Result { row: palette.rows()[index].clone(), active: palette.active() == Some(index) };
+            lines.push((PaletteKey::Result(index), line));
+        }
+    }
+    if palette.rows().is_empty() {
+        let empty = if palette.title().starts_with("Actions for") { "No actions for this item" } else { "No matches" };
+        lines.push((PaletteKey::Nothing, PaletteLine::Nothing(empty)));
+    }
+    lines
 }
 
 /// A key and what it does, in the palette's footer.
@@ -1483,50 +1541,42 @@ fn key_hint(keys: &str, does: &str) -> View {
 }
 
 fn results(app: App) -> View {
+    component(move |cx| {
+    let app = app.clone();
     let current = app.clone();
+    let runtime = cx.runtime();
     crate::list::scrolled(app.scroll.clone())
         .id("palette-results")
         .w_full()
         .h(RESULTS_HEIGHT)
-        .child(switch_or_none(
-            move || current.current(),
-            move |palette, _| {
-                let palette = palette?;
-                let mut list = column().w_full();
-                for (section_index, section) in palette.sections().iter().enumerate() {
-                    if palette.sections().len() > 1 || palette.title() == "Search tod" {
-                        list = list.child(
-                            text(section.heading.to_uppercase())
-                                .id(format!("palette-section-{section_index}"))
-                                .h(HEADING_HEIGHT)
-                                .px(8.)
-                                .pt(8.)
-                                .text_size(10.)
-                                .text_color(tok::TEXT_TERTIARY),
-                        );
-                    } else {
-                        list = list.child(div().h(HEADING_HEIGHT));
+        .child(
+            crate::list::live(
+                &runtime,
+                move || current.current().map(|palette| palette_lines(&palette)).unwrap_or_default(),
+                move |key, line| {
+                    let say_line = line.clone();
+                    let say = move || match line.get() {
+                        PaletteLine::Heading(text) => text,
+                        PaletteLine::Nothing(text) => text.to_string(),
+                        PaletteLine::Result { .. } => String::new(),
+                    };
+                    match key {
+                        PaletteKey::Result(index) => return result(&app, index, say_line),
+                        PaletteKey::Heading(at) => text_signal(say)
+                            .id(format!("palette-section-{at}"))
+                            .h(HEADING_HEIGHT)
+                            .px(8.)
+                            .pt(8.)
+                            .text_size(10.)
+                            .text_color(tok::TEXT_TERTIARY),
+                        PaletteKey::Nothing => text_signal(say).p(10.).text_color(MUTED),
                     }
-                    let end = palette
-                        .sections()
-                        .get(section_index + 1)
-                        .map_or(palette.rows().len(), |next| next.start);
-                    for index in section.start..end {
-                        list = list.child(result(
-                            &app,
-                            index,
-                            palette.rows()[index].clone(),
-                            palette.active() == Some(index),
-                        ));
-                    }
-                }
-                if palette.rows().is_empty() {
-                    let empty = if palette.title().starts_with("Actions for") { "No actions for this item" } else { "No matches" };
-                    list = list.child(text(empty).p(10.).text_color(MUTED));
-                }
-                Some(list)
-            },
-        ))
+                },
+            )
+            .flex_col()
+            .w_full(),
+        )
+    })
 }
 
 /// Search tod opens over a dimmed window (`CommandPalette`).
@@ -3282,7 +3332,12 @@ fn palette_shortcut_check(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandl
     let alt = Modifiers { alt: true, ..primary };
     let keys_ui = app.command_keys.borrow().clone().expect("a data root keeps shortcuts");
     press(ui, Key::Character("k".into()), primary);
-    ui.dispatch(InputEvent::Text("split right".into()));
+    ui.dispatch(InputEvent::Text("split".into()));
+    ui.prepare_frame();
+    let first = view.find("palette-result-0").expect("a result");
+    ui.dispatch(InputEvent::Text(" right".into()));
+    ui.prepare_frame();
+    assert_eq!(view.find("palette-result-0"), Some(first), "typing changes the results in place");
     let palette = app.current().unwrap();
     let row = &palette.rows()[palette.active().unwrap()];
     assert_eq!(row.kind, "Command");

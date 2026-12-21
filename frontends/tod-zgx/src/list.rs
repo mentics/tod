@@ -53,6 +53,46 @@ where
     )
 }
 
+/// [`rows`] for rows that are never built again: each is built once for its
+/// key and follows its item through the signal it is given, changing its own
+/// text and styles. Use it where a row's shape doesn't depend on the item.
+pub(crate) fn live<K, T>(
+    runtime: &Runtime,
+    mut items: impl FnMut() -> Vec<(K, T)> + 'static,
+    row: impl Fn(K, Signal<T>) -> View + 'static,
+) -> View
+where
+    K: Clone + Eq + Hash + 'static,
+    T: Clone + PartialEq + 'static,
+{
+    let held: Rc<RefCell<HashMap<K, Signal<T>>>> = Rc::default();
+    let (read, runtime) = (held.clone(), runtime.clone());
+    keyed(
+        move || {
+            let now = items();
+            let mut held = held.borrow_mut();
+            let mut was = std::mem::take(&mut *held);
+            now.into_iter()
+                .map(|(key, item)| {
+                    let signal = match was.remove(&key) {
+                        Some(signal) => {
+                            signal.set(item);
+                            signal
+                        }
+                        None => runtime.signal(item),
+                    };
+                    held.insert(key.clone(), signal);
+                    key
+                })
+                .collect()
+        },
+        move |key: K, _| {
+            let item = read.borrow()[&key].clone();
+            row(key, item)
+        },
+    )
+}
+
 /// A vertical viewport for a list's rows, with a scrollbar.
 pub(crate) fn scrolled(offset: Signal<f32>) -> View {
     scroll(offset).scrollbar_style(scrollbar_style())

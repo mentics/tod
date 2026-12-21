@@ -99,6 +99,14 @@ pub fn smoke_controls(ui: &mut zgx::widgets::Ui, view: &zgx::compose::ViewHandle
     assert_eq!(model.cursor("provider_order"), 1, "↓ moves over the items");
     press(ui, Key::ArrowUp, false);
     assert_eq!(model.cursor("provider_order"), 0);
+    // A new saved order moves the rows; none is built again.
+    let row = view.find("setting-provider_order-row-claude");
+    let mut doc = model.doc.with_untracked(Clone::clone).expect("the document given above");
+    doc.agent_provider_order = Some(vec![tod_agent::AgentPlatform::OpenAi, tod_agent::AgentPlatform::Claude]);
+    model.doc.set(Some(doc));
+    ui.prepare_frame();
+    assert_eq!(view.find("setting-provider_order-row-claude"), row, "the row moves, kept");
+    assert_eq!(view.find("setting-provider_order"), Some(list), "the list is kept");
 
     // Milestones: toggle tags, moved over and toggled by keys.
     shell.show_settings_page("Data and privacy");

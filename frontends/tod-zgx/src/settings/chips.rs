@@ -12,7 +12,8 @@ use super::model::{DEFAULT_ORDER, Doc, Item, Model, split_keys};
 use crate::{icons::icon, theme};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 use zgx::{
-    compose::{NodeHandle, View, button, column, component, div, prelude::*, row, text},
+    compose::{Context, NodeHandle, View, button, column, component, div, prelude::*, row, switch_keeping_focus, text, text_signal},
+    reactive::Signal,
     input::{EventContext, EventPhase, InputEvent, Key, PointerButton},
     theme::tok,
 };
@@ -139,36 +140,44 @@ fn track_focus(event: &EventContext, focused: &zgx::reactive::Signal<bool>) {
     }
 }
 
-/// The border of the row the keyboard cursor is on.
-fn ring_of(at: &zgx::reactive::Signal<usize>, focused: &zgx::reactive::Signal<bool>, index: usize) -> impl FnMut() -> Styles + 'static {
-    let (at, focused) = (at.clone(), focused.clone());
-    move || Styles::new().border_color(if focused.get() && at.get() == index { tok::ACCENT } else { tok::SURFACE_SUNKEN })
+/// The saved value of `item`, followed.
+fn following<S: Doc>(cx: &mut Context, model: &Model<S>, item: &'static Item<S>) -> Signal<String> {
+    let mut read = super::view::saved(model, item);
+    let runtime = cx.runtime();
+    let held = cx.state(runtime.untracked(&mut read));
+    let write = held.clone();
+    cx.retain(runtime.effect(move || {
+        write.set(read());
+    }));
+    held
 }
 
-/// Toggle tags for `item`, whose saved value is `value`.
-pub fn tags<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options, value: &str) -> View {
+/// Toggle tags for `item`: built once, each tag following the saved value.
+pub fn tags<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options) -> View {
     let model = model.clone();
-    let saved = value.to_string();
     component(move |cx| {
         let at = cx.state(model.cursor(item.id));
         let focused = cx.state(model.has_cursor(item.id));
         let node: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
-        let (key_at, key_model, key_saved, key_focus, mount) = (at.clone(), model.clone(), saved.clone(), focused.clone(), node.clone());
+        let value = following(cx, &model, item);
+        let (key_at, key_model, key_saved, key_focus, mount) = (at.clone(), model.clone(), value.clone(), focused.clone(), node.clone());
         let strip = {
-            let (at, focused, model, saved, node) = (at.clone(), focused.clone(), model.clone(), saved.clone(), node.clone());
-            // Built once: only the ring follows the cursor.
+            let (at, focused, model, value, node) = (at.clone(), focused.clone(), model.clone(), value.clone(), node.clone());
             {
-                let chosen = split_keys(&saved).into_iter().map(str::to_string).collect::<Vec<_>>();
                 let mut chips = row().flex_wrap().gap(4.);
                 for (index, (key, label)) in options.iter().enumerate() {
-                    let on = chosen.iter().any(|k| k == key);
+                    let on = {
+                        let value = value.clone();
+                        move || value.with(|value| split_keys(value).contains(key))
+                    };
+                    let (named, styled, ticked) = (on.clone(), on.clone(), on);
                     let (ring_at, ring_focus) = (at.clone(), focused.clone());
-                    let (click_model, click_saved, click_at, click_node) = (model.clone(), saved.clone(), at.clone(), node.clone());
+                    let (click_model, click_saved, click_at, click_node) = (model.clone(), value.clone(), at.clone(), node.clone());
                     chips = chips.child(
                         div()
                             .id(format!("setting-{}-{}", item.id, key))
                             .role(zgx::semantics::Role::CheckBox)
-                            .accessible_label(if on { format!("{label}, on") } else { format!("{label}, off") })
+                            .accessible_label_when(move || if named() { format!("{label}, on") } else { format!("{label}, off") })
                             .h(theme::CONTROL_HEIGHT_SM)
                             .px(10.)
                             .gap(4.)
@@ -178,12 +187,14 @@ pub fn tags<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options, 
                             .border(1.)
                             .reactive_style(move || {
                                 let ringed = ring_focus.get() && ring_at.get() == index;
-                                Styles::new().border_color(if ringed { tok::ACCENT } else if on { tok::BORDER_STRONG } else { tok::SURFACE_SUNKEN })
+                                let on = styled();
+                                Styles::new()
+                                    .border_color(if ringed { tok::ACCENT } else if on { tok::BORDER_STRONG } else { tok::SURFACE_SUNKEN })
+                                    .bg(if on { tok::BUTTON_HOVER } else { tok::SURFACE_SUNKEN })
+                                    .text_color(if on { tok::TEXT_PRIMARY } else { tok::TEXT_SECONDARY })
                             })
-                            .bg(if on { tok::BUTTON_HOVER } else { tok::SURFACE_SUNKEN })
-                            .text_color(if on { tok::TEXT_PRIMARY } else { tok::TEXT_SECONDARY })
                             .hover(|style| style.bg(tok::BUTTON_HOVER))
-                            .children(on.then(|| icon("check", 12.)))
+                            .child(div().child(icon("check", 12.)).reactive_style(move || if ticked() { Styles::new() } else { Styles::new().hidden() }))
                             .child(text(label.to_string()).text_size(theme::TEXT_SM))
                             .on_event(move |event: &mut EventContext| {
                                 if event.phase == EventPhase::Bubble {
@@ -193,7 +204,7 @@ pub fn tags<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options, 
                                     click_at.set(index);
                                     click_model.remember(item.id, index);
                                     focus_back(&click_node);
-                                    click_model.change(item, toggled(options, &click_saved, key));
+                                    click_model.change(item, toggled(options, &click_saved.get(), key));
                                     handled(event);
                                 }
                             }),
@@ -227,7 +238,7 @@ pub fn tags<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options, 
                         key_at.set(to);
                     }
                     Some(TagStep::Toggle(at)) => {
-                        key_model.change(item, toggled(options, &key_saved, options[at].0));
+                        key_model.change(item, toggled(options, &key_saved.get(), options[at].0));
                     }
                     None => return,
                 }
@@ -242,13 +253,29 @@ pub fn tags<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options, 
 const ROW_H: f32 = 30.;
 const ROW_GAP: f32 = 2.;
 
-/// The ordered list for `item`, whose saved value is `value`.
-pub fn order<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options, value: &str) -> View {
-    let label_of = move |key: &str| options.iter().find(|(k, _)| *k == key).map_or(key.to_string(), |(_, l)| l.to_string());
-    if value == DEFAULT_ORDER {
+/// A line of the ordered list.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum OrderKey {
+    Used(String),
+    Empty,
+    Left(&'static str),
+}
+
+/// The ordered list for `item`. With no order set it says so; otherwise its
+/// rows move, come and go in place.
+pub fn order<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options) -> View {
+    let mut value = super::view::saved(model, item);
+    let model = model.clone();
+    switch_keeping_focus(
+        move || value() == DEFAULT_ORDER,
+        move |by_role, _| if by_role { no_order(&model, item, options) } else { ordered(&model, item, options) },
+    )
+}
+
+fn no_order<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options) -> View {
         let model = model.clone();
         let first = options.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(",");
-        return column()
+        column()
             .gap(6.)
             .items_end()
             .child(text("No order set: each role uses its own provider.").id(format!("{}-by-role", item.id)).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
@@ -265,15 +292,29 @@ pub fn order<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options,
                     .child(text("Set an order").text_size(theme::TEXT_SM))
                     .on_click(move || model.change(item, first.clone())),
             )
-            .into();
-    }
+            .into()
+}
+
+fn ordered<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options) -> View {
+    let label_of = move |key: &str| options.iter().find(|(k, _)| *k == key).map_or(key.to_string(), |(_, l)| l.to_string());
     let model = model.clone();
-    let order: Vec<String> = split_keys(value).into_iter().map(str::to_string).collect();
-    let left_out: Vec<&'static str> = options.iter().map(|(k, _)| *k).filter(|k| !order.iter().any(|o| o == k)).collect();
     component(move |cx| {
         // The cursor runs over the ordered items, then the left-out ones.
         let at = cx.state(model.cursor(item.id));
         let focused = cx.state(model.has_cursor(item.id));
+        let runtime = cx.runtime();
+        // What is in use, in order, then what is left out, as saved now.
+        let value = following(cx, &model, item);
+        let split: Rc<dyn Fn() -> (Vec<String>, Vec<&'static str>)> = {
+            let value = value.clone();
+            Rc::new(move || {
+                value.with(|value| {
+                    let order: Vec<String> = split_keys(value).into_iter().map(str::to_string).collect();
+                    let left = options.iter().map(|(k, _)| *k).filter(|k| !order.iter().any(|o| o == k)).collect();
+                    (order, left)
+                })
+            })
+        };
         let node: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
         // Where a drag started: the item, and the pointer's y.
         let grab: Rc<Cell<Option<(usize, f32)>>> = Rc::default();
@@ -285,123 +326,139 @@ pub fn order<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options,
             }
         };
         let rows = {
-            let (at, focused, order, left_out, save, grab, node) =
-                (at.clone(), focused.clone(), order.clone(), left_out.clone(), save.clone(), grab.clone(), node.clone());
-            {
-                let mut list = column().w_full().gap(ROW_GAP);
-                for (index, key) in order.iter().enumerate() {
-                    let (drag_grab, drag_order, drag_save, drag_at, drag_node) = (grab.clone(), order.clone(), save.clone(), at.clone(), node.clone());
-                    let (rm_order, rm_save) = (order.clone(), save.clone());
-                    let label = label_of(key);
-                    let ring = ring_of(&at, &focused, index);
-                    let grip = div()
-                        .id(format!("setting-{}-grip-{}", item.id, key))
-                        .accessible_label(format!("Drag {label} to reorder"))
-                        .w(18.)
-                        .h(ROW_H - 6.)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor(zgx::cursor::Cursor::Grab)
-                        .text_color(tok::TEXT_TERTIARY)
-                        .child(text("⋮⋮").text_size(theme::TEXT_SM))
-                        .on_event(move |event: &mut EventContext| {
-                            if event.phase == EventPhase::Bubble {
-                                return;
-                            }
-                            match event.event.clone() {
-                                InputEvent::PointerDown { y, button: PointerButton::Primary, .. } => {
-                                    drag_grab.set(Some((index, y)));
-                                    drag_at.set(index);
-                                    focus_back(&drag_node);
-                                    event.capture_pointer();
-                                    handled(event);
-                                }
-                                InputEvent::PointerUp { y, button: PointerButton::Primary, .. } => {
-                                    if let Some((from, start)) = drag_grab.take() {
-                                        event.release_pointer();
-                                        let steps = ((y - start) / (ROW_H + ROW_GAP)).round() as i64;
-                                        let to = (from as i64 + steps).clamp(0, drag_order.len() as i64 - 1) as usize;
-                                        if to != from {
-                                            drag_at.set(to);
-                                            drag_save(&moved(&drag_order, from, to));
+            let (at, focused, split, save, grab, node) = (at.clone(), focused.clone(), split.clone(), save.clone(), grab.clone(), node.clone());
+            let lines = split.clone();
+            crate::list::live(
+                &runtime,
+                move || {
+                    let (order, left_out) = lines();
+                    let used = order.len();
+                    let mut out: Vec<(OrderKey, usize)> = order.into_iter().enumerate().map(|(at, key)| (OrderKey::Used(key), at)).collect();
+                    if used == 0 {
+                        out.push((OrderKey::Empty, 0));
+                    }
+                    out.extend(left_out.into_iter().enumerate().map(|(at, key)| (OrderKey::Left(key), used + at)));
+                    out
+                },
+                move |which, place: Signal<usize>| {
+                    let now = {
+                        let place = place.clone();
+                        move || place.with_untracked(|i| *i)
+                    };
+                    let ring = {
+                        let (at, focused, place) = (at.clone(), focused.clone(), place.clone());
+                        move || Styles::new().border_color(if focused.get() && at.get() == place.get() { tok::ACCENT } else { tok::SURFACE_SUNKEN })
+                    };
+                    match which {
+                        OrderKey::Used(key) => {
+                            let label = label_of(&key);
+                            let (drag_grab, drag_split, drag_save, drag_at, drag_node, drag_place) = (grab.clone(), split.clone(), save.clone(), at.clone(), node.clone(), now.clone());
+                            let (rm_split, rm_save, rm_place) = (split.clone(), save.clone(), now.clone());
+                            let number = place.clone();
+                            let grip = div()
+                                .id(format!("setting-{}-grip-{}", item.id, key))
+                                .accessible_label(format!("Drag {label} to reorder"))
+                                .w(18.)
+                                .h(ROW_H - 6.)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(zgx::cursor::Cursor::Grab)
+                                .text_color(tok::TEXT_TERTIARY)
+                                .child(text("⋮⋮").text_size(theme::TEXT_SM))
+                                .on_event(move |event: &mut EventContext| {
+                                    if event.phase == EventPhase::Bubble {
+                                        return;
+                                    }
+                                    match event.event.clone() {
+                                        InputEvent::PointerDown { y, button: PointerButton::Primary, .. } => {
+                                            drag_grab.set(Some((drag_place(), y)));
+                                            drag_at.set(drag_place());
+                                            focus_back(&drag_node);
+                                            event.capture_pointer();
+                                            handled(event);
                                         }
+                                        InputEvent::PointerUp { y, button: PointerButton::Primary, .. } => {
+                                            if let Some((from, start)) = drag_grab.take() {
+                                                event.release_pointer();
+                                                let order = drag_split().0;
+                                                let steps = ((y - start) / (ROW_H + ROW_GAP)).round() as i64;
+                                                let to = (from as i64 + steps).clamp(0, order.len() as i64 - 1) as usize;
+                                                if to != from {
+                                                    drag_at.set(to);
+                                                    drag_save(&moved(&order, from, to));
+                                                }
+                                            }
+                                            handled(event);
+                                        }
+                                        InputEvent::PointerCancel | InputEvent::Blur => {
+                                            if drag_grab.take().is_some() {
+                                                event.release_pointer();
+                                            }
+                                        }
+                                        _ => {}
                                     }
-                                    handled(event);
-                                }
-                                InputEvent::PointerCancel | InputEvent::Blur => {
-                                    if drag_grab.take().is_some() {
-                                        event.release_pointer();
-                                    }
-                                }
-                                _ => {}
-                            }
-                        });
-                    let remove = button()
-                        .id(format!("setting-{}-remove-{}", item.id, key))
-                        .accessible_label(format!("Remove {label}"))
-                        .h(theme::CONTROL_HEIGHT_SM)
-                        .px(8.)
-                        .rounded(theme::RADIUS_SM)
-                        .items_center()
-                        .hover(|style| style.bg(tok::BUTTON_HOVER))
-                        .child(text("Remove").text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
-                        .on_click(move || {
-                            let mut next = rm_order.clone();
-                            next.remove(index);
-                            rm_save(&next);
-                        });
-                    list = list.child(
-                        row()
-                            .id(format!("setting-{}-row-{}", item.id, key))
-                            .h(ROW_H)
-                            .px(4.)
-                            .gap(6.)
-                            .items_center()
-                            .rounded(theme::RADIUS_SM)
-                            .border(1.)
-                            .reactive_style(ring)
-                            .child(grip)
-                            .child(text(format!("{}", index + 1)).w(14.).text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY))
-                            .child(text(label).grow().text_size(theme::TEXT_MD))
-                            .child(remove),
-                    );
-                }
-                if order.is_empty() {
-                    list = list.child(text("Nothing left to use.").id(format!("{}-empty", item.id)).p(6.).text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY));
-                }
-                for (offset, key) in left_out.iter().enumerate() {
-                    let index = order.len() + offset;
-                    let (add_order, add_save, add_at) = (order.clone(), save.clone(), at.clone());
-                    let label = label_of(key);
-                    let key = key.to_string();
-                    let ring = ring_of(&at, &focused, index);
-                    list = list.child(
-                        button()
-                            .id(format!("setting-{}-add-{}", item.id, key))
-                            .accessible_label(format!("Use {label}"))
-                            .h(ROW_H)
-                            .px(8.)
-                            .gap(6.)
-                            .items_center()
-                            .rounded(theme::RADIUS_SM)
-                            .border(1.)
-                            .reactive_style(ring)
-                            .hover(|style| style.bg(tok::BUTTON_HOVER))
-                            .child(text("Add").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY))
-                            .child(text(label).text_size(theme::TEXT_MD).text_color(tok::TEXT_SECONDARY))
-                            .on_click(move || {
-                                let mut next = add_order.clone();
-                                next.push(key.clone());
-                                add_at.set(next.len() - 1);
-                                add_save(&next);
-                            }),
-                    );
-                }
-                list
-            }
+                                });
+                            let remove = button()
+                                .id(format!("setting-{}-remove-{}", item.id, key))
+                                .accessible_label(format!("Remove {label}"))
+                                .h(theme::CONTROL_HEIGHT_SM)
+                                .px(8.)
+                                .rounded(theme::RADIUS_SM)
+                                .items_center()
+                                .hover(|style| style.bg(tok::BUTTON_HOVER))
+                                .child(text("Remove").text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
+                                .on_click(move || {
+                                    let mut next = rm_split().0;
+                                    next.remove(rm_place());
+                                    rm_save(&next);
+                                });
+                            row()
+                                .id(format!("setting-{}-row-{}", item.id, key))
+                                .h(ROW_H)
+                                .px(4.)
+                                .gap(6.)
+                                .items_center()
+                                .rounded(theme::RADIUS_SM)
+                                .border(1.)
+                                .reactive_style(ring)
+                                .child(grip)
+                                .child(text_signal(move || (number.get() + 1).to_string()).w(14.).text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY))
+                                .child(text(label).grow().text_size(theme::TEXT_MD))
+                                .child(remove)
+                        }
+                        OrderKey::Empty => text("Nothing left to use.").id(format!("{}-empty", item.id)).p(6.).text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY),
+                        OrderKey::Left(key) => {
+                            let (add_split, add_save, add_at) = (split.clone(), save.clone(), at.clone());
+                            let label = label_of(key);
+                            button()
+                                .id(format!("setting-{}-add-{}", item.id, key))
+                                .accessible_label(format!("Use {label}"))
+                                .h(ROW_H)
+                                .px(8.)
+                                .gap(6.)
+                                .items_center()
+                                .rounded(theme::RADIUS_SM)
+                                .border(1.)
+                                .reactive_style(ring)
+                                .hover(|style| style.bg(tok::BUTTON_HOVER))
+                                .child(text("Add").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY))
+                                .child(text(label).text_size(theme::TEXT_MD).text_color(tok::TEXT_SECONDARY))
+                                .on_click(move || {
+                                    let mut next = add_split().0;
+                                    next.push(key.to_string());
+                                    add_at.set(next.len() - 1);
+                                    add_save(&next);
+                                })
+                        }
+                    }
+                },
+            )
+            .flex_col()
+            .w_full()
+            .gap(ROW_GAP)
         };
-        let (key_at, key_order, key_left, key_save, key_focus, mount) = (at.clone(), order.clone(), left_out.clone(), save.clone(), focused.clone(), node.clone());
+        let (key_at, key_split, key_save, key_focus, mount) = (at.clone(), split.clone(), save.clone(), focused.clone(), node.clone());
         let remember = model.clone();
         let list = column()
             .id(format!("setting-{}", item.id))
@@ -423,7 +480,8 @@ pub fn order<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options,
                     return;
                 }
                 let InputEvent::KeyDown { key, modifiers, .. } = &event.event else { return };
-                match order_step(&key_order, &key_left, key_at.with_untracked(|i| *i), key, modifiers.shift) {
+                let (order, left_out) = key_split();
+                match order_step(&order, &left_out, key_at.with_untracked(|i| *i), key, modifiers.shift) {
                     Some(OrderStep::Move(to)) => {
                         key_at.set(to);
                     }

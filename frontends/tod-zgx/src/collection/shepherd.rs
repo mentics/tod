@@ -397,7 +397,7 @@ impl Shared {
     }
 
     fn settings_cards(&self) -> View {
-        use crate::shell::settings::{card, number_field, section_block, setting_row, toggle};
+        use crate::shell::settings::{card, number_field, section_block, setting_row, setting_row_saying, toggle};
         use zgx::theme::tok;
         if let Some(board) = self.board_now()
             && self.slots_text.with_untracked(String::is_empty)
@@ -407,14 +407,17 @@ impl Shared {
         }
         let (read, enable) = (self.clone(), self.clone());
         let switched = switch_or_none(
-            move || read.board_now().map(|board| (board.enabled, board.status())),
-            move |state, _| {
-                let enable = enable.clone();
-                state.map(|(on, status)| {
-                    setting_row(
+            move || read.board_now().is_some(),
+            move |read_yet, _| {
+                let (on, status, enable) = (enable.clone(), enable.clone(), enable.clone());
+                read_yet.then(|| {
+                    setting_row_saying(
                         "Shepherd",
-                        &format!("Gets stalled tasks moving again, with no model. Now: {status}."),
-                        toggle("shepherd-setting-toggle", on, move |next| {
+                        text_signal(move || {
+                            let status = status.board_now().map(|board| board.status().to_string()).unwrap_or_default();
+                            format!("Gets stalled tasks moving again, with no model. Now: {status}.")
+                        }),
+                        toggle("shepherd-setting-toggle", move || on.board_now().is_some_and(|board| board.enabled), move |next| {
                             enable.act(Act::Enable(next));
                         }),
                     )
@@ -430,14 +433,14 @@ impl Shared {
         };
         let (read, set_triage) = (self.clone(), self.clone());
         let triage = switch_or_none(
-            move || read.board_now().map(|board| board.triage),
-            move |triage, _| {
-                let set_triage = set_triage.clone();
-                triage.map(|triage| {
+            move || read.board_now().is_some(),
+            move |read_yet, _| {
+                let (on, set_triage) = (set_triage.clone(), set_triage.clone());
+                read_yet.then(|| {
                     setting_row(
                         "Let an agent try first",
                         "A blocker reaches you only if an agent can't clear it.",
-                        toggle("shepherd-setting-triage", triage, move |next| {
+                        toggle("shepherd-setting-triage", move || on.board_now().is_some_and(|board| board.triage), move |next| {
                             set_triage.act(Act::Triage(next));
                         }),
                     )
