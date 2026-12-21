@@ -1,13 +1,57 @@
-//! What every scrolling list in the app shares: the viewport with the app's
-//! scrollbar, and keeping the cursor's row in view as the keys move it.
+//! What every list in the app shares: rows that follow their data in place
+//! ([`rows`]), the viewport with the app's scrollbar, and keeping the cursor's
+//! row in view as the keys move it.
 //! A new list builds on these rather than its own scroll and reveal code
 //! (`doc/redesign/ui-principles.md`).
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, hash::Hash, rc::Rc};
 use zgx::{
-    compose::{NodeHandle, RowAlign, ScrollIntoView, ScrollbarStyle, prelude::*},
-    reactive::Signal,
+    compose::{NodeHandle, RowAlign, ScrollIntoView, ScrollbarStyle, column, keyed, prelude::*, switch},
+    reactive::{Runtime, Signal},
 };
+
+/// A list's rows, following the data in place: a row is built when its key
+/// appears, moved when it moves, removed when it goes, and built again only
+/// when its own item changes. The other rows, and the viewport around them,
+/// are left as they are, so the scroll position, focus and typed text in them
+/// last. Every list that can change while it shows is built with this
+/// (`doc/redesign/ui-principles.md`).
+///
+/// `items` reads the list, keyed by what identifies an item (never its place);
+/// keys are unique. `row` builds one row from its item: state that outlasts a
+/// change to the item (typed text, open or closed) is held outside it.
+pub(crate) fn rows<K, T>(
+    runtime: &Runtime,
+    mut items: impl FnMut() -> Vec<(K, T)> + 'static,
+    row: impl Fn(K, T) -> View + 'static,
+) -> View
+where
+    K: Clone + Eq + Hash + 'static,
+    T: Clone + PartialEq + 'static,
+{
+    let held: Signal<Rc<HashMap<K, T>>> = runtime.signal(Rc::default());
+    let row = Rc::new(row);
+    let read = held.clone();
+    keyed(
+        move || {
+            let now = items();
+            let keys = now.iter().map(|(key, _)| key.clone()).collect();
+            held.set(Rc::new(now.into_iter().collect()));
+            keys
+        },
+        move |key: K, _| {
+            let (read, row, mine) = (read.clone(), row.clone(), key.clone());
+            switch(
+                move || read.with(|held| held.get(&mine).cloned()),
+                move |item, _| match item {
+                    Some(item) => row(key.clone(), item),
+                    // Gone: the list removes this row next.
+                    None => column(),
+                },
+            )
+        },
+    )
+}
 
 /// A vertical viewport for a list's rows, with a scrollbar.
 pub(crate) fn scrolled(offset: Signal<f32>) -> View {
@@ -66,4 +110,57 @@ pub(crate) fn set_hover_delay(ms: u32) {
 pub(crate) fn tip(view: View, words: impl Into<String>) -> View {
     let delay = std::time::Duration::from_millis(HOVER_MS.with(|delay| delay.get()));
     view.tooltip(zgx::compose::Tooltip::from(words.into()).delay(delay))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use zgx::{compose::text, widgets::Ui};
+
+    #[test]
+    fn a_change_rebuilds_only_the_rows_that_changed_and_keeps_the_scroll() {
+        let mut ui = Ui::new(200., 100.);
+        let items = ui.signal((0..20).map(|n| (n, format!("row {n}"))).collect::<Vec<_>>());
+        let offset = ui.signal(0.);
+        let builds = Rc::new(Cell::new(0));
+        let (read, count) = (items.clone(), builds.clone());
+        let runtime = ui.runtime.clone();
+        let view = ui.mount(
+            scrolled(offset.clone()).w_full().h(100.).child(
+                rows(&runtime, move || read.get(), move |n: i32, words: String| {
+                    count.set(count.get() + 1);
+                    text(words).id(format!("row-{n}")).h(20.)
+                })
+                .flex_col()
+                .w_full()
+                .gap(4.),
+            ),
+        );
+        ui.prepare_frame();
+        let top = |ui: &mut Ui, id: &str| {
+            ui.prepare_frame();
+            let node = view.find(id).unwrap_or_else(|| panic!("missing {id}"));
+            ui.scene.borrow().bounds(node).y
+        };
+        assert_eq!(builds.get(), 20);
+        assert_eq!(top(&mut ui, "row-1") - top(&mut ui, "row-0"), 24., "the caller's gap applies");
+        offset.set(96.);
+        let before = top(&mut ui, "row-10");
+        let kept = view.find("row-10").unwrap();
+
+        items.update(|all| all[3].1 = "changed".into());
+        assert_eq!(builds.get(), 21, "only the changed row is built again");
+        assert_eq!(top(&mut ui, "row-10"), before);
+        assert_eq!(offset.get(), 96., "the viewport keeps its place");
+        assert_eq!(view.find("row-10"), Some(kept), "another row is the same node");
+
+        items.update(|all| {
+            all.remove(15);
+            all.push((99, "new".into()));
+        });
+        assert_eq!(builds.get(), 22, "only the added row is built");
+        assert!(view.find("row-15").is_none() && view.find("row-99").is_some());
+        assert_eq!(offset.get(), 96.);
+    }
 }
