@@ -888,7 +888,7 @@ fn run_acp_authenticate(
 
 /// The ACP request that reattaches to an existing session, preferring
 /// `session/resume` (no history replay) over `session/load`.
-fn resume_method(init_result: &Value) -> Option<&'static str> {
+pub fn resume_method(init_result: &Value) -> Option<&'static str> {
     let capabilities = init_result.get("agentCapabilities")?;
     if capabilities
         .pointer("/sessionCapabilities/resume")

@@ -46,6 +46,7 @@ pub mod budget;
 pub mod miner;
 pub mod era;
 
+pub mod code_links;
 pub mod codebase_rules;
 pub mod context_manifest;
 pub mod context_recipes;
@@ -98,6 +99,7 @@ pub mod logging;
 pub mod media;
 pub mod skills;
 pub mod node_context;
+pub mod open_work;
 pub mod outside_findings;
 pub mod kickbacks;
 pub mod relationship_hold;
