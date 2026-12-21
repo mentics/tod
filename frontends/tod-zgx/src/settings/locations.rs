@@ -564,15 +564,9 @@ impl Locations {
 
     fn switched(&self, id: &'static str, value: &Signal<bool>) -> View {
         let (watch, set) = (value.clone(), value.clone());
-        switch_keeping_focus(
-            move || watch.get(),
-            move |on, _| {
-                let set = set.clone();
-                flag(id, on, move |on| {
-                    set.set(on);
-                })
-            },
-        )
+        toggle(id, move || watch.get(), move |on| {
+            set.set(on);
+        })
     }
 
     fn runs_in_choice(&self, current: RunsIn) -> View {
@@ -770,8 +764,4 @@ fn field(id: &str, label: &str, value: &Signal<String>, placeholder: &str) -> Vi
         .bg(tok::SURFACE_SUNKEN)
         .text_size(theme::TEXT_SM)
         .into()
-}
-
-fn flag(id: &str, on: bool, change: impl Fn(bool) + 'static) -> View {
-    toggle(id, on, change)
 }

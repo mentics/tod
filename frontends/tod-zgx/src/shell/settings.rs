@@ -10,7 +10,7 @@ use crate::{
 use std::{cell::RefCell, rc::Rc};
 use zgx::theme::tok;
 use zgx::{
-    compose::{View, button, component, column, prelude::*, row, switch, switch_keeping_focus, switch_or_none, text, text_input},
+    compose::{View, button, component, column, prelude::*, row, switch, switch_keeping_focus, switch_or_none, text, text_signal, text_input},
     input::{EventContext, EventPhase, InputEvent, Key},
     reactive::{Runtime, Signal},
 };
@@ -783,6 +783,12 @@ fn divider() -> View {
 
 /// One setting: its name and what it does on the left, its control on the right.
 pub fn setting_row(name: &str, hint: &str, control: View) -> View {
+    setting_row_saying(name, text(hint.to_string()), control)
+}
+
+/// [`setting_row`] whose line under the name is the caller's text, which may
+/// follow data.
+pub fn setting_row_saying(name: &str, hint: View, control: View) -> View {
     row()
         .w_full()
         .px(12.)
@@ -795,31 +801,35 @@ pub fn setting_row(name: &str, hint: &str, control: View) -> View {
                 .min_w(0.)
                 .gap(2.)
                 .child(text(name.to_string()).text_size(theme::TEXT_MD))
-                .child(text(hint.to_string()).w_full().text_wrap(true).text_size(theme::TEXT_XS).text_color(tok::TEXT_TERTIARY)),
+                .child(hint.w_full().text_wrap(true).text_size(theme::TEXT_XS).text_color(tok::TEXT_TERTIARY)),
         )
         .child(control)
 }
 
 /// An on/off switch with its word beside it, so the state is never colour alone
 /// (CON-VISUAL-01).
-pub fn toggle(id: &str, on: bool, change: impl Fn(bool) + 'static) -> View {
+pub fn toggle(id: &str, on: impl Fn() -> bool + 'static, change: impl Fn(bool) + 'static) -> View {
+    let on: Rc<dyn Fn() -> bool> = Rc::new(on);
+    let (word, label, fill, knob, click) = (on.clone(), on.clone(), on.clone(), on.clone(), on);
+    let say = |on: bool| if on { "On" } else { "Off" }.to_string();
     row()
         .gap(8.)
         .items_center()
-        .child(text(if on { "On" } else { "Off" }).id(format!("{id}-state")).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
+        .child(text_signal(move || say(word())).id(format!("{id}-state")).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
         .child(
             button()
                 .id(id.to_string())
-                .accessible_label(if on { "On" } else { "Off" })
+                .accessible_label_when(move || say(label()))
                 .w(26.)
                 .h(16.)
                 .p(2.)
                 .rounded(8.)
                 .items_center()
-                .bg(if on { tok::ACCENT } else { tok::BORDER_STRONG })
-                .child(div().w(if on { 10. } else { 0. }))
+                .bg(tok::BORDER_STRONG)
+                .reactive_style(move || if fill() { Styles::new().bg(tok::ACCENT) } else { Styles::new() })
+                .child(div().reactive_style(move || Styles::new().w(if knob() { 10. } else { 0. })))
                 .child(div().w(12.).h(12.).rounded(6.).shrink_0().bg(rgba(0xffffffff)))
-                .on_click(move || change(!on)),
+                .on_click(move || change(!click())),
         )
 }
 

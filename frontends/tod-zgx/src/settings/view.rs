@@ -12,7 +12,7 @@ use zgx::{
 };
 
 /// The item's saved value, read reactively.
-fn saved<S: Doc>(model: &Model<S>, item: &'static Item<S>) -> impl FnMut() -> String + Clone + use<S> {
+pub(super) fn saved<S: Doc>(model: &Model<S>, item: &'static Item<S>) -> impl FnMut() -> String + Clone + use<S> {
     let doc = model.doc.clone();
     move || doc.with(|doc| doc.as_ref().map(|doc| (item.read)(doc)).unwrap_or_default())
 }
@@ -61,19 +61,18 @@ pub fn item_row<S: Doc>(model: &Model<S>, item: &'static Item<S>) -> View {
 }
 
 fn control<S: Doc>(model: &Model<S>, item: &'static Item<S>) -> View {
-    let value = saved(model, item);
     let model = model.clone();
     match &item.kind {
-        Kind::Switch => switch_keeping_focus(value, move |value, _| {
-            let model = model.clone();
-            toggle(&format!("setting-{}", item.id), value == "on", move |on| model.change(item, on_off(on)))
-        }),
-        Kind::Segmented(options) => switch_keeping_focus(value, move |value, _| choice(&model, item, options, &value, false)),
-        Kind::Menu(options) => switch_keeping_focus(value, move |value, _| choice(&model, item, options, &value, true)),
+        Kind::Switch => {
+            let value = RefCell::new(saved(&model, item));
+            toggle(&format!("setting-{}", item.id), move || (value.borrow_mut())() == "on", move |on| model.change(item, on_off(on)))
+        }
+        Kind::Segmented(options) => choice(&model, item, options, false),
+        Kind::Menu(options) => choice(&model, item, options, true),
         Kind::Integer { unit } => integer(&model, item, unit),
         Kind::Text { placeholder } => text_field(&model, item, placeholder),
-        Kind::Tags(options) => switch_keeping_focus(value, move |value, _| super::chips::tags(&model, item, options, &value)),
-        Kind::Order(options) => switch_keeping_focus(value, move |value, _| super::chips::order(&model, item, options, &value)),
+        Kind::Tags(options) => super::chips::tags(&model, item, options),
+        Kind::Order(options) => super::chips::order(&model, item, options),
         Kind::List(_) => text("Open the list to edit it.").text_size(theme::TEXT_SM).text_color(tok::TEXT_DISABLED).into(),
     }
 }
@@ -122,7 +121,7 @@ fn following<S: Doc>(cx: &mut Context, model: &Model<S>, item: &'static Item<S>)
 }
 
 /// Choices as buttons, the chosen one with a tick as well as a fill (CON-VISUAL-01).
-fn choice<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: &'static [(&'static str, &'static str)], value: &str, wrap: bool) -> View {
+fn choice<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: &'static [(&'static str, &'static str)], wrap: bool) -> View {
     let mut group = row()
         .p(2.)
         .gap(2.)
@@ -134,23 +133,34 @@ fn choice<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: &'static [(
         group = group.flex_wrap().max_w(360.);
     }
     for (key, label) in options {
-        let selected = *key == value;
-        let model = model.clone();
         let key = *key;
+        let selected = || {
+            let mut value = saved(model, item);
+            move || value() == key
+        };
+        let (mut named, mut styled, mut ticked) = (selected(), selected(), selected());
+        let model = model.clone();
         group = group.child(
             button()
                 .id(format!("setting-{}-{}", item.id, key))
-                .accessible_label(if selected { format!("{label}, selected") } else { label.to_string() })
+                .accessible_label_when(move || if named() { format!("{label}, selected") } else { label.to_string() })
                 .h(theme::CONTROL_HEIGHT_SM)
                 .px(10.)
                 .gap(4.)
                 .rounded(theme::RADIUS_SM)
                 .items_center()
                 .border(1.)
-                .border_color(if selected { tok::BORDER_STRONG } else { tok::SURFACE_SUNKEN })
-                .bg(if selected { tok::BUTTON_HOVER } else { tok::SURFACE_SUNKEN })
-                .text_color(if selected { tok::TEXT_PRIMARY } else { tok::TEXT_SECONDARY })
-                .children(selected.then(|| icon("check", 12.)))
+                .border_color(tok::SURFACE_SUNKEN)
+                .bg(tok::SURFACE_SUNKEN)
+                .text_color(tok::TEXT_SECONDARY)
+                .reactive_style(move || {
+                    if styled() {
+                        Styles::new().border_color(tok::BORDER_STRONG).bg(tok::BUTTON_HOVER).text_color(tok::TEXT_PRIMARY)
+                    } else {
+                        Styles::new()
+                    }
+                })
+                .child(div().child(icon("check", 12.)).reactive_style(move || if ticked() { Styles::new() } else { Styles::new().hidden() }))
                 .child(text(label.to_string()).text_size(theme::TEXT_SM))
                 .on_click(move || model.change(item, key.to_string())),
         );
