@@ -8,6 +8,7 @@
 //! ([`Action`]). Running git for a commit's changes is [`commit_changes`], also
 //! off the UI thread.
 
+use tod_store::outline::DisplayTitle as _;
 use anyhow::{Context as _, Result, bail};
 use rusqlite::Connection;
 use tod_store::{
@@ -134,7 +135,7 @@ fn section(heading: &str, lines: Vec<Line>) -> Option<Section> {
 }
 
 fn node_title(conn: &Connection, node: Uuid) -> Result<String> {
-    Ok(NodeRepo::new(conn).get(node)?.map_or_else(|| format!("{node} (deleted)"), |n| n.title))
+    Ok(NodeRepo::new(conn).get(node)?.map_or_else(|| format!("{node} (deleted)"), |n| n.display_title()))
 }
 
 fn short(text: &str, longest: usize) -> String {
@@ -260,7 +261,7 @@ fn lesson_detail(conn: &Connection, lesson: &Lesson) -> Result<Detail> {
                 applied.push(linked("The change", short(&change.draft.expects, 120), Link::Item(items::change_id(change.id))));
             }
         } else if let Some(node) = NodeRepo::new(conn).get_by_slug(reference)? {
-            applied.push(linked("Applied by node", node.title, Link::Item(node.id.to_string())));
+            applied.push(linked("Applied by node", node.display_title(), Link::Item(node.id.to_string())));
         } else {
             applied.push(line("Applied", reference));
         }

@@ -1,3 +1,4 @@
+use tod_store::outline::{DisplayTitle, TitleParts};
 use crate::interview::{TodPaths, TodSettings};
 use crate::ui::actionable::chrome_control_with_shortcut;
 use crate::ui::key_context;
@@ -452,6 +453,7 @@ pub struct TaskEditView {
     tags: Vec<String>,
     capabilities: HashSet<Capability>,
     loaded_title: String,
+    loaded_ticket: Option<String>,
     loaded_slug: String,
     loaded_branch: String,
     loaded_lifecycle: String,
@@ -866,6 +868,7 @@ impl TaskEditView {
             tags: Vec::new(),
             capabilities: HashSet::new(),
             loaded_title: String::new(),
+            loaded_ticket: None,
             loaded_slug: String::new(),
             loaded_branch: String::new(),
             loaded_lifecycle: String::new(),
@@ -1566,6 +1569,7 @@ impl TaskEditView {
         };
 
         self.loaded_title = task.title.clone();
+        self.loaded_ticket = task.ticket.clone();
         self.loaded_slug = task.slug.clone();
         self.loaded_branch = task.branch.clone().unwrap_or_default();
         self.loaded_lifecycle = task.lifecycle.clone();
@@ -1851,7 +1855,7 @@ impl TaskEditView {
         self.guard_files_change(
             vec![AffectedLocation {
                 node_id: node,
-                node_title: self.loaded_title.clone(),
+                node_title: self.display_title(),
                 location,
             }],
             "Remove this node's files?".into(),
@@ -3167,12 +3171,12 @@ impl TaskEditView {
             node.slug.eq_ignore_ascii_case(&text) || node.id.to_string().eq_ignore_ascii_case(&text)
         });
         if let Some(node) = exact {
-            self.generator_accept_destination_title = Some(node.title.clone());
+            self.generator_accept_destination_title = Some(node.display_title());
         } else {
             let mut scored: Vec<(i32, &tod_store::outline::Node)> = nodes
                 .iter()
                 .filter_map(|node| {
-                    let by_title = tod_core::fuzzy::fuzzy_score(&node.title, &text);
+                    let by_title = tod_core::fuzzy::fuzzy_score(&node.display_title(), &text);
                     let by_slug = tod_core::fuzzy::fuzzy_score(&node.slug, &text);
                     by_title.into_iter().chain(by_slug).max().map(|s| (s, node))
                 })
@@ -3181,7 +3185,7 @@ impl TaskEditView {
             self.generator_accept_destination_suggestions = scored
                 .into_iter()
                 .take(8)
-                .map(|(_, node)| (node.slug.clone(), node.title.clone()))
+                .map(|(_, node)| (node.slug.clone(), node.display_title()))
                 .collect();
         }
         cx.notify();
@@ -3623,6 +3627,7 @@ impl TaskEditView {
                     });
                 }
                 if cap == Capability::Ticket {
+                    self.loaded_ticket = None;
                     self.linear_input.update(cx, |input, cx| {
                         input.set_value("", window, cx);
                     });
@@ -3704,6 +3709,8 @@ impl TaskEditView {
             return;
         };
         let raw_ticket = raw_ticket.trim();
+        let ticket = parse_ticket_reference(raw_ticket);
+        self.loaded_ticket = ticket.clone().or_else(|| Some(raw_ticket.to_string()));
         if raw_ticket.is_empty() {
             let _ = self.fleet.enqueue(FleetMutation::UpdateTaskTicket {
                 id,
@@ -3711,7 +3718,7 @@ impl TaskEditView {
             });
             return;
         }
-        let Some(ticket) = parse_ticket_reference(raw_ticket) else {
+        let Some(ticket) = ticket else {
             let _ = self.fleet.enqueue(FleetMutation::UpdateTaskTicket {
                 id,
                 ticket: Some(raw_ticket.to_string()),
@@ -6334,7 +6341,7 @@ impl TaskEditView {
         let mut body = v_flex().gap_3().p_3().w_full();
         body = body.child(div().text_lg().font_semibold().child(selectable_text(
             "task-edit-managed-title",
-            self.loaded_title.clone(),
+            self.display_title(),
             window,
             cx,
         )));
@@ -6613,7 +6620,7 @@ impl TaskEditView {
         // Title
         body = body.child(div().text_lg().font_semibold().child(selectable_text(
             "task-edit-generator-title",
-            self.loaded_title.clone(),
+            self.display_title(),
             window,
             cx,
         )));
@@ -6831,6 +6838,12 @@ impl TaskEditView {
 
 impl EventEmitter<TaskEditEvent> for TaskEditView {}
 
+impl DisplayTitle for TaskEditView {
+    fn title_parts(&self) -> TitleParts<'_> {
+        TitleParts::new(self.loaded_ticket.as_deref(), &self.loaded_title)
+    }
+}
+
 impl Focusable for TaskEditView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -7024,7 +7037,7 @@ impl Render for TaskEditView {
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .child(self.loaded_title.clone()),
+                                    .child(self.display_title()),
                             )
                             .child(
                                 selectable_text(

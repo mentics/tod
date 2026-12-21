@@ -54,8 +54,8 @@ anchored to the bottom of the column.
 
 ### Identity
 
-The title and the external ticket id (Linear), so the user can confirm they
-are on the task they meant.
+The external ticket id (Linear, a link) and the title, as `TICKET: title`, so
+the user can confirm they are on the task they meant.
 
 ### Pull-request buttons
 

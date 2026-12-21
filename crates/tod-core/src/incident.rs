@@ -11,6 +11,7 @@
 //! instead, and what it sees goes to the daemon as a report, which holds the
 //! node in its sandbox when an incident parks it ([`cloud`]).
 
+use tod_store::outline::DisplayTitle as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod cloud;
@@ -283,7 +284,7 @@ pub fn escalate_request(fleet: &FleetStore, incident_id: Uuid, node: Uuid) -> Re
         Ok(members
             .iter()
             .filter(|m| m.parked())
-            .map(|m| (m.node_id, repo.get(m.node_id).ok().flatten().map(|n| n.title).unwrap_or_else(|| m.node_id.to_string())))
+            .map(|m| (m.node_id, repo.get(m.node_id).ok().flatten().map(|n| n.display_title()).unwrap_or_else(|| m.node_id.to_string())))
             .collect())
     })?;
     let made = fleet

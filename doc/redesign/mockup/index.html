@@ -1108,6 +1108,8 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
   function ChatIcon(state) { var c = CHAT[state]; return c ? '<span class="flag ' + state + '" role="img" aria-label="' + c[1] + '" title="' + c[1] + '">' + icon(c[0]) + '</span>' : ''; }
   /* the icon strip: the same in a collection row and in an inspector's title bar */
   /* rows keep empty slots so titles line up down the list; a title bar (compact) drops them */
+  /* How an item is titled everywhere: its ticket id, if it has one, then its title. */
+  function titleOf(it) { return (it.ticket ? it.ticket + ': ' : '') + it.title; }
   function RowIcons(it, chat, compact) {
     var st = isDoneTask(it) ? '' : StatusIcon({ status: it.status }), ch = ChatIcon(chat);
     return '<span class="icons">' + TypeIcon(it) + (st || !compact ? '<span class="slot">' + st + '</span>' : '') + (ch || !compact ? '<span class="slot">' + ch + '</span>' : '') + '</span>';
@@ -1116,7 +1118,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
     var it = p.item;
     return '<div class="z-row' + (p.cur ? ' cur' : '') + (p.marked ? ' marked' : '') + '"' + (p.id ? ' data-act="row" data-arg="' + esc(it.id) + '"' : '') + ' style="padding-left:' + (8 + (p.depth || 0) * 16) + 'px">' +
       RowIcons(it, p.chat) +
-      '<span class="ttl">' + esc(it.title) + '</span>' + (p.fields || []).map(function (f) { return '<span class="fld" style="width:' + (FIELD_W[f] || 80) + 'px">' + esc(fieldVal(it, f)) + '</span>'; }).join('') + '</div>';
+      '<span class="ttl">' + esc(titleOf(it)) + '</span>' + (p.fields || []).map(function (f) { return '<span class="fld" style="width:' + (FIELD_W[f] || 80) + 'px">' + esc(fieldVal(it, f)) + '</span>'; }).join('') + '</div>';
   }
   var FIELD_W = { 'Status': 104, 'Phase': 84, 'Agent cost': 72, 'Type': 92, 'Tags': 130, 'ID': 150, 'Completed': 86 };
   function fieldVal(it, f) {
@@ -1310,7 +1312,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
       return c.op === 'is not' ? !hit : hit;
     }
     if (c.f === 'Agent cost') { var n = parseFloat(v.replace(/[$\s]/g, '')); if (it.cost == null) return false; return c.op === '>' ? it.cost > n : c.op === '<' ? it.cost < n : it.cost === n; }
-    if (c.f === 'Text') return (it.title + ' ' + it.desc).toLowerCase().indexOf(v) >= 0;
+    if (c.f === 'Text') return (titleOf(it) + ' ' + it.desc).toLowerCase().indexOf(v) >= 0;
     if (c.f === 'Completed') return !!it.completed;
     return true;
   }
@@ -1471,7 +1473,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
     function loops(from, id, tree) { for (var n = 0, x = from; x && n < 50; n++) { if (x === id) return true; var s = leaves(tree).filter(function (y) { return y.id === x; })[0]; x = s && s.panel && s.panel.follow && s.panel.follow.slot; } return false; }
     function sources(id) { return leaves(S.tree).filter(function (s) { return s.panel && SOURCES[s.panel.kind] && !loops(s.id, id, S.tree); }); }
     function setFollow(s, f) {
-      var now = shownIn(s); hint = f ? (f.item ? 'Pinned ' + KIND[s.panel.kind][1] + ' to ' + byId(f.item).title : KIND[s.panel.kind][1] + ' follows ' + panelName(f.slot)) : KIND[s.panel.kind][1] + ' follows any panel';
+      var now = shownIn(s); hint = f ? (f.item ? 'Pinned ' + KIND[s.panel.kind][1] + ' to ' + titleOf(byId(f.item)) : KIND[s.panel.kind][1] + ' follows ' + panelName(f.slot)) : KIND[s.panel.kind][1] + ' follows any panel';
       if (f) s.panel.follow = f; else delete s.panel.follow; delete S.nav[s.id]; if (f && f.slot && now && !selOf(f.slot)) S.sel[f.slot] = null; syncChats();
     }
     function followMenu(id) {
@@ -1561,7 +1563,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
         if (r.label) return '<div class="z-group' + cur + '" data-act="op-row" data-arg="' + r.id + '">' + icon(P0.shut[r.g] ? 'chevR' : 'chevD') + esc(r.label) + ' <span class="n">' + r.n + '</span>' + (r.g === 'held' ? '<span class="sp"></span><span class="n" title="Most tasks shepherded at once. Change it in Settings › Shepherding">' + r.n + ' of ' + max + ' at once</span>' : r.g === 'queue' ? '<span class="sp"></span><span class="n">' + (P0.run === 'on' ? (held.length >= max ? 'Waits for a free place' : 'Picked up in a moment') : 'Waits for you to ' + (P0.run === 'off' ? 'start' : 'resume')) + '</span>' : r.g === 'you' ? '<span class="sp"></span><span class="z-link" data-act="op-goto" data-arg="blockers">Resolve blockers</span>' : '') + '</div>';
         if (r.gap) { var g = r.gap, gs = GAP_ST[g.st]; return '<div class="zo-row' + cur + '" data-act="op-row" data-arg="' + r.id + '">' + StatusIcon({ status: { working: 'Working', waiting: 'Waiting', done: 'Done' }[gs[0]] }).replace(/(aria-label|title)="[^"]*"/g, '$1="' + gs[1] + '"') + '<div class="m"><div class="ttl">' + esc(g.title) + '</div><div class="sub">' + 'Holds up ' + g.tasks.length + (g.tasks.length === 1 ? ' task' : ' tasks') + '</div></div><div class="e"><span>' + gs[1] + '</span></div></div>'; }
         var it = byId(r.id), e = rowEnd(r);
-        return '<div class="zo-row' + cur + '" data-act="op-row" data-arg="' + r.id + '">' + rowGlyph(r) + '<div class="m"><div class="ttl" title="' + esc(it.title) + '">' + esc(it.title) + '</div><div class="sub">' + esc(rowText(r)) + '</div></div><div class="e"><span>' + esc(it.phase) + '</span><span>' + esc(e.filter(Boolean).join(' · ')) + '</span></div></div>';
+        return '<div class="zo-row' + cur + '" data-act="op-row" data-arg="' + r.id + '">' + rowGlyph(r) + '<div class="m"><div class="ttl" title="' + esc(titleOf(it)) + '">' + esc(titleOf(it)) + '</div><div class="sub">' + esc(rowText(r)) + '</div></div><div class="e"><span>' + esc(it.phase) + '</span><span>' + esc(e.filter(Boolean).join(' · ')) + '</span></div></div>';
       }).join('');
       return slotOpen(s) + '<div class="zw-slot-head">' + slotTitle('shepherd', 'Shepherd') + sourceBtn(s, src) + '<span class="sp"></span>' + btn + Button({ icon: 'more', variant: 'ghost', size: 'sm icon', act: 'op-more', arg: s.id, title: 'More' }) + '</div>' +
         '<div class="zo-sum">' + (P0.run === 'on' ? StatusIcon({ status: held.length ? 'Working' : 'Waiting', tip: false }) : StatusIcon({ status: 'Waiting', tip: false })) + '<div><div class="l">' + line + '</div><div class="z-ter z-sm">' + sub + '</div></div></div>' +
@@ -1604,21 +1606,21 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
       var q = rows.map(function (r) {
         if (r.label) return '<div class="zb-g">' + esc(r.label) + ' <span>' + r.n + '</span></div>';
         var it = byId(r.id), b = BRIEFS[r.id], sub = r.k === 'done' ? it.decision.answer : r.k === 'agent' ? B.agent[r.id].now : B.writing[r.id] ? 'Writing the brief' : b ? b.short : 'Answer a question';
-        return '<div class="zo-row' + (r.id === cur ? ' cur' : '') + (r.k === 'done' ? ' past' : '') + '" data-act="op-bl" data-arg="' + r.id + '">' + (r.k === 'done' ? StatusIcon({ status: 'Done' }) : r.k === 'agent' || B.writing[r.id] ? StatusIcon({ status: 'Working' }) : StatusIcon({ status: it.status })) + '<div class="m"><div class="ttl" title="' + esc(it.title) + '">' + esc(it.title) + '</div><div class="sub">' + esc(sub) + '</div></div><div class="e"><span>' + (r.k === 'open' || r.k === 'skip' ? esc(it.decision.age || '') : '') + '</span></div></div>';
+        return '<div class="zo-row' + (r.id === cur ? ' cur' : '') + (r.k === 'done' ? ' past' : '') + '" data-act="op-bl" data-arg="' + r.id + '">' + (r.k === 'done' ? StatusIcon({ status: 'Done' }) : r.k === 'agent' || B.writing[r.id] ? StatusIcon({ status: 'Working' }) : StatusIcon({ status: it.status })) + '<div class="m"><div class="ttl" title="' + esc(titleOf(it)) + '">' + esc(titleOf(it)) + '</div><div class="sub">' + esc(sub) + '</div></div><div class="e"><span>' + (r.k === 'open' || r.k === 'skip' ? esc(it.decision.age || '') : '') + '</span></div></div>';
       }).join('');
       var none = !left && cur == null;
       return slotOpen(s, 'zb-slot') + '<div class="zw-slot-head">' + slotTitle('blockers', 'Resolve blockers') + sourceBtn(s, src) + '<span class="sp"></span><span class="z-ter z-sm" style="white-space:nowrap">' + (left ? left + ' left' : 'All clear') + '</span></div>' +
         (none ? '<div class="z-sec" style="padding:48px 24px;text-align:center"><div class="zb-big">Nothing needs you</div>New ones appear here by themselves.</div></div>' :
         '<div class="zb"><div class="zb-q zw-slot-body">' + q + '</div><div class="zb-r">' + renderBrief(cur, F, s) + '</div></div></div>');
     }
-    function facts(it) { var p = S.shep.pr[it.id]; return '<div class="zb-meta"><span class="z-link z-mono" data-act="toast" data-arg="Opens the ticket">' + esc(it.ticket) + '</span><span>' + esc(it.phase) + '</span>' + (p ? '<span class="z-link" data-act="toast" data-arg="Opens the pull request on GitHub">PR #' + p.n + '</span><span>' + p.size + '</span>' : '') + (openDec(it) ? '<span>' + (it.decision.age === 'now' ? 'Just arrived' : 'Waiting ' + it.decision.age) + '</span>' : '') + '</div>'; }
+    function facts(it) { var p = S.shep.pr[it.id]; return '<div class="zb-meta"><span>' + esc(it.phase) + '</span>' + (p ? '<span class="z-link" data-act="toast" data-arg="Opens the pull request on GitHub">PR #' + p.n + '</span><span>' + p.size + '</span>' : '') + (openDec(it) ? '<span>' + (it.decision.age === 'now' ? 'Just arrived' : 'Waiting ' + it.decision.age) + '</span>' : '') + '</div>'; }
     function briefGraph(id) {
       var b = BRIEFS[id], sel = b.code ? (S.blk.node[id] || b.start) : null;
       return { key: 'brief-' + id, label: 'How it works', act: b.code ? 'op-node' : '', inline: true, selected: sel, nodes: b.nodes.map(function (n) { return { id: n[0], label: n[1], sub: n[2], mark: n[3], col: n[4], row: n[5] }; }), edges: b.edges.map(function (e) { return { from: e[0], to: e[1], label: e[2] }; }) };
     }
     function codeHtml(c) { var n = c[2]; return '<div class="zb-code"><div class="hd"><span class="z-mono">' + esc(c[1]) + '</span><span class="z-link z-sm" data-act="toast" data-arg="Opens the file in your editor">Open</span></div><pre>' + c[3].map(function (l) { var k = l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : '', t = k ? l.slice(1) : l, no = k === 'del' ? '' : n++; return '<div class="' + k + '"><i>' + no + '</i><b>' + (k === 'add' ? '+' : k === 'del' ? '−' : ' ') + '</b>' + esc(t) + '</div>'; }).join('') + '</pre></div>'; }
     function renderBrief(id, F, s) {
-      var it = byId(id), B = S.blk, b = BRIEFS[id], d = it.decision, ag = B.agent[id], top = '<div class="zb-main" data-sk="' + id + '">' + facts(it) + '<h1>' + esc(it.title) + '</h1>';
+      var it = byId(id), B = S.blk, b = BRIEFS[id], d = it.decision, ag = B.agent[id], top = '<div class="zb-main" data-sk="' + id + '">' + facts(it) + '<h1>' + esc(titleOf(it)) + '</h1>';
       if (ag) return top + '<div class="z-card"><div class="q">An agent is trying this first</div><div class="z-sec">' + esc(ag.why) + '</div><div class="zo-log">' + ag.log.map(function (l, i) { return '<div><span class="t">' + ago(l[0]) + '</span><span' + (i ? '' : ' class="new"') + '>' + esc(l[1]) + '</span></div>'; }).join('') + '</div></div><div class="z-sec">It comes to you only if the agent can’t clear it.</div></div>';
       var done = d.answer ? '<div class="z-card decision resolved"><div class="z-label">Resolved</div><div class="q">' + esc(d.q) + '</div><div>' + Badge({ label: d.answer, tone: 'success', icon: 'Done' }) + '</div></div>' : '';
       if (B.writing[id]) return top + (b ? '' : '') + '<div class="z-card"><div style="display:flex;gap:8px;align-items:center">' + StatusIcon({ status: 'Working', tip: false }) + '<span class="q">Writing the brief</span></div><div class="z-sec">An agent is reading the change and what it touches. You can decide before it is done.</div></div>' + (isDraft(it) ? readyList(S.shep.pr[id]) : '') + '</div>' + blkFoot(it, F, s);
@@ -1656,14 +1658,14 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
     function inSlot(x) { return '[data-slot="' + S.focus + '"] ' + x; }
     function pickPerson(k, id, then) { var l = k === 'who' ? REVIEWERS : PRIORITIES, now = k === 'who' ? S.blk.who[id] : S.blk.prio[id] || 'Medium'; openPick(inSlot('[data-act="op-pick"][data-arg="' + k + '|' + id + '"]'), l.map(function (v) { return { l: v, on: v === now, run: function () { S.blk[k][id] = v; if (then) then(); } }; }), l.indexOf(now)); }
     function blkDone(id, s) { if (S.blk.done.indexOf(id) < 0) S.blk.done.push(id); delete S.blk.text[id]; S.blk.note = false; var n = blkNextId(s, id); if (n && S.blk.cur === id) blkGo(n); }
-    function blkAnswer(id, text, s) { var it = byId(id); if (!openDec(it)) return; hint = 'Answered ' + text + ' · ' + it.title; it.decision.answer = text; it.decision.when = 'now'; it.status = 'Working'; blkDone(id, s); say(text + ' · ' + it.title); }
+    function blkAnswer(id, text, s) { var it = byId(id); if (!openDec(it)) return; hint = 'Answered ' + text + ' · ' + titleOf(it); it.decision.answer = text; it.decision.when = 'now'; it.status = 'Working'; blkDone(id, s); say(text + ' · ' + titleOf(it)); }
     function blkReady(id, s) {
       if (S.blk.busy) return; if (!S.blk.who[id]) { pickPerson('who', id, function () { blkReady(id, s); }); return; }
-      var who = S.blk.who[id], t = byId(id).title; S.blk.busy = id; render();
+      var who = S.blk.who[id], t = titleOf(byId(id)); S.blk.busy = id; render();
       setTimeout(function () { S.blk.busy = null; if (!openDec(byId(id))) return; opsLive(id, { status: 'Waiting', phase: 'PR review', force: true, decision: Object.assign({}, byId(id).decision, { answer: 'Ready · ' + who + ' reviews it', when: 'now' }) }); note('Marked ready and asked ' + who + ' · ' + t); blkDone(id, s); toast(who + ' was asked to review · ' + t); }, 1200);
     }
     function blkSkip(s) {
-      var id = blkCur(s), n = blkNextId(s, id); if (openDec(byId(id)) && S.blk.skip.indexOf(id) < 0) { S.blk.skip = S.blk.skip.concat(id); hint = 'Skipped for now · ' + byId(id).title; }
+      var id = blkCur(s), n = blkNextId(s, id); if (openDec(byId(id)) && S.blk.skip.indexOf(id) < 0) { S.blk.skip = S.blk.skip.concat(id); hint = 'Skipped for now · ' + titleOf(byId(id)); }
       if (n) blkGo(n); else { var sk = openIds(s); if (sk.length) { S.blk.skip = []; hint = hint || 'Went back to the skipped ones'; blkGo(sk[0]); toast('That was the last one. Starting again with the skipped ones'); } }
     }
     function showBrief(id) { goPanel('blockers'); S.blk.cur = id; S.blk.note = false; select(id, S.focus); }
@@ -1674,8 +1676,8 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
       goKind(kind); if (kind === 'blockers') blkGo(blkCur(slotOf(S.focus)));
     }
     function shepRun(r) { var P0 = S.shep; hint = { on: P0.run === 'off' ? 'Started the shepherd' : 'Resumed the shepherd', paused: 'Paused the shepherd', off: 'Stopped the shepherd' }[r]; if (r === 'on' && P0.run === 'off') { P0.t0 = Date.now(); P0.moved = 0; P0.spent = 0; } P0.run = r; }
-    function shepHold(id) { var h = S.shep.hold, on = h.indexOf(id) >= 0; hint = (on ? 'Gave back to the shepherd · ' : 'Left to me · ') + byId(id).title; S.shep.hold = on ? h.filter(function (x) { return x !== id; }) : h.concat(id); }
-    function shepFront(id) { hint = 'Moved to the front · ' + byId(id).title; S.shep.front = [id].concat(S.shep.front.filter(function (x) { return x !== id; })); }
+    function shepHold(id) { var h = S.shep.hold, on = h.indexOf(id) >= 0; hint = (on ? 'Gave back to the shepherd · ' : 'Left to me · ') + titleOf(byId(id)); S.shep.hold = on ? h.filter(function (x) { return x !== id; }) : h.concat(id); }
+    function shepFront(id) { hint = 'Moved to the front · ' + titleOf(byId(id)); S.shep.front = [id].concat(S.shep.front.filter(function (x) { return x !== id; })); }
     function slotArg(id) { return slotOf(id) || slotOf(S.focus); }
     function opsAct(a, arg, t) {
       var s = slotOf(S.focus), p = (arg || '').split('|');
@@ -1772,7 +1774,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
     }
     function describe(b, a) {
       var d = function (k) { return JSON.stringify(b[k]) !== JSON.stringify(a[k]); };
-      if (d('items')) { var it = a.items.filter(function (x, i) { return JSON.stringify(x) !== JSON.stringify(b.items[i]); })[0]; return it && it.decision && it.decision.answer ? 'Answered ' + it.decision.answer + ' · ' + it.title : 'Changed ' + (it ? it.title : 'an item'); }
+      if (d('items')) { var it = a.items.filter(function (x, i) { return JSON.stringify(x) !== JSON.stringify(b.items[i]); })[0]; return it && it.decision && it.decision.answer ? 'Answered ' + it.decision.answer + ' · ' + titleOf(it) : 'Changed ' + (it ? titleOf(it) : 'an item'); }
       if (d('configs')) {
         var nk = Object.keys(a.configs).filter(function (k) { return !b.configs[k]; })[0]; if (nk) return 'Created collection ' + nk;
         var n = Object.keys(a.configs).filter(function (k) { return JSON.stringify(a.configs[k]) !== JSON.stringify(b.configs[k]); })[0], t = function (o) { return (o.configs[n] || []).map(chipText); }, was = t(b), now = t(a), gone = was.filter(function (x) { return now.indexOf(x) < 0; })[0], add = now.filter(function (x) { return was.indexOf(x) < 0; })[0];
@@ -1891,7 +1893,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
     function panelChoices() {
       return Object.keys(S.configs).map(function (c) { return { label: c, sub: 'Collection', icon: 'coll', kind: 'collection', config: c }; }).concat([{ label: 'New collection', sub: 'Collection', icon: 'plus', kind: 'collection' }, { label: 'Inspector', sub: 'The selected item', icon: 'inspect', kind: 'inspector' }, { label: 'Conversation', sub: 'An agent', icon: 'chat', kind: 'conversation' }, { label: 'Shepherd', sub: 'Gets stalled tasks moving', icon: 'shepherd', kind: 'shepherd' }, { label: 'Resolve blockers', sub: 'What waits for you', icon: 'unblock', kind: 'blockers' }, { label: 'Activity', sub: 'What you did', icon: 'history', kind: 'activity' }, { label: 'Keys', sub: 'What works now', icon: 'keyboard', kind: 'keys' }]);
     }
-    function slotName(id) { var s = slotOf(id); if (!s || !s.panel) return 'Empty slot'; var k = s.panel.kind; return k === 'collection' ? (s.panel.config || '<unsaved>') : k === 'inspector' && byId(shownIn(s)) ? 'Inspector · ' + byId(shownIn(s)).title : KIND[k][1]; }
+    function slotName(id) { var s = slotOf(id); if (!s || !s.panel) return 'Empty slot'; var k = s.panel.kind; return k === 'collection' ? (s.panel.config || '<unsaved>') : k === 'inspector' && byId(shownIn(s)) ? 'Inspector · ' + titleOf(byId(shownIn(s))) : KIND[k][1]; }
     function layoutCommands() {
       var many = leaves(S.tree).length > 1;
       var spans = S.focus === 'float' ? [] : [['right', 'Span Right'], ['left', 'Span Left'], ['down', 'Span Down'], ['up', 'Span Up']].filter(function (d) { return spanned(S.tree, S.focus, d[0]); }).map(function (d) { return [d[1], '', function () { spanSlot(d[0]); }]; });
@@ -2045,7 +2047,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
       return SUGGEST.map(function (t) { var m = fuzzy(q, t); return m ? { text: t, score: m.score, hits: m.hits } : null; }).filter(Boolean).sort(function (a, b) { return b.score - a.score; }).slice(0, 7);
     }
     function relLinks(ids) {
-      return ids.map(function (id) { var it = byId(id); return it ? '<span class="z-link" data-act="inspect" data-arg="' + esc(id) + '">' + esc(it.title) + '</span>' : '<span class="z-badge">' + icon('tag') + esc(id) + '</span>'; }).join('<span class="z-ter">,</span> ');
+      return ids.map(function (id) { var it = byId(id); return it ? '<span class="z-link" data-act="inspect" data-arg="' + esc(id) + '">' + esc(titleOf(it)) + '</span>' : '<span class="z-badge">' + icon('tag') + esc(id) + '</span>'; }).join('<span class="z-ter">,</span> ');
     }
     function effectiveObligations(it) {
       var out = [];
@@ -2089,7 +2091,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
       };
       var group = function (label, tone, list) { return list.length ? '<div class="z-sm" style="display:flex;gap:6px;align-items:center;margin-top:6px">' + Badge({ label: label, tone: tone }) + '<span class="z-ter">' + list.length + '</span></div>' + list.map(row).join('') : ''; };
       var nw = os.filter(function (o) { return oblState(o) === 'new'; }), ch = os.filter(function (o) { return oblState(o) === 'changed'; }), cu = os.filter(function (o) { return oblState(o) === 'current'; });
-      return '<div class="zi-sec z-label">Implements · ' + esc(prod.title) + '</div><div class="z-card zi-impl">' +
+      return '<div class="zi-sec z-label">Implements · ' + esc(titleOf(prod)) + '</div><div class="z-card zi-impl">' +
         '<div class="z-sm z-sec">This task takes none of the product’s obligations on its own. Choose what it will cover.</div>' +
         '<div style="display:flex;gap:6px;align-items:center;margin:6px 0">' + Button({ label: 'Take the change set', size: 'sm', variant: 'accent', act: 'impltake', hint: F ? 'T' : '' }) + '<span class="z-ter z-sm">' + chosen.length + ' chosen</span></div>' +
         group('Not implemented', 'warning', nw) + group('Changed', 'info', ch) +
@@ -2103,7 +2105,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
       return '<div class="zi-sec z-label">Product obligations</div>' + os.map(function (o) {
         var st = oblState(o), by = chosenBy(o.id);
         return '<div class="zi-ob">' + icon(o.id.indexOf('CON') === 0 ? 'con' : 'req', 'z-ter') + '<span style="flex:1"><span class="z-link" data-act="inspect" data-arg="' + o.id + '">' + esc(o.title) + '</span> <span class="z-ter z-sm z-mono">rev ' + o.rev + (o.ver != null ? ' · verified ' + o.ver : '') + '</span>' +
-          (by.length ? '<div class="z-sm z-sec">Chosen by ' + by.map(function (t) { return '<span class="z-link" data-act="inspect" data-arg="' + t.id + '">' + esc(t.title) + '</span>'; }).join(', ') + '</div>' : '') + '</span>' + Badge({ label: tone[st][0], tone: tone[st][1] }) + '</div>';
+          (by.length ? '<div class="z-sm z-sec">Chosen by ' + by.map(function (t) { return '<span class="z-link" data-act="inspect" data-arg="' + t.id + '">' + esc(titleOf(t)) + '</span>'; }).join(', ') + '</div>' : '') + '</span>' + Badge({ label: tone[st][0], tone: tone[st][1] }) + '</div>';
       }).join('') +
         (loose.length ? '<div class="z-sm z-sec" style="margin-top:4px">Not chosen by any open task: ' + loose.map(function (o) { return esc(o.title); }).join(', ') + '</div>' : '<div class="z-sm z-sec" style="margin-top:4px">Every obligation that needs work is chosen by an open task.</div>');
     }
@@ -2112,7 +2114,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
       var it = byId(shownIn(slotOf(slot || S.focus) || {})) || byId(S.inspect); if (!it || !productOf(it)) return false;
       var pid = productOf(it), cur = it.chosen || [];
       if (a === 'impl') { implSet(it.id, cur.indexOf(arg) >= 0 ? cur.filter(function (x) { return x !== arg; }) : cur.concat([arg])); }
-      else if (a === 'impltake') { var need = PRODUCT[pid].filter(function (o) { return oblState(o) !== 'current'; }).map(function (o) { return o.id; }); hint = 'Took the change set for ' + it.title; implSet(it.id, cur.concat(need.filter(function (x) { return cur.indexOf(x) < 0; }))); }
+      else if (a === 'impltake') { var need = PRODUCT[pid].filter(function (o) { return oblState(o) !== 'current'; }).map(function (o) { return o.id; }); hint = 'Took the change set for ' + titleOf(it); implSet(it.id, cur.concat(need.filter(function (x) { return cur.indexOf(x) < 0; }))); }
       else if (a === 'implcur') S.implCur = !S.implCur;
       return true;
     }
@@ -2157,7 +2159,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
         body = '<div class="zi-meta"><span class="z-mono z-ter">' + esc(it.id) + '</span>' + (it.phase ? Badge({ label: it.phase }) : '') + '</div>' +
           '<div class="zi-desc">' + esc(it.desc) + '</div>' +
           (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + opsSection(it) + implSection(it) + productSection(it) +
-          '<dl class="zi-fields">' + (it.ticket ? '<dt>Ticket</dt><dd><span class="z-link z-mono">' + esc(it.ticket) + '</span></dd>' : '') +
+          '<dl class="zi-fields">' +
           '<dt>Tags</dt><dd>' + (it.tags || []).map(function (t) { return Badge({ label: t, tone: t === 'Keyboard-first' ? 'accent' : '' }); }).join('') + '<span class="z-link z-sm" data-act="toast" data-arg="Edit tags shows manual and automatic tags">Edit</span></dd>' +
           (it.cost != null ? '<dt>Agent cost</dt><dd>$' + it.cost.toFixed(2) + '</dd>' : '') +
           Object.keys(it.rel).map(function (k) { return '<dt>' + esc(k) + '</dt><dd>' + relLinks(it.rel[k]) + '</dd>'; }).join('') + '</dl>' +
@@ -2166,7 +2168,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
           (it.type === 'Task' ? '<span>Review agent recorded 2 findings · 25m</span><span>You moved it to Review · 2h</span><span>Implement agent finished 6 steps · 3h</span>' : '<span>Revision 2 saved · yesterday</span><span>Linked to ' + esc((it.rel['Exercised by'] || ['a task'])[0]) + ' · 3d</span>') + '</div>') +
           '<div style="display:flex;gap:6px;margin-top:8px">' + Button({ label: 'Chat with an agent about this', icon: 'spark', size: 'sm', act: 'chatabout', arg: it.id }) + Button({ label: 'Improve this', variant: 'ghost', size: 'sm', act: 'toast', arg: 'Lesson editor opens with this item as its source' }) + '</div>';
       }
-      return slotOpen(s) + '<div class="zw-slot-head">' + (it ? slotKind('inspector') + RowIcons(it, chatState(it.id), true) + '<span class="t" title="' + esc(it.title) + '">' + esc(it.title) + '</span>' : slotTitle('inspector', fs ? 'Nothing selected in ' + panelName(fs) : 'Nothing selected')) + '<span class="sp"></span>' +
+      return slotOpen(s) + '<div class="zw-slot-head">' + (it ? slotKind('inspector') + RowIcons(it, chatState(it.id), true) + '<span class="t" title="' + esc(titleOf(it)) + '">' + esc(titleOf(it)) + '</span>' : slotTitle('inspector', fs ? 'Nothing selected in ' + panelName(fs) : 'Nothing selected')) + '<span class="sp"></span>' +
         pinBtn(s) + '</div><div class="zw-slot-body" data-sk="' + (it ? it.id : '') + '" style="padding:12px;gap:10px">' + body + '</div></div>';
     }
     function chatState(id) { var l = S.chats[id]; if (!l || !l.length) return null; if (l[l.length - 1].who === 'working') return 'working'; return S.unseen[id] ? 'unseen' : 'seen'; }
@@ -2191,11 +2193,11 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
         return '<div class="zc-agent"><div class="zc-who">' + icon('spark') + ' ' + esc(MODELS[S.model]) + '</div>' + (m.text ? '<div>' + esc(m.text) + '</div>' : '<div class="z-sec">Done, no notes</div>') +
           (d && d.decision ? DecisionCard({ decision: d.decision, item: d.id, keys: F && !d.decision.answer }) : '') +
           (m.changes || []).map(function (c, ci) { return '<div class="zc-change' + (c.kind === 'suggested' ? ' suggested' : '') + '">' + icon(c.kind === 'suggested' ? 'tag' : 'pen', 'z-ter') + '<span style="flex:1">' + esc(c.text) + '</span>' + (c.kind === 'suggested' ? (c.done ? Badge({ label: c.done, tone: c.done === 'Accepted' ? 'success' : '' }) : Button({ label: 'Accept', size: 'sm', act: 'acceptsug', arg: log.indexOf(m) + '|' + ci }) + Button({ label: 'Dismiss', variant: 'ghost', size: 'sm', act: 'dismisssug', arg: log.indexOf(m) + '|' + ci })) : '<span class="z-ter z-sm">Recorded</span> <span class="z-link z-sm" data-act="toast" data-arg="Reversed">Reverse</span>') + '</div>'; }).join('') + '</div>';
-      }).join('') || '<div class="z-sec" style="text-align:center;padding:24px 8px"><div style="font-family:var(--font-serif);font-size:28px;line-height:32px;color:var(--text-primary);margin-bottom:6px">Ask about ' + esc(t ? t.title : 'this') + '</div>The agent gets this item\'s context. It can answer, decide with you, or change things; every change is reversible.</div>';
+      }).join('') || '<div class="z-sec" style="text-align:center;padding:24px 8px"><div style="font-family:var(--font-serif);font-size:28px;line-height:32px;color:var(--text-primary);margin-bottom:6px">Ask about ' + esc(t ? titleOf(t) : 'this') + '</div>The agent gets this item\'s context. It can answer, decide with you, or change things; every change is reversible.</div>';
       var draft = S.draft[S.chatTarget] || '';
       return slotOpen(s) + '<div class="zw-slot-head">' + slotTitle('conversation', convTitle(log)) + '<span class="sp"></span>' + pinBtn(s) +
         Button({ icon: 'history', variant: 'ghost', size: 'sm icon', act: 'sessions', title: 'Sessions' }) + Button({ icon: 'chatNew', variant: 'ghost', size: 'sm icon', act: 'newchat', title: 'New conversation' }) + '</div>' + sessions +
-        '<div class="zc-target">' + (t ? icon(TYPE_ICON[t.type], 'z-ter') + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">About <span class="z-link" data-act="inspect" data-arg="' + t.id + '">' + esc(t.title) + '</span></span>' : '<span style="flex:1"></span>') +
+        '<div class="zc-target">' + (t ? icon(TYPE_ICON[t.type], 'z-ter') + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">About <span class="z-link" data-act="inspect" data-arg="' + t.id + '">' + esc(titleOf(t)) + '</span></span>' : '<span style="flex:1"></span>') +
         '</div>' +
         '<div class="zc-log" data-sk="' + esc(S.chatTarget) + '">' + msgs + '</div>' +
         '<div class="zc-composer' + (F ? ' focused' : '') + '"><textarea id="zw-chat-in" placeholder="Ask, or tell the agent what to change">' + esc(draft) + '</textarea><div class="zc-tools">' +
@@ -2726,14 +2728,14 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
     function putSet(o) { Object.keys(o).forEach(function (k) { var r = DEFS[k], old = SET[k], v = clone(o[k]); if (r && r.t === 'list') r.f.forEach(function (f) { if (f.t === 'secret') v.forEach(function (it) { var was = (S.keptSecrets || {})[k + '/' + it[r.name]]; var m = (old || []).filter(function (x) { return x[r.name] === it[r.name]; })[0]; it[f.k] = m ? m[f.k] : !!was; }); }); SET[k] = v; }); S.setOpen = S.secEdit = S.secDel = null; applyTheme(); }
     function paletteEntries() {
       var cur = byId(S.inspect);
-      var ctx = cur ? (cur.type === 'Task' ? [{ kind: 'cmd', name: cur.status === 'Working' ? 'Pause runner' : 'Resume runner', target: cur.title, run: function () { note((cur.status === 'Working' ? 'Paused runner' : 'Resumed runner') + ' · ' + cur.title); toast((cur.status === 'Working' ? 'Paused' : 'Resumed') + ' · ' + cur.title); } }] : []).concat([
-        { kind: 'cmd', name: 'Chat with an agent about this', target: cur.title, run: function () { chatAbout(cur.id); } },
-        { kind: 'cmd', name: 'Add tag…', target: markedCount() ? markedCount() + ' marked items' : cur.title, run: function () { toast('Tag picker with a preview of effects'); } },
-        { kind: 'cmd', name: 'Pin tasks', target: markedCount() ? markedCount() + ' marked items' : cur.title, run: function () { toast('Pinned'); } }
+      var ctx = cur ? (cur.type === 'Task' ? [{ kind: 'cmd', name: cur.status === 'Working' ? 'Pause runner' : 'Resume runner', target: titleOf(cur), run: function () { note((cur.status === 'Working' ? 'Paused runner' : 'Resumed runner') + ' · ' + titleOf(cur)); toast((cur.status === 'Working' ? 'Paused' : 'Resumed') + ' · ' + titleOf(cur)); } }] : []).concat([
+        { kind: 'cmd', name: 'Chat with an agent about this', target: titleOf(cur), run: function () { chatAbout(cur.id); } },
+        { kind: 'cmd', name: 'Add tag…', target: markedCount() ? markedCount() + ' marked items' : titleOf(cur), run: function () { toast('Tag picker with a preview of effects'); } },
+        { kind: 'cmd', name: 'Pin tasks', target: markedCount() ? markedCount() + ' marked items' : titleOf(cur), run: function () { toast('Pinned'); } }
       ]) : [];
       var setRows = [].concat.apply([], SETTINGS.filter(function (p) { return p.sections; }).map(function (p) { return [{ kind: 'cmd', ic: 'gear', name: p.title + ' settings', target: 'Settings', run: function () { openSettings(p.id); openPage(p.id); S.sf = 1; } }].concat([].concat.apply([], p.sections.map(function (x) { return x.rows; })).filter(function (r) { return shown(r) && r.l !== p.title; }).map(function (r) { return { kind: 'cmd', ic: 'gear', name: r.l, target: p.title + ' settings', run: function () { showSetting(r.k); } }; })); }));
       var colls = Object.keys(S.configs).map(function (k) { return { kind: 'coll', name: k, target: 'Collection', run: function () { openConfig(k); } }; });
-      var items = S.items.map(function (it) { return { kind: 'item', type: it.type, name: it.title, target: it.id, run: function () { goKind('collection'); S.cursor = it.id; select(it.id, S.focus); ensureVisible(it.id); } }; });
+      var items = S.items.map(function (it) { return { kind: 'item', type: it.type, name: titleOf(it), target: it.id, run: function () { goKind('collection'); S.cursor = it.id; select(it.id, S.focus); ensureVisible(it.id); } }; });
       var ui = nextUndo(), ri = nextRedo(), hc = (ui >= 0 ? [{ kind: 'cmd', name: 'Undo', target: S.hist[ui].label, run: function () { undo(); } }] : []).concat(ri >= 0 ? [{ kind: 'cmd', name: 'Redo', target: S.hist[ri].label, run: function () { redo(); } }] : []);
       var cmds = hc.concat(S.surface === 'view' ? layoutCommands().map(function (c) { return { kind: 'cmd', name: c[0], target: slotName(S.focus), run: c[2] }; }) : []).concat([{ kind: 'cmd', name: 'Switch View…', target: S.viewName, run: function () { openPalette('', 'views'); } }], viewCommands().map(function (c) { return { kind: 'cmd', name: c[0], target: S.viewName, run: c[1] }; })).concat([
         { kind: 'cmd', name: 'Needs my decision', target: 'Collection', run: function () { openConfig('Needs my decision'); } },
@@ -2879,7 +2881,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
       var m = S.menu, inner = '';
       if (m.kind === 'scope') {
         var cur = byId(S.cursor), mc = markedCount(), row = visibleRows().filter(function (r) { return r.id === S.cursor; })[0];
-        var scopes = [['Focused item', cur ? cur.title : '', 1]];
+        var scopes = [['Focused item', cur ? titleOf(cur) : '', 1]];
         if (mc) scopes.push(['Marked items', mc + ' items', mc]);
         if (row && row.group) scopes.push(['This group', row.group, visibleRows().filter(function (r) { return r.group === row.group && r.kind === 'item'; }).length]);
         scopes.push(['All matches', results().length + ' items', results().length]);
@@ -2944,8 +2946,8 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
 
     /* ---------- actions ---------- */
     function openConfig(name) { goKind('collection'); S.configName = name; S.chips = clone(S.configs[name]); S.chipEdit = null; S.marks = {}; var r = visibleRows().filter(function (x) { return x.kind === 'item'; })[0]; if (r) S.cursor = r.id; }
-    function ensureVisible(id) { var it = byId(id); if (!visibleRows().some(function (r) { return r.id === id; })) { S.configName = null; S.chips = [{ kind: 'filter', f: 'Text', op: 'contains', v: it.title }]; } }
-    function chatAbout(id) { goKind('conversation'); S.chatTarget = id; var cp = slotOf(S.focus).panel; if (cp.follow && cp.follow.item && cp.follow.item !== id) { cp.follow = { item: id }; hint = 'Pinned Conversation to ' + byId(id).title; } setTimeout(function () { var t = slotEl(S.focus) && slotEl(S.focus).querySelector('#zw-chat-in'); if (t) t.focus(); }, 0); }
+    function ensureVisible(id) { var it = byId(id); if (!visibleRows().some(function (r) { return r.id === id; })) { S.configName = null; S.chips = [{ kind: 'filter', f: 'Text', op: 'contains', v: titleOf(it) }]; } }
+    function chatAbout(id) { goKind('conversation'); S.chatTarget = id; var cp = slotOf(S.focus).panel; if (cp.follow && cp.follow.item && cp.follow.item !== id) { cp.follow = { item: id }; hint = 'Pinned Conversation to ' + titleOf(byId(id)); } setTimeout(function () { var t = slotEl(S.focus) && slotEl(S.focus).querySelector('#zw-chat-in'); if (t) t.focus(); }, 0); }
     function answer(id, k) {
       var it = byId(id); if (!it || !it.decision || it.decision.answer) return;
       it.decision.answer = it.decision.options[k]; it.decision.when = 'now';
@@ -2955,12 +2957,12 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
     function toggleTheme() { var d = (document.documentElement.getAttribute('data-theme') || 'dark') === 'dark'; document.documentElement.setAttribute('data-theme', d ? 'light' : 'dark'); }
     function send() {
       var id = S.chatTarget, text = (S.draft[id] || '').trim(); if (!text) return;
-      note('Sent a message about ' + (byId(id) ? byId(id).title : 'this')); S.draft[id] = ''; (S.chats[id] = S.chats[id] || []).push({ who: 'user', text: text }, { who: 'working' }); render();
+      note('Sent a message about ' + (byId(id) ? titleOf(byId(id)) : 'this')); S.draft[id] = ''; (S.chats[id] = S.chats[id] || []).push({ who: 'user', text: text }, { who: 'working' }); render();
       setTimeout(function () {
         var it = byId(id), log = { push: function (r) { finishTurn(id, r); } };
-        if (/tag|keyboard/i.test(text)) log.push({ who: 'agent', text: 'This touches keyboard behaviour, so I suggest the tag rather than applying it: it would add CON-KEYBOARD-01 to the item.', changes: [{ kind: 'suggested', text: 'Add tag Keyboard-first to ' + (it ? it.title : 'this item') }] });
+        if (/tag|keyboard/i.test(text)) log.push({ who: 'agent', text: 'This touches keyboard behaviour, so I suggest the tag rather than applying it: it would add CON-KEYBOARD-01 to the item.', changes: [{ kind: 'suggested', text: 'Add tag Keyboard-first to ' + (it ? titleOf(it) : 'this item') }] });
         else if (/\?\s*$/.test(text)) log.push({ who: 'agent', text: 'Short answer: the run record keeps both numbers; the query shows whichever the open decision picks.' });
-        else log.push({ who: 'agent', text: '', changes: [{ kind: 'recorded', text: 'Updated description of ' + (it ? it.title : 'the item') }] });
+        else log.push({ who: 'agent', text: '', changes: [{ kind: 'recorded', text: 'Updated description of ' + (it ? titleOf(it) : 'the item') }] });
       }, 4000);
     }
     function chipApply(text) {

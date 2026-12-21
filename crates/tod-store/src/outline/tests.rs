@@ -1404,7 +1404,7 @@ fn pasted_linear_copy_carries_its_id_as_a_ticket_not_in_its_title() {
     store
         .read(|conn| {
             let nodes = NodeRepo::new(conn);
-            assert_eq!(nodes.get(other_copy)?.unwrap().title, "EXT-1: Other");
+            assert_eq!(nodes.get(other_copy)?.unwrap().title, "Other");
             assert!(!nodes.list_capabilities(other_copy)?.contains(&Capability::Ticket));
             // Still that ticket, so refreshes reach it.
             assert_eq!(nodes.get_ticket_id(other_copy)?.as_deref(), Some("EXT-1"));
@@ -1917,7 +1917,7 @@ fn deleting_generator_keeps_copies_their_titles_and_tickets() {
             assert!(holders.iter().any(|h| h.node_id == copy_id));
             let copy_node = node_repo.get(copy_id).unwrap().unwrap();
             assert_eq!(
-                copy_node.title, "EXT-1: Fix the bug",
+                copy_node.title, "Fix the bug",
                 "copy retains its title"
             );
             Ok(())
@@ -2089,7 +2089,7 @@ fn paste_managed_node_copy_deep_copies_and_converts_to_normal() {
             );
 
             let copy_node = node_repo.get(copy_id).unwrap().unwrap();
-            assert_eq!(copy_node.title, "EXT-1: Fix the bug");
+            assert_eq!(copy_node.title, "Fix the bug");
             assert!(
                 !gen_repo.is_managed(copy_id).unwrap(),
                 "copy must be a normal editable node"
@@ -2121,7 +2121,7 @@ fn paste_managed_node_copy_deep_copies_and_converts_to_normal() {
             assert_ne!(copy_child_id, managed_child_id);
             assert!(!gen_repo.is_managed(copy_child_id).unwrap());
             let child_copy = node_repo.get(copy_child_id).unwrap().unwrap();
-            assert_eq!(child_copy.title, "EXT-2: Sub item");
+            assert_eq!(child_copy.title, "Sub item");
             assert_eq!(
                 node_repo.get_tags(copy_child_id).unwrap(),
                 vec!["urgent".to_string()]
@@ -2204,7 +2204,7 @@ fn accept_generated_ticket_copies_to_destination_and_enables_capabilities() {
             let outline = crate::outline::repos::OutlineRepo::new(conn);
 
             let new_node = node_repo.get(new_node_id).unwrap().unwrap();
-            assert_eq!(new_node.title, "EXT-1: Fix the bug");
+            assert_eq!(new_node.title, "Fix the bug");
             assert!(!gen_repo.is_managed(new_node_id).unwrap());
 
             let entries = outline.list_for_list(list_id).unwrap();

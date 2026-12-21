@@ -21,6 +21,7 @@
 //! costs what a screenful does. The journal (`journey_changes`) is the raw row
 //! feed under these and stays the inspector's merged history, not items.
 
+use tod_store::outline::DisplayTitle as _;
 use std::{collections::{BTreeSet, HashMap}, sync::Arc};
 
 use anyhow::{Context as _, Result};
@@ -129,7 +130,7 @@ impl<'a> Titles<'a> {
         if let Some(found) = self.seen.get(&node) {
             return Ok(found.clone());
         }
-        let title = self.nodes.get(node)?.map(|n| super::title::plain_title(&n.title));
+        let title = self.nodes.get(node)?.map(|n| super::title::plain_title(&n.display_title()));
         self.seen.insert(node, title.clone());
         Ok(title)
     }

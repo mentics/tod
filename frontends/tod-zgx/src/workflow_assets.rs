@@ -607,64 +607,76 @@ impl Panel {
                                             },
                                         ),
                                     )
-                                    .child(switch(
-                                        move || library.get(),
-                                        move |items, _| {
-                                            let mut rows = column().gap(5.);
-                                            for asset in items {
+                                    .child(
+                                        crate::list::rows(
+                                            &self.runtime,
+                                            move || {
+                                                library.with(|items| {
+                                                    items
+                                                        .iter()
+                                                        .map(|asset| (asset.revision.id.clone(), asset.clone()))
+                                                        .collect()
+                                                })
+                                            },
+                                            move |id: String, asset: PublishedAction| {
                                                 let open = edit.clone();
                                                 let history = send_history.clone();
-                                                let id = asset.revision.id.clone();
-                                                rows = rows.child(
-                                                    row()
-                                                        .gap(5.)
-                                                        .child(
-                                                            control(format!(
-                                                                "{} · r{}",
-                                                                asset.spec.title,
-                                                                asset.revision.number
-                                                            ))
-                                                            .grow()
-                                                            .id(format!(
-                                                                "workflow-open-action-{id}"
-                                                            ))
-                                                            .on_click(move || {
-                                                                if !open.busy.get() {
-                                                                    open.open(Some(asset.clone()));
-                                                                }
-                                                            }),
-                                                        )
-                                                        .child(control("History").on_click(
-                                                            move || {
-                                                                history(Command::History(
-                                                                    id.clone(),
-                                                                ))
-                                                            },
-                                                        )),
-                                                );
-                                            }
-                                            rows
-                                        },
-                                    ))
-                                    .child(switch(
-                                        move || history.get(),
-                                        move |items, _| {
-                                            column().gap(5.).children(items.into_iter().map(
-                                                |asset| {
-                                                    let open = edit_history.clone();
-                                                    control(format!(
-                                                        "{} · r{}",
-                                                        asset.spec.title, asset.revision.number
-                                                    ))
-                                                    .on_click(move || {
-                                                        if !open.busy.get() {
-                                                            open.open(Some(asset.clone()));
-                                                        }
-                                                    })
-                                                },
-                                            ))
-                                        },
-                                    )),
+                                                row()
+                                                    .gap(5.)
+                                                    .child(
+                                                        control(format!(
+                                                            "{} · r{}",
+                                                            asset.spec.title,
+                                                            asset.revision.number
+                                                        ))
+                                                        .grow()
+                                                        .id(format!("workflow-open-action-{id}"))
+                                                        .on_click(move || {
+                                                            if !open.busy.get() {
+                                                                open.open(Some(asset.clone()));
+                                                            }
+                                                        }),
+                                                    )
+                                                    .child(control("History").on_click(move || {
+                                                        history(Command::History(id.clone()))
+                                                    }))
+                                            },
+                                        )
+                                        .flex_col()
+                                        .gap(5.),
+                                    )
+                                    .child(
+                                        crate::list::rows(
+                                            &self.runtime,
+                                            move || {
+                                                history.with(|items| {
+                                                    items
+                                                        .iter()
+                                                        .map(|asset| {
+                                                            (
+                                                                (asset.revision.id.clone(), asset.revision.number),
+                                                                asset.clone(),
+                                                            )
+                                                        })
+                                                        .collect()
+                                                })
+                                            },
+                                            move |_, asset: PublishedAction| {
+                                                let open = edit_history.clone();
+                                                control(format!(
+                                                    "{} · r{}",
+                                                    asset.spec.title, asset.revision.number
+                                                ))
+                                                .on_click(move || {
+                                                    if !open.busy.get() {
+                                                        open.open(Some(asset.clone()));
+                                                    }
+                                                })
+                                            },
+                                        )
+                                        .flex_col()
+                                        .gap(5.),
+                                    ),
                             )
                             .child(
                                 column()
@@ -781,57 +793,58 @@ impl Panel {
                     .text_wrap(true)
                     .text_color(MUTED),
             )
-            .child(switch(
-                move || current.get(),
-                move |entries, _| {
-                    let count = entries.len();
-                    column()
-                        .gap(6.)
-                        .children(entries.into_iter().enumerate().map(|(index, item)| {
-                            let id = item.id;
-                            let up = rows.clone();
-                            let down = rows.clone();
-                            let remove = rows.clone();
-                            column()
-                                .gap(5.)
-                                .p(8.)
-                                .rounded(5.)
-                                .border(1.)
-                                .border_color(LINE)
-                                .id(format!("workflow-context-source-{id}"))
-                                .child(
-                                    row()
-                                        .gap(5.)
-                                        .items_center()
-                                        .child(text(item.kind.label()).grow())
-                                        .child(
-                                            control("Move up")
-                                                .disabled_when(move || index == 0)
-                                                .on_click(move || {
-                                                    up.update(|entries| {
-                                                        move_context(entries, id, -1)
-                                                    });
-                                                }),
-                                        )
-                                        .child(
-                                            control("Move down")
-                                                .disabled_when(move || index + 1 == count)
-                                                .on_click(move || {
-                                                    down.update(|entries| {
-                                                        move_context(entries, id, 1)
-                                                    });
-                                                }),
-                                        )
-                                        .child(control("Remove").on_click(move || {
-                                            remove.update(|entries| {
-                                                entries.retain(|entry| entry.id != id)
-                                            });
-                                        })),
-                                )
-                                .child(item.controls(&runtime))
-                        }))
-                },
-            ))
+            .child(
+                crate::list::rows(
+                    &self.runtime,
+                    move || current.with(|entries| entries.iter().map(|item| (item.id, item.clone())).collect()),
+                    move |id: Uuid, item: ContextInput| {
+                        let up = rows.clone();
+                        let down = rows.clone();
+                        let remove = rows.clone();
+                        let first = rows.clone();
+                        let last = rows.clone();
+                        column()
+                            .gap(5.)
+                            .p(8.)
+                            .rounded(5.)
+                            .border(1.)
+                            .border_color(LINE)
+                            .id(format!("workflow-context-source-{id}"))
+                            .child(
+                                row()
+                                    .gap(5.)
+                                    .items_center()
+                                    .child(text(item.kind.label()).grow())
+                                    .child(
+                                        control("Move up")
+                                            .disabled_when(move || {
+                                                first.with(|all| all.first().is_some_and(|e| e.id == id))
+                                            })
+                                            .on_click(move || {
+                                                up.update(|entries| move_context(entries, id, -1));
+                                            }),
+                                    )
+                                    .child(
+                                        control("Move down")
+                                            .disabled_when(move || {
+                                                last.with(|all| all.last().is_some_and(|e| e.id == id))
+                                            })
+                                            .on_click(move || {
+                                                down.update(|entries| move_context(entries, id, 1));
+                                            }),
+                                    )
+                                    .child(control("Remove").on_click(move || {
+                                        remove.update(|entries| {
+                                            entries.retain(|entry| entry.id != id)
+                                        });
+                                    })),
+                            )
+                            .child(item.controls(&runtime))
+                    },
+                )
+                .flex_col()
+                .gap(6.),
+            )
     }
 
     fn instructions(&self, label: &'static str, items: Signal<Vec<InstructionInput>>) -> View {
@@ -849,18 +862,19 @@ impl Panel {
                         add.update(|items| items.push(InstructionInput::new(&runtime, None)));
                     })),
             )
-            .child(switch(
-                move || source.get(),
-                move |values, _| {
-                    column().gap(6.).children(values.into_iter().map(|item| {
+            .child(
+                crate::list::rows(
+                    &self.runtime,
+                    move || source.with(|values| values.iter().map(|item| (item.id, item.clone())).collect()),
+                    move |id: Uuid, item: InstructionInput| {
                         let remove = items.clone();
-                        let id = item.id;
                         column()
                             .gap(5.)
                             .p(8.)
                             .rounded(5.)
                             .border(1.)
                             .border_color(LINE)
+                            .id(format!("workflow-instruction-{id}"))
                             .child(
                                 row()
                                     .gap(5.)
@@ -876,9 +890,11 @@ impl Panel {
                                     .child(input("Source asset ID (optional)", item.source).grow())
                                     .child(input("Source revision", item.revision).w(110.)),
                             )
-                    }))
-                },
-            ))
+                    },
+                )
+                .flex_col()
+                .gap(6.),
+            )
     }
 }
 

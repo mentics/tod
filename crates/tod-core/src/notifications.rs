@@ -48,6 +48,7 @@
 //! Quiet hours hold desktop events until they end, then they arrive together;
 //! "Wait to group" sends what has waited that long as one.
 
+use tod_store::outline::DisplayTitle as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Mutex;
@@ -627,12 +628,8 @@ pub fn pass(fleet: &FleetStore, root: &Path, now: i64, state: &State) -> Result<
     let standings = crate::next_actor::compute(fleet, root)?;
     let breached = if prefs.delivery("metric") != Delivery::Off || any_open { breaches(fleet, root, now)? } else { Vec::new() };
     let (titles, incidents, suggestions, replied, episodes) = fleet.read(|conn| {
-        let mut titles = HashMap::new();
-        let mut stmt = conn.prepare("SELECT id, title FROM nodes")?;
-        for row in stmt.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?)))? {
-            let (id, title) = row?;
-            titles.insert(tod_store::outline::uuid_blob::blob_to_uuid(&id)?, title);
-        }
+        let titles: HashMap<_, _> =
+            tod_store::outline::repos::NodeRepo::new(conn).list_all()?.into_iter().map(|n| (n.id, n.display_title())).collect();
         let incidents = tod_store::incidents::list_open(conn)?.into_iter().map(|i| (i.id, i.summary)).collect::<Vec<_>>();
         let mut suggestions = Vec::new();
         let mut stmt = conn.prepare("SELECT id, node_id, title FROM node_suggestions WHERE status = 'open'")?;

@@ -6,6 +6,7 @@
 //! their own (`PanelKind::Obligations` / `PanelKind::Plan`), reached through
 //! the links below.
 
+use tod_store::outline::TitleParts;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -395,6 +396,7 @@ impl Render for DetailsPanel {
             self.pending_refresh = false;
             self.reload(window, cx);
         }
+        let parts = TitleParts::new(self.loaded.ticket_id.as_deref(), &self.loaded.title);
         key_context::set_input_tab_stop(&self.details_input, self.editing, cx);
 
         let node_id = self.node_id;
@@ -431,34 +433,21 @@ impl Render for DetailsPanel {
                     .items_start()
                     .justify_between()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().text_lg().child(selectable_markdown(
+                    .text_lg()
+                    .children(parts.ticket_prefix().map(|prefix| {
+                        super::ticket_label(
+                            "unified-details-ticket",
+                            prefix,
+                            self.loaded.ticket_url.clone(),
+                            self.loaded.ticket_terminal,
+                        )
+                    }))
+                    .child(div().flex_1().min_w_0().child(selectable_markdown(
                         "unified-details-title",
-                        self.loaded.title.clone(),
+                        parts.title.to_string(),
                         window,
                         cx,
-                    )))
-                    .when_some(self.loaded.ticket_id.clone(), |el, ticket| {
-                        el.child(div().flex_none().child(
-                            match self.loaded.ticket_url.clone() {
-                                Some(url) => style::text_link_external(
-                                    div().id("unified-details-ticket"),
-                                )
-                                .on_mouse_down(
-                                    gpui::MouseButton::Left,
-                                    move |_, _, cx| cx.open_url(&url),
-                                )
-                                .when(self.loaded.ticket_terminal, |el| el.line_through())
-                                .child(ticket.clone())
-                                .record_text(ticket)
-                                .into_any_element(),
-                                None => style::text_muted(div())
-                                    .when(self.loaded.ticket_terminal, |el| el.line_through())
-                                    .child(ticket.clone())
-                                    .record_text(ticket)
-                                    .into_any_element(),
-                            },
-                        ))
-                    }),
+                    ))),
             )
             .child(status_label::render(&self.loaded.lifecycle, &runs, cx))
             .child(

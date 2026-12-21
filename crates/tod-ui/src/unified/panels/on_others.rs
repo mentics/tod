@@ -8,6 +8,7 @@
 //! button. A simple panel rather than an item list: rows are read, not
 //! edited, selected or reordered.
 
+use tod_store::outline::DisplayTitle as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -176,7 +177,7 @@ impl OnOthersPanel {
                                 .get_node(&id.to_string())
                                 .ok()
                                 .flatten()
-                                .map(|n| n.title)
+                                .map(|n| n.display_title())
                                 .unwrap_or_else(|| id.to_string());
                             (id, title)
                         })

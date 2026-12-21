@@ -41,7 +41,8 @@ impl<'a> NodeRepo<'a> {
     pub fn get(&self, id: Uuid) -> Result<Option<Node>> {
         self.conn
             .query_row(
-                "SELECT id, slug, title, created_at, updated_at
+                "SELECT id, slug, title, created_at, updated_at,
+                    (SELECT ticket FROM node_fields WHERE node_id = nodes.id)
                  FROM nodes WHERE id = ?1",
                 params![uuid_to_blob(id)],
                 row_to_node,
@@ -52,7 +53,8 @@ impl<'a> NodeRepo<'a> {
 
     pub fn list_all(&self) -> Result<Vec<Node>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, slug, title, created_at, updated_at
+            "SELECT id, slug, title, created_at, updated_at,
+                    (SELECT ticket FROM node_fields WHERE node_id = nodes.id)
              FROM nodes ORDER BY lower(title)",
         )?;
         let rows = stmt
@@ -64,7 +66,8 @@ impl<'a> NodeRepo<'a> {
     pub fn get_by_slug(&self, slug: &str) -> Result<Option<Node>> {
         self.conn
             .query_row(
-                "SELECT id, slug, title, created_at, updated_at
+                "SELECT id, slug, title, created_at, updated_at,
+                    (SELECT ticket FROM node_fields WHERE node_id = nodes.id)
                  FROM nodes WHERE lower(slug) = lower(?1)",
                 params![slug],
                 row_to_node,
@@ -83,6 +86,7 @@ impl<'a> NodeRepo<'a> {
             id,
             slug: slug.to_string(),
             title: title.to_string(),
+            ticket: None,
             created_at: ms_to_datetime(now),
             updated_at: ms_to_datetime(now),
         };
@@ -657,5 +661,6 @@ fn row_to_node(row: &rusqlite::Row<'_>) -> rusqlite::Result<Node> {
         title: row.get(2)?,
         created_at: ms_to_datetime(row.get(3)?),
         updated_at: ms_to_datetime(row.get(4)?),
+        ticket: row.get(5)?,
     })
 }

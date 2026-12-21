@@ -25,6 +25,7 @@
 //! - [`lost`]: on start, and after a sync that brings a lost mark, replace
 //!   node sandboxes that are gone; leaving the cloud; retiring done nodes.
 
+use tod_store::outline::DisplayTitle as _;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -399,7 +400,8 @@ pub fn working_in_cloud(fleet: &FleetStore) -> Result<Vec<CloudWork>> {
     let mut out = Vec::new();
     for node_id in working {
         let Some(node) = fleet.get_node(&node_id.to_string())? else { continue };
-        let title = if node.title.trim().is_empty() { node.slug.clone() } else { node.title.clone() };
+        let title = node.display_title();
+        let title = if title.trim().is_empty() { node.slug.clone() } else { title };
         out.push(CloudWork { node_id, title, lifecycle: node.lifecycle });
     }
     Ok(out)

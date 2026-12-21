@@ -13,6 +13,7 @@
 //!
 //! [`TodSettings::parallel_agent_sessions`]: tod_store::settings::TodSettings::parallel_agent_sessions
 
+use tod_store::outline::DisplayTitle as _;
 use crate::context_manifest::OpeningContext;
 use crate::context_recipes::{INCOMING_CHANGES, build_message};
 use crate::conversation::driver::{
@@ -82,7 +83,7 @@ fn node_title(conn: &Connection, node: Uuid) -> String {
         .get(node)
         .ok()
         .flatten()
-        .map(|n| n.title)
+        .map(|n| n.display_title())
         .unwrap_or_else(|| short_id(node))
 }
 

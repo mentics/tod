@@ -3195,29 +3195,148 @@ fn rows_pane(collection: Collection, editable: bool) -> View {
 /// A decision on an item. `compact` is the inspector's card (`DecisionCard`):
 /// a header, the question, and the options as one row of buttons; otherwise each
 /// option is numbered with what it changes (Resolve blockers).
+/// The decision cards of the item `item_id`, when it has any.
 fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact: bool) -> Option<View> {
+    let any = saved.decisions.with(|all| !decision::for_item(all, item_id).is_empty());
+    any.then(|| decision_cards(slot, saved, item_id, compact))
+}
+
+/// The decision cards of the item `item_id`, following its decisions: nothing
+/// while it has none. A card keeps its place (and its focus) as its decision
+/// changes, and a change to another item's decision leaves these alone.
+fn decision_cards(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact: bool) -> View {
+    use zgx::theme::tok;
+    let (saved, item_id) = (saved.clone(), item_id.to_string());
+    let (decisions, key) = (saved.decisions.clone(), item_id.clone());
+    switch_or_none(
+        move || decisions.with(|all| !decision::for_item(all, &key).is_empty()),
+        move |any, _| {
+            any.then(|| {
+                let (decisions, key) = (saved.decisions.clone(), item_id.clone());
+                let (saved_, item) = (saved.clone(), item_id.clone());
+                let cards = crate::list::rows(
+                    &saved.runtime,
+                    move || {
+                        decisions.with(|all| decision::for_item(all, &key).into_iter().map(|d| (d.id.to_string(), ())).collect())
+                    },
+                    move |id: String, ()| one_decision(slot, &saved_, &item, id, compact),
+                )
+                .flex_col()
+                .w_full()
+                .gap(6.);
+                let failure = saved.decision_error.clone();
+                column()
+                    .w_full()
+                    .gap(6.)
+                    .mb(if compact { 4. } else { 0. })
+                    .child(cards)
+                    .child(switch_or_none(move || failure.get(), move |error, _| {
+                        (!error.is_empty()).then(|| {
+                            text(error)
+                                .id(slot.id("decision-error"))
+                                .w_full()
+                                .text_wrap(true)
+                                .text_size(crate::theme::TEXT_SM)
+                                .text_color(tok::DANGER)
+                        })
+                    }))
+            })
+        },
+    )
+}
+
+/// One decision's card: its content follows the decision, and the correction
+/// being written is apart from it.
+fn one_decision(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, id: String, compact: bool) -> View {
+    use zgx::theme::tok;
+    let found_in = {
+        let (decisions, id) = (saved.decisions.clone(), id.clone());
+        move || decisions.with(|all| all.iter().find(|d| d.id.as_ref() == id).cloned())
+    };
+    let content = {
+        let (saved, item_id) = (saved.clone(), item_id.to_string());
+        switch(found_in.clone(), move |found, _| match found {
+            Some(found) => decision_content(slot, &saved, &item_id, found, compact),
+            None => column(),
+        })
+    };
+    let correcting = {
+        let (correcting, key) = (saved.correcting.clone(), id.clone());
+        let (saved, id) = (saved.clone(), id.clone());
+        switch_or_none(
+            move || {
+                correcting.get().as_deref() == Some(key.as_str()) && found_in().is_some_and(|d| d.answered_option().is_some())
+            },
+            move |open, _| open.then(|| correction_editor(slot, &saved, id.clone())),
+        )
+    };
+    column()
+        .id(slot.id(&format!("decision-{id}-card-1")))
+        .focusable(true)
+        .w_full()
+        .gap(8.)
+        .p(12.)
+        .rounded(crate::theme::RADIUS_LG)
+        .border(1.)
+        .border_color(tok::BORDER_STRONG)
+        .bg(tok::SURFACE_RAISED)
+        .child(content)
+        .child(correcting)
+}
+
+/// Where the user writes what the agent should know after an answer.
+fn correction_editor(slot: Slot, saved: &Rc<SavedCollection>, id: String) -> View {
+    use zgx::theme::tok;
+    let (send, cancel, send_id) = (saved.clone(), saved.clone(), id.clone());
+    column()
+        .w_full()
+        .gap(8.)
+        .child(
+            text("An answer can't be taken back. Tell the agent what it should know now; it reads this with the answer.")
+                .w_full()
+                .text_wrap(true)
+                .text_size(crate::theme::TEXT_XS)
+                .text_color(tok::TEXT_TERTIARY),
+        )
+        .child(
+            zgx::compose::prelude::text_input("Correction", saved.correction_text.clone())
+                .id(slot.id(&format!("decision-{id}-correction-input")))
+                .w_full()
+                .h(30.)
+                .px(8.)
+                .border(1.)
+                .border_color(tok::BORDER)
+                .rounded(5.),
+        )
+        .child(
+            row()
+                .gap(6.)
+                .child(control("Send to the agent").id(slot.id(&format!("decision-{id}-correction-send"))).on_click(move || {
+                    let words = send.correction_text.get();
+                    send.give(&send_id, decision::Given::Correction(words.clone()));
+                    if !words.trim().is_empty() {
+                        send.correcting.set(None);
+                    }
+                }))
+                .child(control("Cancel").on_click(move || {
+                    cancel.correcting.set(None);
+                })),
+        )
+}
+
+/// What one decision's card shows.
+fn decision_content(
+    slot: Slot,
+    saved: &Rc<SavedCollection>,
+    item_id: &str,
+    found: decision::Decision,
+    compact: bool,
+) -> View {
     use zgx::theme::tok;
     let decisions = saved.decisions.clone();
-    let list = decisions.get();
-    let mine: Vec<decision::Decision> =
-        decision::for_item(&list, item_id).into_iter().cloned().collect();
-    if mine.is_empty() {
-        return None;
-    }
-    let mut card = column().w_full().gap(6.);
-    for found in mine {
-        let id = found.id.to_string();
-        let open = found.answered_option().is_none();
-        let mut one = column()
-            .id(slot.id(&format!("decision-{id}-card-1")))
-            .focusable(true)
-            .w_full()
-            .gap(8.)
-            .p(12.)
-            .rounded(crate::theme::RADIUS_LG)
-            .border(1.)
-            .border_color(tok::BORDER_STRONG)
-            .bg(tok::SURFACE_RAISED);
+    let id = found.id.to_string();
+    let open = found.answered_option().is_none();
+    let mut one = column().w_full().gap(8.);
         if compact {
             one = one.child(
                 row()
@@ -3304,42 +3423,6 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact
                             .text_wrap(true)
                             .text_size(crate::theme::TEXT_SM)
                             .text_color(tok::TEXT_SECONDARY),
-                    );
-                }
-                if saved.correcting.get().as_deref() == Some(id.as_str()) {
-                    let send = saved.clone();
-                    let send_id = id.clone();
-                    let cancel = saved.clone();
-                    one = one.child(
-                        text("An answer can't be taken back. Tell the agent what it should know now; it reads this with the answer.")
-                            .w_full()
-                            .text_wrap(true)
-                            .text_size(crate::theme::TEXT_XS)
-                            .text_color(tok::TEXT_TERTIARY),
-                    )
-                    .child(
-                        zgx::compose::prelude::text_input("Correction", saved.correction_text.clone())
-                            .id(slot.id(&format!("decision-{id}-correction-input")))
-                            .w_full()
-                            .h(30.)
-                            .px(8.)
-                            .border(1.)
-                            .border_color(tok::BORDER)
-                            .rounded(5.),
-                    )
-                    .child(
-                        row()
-                            .gap(6.)
-                            .child(control("Send to the agent").id(slot.id(&format!("decision-{id}-correction-send"))).on_click(
-                                move || {
-                                    let words = send.correction_text.get();
-                                    send.give(&send_id, decision::Given::Correction(words.clone()));
-                                    if !words.trim().is_empty() {
-                                        send.correcting.set(None);
-                                    }
-                                },
-                            ))
-                            .child(control("Cancel").on_click(move || { cancel.correcting.set(None); })),
                     );
                 }
             }
@@ -3466,30 +3549,16 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact
                 }
             }
         }
-        card = card.child(one);
-    }
-    let failure = saved.decision_error.clone();
-    card = card.child(switch_or_none(move || failure.get(), move |error, _| {
-        (!error.is_empty()).then(|| {
-            text(error)
-                .id(slot.id("decision-error"))
-                .w_full()
-                .text_wrap(true)
-                .text_size(crate::theme::TEXT_SM)
-                .text_color(tok::DANGER)
-        })
-    }));
-    Some(card)
+        one
 }
 
 /// The inspector of the item `id`: its name and reference over everything else,
-/// which scrolls. Both follow the item as it changes, inside one scroll view.
+/// which scrolls. It is built once per item (and again only if the item's kind,
+/// which decides the sections, changes): each section follows its own data, so
+/// the scroll position, focus and typed text last through a data update.
 fn inspect_item(slot: Slot, saved: &Rc<SavedCollection>, id: String) -> View {
-    let find = move |saved: &SavedCollection, id: &str| {
-        saved.items.with(|items| items.iter().find(|item| item.id.as_ref() == id).cloned())
-    };
     let (head_saved, head_id) = (saved.clone(), id.clone());
-    let (body_saved, body_key) = (saved.clone(), saved.clone());
+    let (body_saved, body_key, body_id) = (saved.clone(), saved.clone(), id.clone());
     column()
         .w_full()
         .min_w(0.)
@@ -3498,16 +3567,16 @@ fn inspect_item(slot: Slot, saved: &Rc<SavedCollection>, id: String) -> View {
         .gap(2.)
         .p(12.)
         .child(switch(
-            move || find(&head_saved, &head_id),
-            move |item, _| match item {
-                Some(item) => inspect_heading(slot, &item),
+            move || inspect_more::shown_item(&head_saved, &head_id).map(|item| (reference(&item), item.name.to_string())),
+            move |found, _| match found {
+                Some((reference, name)) => inspect_heading(slot, reference, name),
                 None => column(),
             },
         ))
         .child(
             crate::list::scrolled(saved.runtime.signal(0.)).w_full().grow().min_h(0.).child(switch(
-                move || (find(&body_key, &id), body_key.decisions.get()),
-                move |(item, _), _| match item {
+                move || inspect_more::shown_item(&body_key, &id).map(|item| item.kind),
+                move |_, _| match inspect_more::shown_item(&body_saved, &body_id) {
                     Some(item) => inspect_body(slot, &body_saved, item),
                     None => column(),
                 },
@@ -3515,17 +3584,20 @@ fn inspect_item(slot: Slot, saved: &Rc<SavedCollection>, id: String) -> View {
         )
 }
 
-fn inspect_heading(slot: Slot, item: &Item) -> View {
+/// An outline node's detail is its slug: the reference under its title. An
+/// item's detail is its description.
+fn reference(item: &Item) -> String {
+    if outline_node(item) { item.detail.clone().unwrap_or_else(|| item.id.clone()).to_string() } else { item.id.to_string() }
+}
+
+fn inspect_heading(slot: Slot, reference: String, name: String) -> View {
     use zgx::theme::tok;
-    // An outline node's detail is its slug (and ticket): the reference under its
-    // title. An item's detail is its description.
-    let reference = if outline_node(item) { item.detail.clone().unwrap_or_else(|| item.id.clone()) } else { item.id.clone() };
     column()
         .w_full()
         .gap(2.)
-        .child(text(item.name.to_string()).id(slot.id("inspector-heading")).selectable(true).w_full().text_wrap(true).font_weight(500).text_size(crate::theme::TEXT_MD))
+        .child(text(name).id(slot.id("inspector-heading")).selectable(true).w_full().text_wrap(true).font_weight(500).text_size(crate::theme::TEXT_MD))
         .child(
-            text(reference.to_string())
+            text(reference)
                 .id(slot.id("inspector-reference"))
                 .selectable(true)
                 .font_family("Geist Mono")
@@ -3543,13 +3615,12 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     use zgx::theme::tok;
     // The scrollbar draws over the viewport's right edge: keep text out from under it.
     let mut body = column().w_full().gap(2.).pr(20.);
-    if let Some(card) = decision_card(slot, saved, &item.id, true) {
-        body = body.child(card.mb(4.));
-    }
+    body = body.child(decision_cards(slot, saved, &item.id, true));
     let outline_node = outline_node(&item);
     // The mockup's order: decision, fields, description, relationships,
-    // obligations, Activity. Each section is a region of its own, so a form
-    // being typed in is not rebuilt when something else loads (`inspect_more`).
+    // obligations, Activity. Each section is a region of its own that follows
+    // its own data, so a form being typed in is not rebuilt when something
+    // else changes (`inspect_more`).
     // An Activity entry is a record: its facts and its before and after, with
     // no tags, links, obligations or history of its own to edit.
     let activity = model::ACTIVITY_KINDS.contains(&item.kind);
@@ -3559,10 +3630,23 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
             .child(inspect_more::tags_section(slot, saved, item.clone()))
             .child(inspect_more::tag_check_section(slot, saved, item.clone()));
     }
-    if !outline_node && let Some(detail) = item.detail.as_deref().filter(|detail| *detail != item.name.as_ref()) {
-        body = body
-            .child(inspect_more::label("Description"))
-            .child(crate::markdown::view(detail, &slot.id("inspector-description"), crate::theme::TEXT_SM, 400));
+    if !outline_node {
+        let (described, id) = (saved.clone(), item.id.to_string());
+        body = body.child(switch_or_none(
+            move || {
+                let item = inspect_more::shown_item(&described, &id)?;
+                item.detail.as_deref().filter(|detail| *detail != item.name.as_ref()).map(str::to_string)
+            },
+            move |detail, _| {
+                detail.map(|detail| {
+                    column()
+                        .w_full()
+                        .gap(2.)
+                        .child(inspect_more::label("Description"))
+                        .child(crate::markdown::view(&detail, &slot.id("inspector-description"), crate::theme::TEXT_SM, 400))
+                })
+            },
+        ));
     }
     if !activity {
         body = body
@@ -3576,7 +3660,6 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
             body = body.child(notices.mute_row(slot, &item.id));
         }
     }
-    let label = inspect_more::label;
     // A problem the Shepherd recorded: where it stands and what can be done.
     if let Some(shepherd) = saved.problem.borrow().clone() {
         body = body.child(shepherd.problem_section(slot, item.id.to_string()));
@@ -4347,7 +4430,7 @@ impl Panels {
                     id: item.id.to_string(),
                     title: item.name.to_string(),
                     kind: model::palette_kind(item.kind),
-                    // Beside its name: the slug and ticket it is also found by.
+                    // Beside its name: the slug it is also found by.
                     scope: item
                         .detail
                         .as_deref()
@@ -4684,11 +4767,32 @@ impl Panels {
         let scrolled = top(ui);
         assert!(scrolled < start, "the inspector scrolls ({start} to {scrolled})");
         let mut items: Vec<Item> = saved.items.get().iter().cloned().collect();
-        // Something about the open item changed, so the inspector is rebuilt.
+        // Something about the open item changed.
         let shown = self.shown(&self.current_layout().expect("layout attached"), slot.0).expect("an open item");
         items.iter_mut().filter(|item| item.id.as_ref() == shown).for_each(|item| item.at += 1);
         saved.reload(items, saved.decisions.get());
         assert_eq!(top(ui), scrolled, "a reload keeps the inspector's place");
+        // A form being typed in is left as it is: same field, same words, same focus.
+        let item = inspect_more::shown_item(saved, &shown).expect("the open item");
+        saved.extras.edit_tags(&item);
+        ui.prepare_frame();
+        let input = view.find(&slot.id("tags-input")).expect("the tag editor");
+        ui.dispatch(InputEvent::Text("Typed".into()));
+        ui.prepare_frame();
+        let typed = saved.extras.tags_text.get();
+        assert!(typed.contains("Typed"), "typing goes into the focused editor: {typed}");
+        let mut items: Vec<Item> = saved.items.get().iter().cloned().collect();
+        items.iter_mut().filter(|item| item.id.as_ref() == shown).for_each(|item| {
+            item.at += 1;
+            item.status = "Changed while typing";
+        });
+        saved.reload(items, saved.decisions.get());
+        ui.prepare_frame();
+        assert_eq!(view.find(&slot.id("tags-input")), Some(input), "a reload keeps the form");
+        assert_eq!(ui.input.focused(), Some(input), "and its focus");
+        assert_eq!(saved.extras.tags_text.get(), typed, "and what was typed");
+        saved.extras.editing_tags.set(None);
+        ui.prepare_frame();
     }
 
     /// A long option label wraps: its button grows taller than a short one's and
@@ -4977,6 +5081,16 @@ impl Panels {
         press(ui, Key::Enter);
         assert!(view.find(&slot.id("improve-notice")).is_some(), "an empty lesson is refused with a reason");
         assert!(!crate::smoke_support::doubles().improve_log.borrow().iter().any(|l| l.starts_with("capture")), "nothing was recorded");
+        // A data change leaves the lesson being written where it is.
+        let editor = view.find(&slot.id("improve-text")).expect("the lesson editor");
+        assert_eq!(ui.input.focused(), Some(editor), "the editor has the keyboard");
+        let mut items: Vec<Item> = self.saved.items.get().iter().cloned().collect();
+        items.iter_mut().filter(|item| item.id.as_ref() == lesson).for_each(|item| item.status = "Seen");
+        self.saved.reload(items, self.saved.decisions.get());
+        ui.prepare_frame();
+        assert_eq!(view.find(&slot.id("improve-text")), Some(editor), "a reload keeps the lesson editor");
+        assert_eq!(ui.input.focused(), Some(editor), "and its focus");
+        assert!(view.find(&slot.id("improve-link-0")).is_some(), "the evidence still shows");
         press(ui, Key::Escape);
         assert!(view.find(&slot.id("improve-text")).is_none(), "Escape closes the editor");
         click(ui, slot.id("improve-link-0"));

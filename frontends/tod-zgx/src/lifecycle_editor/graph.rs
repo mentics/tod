@@ -16,6 +16,7 @@ use crate::graph_view::GraphView;
 use std::cell::RefCell;
 use tod_core::lifecycle::workflow::edit::{self, Direction, Layout, Target};
 use zgx::{
+    style::Styles,
     compose::NodeHandle,
     input::{EventContext, EventPhase, InputEvent, Key, Modifiers},
 };
@@ -182,9 +183,6 @@ pub(super) struct Paint {
     pub problems: BTreeMap<Target, Vec<String>>,
     /// The step or arrow whose text is being typed, and what it is typed into.
     pub typing: Option<(Selection, Signal<String>)>,
-    /// An arrow being dragged from a step's handle, which only the canvas
-    /// follows: pointer moves repaint the line, never rebuild the graph.
-    pub drag: Option<Signal<Option<Drag>>>,
 }
 
 /// An arrow dragged from a step's handle with the pointer.
@@ -218,11 +216,11 @@ impl Paint {
             preview: None,
             problems: BTreeMap::new(),
             typing: None,
-            drag: None,
         }
     }
 }
 
+#[derive(Clone)]
 pub(super) struct GraphPart {
     pub selection: Selection,
     pub id: String,
@@ -237,6 +235,22 @@ pub(super) struct GraphPart {
     pub selected: bool,
     pub problem: Option<String>,
     pub typing: Option<Signal<String>>,
+}
+
+impl PartialEq for GraphPart {
+    fn eq(&self, other: &Self) -> bool {
+        self.selection == other.selection
+            && self.id == other.id
+            && self.title == other.title
+            && self.subtitle == other.subtitle
+            && self.label == other.label
+            && (self.x, self.y, self.w, self.h) == (other.x, other.y, other.w, other.h)
+            && self.chip == other.chip
+            && self.selected == other.selected
+            && self.problem == other.problem
+            // The one signal typed into is the editor's own.
+            && self.typing.is_some() == other.typing.is_some()
+    }
 }
 
 pub(super) fn graph_item(view: View, part: GraphPart, prefix: &str) -> View {
@@ -321,19 +335,29 @@ fn first<'a>(paint: &'a Paint, target: &Target) -> Option<&'a String> {
     paint.problems.get(target).and_then(|all| all.first())
 }
 
-/// The graph as an overlay: arrows under, then the arrows' labels and the
-/// steps, then whatever `extras` adds (the selection's toolbar and handle).
-pub(super) fn draw(
-    view: &GraphView,
-    draft: &Definition,
-    paint: &Paint,
-    mut item: impl FnMut(GraphPart) -> View,
-    extras: impl FnOnce(&Geometry, &[EdgeShape]) -> Vec<View>,
-) -> View {
+/// What the graph shows of a draft: its size, arrows, steps and labels.
+pub(super) struct Scene {
+    size: (f32, f32),
+    lines: Vec<(Vec<(f32, f32)>, Line)>,
+    positions: BTreeMap<String, (f32, f32)>,
+    /// The arrows' labels, then the steps, each with whether it is marked.
+    parts: Vec<(GraphPart, bool)>,
+}
+
+impl Scene {
+    pub(super) fn marked(mut self, marked: impl Fn(&GraphPart) -> bool) -> Self {
+        for (part, mark) in &mut self.parts {
+            *mark = marked(part);
+        }
+        self
+    }
+}
+
+pub(super) fn scene(draft: &Definition, paint: &Paint) -> Scene {
     let g = geometry(draft);
     let shapes = edges(draft, &g);
     let mut lines: Vec<(Vec<(f32, f32)>, Line)> = Vec::new();
-    let mut controls = Vec::new();
+    let mut parts = Vec::new();
     for edge in &shapes {
         let selection = Selection::Route {
             from: edge.from.clone(),
@@ -378,7 +402,7 @@ pub(super) fn draw(
             .find(|r| r.id == edge.route)
             .and_then(|r| draft.nodes.get(&r.to))
             .map_or("nowhere", |to| to.label.as_str());
-        controls.push(item(GraphPart {
+        parts.push((GraphPart {
             selection,
             id: format!("route-{}", edge.route),
             title,
@@ -395,7 +419,7 @@ pub(super) fn draw(
             selected,
             problem,
             typing,
-        }));
+        }, false));
     }
     if let Some((from, target)) = &paint.preview
         && g.pos.contains_key(from)
@@ -417,7 +441,7 @@ pub(super) fn draw(
             .map(|(_, value)| value.clone());
         let entry = *id == draft.entry;
         let kind = kind_label(&node.kind);
-        controls.push(item(GraphPart {
+        parts.push((GraphPart {
             selected: paint.selected.as_ref() == Some(&selection)
                 || paint.preview.as_ref().is_some_and(|(_, to)| to == id),
             problem: first(paint, &target).cloned(),
@@ -432,9 +456,27 @@ pub(super) fn draw(
             h: BOX_HEIGHT,
             chip: false,
             typing,
-        }));
+        }, false));
     }
-    controls.extend(extras(&g, &shapes));
+    Scene {
+        size: (g.width, g.height),
+        lines,
+        positions: g.pos,
+        parts,
+    }
+}
+
+/// The graph as an overlay following `source`: arrows under, then the arrows'
+/// labels and the steps, each built again only when it changes.
+pub(super) fn draw(
+    view: &GraphView,
+    runtime: &Runtime,
+    drag: Option<Signal<Option<Drag>>>,
+    source: impl Fn() -> Scene + 'static,
+    item: impl Fn(GraphPart, bool) -> View + 'static,
+) -> View {
+    let source = Rc::new(source);
+    let (sized, lined) = (source.clone(), source.clone());
     let palette = crate::theme::theme();
     let (plain, selected, problem, preview) = (
         rgba(palette.text_secondary),
@@ -442,14 +484,15 @@ pub(super) fn draw(
         rgba(palette.warning),
         rgba(palette.info),
     );
-    let drag = paint.drag.clone();
-    let positions = g.pos.clone();
     let ground = view.clone();
     overlay()
-        .w(g.width)
-        .h(g.height)
+        .reactive_style(move || {
+            let (width, height) = sized().size;
+            Styles::new().w(width).h(height)
+        })
         .child(
             canvas(move |_| {
+                let Scene { lines, positions, .. } = lined();
                 let mut canvas = Canvas::new();
                 for (points, style) in &lines {
                     let (color, width) = match style {
@@ -481,7 +524,23 @@ pub(super) fn draw(
             .w_full()
             .h_full(),
         )
-        .children_vec(controls)
+        .child(at_origin(crate::list::rows(
+            runtime,
+            move || {
+                source()
+                    .parts
+                    .into_iter()
+                    .map(|(part, mark)| (part.id.clone(), (part, mark)))
+                    .collect()
+            },
+            move |_, (part, mark)| item(part, mark),
+        )))
+}
+
+/// A box of no size at the graph's origin, for views placed by their own
+/// coordinates: it covers none of the ground a drag pans from.
+fn at_origin(view: View) -> View {
+    view.absolute().left(0.).top(0.).w(0.).h(0.)
 }
 
 /// A dashed arrow: the line of an arrow still being drawn.
@@ -639,11 +698,6 @@ impl Editor {
         let escape = self.clone();
         let keys = self.clone();
         let graph = self.clone();
-        let source = (
-            self.definition.clone(),
-            self.selection.clone(),
-            self.mode.clone(),
-        );
         let hint = self.clone();
         let problems = self.clone();
         column()
@@ -676,15 +730,7 @@ impl Editor {
                     })
                     .on_event(move |event| keys.graph_key(event))
                     .child(
-                        self.view.frame(
-                            "workflow-diagram",
-                            switch(
-                                move || (source.0.get(), source.1.get(), source.2.get()),
-                                move |(definition, selection, mode), cx| {
-                                    graph.diagram(&definition, selection, mode, cx)
-                                },
-                            ),
-                        ),
+                        self.view.frame("workflow-diagram", graph.diagram()),
                     ),
             )
             .child(
@@ -704,9 +750,51 @@ impl Editor {
             )
     }
 
-    fn diagram(&self, draft: &Definition, selection: Selection, mode: Mode, _cx: &mut Context) -> View {
+    /// The graph, its parts following the draft, and over it the selection's
+    /// toolbar.
+    fn diagram(&self) -> View {
+        let source = self.clone();
+        let editor = self.clone();
+        let tools = self.clone();
+        let shown = (
+            self.definition.clone(),
+            self.selection.clone(),
+            self.mode.clone(),
+        );
+        draw(
+            &self.view,
+            &self.drafts.runtime,
+            Some(self.drag.clone()),
+            move || source.scene(),
+            move |part, _| {
+                let editor = editor.clone();
+                let selection = part.selection.clone();
+                graph_item(button(), part, "workflow")
+                    .focusable(false)
+                    .on_click(move || editor.click(selection.clone()))
+            },
+        )
+        .child(at_origin(switch(
+            move || (shown.0.get(), shown.1.get(), shown.2.get()),
+            move |(draft, selection, mode), _| {
+                let views = if mode == Mode::Idle {
+                    let g = geometry(&draft);
+                    let shapes = edges(&draft, &g);
+                    tools.extras(&selection, &g, &shapes)
+                } else {
+                    Vec::new()
+                };
+                div().children_vec(views)
+            },
+        )))
+    }
+
+    fn scene(&self) -> Scene {
+        let draft = self.definition.get();
+        let selection = self.selection.get();
+        let mode = self.mode.get();
         let mut problems: BTreeMap<Target, Vec<String>> = BTreeMap::new();
-        for problem in edit::problems(draft) {
+        for problem in edit::problems(&draft) {
             problems.entry(problem.target).or_default().push(problem.message);
         }
         let typing = match &mode {
@@ -721,7 +809,7 @@ impl Editor {
             _ => None,
         };
         let paint = Paint {
-            selected: Some(selection.clone()).filter(|selection| {
+            selected: Some(selection).filter(|selection| {
                 matches!(selection, Selection::Node(_) | Selection::Route { .. })
             }),
             preview: match &mode {
@@ -730,29 +818,8 @@ impl Editor {
             },
             problems,
             typing,
-            drag: Some(self.drag.clone()),
         };
-        let editor = self.clone();
-        let tools = self.clone();
-        let idle = mode == Mode::Idle;
-        draw(
-            &self.view,
-            draft,
-            &paint,
-            move |part| {
-                let editor = editor.clone();
-                let selection = part.selection.clone();
-                graph_item(button(), part, "workflow")
-                    .focusable(false)
-                    .on_click(move || editor.click(selection.clone()))
-            },
-            move |g, shapes| {
-                if !idle {
-                    return Vec::new();
-                }
-                tools.extras(&selection, g, shapes)
-            },
-        )
+        scene(&draft, &paint)
     }
 
     /// The selection's quiet toolbar, and a handle to draw an arrow from.

@@ -20,6 +20,7 @@
 //! The first three are fixed. Everything reloads on store change, as the
 //! details panel does.
 
+use tod_store::outline::TitleParts;
 use std::sync::Arc;
 
 use gpui::{
@@ -544,17 +545,26 @@ impl TaskPanel {
         cx.emit(PanelOpenRequest { target, ctrl });
     }
 
-    /// Title and ticket id: am I where I think I am?
+    /// Ticket id and title: am I where I think I am?
     fn render_identity(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let parts = TitleParts::new(self.header.ticket_id.as_deref(), &self.header.title);
         div()
             .flex()
             .items_start()
             .justify_between()
             .gap_2()
+            .children(parts.ticket_prefix().map(|prefix| {
+                style::text_title(div().flex_none()).child(super::ticket_label(
+                    "unified-task-ticket",
+                    prefix,
+                    self.header.ticket_url.clone(),
+                    self.header.ticket_terminal,
+                ))
+            }))
             .child(
                 style::text_title(div().flex_1().min_w_0()).child(selectable_text(
                     "unified-task-title",
-                    self.header.title.clone(),
+                    parts.title.to_string(),
                     window,
                     cx,
                 )),
@@ -565,22 +575,6 @@ impl TaskPanel {
                     .flex_none()
                     .items_center()
                     .gap_2()
-                    .when_some(self.header.ticket_id.clone(), |el, ticket| {
-                        el.child(match self.header.ticket_url.clone() {
-                            Some(url) => self.external_link(
-                                "unified-task-ticket",
-                                ticket,
-                                url,
-                                self.header.ticket_terminal,
-                                cx,
-                            ),
-                            None => style::text_muted(div())
-                                .when(self.header.ticket_terminal, |el| el.line_through())
-                                .child(ticket.clone())
-                                .record_text(ticket)
-                                .into_any_element(),
-                        })
-                    })
                     .children(self.header.pull_requests.iter().enumerate().map(|(ix, pr)| {
                         let label = format!("{}#{}", pr.repo, pr.pr_number);
                         // A merged or closed pull request is struck through.

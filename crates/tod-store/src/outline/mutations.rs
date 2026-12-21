@@ -1,5 +1,6 @@
 //! Outline mutations executed by the fleet writer.
 
+use crate::outline::DisplayTitle as _;
 use crate::outline::file_refs::check_file_references;
 use crate::outline::repos::gate::GateRepo;
 use crate::outline::repos::generator::GeneratorRepo;
@@ -2049,7 +2050,7 @@ pub fn inherited_capability_source(
     let repo = NodeRepo::new(conn);
     for id in super::ancestor_chain(conn, parent)?.into_iter().rev() {
         if repo.list_capabilities(id)?.contains(&cap) {
-            return Ok(Some(repo.get(id)?.map(|n| n.title).unwrap_or_default()));
+            return Ok(Some(repo.get(id)?.map(|n| n.display_title()).unwrap_or_default()));
         }
     }
     Ok(None)
@@ -2259,7 +2260,7 @@ fn copy_managed_node_recursive(
         .collect::<std::result::Result<Vec<_>, _>>()?;
     drop(stmt);
 
-    let title = link.copy_title(&source.title);
+    let title = source.title.clone();
     let new_id = forced_id.unwrap_or_else(Uuid::new_v4);
     let base = crate::outline::slug::derive_node_slug(&title, None);
     let slug = crate::outline::slug::allocate_unique_slug(conn, &base, Some(new_id))?;
@@ -2284,8 +2285,7 @@ fn copy_managed_node_recursive(
         write_managed_tags(&node_repo, new_node.id, &tags)?;
     }
     // The copy is the same ticket, which is what keeps refreshes reaching
-    // it. Only a ticket source shows it in the Ticket capability; the others
-    // carry the id in the title.
+    // it. Only a ticket source gets the Ticket capability.
     if link.is_ticket() {
         node_repo.enable_capability(new_node.id, Capability::Ticket)?;
     }

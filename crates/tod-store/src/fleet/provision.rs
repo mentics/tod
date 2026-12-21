@@ -2,6 +2,7 @@
 //! sandbox, made when the node first needs its files, and removed (its
 //! branch pushed first) when the settings it was made from change.
 
+use crate::outline::DisplayTitle as _;
 use crate::credentials::CredentialStore;
 use crate::fleet::FleetStore;
 use crate::fleet::node_actions::{FilesDirectory, ResolvedFiles};
@@ -3747,7 +3748,7 @@ fn locations_where(
             }
             let node_title = crate::outline::repos::NodeRepo::new(conn)
                 .get(target)?
-                .map(|n| n.title)
+                .map(|n| n.display_title())
                 .unwrap_or_default();
             out.push(AffectedLocation { node_id: location.node_id.clone(), node_title, location });
         }
@@ -3823,7 +3824,7 @@ pub fn stale_locations(fleet: &FleetStore) -> Result<Vec<AffectedLocation>> {
         if files.as_ref().is_some_and(|f| f.location.is_some()) {
             continue;
         }
-        let node_title = fleet.get_node(&location.node_id)?.map(|n| n.title).unwrap_or_default();
+        let node_title = fleet.get_node(&location.node_id)?.map(|n| n.display_title()).unwrap_or_default();
         out.push(AffectedLocation { node_id: location.node_id.clone(), node_title, location });
     }
     Ok(out)

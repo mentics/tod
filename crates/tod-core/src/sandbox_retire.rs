@@ -27,6 +27,7 @@
 //! user deleted the sandbox, the setting went off, the location changed) or
 //! the daemon restarts. A node whose setting is off is never touched.
 
+use tod_store::outline::DisplayTitle as _;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -162,7 +163,7 @@ pub fn due(fleet: &FleetStore) -> Result<Vec<Due>> {
         facts.runner_blocker = lost::runner_blocker(fleet, &node)?;
         if decide(&facts) == Decision::Retire {
             let done = crate::task::model::lifecycle_rank(&facts.lifecycle) >= final_rank;
-            out.push(Due { node_id: node, title: task.title, sandbox: facts.sandbox.unwrap_or_default(), done });
+            out.push(Due { node_id: node, title: task.display_title(), sandbox: facts.sandbox.unwrap_or_default(), done });
         }
     }
     Ok(out)

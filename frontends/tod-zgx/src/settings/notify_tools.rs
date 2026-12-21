@@ -5,7 +5,7 @@
 //! a real notification would do (`tod_core::notifications::serve_test_requests`).
 
 use super::{jobs, model::Store};
-use crate::{shell::settings::{card, setting_row}, theme};
+use crate::{shell::settings::{keyed_card, setting_row}, theme};
 use std::time::{Duration, Instant};
 use tod_core::notifications::{self, Adapter, Permission};
 use tod_store::{
@@ -13,7 +13,7 @@ use tod_store::{
     machine_settings::{self, Op},
 };
 use zgx::{
-    compose::{View, button, column, prelude::*, switch, text},
+    compose::{View, button, column, component, prelude::*, switch, switch_keeping_focus, switch_or_none, text},
     reactive::Signal,
     theme::tok,
 };
@@ -27,6 +27,14 @@ const WAIT: Duration = Duration::from_secs(90);
 struct System {
     adapters: Vec<(&'static str, bool, String)>,
     permission: String,
+}
+
+/// A row of the delivery card.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum NotifyRow {
+    Permission,
+    Test,
+    Adapter(&'static str),
 }
 
 #[derive(Clone)]
@@ -169,48 +177,79 @@ impl Tools {
         text(say).id(id).max_w(300.).text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY).into()
     }
 
-    /// The rows: Permission, Test sending, and one for each way to be told.
+    /// The rows: Permission, Test sending, and one for each way to be told. The
+    /// section is built once; what is read or answered changes its own part.
     pub fn view(&self) -> View {
         self.load();
         let me = self.clone();
-        switch(
-            {
-                let (system, opened, test, sending) = (self.system.clone(), self.opened.clone(), self.test.clone(), self.sending.clone());
-                move || (system.get(), opened.get(), test.get(), sending.get())
+        let card = component(move |cx| {
+            let (system, rows) = (me.system.clone(), me.clone());
+            keyed_card(
+                &cx.runtime(),
+                move || {
+                    let mut out = vec![(NotifyRow::Permission, None), (NotifyRow::Test, None)];
+                    system.with(|system| {
+                        for (name, available, note) in system.iter().flat_map(|s| &s.adapters) {
+                            out.push((NotifyRow::Adapter(name), Some((*available, note.clone()))));
+                        }
+                    });
+                    out
+                },
+                move |row, adapter| match row {
+                    NotifyRow::Permission => rows.permission_row(),
+                    NotifyRow::Test => rows.test_row(),
+                    NotifyRow::Adapter(name) => {
+                        let (available, note) = adapter.unwrap_or_default();
+                        setting_row(
+                            &format!("{name} delivery"),
+                            &note,
+                            text(if available { "Available" } else { "Not available" })
+                                .id(format!("notify-adapter-{}", name.to_lowercase()))
+                                .text_size(theme::TEXT_SM)
+                                .text_color(if available { tok::TEXT_SECONDARY } else { tok::TEXT_DISABLED })
+                                .into(),
+                        )
+                    }
+                },
+            )
+        });
+        crate::shell::settings::section_block("Desktop delivery", vec![card])
+    }
+
+    fn permission_row(&self) -> View {
+        let open = self.clone();
+        let (system, opened) = (self.system.clone(), self.opened.clone());
+        let permission = switch(
+            move || system.with(|s| s.as_ref().map_or("Reading…".to_string(), |s| s.permission.clone())),
+            move |permission, _| Self::status("notify-permission-status", permission),
+        );
+        let answered = switch_or_none(
+            move || opened.get(),
+            move |opened, _| (!opened.is_empty()).then(|| Self::status("notify-permission-opened", opened)),
+        );
+        let controls = column()
+            .gap(4.)
+            .items_end()
+            .child(Self::action("notify-permission", "Open notification settings", move || open.open_permission()))
+            .child(permission)
+            .child(answered);
+        setting_row("Permission", "macOS decides whether tod may show them.", controls.into())
+    }
+
+    fn test_row(&self) -> View {
+        let (send, sending, test) = (self.clone(), self.sending.clone(), self.test.clone());
+        let button = switch_keeping_focus(
+            move || sending.get(),
+            move |sending, _| {
+                let send = send.clone();
+                Self::action("notify-test", if sending { "Sending…" } else { "Send a test notification" }, move || send.send_test())
             },
-            move |(system, opened, test, sending), _| {
-                let permission = system.as_ref().map_or("Reading…".to_string(), |s| s.permission.clone());
-                let (open, send) = (me.clone(), me.clone());
-                let mut perm = column().gap(4.).items_end().child(Self::action("notify-permission", "Open notification settings", move || open.open_permission()));
-                perm = perm.child(Self::status("notify-permission-status", permission));
-                if !opened.is_empty() {
-                    perm = perm.child(Self::status("notify-permission-opened", opened));
-                }
-                let mut test_col = column().gap(4.).items_end().child(Self::action(
-                    "notify-test",
-                    if sending { "Sending…" } else { "Send a test notification" },
-                    move || send.send_test(),
-                ));
-                if !test.is_empty() {
-                    test_col = test_col.child(Self::status("notify-test-status", test));
-                }
-                let mut rows = vec![
-                    setting_row("Permission", "macOS decides whether tod may show them.", perm.into()),
-                    setting_row("Test sending", "Sends one notification through tod’s background service, as a real one goes.", test_col.into()),
-                ];
-                for (name, available, note) in system.map(|s| s.adapters).unwrap_or_default() {
-                    rows.push(setting_row(
-                        &format!("{name} delivery"),
-                        &note,
-                        text(if available { "Available" } else { "Not available" })
-                            .id(format!("notify-adapter-{}", name.to_lowercase()))
-                            .text_size(theme::TEXT_SM)
-                            .text_color(if available { tok::TEXT_SECONDARY } else { tok::TEXT_DISABLED })
-                            .into(),
-                    ));
-                }
-                crate::shell::settings::section_block("Desktop delivery", vec![card(rows).into()])
-            },
+        );
+        let said = switch_or_none(move || test.get(), move |test, _| (!test.is_empty()).then(|| Self::status("notify-test-status", test)));
+        setting_row(
+            "Test sending",
+            "Sends one notification through tod’s background service, as a real one goes.",
+            column().gap(4.).items_end().child(button).child(said).into(),
         )
     }
 }

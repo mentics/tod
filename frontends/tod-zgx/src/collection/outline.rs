@@ -2,7 +2,7 @@ use super::model::{Chip, Column, Config, Row, RowKey, visible_outline};
 use super::{Collection, Panel, SavedCollection, Slot, panel_view};
 use std::{cell::{Cell, RefCell}, collections::BTreeSet, rc::Rc, sync::Arc};
 use tod_palette::{Context, Kind};
-use tod_store::outline::types::FlatNodeRow;
+use tod_store::outline::{DisplayTitle as _, types::FlatNodeRow};
 use zgx::{compose::prelude::*, reactive::Signal, semantics::Live};
 use zgx_desktop::WindowContext;
 
@@ -30,7 +30,7 @@ impl OutlineData {
         }
         self.rows.push(Row {
             key,
-            name: row.node.title.clone(),
+            name: row.display_title(),
             count: None,
             item: Some(item),
             depth: row.depth,

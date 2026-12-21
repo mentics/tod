@@ -13,6 +13,7 @@ pub mod sessions;
 pub mod tags;
 pub mod title;
 
+use tod_store::outline::DisplayTitle as _;
 use std::{collections::{BTreeSet, HashMap}, sync::Arc};
 
 use anyhow::Result;
@@ -110,14 +111,9 @@ pub fn kind_of(task: bool, specification: bool) -> &'static str {
 /// The collection item for one outline node. A node with no parent of its own
 /// sits under `root`, the saved outline it was placed in.
 pub fn item_of(row: &FlatNodeRow, kind: &'static str, root: Option<&Arc<str>>) -> Item {
-    // A ticket id stored empty is no ticket: no dangling separator.
-    let detail = match row.ticket_id.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        Some(ticket) => format!("{} · {ticket}", row.node.slug),
-        None => row.node.slug.clone(),
-    };
     Item {
         id: row.node.id.to_string().into(),
-        name: title::plain_title(&row.node.title).into(),
+        name: title::plain_title(&row.display_title()).into(),
         kind,
         status: "",
         phase: row.lifecycle.clone().unwrap_or_default().into(),
@@ -127,7 +123,7 @@ pub fn item_of(row: &FlatNodeRow, kind: &'static str, root: Option<&Arc<str>>) -
         session: None,
         at: 0,
         parent: row.parent_id.map(|id| id.to_string().into()).or_else(|| root.cloned()),
-        detail: Some(detail.into()),
+        detail: Some(row.node.slug.as_str().into()),
     }
 }
 

@@ -11,6 +11,7 @@
 //! Nothing runs on its own: there are no automatic turns, no backoff, and no
 //! summaries. A turn starts only from [`ConversationDriver::send`].
 
+use tod_store::outline::DisplayTitle as _;
 use crate::context_manifest::OpeningContext;
 use crate::conversation::context::{
     ReportedStale, focus_selection, last_action_at, opening_with, resume_snapshot_with,
@@ -1922,7 +1923,7 @@ impl ConversationDriver {
         if self.reviewer() == Some(tod_store::review::Reviewer::Risk) {
             surface.push_str(" (risk)");
         }
-        Ok(session_name(Some(&surface), &focus.title, chrono::Local::now()))
+        Ok(session_name(Some(&surface), &focus.display_title(), chrono::Local::now()))
     }
 
     fn refresh_opening_overlay(&mut self, fleet: &FleetStore, id: Uuid) -> Result<()> {

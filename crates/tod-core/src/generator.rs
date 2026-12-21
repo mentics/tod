@@ -13,7 +13,6 @@ pub use tod_integration::{
     delete_preset, load_presets, rename_preset, save_preset,
 };
 use tod_store::fleet::FleetStore;
-use tod_store::outline::repos::generator::copy_title;
 use tod_store::outline::repos::{GeneratorRepo, NodeRepo, OutlineRepo};
 use tod_store::outline::{EXTRA_CONTENT_DETAILS, OutlineMutation};
 use uuid::Uuid;
@@ -576,7 +575,7 @@ fn fetch_and_reconcile(
         }
     }
     let updated_copy_ids =
-        collect_linked_copy_updates(fleet, &config.data_source_type, &items, &mut mutations)?;
+        collect_linked_copy_updates(fleet, &items, &mut mutations)?;
 
     mutations.push(OutlineMutation::SetRefreshStatus {
         node_id,
@@ -602,7 +601,6 @@ fn fetch_and_reconcile(
 /// their ancestor.
 fn collect_linked_copy_updates(
     fleet: &FleetStore,
-    source_type: &str,
     items: &[DataSourceItem],
     mutations: &mut Vec<OutlineMutation>,
 ) -> Result<Vec<Uuid>, String> {
@@ -614,7 +612,7 @@ fn collect_linked_copy_updates(
         for link in holders {
             let dirty = |field: &str| link.user_modified_fields.iter().any(|f| f == field);
             let title = (!dirty("title"))
-                .then(|| copy_title(source_type, &item.external_id, &item.title));
+                .then(|| item.title.clone());
             let tags = (!dirty("tags")).then(|| item.tags.clone());
             let body = (!dirty("body")).then(|| item.body.clone());
             if title.is_some() || tags.is_some() || body.is_some() {
@@ -629,7 +627,6 @@ fn collect_linked_copy_updates(
         }
         updated.extend(collect_linked_copy_updates(
             fleet,
-            source_type,
             &item.children,
             mutations,
         )?);
@@ -1254,7 +1251,7 @@ mod tests {
         ds.set_items(vec![item("EXT-1", "Updated from source", vec![])]);
         let updated = refresh_generator_with(&fleet, node_id, &ds, &HashMap::new()).unwrap();
         assert_eq!(updated, vec![by_hand]);
-        assert_eq!(title_of(&fleet, by_hand), "EXT-1: Updated from source");
+        assert_eq!(title_of(&fleet, by_hand), "Updated from source");
 
         drop(fleet);
         let _ = fs::remove_dir_all(root);
@@ -1289,12 +1286,12 @@ mod tests {
         second_ds.set_items(vec![item("EXT-1", "Second's update", vec![])]);
         let updated = refresh_generator_with(&fleet, second, &second_ds, &HashMap::new()).unwrap();
         assert_eq!(updated, vec![copy_id]);
-        assert_eq!(title_of(&fleet, copy_id), "EXT-1: Second's update");
+        assert_eq!(title_of(&fleet, copy_id), "Second's update");
 
         first_ds.set_items(vec![item("EXT-1", "First's update", vec![])]);
         let updated = refresh_generator_with(&fleet, first, &first_ds, &HashMap::new()).unwrap();
         assert_eq!(updated, vec![copy_id]);
-        assert_eq!(title_of(&fleet, copy_id), "EXT-1: First's update");
+        assert_eq!(title_of(&fleet, copy_id), "First's update");
 
         drop(fleet);
         let _ = fs::remove_dir_all(root);
@@ -1344,7 +1341,7 @@ mod tests {
             .read(|conn| {
                 let node_repo = tod_store::outline::repos::NodeRepo::new(conn);
                 let copy = node_repo.get(copy_id).unwrap().unwrap();
-                assert_eq!(copy.title, "EXT-1: Updated from source");
+                assert_eq!(copy.title, "Updated from source");
                 Ok(())
             })
             .unwrap();
@@ -1451,7 +1448,7 @@ mod tests {
                     "parent's dirty title stays put"
                 );
                 assert_eq!(
-                    child_copy.title, "EXT-2: Updated child",
+                    child_copy.title, "Updated child",
                     "child updates independently of its dirty parent"
                 );
                 Ok(())

@@ -9,6 +9,7 @@
 //! mode (its inputs exist only while it is open), Escape closes it, and Save is
 //! explicit.
 
+use tod_store::outline::DisplayTitle as _;
 use crate::ui::selectable_text::selectable_text;
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -156,7 +157,7 @@ impl EnvironmentEditor {
                                 .read(|conn| {
                                     Ok(tod_store::outline::repos::NodeRepo::new(conn)
                                         .get(r.source_node)?
-                                        .map(|n| n.title))
+                                        .map(|n| n.display_title()))
                                 })
                                 .ok()
                                 .flatten();
@@ -397,7 +398,7 @@ impl EnvironmentEditor {
                     let targets: Vec<(String, Uuid)> = nodes
                         .into_iter()
                         .filter(|n| n.id != node)
-                        .map(|n| (format!("{} ({})", n.title, n.slug), n.id))
+                        .map(|n| (format!("{} ({})", n.display_title(), n.slug), n.id))
                         .collect();
                     let labels: Vec<String> = targets.iter().map(|(l, _)| l.clone()).collect();
                     let select = cx.new(|cx| SelectState::new(labels, None, window, cx).searchable(true));

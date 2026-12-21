@@ -1,5 +1,6 @@
 //! Archive snapshots for subtree delete / restore.
 
+use crate::outline::display_title::DisplayTitle;
 use crate::outline::repos::{NodeRepo, OutlineRepo};
 use crate::outline::row_archive::{self, TableRows};
 use crate::outline::types::Capability;
@@ -307,7 +308,7 @@ fn node_label(conn: &Connection, node_id: Uuid) -> String {
         .get(node_id)
         .ok()
         .flatten()
-        .map(|node| truncate_title(&node.title, 40))
+        .map(|node| truncate_title(&node.display_title(), 40))
         .unwrap_or_default();
     if title.is_empty() {
         "this node".into()
@@ -985,8 +986,8 @@ pub fn delete_label(archive: &NodeSubtreeArchive) -> String {
         .nodes
         .iter()
         .find(|n| n.id == archive.root_node_id)
-        .map(|n| n.title.as_str())
-        .unwrap_or("node");
+        .map(DisplayTitle::display_title)
+        .unwrap_or_else(|| "node".to_string());
     let child_count = archive.nodes.len().saturating_sub(1);
     if child_count == 0 {
         format!("Deleted \"{root_title}\"")

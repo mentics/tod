@@ -9,8 +9,10 @@
 use super::{
     Collection, Item, RowKey, SavedCollection, Slot,
     draft::{self, Pending},
+    inspect_more::unique,
 };
-use std::{rc::Rc, sync::Arc};
+use crate::list::rows;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 use tod_core::self_improvement::{
     detail::{Action, Detail, Line, Link},
     items, metrics,
@@ -125,6 +127,21 @@ fn push_button<R>(id: String, label: String, on: impl Fn() -> R + 'static) -> Vi
         .on_click(move || drop(on()))
 }
 
+/// A [`push_button`] whose label follows what it chooses.
+fn cycle_button<R>(id: String, label: impl FnMut() -> String + 'static, on: impl Fn() -> R + 'static) -> View {
+    use zgx::theme::tok;
+    button()
+        .id(id)
+        .h(crate::theme::CONTROL_HEIGHT_SM + 6.)
+        .px(10.)
+        .rounded(crate::theme::RADIUS_MD)
+        .items_center()
+        .bg(tok::BUTTON_BG)
+        .hover(|style| style.bg(tok::BUTTON_HOVER))
+        .child(switch(label, |label: String, _| text(label).text_size(crate::theme::TEXT_SM)))
+        .on_click(move || drop(on()))
+}
+
 /// Enter runs `submit` and Escape `cancel`, while focus is in this region.
 fn on_enter_escape<A, B>(view: View, submit: impl Fn() -> A + 'static, cancel: impl Fn() -> B + 'static) -> View {
     view.on_event(move |event| {
@@ -152,6 +169,8 @@ fn now_ms() -> i64 {
         .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
 
+/// Kept for as long as the inspector shows the item, so what is typed, open
+/// or chosen here lasts through every data update.
 struct State {
     slot: Slot,
     saved: Rc<SavedCollection>,
@@ -306,14 +325,23 @@ fn line_view(state: &Rc<State>, number: usize, line: &Line) -> View {
 fn watch_form(state: &Rc<State>, change: Uuid) -> View {
     use zgx::theme::tok;
     let form = state.form.clone();
-    let views: Vec<(String, String)> = state.saved.configs.with(|c| c.collections.iter().map(|c| (c.id.clone(), c.name.clone())).collect());
-    let cycle = |id: &str, label: String, on: Box<dyn Fn() -> bool>| push_button(state.slot.id(id), label, move || on());
     let measure = form.measure.clone();
     let view = form.view.clone();
     let above = form.above.clone();
-    let measure_label = metrics::MEASURES.get(measure.get()).map_or("", |(_, label, _)| *label).to_string();
-    let view_label = views.get(view.get()).map_or("(no saved collection)", |(_, name)| name.as_str()).to_string();
-    let count = views.len().max(1);
+    let views = {
+        let saved = state.saved.clone();
+        move || saved.configs.with(|c| c.collections.iter().map(|c| (c.id.clone(), c.name.clone())).collect::<Vec<_>>())
+    };
+    let explained = form.measure.clone();
+    let explanation = switch(
+        move || explained.get(),
+        |chosen: usize, _| {
+            let (measure, ..) = metrics::MEASURES[chosen.min(metrics::MEASURES.len() - 1)];
+            small(format!("Watch a metric for this change. {}", metrics::definition(measure)))
+        },
+    );
+    let (measure_label, view_label, direction_label) = (form.measure.clone(), form.view.clone(), form.above.clone());
+    let (view_names, view_count) = (views.clone(), views);
     let go = state.clone();
     let cancel = state.clone();
     let submit = state.clone();
@@ -326,17 +354,31 @@ fn watch_form(state: &Rc<State>, change: Uuid) -> View {
             .rounded(crate::theme::RADIUS_MD)
             .border(1.)
             .border_color(tok::BORDER)
-            .child(small(format!("Watch a metric for this change. {}", metrics::definition(&metrics::MEASURES[form.measure.get().min(metrics::MEASURES.len() - 1)].0))))
+            .child(explanation)
             .child(
                 row()
                     .gap(6.)
                     .flex_wrap()
-                    .child(cycle("watch-measure", format!("Measure: {measure_label}"), Box::new(move || measure.update(|m| *m = (*m + 1) % metrics::MEASURES.len()))))
-                    .child(cycle("watch-view", format!("View: {view_label}"), Box::new(move || view.update(|v| *v = (*v + 1) % count))))
-                    .child(cycle(
-                        "watch-direction",
-                        format!("Alert when {}", if form.above.get() { "above" } else { "below" }),
-                        Box::new(move || above.update(|a| *a = !*a)),
+                    .child(cycle_button(
+                        state.slot.id("watch-measure"),
+                        move || format!("Measure: {}", metrics::MEASURES.get(measure_label.get()).map_or("", |(_, label, _)| *label)),
+                        move || measure.update(|m| *m = (*m + 1) % metrics::MEASURES.len()),
+                    ))
+                    .child(cycle_button(
+                        state.slot.id("watch-view"),
+                        move || {
+                            let views = view_names();
+                            format!("View: {}", views.get(view_label.get()).map_or("(no saved collection)", |(_, name)| name.as_str()))
+                        },
+                        move || {
+                            let count = view_count().len().max(1);
+                            view.update(|v| *v = (*v + 1) % count)
+                        },
+                    ))
+                    .child(cycle_button(
+                        state.slot.id("watch-direction"),
+                        move || format!("Alert when {}", if direction_label.get() { "above" } else { "below" }),
+                        move || above.update(|a| *a = !*a),
                     )),
             )
             .child(
@@ -413,8 +455,139 @@ fn improve_editor(state: &Rc<State>) -> View {
     )
 }
 
+/// A row of the evidence: a section's heading, or one of its lines.
+#[derive(Clone, PartialEq)]
+enum Evidence {
+    Heading(String),
+    Line { number: usize, line: Line },
+}
+
+fn evidence_rows(detail: &Detail) -> Vec<((String, usize), Evidence)> {
+    let mut out = Vec::new();
+    let mut number = 0;
+    for section in &detail.sections {
+        out.push((format!("heading {}", section.heading), Evidence::Heading(section.heading.clone())));
+        for line in &section.lines {
+            out.push((
+                format!("{}\n{}\n{}", section.heading, line.label, line.text),
+                Evidence::Line { number, line: line.clone() },
+            ));
+            number += 1;
+        }
+    }
+    unique(out)
+}
+
+/// The evidence and actions of an improvement item, read again each time the
+/// data changes and shown in place.
+fn evidence(state: &Rc<State>) -> View {
+    let latest: Rc<Cell<u64>> = Rc::default();
+    let read = {
+        let state = state.clone();
+        let refreshed = state.saved.extras.refreshed.clone();
+        switch_or_none(
+            move || refreshed.get(),
+            move |_, _| {
+                let asked = latest.get() + 1;
+                latest.set(asked);
+                let (load, latest) = (state.load.clone(), latest.clone());
+                run(&state.saved, (state.ops.detail)(state.item.id.to_string()), move |result| {
+                    // A later read's answer is not replaced by an earlier one's.
+                    if latest.get() == asked {
+                        load.set(match result {
+                            Ok(detail) => Load::Ready(detail),
+                            Err(error) => Load::Failed(error),
+                        });
+                    }
+                });
+                None
+            },
+        )
+    };
+    let (failed, small_id) = (state.load.clone(), state.slot);
+    let status = switch_or_none(
+        move || match failed.get() {
+            Load::Loading => Some(Ok(())),
+            Load::Failed(error) => Some(Err(error)),
+            Load::Ready(_) => None,
+        },
+        move |status, _| {
+            status.map(|status| match status {
+                Ok(()) => small("Reading the evidence…").id(small_id.id("improve-loading")),
+                Err(error) => small(error).id(small_id.id("improve-failed")),
+            })
+        },
+    );
+    let (load, lines) = (state.load.clone(), state.clone());
+    let sections = rows(
+        &state.saved.runtime,
+        move || match load.get() {
+            Load::Ready(detail) => evidence_rows(&detail),
+            _ => Vec::new(),
+        },
+        move |_, row| match row {
+            Evidence::Heading(words) => heading(&words),
+            Evidence::Line { number, line } => line_view(&lines, number, &line),
+        },
+    )
+    .flex_col()
+    .w_full()
+    .gap(2.);
+    let (commit, slot) = (state.commit.clone(), state.slot);
+    let changes = switch_or_none(
+        move || commit.get(),
+        move |commit, _| {
+            commit.map(|(sha, result)| {
+                let shown = match result {
+                    Ok(text_) | Err(text_) => text_,
+                };
+                column().w_full().gap(2.).child(heading(&format!("What {sha} changed"))).child(
+                    text(shown)
+                        .id(slot.id("improve-commit"))
+                        .font_family("Geist Mono")
+                        .text_size(crate::theme::TEXT_XS)
+                        .text_wrap(true)
+                        .selectable(true),
+                )
+            })
+        },
+    );
+    let (load, any, go) = (state.load.clone(), state.load.clone(), state.clone());
+    let actions = switch_or_none(
+        move || matches!(any.get(), Load::Ready(detail) if !detail.actions.is_empty()),
+        move |any, _| {
+            any.then(|| {
+                let (load, go) = (load.clone(), go.clone());
+                let listed = go.clone();
+                rows(
+                    &go.saved.runtime.clone(),
+                    move || match load.get() {
+                        Load::Ready(detail) => {
+                            // A problem's lesson has Mark fixed and Dismiss above instead.
+                            let problem = listed.saved.problem.borrow().as_ref().is_some_and(|p| p.is_problem(&listed.item.id));
+                            let kept = detail.actions.into_iter().filter(|a| !(problem && matches!(a, Action::Decline(_) | Action::Reopen(_))));
+                            unique(kept.enumerate().map(|(n, action)| (action.label().to_string(), (n, action))))
+                        }
+                        _ => Vec::new(),
+                    },
+                    move |_, (n, action): (usize, Action)| {
+                        let go = go.clone();
+                        push_button(go.slot.id(&format!("improve-action-{n}")), action.label().into(), move || go.act(action.clone()))
+                    },
+                )
+                .flex_row()
+                .flex_wrap()
+                .gap(6.)
+                .mt(8.)
+            })
+        },
+    );
+    column().w_full().gap(2.).child(read).child(status).child(sections).child(changes).child(actions)
+}
+
 /// The inspector's self-improvement part for `item`: for an improvement item
-/// its evidence and actions, and for every item **Improve this**.
+/// its evidence and actions, and for every item **Improve this**. Built once
+/// for the item the inspector shows.
 pub(super) fn inspector(slot: Slot, saved: &Rc<SavedCollection>, item: &Item) -> View {
     let Some(ops) = saved.improve.borrow().clone() else { return div() };
     let runtime = &saved.runtime;
@@ -440,100 +613,51 @@ pub(super) fn inspector(slot: Slot, saved: &Rc<SavedCollection>, item: &Item) ->
             days: runtime.signal("7".into()),
         },
     });
+    let mut out = column().w_full().gap(2.);
     if is_improvement {
-        let load = state.load.clone();
-        run(saved, (ops.detail)(item.id.to_string()), move |result| {
-            load.set(match result {
-                Ok(detail) => Load::Ready(detail),
-                Err(error) => Load::Failed(error),
-            });
-        });
+        out = out.child(evidence(&state));
     }
-    let key = {
-        let state = state.clone();
-        move || {
-            (
-                state.load.get(),
-                state.editing.get(),
-                state.notice.get(),
-                state.made.get(),
-                state.commit.get(),
-                state.watching.get(),
-                state.form.measure.get(),
-                state.form.view.get(),
-                state.form.above.get(),
-            )
-        }
-    };
-    let state_for_view = state.clone();
-    switch(key, move |(load, editing, notice, made, commit, watching, ..), _| {
-        let state = &state_for_view;
-        let mut out = column().w_full().gap(2.);
-        match load {
-            Load::Loading if is_improvement => out = out.child(small("Reading the evidence…").id(state.slot.id("improve-loading"))),
-            Load::Failed(error) => out = out.child(small(error).id(state.slot.id("improve-failed"))),
-            Load::Ready(detail) => {
-                let mut number = 0;
-                for section in &detail.sections {
-                    out = out.child(heading(&section.heading));
-                    for line in &section.lines {
-                        out = out.child(line_view(state, number, line));
-                        number += 1;
-                    }
-                }
-                if let Some((sha, result)) = &commit {
-                    out = out.child(heading(&format!("What {sha} changed")));
-                    let shown = match result {
-                        Ok(text_) | Err(text_) => text_.clone(),
-                    };
-                    out = out.child(
-                        text(shown)
-                            .id(state.slot.id("improve-commit"))
-                            .font_family("Geist Mono")
-                            .text_size(crate::theme::TEXT_XS)
-                            .text_wrap(true)
-                            .selectable(true),
-                    );
-                }
-                let mut actions = row().flex_wrap().gap(6.).mt(8.);
-                // A problem's lesson has Mark fixed and Dismiss above instead.
-                let problem = state.saved.problem.borrow().as_ref().is_some_and(|p| p.is_problem(&state.item.id));
-                let skip = |action: &Action| problem && matches!(action, Action::Decline(_) | Action::Reopen(_));
-                for (n, action) in detail.actions.iter().enumerate().filter(|(_, a)| !skip(a)) {
-                    let go = state.clone();
-                    let chosen = action.clone();
-                    actions = actions.child(push_button(state.slot.id(&format!("improve-action-{n}")), action.label().into(), move || go.act(chosen.clone())));
-                }
-                out = out.child(actions);
-            }
-            Load::Loading => {}
-        }
-        if let Some(change) = watching {
-            out = out.child(watch_form(state, change));
-        }
+    let (watching, form_state) = (state.watching.clone(), state.clone());
+    out = out.child(switch_or_none(
+        move || watching.get(),
+        move |change, _| change.map(|change| watch_form(&form_state, change)),
+    ));
+    // An Activity entry is a record, not something to improve.
+    if !is_activity {
         let start = state.clone();
-        let mut buttons = row().mt(8.).gap(6.).items_center().child(
-            push_button(state.slot.id("improve-this"), "Improve this".into(), move || {
-                start.editing.set(true);
-            })
-            .accessible_description("Record what should be different about this item"),
+        let (made, open) = (state.made.clone(), state.clone());
+        out = out.child(
+            row()
+                .mt(8.)
+                .gap(6.)
+                .items_center()
+                .child(
+                    push_button(state.slot.id("improve-this"), "Improve this".into(), move || {
+                        start.editing.set(true);
+                    })
+                    .accessible_description("Record what should be different about this item"),
+                )
+                .child(switch_or_none(
+                    move || made.get(),
+                    move |id, _| {
+                        id.map(|id| {
+                            let open = open.clone();
+                            push_button(open.slot.id("improve-open-made"), "Open what was made".into(), move || open.select(&id))
+                        })
+                    },
+                )),
         );
-        if let Some(id) = made {
-            let open = state.clone();
-            buttons = buttons.child(push_button(state.slot.id("improve-open-made"), "Open what was made".into(), move || open.select(&id)));
-        }
-        // An Activity entry is a record, not something to improve.
-        if !is_activity {
-            out = out.child(buttons);
-        }
-        if editing {
-            out = out.child(improve_editor(state));
-        }
-        if !notice.is_empty() {
-            out = out.child(small(notice).id(state.slot.id("improve-notice")).mt(4.));
-        }
-        out
-    })
+    }
+    let (editing, editor_state) = (state.editing.clone(), state.clone());
+    out = out.child(switch_or_none(
+        move || editing.get(),
+        move |editing, _| editing.then(|| improve_editor(&editor_state)),
+    ));
+    let (notice, slot) = (state.notice.clone(), state.slot);
+    out.child(switch_or_none(
+        move || notice.get(),
+        move |notice, _| (!notice.is_empty()).then(|| small(notice).id(slot.id("improve-notice")).mt(4.)),
+    ))
 }
 
 /// **Analyze** in a collection's title bar: the marked rows, or every item

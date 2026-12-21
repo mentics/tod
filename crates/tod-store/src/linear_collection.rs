@@ -119,17 +119,6 @@ pub fn linked_task(conn: &Connection, task: Uuid) -> Result<bool> {
         .exists([uuid_to_blob(task)])?)
 }
 
-pub fn linked_tasks(conn: &Connection) -> Result<Vec<(Uuid, String)>> {
-    let mut statement = conn.prepare(
-        "SELECT task_id, identifier FROM linear_collection_issues WHERE task_id IS NOT NULL",
-    )?;
-    Ok(statement
-        .query_map([], |row| {
-            Ok((blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?)?, row.get(1)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?)
-}
-
 pub(crate) fn cache_assigned(conn: &Connection, issues: &[CollectionIssue], at: i64) -> Result<()> {
     // A slow older refresh must not undo the more recent assignment snapshot.
     if checked_at(conn)?.is_some_and(|last| last > at) {

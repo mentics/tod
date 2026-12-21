@@ -4,6 +4,7 @@
 //! the one recommended, what was found (the evidence the asker cited), and the
 //! requirements of the task. Diagrams are not part of it yet.
 
+use tod_store::outline::{DisplayTitle as _, repos::NodeRepo};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use tod_store::decisions::Decision;
@@ -44,7 +45,7 @@ fn evidence(conn: &Connection, kind: &str, id: uuid::Uuid) -> Result<String> {
         "obligation" => one(conn, "SELECT body FROM node_obligations WHERE id = ?1", id)?.map(|t| format!("Requirement: {t}")),
         "plan_step" => one(conn, "SELECT body FROM node_plan_steps WHERE id = ?1", id)?.map(|t| format!("Plan step: {t}")),
         "finding" => one(conn, "SELECT summary FROM review_findings WHERE id = ?1", id)?.map(|t| format!("Review finding: {t}")),
-        "node" => one(conn, "SELECT title FROM nodes WHERE id = ?1", id)?.map(|t| format!("Task: {t}")),
+        "node" => NodeRepo::new(conn).get(id)?.map(|n| format!("Task: {}", n.display_title())),
         _ => None,
     };
     let short: String = id.to_string().chars().take(8).collect();

@@ -16,6 +16,7 @@
 //! released, is an error for the user (the run stops with it), never a block
 //! that waits forever or one that quietly goes away.
 
+use tod_store::outline::DisplayTitle as _;
 use crate::autopilot::Outcome;
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
@@ -112,8 +113,9 @@ fn describe(conn: &rusqlite::Connection, block: NodeBlock) -> Result<Blocker> {
     };
     let (label, missing) = match node {
         Some(node) => {
-            let reference = nodes.get_ticket_id(node.id)?.unwrap_or(node.slug);
-            (format!("{reference} ({})", node.title), false)
+            // The ticket names it, else its slug does.
+            let label = if node.ticket.is_some() { node.display_title() } else { format!("{} ({})", node.slug, node.title) };
+            (label, false)
         }
         None => (block.linear_issue.clone().unwrap_or_else(|| block.blocked_on_node_id.to_string()), true),
     };

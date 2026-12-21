@@ -257,7 +257,7 @@ copy of the collections and has its own chat state under `zgx-chats/windows/`.
 Settings has the ⌘⌥P shortcut (**What a panel follows**): Change, then press the
 new keys. Rows show a status icon beside the status word; **Stalled** is ◌!.
 
-The inspector shows, in the mockup's order, the title, its slug and ticket, the
+The inspector shows, in the mockup's order, the title, its slug, the
 decision card, fields, description, relationships you can follow (both
 directions), its effective obligations once each with every source (owned
 directly, recorded on the item in any state, or a tag such as **Keyboard-first**;
