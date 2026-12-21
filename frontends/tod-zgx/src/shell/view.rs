@@ -2793,7 +2793,7 @@ impl Shell {
                         let slots = layout
                             .slots()
                             .filter(|slot| {
-                                layout.panel(*slot).is_none_or(|panel| !available.iter().any(|(held, _)| held == panel))
+                                layout.panel(*slot).is_none_or(|panel| !available.iter().any(|(held, _)| held.kind_name() == panel.kind_name()))
                             })
                             .map(|slot| (slot, slot == layout.focus(), layout.rects()[&slot].into_key()))
                             .collect::<Vec<_>>();
@@ -2803,7 +2803,7 @@ impl Shell {
             },
             move |(slots, _), _| {
                 let t = theme::theme();
-                let mut out = div().absolute();
+                let mut out = div().absolute().top(0.).left(0.).right(0.).bottom(0.).pointer_events(false);
                 for (slot, focused, key) in slots {
                     let shell = shell.clone();
                     let pick = shell.available.clone();
@@ -2834,6 +2834,7 @@ impl Shell {
                             .border_color(rgba(if focused { t.focus_edge } else { t.border }))
                             .bg(rgba(t.surface_base))
                             .style(place_key(key))
+                            .pointer_events(true)
                             .on_event(move |event: &mut EventContext| {
                                 if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::PointerDown { .. }) {
                                     click.focus(slot);
