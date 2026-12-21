@@ -261,6 +261,14 @@ impl Slot {
         })
     }
 
+    /// Whether the conversation's panel has the keyboard: the composer takes
+    /// it only then.
+    pub fn set_has_keys(&self, has: bool) {
+        self.host
+            .shared("tod.chat.has_keys", true)
+            .set(zgx_script::Value::Bool(has));
+    }
+
     /// What Improve this does with a lesson written in the conversation.
     pub fn set_improve(&self, improve: ChatImprove) {
         *self.improve.borrow_mut() = Some(improve);

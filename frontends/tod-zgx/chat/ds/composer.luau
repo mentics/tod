@@ -1296,8 +1296,12 @@ return ui.component(function(props: Props): Node
 	-- Asked to: the keys, the caret at the end.
 	if props.focus then
 		local focus = props.focus
+		-- Only while the chat's panel has the keyboard: a conversation that
+		-- follows another panel's selection (or is drawn again for it) takes
+		-- none, or the list being arrowed through would lose them.
+		local has_keys = ui.shared("tod.chat.has_keys", true)
 		ui.effect(function()
-			if focus:get() <= 0 then
+			if focus:get() <= 0 or not has_keys:peek() then
 				return
 			end
 			local el = field:peek()
