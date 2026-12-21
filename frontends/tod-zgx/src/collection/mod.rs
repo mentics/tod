@@ -4056,12 +4056,20 @@ impl Panels {
                 step: "Stalled: up next".into(),
                 attempts: 0,
                 first: false,
+            },
+            shepherd::Held {
+                id: "handed-task".into(),
+                group: "handed".into(),
+                why: "Failed again".into(),
+                step: "Handed to you".into(),
+                attempts: 1,
+                first: false,
             }],
             fixes: vec![shepherd::Fix {
                 summary: "Resume refused a stop at a round limit".into(),
                 status: "grouped".into(),
                 applied_ref: String::new(),
-                tasks: vec![task.clone()],
+                tasks: vec!["handed-task".into()],
                 lessons: vec!["l1".into()],
             }],
             ..shepherd::Board::default()
@@ -4126,6 +4134,7 @@ impl Panels {
         press(ui, ch("m"));
         assert_eq!(fixed(self).as_deref(), Some("applied"), "M marks it fixed");
         assert!(view.find(&offered).is_none(), "a fixed problem offers no more");
+        assert!(view.find(&id("shepherd-fixes")).is_none(), "a fixed problem leaves the list");
         ui.dispatch(InputEvent::KeyDown {
             key: ch("z"),
             modifiers: Modifiers { meta: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..Default::default() },

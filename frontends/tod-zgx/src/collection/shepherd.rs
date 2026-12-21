@@ -30,6 +30,8 @@ pub(crate) const GROUPS: [(&str, &str); 7] = [
     ("finished", "Finished"),
 ];
 pub(crate) const UP_NEXT: &str = "up_next";
+const WAITING_FIX: &str = "waiting_fix";
+const HANDED: &str = "handed";
 pub(crate) const LEFT: &str = "left";
 pub(crate) const SHEPHERDING: &str = "shepherding";
 
@@ -70,6 +72,21 @@ fn problem_of(board: Option<&Board>, item: &str) -> Option<(Fix, Board)> {
     let board = board?;
     let fix = board.fixes.iter().find(|fix| fix.lessons.iter().any(|l| l == lesson))?;
     Some((fix.clone(), board.clone()))
+}
+
+impl Board {
+    /// The problems the panel lists: not fixed or dismissed yet, and holding a
+    /// task (one waiting for the fix, or handed to the user). Each with the
+    /// tasks it holds. The rest are read in self-improvement.
+    fn holding(&self) -> Vec<(Fix, Vec<Arc<str>>)> {
+        let held = |id: &Arc<str>| self.tasks.iter().any(|t| t.id == *id && matches!(t.group.as_str(), WAITING_FIX | HANDED));
+        self.fixes
+            .iter()
+            .filter(|fix| fix.open())
+            .map(|fix| (fix.clone(), fix.tasks.iter().filter(|id| held(id)).cloned().collect::<Vec<_>>()))
+            .filter(|(_, tasks)| !tasks.is_empty())
+            .collect()
+    }
 }
 
 impl Fix {
@@ -340,7 +357,7 @@ impl Shared {
                             .text_color(tok::TEXT_TERTIARY),
                     );
                 } else if fix.status == "declined" {
-                    out = out.child(actions.child(button("shepherd-reopen", "Reopen · R", Act::Reopen(fix.lessons.clone()))));
+                    out = out.child(actions.child(button("shepherd-reopen", "Reopen", Act::Reopen(fix.lessons.clone()))));
                 }
                 out
             },
@@ -616,8 +633,8 @@ impl Shepherd {
     fn stops(&self) -> Vec<(Arc<str>, String)> {
         let mut out: Vec<_> = self.all().into_iter().map(|task| (task.id, task.group)).collect();
         if !self.folded.with(|folded| folded.contains(FIXES)) {
-            let fixes = self.shared.board_now().map(|b| b.fixes).unwrap_or_default();
-            out.extend(fixes.iter().map(|fix| (fix.key(), FIXES.to_string())));
+            let fixes = self.shared.board_now().map(|b| b.holding()).unwrap_or_default();
+            out.extend(fixes.iter().map(|(fix, _)| (fix.key(), FIXES.to_string())));
         }
         out
     }
@@ -695,7 +712,7 @@ impl Shepherd {
         self.point_at(&stops[to].0, to);
     }
 
-    /// M, X, R: mark the cursor's problem fixed, dismiss it, or reopen it.
+    /// M, X: mark the cursor's problem fixed, or dismiss it.
     fn settle(&self, make: fn(Vec<String>) -> Act, from: fn(&Fix) -> bool) -> bool {
         match self.current_fix() {
             Some(fix) if from(&fix) => self.shared.act(make(fix.lessons)),
@@ -742,9 +759,6 @@ impl Shepherd {
             Key::Character(c) if c.eq_ignore_ascii_case("p") => return self.shared.toggle(),
             Key::Character(c) if c.eq_ignore_ascii_case("m") => return self.settle(Act::Fixed, Fix::open),
             Key::Character(c) if c.eq_ignore_ascii_case("x") => return self.settle(Act::Dismiss, Fix::open),
-            Key::Character(c) if c.eq_ignore_ascii_case("r") => {
-                return self.settle(Act::Reopen, |fix| fix.status == "declined");
-            }
             Key::Character(c) if c.eq_ignore_ascii_case("f") => return self.next(),
             Key::Character(c) if c.eq_ignore_ascii_case("l") => return self.leave(),
             _ => return false,
@@ -821,23 +835,24 @@ impl Shepherd {
                 first: task.first,
             }));
         }
-        if !board.fixes.is_empty() {
+        let holding = board.holding();
+        if !holding.is_empty() {
             let closed = folded.contains(FIXES);
             out.push(("shepherd-fixes".into(), Line::Group {
                 id: "shepherd-fixes".into(),
                 group: FIXES.into(),
                 name: "Problems in tod".into(),
-                count: board.fixes.len(),
+                count: holding.len(),
                 closed,
             }));
             if !closed {
                 out.push(("fixes-note".into(), Line::FixesNote));
             }
-            for fix in board.fixes.iter().filter(|_| !closed) {
+            for (fix, held) in holding.iter().filter(|_| !closed) {
                 let key = fix.key();
-                let stalled = match fix.tasks.as_slice() {
-                    [one] => format!("Stopped {}", name_of(one)),
-                    tasks => format!("Stopped {} tasks", tasks.len()),
+                let stalled = match held.as_slice() {
+                    [one] => format!("Holds up {}", name_of(one)),
+                    tasks => format!("Holds up {} tasks", tasks.len()),
                 };
                 out.push((key.to_string(), Line::Problem { fix: fix.clone(), stalled }));
             }
