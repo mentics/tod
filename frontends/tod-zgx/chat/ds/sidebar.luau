@@ -57,6 +57,7 @@ local locale = require("@self/locale")
 local SessionRow = require("@self/session_row")
 local People = require("@self/people")
 local EditorMenu = require("@self/editor_menu")
+local Scrollbar = require("@self/scrollbar")
 
 -- The page's split chats (screens/shell/split, which keeps these):
 -- the chats side by side now, each row of theirs selected; and whether a
@@ -1575,6 +1576,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					gap = "$zeron.list.gap",
 					Menu.Heading { if type(title) == "function" then title() else title },
 					ui.list {
+						scrollbar = Scrollbar,
 						w_full = true,
 						h = function(): number
 							return math.min(laid:get().total, FLY_ROOM)
@@ -4235,6 +4237,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			end
 		end)
 		return ui.list {
+			scrollbar = Scrollbar,
 			ref = list_view,
 			-- (Filling the box its crossfade keeps: a list is 240 tall unless
 			-- told.)
@@ -4547,6 +4550,8 @@ fn layer(input:LayerInput)->vec4<f32> {
 				return stack(4) + pinned_room()
 			end
 			local rail_offset = ui.use_state(0)
+			-- no-scrollbar: the folded sidebar, which tod never shows; give it a
+			-- bar and the room for one before it does.
 			return ui.scroll {
 				-- Wider than the rail (it has no surface to overhang), so a
 				-- tile's badge isn't cut at its sides either. Its room is its

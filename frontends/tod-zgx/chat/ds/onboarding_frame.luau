@@ -23,6 +23,7 @@ local FadeText = require("@self/fade_text")
 local material = require("@self/material")
 local look = require("@self/look")
 local locale = require("@self/locale")
+local Scrollbar = require("@self/scrollbar")
 
 local M = {}
 
@@ -232,6 +233,7 @@ function M.Step(props: StepProps): Node
 	local screen: Node
 	if props.top then
 		screen = ui.scroll {
+			scrollbar = Scrollbar,
 			w_full = true,
 			grow = 1,
 			min_h = 0,
@@ -479,6 +481,7 @@ local ScrollStep = ui.component(function(props: ScrollStepProps): Node
 		},
 	}
 	local screen = ui.scroll {
+		scrollbar = Scrollbar,
 		id = "scroll_step",
 		on_mount = mounted("scroll"),
 		on_resize = function(size: { w: number, h: number })

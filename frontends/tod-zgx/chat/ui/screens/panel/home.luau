@@ -1305,6 +1305,7 @@ M.Page = ui.component(function(props: Props): Node
 		return ui.raw(math.clamp(2 * lift, 0, math.max(spare, 0)), "the composer's lift, as room under the block")
 	end
 	return ui.scroll {
+		scrollbar = ds.Scrollbar,
 		ref = view,
 		id = "panel-empty",
 		role = "group",

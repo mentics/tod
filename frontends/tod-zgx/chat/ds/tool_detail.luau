@@ -42,6 +42,7 @@
 
 local locale = require("@self/locale")
 local FoldButton = require("@self/fold_button")
+local Scrollbar = require("@self/scrollbar")
 
 local M = {}
 
@@ -429,6 +430,7 @@ local function output_view(id: string, source: () -> Source, tool: () -> Tool): 
 					-- (Each line whole: a long one scrolls sideways, as a code
 					-- block's, fading at the edge it runs past.)
 					ui.scroll_x {
+						scrollbar = Scrollbar,
 						w_full = true,
 						fade_x = { 16, 32 },
 						fade_overflow = true,
@@ -437,6 +439,7 @@ local function output_view(id: string, source: () -> Source, tool: () -> Tool): 
 							literal = true,
 							class = "tool-output-text",
 							px = "$space.3",
+							pb = "$space.2",
 							font = "$font.mono",
 							text_size = "$font.size.xs",
 							line_height = "$font.line.xs",

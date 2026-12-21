@@ -33,6 +33,7 @@ local Icon = require("@self/icon")
 local TextField = require("@self/text_field")
 local glass = require("@self/glass")
 local material = require("@self/material")
+local Scrollbar = require("@self/scrollbar")
 
 local M = {}
 
@@ -434,6 +435,7 @@ M.Sheet = ui.component(function(props: SheetProps): Node
 						},
 				},
 				ui.scroll {
+					scrollbar = Scrollbar,
 					grow = 1,
 					min_h = 0,
 					w_full = true,

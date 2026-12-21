@@ -420,6 +420,7 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 			-- bar does that.)
 			if inset then nil else ui.div { id = "settings-drag", h = TITLE_H, w_full = true, shrink = 0, window_drag = true },
 			ui.scroll {
+				scrollbar = ds.Scrollbar,
 				w_full = true,
 				grow = 1,
 				min_h = 0,
