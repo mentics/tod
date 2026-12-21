@@ -131,6 +131,7 @@ pub mod session_usage_stats;
 pub mod answered_wake;
 pub mod checkout_retry;
 pub mod run_state;
+pub mod runner_actions;
 pub mod runner_menu;
 pub mod direct_store;
 pub mod runner_operator;

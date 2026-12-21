@@ -32,7 +32,7 @@ They are panels of their own. No view holding them is shipped: a user who wants 
 
 The Shepherd takes only work that should be moving and isn't. A draft waiting for the user isn't that, so the Shepherd never takes it.
 
-Tasks are **deferred** for a while, never paused for good: a deferred task comes back by itself when the deferral ends, and is then in one panel or the other. (The old app's runner Pause is still a "who is next" state; it is in neither panel until it is replaced by a deferral.)
+Tasks are **deferred** for a while, never paused for good: a deferred task comes back by itself when the deferral ends, and is then in one panel or the other. This app offers Defer and no runner Pause. (The old app's Pause is still a "who is next" state, in neither panel.)
 
 **Acceptance** — No task is stalled and waiting for the user at once. A task leaves one panel in the same moment it enters the other.
 

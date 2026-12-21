@@ -917,6 +917,24 @@ impl App {
             self.open_chat(id);
             return;
         }
+        #[cfg(feature = "live")]
+        if let Effect::Run { command, targets } = &effect
+            && let [id] = targets.as_slice()
+            && collection::runner::PALETTE.iter().any(|(own, ..)| own == command)
+        {
+            self.record_command_use(command);
+            self.open.set(false);
+            match self.collections.as_ref().and_then(collection::Panels::runner).map(|runner| runner.command(command, id)) {
+                Some(Ok(_)) => {}
+                Some(Err(why)) => {
+                    self.error.set(why);
+                }
+                None => {
+                    self.error.set("This window has no collection panels.".into());
+                }
+            }
+            return;
+        }
         if let Effect::Run {
             command: command @ ("new-collection" | "open-collection" | "create-collection-from-selection"),
             ..
@@ -969,32 +987,6 @@ impl App {
         if let Effect::Open(id) = &effect
             && self.open_saved_outline(id)
         {
-            return;
-        }
-        #[cfg(feature = "live")]
-        if let Some((command, task)) = self
-            .backend
-            .as_ref()
-            .and_then(|backend| backend.run(&effect))
-        {
-            self.open.set(false);
-            self.workspace
-                .update(|workspace| workspace.message = "Requesting runner action…".into());
-            let app = self.clone();
-            self.tasks.spawn(async move {
-                let result = task.await;
-                let mut workspace = app.workspace.get();
-                workspace.message = match result {
-                    Ok(Ok(message)) => {
-                        workspace.record_use(command);
-                        message
-                    }
-                    Ok(Err(message)) => format!("Runner action failed. {message}"),
-                    Err(error) => format!("Runner action worker failed. {error}"),
-                };
-                app.save_frequency(&mut workspace);
-                app.workspace.set(workspace);
-            });
             return;
         }
         let opened = match &effect {
@@ -2172,6 +2164,31 @@ fn mount(
                 });
             }
             None => panels.set_notices(smoke_support::notices()),
+        }
+        let ops = match app.backend.clone() {
+            Some(backend) => {
+                let (load, confirm, act) = (backend.clone(), backend.clone(), backend);
+                collection::runner::Ops {
+                    load: Rc::new(move |node| collection::draft::joined(load.runner_board(node))),
+                    confirm: Rc::new(move |node, verb, location| collection::draft::joined(confirm.runner_confirm(node, verb, location))),
+                    act: Rc::new(move |node, what, progress| collection::draft::joined(act.runner_act(node, what, progress))),
+                }
+            }
+            None => smoke_support::runner(),
+        };
+        let (show, hide, shown, toast) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
+        panels.set_runner(
+            ops,
+            collection::runner::Host {
+                show: Rc::new(move || show.show_runner()),
+                hide: Rc::new(move || hide.hide_runner()),
+                shown: Rc::new(move || shown.runner_shown()),
+                toast: Rc::new(move |message| toast.toast(message)),
+            },
+        );
+        if let Some(runner) = panels.runner() {
+            let keys = runner.clone();
+            shell.set_runner(shell::view::RunnerHook { view: Rc::new(move |area| runner.view(area)), key: Rc::new(move |key| keys.key(key)) });
         }
         let (unread, lines, read) = (panels.clone(), panels.clone(), panels.clone());
         shell.set_notices(shell::view::NoticesHook {
@@ -4149,6 +4166,37 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             click(ui, "notices-read-all");
             assert_eq!(panels.notice_unread(), 0, "Mark all read clears the count");
             shell.close_menu();
+            // The runner's actions, from the notice's inspector: the menu, a
+            // location, and a confirmation that Enter alone does not accept.
+            let acts = || smoke_support::RUNNER_ACTS.with(|acts| acts.borrow().clone());
+            let mods = zgx::input::Modifiers::default();
+            let slot = shell.layout().float().map(|float| float.slot).expect("the inspector still floats");
+            ui.prepare_frame();
+            click(ui, &format!("s{slot}-runner-default"));
+            assert_eq!(acts().len(), 1, "the split button resumes at once");
+            click(ui, &format!("s{slot}-runner-more"));
+            assert!(view.find("runner-popup").is_some() && view.find("runner-check-now").is_some(), "the arrow opens the menu");
+            click(ui, "runner-migrate");
+            click(ui, "runner-location-0");
+            assert!(view.find("runner-refused").is_some(), "where it already is, is refused with why");
+            assert!(shell.key(&Key::Escape, mods));
+            ui.prepare_frame();
+            assert!(view.find("runner-popup").is_none(), "Escape closes it");
+            click(ui, &format!("s{slot}-runner-more"));
+            click(ui, "runner-migrate");
+            click(ui, "runner-location-1");
+            assert!(view.find("runner-impact-0").is_some(), "a migration shows its impact first");
+            assert!(shell.key(&Key::Enter, mods));
+            ui.prepare_frame();
+            assert!(view.find("runner-popup").is_none() && acts().len() == 1, "Enter is on Cancel");
+            click(ui, &format!("s{slot}-runner-more"));
+            click(ui, "runner-migrate");
+            click(ui, "runner-location-1");
+            click(ui, "runner-apply");
+            assert!(acts()[1].contains("there"), "{:?}", acts());
+            click(ui, &format!("s{slot}-runner-defer"));
+            click(ui, "runner-defer-0");
+            assert!(acts()[2].starts_with("Defer("), "{:?}", acts());
             shell.close_float();
             ui.prepare_frame();
         }

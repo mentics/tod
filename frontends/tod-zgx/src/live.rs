@@ -10,7 +10,7 @@ use tod_core::{
     lifecycle::flow,
     runner_operator::{self, Options, Session, Verb, Who},
 };
-use tod_palette::{Effect, Item, Kind};
+use tod_palette::{Item, Kind};
 use tod_store::outline::{
     DisplayTitle as _,
     OutlineMutation,
@@ -21,6 +21,7 @@ use tod_store::outline::{
 use tod_store::{fleet::FleetStore, lifecycle_config};
 
 mod improve;
+mod runner;
 
 use crate::{
     collection::{OutlineData, decision::Decision},
@@ -1058,36 +1059,6 @@ impl Backend {
         let _entered = self.runtime.enter();
         let (_opening, session) = self.access.open()?;
         Ok(Workspace::live(load_records(&session.fleet)?, frequency))
-    }
-
-    pub fn run(
-        &self,
-        effect: &Effect,
-    ) -> Option<(
-        &'static str,
-        tokio::task::JoinHandle<Result<String, String>>,
-    )> {
-        let Effect::Run { command, targets } = effect else {
-            return None;
-        };
-        let verb = match *command {
-            "pause" => Verb::Pause,
-            "resume" => Verb::Resume,
-            _ => return None,
-        };
-        let access = self.access.clone();
-        let targets = targets.clone();
-        let task = self.runtime.spawn_blocking(move || {
-            let [node] = targets.as_slice() else {
-                return Err("Choose one task to control its runner.".into());
-            };
-            refuse_write("The runner change")?;
-            access.with_daemon(|| {
-                let (_opening, session) = access.open().map_err(|error| format!("{error:#}"))?;
-                run_runner(&session, node, verb).map_err(|error| format!("{error:#}"))
-            })
-        });
-        Some((command, task))
     }
 
     pub fn load_chat(
