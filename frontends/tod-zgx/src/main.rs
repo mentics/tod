@@ -2,6 +2,7 @@ mod chat;
 #[cfg(feature = "agent-socket")]
 mod driver;
 mod icons;
+mod list;
 mod collection;
 mod markdown;
 mod appearance;
@@ -1466,7 +1467,7 @@ fn key_hint(keys: &str, does: &str) -> View {
 
 fn results(app: App) -> View {
     let current = app.clone();
-    scroll(app.scroll.clone())
+    crate::list::scrolled(app.scroll.clone())
         .id("palette-results")
         .w_full()
         .h(RESULTS_HEIGHT)

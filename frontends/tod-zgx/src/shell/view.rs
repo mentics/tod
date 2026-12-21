@@ -398,6 +398,7 @@ impl Shell {
     }
 
     pub(super) fn hover_delay(&self) -> Duration {
+        crate::list::set_hover_delay(self.state.with(|state| state.appearance.hover_ms));
         Duration::from_millis(self.state.with(|state| state.appearance.hover_ms) as u64)
     }
 
@@ -573,6 +574,11 @@ impl Shell {
 
     /// Open the Follow menu for the focused slot (Command-Option-P).
     pub fn open_follow(&self) {
+        // Asking again while it is open closes it.
+        if self.state.with_untracked(|state| state.menu == Some(Menu::Follow)) {
+            self.state.update(|state| state.menu = None);
+            return;
+        }
         let layout = self.layout();
         let slot = layout.focus();
         match layout.panel(slot) {
@@ -1171,6 +1177,11 @@ impl Shell {
             return self.open_follow();
         }
         if let Menu::Source(_) | Menu::OpenCollection = menu {
+            // Clicking what opened it again closes it.
+            if self.state.with_untracked(|state| state.menu == Some(menu)) {
+                self.state.update(|state| state.menu = None);
+                return;
+            }
             let start = self.entries(menu).iter().position(|entry| entry.checked).unwrap_or(0);
             self.state.update(|state| {
                 state.menu = Some(menu);
@@ -2215,7 +2226,7 @@ impl Shell {
         let layout_menu = self.clone();
         let keys = self.clone();
         let state = self.state.clone();
-        let primary = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+        let search: Rc<dyn Fn()> = Rc::new(search);
         let driving = self.driving.clone();
         let tint = self.clone();
         row()
@@ -2262,27 +2273,15 @@ impl Shell {
             .child(div().grow())
             .child(driving_badge(self))
             .children(read_only_badge(self))
-            .child({
+            .child(tip(self, if cfg!(target_os = "macos") { "Search tod  ⌘K" } else { "Search tod  Ctrl+K" }, {
                 let shell = self.clone();
-                button()
-                    .id("open-palette")
-                    .accessible_label("Search tod")
-                    .h(theme::CONTROL_HEIGHT_SM + 4.)
-                    .w(200.)
-                    .px(8.)
-                    .gap(6.)
-                    .rounded(theme::RADIUS_MD)
-                    .items_center()
-                    .border(1.)
-                    .reactive_style(move || {
-                        let t = shell.tk();
-                        Styles::new().bg(rgba(t.field)).border_color(rgba(t.field_edge)).text_color(rgba(t.text_secondary))
-                    })
-                    .child(icon("magnifer", 14.))
-                    .child(text("Search").text_size(theme::TEXT_SM).grow())
-                    .child(keycap(self, &format!("{primary}K")))
-                    .on_click(search)
-            })
+                move || {
+                    let search = search.clone();
+                    icon_button(&shell, "magnifer", "Search tod")
+                        .id("open-palette")
+                        .on_click(move || search())
+                }
+            }))
             .child(tip(self, if cfg!(target_os = "macos") { "Settings  ⌘," } else { "Settings  Ctrl+," }, {
                 let shell = self.clone();
                 move || {
@@ -2471,6 +2470,7 @@ impl Shell {
             })
         };
         let follows = Rc::new(follows);
+        let pin_delay = self.hover_delay();
         let (colour, label) = (follows.clone(), follows.clone());
         let (enter, hover_locate) = (click.clone(), locate.clone());
         let named = {
@@ -2499,6 +2499,7 @@ impl Shell {
             .bg(rgba(0))
             .hover(|style| style.bg(rgba(theme::theme().hover)))
             .accessible_label("What this panel follows")
+            .tooltip(Tooltip::from("What this panel follows").delay(pin_delay))
             .reactive_style(move || {
                 let tied = colour().1;
                 Styles::new().text_color(if tied { zgx::theme::tok::ACCENT } else { zgx::theme::tok::TEXT_SECONDARY })
@@ -3258,6 +3259,7 @@ fn ghost_button(shell: &Shell) -> View {
 
 /// A square ghost button holding one icon; `label` is what it says to a screen reader.
 fn icon_button(shell: &Shell, name: &'static str, label: &str) -> View {
+    let shell_delay = shell.hover_delay();
     let shell = shell.clone();
     button()
         .w(theme::CONTROL_HEIGHT_SM + 4.)
@@ -3266,6 +3268,8 @@ fn icon_button(shell: &Shell, name: &'static str, label: &str) -> View {
         .items_center()
         .justify_center()
         .accessible_label(label)
+        // Every icon says what it is on hover; `tip` replaces this with the shortcut added.
+        .tooltip(Tooltip::from(label.to_string()).delay(shell_delay))
         .reactive_style(move || Styles::new().text_color(rgba(shell.tk().text_secondary)))
         .hover(|style| style.bg(rgba(theme::theme().hover)))
         .child(icon(name, 16.))

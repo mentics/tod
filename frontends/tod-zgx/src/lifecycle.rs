@@ -192,7 +192,7 @@ impl Panel {
                     .min_h(0.)
                     .gap(12.)
                     .child(
-                        scroll(self.diagram_offset.clone())
+                        crate::list::scrolled(self.diagram_offset.clone())
                             .id("lifecycle-diagram-scroll")
                             .w(GRAPH_WIDTH + 18.)
                             .h_full()
@@ -221,7 +221,7 @@ impl Panel {
                             .child(text("Details").text_size(12.).text_color(MUTED).p(12.))
                             .child(div().w_full().h(1.).bg(LINE))
                             .child(
-                                scroll(self.details_offset.clone())
+                                crate::list::scrolled(self.details_offset.clone())
                                     .id("lifecycle-details-scroll")
                                     .grow()
                                     .min_h(0.)

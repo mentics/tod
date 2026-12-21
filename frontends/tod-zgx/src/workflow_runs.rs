@@ -245,15 +245,7 @@ impl Panel {
                 },
             ))
             .child(
-                scroll(self.offset.clone())
-                    .id("workflow-run-scroll")
-                    .scrollbar_style(zgx::compose::ScrollbarStyle {
-                        platform: Some(false),
-                        strip: Some(14.),
-                        hint: Some(Rc::new(|| true)),
-                        track_fill: Some(true),
-                        ..Default::default()
-                    })
+                crate::list::scrolled(self.offset.clone()).id("workflow-run-scroll")
                     .grow()
                     .min_h(0.)
                     .w_full()

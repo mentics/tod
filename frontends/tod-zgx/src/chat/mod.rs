@@ -775,7 +775,7 @@ impl Slot {
         if items.is_empty() {
             return text("No saved sessions yet.");
         }
-        scroll(self.scroll.clone())
+        crate::list::scrolled(self.scroll.clone())
             .id("chat-history")
             .max_h(160.)
             .child(

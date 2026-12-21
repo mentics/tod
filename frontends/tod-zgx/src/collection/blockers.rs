@@ -69,7 +69,7 @@ fn is_draft(saved: &SavedCollection, item: &Item) -> bool {
 /// A task's status as its icon, coloured as in the collection's rows.
 fn status_mark(status: &'static str) -> View {
     match model::status_glyph(status) {
-        Some((glyph, color)) => crate::icons::icon(glyph, 14.)
+        Some((glyph, color)) => crate::list::tip(crate::icons::icon(glyph, 14.), status)
             .accessible_label(status)
             .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme())))),
         None => div().w(14.).h(14.),
@@ -935,7 +935,7 @@ impl Blockers {
             .w_full()
             .h_full()
             .child(
-                scroll(self.brief_scroll.clone())
+                crate::list::scrolled(self.brief_scroll.clone())
                     .w_full()
                     .grow()
                     .min_h(0.)
