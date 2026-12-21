@@ -396,9 +396,14 @@ impl Shell {
         self.state.with(|state| state.appearance.theme).tokens()
     }
 
+    /// Settings › Appearance's hover delay, for a tooltip being built. Read
+    /// untracked: a view built with it must not rebuild on every change to
+    /// the shell's state (a divider drag rebuilt every slot); `tip` rebuilds
+    /// its tooltip when the delay itself changes.
     pub(super) fn hover_delay(&self) -> Duration {
-        crate::list::set_hover_delay(self.state.with(|state| state.appearance.hover_ms));
-        Duration::from_millis(self.state.with(|state| state.appearance.hover_ms) as u64)
+        let ms = self.state.with_untracked(|state| state.appearance.hover_ms);
+        crate::list::set_hover_delay(ms);
+        Duration::from_millis(ms as u64)
     }
 
     pub fn set_appearance(&self, change: impl FnOnce(&mut Appearance)) {
@@ -2601,7 +2606,6 @@ impl Shell {
             .bg(rgba(0))
             .hover(|style| style.bg(rgba(theme::theme().hover)))
             .accessible_label("What this panel follows")
-            .tooltip(Tooltip::from("What this panel follows").delay(pin_delay))
             .reactive_style(move || {
                 let tied = colour().1;
                 Styles::new().text_color(if tied { zgx::theme::tok::ACCENT } else { zgx::theme::tok::TEXT_SECONDARY })
@@ -2648,7 +2652,8 @@ impl Shell {
         if let Some(id) = id {
             pin = pin.id(id);
         }
-        pin
+        // Last: `tooltip` wraps the button, so what follows it would style the wrapper.
+        pin.tooltip(Tooltip::from("What this panel follows").delay(pin_delay))
     }
 
     /// The dividers between slots, each a strip to drag over the gutter.
@@ -2823,13 +2828,15 @@ impl Shell {
                                 .child(
                                     icon_button(&shell, "split-columns", "Dock in a slot")
                                         .id("float-dock")
-                                        .on_click(move || dock.dock_float()),
+                                        .on_click(move || dock.dock_float())
+                                        .tooltip(Tooltip::from("Dock in a slot").delay(shell.hover_delay())),
                                 )
                                 .child(
                                     icon_button(&shell, "close", "Close")
                                         .id("float-close")
                                         .mr(6.)
-                                        .on_click(move || close.close_float()),
+                                        .on_click(move || close.close_float())
+                                        .tooltip(Tooltip::from("Close").delay(shell.hover_delay())),
                                 ),
                         )
                         .child(div().grow().min_h(0.).child(make(slot))),
@@ -2870,6 +2877,7 @@ impl Shell {
                                 icon_button(&shell, "close", "Close the Keys slot")
                                     .id("keys-slot-close")
                                     .on_click(move || close.keep_keys())
+                                    .tooltip(Tooltip::from("Close the Keys slot").delay(shell.hover_delay()))
                             })),
                     )
                     .child(key_groups(panel.as_ref()))
@@ -3064,7 +3072,12 @@ impl Shell {
                                     .mr(4.)
                                     .on_click(move || (all.read)(None)),
                             )
-                            .child(icon_button(&shell, "close", "Close").id("notices-close").on_click(move || close.close_menu())),
+                            .child(
+                                icon_button(&shell, "close", "Close")
+                                    .id("notices-close")
+                                    .on_click(move || close.close_menu())
+                                    .tooltip(Tooltip::from("Close").delay(shell.hover_delay())),
+                            ),
                     );
                     let shell_rows = shell.clone();
                     list = list.child(switch(move || (hook_all.lines)(), move |(lines, problem), _| {
@@ -3351,8 +3364,10 @@ fn ghost_button(shell: &Shell) -> View {
 }
 
 /// A square ghost button holding one icon; `label` is what it says to a screen reader.
+/// Every icon says what it is on hover: the caller adds its tooltip last
+/// (`tip`, or `.tooltip` after `.id` and `.on_click`), since `tooltip` wraps
+/// the button and what follows it would land on the wrapper.
 fn icon_button(shell: &Shell, name: &'static str, label: &str) -> View {
-    let shell_delay = shell.hover_delay();
     let shell = shell.clone();
     button()
         .w(theme::CONTROL_HEIGHT_SM + 4.)
@@ -3361,8 +3376,6 @@ fn icon_button(shell: &Shell, name: &'static str, label: &str) -> View {
         .items_center()
         .justify_center()
         .accessible_label(label)
-        // Every icon says what it is on hover; `tip` replaces this with the shortcut added.
-        .tooltip(Tooltip::from(label.to_string()).delay(shell_delay))
         .reactive_style(move || Styles::new().text_color(rgba(shell.tk().text_secondary)))
         .hover(|style| style.bg(rgba(theme::theme().hover)))
         .child(icon(name, 16.))

@@ -415,7 +415,8 @@ impl Shell {
             .child_at_title(
                 ghost_icon(self, "close", "Close Settings")
                     .id("settings-close")
-                    .on_click(move || close.set_settings(false)),
+                    .on_click(move || close.set_settings(false))
+                    .tooltip(zgx::compose::Tooltip::from("Close Settings").delay(self.hover_delay())),
             )
             .child(
                 row()
@@ -834,7 +835,6 @@ fn ghost_icon(shell: &Shell, name: &'static str, label: &str) -> View {
         .items_center()
         .justify_center()
         .accessible_label(label)
-        .tooltip(zgx::compose::Tooltip::from(label.to_string()).delay(shell.hover_delay()))
         .bg(rgba(0))
         .reactive_style(move || Styles::new().text_color(rgba(shell.tk().text_secondary)))
         .hover(|style| style.bg(rgba(theme::theme().hover)))

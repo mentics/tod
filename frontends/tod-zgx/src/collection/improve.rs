@@ -570,12 +570,12 @@ pub(super) fn analyze_button(collection: &Collection) -> View {
                 .text_color(tok::TEXT_TERTIARY)
                 .hover(|style| style.bg(tok::BUTTON_HOVER).text_color(tok::TEXT_PRIMARY))
                 .child(crate::icons::icon("magic-stick", 14.))
-                .tooltip(zgx::compose::Tooltip::from("Analyze the marked items, or every item in this collection"))
                 .accessible_label("Analyze")
                 .on_click({
                     let result = result.clone();
                     move || analyze(&target, &ops, &result)
                 })
+                .tooltip(zgx::compose::Tooltip::from("Analyze the marked items, or every item in this collection"))
         })
 }
 

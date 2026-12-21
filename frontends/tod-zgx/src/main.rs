@@ -2907,7 +2907,8 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     assert!(ratio(&shell.layout()) < ratio(&before), "the arrangement updates as you drag");
     ui.dispatch(InputEvent::PointerUp { x: x - 120., y, button });
     ui.prepare_frame();
-    assert!(shell.state.with_untracked(|s| s.divider.is_none()), "the drag ended");
+    // Ended, not held; the divider followed the pointer, so it may still be hovered.
+    assert!(shell.state.with_untracked(|s| !matches!(s.divider, Some((_, true)))), "the drag ended");
     assert!(ratio(&shell.layout()) < ratio(&before));
     shell.undo();
     ui.prepare_frame();

@@ -579,7 +579,9 @@ impl Shepherd {
                     event.stop_propagation();
                 }
             })
-            .child(crate::list::scrolled(self.offset.clone()).w_full().grow().min_h(0.).child(switch(
+            // The rows and the viewport take no focus: a click on one puts the
+            // keyboard in the panel, whose keys move the cursor.
+            .child(crate::list::scrolled(self.offset.clone()).focusable(false).w_full().grow().min_h(0.).child(switch(
                 move || {
                     (
                         read.shared.board.get(),
@@ -680,7 +682,7 @@ impl Shepherd {
                             line = line.bg(tok::SELECTION_ITEM);
                         }
                         if let Some(on_click) = on_click {
-                            line = line.hover(|style| style.bg(tok::HOVER)).on_click(move || on_click());
+                            line = line.hover(|style| style.bg(tok::HOVER)).focusable(false).on_click(move || on_click());
                         }
                         line
                     };
@@ -720,6 +722,7 @@ impl Shepherd {
                                 .id(slot.id(&format!("shepherd-{}", task.id)))
                                 .hover(|style| style.bg(tok::HOVER))
                                 .on_mount(move |node| revealed.reveal.mounted(&mount_id, node))
+                                .focusable(false)
                                 .on_click(move || clicked.click(&click_id))
                                 .w_full()
                                 .px(8.)
@@ -857,9 +860,12 @@ impl Shepherd {
 /// A task's status as its icon, coloured as in the collection's rows.
 fn status_mark(status: &'static str) -> View {
     match super::model::status_glyph(status) {
-        Some((glyph, color)) => crate::list::tip(crate::icons::icon(glyph, 14.), status)
-            .accessible_label(status)
-            .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme())))),
+        Some((glyph, color)) => crate::list::tip(
+            crate::icons::icon(glyph, 14.)
+                .accessible_label(status)
+                .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme())))),
+            status,
+        ),
         None => div().w(14.).h(14.),
     }
 }

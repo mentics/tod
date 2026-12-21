@@ -2063,7 +2063,6 @@ fn config_view(collection: Collection) -> View {
                             .text_color(zgx::theme::tok::TEXT_SECONDARY)
                             .child(crate::icons::icon(if active { "close" } else { "plus" }, 14.))
                             .accessible_label(if active { "Cancel config edit" } else { "Add criterion" })
-                            .tooltip(zgx::compose::Tooltip::from(if active { "Cancel the edit  Esc" } else { "Add a criterion" }))
                             .focusable(!active)
                             .focus_on_press(false)
                             .on_click(move || {
@@ -2073,6 +2072,7 @@ fn config_view(collection: Collection) -> View {
                                     action.start_edit(None);
                                 }
                             })
+                            .tooltip(zgx::compose::Tooltip::from(if active { "Cancel the edit  Esc" } else { "Add a criterion" }))
                     },
                 )),
         )
@@ -2596,15 +2596,21 @@ fn icon_area(item: Option<&model::Item>) -> View {
     let Some(item) = item else { return div().w(ICON_AREA_WIDTH).shrink_0() };
     let mut area = row().w(ICON_AREA_WIDTH).shrink_0().gap(4.).items_center();
     area = area.child(
-        crate::list::tip(crate::icons::icon(model::kind_glyph(item.kind), 14.), item.kind)
-            .accessible_label(item.kind)
-            .text_color(zgx::theme::tok::TEXT_TERTIARY),
+        crate::list::tip(
+            crate::icons::icon(model::kind_glyph(item.kind), 14.)
+                .accessible_label(item.kind)
+                .text_color(zgx::theme::tok::TEXT_TERTIARY),
+            item.kind,
+        ),
     );
     if let Some((glyph, color)) = model::status_glyph(item.status) {
         area = area.child(
-            crate::list::tip(crate::icons::icon(glyph, 14.), item.status)
-                .accessible_label(item.status)
-                .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme())))),
+            crate::list::tip(
+                crate::icons::icon(glyph, 14.)
+                    .accessible_label(item.status)
+                    .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme())))),
+                item.status,
+            ),
         );
     }
     area
@@ -2652,7 +2658,6 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
             .focusable(false)
             .focus_on_press(false)
             .accessible_label(format!("Toggle {name}"))
-            .tooltip(zgx::compose::Tooltip::from("Expand or collapse  ← →"))
             .bg(rgba(0))
             .items_center()
             .justify_center()
@@ -2665,6 +2670,7 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
                 action.toggle_branch(&branch);
                 action.focus(|focus| focus.list.as_ref());
             })
+            .tooltip(zgx::compose::Tooltip::from("Expand or collapse  ← →"))
     } else {
         div().w(24.)
     };
@@ -4901,14 +4907,20 @@ impl Panels {
                     .gap(6.)
                     .items_center()
                     .child(
-                        crate::list::tip(crate::icons::icon(model::kind_glyph(item.kind), 14.), item.kind)
-                            .accessible_label(item.kind)
-                            .text_color(zgx::theme::tok::TEXT_TERTIARY),
+                        crate::list::tip(
+                            crate::icons::icon(model::kind_glyph(item.kind), 14.)
+                                .accessible_label(item.kind)
+                                .text_color(zgx::theme::tok::TEXT_TERTIARY),
+                            item.kind,
+                        ),
                     )
                     .children(model::status_glyph(item.status).map(|(glyph, color)| {
-                        crate::list::tip(crate::icons::icon(glyph, 14.), item.status)
-                            .accessible_label(item.status)
-                            .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme()))))
+                        crate::list::tip(
+                            crate::icons::icon(glyph, 14.)
+                                .accessible_label(item.status)
+                                .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme())))),
+                            item.status,
+                        )
                     }))
                     .child(
                         text(item.name.to_string())

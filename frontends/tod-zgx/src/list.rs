@@ -21,6 +21,8 @@ pub(crate) fn scrollbar_style() -> ScrollbarStyle {
         strip: Some(14.),
         hint: Some(Rc::new(|| true)),
         track_fill: Some(true),
+        // The list's own keys scroll it: the bar is no focus stop of its own.
+        focusable: Some(false),
         ..Default::default()
     }
 }
@@ -59,7 +61,8 @@ pub(crate) fn set_hover_delay(ms: u32) {
 }
 
 /// `view` with a tooltip after the hover delay: every icon says what it is
-/// (and, if it acts and has a shortcut, the shortcut).
+/// (and, if it acts and has a shortcut, the shortcut). Style `view` fully
+/// first: `tooltip` wraps it, so anything chained after lands on the wrapper.
 pub(crate) fn tip(view: View, words: impl Into<String>) -> View {
     let delay = std::time::Duration::from_millis(HOVER_MS.with(|delay| delay.get()));
     view.tooltip(zgx::compose::Tooltip::from(words.into()).delay(delay))
