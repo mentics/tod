@@ -21,6 +21,8 @@ Working requirements for the redesign. The workspace should let a user define th
 | [Design mockup](mockup/README.md) | The interactive mockup of the ZGX app, checked in and opened from disk |
 | [Interactive prototype](prototype.md) | Mock data, keyboard bindings to try, and walkthroughs |
 
+[Switching to the ZGX app](switch-over.md) is the plan for making it the only app, and is deleted once done.
+
 [Handoff: follow links, Shepherd, and Resolve blockers](handoff-panels.md) lists what to build next, and is deleted once built.
 
 ## Working in these files
