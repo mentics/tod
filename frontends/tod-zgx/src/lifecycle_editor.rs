@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    any::Any,
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
 use tod_core::lifecycle::workflow::{
     edit,
     Comparison, Condition, Decision, Definition, FORMAT_VERSION, Field, Node, NodeKind,
@@ -61,6 +66,64 @@ enum Selection {
     Preview,
 }
 
+/// What is typed and opened on a page, by what it belongs to, held outside the
+/// parts that are built again when their data changes.
+#[derive(Clone)]
+pub(crate) struct Drafts {
+    runtime: Runtime,
+    held: Rc<RefCell<HashMap<String, Box<dyn Any>>>>,
+}
+
+impl Drafts {
+    pub(crate) fn new(runtime: &Runtime) -> Self {
+        Self {
+            runtime: runtime.clone(),
+            held: Rc::default(),
+        }
+    }
+
+    /// The draft `key`, starting as `seed` and starting over only when the
+    /// value it starts from changes.
+    pub(crate) fn seeded<T: Clone + PartialEq + 'static>(&self, key: &str, seed: T) -> Signal<T> {
+        let held = self
+            .held
+            .borrow()
+            .get(key)
+            .and_then(|held| held.downcast_ref::<(Signal<T>, T)>())
+            .cloned();
+        if let Some((signal, from)) = &held
+            && *from == seed
+        {
+            return signal.clone();
+        }
+        let signal = match held {
+            Some((signal, _)) => {
+                signal.set(seed.clone());
+                signal
+            }
+            None => self.runtime.signal(seed.clone()),
+        };
+        self.held
+            .borrow_mut()
+            .insert(key.to_owned(), Box::new((signal.clone(), seed)));
+        signal
+    }
+
+    /// The text draft `key`, starting empty.
+    pub(crate) fn text(&self, key: &str) -> Signal<String> {
+        self.seeded(key, String::new())
+    }
+
+    /// Forget the drafts whose key starts with `prefix`.
+    pub(crate) fn forget(&self, prefix: &str) {
+        self.held.borrow_mut().retain(|key, _| !key.starts_with(prefix));
+    }
+
+    pub(crate) fn clear(&self) {
+        self.held.borrow_mut().clear();
+    }
+}
+
 #[derive(Clone)]
 pub struct Editor {
     definition: Signal<Definition>,
@@ -90,6 +153,8 @@ pub struct Editor {
     /// The text being typed in the graph.
     typed: Signal<String>,
     graph_focus: GraphFocus,
+    /// What is typed in the inspector.
+    drafts: Drafts,
 }
 
 type Dispatch = Rc<dyn Fn(Event)>;
@@ -129,6 +194,7 @@ impl Editor {
             mode: runtime.signal(Mode::Idle),
             typed: runtime.signal(String::new()),
             graph_focus: GraphFocus::default(),
+            drafts: Drafts::new(runtime),
         }
     }
 
@@ -158,6 +224,7 @@ impl Editor {
             self.undo.set(Vec::new());
             self.redo.set(Vec::new());
             self.mode.set(Mode::Idle);
+            self.drafts.clear();
         }
         self.definition.set(definition);
         self.browsing.set(false);
@@ -301,6 +368,7 @@ impl Editor {
         self.undo.set(Vec::new());
         self.redo.set(Vec::new());
         self.mode.set(Mode::Idle);
+        self.drafts.clear();
         self.select(Selection::Node(definition.entry.clone()));
         self.title.set(title);
         self.definition.set(definition);
@@ -396,7 +464,14 @@ impl Editor {
                                     .min_h(0.)
                                     .child(switch(
                                         move || {
-                                            (data.get(), selected.get(), stage.get(), actions.get())
+                                            // Saving changes only the revision, which
+                                            // the form does not show.
+                                            let mut shown = data.get();
+                                            shown.revision = Revision {
+                                                id: String::new(),
+                                                number: 1,
+                                            };
+                                            (shown, selected.get(), stage.get(), actions.get())
                                         },
                                         move |(definition, selection, preview, actions), cx| {
                                             details.inspector(
@@ -518,6 +593,7 @@ impl Editor {
         let from_automated = self.clone();
         let automated_busy = self.busy.clone();
         let entries = self.library.clone();
+        let no_entries = self.library.clone();
         let select = dispatch.clone();
         let loading = self.busy.clone();
         let library_message = self.message.clone();
@@ -635,37 +711,43 @@ impl Editor {
                         }
                     })),
             )
-            .child(switch(
-                move || entries.get(),
-                move |entries, _| {
-                    if entries.is_empty() {
-                        return hint("No saved workflows").into();
-                    }
-                    column().gap(6.).children_vec(
-                        entries
-                            .into_iter()
-                            .map(|entry| {
-                                let detail = entry.revision.map_or("Draft".into(), |version| {
-                                    format!("Published revision {version}")
-                                });
-                                let select = select.clone();
-                                let busy = busy.clone();
-                                let disabled = busy.clone();
-                                let id = entry.id;
-                                control(format!("{} · {detail}", entry.title))
-                                    .w_full()
-                                    .id(format!("workflow-load-{id}"))
-                                    .disabled_when(move || disabled.get())
-                                    .on_click(move || {
-                                        if !busy.get() {
-                                            select(Event::Load(id.clone()));
-                                        }
-                                    })
-                            })
-                            .collect(),
-                    )
-                },
+            .child(switch_or_none(
+                move || no_entries.with(|entries| entries.is_empty()),
+                |empty, _| empty.then(|| hint("No saved workflows")),
             ))
+            .child(
+                crate::list::rows(
+                    &self.drafts.runtime,
+                    move || {
+                        entries.with(|entries| {
+                            entries
+                                .iter()
+                                .map(|entry| (entry.id.clone(), entry.clone()))
+                                .collect()
+                        })
+                    },
+                    move |id: String, entry: LibraryEntry| {
+                        let detail = entry.revision.map_or("Draft".into(), |version| {
+                            format!("Published revision {version}")
+                        });
+                        let select = select.clone();
+                        let busy = busy.clone();
+                        let disabled = busy.clone();
+                        control(format!("{} · {detail}", entry.title))
+                            .w_full()
+                            .id(format!("workflow-load-{id}"))
+                            .disabled_when(move || disabled.get())
+                            .on_click(move || {
+                                if !busy.get() {
+                                    select(Event::Load(id.clone()));
+                                }
+                            })
+                    },
+                )
+                .flex_col()
+                .w_full()
+                .gap(6.),
+            )
     }
 
     fn transfer_view(&self) -> View {
@@ -753,7 +835,9 @@ impl Editor {
         };
         let editor = self.clone();
         let node_id = id.to_owned();
-        let name = cx.state(node.label.clone());
+        let name = self
+            .drafts
+            .seeded(&format!("node/{id}/name"), node.label.clone());
         let new_name = name.clone();
         let mut view = column()
             .w_full()
@@ -878,8 +962,10 @@ impl Editor {
                     })),
             );
         }
-        let output = cx.state(String::new());
-        let ty = cx.state(ValueType::Text);
+        let output = self.drafts.text(&format!("node/{id}/output"));
+        let ty = self
+            .drafts
+            .seeded(&format!("node/{id}/output-type"), ValueType::Text);
         let output_key = output.clone();
         let new_ty = ty.clone();
         let editor = self.clone();
@@ -890,6 +976,7 @@ impl Editor {
             .child(control("Add output").on_click(move || {
                 let key = output_key.get().trim().to_owned();
                 if !key.is_empty() {
+                    output_key.set(String::new());
                     editor.change(|draft| {
                         if let Some(node) = draft.nodes.get_mut(&node_id) {
                             node.outputs.insert(key, new_ty.get());
@@ -1196,8 +1283,8 @@ impl Editor {
                     })),
             );
         }
-        let name = cx.state(String::new());
-        let binding = cx.state(None::<Field>);
+        let name = self.drafts.text("field/name");
+        let binding = self.drafts.seeded("field/binding", None::<Field>);
         let choose = binding.clone();
         let save = self.clone();
         let options = choices
@@ -1249,6 +1336,8 @@ impl Editor {
                             {
                                 field.clone_from(&id);
                             }
+                            name.set(String::new());
+                            binding.set(None);
                             save.change(|draft| {
                                 draft.fields.insert(id, field);
                             });
@@ -1328,7 +1417,7 @@ impl Editor {
                     _ => None,
                 })
                 .unwrap_or_default();
-            let value = cx.state(current);
+            let value = self.drafts.seeded(&format!("sample/{id}"), current);
             let typed = value.clone();
             let value_type = field.value_type;
             view = view.child(
@@ -1496,7 +1585,10 @@ fn operand_view(
     ));
     if let Operand::Literal(value) = operand {
         let ty = value_type(value);
-        let input_value = cx.state(value_text(value));
+        let input_value = edit.editor.drafts.seeded(
+            &format!("literal/{}/{}/{:?}/{left}", edit.from, edit.route, edit.path),
+            value_text(value),
+        );
         let read = input_value.clone();
         view =
             view.child(input("Literal value", input_value))
@@ -1714,22 +1806,33 @@ fn validate(definition: &Definition) -> Definition {
     draft
 }
 
+/// A run's graph, its current step marked. Built once for a definition: the
+/// run moving on repaints the steps it left and reached, and the view stays
+/// where the user put it.
 #[cfg(feature = "live")]
-pub fn run_diagram(runtime: &Runtime, definition: &Definition, current: &str) -> View {
+pub fn run_diagram(
+    runtime: &Runtime,
+    definition: &Definition,
+    current: impl Fn() -> String + 'static,
+) -> View {
     let owned = definition.clone();
     let boxed = definition.clone();
     let view = crate::graph_view::GraphView::new(runtime, move || graph::content_size(&owned))
         .with_boxes(move || graph::step_boxes(&boxed));
     // It opens with the run's current step in view.
-    let selection = Selection::Node(current.to_owned());
+    let selection = Selection::Node(runtime.untracked(&current));
     graph::reveal_in(&view, definition, &selection);
-    let shown = view.clone();
+    let drawn = definition.clone();
     let framed = graph::draw(
-        &shown,
-        definition,
-        &graph::Paint::none(),
-        |mut part| {
-            let active = matches!(&part.selection, Selection::Node(id) if id == current);
+        &view,
+        runtime,
+        None,
+        move || {
+            let at = Selection::Node(current());
+            graph::scene(&drawn, &graph::Paint::none())
+                .marked(move |part| part.selection == at)
+        },
+        |mut part, active| {
             if active {
                 part.label.push_str(", current step");
             }
@@ -1737,7 +1840,6 @@ pub fn run_diagram(runtime: &Runtime, definition: &Definition, current: &str) ->
                 .bg(if active { ACCENT } else { BACKGROUND })
                 .border_color(if active { BLUE } else { LINE })
         },
-        |_, _| Vec::new(),
     );
     column().w_full().h(320.).child(view.frame("workflow-execution-diagram", framed))
 }
@@ -2093,6 +2195,18 @@ pub fn smoke_check(ui: &mut zgx::widgets::Ui, view: &zgx::compose::ViewHandle, s
 mod tests {
     use super::*;
     use zgx::input::{Key, Modifiers};
+
+    #[test]
+    fn a_draft_starts_over_only_when_what_it_started_from_changes() {
+        let runtime = Runtime::new();
+        let drafts = Drafts::new(&runtime);
+        let name = drafts.seeded("name", "Step".to_owned());
+        name.set("Half typed".into());
+        assert_eq!(drafts.seeded("name", "Step".to_owned()).get(), "Half typed");
+        assert_eq!(drafts.seeded("name", "Renamed".to_owned()).get(), "Renamed");
+        drafts.clear();
+        assert_eq!(drafts.text("name").get(), "");
+    }
 
     #[test]
     fn save_reply_adopts_persisted_identity_without_reverting_intervening_edits() {

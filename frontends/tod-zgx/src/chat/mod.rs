@@ -16,7 +16,10 @@ use std::cell::RefCell;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use zgx::{compose::prelude::*, reactive::Signal};
+use zgx::{
+    compose::prelude::*,
+    reactive::{Runtime, Signal},
+};
 use zgx_desktop::{Application, FontData, WindowContext};
 use zgx_script::ScriptHost;
 
@@ -169,6 +172,7 @@ pub(crate) struct Slot {
     problem: Signal<String>,
     updated: Signal<u64>,
     scroll: Signal<f32>,
+    runtime: Runtime,
     tasks: zgx_desktop::TaskSpawner,
     /// How many times a message has been asked for (`tod.chat.focus`).
     focus_count: std::cell::Cell<u64>,
@@ -250,6 +254,7 @@ impl Slot {
             problem: cx.ui.signal(String::new()),
             updated,
             scroll: cx.ui.signal(0.),
+            runtime: cx.ui.runtime.clone(),
             tasks: cx.tasks.clone(),
             focus_count: Default::default(),
             improve: Default::default(),
@@ -560,12 +565,17 @@ impl Slot {
         let read = self.clone();
         let chat = self.clone();
         switch(
-            move || (read.visible.get(), read.placement.get(), read.updated.get()),
-            move |(visible, placement, _), _| {
+            move || (read.visible.get(), read.placement.get()),
+            move |(visible, placement), _| {
                 let (true, Some(placement)) = (visible, placement) else {
                     return text("Conversation").text_size(13.).text_color(zgx::theme::tok::TEXT_SECONDARY);
                 };
-                let title = if chat.bridge.has_messages() { placement.context.title.clone() } else { "New conversation".into() };
+                // The title follows the conversation; the buttons beside it stay.
+                let (said, updated, about) = (chat.bridge.clone(), chat.updated.clone(), placement.context.title.clone());
+                let title = move || {
+                    updated.get();
+                    if said.has_messages() { about.clone() } else { "New conversation".into() }
+                };
                 let icon_button = |id: &str, icon: &'static str, label: &str| {
                     button()
                         .id(id.to_string())
@@ -592,7 +602,7 @@ impl Slot {
                     .gap(2.)
                     .items_center()
                     .child(
-                        text(title)
+                        text_signal(title)
                             .grow()
                             .min_w(0.)
                             .text_size(13.)
@@ -628,7 +638,6 @@ impl Slot {
     /// says what the agent can do (`Conversation` panel's empty state).
     fn header(&self, placement: Placement) -> View {
         let expanded = self.expanded.clone();
-        let updated = self.updated.clone();
         let list = self.clone();
         let empty = self.clone();
         let title = placement.context.title.clone();
@@ -666,13 +675,16 @@ impl Slot {
                     .then(|| text("Saved TOD conversation · Read only").text_size(12.).text_wrap(true)),
             )
             .child(switch_or_none(
-                move || (expanded.get(), updated.get()),
-                move |(expanded, _), _| expanded.then(|| list.session_list(&placement)),
+                move || expanded.get(),
+                move |expanded, _| expanded.then(|| list.session_list(&placement)),
             ))
             .child(self.improve_block(&placement_for_improve))
             .child(switch_or_none(
-                move || (empty.updated.get(), empty.bridge.has_messages()),
-                move |(_, has), _| {
+                move || {
+                    empty.updated.get();
+                    empty.bridge.has_messages()
+                },
+                move |has, _| {
                     (!has).then(|| {
                         column()
                             .id("chat-ask-about")
@@ -708,106 +720,147 @@ impl Slot {
         let notice = self.improve_notice.clone();
         let slot = self.clone();
         let placement = placement.clone();
-        switch(
-            move || (open.get(), notice.get()),
-            move |(open, notice), _| {
-                let mut out = column().w_full().gap(6.);
-                if open {
-                    let save = slot.clone();
-                    let cancel = slot.clone();
-                    let on_save = placement.clone();
-                    out = out
-                        .child(
-                            text("What should be different? Your words are kept with this message as their evidence.")
-                                .text_size(12.)
-                                .text_wrap(true)
-                                .text_color(zgx::theme::tok::TEXT_SECONDARY),
-                        )
-                        .child(
-                            zgx::compose::prelude::text_input("What should be different?", slot.improve_text.clone())
-                                .id("chat-improve-text")
-                                .w_full()
-                                .h(32.)
-                                .px(8.)
-                                .border(1.)
-                                .border_color(zgx::theme::tok::ACCENT)
-                                .rounded(5.)
-                                .on_mount(|node| {
-                                    node.focus();
-                                }),
-                        )
-                        .child(
-                            row()
-                                .gap(6.)
-                                .child(
-                                    button()
-                                        .id("chat-improve-save")
-                                        .h(28.)
-                                        .px(10.)
-                                        .rounded(6.)
-                                        .items_center()
-                                        .bg(zgx::theme::tok::BUTTON_BG)
-                                        .child(text("Save lesson").text_size(12.))
-                                        .on_click(move || save.save_lesson(&on_save)),
-                                )
-                                .child(
-                                    button()
-                                        .id("chat-improve-cancel")
-                                        .h(28.)
-                                        .px(10.)
-                                        .rounded(6.)
-                                        .items_center()
-                                        .bg(zgx::theme::tok::BUTTON_BG)
-                                        .child(text("Cancel").text_size(12.))
-                                        .on_click(move || {
-                                            cancel.improving.set(false);
-                                        }),
-                                ),
-                        );
-                }
-                if !notice.is_empty() {
-                    out = out.child(text(notice).id("chat-improve-notice").text_size(12.).text_wrap(true).selectable(true));
-                }
-                out
+        let editor = switch_or_none(
+            move || open.get(),
+            move |open, _| open.then(|| slot.improve_editor(&placement)),
+        );
+        column().w_full().gap(6.).child(editor).child(switch_or_none(
+            move || notice.get(),
+            |notice, _| {
+                (!notice.is_empty()).then(|| {
+                    text(notice).id("chat-improve-notice").text_size(12.).text_wrap(true).selectable(true)
+                })
             },
-        )
+        ))
     }
 
-    fn session_list(&self, placement: &Placement) -> View {
-        let items = match self.sessions(&placement.context.key) {
-            Ok(items) => items,
-            Err(error) => {
-                return text(format!("Could not read chat history. {error}")).text_wrap(true);
-            }
-        };
-        if items.is_empty() {
-            return text("No saved sessions yet.");
-        }
-        crate::list::scrolled(self.scroll.clone())
-            .id("chat-history")
-            .max_h(160.)
+    fn improve_editor(&self, placement: &Placement) -> View {
+        let save = self.clone();
+        let cancel = self.clone();
+        let on_save = placement.clone();
+        column()
+            .w_full()
+            .gap(6.)
             .child(
-                column()
-                    .gap(3.)
-                    .children(items.into_iter().map(|(id, title, archived)| {
-                        let slot = self.clone();
-                        let context = placement.context.clone();
-                        let selected = id == placement.session;
-                        let label = if selected {
-                            format!("✓  {title}")
-                        } else {
-                            title
-                        };
-                        control(label)
-                            .id(format!("chat-session-{id}"))
-                            .w_full()
-                            .on_click(move || {
-                                if !selected {
-                                    slot.restore(context.clone(), id, archived);
-                                }
-                            })
-                    })),
+                text("What should be different? Your words are kept with this message as their evidence.")
+                    .text_size(12.)
+                    .text_wrap(true)
+                    .text_color(zgx::theme::tok::TEXT_SECONDARY),
             )
+            .child(
+                zgx::compose::prelude::text_input("What should be different?", self.improve_text.clone())
+                    .id("chat-improve-text")
+                    .w_full()
+                    .h(32.)
+                    .px(8.)
+                    .border(1.)
+                    .border_color(zgx::theme::tok::ACCENT)
+                    .rounded(5.)
+                    .on_mount(|node| {
+                        node.focus();
+                    }),
+            )
+            .child(
+                row()
+                    .gap(6.)
+                    .child(
+                        button()
+                            .id("chat-improve-save")
+                            .h(28.)
+                            .px(10.)
+                            .rounded(6.)
+                            .items_center()
+                            .bg(zgx::theme::tok::BUTTON_BG)
+                            .child(text("Save lesson").text_size(12.))
+                            .on_click(move || save.save_lesson(&on_save)),
+                    )
+                    .child(
+                        button()
+                            .id("chat-improve-cancel")
+                            .h(28.)
+                            .px(10.)
+                            .rounded(6.)
+                            .items_center()
+                            .bg(zgx::theme::tok::BUTTON_BG)
+                            .child(text("Cancel").text_size(12.))
+                            .on_click(move || {
+                                cancel.improving.set(false);
+                            }),
+                    ),
+            )
+    }
+
+    /// The past sessions: the viewport stays while the list is open, so a turn
+    /// landing changes its rows and leaves it where it was scrolled to.
+    fn session_list(&self, placement: &Placement) -> View {
+        let runtime = self.runtime.clone();
+        let held = runtime.signal(Vec::new());
+        let (read, key, updated, found) = (
+            self.clone(),
+            placement.context.key.clone(),
+            self.updated.clone(),
+            held.clone(),
+        );
+        let slot = self.clone();
+        let placement = placement.clone();
+        switch(
+            move || {
+                updated.get();
+                match read.sessions(&key) {
+                    Ok(items) if items.is_empty() => Some("No saved sessions yet.".to_string()),
+                    Ok(items) => {
+                        found.set(items);
+                        None
+                    }
+                    Err(error) => Some(format!("Could not read chat history. {error}")),
+                }
+            },
+            move |message, _| {
+                if let Some(message) = message {
+                    return text(message).text_wrap(true);
+                }
+                let held = held.clone();
+                let slot = slot.clone();
+                let (context, shown) = (placement.context.clone(), placement.session);
+                crate::list::scrolled(slot.scroll.clone())
+                    .id("chat-history")
+                    .max_h(160.)
+                    .child(
+                        crate::list::rows(
+                            &runtime,
+                            move || {
+                                held.with(|items| {
+                                    items
+                                        .iter()
+                                        .map(|(id, title, archived)| (*id, (title.clone(), *archived)))
+                                        .collect()
+                                })
+                            },
+                            move |id, (title, archived): (String, bool)| {
+                                let slot = slot.clone();
+                                let context = context.clone();
+                                let selected = id == shown;
+                                let label = if selected {
+                                    format!("✓  {title}")
+                                } else {
+                                    title
+                                };
+                                control(label)
+                                    .id(format!("chat-session-{id}"))
+                                    .w_full()
+                                    .on_click(move || {
+                                        if !selected {
+                                            slot.restore(context.clone(), id, archived);
+                                        }
+                                    })
+                            },
+                        )
+                        .flex_col()
+                        .w_full()
+                        .gap(3.),
+                    )
+            },
+        )
     }
 }
 
