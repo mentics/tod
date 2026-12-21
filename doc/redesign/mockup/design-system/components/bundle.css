@@ -103,6 +103,8 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
 .z-menu .it { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: var(--radius-md); cursor: pointer; white-space: nowrap; }
 .z-menu .it:hover, .z-menu .it.cur { background: var(--selected); }
 .z-menu .it .sp { flex: 1; }
+button.zw-navto { display: inline-flex; align-items: center; gap: 4px; min-width: 0; border: 0; background: transparent; padding: 0 4px; border-radius: var(--radius-md); font: inherit; font-weight: 500; color: inherit; cursor: pointer; }
+button.zw-navto:hover { background: var(--selected); }
 .z-menu .hd { padding: 6px 8px 2px; }
 .z-sep { height: 1px; background: var(--border-subtle); margin: 4px 0; }
 

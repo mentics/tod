@@ -218,6 +218,11 @@ impl Views {
         &self.views[self.current].layout
     }
 
+    /// The layout of the view at `index`.
+    pub fn layout_at(&self, index: usize) -> Option<&Layout> {
+        self.views.get(index).map(|view| &view.layout)
+    }
+
     pub fn len(&self) -> usize {
         self.views.len()
     }

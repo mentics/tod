@@ -3780,6 +3780,7 @@ pub(super) struct Panels {
     shepherd: shepherd::Shared,
     /// Where the user's own actions go so ⌘Z undoes them.
     recorder: shepherd::Recorder,
+    navigate: Rc<RefCell<Option<Rc<dyn Fn(String)>>>>,
     shepherds: Rc<RefCell<BTreeMap<Slot, shepherd::Shepherd>>>,
 }
 
@@ -3829,6 +3830,7 @@ impl Panels {
         Self {
             shepherd: shepherd::Shared::new(saved.clone(), recorder.clone()),
             recorder,
+            navigate: Default::default(),
             shepherds: Default::default(),
             saved,
             panes: Default::default(),
@@ -4536,6 +4538,36 @@ impl Panels {
         false
     }
 
+    /// Whether the saved (or unsaved) collection `id` lists `item`, whatever
+    /// is collapsed in a panel that shows it.
+    pub fn lists(&self, id: &str, item: &str) -> bool {
+        self.saved.config_of(id).is_some_and(|config| {
+            self.saved.rows(&config, &BTreeSet::new()).iter().any(|row| row.key.item_id().is_some_and(|own| own.as_ref() == item))
+        })
+    }
+
+    /// Select `item` in the collection panel in `slot`, opening what hides it.
+    pub fn select_in(&self, slot: crate::shell::layout::SlotId, item: &str) {
+        let pane = self.pane(Slot(slot));
+        let find = |rows: &[Row]| rows.iter().position(|row| row.key.item_id().is_some_and(|own| own.as_ref() == item));
+        let mut rows = pane.rows();
+        if find(&rows).is_none() {
+            pane.panel.update(|panel| panel.collapsed.clear());
+            rows = pane.rows();
+        }
+        if let Some(index) = find(&rows) {
+            pane.move_row(&rows, index, index, false);
+            self.saved.select(pane.slot, item);
+        }
+        self.active.set(Some(pane.slot));
+        pane.focus(|focus| focus.list.as_ref());
+    }
+
+    /// Clicking an inspector's title asks where to go with its item.
+    pub fn set_navigate(&self, open: Rc<dyn Fn(String)>) {
+        *self.navigate.borrow_mut() = Some(open);
+    }
+
     /// Open the saved collection `id` in the active collection panel, with its
     /// config widget open (the palette's Edit collection).
     pub fn edit_collection(&self, id: &str) {
@@ -5125,6 +5157,7 @@ impl Panels {
         let saved = self.saved.clone();
         let layout = self.layout.clone();
         let panels = self.clone();
+        let navigate = self.navigate.clone();
         switch(
             move || {
                 let layout = layout.borrow().clone()?;
@@ -5153,15 +5186,37 @@ impl Panels {
                             item.status,
                         )
                     }))
-                    .child(
-                        text(item.name.to_string())
-                            .id(Slot(slot).id("inspector-title"))
-                            .accessible_description(item.id.to_string())
+                    .child({
+                        let navigate = navigate.clone();
+                        let id = item.id.to_string();
+                        button()
+                            .id(Slot(slot).id("navigate"))
+                            .accessible_label(format!("Navigate to {}", item.name))
                             .min_w(0.)
-                            .text_size(crate::theme::TEXT_MD)
-                            .font_weight(500)
-                            .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
-                    ),
+                            .h(22.)
+                            .min_h(0.)
+                            .px(4.)
+                            .gap(4.)
+                            .rounded(crate::theme::RADIUS_LG)
+                            .bg(rgba(0))
+                            .hover(|style| style.bg(zgx::theme::tok::ACCENT))
+                            .child(
+                                text(item.name.to_string())
+                                    .id(Slot(slot).id("inspector-title"))
+                                    .accessible_description(item.id.to_string())
+                                    .min_w(0.)
+                                    .text_size(crate::theme::TEXT_MD)
+                                    .font_weight(500)
+                                    .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                            )
+                            .child(crate::icons::icon("alt-arrow-down", 12.).text_color(zgx::theme::tok::TEXT_TERTIARY))
+                            .on_click(move || {
+                                let open = navigate.borrow().clone();
+                                if let Some(open) = open {
+                                    open(id.clone());
+                                }
+                            })
+                    }),
             },
         )
     }

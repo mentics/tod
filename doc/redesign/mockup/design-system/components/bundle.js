@@ -956,6 +956,20 @@
       S.inspect = id; if (from) S.sel[from] = id;
       allSlots().forEach(function (s) { if (s.panel && s.panel.follow && s.panel.follow.slot === from) delete S.nav[s.id]; }); syncChats();
     }
+    /* Navigate to (visual-language.md): every view with a collection panel that lists the item, this one first */
+    function navigateMenu(slot) {
+      var id = shownIn(slotOf(slot)), it = byId(id); if (!it) return;
+      var places = [];
+      Object.keys(S.views).sort(function (a, b) { return (b === S.viewName) - (a === S.viewName); }).forEach(function (v) {
+        var seen = {};
+        leaves(v === S.viewName ? S.tree : S.views[v]).forEach(function (x) {
+          if (!x.panel || x.panel.kind !== 'collection') return; var c = x.panel.config; if (!c || seen[c]) return; seen[c] = 1;
+          if (!(S.configs[c] || []).every(function (f) { return f.kind !== 'filter' || matches(it, f); })) return;
+          places.push({ l: v + (v === S.viewName ? ' (this view)' : '') + ' · ' + c, run: function () { closeFloat(); openView(v); S.cursor = id; setFocus(x.id); select(id, x.id); } });
+        });
+      });
+      openPick('[data-act="navto"][data-arg="' + slot + '"]', places.length ? places : [{ l: 'Not in any view’s collections', run: function () {} }], 0, 'Navigate to');
+    }
     function ofKind(kind) { return kindOf(S.focus) === kind ? S.focus : (allSlots().filter(function (s) { return kindOf(s.id) === kind; })[0] || {}).id; }
     function openFloat(kind) { forget('float'); S.float = { id: 'float', panel: { kind: kind }, from: S.focus === 'float' ? S.float.from : S.focus }; setFocus('float'); }
     /* Enter on an item: something must show it */
@@ -1668,7 +1682,7 @@
           (it.type === 'Task' ? '<span>Review agent recorded 2 findings · 25m</span><span>You moved it to Review · 2h</span><span>Implement agent finished 6 steps · 3h</span>' : '<span>Revision 2 saved · yesterday</span><span>Linked to ' + esc((it.rel['Exercised by'] || ['a task'])[0]) + ' · 3d</span>') + '</div>') +
           '<div style="display:flex;gap:6px;margin-top:8px">' + Button({ label: 'Chat with an agent about this', icon: 'spark', size: 'sm', act: 'chatabout', arg: it.id }) + Button({ label: 'Improve this', variant: 'ghost', size: 'sm', act: 'toast', arg: 'Lesson editor opens with this item as its source' }) + '</div>';
       }
-      return slotOpen(s) + '<div class="zw-slot-head">' + (it ? slotKind('inspector') + RowIcons(it, chatState(it.id), true) + '<span class="t" title="' + esc(titleOf(it)) + '">' + esc(titleOf(it)) + '</span>' : slotTitle('inspector', fs ? 'Nothing selected in ' + panelName(fs) : 'Nothing selected')) + '<span class="sp"></span>' +
+      return slotOpen(s) + '<div class="zw-slot-head">' + (it ? slotKind('inspector') + RowIcons(it, chatState(it.id), true) + '<button type="button" class="t zw-navto" data-act="navto" data-arg="' + s.id + '" title="Navigate to ' + esc(titleOf(it)) + '">' + esc(titleOf(it)) + icon('chevD', 'z-ter') + '</button>' : slotTitle('inspector', fs ? 'Nothing selected in ' + panelName(fs) : 'Nothing selected')) + '<span class="sp"></span>' +
         pinBtn(s) + '</div><div class="zw-slot-body" data-sk="' + (it ? it.id : '') + '" style="padding:12px;gap:10px">' + body + '</div></div>';
     }
     function chatState(id) { var l = S.chats[id]; if (!l || !l.length) return null; if (l[l.length - 1].who === 'working') return 'working'; return S.unseen[id] ? 'unseen' : 'seen'; }
@@ -2509,6 +2523,7 @@
         case 'floatdock': dockFloat(); break;
         case 'peek': var pk = arg.split('|'); peek(pk[0], arg, pk[1]); break;
         case 'follow': render(); followMenu(arg); return;
+        case 'navto': render(); navigateMenu(arg); return;
         case 'palette': openPalette(); return;
         case 'krec': case 'ktake': case 'kcancel': settingsAct(a, arg); break;
         case 'setsel': pickStop(arg); break;

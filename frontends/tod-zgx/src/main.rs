@@ -2226,6 +2226,13 @@ fn mount(
         panels.set_pick_source(Rc::new(move |slot| pick.open_menu(shell::view::Menu::Source(slot))));
         let links = shell.clone();
         panels.set_open_link(Rc::new(move |slot, id| links.link_item(slot, id)));
+        let navigate = shell.clone();
+        panels.set_navigate(Rc::new(move |item| navigate.open_navigate(item)));
+        let (lists, select) = (panels.clone(), panels.clone());
+        shell.set_navigate(shell::view::NavigateHook {
+            lists: Rc::new(move |collection, item| lists.lists(collection, item)),
+            select: Rc::new(move |slot, item| select.select_in(slot, item)),
+        });
         let inspect = shell.clone();
         panels.set_inspect(Rc::new(move |slot| inspect.focus_follower(slot)));
     }
@@ -3048,6 +3055,33 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     press(ui, Key::Escape, ordinary);
     assert!(view.find("float-inspector").is_none(), "Escape closes it");
     assert_eq!(shell.layout().focus(), 0, "focus returns to where it was");
+    // Navigate to: the title of a floating inspector lists the views whose
+    // collections list its item; picking one selects it there.
+    shell.show_item(child.to_string());
+    ui.prepare_frame();
+    let float_slot = shell.layout().float().expect("open").slot;
+    let (x, y) = centre(ui, &format!("s{float_slot}-navigate"));
+    ui.dispatch(InputEvent::PointerDown { x, y, button });
+    ui.dispatch(InputEvent::PointerUp { x, y, button });
+    ui.prepare_frame();
+    assert!(view.find("navigate-0").is_some(), "a view lists the task");
+    press(ui, Key::Enter, ordinary);
+    ui.prepare_frame();
+    ui.prepare_frame();
+    // None of this view's inspectors follows the panel here (they are held on
+    // items), so the item keeps showing in the floating one; closing it leaves
+    // the collection panel that selected it in focus.
+    assert_eq!(shell.layout().float().and_then(|f| f.item.clone()).as_deref(), Some(child.as_ref()), "still shown");
+    shell.close_float();
+    ui.prepare_frame();
+    let listing = shell.layout().focus();
+    assert!(matches!(shell.layout().panel(listing), Some(shell::layout::Panel::Collection(_))), "the collection panel has focus");
+    shell.open_navigate("no-such-item".into());
+    ui.prepare_frame();
+    assert!(view.find("navigate-none").is_some(), "it says when no view lists the item");
+    press(ui, Key::Escape, ordinary);
+    assert!(view.find("navigate-none").is_none(), "Escape closes it");
+    shell.focus(0);
     shell.undo();
     shell.undo();
     ui.prepare_frame();

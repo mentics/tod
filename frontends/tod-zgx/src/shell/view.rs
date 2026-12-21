@@ -43,6 +43,9 @@ pub enum Menu {
     Unsaved,
     /// What tod told the user about (REQ-NOTIFY-01), from the status bar.
     Notices,
+    /// The views whose collections list an item (`State::navigate`), to go to
+    /// one and select it there.
+    NavigateTo,
     /// An undo or redo met a change made since: Keep theirs, Take mine, or
     /// both (REQ-UNDO-01, "ask per conflict").
     UndoConflict,
@@ -274,6 +277,8 @@ pub struct State {
     pub settings: bool,
     /// The highlighted entry of a menu driven by the keyboard.
     pub menu_index: usize,
+    /// The item the Navigate to menu is about.
+    pub navigate: String,
     /// A brief notice that takes no focus; empty when none.
     pub toast: String,
     /// Settings is waiting for the keys of a new shortcut; what was refused.
@@ -285,6 +290,14 @@ pub struct State {
     pub(crate) drag_from: Option<Layout>,
     /// The slot whose panel name the pointer is over in a title bar: outlined.
     pub hover_slot: Option<SlotId>,
+}
+
+/// How Navigate to reaches the collection panels: whether a collection (by
+/// id) lists an item, and selecting an item in the collection panel in a slot.
+#[derive(Clone)]
+pub struct NavigateHook {
+    pub lists: Rc<dyn Fn(&str, &str) -> bool>,
+    pub select: Rc<dyn Fn(SlotId, &str)>,
 }
 
 /// What a slot holds that the shell can show: its panel and the body view.
@@ -338,6 +351,7 @@ pub struct Shell {
     /// The notices the status bar counts and lists.
     notices: Rc<std::cell::RefCell<Option<NoticesHook>>>,
     /// The saved collections a source can be, as (id, name).
+    navigate: Rc<std::cell::RefCell<Option<NavigateHook>>>,
     collections: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, String)>>>>>,
     /// The Shepherd's one source, kept with its state rather than the view:
     /// read it, and change it.
@@ -412,6 +426,7 @@ impl Shell {
             status: Default::default(),
             reveal_links: Default::default(),
             notices: Default::default(),
+            navigate: Default::default(),
             collections: Default::default(),
             shepherd_source: Default::default(),
             themes: themes.clone(),
@@ -425,6 +440,7 @@ impl Shell {
                 appearance_path,
                 settings: false,
                 menu_index: 0,
+                navigate: String::new(),
                 toast: String::new(),
                 recording: None,
                 divider: None,
@@ -1470,6 +1486,17 @@ impl Shell {
     fn menu_entries(&self, menu: Menu) -> Vec<Entry> {
         let entry = |label: String, id: String, run: Rc<dyn Fn(&Shell)>| Entry { label, id, checked: false, divided: false, run };
         match menu {
+            Menu::NavigateTo => {
+                let item = self.state.with_untracked(|s| s.navigate.clone());
+                self.places_listing(&item)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (index, slot, label))| {
+                        let item = item.clone();
+                        entry(label, format!("navigate-{i}"), Rc::new(move |s: &Shell| s.navigate_to(index, slot, item.clone())))
+                    })
+                    .collect()
+            }
             Menu::Views => {
                 let (names, current) = self.state.with_untracked(|s| {
                     (s.views.names().map(str::to_string).collect::<Vec<_>>(), s.views.current_index())
@@ -1693,6 +1720,10 @@ impl Shell {
         let Some(menu) = self.state.with_untracked(|s| s.menu) else { return false };
         let entries = self.entries(menu);
         if entries.is_empty() {
+            if menu == Menu::NavigateTo && *key == Key::Escape {
+                self.close_menu();
+                return true;
+            }
             return false;
         }
         let index = self.state.with_untracked(|s| s.menu_index).min(entries.len() - 1);
@@ -1764,6 +1795,68 @@ impl Shell {
 
     pub fn set_shepherd_source(&self, read: Rc<dyn Fn() -> Option<String>>, write: Rc<dyn Fn(Option<String>)>) {
         *self.shepherd_source.borrow_mut() = Some((read, write));
+    }
+
+    pub fn set_navigate(&self, hook: NavigateHook) {
+        *self.navigate.borrow_mut() = Some(hook);
+    }
+
+    /// Open the Navigate to menu for `item`: every view with a collection
+    /// panel that lists it. Anything that shows an item's title can call this.
+    pub fn open_navigate(&self, item: String) {
+        self.state.update(|state| state.navigate = item);
+        self.open_menu(Menu::NavigateTo);
+    }
+
+    /// The (view, slot, label) places that list `item`, this view's first.
+    fn places_listing(&self, item: &str) -> Vec<(usize, SlotId, String)> {
+        let Some(hook) = self.navigate.borrow().clone() else { return Vec::new() };
+        let names = self.collections.borrow().clone().map(|list| list()).unwrap_or_default();
+        let views = self.state.with_untracked(|s| s.views.clone());
+        let current = views.current_index();
+        let mut order: Vec<usize> = (0..views.len()).collect();
+        order.sort_by_key(|i| *i != current);
+        let mut out = Vec::new();
+        for (index, name) in order.into_iter().filter_map(|i| Some((i, views.names().nth(i)?))) {
+            let Some(layout) = views.layout_at(index) else { continue };
+            let mut seen = Vec::new();
+            for slot in layout.slots() {
+                let Some(Panel::Collection(id)) = layout.panel(slot) else { continue };
+                if seen.contains(id) || !(hook.lists)(id, item) {
+                    continue;
+                }
+                seen.push(id.clone());
+                let collection = names.iter().find(|(own, _)| own == id).map_or(id.as_str(), |(_, name)| name.as_str());
+                let here = if index == current { " (this view)" } else { "" };
+                out.push((index, slot, format!("{name}{here} · {collection}")));
+            }
+        }
+        out
+    }
+
+    /// Show view `index` with `item` selected in the collection panel in
+    /// `slot`. The peek gives way to the view's own inspector; a view with
+    /// none keeps showing the item in the floating one.
+    fn navigate_to(&self, index: usize, slot: SlotId, item: String) {
+        let go: Rc<dyn Fn(&Shell)> = Rc::new(move |s: &Shell| {
+            s.close_menu();
+            s.close_float();
+            if s.state.with_untracked(|state| state.views.current_index()) != index {
+                s.switch_view_now(index);
+            }
+            s.focus(slot);
+            let hook = s.navigate.borrow().clone();
+            if let Some(hook) = hook {
+                (hook.select)(slot, &item);
+            }
+            if s.layout().detail_target(slot).is_none() {
+                s.show_task(item.clone());
+            }
+        });
+        // Leaving a view closes its panels: an `<unsaved>` collection asks first.
+        let leaving = index != self.state.with_untracked(|state| state.views.current_index());
+        let slots: Vec<SlotId> = if leaving { self.layout().slots().collect() } else { Vec::new() };
+        self.guarded(slots, go);
     }
 
     pub fn set_collections(&self, list: Rc<dyn Fn() -> Vec<(String, String)>>) {
@@ -2154,7 +2247,7 @@ impl Shell {
         if !primary
             && !modifiers.alt
             && self.state.with_untracked(|state| {
-                matches!(state.menu, Some(Menu::Views | Menu::Layout | Menu::SetPanel | Menu::Resize | Menu::Source(_) | Menu::OpenCollection))
+                matches!(state.menu, Some(Menu::Views | Menu::Layout | Menu::SetPanel | Menu::Resize | Menu::Source(_) | Menu::OpenCollection | Menu::NavigateTo))
             })
             && self.menu_key(key)
         {
@@ -3036,10 +3129,11 @@ impl Shell {
             let in_view = InView::default();
             let mut list = column().gap(2.).p(6.).w(240.);
             match menu {
-                Menu::Views | Menu::Layout | Menu::SetPanel | Menu::Resize | Menu::Source(_) | Menu::OpenCollection => {
+                Menu::Views | Menu::Layout | Menu::SetPanel | Menu::Resize | Menu::Source(_) | Menu::OpenCollection | Menu::NavigateTo => {
                     let heading = match menu {
                         Menu::Views => "Views".to_string(),
                         Menu::OpenCollection => "Open collection".to_string(),
+                        Menu::NavigateTo => "Navigate to".to_string(),
                         Menu::Resize => {
                             let layout = shell.state.with_untracked(|s| s.views.layout().clone());
                             format!("Resize {}", layout.panel_name(layout.focus()).unwrap_or_else(|| "Empty slot".into()))
@@ -3055,6 +3149,16 @@ impl Shell {
                         _ => "Set panel".to_string(),
                     };
                     list = list.child(menu_heading(&heading));
+                    if menu == Menu::NavigateTo && shell.entries(menu).is_empty() {
+                        list = list.child(
+                            text("Not in any view's collections")
+                                .id("navigate-none")
+                                .px(8.)
+                                .py(4.)
+                                .text_size(theme::TEXT_SM)
+                                .text_color(rgba(t.text_tertiary)),
+                        );
+                    }
                     let (read, seen) = (shell.clone(), state.clone());
                     let (draw, shown) = (shell.clone(), in_view.clone());
                     list = list.child(
@@ -3250,6 +3354,22 @@ impl Shell {
                         .pointer_events(false)
                         .child(panel.top(theme::SLOT_TITLE_HEIGHT - 2.).left(4.).pointer_events(true)),
                 );
+            }
+            // Navigate to opens under the focused slot's title, where the item is named.
+            if menu == Menu::NavigateTo {
+                let rect = shell.state.with_untracked(|s| {
+                    let layout = s.views.layout();
+                    layout.rects().get(&layout.focus()).copied().or_else(|| layout.float().map(|f| f.anchor.rect()))
+                });
+                if let Some(rect) = rect {
+                    return Some(
+                        div()
+                            .absolute()
+                            .style(place(rect))
+                            .pointer_events(false)
+                            .child(panel.top(theme::SLOT_TITLE_HEIGHT - 2.).left(36.).pointer_events(true)),
+                    );
+                }
             }
             // The Follow menu opens under the focused slot's pin; the others under
             // their title-bar buttons.
