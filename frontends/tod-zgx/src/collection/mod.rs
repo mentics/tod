@@ -3489,6 +3489,8 @@ fn inspect_item(slot: Slot, saved: &Rc<SavedCollection>, id: String) -> View {
     let (head_saved, head_id) = (saved.clone(), id.clone());
     let (body_saved, body_key) = (saved.clone(), saved.clone());
     column()
+        .w_full()
+        .min_w(0.)
         .grow()
         .min_h(0.)
         .gap(2.)
@@ -3537,7 +3539,8 @@ fn outline_node(item: &Item) -> bool {
 
 fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     use zgx::theme::tok;
-    let mut body = column().w_full().gap(2.);
+    // The scrollbar draws over the viewport's right edge: keep text out from under it.
+    let mut body = column().w_full().gap(2.).pr(20.);
     if let Some(card) = decision_card(slot, saved, &item.id, true) {
         body = body.child(card.mb(4.));
     }
@@ -3557,7 +3560,7 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     if !outline_node && let Some(detail) = item.detail.as_deref().filter(|detail| *detail != item.name.as_ref()) {
         body = body
             .child(inspect_more::label("Description"))
-            .child(text(detail).id(slot.id("inspector-description")).selectable(true).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM));
+            .child(crate::markdown::view(detail, &slot.id("inspector-description"), crate::theme::TEXT_SM, 400));
     }
     if !activity {
         body = body
@@ -3963,6 +3966,7 @@ impl Panels {
                 status: "grouped".into(),
                 applied_ref: String::new(),
                 tasks: vec![task.clone()],
+                lessons: vec!["l1".into()],
             }],
             ..shepherd::Board::default()
         };
@@ -3986,7 +3990,7 @@ impl Panels {
         assert_eq!(status(self), Some("Running"), "P turns it on");
         press(ui, ch("p"));
         assert_eq!(status(self), Some("Paused"), "P pauses it");
-        press(ui, Key::ArrowDown);
+        press(ui, Key::Home);
         let selected = self.saved.selections.with(|s| s.selected(slot).map(str::to_string));
         assert_eq!(selected.as_deref(), Some(task.as_ref()), "the cursor's task is selected");
         press(ui, ch("f"));
@@ -3997,7 +4001,21 @@ impl Panels {
         assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::UP_NEXT, "L gives it back");
         assert_eq!(crate::smoke_support::doubles().shepherd_log.borrow().len(), 5, "{:?}", crate::smoke_support::doubles().shepherd_log.borrow());
         assert!(view.find(&id("shepherd-totals")).is_some(), "the run's totals are shown");
-        assert!(view.find(&id("shepherd-fixes")).is_some(), "the causes in tod are listed");
+        assert!(view.find(&id("shepherd-fixes")).is_some(), "the problems in tod are listed");
+        press(ui, Key::End);
+        assert!(view.find(&id("shepherd-fixed")).is_some(), "the cursor's problem offers to be marked fixed");
+        let fixed = |p: &Self| p.shepherd.board_now().map(|b| b.fixes[0].status.clone());
+        press(ui, ch("m"));
+        assert_eq!(fixed(self).as_deref(), Some("applied"), "M marks it fixed");
+        assert!(view.find(&id("shepherd-fixed")).is_none(), "a fixed problem offers no more");
+        ui.dispatch(InputEvent::KeyDown {
+            key: ch("z"),
+            modifiers: Modifiers { meta: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..Default::default() },
+            repeat: false,
+        });
+        ui.prepare_frame();
+        assert_eq!(fixed(self).as_deref(), Some("new"), "⌘Z takes it back");
+        press(ui, Key::Home);
         // ⌘Z undoes the give-back, then the leave.
         let primary = Modifiers {
             meta: cfg!(target_os = "macos"),
@@ -4011,7 +4029,7 @@ impl Panels {
         }
         if self.recorder.borrow().is_some() {
             let log = crate::smoke_support::doubles().shepherd_log.borrow().clone();
-            assert_eq!(&log[5..], ["Leave(\"{task}\")".replace("{task}", &task), "GiveBack(\"{task}\")".replace("{task}", &task)], "{log:?}");
+            assert_eq!(&log[log.len() - 2..], ["Leave(\"{task}\")".replace("{task}", &task), "GiveBack(\"{task}\")".replace("{task}", &task)], "{log:?}");
             assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::UP_NEXT, "undone twice");
         }
         self.shepherd.act(shepherd::Act::Triage(false));

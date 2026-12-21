@@ -411,6 +411,8 @@ pub struct Fix {
     pub status: String,
     pub applied_ref: String,
     pub nodes: Vec<Uuid>,
+    /// The lessons behind it, newest first.
+    pub lessons: Vec<Uuid>,
 }
 
 /// The Shepherd's lessons, newest first, the same cause on several tasks as one.
@@ -427,13 +429,14 @@ pub fn fixes(conn: &rusqlite::Connection) -> Result<Vec<Fix>> {
         });
         match found {
             Some((_, fix)) => {
+                fix.lessons.push(lesson.id);
                 if !fix.nodes.contains(&lesson.node_id) {
                     fix.nodes.push(lesson.node_id);
                 }
             }
             None => out.push((
                 lesson.pattern_id,
-                Fix { summary, status: lesson.status, applied_ref: lesson.applied_ref, nodes: vec![lesson.node_id] },
+                Fix { summary, status: lesson.status, applied_ref: lesson.applied_ref, nodes: vec![lesson.node_id], lessons: vec![lesson.id] },
             )),
         }
     }

@@ -548,6 +548,16 @@ fn apply(board: &mut Board, act: &Act) -> Result<(), String> {
             board.day_limit_usd = *limit;
         }
         Act::Triage(on) => board.triage = *on,
+        Act::Fixed(ids) | Act::Unfixed(ids) | Act::Dismiss(ids) | Act::Reopen(ids) => {
+            let status = match act {
+                Act::Fixed(_) => "applied",
+                Act::Dismiss(_) => "declined",
+                _ => "new",
+            };
+            for fix in board.fixes.iter_mut().filter(|fix| fix.lessons == *ids) {
+                fix.status = status.into();
+            }
+        }
         Act::Source(source) => board.source = source.clone(),
         Act::Leave(id) => {
             let at = find(board, id)?;

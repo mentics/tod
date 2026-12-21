@@ -1533,7 +1533,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
         if (!ids.length) return; out.push({ id: 'g:' + g[0], g: g[0], label: g[1], n: ids.length });
         if (!S.shep.shut[g[0]]) ids.forEach(function (id, i) { out.push({ id: id, g: g[0], i: i }); });
       });
-      if (S.shep.gaps.length) { out.push({ id: 'g:gaps', g: 'gaps', label: 'Fixes to tod', n: S.shep.gaps.length }); if (!S.shep.shut.gaps) S.shep.gaps.forEach(function (x) { out.push({ id: 'fix:' + x.id, g: 'gaps', gap: x }); }); }
+      if (S.shep.gaps.length) { out.push({ id: 'g:gaps', g: 'gaps', label: 'Problems in tod', n: S.shep.gaps.length }); if (!S.shep.shut.gaps) S.shep.gaps.forEach(function (x) { out.push({ id: 'fix:' + x.id, g: 'gaps', gap: x }); }); }
       return out;
     }
     function shepSlot() { return allSlots().filter(function (x) { return x.panel && x.panel.kind === 'shepherd'; })[0]; }

@@ -22,6 +22,8 @@ it or hands it to the user with a brief; `access`, `broken` and `capability`
 go straight to the user. Either way, end your turn after asking: the answer
 reaches you. It is filed as follows:
 
+- Write the question and its options' text as Markdown that can be scanned: a
+  short first paragraph that asks, a blank line, then the facts as `-` bullets.
 - The question is one positional argument — quote it. It is the whole request
   as the user reads it: state what you need decided, then the facts it rests
   on, plainly, and put your recommendation first among the options. A triage

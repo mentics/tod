@@ -49,18 +49,46 @@ pub(crate) struct Fix {
     pub status: String,
     pub applied_ref: String,
     pub tasks: Vec<Arc<str>>,
+    /// The lessons behind it.
+    pub lessons: Vec<String>,
 }
+
+/// The problems' group, after the task groups.
+const FIXES: &str = "fixes";
+/// What the user marking a problem fixed records as what fixed it.
+pub(crate) const BY_USER: &str = "marked fixed by the user";
 
 impl Fix {
     /// Where the fix stands, in words.
     pub fn stage(&self) -> String {
         match self.status.as_str() {
-            "new" => "Recorded".into(),
+            "new" => "Not fixed".into(),
             "grouped" => "Being fixed".into(),
             "applied" if self.applied_ref.is_empty() => "Fixed".into(),
+            "applied" if self.applied_ref == BY_USER => "Marked fixed".into(),
             "applied" => format!("Fixed in {}", self.applied_ref),
-            "declined" => "Declined".into(),
+            "declined" => "Dismissed".into(),
             other => other.into(),
+        }
+    }
+
+    /// Still to be fixed or dismissed.
+    pub fn open(&self) -> bool {
+        matches!(self.status.as_str(), "new" | "grouped")
+    }
+
+    /// Its row's key in the panel.
+    fn key(&self) -> Arc<str> {
+        format!("fix:{}", self.lessons.first().map_or(self.summary.as_str(), String::as_str)).into()
+    }
+
+    /// Its icon, saying where the fix stands.
+    fn icon(&self) -> &'static str {
+        match self.status.as_str() {
+            "applied" => "check",
+            "declined" => "close-circle",
+            "grouped" => "clock-circle",
+            _ => "danger-triangle",
         }
     }
 }
@@ -135,6 +163,12 @@ pub(crate) enum Act {
     Triage(bool),
     /// Take tasks only from this saved collection, or every stalled task.
     Source(Option<String>),
+    /// A problem in tod is fixed (its lessons), and taking that back.
+    Fixed(Vec<String>),
+    Unfixed(Vec<String>),
+    /// Do not fix a problem, and taking that back.
+    Dismiss(Vec<String>),
+    Reopen(Vec<String>),
 }
 
 impl Act {
@@ -149,6 +183,10 @@ impl Act {
             Act::GiveBack(id) => (Act::Leave(id.clone()), "Gave a task back to the Shepherd".into()),
             Act::Limits(..) => (Act::Limits(before.slots, before.day_limit_usd), "Changed the Shepherd's limits".into()),
             Act::Source(_) => (Act::Source(before.source.clone()), "Changed where the Shepherd takes tasks from".into()),
+            Act::Fixed(ids) => (Act::Unfixed(ids.clone()), "Marked a problem in tod fixed".into()),
+            Act::Unfixed(ids) => (Act::Fixed(ids.clone()), "Took back marking a problem fixed".into()),
+            Act::Dismiss(ids) => (Act::Reopen(ids.clone()), "Dismissed a problem in tod".into()),
+            Act::Reopen(ids) => (Act::Dismiss(ids.clone()), "Reopened a problem in tod".into()),
             Act::Triage(on) => (Act::Triage(!on), if *on { "Let an agent try first" } else { "Stopped letting an agent try first" }.into()),
         }
     }
@@ -415,12 +453,14 @@ impl Shepherd {
         self.header.set(None);
         self.cursor.set((Some(id.clone()), index));
         self.reveal.ask(id);
-        self.shared.saved.select(self.slot, id);
+        if !id.starts_with("fix:") {
+            self.shared.saved.select(self.slot, id);
+        }
     }
 
-    /// A click on a task's row.
+    /// A click on a task's or a problem's row.
     fn click(&self, id: &Arc<str>) {
-        let index = self.all().iter().position(|task| task.id == *id).unwrap_or(0);
+        let index = self.stops().iter().position(|(key, _)| key == id).unwrap_or(0);
         self.point_at(id, index);
     }
 
@@ -449,13 +489,32 @@ impl Shepherd {
             .collect()
     }
 
+    /// Every row the cursor stops on, with its group: the tasks, then the
+    /// problems in tod.
+    fn stops(&self) -> Vec<(Arc<str>, String)> {
+        let mut out: Vec<_> = self.all().into_iter().map(|task| (task.id, task.group)).collect();
+        if !self.folded.with(|folded| folded.contains(FIXES)) {
+            let fixes = self.shared.board_now().map(|b| b.fixes).unwrap_or_default();
+            out.extend(fixes.iter().map(|fix| (fix.key(), FIXES.to_string())));
+        }
+        out
+    }
+
+    /// The row the cursor is on.
+    fn at(&self) -> Option<(Arc<str>, String)> {
+        let stops = self.stops();
+        let (id, index) = self.cursor.get();
+        id.and_then(|id| stops.iter().find(|(key, _)| *key == id).cloned())
+            .or_else(|| stops.get(index.min(stops.len().saturating_sub(1))).cloned())
+    }
+
     /// ←: close the cursor's group, leaving the cursor on its header.
     fn fold(&self) -> bool {
-        let Some(task) = self.current().filter(|_| self.header.get().is_none()) else { return false };
+        let Some((_, group)) = self.at().filter(|_| self.header.get().is_none()) else { return false };
         self.folded.update(|folded| {
-            folded.insert(task.group.clone());
+            folded.insert(group.clone());
         });
-        self.header.set(Some(task.group));
+        self.header.set(Some(group));
         true
     }
 
@@ -466,47 +525,60 @@ impl Shepherd {
             folded.remove(&group);
         });
         self.header.set(None);
-        if let Some(at) = self.all().iter().position(|task| task.group == group) {
-            let id = self.all()[at].id.clone();
-            self.point_at(&id, at);
+        let stops = self.stops();
+        if let Some(at) = stops.iter().position(|(_, g)| *g == group) {
+            self.point_at(&stops[at].0, at);
         }
         true
     }
 
-    /// Off a closed group's header to the task before or after it.
+    /// Off a closed group's header to the row before or after it.
     fn leave_header(&self, group: &str, by: isize) {
         let rank = |g: &str| GROUPS.iter().position(|(key, _)| *key == g).unwrap_or(GROUPS.len());
         let here = rank(group);
-        let all = self.all();
+        let stops = self.stops();
         let to = if by > 0 {
-            all.iter().position(|task| rank(&task.group) > here)
+            stops.iter().position(|(_, g)| rank(g) > here)
         } else {
-            all.iter().rposition(|task| rank(&task.group) < here)
+            stops.iter().rposition(|(_, g)| rank(g) < here)
         };
         if let Some(to) = to {
-            self.point_at(&all[to].id, to);
+            self.point_at(&stops[to].0, to);
         }
     }
 
+    /// The task under the cursor, if it is on one.
     pub(super) fn current(&self) -> Option<Held> {
-        let all = self.all();
-        let (id, index) = self.cursor.get();
-        id.and_then(|id| all.iter().find(|t| t.id == id).cloned())
-            .or_else(|| all.get(index.min(all.len().saturating_sub(1))).cloned())
+        let (id, _) = self.at()?;
+        self.all().into_iter().find(|task| task.id == id)
+    }
+
+    /// The problem under the cursor, if it is on one.
+    fn current_fix(&self) -> Option<Fix> {
+        let (id, _) = self.at()?;
+        self.shared.board_now()?.fixes.into_iter().find(|fix| fix.key() == id)
     }
 
     fn step(&self, by: isize) {
         if let Some(group) = self.header.get() {
             return self.leave_header(&group, by);
         }
-        let all = self.all();
-        if all.is_empty() {
+        let stops = self.stops();
+        if stops.is_empty() {
             return;
         }
-        let at = self.current().and_then(|c| all.iter().position(|t| t.id == c.id)).unwrap_or(0);
-        let to = (at as isize + by).clamp(0, all.len() as isize - 1) as usize;
+        let at = self.at().and_then(|(id, _)| stops.iter().position(|(key, _)| *key == id)).unwrap_or(0);
+        let to = (at as isize + by).clamp(0, stops.len() as isize - 1) as usize;
         // The task under the cursor is the selected one (REQ-FOLLOW-01).
-        self.point_at(&all[to].id, to);
+        self.point_at(&stops[to].0, to);
+    }
+
+    /// M, X, R: mark the cursor's problem fixed, dismiss it, or reopen it.
+    fn settle(&self, make: fn(Vec<String>) -> Act, from: fn(&Fix) -> bool) -> bool {
+        match self.current_fix() {
+            Some(fix) if from(&fix) => self.shared.act(make(fix.lessons)),
+            _ => false,
+        }
     }
 
     /// F: do this one next, or no longer next.
@@ -546,6 +618,11 @@ impl Shepherd {
                 inspect(self.slot.0);
             }
             Key::Character(c) if c.eq_ignore_ascii_case("p") => return self.shared.toggle(),
+            Key::Character(c) if c.eq_ignore_ascii_case("m") => return self.settle(Act::Fixed, Fix::open),
+            Key::Character(c) if c.eq_ignore_ascii_case("x") => return self.settle(Act::Dismiss, Fix::open),
+            Key::Character(c) if c.eq_ignore_ascii_case("r") => {
+                return self.settle(Act::Reopen, |fix| fix.status == "declined");
+            }
             Key::Character(c) if c.eq_ignore_ascii_case("f") => return self.next(),
             Key::Character(c) if c.eq_ignore_ascii_case("l") => return self.leave(),
             _ => return false,
@@ -587,7 +664,7 @@ impl Shepherd {
                         read.shared.board.get(),
                         read.shared.error.get(),
                         read.shared.busy.get(),
-                        read.current().map(|t| t.id).filter(|_| read.header.get().is_none()),
+                        read.at().map(|(id, _)| id).filter(|_| read.header.get().is_none()),
                         read.folded.get(),
                         read.header.get(),
                     )
@@ -755,29 +832,110 @@ impl Shepherd {
                         );
                     }
                     if !board.fixes.is_empty() {
-                        out = out.child(group_head("shepherd-fixes".into(), "Fixes to tod", board.fixes.len(), false, false, None));
-                        for fix in &board.fixes {
+                        let closed = folded.contains(FIXES);
+                        let panel = list.clone();
+                        out = out.child(group_head(
+                            "shepherd-fixes".into(),
+                            "Problems in tod",
+                            board.fixes.len(),
+                            closed,
+                            header.as_deref() == Some(FIXES),
+                            Some(Rc::new(move || panel.toggle_group(FIXES)) as Rc<dyn Fn()>),
+                        ));
+                        if !closed {
+                            out = out.child(
+                                text("Why the Shepherd could not keep tasks moving. It does not change tod itself.")
+                                    .w_full()
+                                    .px(8.)
+                                    .py(2.)
+                                    .text_wrap(true)
+                                    .text_size(12.)
+                                    .text_color(tok::TEXT_TERTIARY),
+                            );
+                        }
+                        for fix in board.fixes.iter().filter(|_| !closed) {
+                            let key = fix.key();
+                            let on = current.as_ref() == Some(&key);
                             let held = fix.tasks.len();
+                            let stalled = match fix.tasks.as_slice() {
+                                [one] => format!("Stopped {}", name_of(one)),
+                                _ => format!("Stopped {held} tasks"),
+                            };
+                            let color = match fix.status.as_str() {
+                                "applied" => tok::SUCCESS,
+                                "new" => tok::DANGER,
+                                _ => tok::TEXT_SECONDARY,
+                            };
+                            let icon = fix.icon();
+                            let mut body = column().grow().min_w(0.).gap(2.);
+                            if on {
+                                // Under the cursor: all of it, its tasks and what can be done.
+                                body = body.child(text(fix.summary.clone()).w_full().text_size(crate::theme::TEXT_SM).text_wrap(true));
+                                for id in &fix.tasks {
+                                    let group = every.iter().find(|t| t.id == *id).map(|t| label(&t.group).to_string());
+                                    let line = match group {
+                                        Some(group) => format!("Stopped {} · {group}", name_of(id)),
+                                        None => format!("Stopped {}", name_of(id)),
+                                    };
+                                    body = body.child(text(line).w_full().text_wrap(true).text_size(12.).text_color(tok::TEXT_SECONDARY));
+                                }
+                                let mut actions = row().gap(8.).pt(4.);
+                                let button = |name: &str, words: &str, act: Act| {
+                                    let shared = list.shared.clone();
+                                    control(words).id(slot.id(name)).on_click(move || {
+                                        shared.act(act.clone());
+                                    })
+                                };
+                                if fix.open() {
+                                    actions = actions
+                                        .child(button("shepherd-fixed", "Mark fixed · M", Act::Fixed(fix.lessons.clone())))
+                                        .child(button("shepherd-dismiss", "Dismiss · X", Act::Dismiss(fix.lessons.clone())));
+                                    body = body.child(
+                                        text("Mark it fixed once tod no longer does this: tasks waiting for it go back Up next.")
+                                            .w_full()
+                                            .text_wrap(true)
+                                            .text_size(12.)
+                                            .text_color(tok::TEXT_TERTIARY),
+                                    );
+                                } else if fix.status == "declined" {
+                                    actions = actions.child(button("shepherd-reopen", "Reopen · R", Act::Reopen(fix.lessons.clone())));
+                                }
+                                body = body.child(actions);
+                            } else {
+                                let title = fix.summary.lines().next().unwrap_or_default().to_string();
+                                body = body
+                                    .child(
+                                        text(title)
+                                            .w_full()
+                                            .text_size(crate::theme::TEXT_SM)
+                                            .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                                    )
+                                    .child(
+                                        text(stalled)
+                                            .w_full()
+                                            .text_size(12.)
+                                            .text_color(tok::TEXT_SECONDARY)
+                                            .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                                    );
+                            }
+                            let (clicked, revealed) = (list.clone(), list.clone());
+                            let (click_key, mount_key) = (key.clone(), key.clone());
                             out = out.child(
                                 row()
+                                    .id(slot.id(&format!("shepherd-{key}")))
+                                    .hover(|style| style.bg(tok::HOVER))
+                                    .on_mount(move |node| revealed.reveal.mounted(&mount_key, node))
+                                    .focusable(false)
+                                    .on_click(move || clicked.click(&click_key))
                                     .w_full()
                                     .px(8.)
                                     .py(5.)
                                     .gap(10.)
                                     .items_start()
-                                    .child(div().pt(1.).text_color(tok::SUCCESS).child(crate::icons::icon("check", 14.)))
-                                    .child(
-                                        column()
-                                            .grow()
-                                            .min_w(0.)
-                                            .gap(1.)
-                                            .child(text(fix.summary.clone()).w_full().text_size(crate::theme::TEXT_SM).text_wrap(true))
-                                            .child(
-                                                text(format!("Holds up {held} {}", if held == 1 { "task" } else { "tasks" }))
-                                                    .text_size(12.)
-                                                    .text_color(tok::TEXT_SECONDARY),
-                                            ),
-                                    )
+                                    .rounded(crate::theme::RADIUS_SM)
+                                    .reactive_style(move || if on { Styles::new().bg(tok::SELECTION_ITEM) } else { Styles::new() })
+                                    .child(div().pt(1.).text_color(color).child(crate::icons::icon(icon, 14.)))
+                                    .child(body)
                                     .child(text(fix.stage()).shrink_0().text_size(12.).text_color(tok::TEXT_TERTIARY)),
                             );
                         }

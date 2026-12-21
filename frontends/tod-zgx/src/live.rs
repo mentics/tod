@@ -892,6 +892,7 @@ impl Backend {
                         summary: fix.summary,
                         status: fix.status,
                         applied_ref: fix.applied_ref,
+                        lessons: fix.lessons.into_iter().map(|id| id.to_string()).collect(),
                         tasks: fix.nodes.into_iter().map(|n| n.to_string().into()).collect(),
                     })
                     .collect(),
@@ -963,9 +964,30 @@ impl Backend {
                 settings.lifecycle.triage = on;
                 return settings.save_to_path(&path).map_err(|e| format!("Could not save tod's settings. {e:#}"));
             }
+            // A problem in tod is its lessons, settled as the user.
+            if let Act::Fixed(ids) | Act::Unfixed(ids) | Act::Dismiss(ids) | Act::Reopen(ids) = &act {
+                use tod_store::lessons::Op as Lesson;
+                let ids: Vec<uuid::Uuid> =
+                    ids.iter().map(|id| id.parse().map_err(|e: uuid::Error| fail(e.to_string()))).collect::<Result<_, _>>()?;
+                let ops = match &act {
+                    Act::Fixed(_) => vec![Lesson::Apply { ids, applied_ref: crate::collection::shepherd::BY_USER.into() }],
+                    Act::Unfixed(_) => vec![Lesson::Unapply { ids }],
+                    Act::Dismiss(_) => ids.into_iter().map(|id| Lesson::Decline { id }).collect(),
+                    _ => ids.into_iter().map(|id| Lesson::Reopen { id }).collect(),
+                };
+                let session = access.shared().map_err(|e| fail(e.to_string()))?;
+                for op in ops {
+                    session
+                        .fleet
+                        .interview(tod_store::interview::ACTOR_USER, tod_store::interview::InterviewCommand::Lessons(op))
+                        .map_err(|e| fail(format!("{e:#}")))?;
+                }
+                return Ok(());
+            }
             let at = chrono::Utc::now().timestamp_millis();
             let node = |id: &str| id.parse::<uuid::Uuid>().map_err(|e| fail(e.to_string()));
             let op = match &act {
+                Act::Fixed(_) | Act::Unfixed(_) | Act::Dismiss(_) | Act::Reopen(_) => unreachable!("handled above"),
                 Act::Enable(on) => Op::Enable { on: *on, at },
                 Act::Pause(paused) => Op::Pause { paused: *paused, at },
                 Act::Next(id) => Op::DoNext { node: node(id)?, at },
