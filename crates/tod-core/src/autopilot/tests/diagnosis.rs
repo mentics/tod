@@ -28,6 +28,12 @@ fn a_task_owed_a_diagnosis_runs_only_that_session_and_records_what_it_found() {
     assert_eq!(agent.log.lock().unwrap().len(), 1, "nothing but the diagnosis ran");
     let sent = agent.log.lock().unwrap()[0].1.clone();
     assert!(sent.contains("no checkout"), "the session is told why it stalled: {sent}");
+    // The session writes as its own conversation, which is what lets
+    // `tod-cli shepherd diagnosis` record it.
+    let (key, env) = &agent.envs[0];
+    let conversation = Uuid::parse_str(key.strip_prefix("conversation-").unwrap()).unwrap();
+    let actor = env.iter().find(|(name, _)| name == tod_store::interview::ACTOR_ENV).map(|(_, value)| value.clone());
+    assert_eq!(actor, Some(tod_store::conversation::agent_actor_for(conversation)));
     let task = fx.fleet.read(|conn| Ok(tod_store::shepherd::task(conn, fx.node)?)).unwrap().unwrap();
     assert!(!task.diagnose);
     assert_eq!(task.diagnosis.as_deref(), Some("The diagnosis session recorded no cause."));

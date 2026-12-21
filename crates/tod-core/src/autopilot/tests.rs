@@ -90,6 +90,8 @@ struct FakeAgent {
     broken_ask_result: Arc<std::sync::Mutex<Option<serde_json::Value>>>,
     /// Every node turn, in order: its protocol and what it was sent.
     log: Arc<std::sync::Mutex<Vec<(ProtocolKind, String)>>>,
+    /// The session key and environment of every turn sent.
+    envs: Vec<(String, Vec<(String, String)>)>,
     /// Called with what a pull request turn was sent, before the mock plays
     /// it: what the agent does to the checkout and on GitHub.
     pr_hook: Option<PrHook>,
@@ -132,6 +134,7 @@ impl FakeAgent {
             broken_ask: None,
             broken_ask_result: Default::default(),
             log: Default::default(),
+            envs: Vec::new(),
             pr_hook: None,
             hold: None,
             started: HashMap::new(),
@@ -430,6 +433,7 @@ impl AgentProvider for FakeAgent {
         if let Some(error) = &self.send_error {
             anyhow::bail!("{error}");
         }
+        self.envs.push((turn.key.clone(), turn.env.clone()));
         let id = RunId::new();
         self.sessions
             .entry(turn.key.clone())

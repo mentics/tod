@@ -107,7 +107,7 @@ from `tod_store::shepherd` on every data change. **P** turns it on, then pauses
 and resumes it; **F** puts a task Up next first; **L** leaves a task to you or
 gives a left one back; ←/→ close or open a group; Enter focuses the inspector
 that follows the panel (or adds one); ↑/↓ move, and the task under the cursor is
-the selected one. It shows the run's totals and **Problems in tod** (arrow to one to read it; **M** marks it fixed, **X** dismisses it, **R** reopens it). ⌘Z undoes the
+the selected one. It shows the run's totals and **Problems in tod** (arrow to one and the inspector shows it; **M** marks it fixed, **X** dismisses it, **R** reopens it). ⌘Z undoes the
 user's actions. Settings › Shepherding turns it on and off and sets its limits
 and **Let an agent try first** (tod's `lifecycle.triage`).
 

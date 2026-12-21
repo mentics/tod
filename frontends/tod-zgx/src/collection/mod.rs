@@ -181,6 +181,8 @@ struct SavedCollection {
     follow_chat: RefCell<Option<Rc<dyn Fn(improve::ChatLink)>>>,
     /// The notices the status bar lists and the inspector's mute row (`notices`).
     notices: RefCell<Option<notices::Shared>>,
+    /// The Shepherd's problems, for the inspector of a lesson that is one.
+    problem: RefCell<Option<shepherd::Shared>>,
     /// Where a link inside an inspector opens (the shell's: the floating inspector
     /// and a pinned one need it); false when it left the link to `select`.
     open_link: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, &str) -> bool>>>,
@@ -3575,6 +3577,10 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
         }
     }
     let label = inspect_more::label;
+    // A problem the Shepherd recorded: where it stands and what can be done.
+    if let Some(shepherd) = saved.problem.borrow().clone() {
+        body = body.child(shepherd.problem_section(slot, item.id.to_string()));
+    }
     // Self-improvement: the evidence behind an improvement item, and Improve this.
     body = body.child(improve::inspector(slot, saved, &item));
     // The item's actions (`Inspector`): talk to an agent about it.
@@ -3735,6 +3741,7 @@ impl Panels {
             improve: Default::default(),
             follow_chat: Default::default(),
             notices: Default::default(),
+            problem: Default::default(),
             open_link: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
@@ -3943,7 +3950,13 @@ impl Panels {
     /// Smoke check for the Shepherd panel in `slot`: off it says so; P turns it
     /// on, then pauses it; F puts the task Up next first; L leaves it to the
     /// user and L again gives it back. Each is asked of the ops, not done here.
-    pub fn smoke_shepherd(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
+    pub fn smoke_shepherd(
+        &self,
+        ui: &mut zgx::widgets::Ui,
+        view: &ViewHandle,
+        slot: crate::shell::layout::SlotId,
+        inspector: crate::shell::layout::SlotId,
+    ) {
         let id = |name: &str| Slot(slot).id(name);
         let press = |ui: &mut zgx::widgets::Ui, key: Key| {
             ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers: Modifiers::default(), repeat: false });
@@ -3970,6 +3983,24 @@ impl Panels {
             }],
             ..shepherd::Board::default()
         };
+        self.saved.items.update(|items| {
+            let mut all = items.to_vec();
+            all.push(Item {
+                id: "lesson:l1".into(),
+                name: "Resume refused a stop at a round limit".into(),
+                kind: "Lesson",
+                status: "Grouped",
+                phase: "".into(),
+                tags: Arc::from(["shepherd".to_string()]),
+                cost: None,
+                unpriced: 0,
+                session: None,
+                at: 0,
+                parent: None,
+                detail: None,
+            });
+            *items = all.into();
+        });
         self.shepherd.reload();
         ui.prepare_frame();
         assert!(view.find(&id("shepherd-status")).is_some(), "the panel shows the Shepherd's state");
@@ -4003,11 +4034,15 @@ impl Panels {
         assert!(view.find(&id("shepherd-totals")).is_some(), "the run's totals are shown");
         assert!(view.find(&id("shepherd-fixes")).is_some(), "the problems in tod are listed");
         press(ui, Key::End);
-        assert!(view.find(&id("shepherd-fixed")).is_some(), "the cursor's problem offers to be marked fixed");
+        let selected = self.saved.selections.with(|s| s.selected(slot).map(str::to_string));
+        assert_eq!(selected.as_deref(), Some("lesson:l1"), "the cursor's problem is selected");
+        let offered = Slot(inspector).id("shepherd-fixed");
+        assert!(view.find(&offered).is_some(), "the inspector offers to mark the problem fixed");
+        assert!(view.find(&id("shepherd-fixed")).is_none(), "the row does not open in place");
         let fixed = |p: &Self| p.shepherd.board_now().map(|b| b.fixes[0].status.clone());
         press(ui, ch("m"));
         assert_eq!(fixed(self).as_deref(), Some("applied"), "M marks it fixed");
-        assert!(view.find(&id("shepherd-fixed")).is_none(), "a fixed problem offers no more");
+        assert!(view.find(&offered).is_none(), "a fixed problem offers no more");
         ui.dispatch(InputEvent::KeyDown {
             key: ch("z"),
             modifiers: Modifiers { meta: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..Default::default() },

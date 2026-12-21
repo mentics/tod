@@ -496,7 +496,10 @@ pub(super) fn inspector(slot: Slot, saved: &Rc<SavedCollection>, item: &Item) ->
                     );
                 }
                 let mut actions = row().flex_wrap().gap(6.).mt(8.);
-                for (n, action) in detail.actions.iter().enumerate() {
+                // A problem's lesson has Mark fixed and Dismiss above instead.
+                let problem = state.saved.problem.borrow().as_ref().is_some_and(|p| p.is_problem(&state.item.id));
+                let skip = |action: &Action| problem && matches!(action, Action::Decline(_) | Action::Reopen(_));
+                for (n, action) in detail.actions.iter().enumerate().filter(|(_, a)| !skip(a)) {
                     let go = state.clone();
                     let chosen = action.clone();
                     actions = actions.child(push_button(state.slot.id(&format!("improve-action-{n}")), action.label().into(), move || go.act(chosen.clone())));
