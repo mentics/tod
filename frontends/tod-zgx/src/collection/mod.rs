@@ -3480,23 +3480,71 @@ fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact
     Some(card)
 }
 
-fn inspect_item(
-    slot: Slot,
-    saved: &Rc<SavedCollection>,
-    item: Item,
-    detail_scroll: &Signal<f32>,
-) -> View {
-    detail_scroll.set(0.);
+/// The inspector of the item `id`: its name and reference over everything else,
+/// which scrolls. Both follow the item as it changes, inside one scroll view.
+fn inspect_item(slot: Slot, saved: &Rc<SavedCollection>, id: String) -> View {
+    let find = move |saved: &SavedCollection, id: &str| {
+        saved.items.with(|items| items.iter().find(|item| item.id.as_ref() == id).cloned())
+    };
+    let (head_saved, head_id) = (saved.clone(), id.clone());
+    let (body_saved, body_key) = (saved.clone(), saved.clone());
+    column()
+        .w_full()
+        .min_w(0.)
+        .grow()
+        .min_h(0.)
+        .gap(2.)
+        .p(12.)
+        .child(switch(
+            move || find(&head_saved, &head_id),
+            move |item, _| match item {
+                Some(item) => inspect_heading(slot, &item),
+                None => column(),
+            },
+        ))
+        .child(
+            crate::list::scrolled(saved.runtime.signal(0.)).w_full().grow().min_h(0.).child(switch(
+                move || (find(&body_key, &id), body_key.decisions.get()),
+                move |(item, _), _| match item {
+                    Some(item) => inspect_body(slot, &body_saved, item),
+                    None => column(),
+                },
+            )),
+        )
+}
+
+fn inspect_heading(slot: Slot, item: &Item) -> View {
+    use zgx::theme::tok;
+    // An outline node's detail is its slug (and ticket): the reference under its
+    // title. An item's detail is its description.
+    let reference = if outline_node(item) { item.detail.clone().unwrap_or_else(|| item.id.clone()) } else { item.id.clone() };
+    column()
+        .w_full()
+        .gap(2.)
+        .child(text(item.name.to_string()).id(slot.id("inspector-heading")).selectable(true).w_full().text_wrap(true).font_weight(500).text_size(crate::theme::TEXT_MD))
+        .child(
+            text(reference.to_string())
+                .id(slot.id("inspector-reference"))
+                .selectable(true)
+                .font_family("Geist Mono")
+                .text_size(crate::theme::TEXT_XS)
+                .text_color(tok::TEXT_TERTIARY)
+                .mb(6.),
+        )
+}
+
+fn outline_node(item: &Item) -> bool {
+    item.id.parse::<uuid::Uuid>().is_ok() || matches!(item.kind, "Node" | "Outline")
+}
+
+fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     use zgx::theme::tok;
     // The scrollbar draws over the viewport's right edge: keep text out from under it.
     let mut body = column().w_full().gap(2.).pr(20.);
     if let Some(card) = decision_card(slot, saved, &item.id, true) {
         body = body.child(card.mb(4.));
     }
-    // An outline node's detail is its slug (and ticket): the reference under its
-    // title. An item's detail is its description.
-    let outline_node = item.id.parse::<uuid::Uuid>().is_ok() || matches!(item.kind, "Node" | "Outline");
-    let reference = if outline_node { item.detail.clone().unwrap_or_else(|| item.id.clone()) } else { item.id.clone() };
+    let outline_node = outline_node(&item);
     // The mockup's order: decision, fields, description, relationships,
     // obligations, Activity. Each section is a region of its own, so a form
     // being typed in is not rebuilt when something else loads (`inspect_more`).
@@ -3549,24 +3597,7 @@ fn inspect_item(
             ),
         );
     }
-    column()
-        .w_full()
-        .min_w(0.)
-        .grow()
-        .min_h(0.)
-        .gap(2.)
-        .p(12.)
-        .child(text(item.name.to_string()).id(slot.id("inspector-heading")).selectable(true).w_full().text_wrap(true).font_weight(500).text_size(crate::theme::TEXT_MD))
-        .child(
-            text(reference.to_string())
-                .id(slot.id("inspector-reference"))
-                .selectable(true)
-                .font_family("Geist Mono")
-                .text_size(crate::theme::TEXT_XS)
-                .text_color(tok::TEXT_TERTIARY)
-                .mb(6.),
-        )
-        .child(crate::list::scrolled(detail_scroll.clone()).w_full().grow().min_h(0.).child(body))
+    body
 }
 
 /// A change to the saved collections.
@@ -4481,7 +4512,6 @@ impl Panels {
         };
         let key_shown = shown_id.clone();
         let key_saved = saved.clone();
-        let scroll = saved.runtime.signal(0.);
         let view_saved = saved.clone();
         // The floating inspector takes keyboard focus when it opens, so 1-9
         // answer its decision without a click.
@@ -4540,21 +4570,23 @@ impl Panels {
                     event.prevent_default();
                 }
             })
+            // Keyed on which item is shown, not on what it holds: the scroll
+            // view has to outlive a reload, or its place is lost.
             .child(switch(
                 move || {
                     let id = shown_id();
-                    let item = id.as_ref().and_then(|id| {
-                        view_saved.items.with(|items| items.iter().find(|item| item.id.as_ref() == id).cloned())
+                    let found = id.as_ref().is_some_and(|id| {
+                        view_saved.items.with(|items| items.iter().any(|item| item.id.as_ref() == id))
                     });
-                    (id, item, view_saved.decisions.get())
+                    (id, found)
                 },
-                move |(id, item, _), _| match (id, item) {
-                    (_, Some(item)) => inspect_item(slot, &saved, item, &scroll),
-                    (Some(id), None) => text(format!("{id} is no longer in the data."))
+                move |(id, found), _| match id {
+                    Some(id) if found => inspect_item(slot, &saved, id),
+                    Some(id) => text(format!("{id} is no longer in the data."))
                         .id(slot.id("inspector-gone"))
                         .p(12.)
                         .text_size(12.),
-                    (None, None) => text("Select an item in a collection to inspect it.")
+                    None => text("Select an item in a collection to inspect it.")
                         .id(slot.id("inspector-empty"))
                         .p(12.)
                         .text_size(12.),
@@ -4565,7 +4597,8 @@ impl Panels {
     /// Smoke check for following the data: a reload replaces the items, keeps the
     /// open item current (or shows it gone), and keeps a decision answered here
     /// shown as answered. `id` must be open in `inspector`.
-    pub fn smoke_reload(&self, id: &str, inspector: crate::shell::layout::SlotId) {
+    pub fn smoke_reload(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, id: &str, inspector: crate::shell::layout::SlotId) {
+        self.smoke_reload_keeps_scroll(ui, view, Slot(inspector));
         let saved = &self.saved;
         let layout = self.current_layout().expect("layout attached");
         let mut items: Vec<Item> = saved.items.get().iter().cloned().collect();
@@ -4584,6 +4617,28 @@ impl Panels {
         items.retain(|item| item.id.as_ref() != id);
         saved.reload(items, Vec::new());
         assert!(saved.items.get().iter().all(|item| item.id.as_ref() != id));
+    }
+
+    /// The inspector keeps its place when the data is reloaded.
+    fn smoke_reload_keeps_scroll(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: Slot) {
+        let saved = &self.saved;
+        let top = |ui: &mut zgx::widgets::Ui| {
+            ui.prepare_frame();
+            let node = view.find(&slot.id("links-section")).expect("the links section");
+            ui.scene.borrow().bounds(node).y
+        };
+        let start = top(ui);
+        let heading = view.find(&slot.id("inspector-reference")).expect("the reference");
+        let at = ui.scene.borrow().visible_bounds(heading).expect("the reference shows");
+        ui.dispatch(InputEvent::Scroll { x: at.x + at.width / 2., y: at.y + 40., delta_x: 0., delta_y: 120. });
+        let scrolled = top(ui);
+        assert!(scrolled < start, "the inspector scrolls ({start} to {scrolled})");
+        let mut items: Vec<Item> = saved.items.get().iter().cloned().collect();
+        // Something about the open item changed, so the inspector is rebuilt.
+        let shown = self.shown(&self.current_layout().expect("layout attached"), slot.0).expect("an open item");
+        items.iter_mut().filter(|item| item.id.as_ref() == shown).for_each(|item| item.at += 1);
+        saved.reload(items, saved.decisions.get());
+        assert_eq!(top(ui), scrolled, "a reload keeps the inspector's place");
     }
 
     /// A long option label wraps: its button grows taller than a short one's and
