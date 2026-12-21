@@ -12,7 +12,7 @@ A count ("3 tasks need you", "2 agents working", "3 being shepherded") opens wha
 | Tasks being shepherded | The Shepherding panel ([supervision](supervision.md)) |
 | Agents working | A collection of the running agent sessions (REQ-STATUS-02) |
 
-**Where it opens.** A panel that the view already shows is focused. Otherwise the panel or collection opens in another slot, the next empty one, else a new one to the right, and the slot that had focus is left as it was. This is the same rule as **Create from selection** and the inspector's **Show all** ([collection panel](collection-panel.md)). A collection opened this way is `<unsaved>` until the user saves it. There are no modals or separate windows for it.
+**Where it opens.** A count opens what it counted as a peek ([peek, then dock](visual-language.md)): the panel floats over the slots, anchored above the status bar, and takes focus. Clicking the count again, Esc, or focusing another slot closes it, and focus goes back. The peek's dock button keeps it: it moves into the next empty slot beside the one that had focus, else a new one to the right, as **Create from selection** and the inspector's **Show all** do ([collection panel](collection-panel.md)). A panel that the view already shows is focused instead of peeked, and its count is drawn bold. A collection opened this way is `<unsaved>` until the user saves it. There are no modals or separate windows for it.
 
 ## REQ-STATUS-02 · Agents working
 
@@ -20,7 +20,7 @@ The agents count opens a collection whose items are agent sessions now running. 
 
 The collection is ordinary data and configuration: its query ("sessions that are running") ships as a default saved collection, so the user can change its columns, sort it, or save a variant like any other.
 
-**Acceptance** — With two agents running, click "2 agents working". A collection opens beside the focused slot listing both sessions with model, cost and running time. Select one: the inspector shows the session, and Enter on its task opens the task.
+**Acceptance** — With two agents running, click "2 agents working". A peek opens above the status bar listing both sessions with model, cost and running time; the view's slots are unchanged. Click the count again: it closes. Open it again and dock it: it takes a slot beside the focused one, and the count turns bold. Select a session: the inspector shows it, and Enter on its task opens the task.
 
 **Resolved** — Agent sessions are items of the type **Agent session**: one per live agent turn (a chat or a lifecycle protocol session; the autopilot's own run is not one), with the model, cost so far, running time and task as fields. The default collection is **Agent sessions running** (`frontends/tod-zgx/defaults/`; older data roots receive it once). A session in a cloud sandbox holds its lease there, so it is listed from what its supervisor syncs: the node's in-flight turn (`conversation_live`: conversation, start, cost so far) while its `cloud_activity` heartbeat is fresh. It shows the same fields, marked **cloud** in the Model column and by a Cloud tag, and appears with the turn's first output. The Running column advances every second while a session is listed, with no storage read.
 

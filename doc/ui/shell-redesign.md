@@ -62,7 +62,7 @@ An inspector or a conversation shows one item. The panel that shows the item cho
 
 **Links inside an inspector** open in that inspector. One that follows a panel goes back to it at that panel's next selection. One pinned to an item leaves the link to another inspector.
 
-**When no inspector shows the item**, Enter on it, or a link from a pinned inspector, opens a floating inspector in the same window. Opening it moves keyboard focus into its body, so the number keys answer a decision without a click. Escape closes it and returns focus to where it was. A link inside it opens in it.
+**When no inspector shows the item**, Enter on it, or a link from a pinned inspector, opens a floating inspector in the same window. Opening it moves keyboard focus into its body, so the number keys answer a decision without a click. Escape closes it and returns focus to where it was. A link inside it opens in it. It is a peek ([peek, then dock](../redesign/visual-language.md)): its dock button keeps it as an inspector slot pinned to the item.
 
 **Acceptance** — Put two collections and two inspectors in a view and pair them. Select in each collection and see only its own inspector change. Remove one collection: its inspector says it now follows any panel. Undo, and the pair is back. Do all of it from the keyboard.
 

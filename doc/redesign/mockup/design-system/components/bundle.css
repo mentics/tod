@@ -263,8 +263,13 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
 .zw-view .z-ic { width: 12px; height: 12px; }
 .z-menu .ck { width: 16px; height: 16px; flex: none; display: inline-flex; }
 .zw-float { position: absolute; z-index: 30; top: 56px; right: 24px; bottom: 48px; width: min(440px, calc(100% - 48px)); display: flex; border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); background: var(--window); }
-.zw-float > .z-btn { position: absolute; top: 6px; right: 8px; }
-.zw-float .zw-slot-head { padding-right: 38px; }
+.zw-float-acts { position: absolute; top: 6px; right: 8px; display: flex; gap: 2px; }
+.zw-float .zw-slot-head { padding-right: 70px; }
+/* a peek from a status-bar count rises from the bar, at its left */
+.zw-float.at-status { top: auto; right: auto; left: 16px; bottom: 30px; height: min(62%, 520px); width: min(620px, calc(100% - 32px)); }
+.zw-status .z-link.docked { font-weight: 600; }
+/* F1: the keys peek hangs under the title bar's Keys button and takes no focus */
+.zw-peek-keys { position: absolute; z-index: 40; top: 48px; right: 16px; width: min(460px, calc(100% - 32px)); max-height: 72%; overflow-y: auto; padding: var(--space-4); background: var(--surface-overlay); backdrop-filter: blur(24px); border: 1px solid var(--border); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); }
 .zs-nav { cursor: pointer; gap: 8px; }
 .zs-nav.off { cursor: default; }
 .zs-nav:not(.on):not(.off):hover { background: var(--hover); }

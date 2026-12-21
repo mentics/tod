@@ -147,7 +147,7 @@
         { k: 'kUndo', l: 'Undo', h: 'In a text field, undoes typing.', t: 'keys', d: '⌘Z' },
         { k: 'kRedo', l: 'Redo', h: 'Puts back what you undid.', t: 'keys', d: '⌘⇧Z' },
         { k: 'kHelp', l: 'Show the keys that work here', h: 'They change with what has focus.', t: 'keys', d: 'F1' },
-        { k: 'kHelpSlot', l: 'Keep keys open in a slot', h: 'Stays open and follows focus.', t: 'keys', d: '⇧F1' }
+        { k: 'kHelpSlot', l: 'Dock the keys in a slot', h: 'Stays open and follows focus.', t: 'keys', d: '⇧F1' }
       ] },
       { title: 'Views and slots', rows: [
         { k: 'kViews', l: 'Switch view', h: 'Also creates, renames and deletes views.', t: 'keys', d: '⌘⌥V' },
@@ -896,7 +896,8 @@
     function bindActive() { ['collection', 'conversation'].forEach(function (k) { if (kindOf(S.active[k]) !== k) { var f = allSlots().filter(function (x) { return x.panel && x.panel.kind === k; })[0]; S.active[k] = f ? f.id : null; } if (S.active[k]) bind(S.active[k]); }); }
     function forget(id) { delete S.pst[id]; delete S.sel[id]; delete S.nav[id]; Object.keys(S.bound).forEach(function (k) { if (S.bound[k] === id) S.bound[k] = null; }); }
     function setFocus(id) {
-      if (!slotOf(id)) return; if (S.focus !== id) { S.chipEdit = null; if (kindOf(S.focus) !== 'keys') S.prev = S.focus; S.pickI = 0; }
+      if (!slotOf(id)) return;
+      if (S.float && id !== 'float') { forget('float'); S.float = null; bindActive(); } /* a peek closes when focus leaves it (visual-language.md: peek, then dock) */ if (S.focus !== id) { S.chipEdit = null; if (kindOf(S.focus) !== 'keys') S.prev = S.focus; S.pickI = 0; }
       S.focus = id; var k = kindOf(id); if (k !== 'empty') S.active[k] = id; bind(id);
     }
     function focusView() { if (!slotOf(S.focus)) S.focus = leaves(S.tree)[0].id; setFocus(S.focus); }
@@ -906,6 +907,32 @@
       var id = kindOf(S.active[kind]) === kind ? S.active[kind] : (leaves(S.tree).filter(function (x) { return x.panel && x.panel.kind === kind; })[0] || {}).id;
       if (!id) { forget('float'); S.float = { id: 'float', panel: { kind: kind }, from: S.focus === 'float' ? S.float.from : S.focus }; id = 'float'; }
       setFocus(id);
+    }
+    /* a status-bar count: a peek over the slots, anchored above the bar (status-bar.md). The same count closes it;
+       a slot that already shows it is focused instead. */
+    function peek(kind, trigger, config) {
+      S.surface = 'view'; if (S.float && S.float.trigger === trigger) { closeFloat(); return; }
+      var shown = leaves(S.tree).filter(function (x) { return x.panel && x.panel.kind === kind && (!config || x.panel.config === config); })[0];
+      if (shown) { setFocus(shown.id); return; }
+      var from = S.focus === 'float' && S.float ? S.float.from : S.focus; forget('float');
+      S.float = { id: 'float', panel: config ? { kind: kind, config: config } : { kind: kind }, from: from, trigger: trigger, at: 'status' }; setFocus('float');
+      if (kind === 'collection') { S.configName = config; S.chips = clone(S.configs[config]); S.chipEdit = null; S.marks = {}; var r = visibleRows().filter(function (x) { return x.kind === 'item'; })[0]; if (r) S.cursor = r.id; }
+      if (kind === 'blockers') blkGo(blkCur(slotOf('float')));
+    }
+    function dockedTrigger(kind, config) { return leaves(S.tree).some(function (x) { return x.panel && x.panel.kind === kind && (!config || x.panel.config === config); }); }
+    /* dock a peek: the same panel, its state kept, into the next empty slot beside the one it came from, else a new one to its right */
+    function dockFloat() {
+      var f = S.float; if (!f) return;
+      var ls = leaves(S.tree), from = slotOf(f.from) ? f.from : ls[0].id, i = ls.map(function (x) { return x.id; }).indexOf(from);
+      var empty = ls.slice(i + 1).concat(ls.slice(0, i)).filter(function (x) { return !x.panel; })[0], id = empty ? empty.id : 'n' + nextSlot++, panel = clone(f.panel);
+      if (panel.kind === 'inspector' && !panel.follow) panel.follow = { item: shownIn(f) }; /* a floating inspector docks pinned to its item */
+      if (panel.kind === 'collection' && S.bound.collection === 'float' && S.configName) panel.config = S.configName;
+      if (empty) forget(id);
+      ['pst', 'sel', 'nav'].forEach(function (m) { if (S[m].float !== undefined) { S[m][id] = S[m].float; delete S[m].float; } });
+      Object.keys(S.bound).forEach(function (k) { if (S.bound[k] === 'float') S.bound[k] = id; });
+      Object.keys(S.active).forEach(function (k) { if (S.active[k] === 'float') S.active[k] = id; });
+      S.tree = empty ? mapSlot(S.tree, id, function () { return { id: id, panel: panel }; }) : mapSlot(S.tree, from, function (n) { return { axis: 'h', ratio: 0.5, a: n, b: { id: id, panel: panel } }; });
+      S.float = null; hint = 'Docked ' + (panel.config || KIND[panel.kind][1]) + ' in a slot'; S.focus = id; setFocus(id);
     }
     function closeFloat() { var f = S.float; if (!f) return; forget('float'); S.float = null; bindActive(); setFocus(slotOf(f.from) ? f.from : leaves(S.tree)[0].id); }
     function iid() { var s = slotOf(S.focus); return s && s.panel && s.panel.kind === 'inspector' ? shownIn(s) : S.inspect; }
@@ -2281,7 +2308,7 @@
       var many = leaves(S.tree).length > 1, fs = kindOf(S.focus) === 'keys' && slotOf(S.prev) ? S.prev : S.focus, K = kindOf(fs);
       var slotKeys = [many ? ['⌘⌥ arrows', 'Focus the slot that way'] : null, many ? ['⌘⌥⇧ arrows', 'Push this slot’s edge that way'] : null, ['⌘P', 'Choose this slot’s panel'], FOLLOWS[K] ? ['⌘⌥P', 'Choose what it follows'] : null, ['⌘⌥L', 'Layout menu: split, span, resize, remove']];
       var un = nextUndo(), re = nextRedo();
-      var anywhere = [['⌘K', 'Search tod'], un >= 0 ? ['⌘Z', 'Undo: ' + S.hist[un].label] : null, re >= 0 ? ['⌘⇧Z', 'Redo: ' + S.hist[re].label] : null, ['⌘⌥V', 'Switch, create, rename views'], S.surface === 'settings' ? ['⌘⌥ arrows', 'Focus the column to the left or right'] : null, ['⌘,', S.surface === 'settings' ? 'Close settings' : 'Settings'], ['F1', 'Show keys here'], ['⇧F1', hasKeys() ? 'Close the Keys slot' : 'Keep keys open in a slot']];
+      var anywhere = [['⌘K', 'Search tod'], un >= 0 ? ['⌘Z', 'Undo: ' + S.hist[un].label] : null, re >= 0 ? ['⌘⇧Z', 'Redo: ' + S.hist[re].label] : null, ['⌘⌥V', 'Switch, create, rename views'], S.surface === 'settings' ? ['⌘⌥ arrows', 'Focus the column to the left or right'] : null, ['⌘,', S.surface === 'settings' ? 'Close settings' : 'Settings'], ['F1', 'Show keys here'], ['⇧F1', hasKeys() ? 'Close the Keys slot' : 'Dock the keys in a slot']];
       if (S.palette) {
         var pal = S.palette.page === 'actions', pg = PAGES[S.palette.page];
         if (pg) { sec(pg.title, [['type', pg.ph], S.palette.page === 'renameview' ? null : ['↑ ↓', 'Move'], ['↵', S.palette.page === 'renameview' ? 'Rename' : 'Choose'], ['Esc', 'Close, focus returns']]); return { title: pg.title, groups: g }; }
@@ -2332,7 +2359,7 @@
     }
     function renderHelp() {
       var c = keyContext();
-      return '<div class="zw-backdrop" data-act="helpclose"></div><div class="zw-dialog zk"><div class="zk-head"><span class="t">Keys</span><span class="z-ter">' + esc(c.title) + '</span><span class="sp"></span>' + Button({ icon: 'dock', label: 'Keep in a slot', variant: 'ghost', size: 'sm', act: 'helpdock', kbd: '⇧F1' }) + Button({ icon: 'x', variant: 'ghost', size: 'sm icon', act: 'helpclose', title: 'Close (Esc)' }) + '</div>' + keyRows(c) + '</div>';
+      return '<div class="zw-peek-keys zk"><div class="zk-head"><span class="t">Keys</span><span class="z-ter">' + esc(c.title) + '</span><span class="sp"></span>' + Button({ icon: 'dock', variant: 'ghost', size: 'sm icon', act: 'helpdock', title: 'Dock in a slot (⇧F1)' }) + Button({ icon: 'x', variant: 'ghost', size: 'sm icon', act: 'helpclose', title: 'Close (F1 or Esc)' }) + '</div>' + keyRows(c) + '</div>';
     }
     function renderKeysSlot(s) {
       var c = keyContext();
@@ -2357,16 +2384,21 @@
       if (m.kind === 'opts') inner = setOpts(m.path).map(function (o, i) { var v = Array.isArray(o) ? o[0] : o; return '<div class="it' + (i === m.i ? ' cur' : '') + '" data-act="spick" data-arg="' + esc(m.path + '|' + v) + '"><span class="ck">' + (v === setOptNow(m.path) ? icon('check') : '') + '</span><span>' + esc(Array.isArray(o) ? o[1] : o) + '</span></div>'; }).join('');
       return '<div class="z-menu' + (m.kind === 'opts' ? ' opts' : '') + '" style="left:' + m.x + 'px;top:' + m.y + 'px">' + inner + '</div>';
     }
+    /* a status-bar count: a link that peeks what it counted; bold while a slot shows it */
+    function statusCount(kind, config, what, label, style) {
+      var docked = dockedTrigger(kind, config), arg = kind + (config ? '|' + config : '');
+      return '<span class="z-link' + (docked ? ' docked' : '') + '" data-act="peek" data-arg="' + esc(arg) + '" title="' + (docked ? 'Go to ' : 'Peek at ') + esc(what) + '"' + (style ? ' style="' + style + '"' : '') + '>' + esc(label) + '</span>';
+    }
     function render() {
       fixFollows(); track();
       var ae = document.activeElement, keep = ae && (ae.id === 'zw-chat-in' || ae.id === 'zw-chip-in' || ae.id === 'zw-pal' || ae.id === 'zw-set-q' || ae.id === 'zw-blk-in' || /^zw-(st|int)-/.test(ae.id)) ? { id: ae.id, s: ae.selectionStart, e: ae.selectionEnd, v: ae.value } : null, oldPage = el.querySelector('.zs-page'), top = oldPage && S.setTop !== 0 ? oldPage.scrollTop : 0, oldNav = el.querySelector('.zs-navs'), navTop = oldNav ? oldNav.scrollTop : 0; S.setTop = null;
       var SC = '.zw-slot-body, .zc-log, .zb-main', skey = function (n) { var q = n.closest('[data-slot]'); return (q ? q.getAttribute('data-slot') : '') + '|' + n.className + '|' + (n.getAttribute('data-sk') || ''); }, tops = {}, still = quiet; quiet = false; el.querySelectorAll(SC).forEach(function (n) { if (n.scrollTop) tops[skey(n)] = n.scrollTop; });
       var body = '<div class="zw-body">' + (S.surface === 'settings' ? renderSettings() : renderNode(S.tree, '')) + '</div>' +
-        (S.float && S.surface === 'view' ? '<div class="zw-float">' + renderSlot(S.float) + Button({ icon: 'x', variant: 'ghost', size: 'sm icon', act: 'floatclose', title: 'Close (Esc)' }) + '</div>' : '');
+        (S.float && S.surface === 'view' ? '<div class="zw-float' + (S.float.at ? ' at-' + S.float.at : '') + '">' + renderSlot(S.float) + '<span class="zw-float-acts">' + Button({ icon: 'dock', variant: 'ghost', size: 'sm icon', act: 'floatdock', title: 'Dock in a slot' }) + Button({ icon: 'x', variant: 'ghost', size: 'sm icon', act: 'floatclose', title: 'Close (Esc)' }) + '</span></div>' : '');
       bindActive();
       var need = S.items.filter(function (i) { return i.decision && !i.decision.answer; }).length;
       el.innerHTML = renderBar() + body +
-        '<div class="zw-status"><span class="z-link" data-act="op-goto" data-arg="blockers" title="Open Resolve blockers" style="color:var(--status-input)">' + (need === 1 ? '1 task needs you' : need + ' tasks need you') + '</span><span class="z-link" data-act="op-goto" data-arg="shepherd" title="Open the shepherd">' + (S.shep.run === 'on' ? heldIds().length + ' being shepherded' : S.shep.run === 'paused' ? 'Shepherd paused' : 'Shepherd off') + '</span><span class="z-link" data-act="cmdrun" data-arg="Agents working" title="Items agents are working on">' + S.items.filter(function (i) { return i.status === 'Working'; }).length + ' agents working</span><span style="flex:1"></span><span>Mock data · ZGX look (Zeron)</span></div>' +
+        '<div class="zw-status">' + statusCount('blockers', '', 'Resolve blockers', (need === 1 ? '1 task needs you' : need + ' tasks need you'), 'color:var(--status-input)') + statusCount('shepherd', '', 'the shepherd', (S.shep.run === 'on' ? heldIds().length + ' being shepherded' : S.shep.run === 'paused' ? 'Shepherd paused' : 'Shepherd off')) + statusCount('collection', 'Agents working', 'the agents working', S.items.filter(function (i) { return i.status === 'Working'; }).length + ' agents working') + '<span style="flex:1"></span><span>Mock data · ZGX look (Zeron)</span></div>' +
         (S.palette ? renderPalette() : '') + (S.help ? renderHelp() : '') + (S.conflict ? renderConflict() : '') + renderMenu() +
         '<div class="zw-toasts">' + S.toasts.map(function (t) { return '<div class="zw-toast">' + esc(t.t) + '</div>'; }).join('') + '</div>';
       if (S.palette) { var pi = el.querySelector('#zw-pal'); pi.focus(); pi.setSelectionRange(pi.value.length, pi.value.length); }
@@ -2463,6 +2495,8 @@
         case 'setpanel': var pc = panelChoices()[+arg]; setPanel(pc.kind, pc.config); break;
         case 'slotremove': removeSlot(arg); break;
         case 'floatclose': closeFloat(); break;
+        case 'floatdock': dockFloat(); break;
+        case 'peek': var pk = arg.split('|'); peek(pk[0], arg, pk[1]); break;
         case 'follow': render(); followMenu(arg); return;
         case 'palette': openPalette(); return;
         case 'krec': case 'ktake': case 'kcancel': settingsAct(a, arg); break;
@@ -2471,7 +2505,7 @@
         case 'impl': case 'impltake': case 'implcur': var isl = t.closest('[data-slot]'); implAct(a, arg, isl && isl.getAttribute('data-slot')); break;
         case 'cflchoose': cflChoose(+arg); return;
         case 'cflcancel': S.conflict = null; el.focus(); toast('Nothing changed'); return;
-        case 'help': S.help = true; break;
+        case 'help': S.help = !S.help; break;
         case 'helpclose': S.help = false; break;
         case 'helpdock': case 'helpundock': toggleKeys(); break;
         case 'helpfloat': toggleKeys(); S.help = true; break;
@@ -2534,6 +2568,7 @@
       if (e.target.closest && e.target.closest('[data-lcedit]')) return;
       var was = S.menu && S.menu.kind; if (S.menu && !e.target.closest('.z-menu')) S.menu = null;
       var t = e.target.closest('[data-act]'), sl = e.target.closest('[data-slot]');
+      if (S.help && !e.target.closest('.zw-peek-keys') && !(t && /^help/.test(t.getAttribute('data-act')))) S.help = false;
       if (sl && S.surface === 'view') setFocus(sl.getAttribute('data-slot'));
       if (t && ((was === 'views' && t.getAttribute('data-act') === 'viewmenu') || (was === 'layout' && t.getAttribute('data-act') === 'layoutmenu'))) { render(); return; }
       if (!t) { render(); return; }
@@ -2610,7 +2645,7 @@
         else if (/^[1-9]$/.test(k) && +k <= cn) cflChoose(+k - 1);
         return;
       }
-      if (S.help) { if (k === 'Escape' || k === '?') { S.help = false; render(); el.focus(); } return; }
+      if (S.help && (k === 'Escape' || k === '?')) { S.help = false; render(); el.focus(); return; }
       if (S.menu) {
         if (k === 'Escape') { S.menu = null; render(); el.focus(); }
         else if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); var n = el.querySelectorAll('.z-menu .it').length; S.menu.i = (S.menu.i + (k === 'ArrowDown' ? 1 : n - 1)) % n; render(); }

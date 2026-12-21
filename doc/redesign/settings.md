@@ -164,7 +164,7 @@ Shortcuts that work anywhere in the window. Keys inside a panel, such as arrows,
 | Undo | In a text field, undoes typing. | A key combination; ⌘Z | Shortcut field |
 | Redo | Puts back what you undid. | A key combination; ⌘⇧Z | Shortcut field |
 | Show the keys that work here | They change with what has focus. | A key combination; F1 | Shortcut field |
-| Keep keys open in a slot | Stays open and follows focus. | A key combination; ⇧F1 | Shortcut field |
+| Dock the keys in a slot | Stays open and follows focus. | A key combination; ⇧F1 | Shortcut field |
 | **Views and slots** |  | | |
 | Switch view | Also creates, renames and deletes views. | A key combination; ⌘⌥V | Shortcut field |
 | What a panel follows | For an inspector or a conversation. | A key combination; ⌘⌥P | Shortcut field |
