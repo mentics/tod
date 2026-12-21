@@ -9,6 +9,7 @@
 pub mod command_keys;
 pub mod golden_refresh;
 mod blaxel_check;
+mod cloud_vms;
 mod cloudflare;
 mod chips;
 mod databases;
@@ -377,6 +378,22 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
                 .into()
         }),
     );
+
+    if let Some(access) = access.clone() {
+        let open = shell.clone();
+        let vms = cloud_vms::CloudVms::new(cx, access, Rc::new(move |task| open.show_item(task)));
+        page(
+            "Workspaces",
+            "Cloud VMs",
+            "The workspace’s sandboxes: how each is billed, and the task it belongs to. Looking wakes none.",
+            "blaxel sandbox vm virtual machine billing standby orphan golden delete list",
+            vec!["Sandboxes"],
+            Rc::new(move || {
+                vms.reload();
+                section_block("Sandboxes", vec![vms.view()])
+            }),
+        );
+    }
 
     let databases: Model<databases::Databases> = Model::new(cx, root.clone(), access.clone());
     let services: Model<services::Services> = Model::new(cx, root.clone(), access.clone());

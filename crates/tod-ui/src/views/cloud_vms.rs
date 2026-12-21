@@ -17,6 +17,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Disableable, TitleBar, h_flex, v_flex};
 use std::path::PathBuf;
 use tod_core::cloud_sync::provisioning::{ORPHAN_MIN_AGE, OrphanSandbox, age_text};
+use tod_core::cloud_vms::{EMPTY, created_text, labels_text, orphan_question, orphans_line, status_line};
 use tod_sandbox::vms::{Billing, Vm};
 
 const CONTEXT: &str = "CloudVms";
@@ -33,8 +34,8 @@ pub struct CloudVmsView {
     vms: Vec<Vm>,
     loading: bool,
     error: Option<String>,
-    /// Clock time (UTC) of the last successful refresh.
-    refreshed: Option<String>,
+    /// When the last successful refresh was, in seconds since the epoch.
+    refreshed: Option<u64>,
     window_control: CloudVmsWindowControl,
     /// Orphan sandboxes (see `cloud_sync::provisioning`), `None` until asked.
     /// Never looked up or deleted on its own: a person asks, then confirms.
@@ -44,22 +45,6 @@ pub struct CloudVmsView {
     /// The orphan whose Delete was clicked, awaiting its confirmation.
     confirming_delete: Option<String>,
     deleting: Option<String>,
-}
-
-/// `2026-10-28T14:03:11Z` as `2026-10-28 14:03 UTC`; anything else as it is.
-fn created_text(raw: Option<&str>) -> String {
-    match raw {
-        Some(s) if s.len() >= 16 && s.as_bytes()[10] == b'T' => format!("{} {} UTC", &s[..10], &s[11..16]),
-        Some(s) => s.to_string(),
-        None => "unknown".to_string(),
-    }
-}
-
-fn labels_text(vm: &Vm) -> String {
-    if vm.labels.is_empty() {
-        return "none".to_string();
-    }
-    vm.labels.iter().map(|(k, v)| if v.is_empty() { k.clone() } else { format!("{k}={v}") }).collect::<Vec<_>>().join(", ")
 }
 
 impl CloudVmsView {
@@ -104,8 +89,7 @@ impl CloudVmsView {
                             .duration_since(std::time::UNIX_EPOCH)
                             .map(|d| d.as_secs())
                             .unwrap_or(0);
-                        this.refreshed =
-                            Some(format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60));
+                        this.refreshed = Some(secs);
                     }
                     Err(err) => this.error = Some(err),
                 }
@@ -176,7 +160,7 @@ impl CloudVmsView {
         let summary = match (&self.orphans, self.orphans_loading) {
             (_, true) => "Looking…".to_string(),
             (None, _) => "Not looked up. Never deleted automatically.".to_string(),
-            (Some(list), _) => format!("{} found (node-* sandboxes no node names, over 6 hours old)", list.len()),
+            (Some(list), _) => orphans_line(list.len()),
         };
         let rows: Vec<AnyElement> = self
             .orphans
@@ -194,10 +178,7 @@ impl CloudVmsView {
                     h_flex()
                         .gap(style::space::RELATED)
                         .items_center()
-                        .child(style::text_dense(div()).text_color(gpui::red()).child(format!(
-                            "Delete {} at Blaxel? This cannot be undone.",
-                            o.name
-                        )))
+                        .child(style::text_dense(div()).text_color(gpui::red()).child(orphan_question(&o.name)))
                         .child(
                             Button::new(("orphan-confirm", i))
                                 .label("Delete it")
@@ -297,7 +278,7 @@ impl CloudVmsView {
                 style::text_dense_muted(div())
                     .flex_1()
                     .min_w_0()
-                    .child(cell("vm-labels", labels_text(vm), window, cx)),
+                    .child(cell("vm-labels", labels_text(&vm.labels), window, cx)),
             )
             .into_any_element()
     }
@@ -329,11 +310,8 @@ impl Render for CloudVmsView {
         let others: Vec<(usize, &Vm)> = vms.iter().enumerate().filter(|(_, v)| !v.golden).collect();
         let status = if self.loading {
             "Refreshing…".to_string()
-        } else if let Some(at) = &self.refreshed {
-            format!(
-                "{} managed · refreshed {at} UTC · billing lags a few minutes",
-                vms.len()
-            )
+        } else if let Some(at) = self.refreshed {
+            status_line(vms.len(), at)
         } else {
             String::new()
         };
@@ -403,23 +381,12 @@ impl Render for CloudVmsView {
                         el.child(
                             style::text_dense_muted(div())
                                 .p(style::space::INSET)
-                                .child("No tod-managed sandboxes."),
+                                .child(EMPTY),
                         )
                     })
                     .children(golden_section)
                     .children(others_section)
                     .child(orphans_section),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn created_is_shortened() {
-        assert_eq!(created_text(Some("2026-10-28T14:03:11Z")), "2026-10-28 14:03 UTC");
-        assert_eq!(created_text(None), "unknown");
     }
 }
