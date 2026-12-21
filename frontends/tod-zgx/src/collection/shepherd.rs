@@ -392,6 +392,8 @@ pub(super) struct Shepherd {
     folded: Signal<std::collections::BTreeSet<String>>,
     /// The closed group the cursor is on, if it is on one.
     header: Signal<Option<String>>,
+    offset: Signal<f32>,
+    reveal: crate::list::Reveal,
 }
 
 impl Shepherd {
@@ -403,7 +405,36 @@ impl Shepherd {
             cursor: runtime.signal((None, 0)),
             folded: runtime.signal(Default::default()),
             header: runtime.signal(None),
+            offset: runtime.signal(0.),
+            reveal: Default::default(),
         }
+    }
+
+    /// Put the cursor on `id`, select it (the inspector follows) and keep it in view.
+    fn point_at(&self, id: &Arc<str>, index: usize) {
+        self.header.set(None);
+        self.cursor.set((Some(id.clone()), index));
+        self.reveal.ask(id);
+        self.shared.saved.select(self.slot, id);
+    }
+
+    /// A click on a task's row.
+    fn click(&self, id: &Arc<str>) {
+        let index = self.all().iter().position(|task| task.id == *id).unwrap_or(0);
+        self.point_at(id, index);
+    }
+
+    /// A click on a group's heading: close it or open it.
+    fn toggle_group(&self, group: &str) {
+        let closed = self.folded.with(|folded| folded.contains(group));
+        self.folded.update(|folded| {
+            if closed {
+                folded.remove(group);
+            } else {
+                folded.insert(group.to_string());
+            }
+        });
+        self.header.set((!closed).then(|| group.to_string()));
     }
 
     /// The tasks in open groups, in order.
@@ -437,8 +468,7 @@ impl Shepherd {
         self.header.set(None);
         if let Some(at) = self.all().iter().position(|task| task.group == group) {
             let id = self.all()[at].id.clone();
-            self.cursor.set((Some(id.clone()), at));
-            self.shared.saved.select(self.slot, &id);
+            self.point_at(&id, at);
         }
         true
     }
@@ -454,9 +484,7 @@ impl Shepherd {
             all.iter().rposition(|task| rank(&task.group) < here)
         };
         if let Some(to) = to {
-            self.header.set(None);
-            self.cursor.set((Some(all[to].id.clone()), to));
-            self.shared.saved.select(self.slot, &all[to].id);
+            self.point_at(&all[to].id, to);
         }
     }
 
@@ -477,9 +505,8 @@ impl Shepherd {
         }
         let at = self.current().and_then(|c| all.iter().position(|t| t.id == c.id)).unwrap_or(0);
         let to = (at as isize + by).clamp(0, all.len() as isize - 1) as usize;
-        self.cursor.set((Some(all[to].id.clone()), to));
         // The task under the cursor is the selected one (REQ-FOLLOW-01).
-        self.shared.saved.select(self.slot, &all[to].id);
+        self.point_at(&all[to].id, to);
     }
 
     /// F: do this one next, or no longer next.
@@ -508,6 +535,10 @@ impl Shepherd {
         match key {
             Key::ArrowDown => self.step(1),
             Key::ArrowUp => self.step(-1),
+            Key::PageDown => self.step(8),
+            Key::PageUp => self.step(-8),
+            Key::Home => self.step(isize::MIN / 2),
+            Key::End => self.step(isize::MAX / 2),
             Key::ArrowLeft => return self.fold(),
             Key::ArrowRight => return self.unfold(),
             Key::Enter => {
@@ -548,7 +579,7 @@ impl Shepherd {
                     event.stop_propagation();
                 }
             })
-            .child(switch(
+            .child(crate::list::scrolled(self.offset.clone()).w_full().grow().min_h(0.).child(switch(
                 move || {
                     (
                         read.shared.board.get(),
@@ -628,7 +659,7 @@ impl Shepherd {
                             text(error).id(slot.id("shepherd-message")).px(8.).text_size(crate::theme::TEXT_SM).text_color(tok::DANGER),
                         );
                     }
-                    let group_head = |id: String, name: &str, count: usize, closed: bool, chosen: bool| {
+                    let group_head = |id: String, name: &str, count: usize, closed: bool, chosen: bool, on_click: Option<Rc<dyn Fn()>>| {
                         let mut line = row()
                             .id(slot.id(&id))
                             .w_full()
@@ -648,6 +679,9 @@ impl Shepherd {
                         if chosen {
                             line = line.bg(tok::SELECTION_ITEM);
                         }
+                        if let Some(on_click) = on_click {
+                            line = line.hover(|style| style.bg(tok::HOVER)).on_click(move || on_click());
+                        }
                         line
                     };
                     let mut group = String::new();
@@ -661,6 +695,10 @@ impl Shepherd {
                                 count,
                                 folded.contains(&task.group),
                                 header.as_deref() == Some(task.group.as_str()),
+                                Some({
+                                    let (panel, name) = (list.clone(), task.group.clone());
+                                    Rc::new(move || panel.toggle_group(&name)) as Rc<dyn Fn()>
+                                }),
                             ));
                         }
                         if folded.contains(&task.group) {
@@ -675,9 +713,14 @@ impl Shepherd {
                         let status = item.as_ref().map_or("", |item| item.status);
                         let phase = item.as_ref().map(|item| item.phase.to_string()).unwrap_or_default();
                         let on = current.as_ref() == Some(&task.id);
+                        let (clicked, revealed) = (list.clone(), list.clone());
+                        let (click_id, mount_id) = (task.id.clone(), task.id.clone());
                         out = out.child(
                             row()
                                 .id(slot.id(&format!("shepherd-{}", task.id)))
+                                .hover(|style| style.bg(tok::HOVER))
+                                .on_mount(move |node| revealed.reveal.mounted(&mount_id, node))
+                                .on_click(move || clicked.click(&click_id))
                                 .w_full()
                                 .px(8.)
                                 .py(5.)
@@ -709,7 +752,7 @@ impl Shepherd {
                         );
                     }
                     if !board.fixes.is_empty() {
-                        out = out.child(group_head("shepherd-fixes".into(), "Fixes to tod", board.fixes.len(), false, false));
+                        out = out.child(group_head("shepherd-fixes".into(), "Fixes to tod", board.fixes.len(), false, false, None));
                         for fix in &board.fixes {
                             let held = fix.tasks.len();
                             out = out.child(
@@ -738,7 +781,7 @@ impl Shepherd {
                     }
                     out
                 },
-            ))
+            )))
     }
 
     /// The slot's title bar (`Shepherd`): its name, its state, and Pause or
@@ -814,7 +857,7 @@ impl Shepherd {
 /// A task's status as its icon, coloured as in the collection's rows.
 fn status_mark(status: &'static str) -> View {
     match super::model::status_glyph(status) {
-        Some((glyph, color)) => crate::icons::icon(glyph, 14.)
+        Some((glyph, color)) => crate::list::tip(crate::icons::icon(glyph, 14.), status)
             .accessible_label(status)
             .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme())))),
         None => div().w(14.).h(14.),

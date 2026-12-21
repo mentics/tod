@@ -152,7 +152,7 @@ impl Panel {
                     .child(text_signal(move || status.get()).text_color(MUTED)),
             )
             .child(
-                scroll(self.offset.clone())
+                crate::list::scrolled(self.offset.clone())
                     .grow()
                     .w_full()
                     .min_h(0.)

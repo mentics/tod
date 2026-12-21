@@ -2063,6 +2063,7 @@ fn config_view(collection: Collection) -> View {
                             .text_color(zgx::theme::tok::TEXT_SECONDARY)
                             .child(crate::icons::icon(if active { "close" } else { "plus" }, 14.))
                             .accessible_label(if active { "Cancel config edit" } else { "Add criterion" })
+                            .tooltip(zgx::compose::Tooltip::from(if active { "Cancel the edit  Esc" } else { "Add a criterion" }))
                             .focusable(!active)
                             .focus_on_press(false)
                             .on_click(move || {
@@ -2595,13 +2596,13 @@ fn icon_area(item: Option<&model::Item>) -> View {
     let Some(item) = item else { return div().w(ICON_AREA_WIDTH).shrink_0() };
     let mut area = row().w(ICON_AREA_WIDTH).shrink_0().gap(4.).items_center();
     area = area.child(
-        crate::icons::icon(model::kind_glyph(item.kind), 14.)
+        crate::list::tip(crate::icons::icon(model::kind_glyph(item.kind), 14.), item.kind)
             .accessible_label(item.kind)
             .text_color(zgx::theme::tok::TEXT_TERTIARY),
     );
     if let Some((glyph, color)) = model::status_glyph(item.status) {
         area = area.child(
-            crate::icons::icon(glyph, 14.)
+            crate::list::tip(crate::icons::icon(glyph, 14.), item.status)
                 .accessible_label(item.status)
                 .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme())))),
         );
@@ -2651,6 +2652,7 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
             .focusable(false)
             .focus_on_press(false)
             .accessible_label(format!("Toggle {name}"))
+            .tooltip(zgx::compose::Tooltip::from("Expand or collapse  ← →"))
             .bg(rgba(0))
             .items_center()
             .justify_center()
@@ -3039,6 +3041,7 @@ fn rows_pane(collection: Collection, editable: bool) -> View {
             },
         )
         .id(slot.id("collection-pane"))
+        .scrollbar_style(crate::list::scrollbar_style())
         .w_full()
         .h_full()
         .focusable(true)
@@ -3548,7 +3551,7 @@ fn inspect_item(
                 .text_color(tok::TEXT_TERTIARY)
                 .mb(6.),
         )
-        .child(scroll(detail_scroll.clone()).w_full().grow().min_h(0.).child(body))
+        .child(crate::list::scrolled(detail_scroll.clone()).w_full().grow().min_h(0.).child(body))
 }
 
 /// A change to the saved collections.
@@ -4898,12 +4901,12 @@ impl Panels {
                     .gap(6.)
                     .items_center()
                     .child(
-                        crate::icons::icon(model::kind_glyph(item.kind), 14.)
+                        crate::list::tip(crate::icons::icon(model::kind_glyph(item.kind), 14.), item.kind)
                             .accessible_label(item.kind)
                             .text_color(zgx::theme::tok::TEXT_TERTIARY),
                     )
                     .children(model::status_glyph(item.status).map(|(glyph, color)| {
-                        crate::icons::icon(glyph, 14.)
+                        crate::list::tip(crate::icons::icon(glyph, 14.), item.status)
                             .accessible_label(item.status)
                             .reactive_style(move || Styles::new().text_color(rgba(color(crate::theme::theme()))))
                     }))

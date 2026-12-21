@@ -390,7 +390,7 @@ impl Editor {
                             .border(1.)
                             .border_color(LINE)
                             .child(
-                                scroll(self.details_offset.clone())
+                                crate::list::scrolled(self.details_offset.clone())
                                     .w_full()
                                     .grow()
                                     .min_h(0.)
@@ -1878,7 +1878,7 @@ fn picker<T: Clone + PartialEq + 'static>(
                     .bg(BACKGROUND)
                     .child(heading(label))
                     .child(
-                        scroll(offset)
+                        crate::list::scrolled(offset)
                             .h(235.)
                             .child(row().gap(6.).flex_wrap().children(options.into_iter().map(
                                 |(label, value)| {

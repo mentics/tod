@@ -534,7 +534,7 @@ impl Shell {
         }
         component(move |cx| {
             let offset = cx.state(0f32);
-            scroll(offset).id("settings-results").w_full().grow().min_h(0.).child(results).into()
+            crate::list::scrolled(offset).id("settings-results").w_full().grow().min_h(0.).child(results).into()
         })
     }
 
@@ -597,7 +597,7 @@ impl Shell {
                         let offset = cx.state(0f32);
                         // What the page builds now (its sections) belongs to it.
                         SHOWN.set(name);
-                        scroll(offset)
+                        crate::list::scrolled(offset)
                             .id(format!("settings-page-{}", name.to_lowercase().replace(' ', "-")))
                             .w_full()
                             .grow()
@@ -698,7 +698,7 @@ fn settings_frame(shell: &Shell, title: &str, focus_edge: bool) -> Frame {
                         Styles::new().bg(rgba(t.secondary)).text_color(rgba(t.text_secondary))
                     }
                 })
-                .child(icon("settings", 16.)),
+                .child(crate::list::tip(icon("settings", 16.), "Settings")),
         );
     if !title.is_empty() {
         title_row = title_row.child(text(title.to_string()).text_size(theme::TEXT_MD).font_weight(500).grow());
@@ -834,6 +834,7 @@ fn ghost_icon(shell: &Shell, name: &'static str, label: &str) -> View {
         .items_center()
         .justify_center()
         .accessible_label(label)
+        .tooltip(zgx::compose::Tooltip::from(label.to_string()).delay(shell.hover_delay()))
         .bg(rgba(0))
         .reactive_style(move || Styles::new().text_color(rgba(shell.tk().text_secondary)))
         .hover(|style| style.bg(rgba(theme::theme().hover)))
