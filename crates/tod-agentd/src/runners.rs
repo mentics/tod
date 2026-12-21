@@ -832,7 +832,7 @@ impl Runners {
         let store = &self.inner.store;
         let root = store.paths().root().to_path_buf();
         // "Test sending" asks from Settings, answered whatever the kinds are set to.
-        if let Err(error) = tod_core::notifications::serve_test_requests(store, &tod_core::notifications::System, now_ms()) {
+        if let Err(error) = tod_core::notifications::serve_test_requests(store, &tod_core::notifications::System::new(&root), now_ms()) {
             tracing::error!("{error:#}");
         }
         match tod_core::notifications::pass(store, &root, now_ms(), &self.inner.notifications) {

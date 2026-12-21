@@ -36,6 +36,38 @@ fn bundle_of(exe: &Path) -> Option<PathBuf> {
         .then(|| bundle.to_path_buf())
 }
 
+/// Take the links clicked in tod's notifications
+/// (`tod_core::notifications::link_socket`) into `links`, so they reach this
+/// window however it was started. The newest window takes the socket.
+#[cfg(all(feature = "live", unix))]
+pub fn listen(path: &Path, links: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> Result<(), String> {
+    use std::{io::Read, os::unix::net::UnixListener, time::Duration};
+    let failed = |error: std::io::Error| format!("Clicking a notification cannot reach this window: {}: {error}", path.display());
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(failed(error)),
+        _ => {}
+    }
+    let listener = UnixListener::bind(path).map_err(failed)?;
+    std::thread::Builder::new()
+        .name("tod-links".into())
+        .spawn(move || {
+            for stream in listener.incoming() {
+                let read = stream.and_then(|stream| {
+                    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                    let mut url = String::new();
+                    stream.take(4096).read_to_string(&mut url)?;
+                    Ok(url)
+                });
+                match read {
+                    Ok(url) => links.lock().unwrap().push(url.trim().to_string()),
+                    Err(error) => eprintln!("could not read a clicked link: {error}"),
+                }
+            }
+        })
+        .map(|_| ())
+        .map_err(failed)
+}
+
 pub fn status() -> Result<Status, String> {
     platform::status()
 }

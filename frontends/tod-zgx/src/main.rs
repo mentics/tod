@@ -1326,14 +1326,32 @@ impl App {
 
     /// Show what a `tod://` link names. A link only navigates.
     fn open_link(&self, url: &str) {
+        let shell = self.shell.borrow().clone();
         let target = link::Link::parse(url).and_then(|link| match link {
             link::Link::Node(key) => self
                 .workspace
                 .with(|workspace| workspace.resolve_link(&key))
-                .ok_or_else(|| format!("No item matches {url}.")),
+                .ok_or_else(|| format!("No item matches {url}."))
+                .map(Some),
+            link::Link::Notices => Ok(None),
         });
         match target {
-            Ok(id) => self.open_item(id),
+            // A task shows as a clicked notice does, whatever collection is open.
+            Ok(Some(id)) => {
+                let task = self.workspace.with(|workspace| workspace.record(&id).is_some_and(|record| record.item.kind == tod_palette::Kind::Task));
+                match shell.filter(|_| task) {
+                    Some(shell) => {
+                        shell.close_menu();
+                        shell.show_task(id);
+                    }
+                    None => self.open_item(id),
+                }
+            }
+            Ok(None) => {
+                if let Some(shell) = shell {
+                    shell.open_menu(shell::view::Menu::Notices);
+                }
+            }
             Err(error) => {
                 let mut workspace = self.workspace.get();
                 workspace.message = error;
@@ -2610,6 +2628,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let app = app.clone();
                 let links = window_links.clone();
                 let window = cx.window.clone();
+                #[cfg(all(feature = "live", unix))]
+                if let Some(backend) = app.backend.as_ref().filter(|_| !read_only)
+                    && let Err(error) = link_handler::listen(&tod_core::notifications::link_socket(backend.root()), links.clone())
+                {
+                    app.error.set(error);
+                }
                 cx.tasks.spawn(async move {
                     loop {
                         let waiting = std::mem::take(&mut *links.lock().unwrap());

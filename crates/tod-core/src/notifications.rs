@@ -50,7 +50,7 @@
 
 use tod_store::outline::DisplayTitle as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
@@ -85,7 +85,7 @@ pub struct Event {
 pub struct Notification {
     pub title: String,
     pub body: String,
-    /// `tod://node/<id>` when the platform can open it on a click.
+    /// The `tod://` link a click opens, when the platform can.
     pub link: Option<String>,
     pub sound: bool,
     /// Names it in Notification Center, so it can be removed when settled.
@@ -105,9 +105,36 @@ pub trait FrontApp {
     fn tod_in_front(&self) -> Result<bool>;
 }
 
-/// The operating system's own notification. On macOS a click opens the task
-/// when `terminal-notifier` is installed (Homebrew); `osascript` otherwise.
-pub struct System;
+/// The list of notices in the app.
+pub const NOTICES_LINK: &str = "tod://notifications";
+
+/// Where the running app listens for the links clicked in notifications.
+pub fn link_socket(root: &Path) -> PathBuf {
+    root.join("link.sock")
+}
+
+/// What `terminal-notifier` runs on a click: hand the link to the running
+/// window, which brings itself to the front. With no window listening, the
+/// system opens the link (the registered app is started).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn click_command(socket: &Path, link: &str) -> String {
+    let quoted = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+    let link = quoted(link);
+    format!("printf %s {link} | /usr/bin/nc -U -w 2 {} || /usr/bin/open {link}", quoted(&socket.to_string_lossy()))
+}
+
+/// The operating system's own notification. On macOS a click shows what it is
+/// about when `terminal-notifier` is installed (Homebrew); `osascript`
+/// otherwise.
+pub struct System {
+    link_socket: PathBuf,
+}
+
+impl System {
+    pub fn new(root: &Path) -> Self {
+        Self { link_socket: link_socket(root) }
+    }
+}
 
 /// `terminal-notifier` on the `PATH`, else where Homebrew puts it (the daemon
 /// may run with a short `PATH`).
@@ -137,7 +164,7 @@ impl Deliver for System {
             let mut cmd = std::process::Command::new(&notifier);
             cmd.arg("-title").arg(plain(&n.title)).arg("-message").arg(plain(&n.body)).arg("-group").arg(&n.group);
             if let Some(link) = &n.link {
-                cmd.arg("-open").arg(link);
+                cmd.arg("-execute").arg(click_command(&self.link_socket, link));
             }
             if n.sound {
                 cmd.arg("-sound").arg("default");
@@ -366,13 +393,17 @@ pub fn detect(facts: &Facts<'_>) -> Vec<Event> {
     out
 }
 
+fn node_link(node: Uuid) -> String {
+    format!("tod://node/{node}")
+}
+
 /// The notification for one event, or a summary of several.
 pub fn compose(events: &[&Event], sound: bool) -> Notification {
     match events {
         [one] => Notification {
             title: one.subject.clone(),
             body: one.wanted.clone(),
-            link: one.node.map(|n| format!("tod://node/{n}")),
+            link: Some(one.node.map_or_else(|| NOTICES_LINK.into(), node_link)),
             sound,
             group: format!("tod:event:{}", one.key),
         },
@@ -381,10 +412,12 @@ pub fn compose(events: &[&Event], sound: bool) -> Notification {
             if many.len() > 4 {
                 lines.push(format!("and {} more", many.len() - 4));
             }
+            // All about one task opens that task; else the list of notices.
+            let node = many.first().and_then(|e| e.node).filter(|n| many.iter().all(|e| e.node == Some(*n)));
             Notification {
                 title: format!("tod: {} things need a look", many.len()),
                 body: lines.join("\n"),
-                link: None,
+                link: Some(node.map_or_else(|| NOTICES_LINK.into(), node_link)),
                 sound,
                 group: format!("tod:summary:{}", many.first().map(|e| e.key.as_str()).unwrap_or("")),
             }
@@ -648,7 +681,7 @@ pub fn pass(fleet: &FleetStore, root: &Path, now: i64, state: &State) -> Result<
         &prefs,
         now,
         hour,
-        &System,
+        &System::new(root),
         &SystemFront,
         state,
     )
@@ -660,7 +693,7 @@ pub fn send_test(deliver: &dyn Deliver) -> Result<()> {
         .deliver(&Notification {
             title: "tod test notification".into(),
             body: "This is a test from tod. Nothing needs you.".into(),
-            link: None,
+            link: Some(NOTICES_LINK.into()),
             sound: false,
             group: "tod:test".into(),
         })
@@ -1271,6 +1304,20 @@ mod tests {
         // Answered: the next pass sends nothing.
         assert_eq!(serve_test_requests(&fleet, &spy, 4).unwrap(), 0);
         assert_eq!(spy.sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_click_opens_the_task_or_the_list_and_survives_quoting() {
+        let node = Uuid::new_v4();
+        let event = |key: &str, node: Option<Uuid>| Event { kind: "decision", key: key.into(), node, subject: "s".into(), wanted: "w".into(), matter: String::new() };
+        let (a, b, c) = (event("a", Some(node)), event("b", Some(node)), event("c", None));
+        assert_eq!(compose(&[&a, &b], false).link, Some(format!("tod://node/{node}")));
+        assert_eq!(compose(&[&a, &c], false).link.as_deref(), Some(NOTICES_LINK));
+        assert_eq!(compose(&[&c], false).link.as_deref(), Some(NOTICES_LINK));
+        assert_eq!(
+            click_command(Path::new("/a b/it's/link.sock"), NOTICES_LINK),
+            r"printf %s 'tod://notifications' | /usr/bin/nc -U -w 2 '/a b/it'\''s/link.sock' || /usr/bin/open 'tod://notifications'"
+        );
     }
 
     #[test]
