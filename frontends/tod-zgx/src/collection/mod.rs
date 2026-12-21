@@ -3932,6 +3932,7 @@ impl Panels {
                 status: "grouped".into(),
                 applied_ref: String::new(),
                 tasks: vec![task.clone()],
+                lessons: vec!["l1".into()],
             }],
             ..shepherd::Board::default()
         };
@@ -3955,7 +3956,7 @@ impl Panels {
         assert_eq!(status(self), Some("Running"), "P turns it on");
         press(ui, ch("p"));
         assert_eq!(status(self), Some("Paused"), "P pauses it");
-        press(ui, Key::ArrowDown);
+        press(ui, Key::Home);
         let selected = self.saved.selections.with(|s| s.selected(slot).map(str::to_string));
         assert_eq!(selected.as_deref(), Some(task.as_ref()), "the cursor's task is selected");
         press(ui, ch("f"));
@@ -3966,7 +3967,21 @@ impl Panels {
         assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::UP_NEXT, "L gives it back");
         assert_eq!(crate::smoke_support::doubles().shepherd_log.borrow().len(), 5, "{:?}", crate::smoke_support::doubles().shepherd_log.borrow());
         assert!(view.find(&id("shepherd-totals")).is_some(), "the run's totals are shown");
-        assert!(view.find(&id("shepherd-fixes")).is_some(), "the causes in tod are listed");
+        assert!(view.find(&id("shepherd-fixes")).is_some(), "the problems in tod are listed");
+        press(ui, Key::End);
+        assert!(view.find(&id("shepherd-fixed")).is_some(), "the cursor's problem offers to be marked fixed");
+        let fixed = |p: &Self| p.shepherd.board_now().map(|b| b.fixes[0].status.clone());
+        press(ui, ch("m"));
+        assert_eq!(fixed(self).as_deref(), Some("applied"), "M marks it fixed");
+        assert!(view.find(&id("shepherd-fixed")).is_none(), "a fixed problem offers no more");
+        ui.dispatch(InputEvent::KeyDown {
+            key: ch("z"),
+            modifiers: Modifiers { meta: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..Default::default() },
+            repeat: false,
+        });
+        ui.prepare_frame();
+        assert_eq!(fixed(self).as_deref(), Some("new"), "⌘Z takes it back");
+        press(ui, Key::Home);
         // ⌘Z undoes the give-back, then the leave.
         let primary = Modifiers {
             meta: cfg!(target_os = "macos"),
@@ -3980,7 +3995,7 @@ impl Panels {
         }
         if self.recorder.borrow().is_some() {
             let log = crate::smoke_support::doubles().shepherd_log.borrow().clone();
-            assert_eq!(&log[5..], ["Leave(\"{task}\")".replace("{task}", &task), "GiveBack(\"{task}\")".replace("{task}", &task)], "{log:?}");
+            assert_eq!(&log[log.len() - 2..], ["Leave(\"{task}\")".replace("{task}", &task), "GiveBack(\"{task}\")".replace("{task}", &task)], "{log:?}");
             assert_eq!(self.shepherd.board_now().unwrap().tasks[0].group, shepherd::UP_NEXT, "undone twice");
         }
         self.shepherd.act(shepherd::Act::Triage(false));

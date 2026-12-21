@@ -602,6 +602,8 @@ pub enum Op {
     /// The user takes a declined lesson back: `grouped` again if a process
     /// review run had taken it in, else `new`.
     Reopen { id: Uuid },
+    /// The user takes back having marked lessons applied (undo).
+    Unapply { ids: Vec<Uuid> },
     /// A lesson was acted on: by the commit or node `applied_ref`. By a
     /// process-review session (only for the lessons its run took in) or the user.
     Apply { ids: Vec<Uuid>, applied_ref: String },
@@ -737,6 +739,20 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                 bail!("only the user reopens a lesson");
             }
             Ok(serde_json::json!({ "id": id, "status": reopen(conn, *id)? }))
+        }
+        Op::Unapply { ids } => {
+            if session_of(conn, actor)?.is_some() {
+                bail!("only the user takes an applied lesson back");
+            }
+            for id in ids {
+                conn.execute(
+                    "UPDATE improvement_lessons SET applied_ref = '', updated_at = ?2,
+                     status = CASE WHEN run_node_id IS NULL THEN 'new' ELSE 'grouped' END
+                     WHERE id = ?1 AND status = 'applied'",
+                    params![uuid_to_blob(*id), now_ms()],
+                )?;
+            }
+            Ok(serde_json::json!({ "unapplied": ids.len() }))
         }
         Op::FixerFailed { node, check_name, check_key, why } => {
             if session_of(conn, actor)?.is_some() {

@@ -77,7 +77,7 @@ pub fn facts(item: &Item, items: &[Item], ctx: &Context<'_>) -> Facts {
     // The item's own, recorded on it: shown in whatever state it is in.
     for (id, text) in ctx.detail.map(|detail| detail.obligations.as_slice()).unwrap_or_default() {
         if !obligations.iter().any(|held| held.text == *text) {
-            obligations.push(Obligation { id: id.clone(), text: text.clone(), sources: vec!["Recorded on this item".into()] });
+            obligations.push(Obligation { id: id.clone(), text: text.clone(), sources: vec!["Written on this task".into()] });
         }
     }
     let mut activity: Vec<(i64, String, bool)> = ctx
@@ -297,7 +297,7 @@ mod tests {
         assert!(shown.fields.iter().all(|(label, _)| *label != "Unpriced"), "one cost line, not a row per model");
         assert!(shown.unpriced[0].contains("gpt-6.2-sol (1.2M tokens)"));
         let own = shown.obligations.iter().find(|o| o.id == "requirement-1").expect("its own obligation shows in any state");
-        assert_eq!(own.sources, ["Recorded on this item"]);
+        assert_eq!(own.sources, ["Written on this task"]);
         assert_eq!(shown.activity[0].1, "Moved from active to review");
         assert_eq!(shown.held.as_ref().unwrap().transition, "Design to Planning");
         let none = facts(get(&items, "parent"), &items, &Context { detail: Some(&Detail::default()), ..self::ctx() });
