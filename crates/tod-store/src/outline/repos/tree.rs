@@ -91,8 +91,9 @@ impl TreeData {
         // Every query joins the list's outline entries so a big archive of
         // other lists' nodes costs nothing here.
         let mut stmt = conn.prepare(
-            "SELECT n.id, n.slug, n.title, n.created_at, n.updated_at, n.managed
+            "SELECT n.id, n.slug, n.title, n.created_at, n.updated_at, n.managed, f.ticket
              FROM nodes n JOIN outline_entries e ON e.node_id = n.id
+             LEFT JOIN node_fields f ON f.node_id = n.id
              WHERE e.list_id = ?1",
         )?;
         let mut nodes = HashMap::new();
@@ -107,6 +108,7 @@ impl TreeData {
                     id,
                     slug: row.get(1)?,
                     title: row.get(2)?,
+                    ticket: row.get(6)?,
                     created_at: ms_to_datetime(row.get(3)?),
                     updated_at: ms_to_datetime(row.get(4)?),
                 },

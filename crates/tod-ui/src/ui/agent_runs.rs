@@ -14,6 +14,7 @@
 //! driver to the background executor and put it back; [`AgentRuns`] only
 //! ever holds the slots, never blocks the UI thread itself.
 
+use tod_store::outline::DisplayTitle as _;
 use tod_core::conversation::{ConversationService, DriverSlot};
 use crate::interview::agent::SharedAgent;
 use crate::interview::{TodPaths, TodSettings};
@@ -266,7 +267,7 @@ impl AgentRuns {
         let title = found
             .clone()
             .flatten()
-            .map(|t| t.title)
+            .map(|t| t.display_title())
             .filter(|t| !t.trim().is_empty());
         match (title, found) {
             (Some(title), _) => format!("Agent running ({kind}): {title}"),

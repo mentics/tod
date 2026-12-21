@@ -3,6 +3,7 @@
 //! implements. The rules are `tod_store::implements`; this reads them for one
 //! node, with the names a view shows, in one pass.
 
+use tod_store::outline::DisplayTitle as _;
 use std::collections::BTreeMap;
 
 use anyhow::Result;
@@ -43,7 +44,7 @@ pub struct Scope {
 pub fn scope(conn: &Connection, node: Uuid) -> Result<Scope> {
     let nodes = NodeRepo::new(conn);
     let capabilities = nodes.list_capabilities(node)?;
-    let title = |id: Uuid| -> Result<String> { Ok(nodes.get(id)?.map(|n| n.title).unwrap_or_else(|| id.to_string())) };
+    let title = |id: Uuid| -> Result<String> { Ok(nodes.get(id)?.map(|n| n.display_title()).unwrap_or_else(|| id.to_string())) };
     let mut out = Scope::default();
     if implements::is_product(conn, node)? {
         let obligations = implements::product_obligations(conn, node)?;

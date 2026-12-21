@@ -16,6 +16,7 @@ pub mod reports;
 pub mod schedule;
 pub mod settings;
 
+use tod_store::outline::DisplayTitle as _;
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::BTreeMap;
@@ -149,7 +150,7 @@ impl<'a> Resolver<'a> {
         if let Some(found) = self.cache.get(&id) {
             return Ok(found.clone());
         }
-        let found = self.nodes.get(id)?.map(|n| NodeRef { id: n.id, slug: n.slug, title: n.title });
+        let found = self.nodes.get(id)?.map(|n| NodeRef { id: n.id, title: n.display_title(), slug: n.slug });
         self.cache.insert(id, found.clone());
         Ok(found)
     }
@@ -163,7 +164,7 @@ impl<'a> Resolver<'a> {
             return Ok(AppliedRef::Commit(r.to_string()));
         }
         if let Some(node) = self.nodes.get_by_slug(r)? {
-            return Ok(AppliedRef::Node(NodeRef { id: node.id, slug: node.slug, title: node.title }));
+            return Ok(AppliedRef::Node(NodeRef { id: node.id, title: node.display_title(), slug: node.slug }));
         }
         Ok(AppliedRef::Text(r.to_string()))
     }

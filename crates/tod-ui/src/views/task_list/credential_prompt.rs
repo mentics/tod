@@ -1,3 +1,4 @@
+use tod_store::outline::DisplayTitle as _;
 use gpui::{AppContext, Context, ParentElement, Styled, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::Input;
@@ -62,7 +63,7 @@ impl TaskListView {
                     .get_node(&id.to_string())
                     .ok()
                     .flatten()
-                    .map(|node| node.title)
+                    .map(|node| node.display_title())
                     .filter(|title| !title.trim().is_empty())
                     .unwrap_or_else(|| "Untitled".to_string());
                 (id, title)

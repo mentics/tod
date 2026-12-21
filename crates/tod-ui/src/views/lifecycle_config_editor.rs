@@ -16,6 +16,7 @@
 //! Focus: the rows are navigated with the mouse; a phase's form is the edit
 //! mode (its input exists only while it is open), and Escape closes it.
 
+use tod_store::outline::DisplayTitle as _;
 use crate::ui::selectable_text::selectable_text;
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -232,7 +233,7 @@ impl LifecycleConfigEditor {
                         }
                         let title = fleet
                             .read(|conn| {
-                                Ok(tod_store::outline::repos::NodeRepo::new(conn).get(source)?.map(|n| n.title))
+                                Ok(tod_store::outline::repos::NodeRepo::new(conn).get(source)?.map(|n| n.display_title()))
                             })
                             .ok()
                             .flatten();

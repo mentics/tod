@@ -29,6 +29,7 @@
 //! view finds out through `cx.observe(&agent_runs, ..)`, not by polling on
 //! its own.
 
+use tod_store::outline::DisplayTitle as _;
 use std::sync::Arc;
 
 use gpui::{
@@ -399,7 +400,7 @@ impl ChatDrawer {
                     .as_deref()
                     .and_then(|text| text.lines().find(|line| !line.trim().is_empty()))
                     .map(|line| line.trim().to_string())
-                    .unwrap_or(s.title)
+                    .unwrap_or_else(|| s.display_title())
             })
             .unwrap_or_else(|_| "Project".to_string())
             .into()

@@ -1,6 +1,7 @@
 //! Read-side views of the action log: the net change set, stale items, and
 //! the actions a reversal depends on.
 
+use crate::outline::DisplayTitle as _;
 use super::record::snapshot;
 use super::repo::ConversationRepo;
 use super::types::*;
@@ -313,7 +314,7 @@ fn item_target(entity: Entity, id: Uuid) -> ContextTarget {
 fn node_target(conn: &Connection, id: Uuid, fallback: Option<&str>) -> Result<ContextTarget> {
     let label = NodeRepo::new(conn)
         .get(id)?
-        .map(|n| n.title)
+        .map(|n| n.display_title())
         .or_else(|| fallback.map(str::to_string))
         .unwrap_or_else(|| short_id(id));
     Ok(ContextTarget::Node { id, label })

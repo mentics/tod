@@ -12,6 +12,7 @@
 //! Observers are notified whenever anything shown changes, including the
 //! node's lifecycle, so they re-read it from the store.
 
+use tod_store::outline::DisplayTitle as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tod_core::gate::GateAction;
@@ -77,7 +78,7 @@ impl LifecycleController {
             .get_node(task_id)
             .ok()
             .flatten()
-            .map(|node| (node.lifecycle, node.title))
+            .map(|node| { let title = node.display_title(); (node.lifecycle, title) })
     }
 
     /// Repopulate `criteria_detail` for `task_id` from the most recently

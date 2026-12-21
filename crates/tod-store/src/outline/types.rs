@@ -165,7 +165,12 @@ pub struct OutlineList {
 pub struct Node {
     pub id: Uuid,
     pub slug: String,
+    /// As stored, without the ticket: show it with
+    /// [`DisplayTitle`](crate::outline::DisplayTitle).
     pub title: String,
+    /// Its ticket (`node_fields.ticket`); a managed node's is its external id.
+    /// Read with the node, not written by `NodeRepo::insert`.
+    pub ticket: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

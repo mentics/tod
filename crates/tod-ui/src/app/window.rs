@@ -1,3 +1,4 @@
+use tod_store::outline::DisplayTitle as _;
 use super::always_on_top;
 use super::data_root_setup::DataRootSetupView;
 use super::fleet_blocked::FleetBlockedView;
@@ -164,7 +165,7 @@ fn collect_running_work(
                     .get_node(&run.node_id)
                     .ok()
                     .flatten()
-                    .map(|t| t.title)
+                    .map(|t| t.display_title())
                     .unwrap_or_else(|| run.node_id.clone());
                 let platform_label = match run.platform.as_deref() {
                     Some("claude") => "Claude",
@@ -515,7 +516,7 @@ impl Shell {
                     .get_node(&id.to_string())
                     .ok()
                     .flatten()
-                    .map(|task| task.title)
+                    .map(|task| task.display_title())
                     .unwrap_or_else(|| id.to_string());
                 format!("Report a problem: {node_title}").into()
             }

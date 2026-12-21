@@ -12,6 +12,7 @@ use tod_core::{
 };
 use tod_palette::{Effect, Item, Kind};
 use tod_store::outline::{
+    DisplayTitle as _,
     OutlineMutation,
     repos::gate::GateRepo,
     repos::{GeneratorRepo, ListRepo, NodeRepo, OutlineRepo, TreeLoader},
@@ -1097,7 +1098,7 @@ impl Backend {
                     Ok((cwd, focus, previous))
                 })?;
                 context.cwd = cwd.filter(|path| path.is_dir());
-                context.title = focus.title;
+                context.title = focus.display_title();
                 if !focus.path.is_empty() {
                     context.description.push_str(&format!("\nOutline: {}", focus.path.join(" / ")));
                 }
@@ -1172,7 +1173,7 @@ impl Backend {
                         Some("claude") => Some(Harness::Claude),
                         _ => None,
                     };
-                    let title = issue.map_or(node.title, |issue| issue.identifier);
+                    let title = node.display_title();
                     Ok((Context {
                         key: format!("decision:{decision_id}"),
                         title: format!("Discuss · {title}"),
@@ -1403,7 +1404,7 @@ fn read_lifecycle(fleet: &FleetStore, id: &str) -> Result<Data, Box<dyn std::err
         }
         Ok(Some(Data {
             node: Some(id.into()),
-            title: task.title,
+            title: task.display_title(),
             phase: repo.get_lifecycle(node)?.unwrap_or_default(),
             editable: caps.contains(&Capability::LifecycleConfig),
             review_pr_changes: lifecycle_config::resolve_pr_draft_review(conn, node)?.enabled,
@@ -1496,9 +1497,6 @@ fn load_records(
         let placements = OutlineRepo::new(conn);
         let nodes = NodeRepo::new(conn);
         let generator = GeneratorRepo::new(conn);
-        let linear_links: BTreeMap<_, _> = tod_store::linear_collection::linked_tasks(conn)?
-            .into_iter()
-            .collect();
         let mut locations = BTreeMap::new();
         let mut records = Vec::new();
         for list in lists {
@@ -1514,6 +1512,7 @@ fn load_records(
                 },
                 outline: None,
                 description: format!("Saved outline · {}", list.slug),
+                ticket: None,
                 status: String::new(),
             });
         }
@@ -1531,12 +1530,13 @@ fn load_records(
             records.push(Record {
                 item: Item {
                     id: node.id.to_string(),
-                    title: tod_core::collection::title::plain_title(&node.title),
+                    title: tod_core::collection::title::plain_title(&node.display_title()),
                     kind,
-                    scope: linear_links.get(&node.id).cloned().or(scope),
+                    scope,
                 },
                 outline: outline.map(|id| id.to_string()),
                 description: format!("{} · {}", kind.label(), node.slug),
+                ticket: node.ticket,
                 status: String::new(),
             });
         }

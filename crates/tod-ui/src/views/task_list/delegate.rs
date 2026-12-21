@@ -1,3 +1,4 @@
+use tod_store::outline::DisplayTitle as _;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -289,11 +290,12 @@ impl ListDelegate for TaskListDelegate {
         }
 
         let is_work = item.is_work_node;
-        let display_title = if item.title.is_empty() {
-            "(new item)".to_string()
-        } else {
-            item.title.clone()
+        // The ticket is drawn as an element of its own, ahead of the title.
+        let title = match item.title_parts().title {
+            "" => "(new item)".to_string(),
+            title => title.to_string(),
         };
+        let ticket_prefix = item.title_parts().ticket_prefix();
         let managed = item.managed;
         let depth_indent = px(item.depth as f32 * TREE_LEVEL_STEP);
         let task_id_toggle = item.id.clone();
@@ -643,7 +645,7 @@ impl ListDelegate for TaskListDelegate {
             .min_w_0()
             .pl(depth_indent)
             .child(chevron_cell)
-            .when_some(item.ticket_id.clone(), |row, ticket| {
+            .when_some(ticket_prefix.clone().filter(|_| item.ticket_id.is_some()), |row, prefix| {
                 // The generator link colors the ticket id, not the title.
                 let ticket_color = if item.linked_copy {
                     // `styles.node-ticket-linked-copy`
@@ -664,7 +666,7 @@ impl ListDelegate for TaskListDelegate {
                         .when(item.ticket_terminal, |el| el.line_through())
                         .cursor_pointer()
                         .flex_shrink_0()
-                        .child(format!("{ticket}: "))
+                        .child(prefix)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |_, _, _, cx| {
@@ -678,7 +680,7 @@ impl ListDelegate for TaskListDelegate {
                 )
             })
             .when(item.ticket_id.is_none(), |row| {
-                row.when_some(item.external_id.clone(), |row, external_id| {
+                row.when_some(ticket_prefix, |row, prefix| {
                     // A managed row with a linked copy colors its ticket id.
                     let external_color = if item.has_copies {
                         // `styles.node-ticket-has-copies`
@@ -693,7 +695,7 @@ impl ListDelegate for TaskListDelegate {
                             .text_color(external_color)
                             .when(item.ticket_terminal, |el| el.line_through())
                             .flex_shrink_0()
-                            .child(format!("{external_id}: ")),
+                            .child(prefix),
                     )
                 })
             });
@@ -721,7 +723,7 @@ impl ListDelegate for TaskListDelegate {
                     window,
                     cx,
                     title_color,
-                    display_title.clone(),
+                    title.clone(),
                     selected,
                     managed,
                     item.id.clone(),
@@ -901,13 +903,11 @@ fn group_row_id(item: &TaskItem) -> SharedString {
     SharedString::from(format!("task-group-{}", item.id))
 }
 
-/// What the accessibility tree (and `tree --label`) calls a node's row: its
-/// ticket, then its title.
+/// What the accessibility tree (and `tree --label`) calls a node's row.
 pub(crate) fn row_label(item: &TaskItem) -> String {
-    let title = if item.title.is_empty() { "(new item)" } else { item.title.as_str() };
-    match item.ticket_id.as_deref().filter(|t| !t.is_empty()) {
-        Some(ticket) => format!("{ticket} {title}"),
-        None => title.to_string(),
+    match item.display_title() {
+        title if title.is_empty() => "(new item)".to_string(),
+        title => title,
     }
 }
 
@@ -1418,7 +1418,7 @@ mod hover_tests {
         item.ticket_id = Some("COF-12".into());
         item.title = "Fix the bom import".into();
         assert_eq!(row_element_id(&item).as_ref(), "task-row-0190aaaa-0000-7000-8000-000000000001");
-        assert_eq!(row_label(&item), "COF-12 Fix the bom import");
+        assert_eq!(row_label(&item), "COF-12: Fix the bom import");
         // The same node keeps its id wherever it sits in the list.
         let mut moved = item.clone();
         moved.depth += 3;

@@ -1,3 +1,4 @@
+use tod_store::outline::{DisplayTitle, TitleParts};
 use chrono::{DateTime, Utc};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -443,6 +444,12 @@ pub fn compare_tasks(a: &TaskItem, b: &TaskItem, key: SortKey, dir: SortDirectio
     match dir {
         SortDirection::Asc => ord,
         SortDirection::Desc => ord.reverse(),
+    }
+}
+
+impl DisplayTitle for TaskItem {
+    fn title_parts(&self) -> TitleParts<'_> {
+        TitleParts::new(ticket_of(self), &self.title)
     }
 }
 

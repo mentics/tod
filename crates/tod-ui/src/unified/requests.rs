@@ -34,6 +34,7 @@
 //! The decision answer log with **Change** is here too
 //! ([`Requests::render_log_entries`]), for the task panel's Answered drawer.
 
+use tod_store::outline::DisplayTitle as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -396,7 +397,7 @@ pub fn load(fleet: &FleetStore, node_id: Uuid) -> Loaded {
         .collect();
     for id in node_ids {
         if let Ok(Some(node)) = fleet.get_node(&id.to_string()) {
-            loaded.names.insert(id, first_line(&node.title));
+            loaded.names.insert(id, first_line(&node.display_title()));
         }
     }
     loaded

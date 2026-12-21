@@ -3486,8 +3486,8 @@ fn inspect_item(
     if let Some(card) = decision_card(slot, saved, &item.id, true) {
         body = body.child(card.mb(4.));
     }
-    // An outline node's detail is its slug (and ticket): the reference under its
-    // title. An item's detail is its description.
+    // An outline node's detail is its slug: the reference under its title. An
+    // item's detail is its description.
     let outline_node = item.id.parse::<uuid::Uuid>().is_ok() || matches!(item.kind, "Node" | "Outline");
     let reference = if outline_node { item.detail.clone().unwrap_or_else(|| item.id.clone()) } else { item.id.clone() };
     // The mockup's order: decision, fields, description, relationships,
@@ -4257,7 +4257,7 @@ impl Panels {
                     id: item.id.to_string(),
                     title: item.name.to_string(),
                     kind: model::palette_kind(item.kind),
-                    // Beside its name: the slug and ticket it is also found by.
+                    // Beside its name: the slug it is also found by.
                     scope: item
                         .detail
                         .as_deref()

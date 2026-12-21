@@ -2,6 +2,7 @@
 //! is, which nodes are parked on it, and a Dismiss for one that is over or not
 //! worth tracking. Opened from the status bar's Incidents button.
 
+use tod_store::outline::DisplayTitle as _;
 use crate::ui::selectable_text::selectable_text;
 use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 use gpui_component::button::Button;
@@ -42,7 +43,7 @@ pub fn open_incidents_dialog(window: &mut Window, cx: &mut App, fleet: Arc<Fleet
                 .into_iter()
                 .filter(|m| m.parked())
                 .map(|m| {
-                    nodes.get(m.node_id).ok().flatten().map(|n| n.title).unwrap_or_else(|| m.node_id.to_string())
+                    nodes.get(m.node_id).ok().flatten().map(|n| n.display_title()).unwrap_or_else(|| m.node_id.to_string())
                 })
                 .collect();
             rows.push(Row { incident, nodes: names });

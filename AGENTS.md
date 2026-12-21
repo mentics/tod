@@ -1069,6 +1069,10 @@ Multi-line and single-line text fields must not trap keyboard navigation. The es
 - Disabled inputs must be removed from the GPUI tab order via `set_input_tab_stop` (see `crates/tod-ui/src/ui/key_context.rs`), or Tab will focus them with a cursor while typing is silently blocked.
 - Use `key_context::excluding_input` / `NOT_INPUT` for surface-level shortcuts and `key_context::including_input` for handlers (Escape, Enter-to-commit) that must still fire while an `Input` has focus.
 
+### Showing an item's title
+
+Show a node, list or task by `tod_store::outline::DisplayTitle` (`x.display_title()`): with a ticket it is `TICKET: title`, else the title. A new type that has a title implements `title_parts`; a view that draws the ticket as its own link uses `TitleParts::ticket_prefix`. Never format the ticket into a title by hand, and never store it there. The raw `title` field is only for edit inputs, comparisons, and agent or CLI data, where the ticket is a field of its own.
+
 ### Dynamic text must be selectable
 
 Any text whose content is data rather than fixed UI chrome (error messages, status strings, agent replies, transcripts, query results, criteria/detail rows, etc.) must be rendered with `crate::ui::selectable_text::selectable_text` (or `selectable_markdown` for markdown) instead of a plain `div().child(string)`, so the user can drag-select and copy it everywhere in the app. Static chrome — button labels, section headings, fixed captions — may stay plain `div` text. See `crates/tod-ui/src/ui/selectable_text.rs` and its existing call sites (e.g. `agent_transcripts.rs`, `lifecycle_panel.rs`) for the pattern.

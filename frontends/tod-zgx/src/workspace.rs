@@ -9,6 +9,8 @@ pub struct Record {
     pub outline: Option<String>,
     pub description: String,
     pub status: String,
+    /// Its ticket id, already in the item's title: a link may name the item by it.
+    pub ticket: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,14 +145,14 @@ impl Workspace {
             .filter(|record| record.item.kind == Kind::Collection)
     }
 
-    /// The id of the item a link's key names: its id, its Linear identifier
+    /// The id of the item a link's key names: its id, its ticket id
     /// or its slug (the last word of a live item's description).
     pub fn resolve_link(&self, key: &str) -> Option<String> {
         let by = |matches: &dyn Fn(&Record) -> bool| {
             self.records.iter().find(|record| matches(record)).map(|record| record.item.id.clone())
         };
         by(&|record| record.item.id == key)
-            .or_else(|| by(&|record| record.item.scope.as_deref().is_some_and(|scope| scope.eq_ignore_ascii_case(key))))
+            .or_else(|| by(&|record| record.ticket.as_deref().is_some_and(|ticket| ticket.eq_ignore_ascii_case(key))))
             .or_else(|| by(&|record| record.description.rsplit(" · ").next() == Some(key)))
     }
 
@@ -253,6 +255,7 @@ mod follow_tests {
             outline: None,
             description: String::new(),
             status: String::new(),
+            ticket: None,
         }
     }
 
@@ -271,11 +274,12 @@ mod link_tests {
 
     #[test]
     fn a_link_key_finds_the_item_by_id_identifier_or_slug() {
-        let record = |id: &str, scope: Option<&str>, description: &str| Record {
-            item: Item { id: id.into(), title: id.into(), kind: Kind::Task, scope: scope.map(Into::into) },
+        let record = |id: &str, ticket: Option<&str>, description: &str| Record {
+            item: Item { id: id.into(), title: id.into(), kind: Kind::Task, scope: None },
             outline: None,
             description: description.into(),
             status: String::new(),
+            ticket: ticket.map(Into::into),
         };
         let workspace = Workspace::live(
             vec![record("a", Some("ENG-1"), "Task · fix-sync"), record("b", None, "Task · other")],

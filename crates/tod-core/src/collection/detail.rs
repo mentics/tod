@@ -5,6 +5,7 @@
 //! gate checks) and its agent sessions. Nothing is invented: an item with no
 //! recorded turns has no cost.
 
+use tod_store::outline::DisplayTitle as _;
 use std::collections::BTreeSet;
 
 use anyhow::Result;
@@ -301,15 +302,9 @@ fn link_text(conn: &Connection, node: Uuid, row_id: &str, _added: bool) -> Resul
     let Some((name, reverse, from, to)) = found else { return Ok("Linked".to_string()) };
     let mine = uuid_to_blob(node);
     let (label, other) = if from == mine { (name, to) } else { (reverse, from) };
-    let title: Option<String> = conn
-        .query_row("SELECT title FROM nodes WHERE id = ?1", params![other], |r| r.get(0))
-        .map(Some)
-        .or_else(|error| match error {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(other),
-        })?;
-    Ok(match title {
-        Some(title) => format!("Linked: {label} {title}"),
+    let other = tod_store::outline::repos::NodeRepo::new(conn).get(tod_store::outline::uuid_blob::blob_to_uuid(&other)?)?;
+    Ok(match other {
+        Some(other) => format!("Linked: {label} {}", other.display_title()),
         None => format!("Linked: {label}"),
     })
 }

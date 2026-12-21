@@ -17,6 +17,7 @@
 //! names the node, since a sandbox's lease ids do not reach this machine, and
 //! it appears with the turn's first output. Reads only.
 
+use tod_store::outline::DisplayTitle as _;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -191,7 +192,7 @@ pub fn items_of(conn: &Connection, now_ms: i64) -> Result<Vec<Item>> {
             continue;
         }
         let (conversation, work) = cloud_conversation(conn, cloud.turn.conversation_id)?;
-        let task_name = nodes.get(cloud.node)?.map(|n| plain_title(&n.title)).unwrap_or_else(|| cloud.node.to_string());
+        let task_name = nodes.get(cloud.node)?.map(|n| plain_title(&n.display_title())).unwrap_or_else(|| cloud.node.to_string());
         let spent = cloud_spent(&cloud.turn);
         out.push(Item {
             id: cloud_id_of(cloud.node).into(),
@@ -221,7 +222,7 @@ fn local_items(conn: &Connection, now_ms: i64) -> Result<Vec<Item>> {
     let mut out = Vec::new();
     for lease in live(conn, now_ms)? {
         let conversation = conversation_of(conn, lease.node)?;
-        let task_name = nodes.get(lease.node)?.map(|n| plain_title(&n.title)).unwrap_or_else(|| lease.node.to_string());
+        let task_name = nodes.get(lease.node)?.map(|n| plain_title(&n.display_title())).unwrap_or_else(|| lease.node.to_string());
         let spent = match &conversation {
             Some(c) => Some(conversation_usage::conversation_cost(conn, c.id)?),
             None => None,
@@ -274,7 +275,7 @@ pub fn detail(conn: &Connection, id: &str, now_ms: i64) -> Result<Option<Detail>
     };
     facts.push(line("Cost so far", cost.unwrap_or_else(|| "nothing recorded yet".into())));
     let mut sections = vec![Section { heading: "Session".into(), lines: facts }];
-    let task = NodeRepo::new(conn).get(found.node)?.map(|n| plain_title(&n.title)).unwrap_or_else(|| format!("{} (deleted)", found.node));
+    let task = NodeRepo::new(conn).get(found.node)?.map(|n| plain_title(&n.display_title())).unwrap_or_else(|| format!("{} (deleted)", found.node));
     let mut links = vec![Line { label: "Task".into(), text: task, link: Some(Link::Item(found.node.to_string())) }];
     if let Some(c) = &conversation {
         links.push(Line {
@@ -308,7 +309,7 @@ fn cloud_detail(conn: &Connection, node: Uuid, now_ms: i64) -> Result<Option<Det
         line("Running", running_text(started, now_ms)),
         line("Cost so far", cloud_spent(&cloud.turn).label().unwrap_or_else(|| "nothing recorded yet".into())),
     ];
-    let task = NodeRepo::new(conn).get(node)?.map(|n| plain_title(&n.title)).unwrap_or_else(|| format!("{node} (deleted)"));
+    let task = NodeRepo::new(conn).get(node)?.map(|n| plain_title(&n.display_title())).unwrap_or_else(|| format!("{node} (deleted)"));
     let mut links = vec![Line { label: "Task".into(), text: task, link: Some(Link::Item(node.to_string())) }];
     if let Some(c) = &conversation {
         links.push(Line {

@@ -9,6 +9,7 @@
 //!
 //! See `doc/agent-context-map.md`.
 
+use tod_store::outline::{DisplayTitle, TitleParts};
 use crate::gate::PlanStepWithLinks;
 use crate::node_context::{obligation_line, plan_step_line};
 use std::path::Path;
@@ -67,6 +68,8 @@ pub struct FocusSelection {
     pub node: Option<Uuid>,
     /// A node's title; an obligation's or plan step's short label.
     pub title: String,
+    /// The focused node's ticket.
+    pub ticket: Option<String>,
     /// The focused node's slug, or the slug of the node an item lives on.
     pub slug: Option<String>,
     /// An obligation's or plan step's full text.
@@ -74,6 +77,12 @@ pub struct FocusSelection {
     /// Listings under the focus, each with its heading: a node's obligations
     /// and plan steps, or the project's top-level nodes. Lines carry ids.
     pub sections: Vec<(String, Vec<String>)>,
+}
+
+impl DisplayTitle for FocusSelection {
+    fn title_parts(&self) -> TitleParts<'_> {
+        TitleParts::new(self.ticket.as_deref(), &self.title)
+    }
 }
 
 /// The mockup state of a visual-design conversation, for
@@ -811,6 +820,7 @@ mod tests {
             path: vec!["Root".into(), "Auth".into()],
             node: Some(node),
             title: "Plan step 00000000".into(),
+            ticket: None,
             slug: Some("auth".into()),
             text: Some("Hash passwords with argon2.".into()),
             sections: Vec::new(),
@@ -831,6 +841,7 @@ mod tests {
             path: Vec::new(),
             node: None,
             title: "The whole project".into(),
+            ticket: None,
             slug: None,
             text: None,
             sections: vec![("Top-level nodes".into(), vec!["`id` Auth".into()])],

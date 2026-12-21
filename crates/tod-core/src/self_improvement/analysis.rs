@@ -8,6 +8,7 @@
 //! ([`repeat`]). Every finding names the records behind it
 //! ([`Example`]). No model runs: the figures are queries.
 
+use tod_store::outline::DisplayTitle as _;
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
@@ -215,7 +216,7 @@ fn task_figures(conn: &Connection, nodes: &[Uuid], from: Option<i64>, to: i64) -
 }
 
 fn node_example(conn: &Connection, node: Uuid) -> Result<Example> {
-    let title = NodeRepo::new(conn).get(node)?.map_or_else(|| node.to_string(), |n| n.title);
+    let title = NodeRepo::new(conn).get(node)?.map_or_else(|| node.to_string(), |n| n.display_title());
     Ok(Example { item: node.to_string(), label: title })
 }
 

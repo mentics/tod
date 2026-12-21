@@ -1,5 +1,6 @@
 //! Human-readable node slug generation.
 
+use crate::outline::display_title::strip_ticket_prefix;
 use crate::outline::uuid_blob::uuid_to_blob;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -45,29 +46,10 @@ pub fn derive_node_slug(title: &str, ticket_id: Option<&str>) -> String {
 }
 
 fn title_part_for_slug(title: &str, ticket_id: Option<&str>) -> String {
-    let mut remainder = title.trim();
-    if let Some(ticket) = ticket_id.filter(|s| !s.is_empty()) {
-        let prefixes = [
-            format!("linear issue {ticket}"),
-            format!("linear issue {}", ticket.to_ascii_lowercase()),
-            ticket.to_string(),
-            ticket.to_ascii_lowercase(),
-        ];
-        for prefix in prefixes {
-            if remainder
-                .get(..prefix.len())
-                .is_some_and(|start| start.eq_ignore_ascii_case(&prefix))
-            {
-                remainder = remainder[prefix.len()..].trim();
-                remainder = remainder
-                    .trim_start_matches('-')
-                    .trim_start_matches(':')
-                    .trim();
-                break;
-            }
-        }
-    }
-    slugify(remainder)
+    slugify(match ticket_id.filter(|s| !s.is_empty()) {
+        Some(ticket) => strip_ticket_prefix(title, ticket),
+        None => title,
+    })
 }
 
 pub fn truncate_slug(slug: &str) -> String {

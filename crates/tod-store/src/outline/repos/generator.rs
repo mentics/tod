@@ -47,26 +47,10 @@ pub struct ManagedNodeLink {
 pub const SOURCE_TYPE_LINEAR: &str = "linear";
 
 impl ManagedNodeLink {
-    /// Whether a copy of this node carries its external id as a ticket
-    /// (the Ticket capability) rather than in its title.
+    /// Whether a copy of this node shows its external id
+    /// in the Ticket capability.
     pub fn is_ticket(&self) -> bool {
         self.source_type == SOURCE_TYPE_LINEAR
-    }
-
-    /// Title for a copied-out node. A copy is an ordinary node, so nothing
-    /// shows the external id beside it: its title carries it, unless the
-    /// copy's Ticket capability already does.
-    pub fn copy_title(&self, title: &str) -> String {
-        copy_title(&self.source_type, &self.external_id, title)
-    }
-}
-
-/// See [`ManagedNodeLink::copy_title`].
-pub fn copy_title(source_type: &str, external_id: &str, title: &str) -> String {
-    if source_type == SOURCE_TYPE_LINEAR {
-        title.to_string()
-    } else {
-        format!("{external_id}: {title}")
     }
 }
 

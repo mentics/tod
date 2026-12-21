@@ -9,6 +9,7 @@
 //! and recorded as its location ([`crate::fleet::repos::files_location`]).
 //! Otherwise every such node shares the workspace directory.
 
+use crate::outline::DisplayTitle as _;
 use crate::agent_launch::AgentLaunchOptions;
 use crate::fleet::repos::files_location::{FilesLocation, FilesLocationRepo, recipe_key};
 use crate::fleet::repos::files_place::FilesPlaceRepo;
@@ -333,7 +334,7 @@ fn nearest_with_capability(
     let node_repo = NodeRepo::new(conn);
     for id in chain.into_iter().rev() {
         if node_repo.list_capabilities(id)?.contains(&cap) {
-            let title = node_repo.get(id)?.map(|n| n.title).unwrap_or_default();
+            let title = node_repo.get(id)?.map(|n| n.display_title()).unwrap_or_default();
             return Ok(Some((id, title, id != uuid)));
         }
     }

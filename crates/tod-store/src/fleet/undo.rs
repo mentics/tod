@@ -1,5 +1,6 @@
 //! Capture inverse mutations and labels for the command log.
 
+use crate::outline::DisplayTitle as _;
 use crate::fleet::command_log::CommandEntry;
 use crate::fleet::repos::task::TaskRepo;
 use crate::fleet::writer::FleetMutation;
@@ -560,7 +561,7 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
 fn node_title(conn: &Connection, node_id: Uuid) -> Result<String> {
     Ok(NodeRepo::new(conn)
         .get(node_id)?
-        .map(|n| n.title)
+        .map(|n| n.display_title())
         .unwrap_or_else(|| "node".into()))
 }
 

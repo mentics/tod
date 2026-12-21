@@ -9,6 +9,7 @@
 //! ([`crate::fleet::provision::remove_location`], pushing each branch first)
 //! and only then calls [`save`] or [`delete`].
 
+use crate::outline::DisplayTitle as _;
 use crate::fleet::provision::AffectedLocation;
 use crate::fleet::repos::files_location::FilesLocationRepo;
 use crate::fleet::repos::files_place::{FilesPlace, FilesPlaceRepo};
@@ -119,7 +120,7 @@ pub fn impact(fleet: &FleetStore, id: &str, after: Option<&FilesPlace>) -> Resul
         let nodes = crate::outline::repos::NodeRepo::new(conn);
         let title = |node: &str| -> Result<String> {
             let uuid = uuid::Uuid::parse_str(node)?;
-            Ok(nodes.get(uuid)?.map(|n| n.title).unwrap_or_default())
+            Ok(nodes.get(uuid)?.map(|n| n.display_title()).unwrap_or_default())
         };
         let mut users = Vec::new();
         for node in FilesPlaceRepo::new(conn).nodes_using(id)? {

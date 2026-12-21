@@ -2,6 +2,7 @@ pub(crate) mod actor;
 mod compose;
 mod context_menu;
 mod credential_prompt;
+use tod_store::outline::DisplayTitle as _;
 use credential_prompt::PendingCredentialRequest;
 mod delegate;
 mod edit;
@@ -1488,7 +1489,7 @@ impl TaskListView {
         cx.emit(TaskListEvent::OpenTaskEdit {
             task_id: task_id.to_string(),
         });
-        self.set_status_line(format!("Edit: {}", task.title), cx);
+        self.set_status_line(format!("Edit: {}", task.display_title()), cx);
     }
 
     pub fn open_task_edit_panel(
@@ -1520,7 +1521,7 @@ impl TaskListView {
         cx.emit(TaskListEvent::OpenObligations {
             task_id: task_id.to_string(),
         });
-        self.set_status_line(format!("Obligations: {}", task.title), cx);
+        self.set_status_line(format!("Obligations: {}", task.display_title()), cx);
         self.bump_interaction(task_id, window, cx);
         cx.notify();
     }
@@ -1539,7 +1540,7 @@ impl TaskListView {
         cx.emit(TaskListEvent::OpenSettings {
             task_id: task_id.to_string(),
         });
-        self.set_status_line(format!("Settings: {}", task.title), cx);
+        self.set_status_line(format!("Settings: {}", task.display_title()), cx);
         self.bump_interaction(task_id, window, cx);
         cx.notify();
     }
@@ -1552,7 +1553,7 @@ impl TaskListView {
         cx.emit(TaskListEvent::OpenPlan {
             task_id: task_id.to_string(),
         });
-        self.set_status_line(format!("Plan steps: {}", task.title), cx);
+        self.set_status_line(format!("Plan steps: {}", task.display_title()), cx);
         self.bump_interaction(task_id, window, cx);
         cx.notify();
     }
@@ -1567,7 +1568,7 @@ impl TaskListView {
     pub fn selected_node_with_title(&self) -> Option<(uuid::Uuid, String)> {
         let id = self.selected_node_id()?;
         let key = id.to_string();
-        let title = self.all_tasks.iter().find(|t| t.id == key)?.title.clone();
+        let title = self.all_tasks.iter().find(|t| t.id == key)?.display_title();
         Some((id, title))
     }
 
@@ -2260,7 +2261,7 @@ impl TaskListView {
         };
         self.copied_managed_node_id = Some(node_id);
         self.copied_node_managed = task.managed;
-        self.set_status_line(format!("Copied {}", task.title), cx);
+        self.set_status_line(format!("Copied {}", task.display_title()), cx);
         let _ = window;
     }
 
@@ -2602,7 +2603,7 @@ impl TaskListView {
             }
         };
         let view = cx.entity().downgrade();
-        let title = task.title.clone();
+        let title = task.display_title();
         crate::ui::files_impact::confirm_files_change(
             window,
             cx,
@@ -2770,7 +2771,7 @@ impl TaskListView {
             .all_tasks
             .iter()
             .find(|t| t.id == task_id)
-            .map(|t| t.title.clone())
+            .map(|t| t.display_title())
         else {
             return;
         };

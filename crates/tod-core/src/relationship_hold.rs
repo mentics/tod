@@ -15,6 +15,7 @@
 //! criterion on any transition, `phase::settle_gate`) and the inspector, which
 //! asks [`held_transition`] and shows the same sentences.
 
+use tod_store::outline::DisplayTitle as _;
 use anyhow::Result;
 use rusqlite::Connection;
 use tod_store::fleet::FleetStore;
@@ -90,7 +91,7 @@ pub fn holds(conn: &Connection, node: Uuid) -> Result<Vec<Hold>> {
         }
         let target_name = nodes
             .get(link.to)?
-            .map(|n| n.title)
+            .map(|n| n.display_title())
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| link.to.to_string());
         out.push(Hold { link: link.id, label: kind.name.clone(), target: link.to, target_name, state });

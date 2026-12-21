@@ -13,6 +13,7 @@
 //! [`Tracker`] is the pure part (who is due, given the standings); [`run`]
 //! does the git and network work and must stay off the UI thread.
 
+use tod_store::outline::DisplayTitle as _;
 use crate::next_actor::{NextActor, NodeStanding};
 use std::collections::HashMap;
 use tod_store::fleet::FleetStore;
@@ -104,7 +105,7 @@ pub fn run(fleet: &FleetStore, due: &Due) -> Vec<String> {
             .get_node(&node.to_string())
             .ok()
             .flatten()
-            .map(|n| n.title)
+            .map(|n| n.display_title())
             .unwrap_or_else(|| node.to_string());
         match node_checkpoint::checkpoint_node(fleet, &node.to_string()) {
             Ok(Some(saved)) => {
