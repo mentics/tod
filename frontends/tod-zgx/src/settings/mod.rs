@@ -31,7 +31,7 @@ use crate::{
     appearance::Shortcut,
     live::FleetAccess,
     shell::{
-        settings::{Page, card, section_block, setting_row},
+        settings::{Page, card, keyed_card, section_block, setting_row},
         view::Shell,
     },
     theme,
@@ -41,7 +41,7 @@ use model::{Model, Section};
 use std::{path::PathBuf, rc::Rc};
 use tod_store::TodSettings;
 use zgx::{
-    compose::{View, button, column, prelude::*, row, switch, text},
+    compose::{View, button, column, prelude::*, row, switch, switch_keeping_focus, switch_or_none, text},
     input::{Key, Modifiers},
     reactive::Signal,
     theme::tok,
@@ -118,6 +118,34 @@ pub fn smoke_controls(ui: &mut zgx::widgets::Ui, view: &zgx::compose::ViewHandle
     assert_eq!(model.cursor("journey_milestones"), 2, "→ moves over the tags");
     press(ui, Key::ArrowLeft, false);
     assert_eq!(model.cursor("journey_milestones"), 1);
+    // The cursor moved without the tags being built again.
+    assert_eq!(view.find("setting-journey_milestones"), Some(strip), "the tags are kept");
+
+    // A list: a refused Save keeps what is being edited.
+    let click = |ui: &mut zgx::widgets::Ui, id: &str| {
+        let node = view.find(id).unwrap_or_else(|| panic!("{id} is shown"));
+        // A button that stayed keeps the keyboard, and `focus` says nothing changed.
+        if ui.input.focused() != Some(node) {
+            assert!(ui.input.focus(&ui.scene, Some(node)), "{id} takes the keyboard");
+        }
+        press(ui, Key::Enter, false);
+    };
+    let mut doc = model.doc.with_untracked(Clone::clone).expect("the document given above");
+    doc.pr_readiness.bots.clear();
+    model.doc.set(Some(doc));
+    shell.show_settings_page("Pull requests");
+    ui.prepare_frame();
+    click(ui, "review_bots-add");
+    click(ui, "review_bots-add");
+    let name = view.find("review_bots-1-name").expect("the new entry is open");
+    assert!(ui.input.focus(&ui.scene, Some(name)), "its name takes the keyboard");
+    ui.dispatch(zgx::input::InputEvent::Text("typed".into()));
+    ui.prepare_frame();
+    // The first entry has no name, so the list is refused.
+    click(ui, "review_bots-save");
+    assert!(view.find("review_bots-error").is_some(), "the refusal is said");
+    assert_eq!(view.find("review_bots-1-name"), Some(name), "the open entry and its field are kept");
+    assert!(view.find("review_bots-0-summary").is_some(), "no unsaved entry is lost");
     model.errors.update(|errors| {
         errors.clear();
     });
@@ -261,20 +289,10 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         ),
         Rc::new(move || {
             github.ensure_loaded();
-            token_rows.refresh();
             sites.refresh();
             let (github_model, github_secrets, tools, sites_view) = (github.clone(), token_rows.clone(), github_tools.view(), sites.view());
             // The token rows follow the list: one for each entry that is saved.
-            let tokens = switch(
-                {
-                    let watch = github.clone();
-                    move || watch.doc.get()
-                },
-                move |_, _| {
-                    github_secrets.refresh();
-                    github_secrets.view("Add an entry above, then add its token here.")
-                },
-            );
+            let tokens = github_secrets.view_following("Add an entry above, then add its token here.", github.doc.clone());
             column()
                 .w_full()
                 .gap(14.)
@@ -371,14 +389,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         with(with(titles(&[databases::SECTIONS]), &titles(&[services::SECTIONS])), &["Service credentials"]),
         Rc::new(move || {
             services.ensure_loaded();
-            let (watch, rows) = (services.clone(), service_rows.clone());
-            let credentials = switch(
-                move || watch.doc.get(),
-                move |_, _| {
-                    rows.refresh();
-                    rows.view("Add a service above, then add its credential here.")
-                },
-            );
+            let credentials = service_rows.view_following("Add a service above, then add its credential here.", services.doc.clone());
             column()
                 .w_full()
                 .gap(14.)
@@ -496,51 +507,79 @@ fn all_tod_sections() -> Vec<&'static Section<TodSettings>> {
     .collect()
 }
 
+/// What "Changed from default" shows.
+#[derive(Clone, PartialEq)]
+enum Changed {
+    Failed(String),
+    Loading,
+    Nothing,
+    Rows,
+}
+
 fn changed_page(model: &Model<TodSettings>) -> View {
     model.ensure_loaded();
     let watch = model.clone();
     let model = model.clone();
     switch(
-        move || (watch.doc.get(), watch.load_error.get()),
-        move |(doc, error), _| {
+        move || {
+            let error = watch.load_error.get();
             if !error.is_empty() {
-                return text(error).selectable(true).text_wrap(true).text_color(tok::DANGER).into();
+                Changed::Failed(error)
+            } else if watch.doc.with(Option::is_none) {
+                Changed::Loading
+            } else if watch.changed(&all_tod_sections()).is_empty() {
+                Changed::Nothing
+            } else {
+                Changed::Rows
             }
-            if doc.is_none() {
-                return text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY).into();
-            }
-            let changed = model.changed(&all_tod_sections());
-            if changed.is_empty() {
-                return text("Everything is at its default.").id("nothing-changed").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY).into();
-            }
-            let doc = doc.unwrap_or_default();
-            let default = TodSettings::default();
-            let rows = changed
-                .into_iter()
-                .map(|item| {
-                    let reset = model.clone();
-                    let now = item.describe(&(item.read)(&doc));
-                    let was = item.describe(&(item.read)(&default));
-                    setting_row(
-                        item.name,
-                        &format!("Now {}. Default {}.", shown_value(&now), shown_value(&was)),
-                        button()
-                            .id(format!("reset-{}", item.id))
-                            .accessible_label(format!("Put back the default of {}", item.name))
-                            .h(theme::CONTROL_HEIGHT_SM + 4.)
-                            .px(10.)
-                            .rounded(theme::RADIUS_MD)
-                            .items_center()
-                            .bg(tok::BUTTON_BG)
-                            .hover(|style| style.bg(tok::BUTTON_HOVER))
-                            .child(text("Use the default").text_size(theme::TEXT_SM))
-                            .on_click(move || reset.reset(item))
-                            .into(),
-                    )
-                })
-                .collect();
-            column().w_full().gap(8.).child(card(rows)).into()
         },
+        move |state, cx| match state {
+            Changed::Failed(error) => text(error).selectable(true).text_wrap(true).text_color(tok::DANGER),
+            Changed::Loading => text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY),
+            Changed::Nothing => text("Everything is at its default.").id("nothing-changed").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY),
+            Changed::Rows => {
+                let (read, rows) = (model.clone(), model.clone());
+                let list = keyed_card(
+                    &cx.runtime(),
+                    move || {
+                        let default = TodSettings::default();
+                        let changed = read.changed(&all_tod_sections());
+                        read.doc.with(|doc| {
+                            let Some(doc) = doc else { return Vec::new() };
+                            changed
+                                .iter()
+                                .map(|item| (item.id, (item.describe(&(item.read)(doc)), item.describe(&(item.read)(&default)))))
+                                .collect()
+                        })
+                    },
+                    move |id, (now, was)| changed_row(&rows, id, &now, &was),
+                );
+                column().w_full().gap(8.).child(list)
+            }
+        },
+    )
+}
+
+fn changed_row(model: &Model<TodSettings>, id: &'static str, now: &str, was: &str) -> View {
+    let Some(item) = all_tod_sections().into_iter().flat_map(|section| section.items.iter()).find(|item| item.id == id) else {
+        return column();
+    };
+    let reset = model.clone();
+    let use_default = button()
+        .id(format!("reset-{}", item.id))
+        .accessible_label(format!("Put back the default of {}", item.name))
+        .h(theme::CONTROL_HEIGHT_SM + 4.)
+        .px(10.)
+        .rounded(theme::RADIUS_MD)
+        .items_center()
+        .bg(tok::BUTTON_BG)
+        .hover(|style| style.bg(tok::BUTTON_HOVER))
+        .child(text("Use the default").text_size(theme::TEXT_SM))
+        .on_click(move || reset.reset(item));
+    setting_row(
+        item.name,
+        &format!("Now {}. Default {}.", shown_value(now), shown_value(was)),
+        column().gap(4.).items_end().child(use_default).child(view::error_line(model, item)).into(),
     )
 }
 
@@ -698,71 +737,46 @@ impl CommandKeysUi {
         true
     }
 
+    /// The sections and their rows are built once: a new key, a refusal or a
+    /// recording changes only its own row.
     fn view(&self) -> View {
         self.load();
+        let error = self.error.clone();
+        let error = switch_or_none(
+            move || error.get(),
+            move |error, _| {
+                (!error.is_empty())
+                    .then(|| text(error).id("command-keys-error").selectable(true).text_wrap(true).text_size(theme::TEXT_SM).text_color(tok::DANGER))
+            },
+        );
         let me = self.clone();
-        let (keys, recording, error) = (self.keys.clone(), self.recording.clone(), self.error.clone());
-        let body = switch(
-            move || (keys.get(), recording.get(), error.get()),
-            move |(keys, recording, error), _| {
-                let mut out = column().w_full().gap(8.);
-                let failed = !error.is_empty();
+        let (keys, failed) = (self.keys.clone(), self.error.clone());
+        let groups = switch(
+            move || {
+                let loaded = keys.with(Option::is_some);
+                (loaded, !loaded && failed.with(|e| !e.is_empty()))
+            },
+            move |(loaded, failed), _| {
+                // Never "Loading…" for good: a failed read says so (above) and can be tried again.
                 if failed {
-                    out = out.child(text(error).id("command-keys-error").selectable(true).text_wrap(true).text_size(theme::TEXT_SM).text_color(tok::DANGER));
+                    let again = me.clone();
+                    return button()
+                        .id("command-keys-retry")
+                        .h(theme::CONTROL_HEIGHT_SM + 4.)
+                        .px(10.)
+                        .rounded(theme::RADIUS_MD)
+                        .items_center()
+                        .bg(tok::BUTTON_BG)
+                        .child(text("Try again").text_size(theme::TEXT_SM))
+                        .on_click(move || {
+                            again.error.set(String::new());
+                            again.load();
+                        });
                 }
-                let Some(keys) = keys else {
-                    // Never "Loading…" for good: a failed read says so (above) and can be tried again.
-                    if failed {
-                        let again = me.clone();
-                        return out
-                            .child(
-                                button()
-                                    .id("command-keys-retry")
-                                    .h(theme::CONTROL_HEIGHT_SM + 4.)
-                                    .px(10.)
-                                    .rounded(theme::RADIUS_MD)
-                                    .items_center()
-                                    .bg(tok::BUTTON_BG)
-                                    .child(text("Try again").text_size(theme::TEXT_SM))
-                                    .on_click(move || {
-                                        again.error.set(String::new());
-                                        again.load();
-                                    }),
-                            )
-                            .into();
-                    }
-                    return out.child(text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY)).into();
-                };
-                // Each group of commands is a section of its own.
-                let mut groups: Vec<(&'static str, Vec<View>)> = Vec::new();
-                for command in COMMANDS {
-                    let row = me.command_row(command, keys.keys.get(command.id).copied(), recording.as_ref().filter(|(id, _)| *id == command.id).map(|(_, say)| say.clone()));
-                    match groups.last_mut() {
-                        Some((group, rows)) if *group == command.group => rows.push(row),
-                        _ => groups.push((command.group, vec![row])),
-                    }
+                if !loaded {
+                    return text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY);
                 }
-                for (group, rows) in groups {
-                    out = out.child(section_block(group, vec![card(rows).into()]));
-                }
-                // Keys given from the palette to commands this page does not list.
-                let others: Vec<String> = keys.keys.keys().filter(|id| !COMMANDS.iter().any(|c| c.id == id.as_str())).cloned().collect();
-                if !others.is_empty() {
-                    let offered = me.shell.palette_offer().commands;
-                    let rows = others
-                        .iter()
-                        .map(|id| {
-                            let name = offered
-                                .iter()
-                                .find(|c| c.id == command_keys::palette_id(id))
-                                .map_or_else(|| command_keys::readable(id), |c| c.label.clone());
-                            let command = other_command(id, &name);
-                            me.command_row(command, keys.keys.get(id).copied(), recording.as_ref().filter(|(r, _)| *r == command.id).map(|(_, say)| say.clone()))
-                        })
-                        .collect();
-                    out = out.child(section_block("Other palette commands", vec![card(rows).into()]));
-                }
-                out.into()
+                me.command_groups()
             },
         );
         section_block(
@@ -774,41 +788,102 @@ impl CommandKeysUi {
                     .text_size(theme::TEXT_SM)
                     .text_color(tok::TEXT_TERTIARY)
                     .into(),
-                body,
+                column().w_full().gap(8.).child(error).child(groups).into(),
             ],
         )
     }
 
-    fn command_row(&self, command: &'static command_keys::Command, key: Option<Shortcut>, recording: Option<String>) -> View {
-        let start = self.clone();
-        let shown = match (&recording, key) {
-            (Some(_), _) => "Press the new keys…  Esc cancels".to_string(),
-            (None, Some(key)) => key.label(),
-            (None, None) => "None".to_string(),
-        };
-        let mut stack = column().gap(4.).items_end().child(
-            row()
-                .gap(8.)
-                .items_center()
-                .child(text(shown).id(format!("key-{}", command.id)).text_size(theme::TEXT_MD))
-                .child(
-                    button()
-                        .id(format!("key-{}-change", command.id))
-                        .accessible_label(format!("Change the shortcut of {}", command.name))
-                        .h(theme::CONTROL_HEIGHT_SM + 4.)
-                        .px(10.)
-                        .rounded(theme::RADIUS_MD)
-                        .items_center()
-                        .bg(tok::BUTTON_BG)
-                        .hover(|style| style.bg(tok::BUTTON_HOVER))
-                        .child(text("Change").text_size(theme::TEXT_SM))
-                        .on_click(move || start.start(command.id)),
-                ),
-        );
-        if let Some(refused) = recording.filter(|say| !say.is_empty()) {
-            stack = stack.child(text(refused).id(format!("key-{}-error", command.id)).max_w(300.).text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::DANGER));
+    /// Each group of commands is a section of its own.
+    fn command_groups(&self) -> View {
+        let mut groups: Vec<(&'static str, Vec<View>)> = Vec::new();
+        for command in COMMANDS {
+            let row = self.command_row(command);
+            match groups.last_mut() {
+                Some((group, rows)) if *group == command.group => rows.push(row),
+                _ => groups.push((command.group, vec![row])),
+            }
         }
-        setting_row(command.name, command.hint, stack.into())
+        let mut out = column().w_full().gap(8.);
+        for (group, rows) in groups {
+            out = out.child(section_block(group, vec![card(rows)]));
+        }
+        // Keys given from the palette to commands this page does not list.
+        let others = |keys: &Option<CommandKeys>| -> Vec<String> {
+            keys.iter().flat_map(|keys| keys.keys.keys()).filter(|id| !COMMANDS.iter().any(|c| c.id == id.as_str())).cloned().collect()
+        };
+        let (me, keys) = (self.clone(), self.keys.clone());
+        out.child(switch_or_none(
+            move || keys.with(|keys| !others(keys).is_empty()),
+            move |any, cx| {
+                any.then(|| {
+                    let (keys, names, rows) = (me.keys.clone(), me.clone(), me.clone());
+                    let runtime = cx.runtime();
+                    let untracked = runtime.clone();
+                    let list = keyed_card(
+                        &runtime,
+                        move || {
+                            let ids = keys.with(others);
+                            let offered = untracked.untracked(|| names.shell.palette_offer().commands);
+                            ids.into_iter()
+                                .map(|id| {
+                                    let name = offered
+                                        .iter()
+                                        .find(|c| c.id == command_keys::palette_id(&id))
+                                        .map_or_else(|| command_keys::readable(&id), |c| c.label.clone());
+                                    (id, name)
+                                })
+                                .collect()
+                        },
+                        move |id: String, name: String| rows.command_row(other_command(&id, &name)),
+                    );
+                    section_block("Other palette commands", vec![list])
+                })
+            },
+        ))
+    }
+
+    fn command_row(&self, command: &'static command_keys::Command) -> View {
+        let start = self.clone();
+        let (keys, recording) = (self.keys.clone(), self.recording.clone());
+        let stack = switch_keeping_focus(
+            move || {
+                let key = keys.with(|keys| keys.as_ref().and_then(|keys| keys.keys.get(command.id).copied()));
+                let refused = recording.with(|r| r.as_ref().filter(|(id, _)| *id == command.id).map(|(_, say)| say.clone()));
+                (key, refused)
+            },
+            move |(key, recording), _| {
+                let start = start.clone();
+                let shown = match (&recording, key) {
+                    (Some(_), _) => "Press the new keys…  Esc cancels".to_string(),
+                    (None, Some(key)) => key.label(),
+                    (None, None) => "None".to_string(),
+                };
+                let mut stack = column().gap(4.).items_end().child(
+                    row()
+                        .gap(8.)
+                        .items_center()
+                        .child(text(shown).id(format!("key-{}", command.id)).text_size(theme::TEXT_MD))
+                        .child(
+                            button()
+                                .id(format!("key-{}-change", command.id))
+                                .accessible_label(format!("Change the shortcut of {}", command.name))
+                                .h(theme::CONTROL_HEIGHT_SM + 4.)
+                                .px(10.)
+                                .rounded(theme::RADIUS_MD)
+                                .items_center()
+                                .bg(tok::BUTTON_BG)
+                                .hover(|style| style.bg(tok::BUTTON_HOVER))
+                                .child(text("Change").text_size(theme::TEXT_SM))
+                                .on_click(move || start.start(command.id)),
+                        ),
+                );
+                if let Some(refused) = recording.filter(|say| !say.is_empty()) {
+                    stack = stack.child(text(refused).id(format!("key-{}-error", command.id)).max_w(300.).text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::DANGER));
+                }
+                stack
+            },
+        );
+        setting_row(command.name, command.hint, stack)
     }
 }
 

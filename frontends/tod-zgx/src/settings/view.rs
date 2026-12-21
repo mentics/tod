@@ -4,76 +4,82 @@
 use super::model::{Doc, Item, Kind, Model, Section, on_off};
 use crate::{icons::icon, shell::settings::{card, setting_row, toggle}, theme};
 use zgx::theme::tok;
+use std::{cell::RefCell, rc::Rc};
 use zgx::{
-    compose::{View, button, component, column, prelude::*, row, switch, switch_keeping_focus, text, text_input},
+    compose::{Context, View, button, component, column, prelude::*, row, switch, switch_keeping_focus, switch_or_none, text, text_input},
     input::{EventContext, EventPhase, InputEvent, Key},
+    reactive::Signal,
 };
 
-/// What one row shows and depends on: the saved value, whether it can apply, and
-/// why its last edit was refused.
-type Shown = (Option<String>, Option<&'static str>, Option<String>);
-
-fn shown<S: Doc>(model: &Model<S>, item: &'static Item<S>) -> Shown {
-    let (value, unmet) = model.doc.with(|doc| match doc {
-        Some(doc) => ((Some((item.read)(doc))), item.needs.filter(|(met, _)| !met(doc)).map(|(_, say)| say)),
-        None => (None, None),
-    });
-    (value, unmet, model.errors.with(|errors| errors.get(item.id).cloned()))
+/// The item's saved value, read reactively.
+fn saved<S: Doc>(model: &Model<S>, item: &'static Item<S>) -> impl FnMut() -> String + Clone + use<S> {
+    let doc = model.doc.clone();
+    move || doc.with(|doc| doc.as_ref().map(|doc| (item.read)(doc)).unwrap_or_default())
 }
 
-/// One setting as a row of a card.
-pub fn item_row<S: Doc>(model: &Model<S>, item: &'static Item<S>) -> View {
-    let watch = model.clone();
-    let build = model.clone();
-    // A control drawn again when its value changes keeps the keyboard.
-    switch_keeping_focus(
-        move || shown(&watch, item),
-        move |(value, unmet, error), _| {
-            let Some(value) = value else {
-                return setting_row(item.name, item.hint, text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY).into());
-            };
-            if let (Kind::List(spec), None) = (&item.kind, unmet) {
-                return list_row(&build, item, spec, &value);
-            }
-            let control = match unmet {
-                Some(say) => text(say).id(format!("{}-needs", item.id)).text_size(theme::TEXT_SM).text_color(tok::TEXT_DISABLED).into(),
-                None => control(&build, item, &value),
-            };
-            let mut stack = column().gap(4.).items_end().child(control);
-            if let Some(error) = error {
-                stack = stack.child(
-                    text(error)
-                        .id(format!("{}-error", item.id))
-                        .max_w(300.)
-                        .text_wrap(true)
-                        .selectable(true)
-                        .text_size(theme::TEXT_SM)
-                        .text_color(tok::DANGER),
-                );
-            }
-            setting_row(item.name, item.hint, stack.into())
+/// Why the item's last edit was refused, under its control; nothing otherwise.
+pub(super) fn error_line<S: Doc>(model: &Model<S>, item: &'static Item<S>) -> View {
+    let errors = model.errors.clone();
+    switch_or_none(
+        move || errors.with(|errors| errors.get(item.id).cloned()),
+        move |error, _| {
+            error.map(|error| {
+                text(error)
+                    .id(format!("{}-error", item.id))
+                    .max_w(300.)
+                    .text_wrap(true)
+                    .selectable(true)
+                    .text_size(theme::TEXT_SM)
+                    .text_color(tok::DANGER)
+            })
         },
     )
 }
 
-fn control<S: Doc>(model: &Model<S>, item: &'static Item<S>, value: &str) -> View {
+/// One setting as a row of a card. It is drawn again only as it loads or as
+/// what it needs is met or not; a new value or a refusal changes its own part.
+pub fn item_row<S: Doc>(model: &Model<S>, item: &'static Item<S>) -> View {
+    let watch = model.doc.clone();
+    let build = model.clone();
+    // A control drawn again keeps the keyboard.
+    switch_keeping_focus(
+        move || watch.with(|doc| doc.as_ref().map(|doc| item.needs.filter(|(met, _)| !met(doc)).map(|(_, say)| say))),
+        move |state: Option<Option<&'static str>>, _| {
+            let Some(unmet) = state else {
+                return setting_row(item.name, item.hint, text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY).into());
+            };
+            if let (Kind::List(spec), None) = (&item.kind, unmet) {
+                return list_row(&build, item, spec);
+            }
+            let control = match unmet {
+                Some(say) => text(say).id(format!("{}-needs", item.id)).text_size(theme::TEXT_SM).text_color(tok::TEXT_DISABLED).into(),
+                None => control(&build, item),
+            };
+            setting_row(item.name, item.hint, column().gap(4.).items_end().child(control).child(error_line(&build, item)).into())
+        },
+    )
+}
+
+fn control<S: Doc>(model: &Model<S>, item: &'static Item<S>) -> View {
+    let value = saved(model, item);
+    let model = model.clone();
     match &item.kind {
-        Kind::Switch => {
+        Kind::Switch => switch_keeping_focus(value, move |value, _| {
             let model = model.clone();
             toggle(&format!("setting-{}", item.id), value == "on", move |on| model.change(item, on_off(on)))
-        }
-        Kind::Segmented(options) => choice(model, item, options, value, false),
-        Kind::Menu(options) => choice(model, item, options, value, true),
-        Kind::Integer { unit } => integer(model, item, value, unit),
-        Kind::Text { placeholder } => text_field(model, item, value, placeholder),
-        Kind::Tags(options) => super::chips::tags(model, item, options, value),
-        Kind::Order(options) => super::chips::order(model, item, options, value),
+        }),
+        Kind::Segmented(options) => switch_keeping_focus(value, move |value, _| choice(&model, item, options, &value, false)),
+        Kind::Menu(options) => switch_keeping_focus(value, move |value, _| choice(&model, item, options, &value, true)),
+        Kind::Integer { unit } => integer(&model, item, unit),
+        Kind::Text { placeholder } => text_field(&model, item, placeholder),
+        Kind::Tags(options) => switch_keeping_focus(value, move |value, _| super::chips::tags(&model, item, options, &value)),
+        Kind::Order(options) => switch_keeping_focus(value, move |value, _| super::chips::order(&model, item, options, &value)),
         Kind::List(_) => text("Open the list to edit it.").text_size(theme::TEXT_SM).text_color(tok::TEXT_DISABLED).into(),
     }
 }
 
 /// A list setting: its name and description over the whole width, then the editor.
-fn list_row<S: Doc>(model: &Model<S>, item: &'static Item<S>, spec: &'static super::model::ListSpec, value: &str) -> View {
+fn list_row<S: Doc>(model: &Model<S>, item: &'static Item<S>, spec: &'static super::model::ListSpec) -> View {
     column()
         .w_full()
         .px(12.)
@@ -85,8 +91,34 @@ fn list_row<S: Doc>(model: &Model<S>, item: &'static Item<S>, spec: &'static sup
                 .child(text(item.name.to_string()).text_size(theme::TEXT_MD))
                 .child(text(item.hint.to_string()).w_full().text_wrap(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY)),
         )
-        .child(super::list_editor::list_editor(model, item, spec, value))
+        .child(super::list_editor::list_editor(model, item, spec))
         .into()
+}
+
+/// A field's draft that follows the saved value, unless something else has been
+/// typed since. What was sent with Enter is kept in the second cell: once saved,
+/// the field shows it as the store has it.
+fn following<S: Doc>(cx: &mut Context, model: &Model<S>, item: &'static Item<S>) -> (Signal<String>, Rc<RefCell<String>>) {
+    let mut read = saved(model, item);
+    let runtime = cx.runtime();
+    let first = runtime.untracked(&mut read);
+    let draft = cx.state(first.clone());
+    let sent = Rc::new(RefCell::new(first.clone()));
+    let (mut last, field, pending, errors) = (first, draft.clone(), sent.clone(), model.errors.clone());
+    let follow = runtime.effect(move || {
+        let now = read();
+        if now == last {
+            return;
+        }
+        let typed = field.with_untracked(Clone::clone);
+        let refused = errors.with_untracked(|errors| errors.contains_key(item.id));
+        if typed == last || (typed == *pending.borrow() && !refused) {
+            field.set(now.clone());
+        }
+        last = now;
+    });
+    cx.retain(follow);
+    (draft, sent)
 }
 
 /// Choices as buttons, the chosen one with a tick as well as a fill (CON-VISUAL-01).
@@ -126,12 +158,13 @@ fn choice<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: &'static [(
     group.into()
 }
 
-fn integer<S: Doc>(model: &Model<S>, item: &'static Item<S>, value: &str, unit: &'static str) -> View {
+fn integer<S: Doc>(model: &Model<S>, item: &'static Item<S>, unit: &'static str) -> View {
     let model = model.clone();
-    let saved = value.to_string();
     component(move |cx| {
-        let draft = cx.state(saved.clone());
-        let (keys_draft, keys_model, saved) = (draft.clone(), model.clone(), saved.clone());
+        let (draft, sent) = following(cx, &model, item);
+        let mut current = saved(&model, item);
+        let runtime = cx.runtime();
+        let (keys_draft, keys_model) = (draft.clone(), model.clone());
         row()
             .h(theme::CONTROL_HEIGHT_SM + 6.)
             .px(8.)
@@ -156,6 +189,7 @@ fn integer<S: Doc>(model: &Model<S>, item: &'static Item<S>, value: &str, unit: 
                             return;
                         }
                         let InputEvent::KeyDown { key, modifiers, .. } = &event.event else { return };
+                        let saved = runtime.untracked(&mut current);
                         let handled = match key {
                             Key::ArrowUp | Key::ArrowDown => {
                                 let base = keys_draft.get().trim().parse::<i64>().or_else(|_| saved.parse::<i64>()).unwrap_or(0);
@@ -165,11 +199,12 @@ fn integer<S: Doc>(model: &Model<S>, item: &'static Item<S>, value: &str, unit: 
                                 true
                             }
                             Key::Enter => {
+                                *sent.borrow_mut() = keys_draft.get();
                                 keys_model.change(item, keys_draft.get());
                                 true
                             }
                             Key::Escape => {
-                                keys_draft.set(saved.clone());
+                                keys_draft.set(saved);
                                 keys_model.errors.update(|errors| {
                                     errors.remove(item.id);
                                 });
@@ -188,12 +223,13 @@ fn integer<S: Doc>(model: &Model<S>, item: &'static Item<S>, value: &str, unit: 
     })
 }
 
-fn text_field<S: Doc>(model: &Model<S>, item: &'static Item<S>, value: &str, placeholder: &'static str) -> View {
+fn text_field<S: Doc>(model: &Model<S>, item: &'static Item<S>, placeholder: &'static str) -> View {
     let model = model.clone();
-    let saved = value.to_string();
     component(move |cx| {
-        let draft = cx.state(saved.clone());
-        let (keys_draft, keys_model, saved) = (draft.clone(), model.clone(), saved.clone());
+        let (draft, sent) = following(cx, &model, item);
+        let mut current = saved(&model, item);
+        let runtime = cx.runtime();
+        let (keys_draft, keys_model) = (draft.clone(), model.clone());
         text_input(item.name.to_string(), draft)
             .id(format!("setting-{}", item.id))
             .placeholder(placeholder)
@@ -212,11 +248,12 @@ fn text_field<S: Doc>(model: &Model<S>, item: &'static Item<S>, value: &str, pla
                 let InputEvent::KeyDown { key, .. } = &event.event else { return };
                 let handled = match key {
                     Key::Enter => {
+                        *sent.borrow_mut() = keys_draft.get();
                         keys_model.change(item, keys_draft.get());
                         true
                     }
                     Key::Escape => {
-                        keys_draft.set(saved.clone());
+                        keys_draft.set(runtime.untracked(&mut current));
                         keys_model.errors.update(|errors| {
                             errors.remove(item.id);
                         });
@@ -253,9 +290,14 @@ fn section_inner<S: Doc>(model: &Model<S>, section: &'static Section<S>) -> View
         return out.child(rows(model)).into();
     }
     let model = model.clone();
-    component(move |cx| {
-        let open = cx.state(false);
-        let toggle_open = open.clone();
+    // Whether it is unfolded is the model's, so it lasts however the page is drawn.
+    let fold = section.items.first().map_or(section.title, |item| item.id);
+    component(move |_| {
+        let folds = model.unfolded.clone();
+        let open = {
+            let folds = folds.clone();
+            move || folds.with(|folds| folds.contains(fold))
+        };
         let changed = {
             let model = model.clone();
             move || {
@@ -268,7 +310,7 @@ fn section_inner<S: Doc>(model: &Model<S>, section: &'static Section<S>) -> View
             {
                 let open = open.clone();
                 let model = model.clone();
-                move || (open.get(), model.doc.with(|doc| doc.is_some()), model.doc.with(|d| d.clone()).map(|_| changed()))
+                move || (open(), model.doc.with(|doc| doc.is_some()), model.doc.with(|d| d.clone()).map(|_| changed()))
             },
             move |(is_open, _, count), _| {
                 let tail = match count {
@@ -283,7 +325,6 @@ fn section_inner<S: Doc>(model: &Model<S>, section: &'static Section<S>) -> View
                     .into()
             },
         );
-        let shown = open.clone();
         out.child(
             button()
                 .id(format!("settings-advanced-{}", section.title.to_lowercase().replace(' ', "-")))
@@ -292,11 +333,15 @@ fn section_inner<S: Doc>(model: &Model<S>, section: &'static Section<S>) -> View
                 .items_center()
                 .child(label)
                 .on_click(move || {
-                    toggle_open.update(|v| *v = !*v);
+                    folds.update(|folds| {
+                        if !folds.remove(fold) {
+                            folds.insert(fold);
+                        }
+                    });
                 }),
         )
         .child(switch(
-            move || shown.get(),
+            open,
             move |is_open, _| if is_open { rows_of(&body, section) } else { column().into() },
         ))
         .into()
@@ -311,14 +356,17 @@ fn rows_of<S: Doc>(model: &Model<S>, section: &'static Section<S>) -> View {
 /// says so and offers Try again; it is never replaced by defaults.
 pub fn page_view<S: Doc>(model: &Model<S>, sections: &'static [Section<S>]) -> View {
     model.ensure_loaded();
-    let watch = model.clone();
+    let watch = model.doc.clone();
     let build = model.clone();
-    switch(
-        move || (watch.doc.with(|d| d.is_some()), watch.load_error.get()),
-        move |(loaded, error), _| {
-            if !error.is_empty() {
-                let retry = build.clone();
-                return column()
+    let failed = model.load_error.clone();
+    let loading = model.load_error.clone();
+    let retry = model.clone();
+    let error = switch_or_none(
+        move || failed.get(),
+        move |error, _| {
+            let retry = retry.clone();
+            (!error.is_empty()).then(|| {
+                column()
                     .gap(8.)
                     .child(text(error).id("settings-load-error").selectable(true).text_wrap(true).text_color(tok::DANGER))
                     .child(
@@ -332,16 +380,25 @@ pub fn page_view<S: Doc>(model: &Model<S>, sections: &'static [Section<S>]) -> V
                             .child(text("Try again").text_size(theme::TEXT_SM))
                             .on_click(move || retry.reload()),
                     )
-                    .into();
-            }
+            })
+        },
+    );
+    // Once loaded the sections stay: a later read that fails is said above them.
+    let body = switch(
+        move || {
+            let loaded = watch.with(|d| d.is_some());
+            (loaded, !loaded && !loading.with(|e| e.is_empty()))
+        },
+        move |(loaded, failed), _| {
             if !loaded {
-                return text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY).into();
+                return if failed { column() } else { text("Loading…").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY) };
             }
             let mut out = column().w_full().gap(14.);
             for section in sections {
                 out = out.child(section_view(&build, section));
             }
-            out.into()
+            out
         },
-    )
+    );
+    column().w_full().gap(14.).child(error).child(body).into()
 }
