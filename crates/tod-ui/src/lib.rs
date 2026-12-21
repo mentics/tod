@@ -68,15 +68,5 @@ pub fn run() {
 }
 
 pub(crate) fn init_logging(opts: &cli::LaunchOptions) -> anyhow::Result<()> {
-    let paths = interview::TodPaths::discover()?;
-    paths.ensure_log_dir()?;
-    let settings = interview::TodSettings::load(&paths)?;
-    let level = tod_core::logging::resolve_level(opts.log_level, settings.log_level);
-    tod_core::logging::init(tod_core::logging::InitConfig {
-        log_dir: paths.log_dir(),
-        level,
-        max_size_kb: settings.log_max_size_kb,
-        cli_override: opts.log_level.is_some(),
-    })?;
-    Ok(())
+    tod_core::logging::init_app(&interview::TodPaths::discover()?, opts.log_level)
 }

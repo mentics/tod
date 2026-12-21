@@ -32,7 +32,7 @@ One commit that only moves files, so git follows the renames for work in progres
 1. `crates/tod-ui` → `legacy/tod-ui`, a workspace of its own with its lockfile, `vendor/gpui-pre`, and a `tod-old` binary.
 2. `frontends/tod-zgx` → `crates/tod-ui`, in the main workspace. `main.rs` (4,200 lines) becomes `lib.rs`, a launch-options module, and the window.
 3. `crates/tod` launches it. `build.sh`, `run.sh`, `install.sh`, and `release.sh` keep working on `-p tod`. `live.rs`'s building of `tod-agentd` from a checkout goes away, since cargo now builds it beside `tod`.
-4. Carry over from the GPUI launcher: `--agent mock`, `--no-focus`, `--log-level`, `--verify-process-bundle`, the first-run data root choice, and leaving the inspection socket out of release builds.
+4. Carry over from the GPUI launcher: `--agent mock`, `--no-focus`, `--log-level` (done), `--verify-process-bundle`, the first-run data root choice, and leaving the inspection socket out of release builds.
 5. macOS bundle, icon, and `tod://` registration under the final name. `scripts/zgx-app.sh` becomes part of `install.sh`.
 
 The lockfile is an input to the sandbox binaries' hash, so this step (checked in a scratch copy: one workspace type-checks on macOS with 718 locked packages, 960 before) makes them, the orchestrator, and the watchdog read as out of date once. Run `scripts/deploy.sh` after it.
@@ -49,7 +49,7 @@ Each is a session of its own, in its own worktree, merged to main when done. The
 | Runner actions | Start, Stop now, Check now, Migrate to…, Reset environment, and the rest of `tod_core::runner_menu` |
 | Task setup | Capabilities, Files location, branch, checks, and lifecycle state; commit or discard a location's uncommitted work |
 | Suggestions and opening work | Accept and dismiss suggestions; open a task's terminal and code editor |
-| Log window | Errors, warnings, and logs of the app and the daemon |
+| Log window (done: [REQ-LOG-01](status-bar.md#req-log-01--see-what-went-wrong-and-what-tod-did)) | Errors, warnings, and logs of the app and the daemon |
 | Cloud VMs | List and delete the workspace's sandboxes |
 | Visual designer | The browser design flow, in a crate of its own |
 

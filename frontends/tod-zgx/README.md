@@ -36,6 +36,11 @@ spec items, tags, and one pending decision with a brief), reads it back through 
 loaders (`live::Backend::open_scratch`, read-only: no daemon), and removes it when the run ends.
 It touches no other data root.
 
+The app logs to `log/tod.log` in the data root, as `tod` does (`tod_core::logging::init_app`),
+at the detail chosen in Settings or with `--log-level error|info|debug|trace` for one run.
+`--read-only` and `--smoke-test` write no log. The Log panel (`src/log/`), opened from the right
+end of the status bar, shows it with the daemon's and the command-line tools' entries.
+
 Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.
 **Option/Alt+↑/↓** jumps between sections. **Shift+Enter** opens actions.
 **Escape** returns to the previous palette page or workspace focus.

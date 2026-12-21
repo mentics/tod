@@ -232,16 +232,43 @@ fn with_ring<R>(f: impl FnOnce(&mut LogRing) -> R) -> R {
     out
 }
 
-/// Record an entry from anywhere (toasts, status messages).
+/// The tracing target of what [`record`] writes to the log file. [`RingLayer`]
+/// skips it: the entry is already in the ring.
+const RECORD_TARGET: &str = "tod::record";
+
+/// Record something this process has to say (a status message, a failure): in
+/// the ring, and, when it is a warning or an error, in the process's log file
+/// too. The ring is only read by the app that holds it, so without the file a
+/// failure the daemon records would be seen by nobody.
 pub fn record(level: Level3, source: LogSource, message: impl Into<String>) {
     let message = message.into();
+    write_to_file(level, source, &message);
+    keep(level, source, message);
+}
+
+/// Put an entry in the ring only: one that is already in a file of its own
+/// (a line tailed from the daemon's log or the problem channel).
+fn keep(level: Level3, source: LogSource, message: String) {
     with_ring(|ring| ring.push(level, source, message));
+}
+
+fn write_to_file(level: Level3, source: LogSource, message: &str) {
+    let from = match source {
+        LogSource::App => String::new(),
+        source => format!("[{}] ", source.label()),
+    };
+    match level {
+        Level3::Error => tracing::error!(target: RECORD_TARGET, "{from}{message}"),
+        Level3::Warn => tracing::warn!(target: RECORD_TARGET, "{from}{message}"),
+        Level3::Info => {}
+    }
 }
 
 /// Record something the user has just been shown (an error toast): it is in
 /// the log, but must not raise a toast of its own.
 pub fn record_notified(level: Level3, source: LogSource, message: impl Into<String>) {
     let message = message.into();
+    write_to_file(level, source, &message);
     with_ring(|ring| ring.push_with(level, source, message, true));
 }
 
@@ -296,7 +323,7 @@ impl<S: Subscriber> Layer<S> for RingLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let meta = event.metadata();
         let level = Level3::from_tracing(meta.level());
-        if level < Level3::Warn {
+        if level < Level3::Warn || meta.target() == RECORD_TARGET {
             return;
         }
         let mut visitor = MessageVisitor::default();
@@ -375,7 +402,7 @@ impl AgentdTail {
         let mut n = 0;
         for line in String::from_utf8_lossy(&buf[..end]).lines() {
             if let Some((level, text)) = parse_fmt_line(line) {
-                record(level, LogSource::Agentd, text);
+                keep(level, LogSource::Agentd, text);
                 n += 1;
             }
         }
@@ -412,7 +439,7 @@ pub fn drain_problems(tail: &mut tod_problems::Tail) -> std::io::Result<usize> {
             tod_problems::Level::Warn => Level3::Warn,
             tod_problems::Level::Error => Level3::Error,
         };
-        record(level, LogSource::for_process(&p.process), problem_text(p));
+        keep(level, LogSource::for_process(&p.process), problem_text(p));
     }
     Ok(problems.len())
 }

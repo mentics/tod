@@ -1,6 +1,6 @@
 # Status bar
 
-The status bar runs along the bottom of every window. It holds counts of what needs attention, the notices list, and open incidents. It is shell chrome, not a panel, and every window on a data root shows the same counts.
+The status bar runs along the bottom of every window. It holds counts of what needs attention, the notices list, the way into the log, and open incidents. It is shell chrome, not a panel, and every window on a data root shows the same counts.
 
 ## REQ-STATUS-01 · Counts are links
 
@@ -27,6 +27,22 @@ The collection is ordinary data and configuration: its query ("sessions that are
 ## Notices
 
 Every notification event of a kind that is not Off is also a **notice** listed at the right of the status bar, with an unread count ([settings](settings.md#notifications)). A row opens its task in an inspector and marks it read; **Mark all read** clears the count; a notice whose matter is settled turns grey and says "(settled)".
+
+## REQ-LOG-01 · See what went wrong, and what tod did
+
+The right end of the status bar is the way into the **Log**. It says what is new there since the app started or the user last looked ("2 errors, 5 warnings", red for errors, amber for warnings), else a quiet "Log". It opens the Log panel as every count opens its panel: a peek, or the slot that already shows it, drawn bold. Every window shows the same count. Showing an entry is seeing it: a Log panel on screen with nothing filtered away clears the count.
+
+The panel lists what the app, `tod-agentd` and the command-line tools logged, newest first, as it is written. Opened on something new, it starts at **Warnings**, which includes errors.
+
+- **Find** — level (All, Warnings, Errors), source (All, App, Daemon, Tools), and a search of the whole message, not only the line shown.
+- **Read** — the entry under the cursor is shown whole below the list, as text to select. New entries never move what is being read: scrolled away from the top, the list stays put and says "↑ 3 new".
+- **Copy** — ⌘C or **Copy** takes the marked entries (⇧↑ ⇧↓, or ⇧click) with their time, level and source.
+
+It holds the last 2,000 errors and warnings and the last 3,000 other entries of each source, so chatter never pushes an error out. Its foot names the files, which hold the rest. A log that cannot be read says so above the list.
+
+**Where it comes from** — `tod_core::logging::reader` reads `log/tod.log`, `daemon/agentd.log` and `problems/` off the UI thread ([problems](../problems.md)). The app writes `tod.log` through `tod_core::logging::init_app`, with the detail of Settings, Log detail, or `--log-level` for one run; what a window shows as an error is logged too.
+
+**Acceptance** — While the daemon logs an error, the status bar turns to "1 error" within two seconds. Click it: the error is at the top of a peek. Close the peek: the status bar says "Log".
 
 ## Incidents
 

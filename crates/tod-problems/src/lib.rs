@@ -93,6 +93,15 @@ impl IncidentEvent {
     }
 }
 
+impl Problem {
+    /// Whether it is a failure to show. The note that a failed operation went
+    /// through again, and a sighting of a failure no incident holds, are the
+    /// incidents' bookkeeping (the failure itself is shown where it happened).
+    pub fn to_show(&self) -> bool {
+        !self.incident.as_ref().is_some_and(|i| matches!(i.event, IncidentEvent::Ok | IncidentEvent::Sighting))
+    }
+}
+
 pub fn dir(data_root: &Path) -> PathBuf {
     data_root.join(DIR)
 }
@@ -187,7 +196,8 @@ pub fn report_or_warn(explicit: Option<&Path>, process: &str, level: Level, mess
     }
 }
 
-fn parse(line: &str) -> Option<Problem> {
+/// One line of a problem file; none when it is not one.
+pub fn parse(line: &str) -> Option<Problem> {
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
     Some(Problem {
         time: v.get("time")?.as_u64()?,

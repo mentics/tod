@@ -2,6 +2,7 @@
 
 pub mod buffer;
 mod prune;
+pub mod reader;
 
 pub use prune::prune_log_dir;
 pub use tod_store::LogLevel;
@@ -58,6 +59,28 @@ fn level_filter(level: LogLevel) -> EnvFilter {
         "{},gpui_macos::text_system=error",
         level.as_filter_directive()
     ))
+}
+
+/// File logging for an app on `paths`: `log/tod.log` in its data root, at the
+/// level the command line gives, else the one in Settings.
+pub fn init_app(paths: &tod_store::TodPaths, cli_level: Option<LogLevel>) -> Result<()> {
+    let settings = tod_store::TodSettings::load(paths)?;
+    init(InitConfig {
+        log_dir: paths.log_dir(),
+        level: resolve_level(cli_level, settings.log_level),
+        max_size_kb: settings.log_max_size_kb,
+        cli_override: cli_level.is_some(),
+    })
+}
+
+/// Log a panic with its place before the usual report on stderr, which an app
+/// opened from the desktop shows nobody.
+pub fn log_panics() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!(target: "panic", "{info}");
+        usual(info);
+    }));
 }
 
 /// Initialize the global tracing subscriber with an NDJSON file sink under `log_dir`.
