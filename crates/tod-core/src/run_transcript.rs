@@ -29,7 +29,7 @@ use tod_agent::{
     AgentPlatform, FormatProblem, TokenUsage, Transcript, TranscriptRead, read_transcript,
     codex_rollout_fingerprint, codex_rollout_path, read_codex_rollout, transcript_fingerprint,
 };
-use tod_store::fleet::{AgentRun, AgentSession, FleetMutation, FleetStore};
+use tod_store::fleet::{AgentRun, AgentSession, FleetMutation, FleetStore, NewAgentSession};
 use tokio::sync::broadcast::error::RecvError;
 
 /// How often every run is checked again while the app stays open, for
@@ -246,6 +246,24 @@ pub fn refresh_session(fleet: &FleetStore, session: &AgentSession) -> Result<Opt
     }
 }
 
+/// Record every agent session `provider` starts or resumes from now on, as
+/// soon as the agent reports its id, so its transcript can be read later.
+/// Each process that runs agents calls it on its own provider.
+pub fn record_sessions(provider: &mut dyn tod_agent::AgentProvider, fleet: Arc<FleetStore>) {
+    provider.set_session_observer(Arc::new(move |started| {
+        let agent_session_id = started.agent_session_id.clone();
+        if let Err(err) = fleet.enqueue(FleetMutation::RecordAgentSession(NewAgentSession {
+            agent_session_id: started.agent_session_id,
+            platform: started.platform.label().to_string(),
+            session_key: started.key,
+            title: started.title,
+            cwd: started.cwd.display().to_string(),
+        })) {
+            tracing::error!(%agent_session_id, "recording the agent session failed: {err}");
+        }
+    }));
+}
+
 /// What a capture met in a platform's record that the reader does not know.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatNotice {
@@ -255,9 +273,10 @@ pub struct FormatNotice {
 
 /// Capture each run's transcript when it ends, after a first sweep of every
 /// run, and sweep again daily. Runs on its own threads for the life of the
-/// app; call it once, after launch has settled which runs are still live.
+/// process: `tod-agentd` calls it once, as it starts, so each transcript is
+/// read once whichever windows are open.
 ///
-/// `on_format_change` hears of each kind of problem once per app run, the
+/// `on_format_change` hears of each kind of problem once per process, the
 /// first time a capture meets it; it is called on the capture thread.
 pub fn spawn_capture(
     fleet: Arc<FleetStore>,

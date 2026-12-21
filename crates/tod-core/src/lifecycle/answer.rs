@@ -45,10 +45,7 @@ pub fn runner_takes_answer(fleet: &FleetStore, conversation_id: Uuid) -> anyhow:
         return Ok(true);
     }
     // Conversations the app itself drives, not the node's runner.
-    if matches!(
-        conversation.protocol,
-        ProtocolKind::Outline | ProtocolKind::Chat | ProtocolKind::VisualDesign | ProtocolKind::Incoming
-    ) {
+    if conversation.protocol.host() == TurnHost::App {
         return Ok(false);
     }
     let run = fleet.read(|conn| tod_store::run_state::get(conn, node))?;
