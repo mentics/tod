@@ -3,7 +3,7 @@
 //! once and positioned by their slot's rectangle, so a panel keeps its state when
 //! the arrangement changes.
 
-use crate::collection::shepherd::InView;
+use crate::list::InView;
 use super::{
     layout::{Anchor, Axis, Dir, Follow, History, Layout, PUSH_STEP, Panel, SlotId},
     views::Views,

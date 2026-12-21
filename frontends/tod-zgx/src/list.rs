@@ -95,6 +95,45 @@ impl Reveal {
     }
 }
 
+/// Keeps a list's highlighted row in view as the keys move it. A row that
+/// follows its data in place (`crate::list::rows`) is not built again when the
+/// cursor reaches it, so it is remembered from its mount.
+#[derive(Clone, Default)]
+pub(crate) struct InView {
+    nodes: Rc<RefCell<HashMap<String, NodeHandle>>>,
+    wanted: Rc<RefCell<Option<String>>>,
+}
+
+impl InView {
+    /// Show the row `key`, now or when it is built.
+    pub fn show(&self, key: &str) {
+        *self.wanted.borrow_mut() = Some(key.to_string());
+        let node = self.nodes.borrow().get(key).cloned();
+        if let Some(node) = node {
+            self.scroll(key, node);
+        }
+    }
+
+    /// Called from the row `key`'s `on_mount`.
+    pub fn mounted(&self, key: &str, node: NodeHandle) {
+        self.nodes.borrow_mut().insert(key.to_string(), node.clone());
+        if self.wanted.borrow().as_deref() == Some(key) {
+            self.scroll(key, node);
+        }
+    }
+
+    fn scroll(&self, key: &str, node: NodeHandle) {
+        let (wanted, key) = (self.wanted.clone(), key.to_string());
+        let later = node.clone();
+        node.after_layout(move || {
+            later.scroll_into_view(ScrollIntoView { block: RowAlign::Nearest, ..Default::default() });
+            if wanted.borrow().as_deref() == Some(key.as_str()) {
+                wanted.borrow_mut().take();
+            }
+        });
+    }
+}
+
 thread_local! {
     static HOVER_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(400) };
 }

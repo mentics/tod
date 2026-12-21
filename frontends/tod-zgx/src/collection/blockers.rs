@@ -4,11 +4,11 @@
 //! `tod_core::supervision` says it is for the user (a request, a permission,
 //! a ready draft).
 
+use crate::list::InView;
 use super::{
     Item, SavedCollection, Slot, control, decision, decision_card,
     draft::{self, Draft, Drafts},
     model,
-    shepherd::InView,
 };
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc};
 use zgx::{
