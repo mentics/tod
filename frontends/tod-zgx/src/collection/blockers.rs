@@ -6,7 +6,7 @@
 
 use crate::list::InView;
 use super::{
-    Item, SavedCollection, Slot, control, decision, decision_card,
+    Item, SavedCollection, Slot, control, decision, decision_cards,
     draft::{self, Draft, Drafts},
     model,
 };
@@ -818,26 +818,36 @@ impl Blockers {
             },
         );
 
+        // Built once for the task shown: its decision cards follow the
+        // decisions themselves, so an answer or a new one leaves what is being
+        // written in them alone.
         let (read, saved) = (self.clone(), self.saved.clone());
         let card = switch_or_none(
-            move || {
-                let mine = read.mine();
-                let shown = read.shown.with(|item| item.as_ref().map(|item| (item.id.clone(), item.status)));
-                shown.map(|(id, status)| (id, status, mine, read.saved.correcting.get()))
+            {
+                let read = read.clone();
+                move || read.shown.with(|item| item.as_ref().map(|item| item.id.clone()))
             },
-            move |shown, _| {
-                let (id, status, mine, _) = shown?;
-                if let Some(card) = decision_card(slot, &saved, &id, false) {
-                    return Some(card);
-                }
-                (status == NEEDS_DECISION && mine.is_empty()).then(|| {
-                    text("A plan step was handed back to you: it is blocked, or only partly done. Discuss it with an agent (D), or see the step in the task's inspector.")
-                        .id(slot.id("blocker-handoff"))
-                        .w_full()
-                        .text_wrap(true)
-                        .text_size(crate::theme::TEXT_SM)
-                        .text_color(tok::TEXT_SECONDARY)
-                })
+            move |id, _| {
+                let id = id?;
+                let read = read.clone();
+                let handoff = switch_or_none(
+                    move || {
+                        let mine = read.mine();
+                        let status = read.shown.with(|item| item.as_ref().map(|item| item.status));
+                        status == Some(NEEDS_DECISION) && mine.is_empty()
+                    },
+                    move |handed, _| {
+                        handed.then(|| {
+                            text("A plan step was handed back to you: it is blocked, or only partly done. Discuss it with an agent (D), or see the step in the task's inspector.")
+                                .id(slot.id("blocker-handoff"))
+                                .w_full()
+                                .text_wrap(true)
+                                .text_size(crate::theme::TEXT_SM)
+                                .text_color(tok::TEXT_SECONDARY)
+                        })
+                    },
+                );
+                Some(column().w_full().gap(10.).child(decision_cards(slot, &saved, &id, false)).child(handoff))
             },
         );
 

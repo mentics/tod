@@ -432,8 +432,6 @@ impl Editor {
         let details = self.clone();
         let data = self.definition.clone();
         let selected = self.selection.clone();
-        let stage = self.preview.clone();
-        let actions = self.actions.clone();
         let notice = self.message.clone();
         column()
             .id("workflow-editor")
@@ -471,16 +469,10 @@ impl Editor {
                                                 id: String::new(),
                                                 number: 1,
                                             };
-                                            (shown, selected.get(), stage.get(), actions.get())
+                                            (shown, selected.get())
                                         },
-                                        move |(definition, selection, preview, actions), cx| {
-                                            details.inspector(
-                                                &definition,
-                                                selection,
-                                                preview,
-                                                &actions,
-                                                cx,
-                                            )
+                                        move |(definition, selection), cx| {
+                                            details.inspector(&definition, selection, cx)
                                         },
                                     )),
                             )
@@ -808,18 +800,16 @@ impl Editor {
         &self,
         draft: &Definition,
         selection: Selection,
-        preview: Option<Trace>,
-        actions: &[(String, Revision)],
         cx: &mut Context,
     ) -> View {
         let base = column().w_full().p(12.).gap(10.);
         match selection {
-            Selection::Node(id) => base.child(self.node_form(draft, &id, actions, cx)),
+            Selection::Node(id) => base.child(self.node_form(draft, &id, cx)),
             Selection::Route { from, route } => {
                 base.child(self.route_form(draft, &from, &route, cx))
             }
             Selection::Fields => base.child(self.fields_form(draft, cx)),
-            Selection::Preview => base.child(self.preview_form(draft, preview, cx)),
+            Selection::Preview => base.child(self.preview_form(draft)),
         }
     }
 
@@ -827,7 +817,6 @@ impl Editor {
         &self,
         draft: &Definition,
         id: &str,
-        actions: &[(String, Revision)],
         cx: &mut Context,
     ) -> View {
         let Some(node) = draft.nodes.get(id) else {
@@ -899,39 +888,43 @@ impl Editor {
                 }),
             );
         }
-        let mut kinds = vec![
-            ("Decision".to_owned(), NodeKind::Decision),
-            ("Finish".to_owned(), NodeKind::Finish),
-        ];
-        kinds.extend(ACTIONS.iter().chain(native::ACTIONS).map(|&(key, label)| {
-            (
-                label.into(),
-                NodeKind::Action {
-                    action: Revision {
-                        id: key.into(),
-                        number: 1,
-                    },
-                },
-            )
-        }));
-        kinds.extend(actions.iter().map(|(label, revision)| {
-            (
-                format!("{label} · Revision {}", revision.number),
-                NodeKind::Action {
-                    action: revision.clone(),
-                },
-            )
-        }));
-        if !kinds.iter().any(|(_, kind)| kind == &node.kind) {
-            kinds.push((kind_label(&node.kind), node.kind.clone()));
-        }
-        view = view.child(heading("Action")).child(picker(
-            cx,
-            "Node action",
-            &node.kind,
-            kinds,
-            move |kind| {
-                editor.apply(|draft| edit::set_kind(draft, &node_id, kind).map(|_| ()));
+        let actions = self.actions.clone();
+        let kind = node.kind.clone();
+        // Only this picker follows the list of agent actions.
+        view = view.child(heading("Action")).child(switch(
+            move || actions.get(),
+            move |actions, cx| {
+                let editor = editor.clone();
+                let node_id = node_id.clone();
+                let mut kinds = vec![
+                    ("Decision".to_owned(), NodeKind::Decision),
+                    ("Finish".to_owned(), NodeKind::Finish),
+                ];
+                kinds.extend(ACTIONS.iter().chain(native::ACTIONS).map(|&(key, label)| {
+                    (
+                        label.into(),
+                        NodeKind::Action {
+                            action: Revision {
+                                id: key.into(),
+                                number: 1,
+                            },
+                        },
+                    )
+                }));
+                kinds.extend(actions.iter().map(|(label, revision)| {
+                    (
+                        format!("{label} · Revision {}", revision.number),
+                        NodeKind::Action {
+                            action: revision.clone(),
+                        },
+                    )
+                }));
+                if !kinds.iter().any(|(_, known)| known == &kind) {
+                    kinds.push((kind_label(&kind), kind.clone()));
+                }
+                picker(cx, "Node action", &kind, kinds, move |kind| {
+                    editor.apply(|draft| edit::set_kind(draft, &node_id, kind).map(|_| ()));
+                })
             },
         ));
         if id != draft.entry {
@@ -1346,7 +1339,9 @@ impl Editor {
             )
     }
 
-    fn preview_form(&self, draft: &Definition, preview: Option<Trace>, cx: &mut Context) -> View {
+    /// Built once for a draft: what an evaluation changes follows it in place,
+    /// so the sample fields keep their focus.
+    fn preview_form(&self, draft: &Definition) -> View {
         let mut view = column().w_full().gap(8.).child(heading("Preview"));
         if let Err(errors) = validate(draft).validate() {
             for error in errors {
@@ -1357,59 +1352,81 @@ impl Editor {
             }
             return view;
         }
-        let (node, visit) = preview.as_ref().map_or((draft.entry.as_str(), 1), |trace| {
-            (trace.node.as_str(), trace.visit)
-        });
+        // The step and visit previewed now.
+        let at: Rc<dyn Fn() -> (String, u64)> = {
+            let (preview, entry) = (self.preview.clone(), draft.entry.clone());
+            Rc::new(move || {
+                preview.with(|trace| {
+                    trace.as_ref().map_or_else(|| (entry.clone(), 1), |trace| (trace.node.clone(), trace.visit))
+                })
+            })
+        };
+        let labels: Rc<BTreeMap<String, String>> = Rc::new(
+            draft.nodes.iter().map(|(id, node)| (id.clone(), node.label.clone())).collect(),
+        );
+        let options: Vec<(String, String)> = labels.iter().map(|(id, label)| (label.clone(), id.clone())).collect();
+        let (choose, chosen, titled, evaluated) = (self.clone(), at.clone(), at.clone(), at.clone());
         let editor = self.clone();
-        let step = node.to_owned();
-        let title = draft
-            .nodes
-            .get(node)
-            .map_or("Choose a node", |node| node.label.as_str());
-        let choose = self.clone();
-        let options = draft
-            .nodes
-            .iter()
-            .map(|(id, node)| (node.label.clone(), id.clone()))
-            .collect();
         view = view
-            .child(picker(cx, "Preview node", &step, options, move |id| {
-                choose.evaluate(&id, 1)
-            }))
-            .child(hint(format!("{title} · Visit {visit}")))
+            .child(switch(
+                move || chosen().0,
+                move |step, cx| {
+                    let choose = choose.clone();
+                    picker(cx, "Preview node", &step, options.clone(), move |id| {
+                        choose.evaluate(&id, 1)
+                    })
+                },
+            ))
+            .child(
+                text_signal(move || {
+                    let (node, visit) = titled();
+                    let title = labels.get(&node).map_or("Choose a node", String::as_str);
+                    format!("{title} · Visit {visit}")
+                })
+                .text_size(12.)
+                .text_wrap(true)
+                .text_color(MUTED),
+            )
             .child(
                 control("Evaluate")
                     .id("workflow-preview-evaluate")
-                    .on_click(move || editor.evaluate(&step, visit)),
+                    .on_click(move || {
+                        let (step, visit) = evaluated();
+                        editor.evaluate(&step, visit);
+                    }),
             );
-        if let Some(trace) = preview.as_ref() {
-            view = view.child(heading(decision_label(draft, &trace.decision)));
-            for route in &trace.routes {
-                if let Some(condition) = &route.condition {
-                    view = view.child(hint(format!("{} · {:?}", route.route, condition.state)));
+        let (trace, editor, shown) = (self.preview.clone(), self.clone(), draft.clone());
+        view = view.child(switch_or_none(
+            move || trace.get(),
+            move |trace, _| {
+                let trace = trace?;
+                let mut result = column().w_full().gap(8.).child(heading(decision_label(&shown, &trace.decision)));
+                for route in &trace.routes {
+                    if let Some(condition) = &route.condition {
+                        result = result.child(hint(format!("{} · {:?}", route.route, condition.state)));
+                    }
                 }
-            }
-            if let Decision::Take { to, .. } = &trace.decision {
-                let to = to.clone();
-                let editor = self.clone();
-                view = view.child(
-                    control("Follow route")
-                        .id("workflow-preview-follow")
-                        .on_click(move || {
-                            editor.evaluate(&to, visit.saturating_add(1));
-                        }),
-                );
-            }
-        }
-        let examples = self.examples.get();
+                if let Decision::Take { to, .. } = &trace.decision {
+                    let (to, editor, visit) = (to.clone(), editor.clone(), trace.visit);
+                    result = result.child(
+                        control("Follow route")
+                            .id("workflow-preview-follow")
+                            .on_click(move || {
+                                editor.evaluate(&to, visit.saturating_add(1));
+                            }),
+                    );
+                }
+                Some(result)
+            },
+        ));
+        let examples = self.examples.with_untracked(Clone::clone);
         view = view.child(heading("Sample values"));
         for (id, field) in &draft.fields {
             let editor = self.clone();
             let clear = self.clone();
             let field_id = id.clone();
             let clear_id = id.clone();
-            let step = node.to_owned();
-            let clear_step = step.clone();
+            let (step, clear_step) = (at.clone(), at.clone());
             let current = examples
                 .get(id)
                 .and_then(|observation| match observation {
@@ -1418,7 +1435,7 @@ impl Editor {
                 })
                 .unwrap_or_default();
             let value = self.drafts.seeded(&format!("sample/{id}"), current);
-            let typed = value.clone();
+            let (typed, cleared) = (value.clone(), value.clone());
             let value_type = field.value_type;
             view = view.child(
                 column()
@@ -1448,13 +1465,16 @@ impl Editor {
                                         },
                                     );
                                 });
+                                let (step, visit) = step();
                                 editor.evaluate(&step, visit);
                             }))
                             .child(control("Clear").on_click(move || {
                                 clear.examples.update(|observations| {
                                     observations.remove(&clear_id);
                                 });
-                                clear.evaluate(&clear_step, visit);
+                                cleared.set(String::new());
+                                let (step, visit) = clear_step();
+                                clear.evaluate(&step, visit);
                             })),
                     ),
             );
@@ -2189,6 +2209,21 @@ pub fn smoke_check(ui: &mut zgx::widgets::Ui, view: &zgx::compose::ViewHandle, s
         press(ui, Key::Character("z".into()), primary);
     }
     assert_eq!(counts(editor).0, 1, "undo still unwinds the whole session");
+    // A new action list or evaluation changes its own part of the inspector.
+    editor.select(Selection::Node(editor.definition.with(|draft| draft.entry.clone())));
+    ui.prepare_frame();
+    let name = view.find("workflow-node-name").expect("the step's name field");
+    editor.set_actions(vec![("Smoke action".into(), Revision { id: "smoke".into(), number: 1 })]);
+    ui.prepare_frame();
+    assert_eq!(view.find("workflow-node-name"), Some(name), "new actions keep the name field");
+    editor.select(Selection::Preview);
+    ui.prepare_frame();
+    if let Some(evaluate) = view.find("workflow-preview-evaluate") {
+        let entry = editor.definition.with(|draft| draft.entry.clone());
+        editor.evaluate(&entry, 1);
+        ui.prepare_frame();
+        assert_eq!(view.find("workflow-preview-evaluate"), Some(evaluate), "an evaluation keeps the form");
+    }
 }
 
 #[cfg(test)]

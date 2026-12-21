@@ -3195,12 +3195,6 @@ fn rows_pane(collection: Collection, editable: bool) -> View {
 /// A decision on an item. `compact` is the inspector's card (`DecisionCard`):
 /// a header, the question, and the options as one row of buttons; otherwise each
 /// option is numbered with what it changes (Resolve blockers).
-/// The decision cards of the item `item_id`, when it has any.
-fn decision_card(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compact: bool) -> Option<View> {
-    let any = saved.decisions.with(|all| !decision::for_item(all, item_id).is_empty());
-    any.then(|| decision_cards(slot, saved, item_id, compact))
-}
-
 /// The decision cards of the item `item_id`, following its decisions: nothing
 /// while it has none. A card keeps its place (and its focus) as its decision
 /// changes, and a change to another item's decision leaves these alone.
