@@ -498,6 +498,21 @@ fn every_mutation() -> Vec<(M, Option<ActionKind>)> {
             Some(Move),
         ),
         (
+            M::CreateItem {
+                node_id: id(),
+                list_id: id(),
+                parent_id: None,
+                anchor_id: None,
+                position: CreatePosition::Below,
+                title: "t".into(),
+                capabilities: vec![],
+                ticket: None,
+                tags: vec![],
+                description: None,
+            },
+            Some(Create),
+        ),
+        (
             M::PlaceNode {
                 node_id: id(),
                 parent_id: None,
@@ -607,6 +622,7 @@ fn classify_covers_every_mutation_kind() {
             // turns into a delete) or has an inverse built from a snapshot.
             let expected_entity = match &mutation {
                 M::CreateNode { .. }
+                | M::CreateItem { .. }
                 | M::UpdateNodeTitle { .. }
                 | M::ReparentNode { .. }
                 | M::ReorderSibling { .. }

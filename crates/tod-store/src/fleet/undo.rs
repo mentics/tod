@@ -261,24 +261,8 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 // else, so put the node back exactly where it was, and close
                 // what the move opened to show it.
                 ReorderOutcome::Reparent { parent_id, .. } => {
-                    let outline = OutlineRepo::new(conn);
-                    let Some(entry) = outline.get_entry(*node_id)? else {
+                    let Some(place) = place_as_it_is(conn, *node_id)? else {
                         return Ok(None);
-                    };
-                    let mut siblings: Vec<_> = outline
-                        .list_for_list(entry.list_id)?
-                        .into_iter()
-                        .filter(|e| e.parent_id == entry.parent_id)
-                        .collect();
-                    siblings.sort_by_key(|e| e.ordinal);
-                    let index = siblings
-                        .iter()
-                        .position(|e| e.node_id == *node_id)
-                        .unwrap_or(0) as i32;
-                    let place = OutlineMutation::PlaceNode {
-                        node_id: *node_id,
-                        parent_id: entry.parent_id,
-                        index,
                     };
                     std::iter::once(place)
                         .chain(
@@ -305,6 +289,48 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 target: None,
                 inverses: inverses.into_iter().map(FleetMutation::Outline).collect(),
             }))
+        }
+        OutlineMutation::CreateItem { node_id, title, ticket, .. } => {
+            let shown = crate::outline::TitleParts::new(ticket.as_deref(), title);
+            Ok(Some(CommandEntry::new(
+                &format!("Created \"{shown}\""),
+                vec![FleetMutation::Outline(OutlineMutation::DeleteNode { node_id: *node_id })],
+                None,
+            )))
+        }
+        OutlineMutation::PlaceNode { node_id, parent_id, index } => {
+            let Some(back) = place_as_it_is(conn, *node_id)? else {
+                return Ok(None);
+            };
+            if let OutlineMutation::PlaceNode { parent_id: at, index: now, .. } = &back
+                && (at, now) == (parent_id, index)
+            {
+                return Ok(None);
+            }
+            Ok(Some(CommandEntry::new(
+                &format!("Moved \"{}\"", node_title(conn, *node_id)?),
+                vec![FleetMutation::Outline(back)],
+                None,
+            )))
+        }
+        // The description only: the other content types are written for an
+        // agent or the app, not edited in place.
+        OutlineMutation::SetExtraContent { node_id, content_type, body }
+            if content_type == crate::outline::EXTRA_CONTENT_DETAILS =>
+        {
+            let old = NodeRepo::new(conn).get_extra_content(*node_id, content_type)?.unwrap_or_default();
+            if old == *body {
+                return Ok(None);
+            }
+            Ok(Some(CommandEntry::new(
+                &format!("Edited the description of \"{}\"", node_title(conn, *node_id)?),
+                vec![FleetMutation::Outline(OutlineMutation::SetExtraContent {
+                    node_id: *node_id,
+                    content_type: content_type.clone(),
+                    body: old,
+                })],
+                None,
+            )))
         }
         OutlineMutation::ReparentNode {
             node_id,
@@ -527,7 +553,6 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
         | OutlineMutation::PlaceObligation { .. }
         | OutlineMutation::RestorePlanStep { .. }
         | OutlineMutation::PlacePlanStep { .. }
-        | OutlineMutation::PlaceNode { .. }
         | OutlineMutation::CreatePlanStep { .. }
         | OutlineMutation::UpdatePlanStepBody { .. }
         | OutlineMutation::UpdatePlanStepStatus { .. }
@@ -556,6 +581,20 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
         | OutlineMutation::AcceptGeneratedTicket { .. }
         | OutlineMutation::SetRefreshStatus { .. } => Ok(None),
     }
+}
+
+/// The `PlaceNode` that puts a node where it is now; `None` when it is not in
+/// the outline.
+fn place_as_it_is(conn: &Connection, node_id: Uuid) -> Result<Option<OutlineMutation>> {
+    let outline = OutlineRepo::new(conn);
+    let Some(entry) = outline.get_entry(node_id)? else {
+        return Ok(None);
+    };
+    let mut siblings: Vec<_> =
+        outline.list_for_list(entry.list_id)?.into_iter().filter(|e| e.parent_id == entry.parent_id).collect();
+    siblings.sort_by_key(|e| e.ordinal);
+    let index = siblings.iter().position(|e| e.node_id == node_id).unwrap_or(0) as i32;
+    Ok(Some(OutlineMutation::PlaceNode { node_id, parent_id: entry.parent_id, index }))
 }
 
 fn node_title(conn: &Connection, node_id: Uuid) -> Result<String> {

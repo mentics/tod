@@ -49,6 +49,20 @@ pub enum OutlineMutation {
         node_id: Uuid,
         collapsed: bool,
     },
+    /// Create a node with what it starts with, as one step: undoing it removes
+    /// all of it. The user's create, also from a ticket (`tod_core::outline_edit`).
+    CreateItem {
+        node_id: Uuid,
+        list_id: Uuid,
+        parent_id: Option<Uuid>,
+        anchor_id: Option<Uuid>,
+        position: CreatePosition,
+        title: String,
+        capabilities: Vec<Capability>,
+        ticket: Option<String>,
+        tags: Vec<String>,
+        description: Option<String>,
+    },
     ReparentNode {
         node_id: Uuid,
         parent_id: Option<Uuid>,
@@ -487,6 +501,7 @@ impl OutlineMutation {
             self,
             OutlineMutation::CreateList { .. }
                 | OutlineMutation::CreateNode { .. }
+                | OutlineMutation::CreateItem { .. }
                 | OutlineMutation::DisableCapability { .. }
                 | OutlineMutation::RestoreCapability { .. }
                 | OutlineMutation::SetNodeAgent { .. }
@@ -587,6 +602,48 @@ impl OutlineMutation {
                     && crate::groups::by_lifecycle(conn, parent)?
                 {
                     NodeRepo::new(conn).enable_capabilities(created, &[Capability::Lifecycle])?;
+                }
+            }
+            OutlineMutation::CreateItem {
+                node_id,
+                list_id,
+                parent_id,
+                anchor_id,
+                position,
+                title,
+                capabilities,
+                ticket,
+                tags,
+                description,
+            } => {
+                OutlineMutation::CreateNode {
+                    node_id: Some(*node_id),
+                    list_id: *list_id,
+                    parent_id: *parent_id,
+                    anchor_id: *anchor_id,
+                    position: *position,
+                    title: title.clone(),
+                }
+                .execute_rows(conn, media_root)?;
+                let mut capabilities = capabilities.clone();
+                if ticket.is_some() && !capabilities.contains(&Capability::Ticket) {
+                    capabilities.push(Capability::Ticket);
+                }
+                if !tags.is_empty() && !capabilities.contains(&Capability::Tags) {
+                    capabilities.push(Capability::Tags);
+                }
+                if !capabilities.is_empty() {
+                    NodeRepo::new(conn).enable_capabilities(*node_id, &capabilities)?;
+                }
+                let tasks = crate::fleet::repos::task::TaskRepo::new(conn);
+                if ticket.is_some() {
+                    tasks.update_ticket(&node_id.to_string(), ticket.as_deref())?;
+                }
+                if !tags.is_empty() {
+                    tasks.update_tags(&node_id.to_string(), tags)?;
+                }
+                if let Some(body) = description {
+                    NodeRepo::new(conn).set_extra_content(*node_id, EXTRA_CONTENT_DETAILS, body)?;
                 }
             }
             OutlineMutation::UpdateNodeTitle { node_id, title } => {

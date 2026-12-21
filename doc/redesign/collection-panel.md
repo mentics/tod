@@ -77,6 +77,27 @@ Start with one row per placement when an item has multiple matching parents. Cou
 
 **Acceptance** — In a mixed collection, distinguish a task and a requirement by type. A task can show **Blocked** alongside a **Review** phase. Collapse a group containing a mark and verify that the selected count is stable. Mark an item appearing under two parents and confirm that the bulk tag action targets it once. Complete the flow by keyboard.
 
+## REQ-COLLECTION-05 · Edit the outline
+
+Tasks and other outline items are created, renamed, described, moved and deleted where they are listed: on a row, in the inspector, or from the palette. One dialog holds every form. Esc closes it with nothing changed.
+
+| Edit | Row key | What it does |
+|---|---|---|
+| **New item** | `N` after the row, `⇧N` in it | A title makes a **Task** or a **Plain item** (only holds others). A Linear ticket (`ENG-123` or its link) takes the ticket's title, and selects the task that already has it instead of making a second. The new item gets the cursor |
+| **Rename** | `F2` | The title only; the ticket is not part of it |
+| **Edit description** | `D` in the inspector | Markdown. `⌘Enter` saves. Refused when the description changed since it was opened |
+| **Move to…** | `M` | Search the item's outline by name or path. The item itself and what is below it are not offered |
+| **Reorder** | `⌥←` out, `⌥→` in; `⌥↑` `⌥↓` among its siblings | The move is made in the outline, whatever order the rows show |
+| **Delete** | `⌘⌫` | Below |
+
+- **Delete shows what it removes first**: every item below, and every worktree and sandbox at or below it. Those are removed first, then the item. **Delete** is offered only while nothing is in the way: a location that cannot be removed yet is named with why, and **Check again** reads it anew. If something changed after the list was shown, nothing is deleted and the list is read again.
+- A manual list keeps `⌫` (leave the list) and `⌥↑` `⌥↓` (its own order). In a grouped list `⌥↑` `⌥↓` do not reorder.
+- Each edit is one step for ⌘Z. Undoing a delete brings the items back, not a removed worktree or sandbox.
+
+Built: `tod_core::outline_edit`, `frontends/tod-zgx/src/collection/outline_edit.rs`.
+
+**Acceptance** — By keyboard alone, create a task in another, rename it, describe it, move it, delete it, and undo each. Delete an item whose child has a worktree with uncommitted work: the dialog names the location and offers no Delete.
+
 ## REQ-COLLECTION-04 · Configure row display
 
 Let the user choose which fields appear in collection rows and control their display order. Start with a default layout that includes the item title, type, and status. Retain the title as the entry point to the item. Offer fields such as lifecycle phase, tags, and agent cost where available. In a mixed collection, a field can be empty for some item types while its column stays aligned across rows.
