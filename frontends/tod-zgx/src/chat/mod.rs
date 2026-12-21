@@ -537,7 +537,7 @@ impl Slot {
                     .items_center()
                     .justify_center()
                     .reactive_style(move || if empty.get() { Styles::new().hidden() } else { Styles::new() })
-                    .child(text("No conversation open").font_family("Instrument Serif").text_size(22.))
+                    .child(text("No conversation open").text_size(20.).font_weight(600))
                     .child(
                         text(if {
                             #[cfg(feature = "live")]
@@ -697,8 +697,8 @@ impl Slot {
                                     .w_full()
                                     .text_wrap(true)
                                     .text_align(zgx::text_layout::TextAlign::Center)
-                                    .font_family("Instrument Serif")
-                                    .text_size(26.),
+                                    .text_size(20.)
+                                    .font_weight(600),
                             )
                             .child(
                                 text("The agent gets this item's context. It can answer, decide with you, or change things; every change is reversible.")
@@ -873,8 +873,6 @@ pub(crate) fn with_fonts(mut app: Application) -> Result<Application, Box<dyn st
         include_bytes!("../../chat/fonts/Geist-Bold.ttf"),
         include_bytes!("../../chat/fonts/GeistMono.ttf"),
         include_bytes!("../../chat/fonts/GeistMono-Medium.ttf"),
-        include_bytes!("../../chat/fonts/InstrumentSerif-Regular.ttf"),
-        include_bytes!("../../chat/fonts/InstrumentSerif-Italic.ttf"),
     ] {
         app = app.font(FontData::new(Arc::<[u8]>::from(bytes))?);
     }
