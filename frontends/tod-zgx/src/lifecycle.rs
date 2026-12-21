@@ -3,7 +3,7 @@ use tod_core::lifecycle::flow::{self, WorkAction, WorkCycle};
 use zgx::{
     canvas::{Canvas, Path, Stroke},
     compose::prelude::*,
-    reactive::Signal,
+    reactive::{Runtime, Signal},
     semantics::Live,
 };
 use zgx_desktop::WindowContext;
@@ -88,6 +88,7 @@ pub struct Panel {
     skills: Signal<String>,
     model: Signal<String>,
     effort: Signal<String>,
+    runtime: Runtime,
 }
 
 impl Panel {
@@ -103,6 +104,7 @@ impl Panel {
             skills: cx.ui.signal(String::new()),
             model: cx.ui.signal(String::new()),
             effort: cx.ui.signal(String::new()),
+            runtime: cx.ui.runtime.clone(),
         }
     }
 
@@ -142,9 +144,8 @@ impl Panel {
     }
 
     pub fn view(&self, app: &App) -> View {
-        let graph_state = self.data.clone();
         let graph_panel = self.clone();
-        let detail_state = self.clone();
+        let detail_state = self.selection.clone();
         let detail_panel = self.clone();
         let title = self.data.clone();
         let notice = self.notice.clone();
@@ -200,13 +201,7 @@ impl Panel {
                             .bg(PANEL)
                             .border(1.)
                             .border_color(LINE)
-                            .child(switch(
-                                move || {
-                                    graph_state
-                                        .with(|data| (data.phase.clone(), data.review_pr_changes))
-                                },
-                                move |(phase, pr_review), _| graph_panel.diagram(&phase, pr_review),
-                            )),
+                            .child(graph_panel.diagram()),
                     )
                     .child(
                         column()
@@ -227,16 +222,8 @@ impl Panel {
                                     .min_h(0.)
                                     .w_full()
                                     .child(switch(
-                                        move || {
-                                            (
-                                                detail_state.selection.get(),
-                                                detail_state.data.get(),
-                                                detail_state.editing.get(),
-                                            )
-                                        },
-                                        move |(selection, data, editing), _| {
-                                            detail_panel.inspector(selection, data, editing, &app)
-                                        },
+                                        move || detail_state.get(),
+                                        move |selection, _| detail_panel.inspector(selection, &app),
                                     )),
                             )
                             .child(switch_or_none(
@@ -251,129 +238,19 @@ impl Panel {
             )
     }
 
-    fn diagram(&self, current: &str, review_pr_changes: bool) -> View {
-        let mut edges = Vec::new();
-        let mut nodes = Vec::new();
-        for phase in &flow::PHASES {
-            let id = phase.id;
-            let start = position(id);
-            let title = name(id);
-            let label = if current == id {
-                format!("{title}, current phase")
-            } else {
-                title.clone()
-            };
-            nodes.push(self.node(
-                Selection::Phase(id),
-                format!("lifecycle-phase-{id}"),
-                title,
-                label,
-                start,
-                (NODE_WIDTH, NODE_HEIGHT),
-                current == id,
-            ));
-            let Some(next) = flow::next_phase(id) else {
-                continue;
-            };
-            let end = position(next.id);
-            let horizontal = start.1 == end.1;
-            let cycle = phase.cycle.or_else(|| {
-                (review_pr_changes && tod_core::pr_draft_review::reviews_on_pr(id))
-                    .then_some(flow::REVIEW_CYCLE)
-            });
-            let mut gate = middle(start, end);
-            if !horizontal && cycle.is_some() {
-                // Leave room for the in-phase cycle under the phase box.
-                gate.0 += 61.;
-                let direction = (end.1 - start.1).signum();
-                edges.push((
-                    vec![
-                        (start.0 + NODE_WIDTH / 2., start.1),
-                        (gate.0, start.1),
-                        (gate.0, gate.1 - 9. * direction),
-                    ],
-                    Edge::Quiet,
-                ));
-                edges.push((
-                    vec![
-                        (gate.0, gate.1 + 9. * direction),
-                        (gate.0, end.1),
-                        (end.0 + NODE_WIDTH / 2., end.1),
-                    ],
-                    Edge::Quiet,
-                ));
-            } else {
-                let entry = boundary(end, start, NODE_WIDTH / 2., NODE_HEIGHT / 2.);
-                edges.push((vec![boundary(gate, end, 9., 9.), entry], Edge::Quiet));
-                if phase.cycle.is_none() {
-                    let exit = boundary(start, end, NODE_WIDTH / 2., NODE_HEIGHT / 2.);
-                    edges.push((vec![exit, boundary(gate, start, 9., 9.)], Edge::Quiet));
-                }
-            }
-
-            nodes.push(self.node(
-                Selection::Gate(id),
-                format!("lifecycle-gate-{id}"),
-                "◇".into(),
-                phase.gate.into(),
-                gate,
-                (22., 24.),
-                false,
-            ));
-            if let Some(cycle) = cycle {
-                self.cycle(id, start, cycle, &mut edges, &mut nodes);
-                if phase.cycle.is_some() && horizontal {
-                    let direction = (gate.0 - start.0).signum();
-                    let from = (start.0 + direction * 43., start.1 + 34.);
-                    let lane = gate.0 - direction * 7.;
-                    edges.push((vec![from, (lane, from.1), (lane, gate.1)], Edge::Quiet));
-                }
-            }
-        }
-        for (index, route) in flow::RETURN_PATHS.iter().enumerate() {
-            let (from, to) = (position(route.from), position(route.to));
-            let (points, button) = if from.1 == to.1 {
-                let y = from.1 - 30.;
-                (
-                    vec![
-                        (from.0, from.1 - 15.),
-                        (from.0, y),
-                        (to.0, y),
-                        (to.0, to.1 - 15.),
-                    ],
-                    (middle(from, to).0, y),
-                )
-            } else {
-                let rail = 12.;
-                let y = FIRST_Y - 27.;
-                (
-                    vec![
-                        (from.0 - 53., from.1),
-                        (rail, from.1),
-                        (rail, y),
-                        (to.0, y),
-                        (to.0, to.1 - 15.),
-                    ],
-                    (rail, (from.1 + y) / 2.),
-                )
-            };
-            edges.push((points, Edge::Amber));
-            nodes.push(self.node(
-                Selection::Return(index),
-                format!("lifecycle-return-{index}"),
-                "↶".into(),
-                format!("{} → {}", route.when, name(route.to)),
-                button,
-                (22., 24.),
-                false,
-            ));
-        }
+    /// The graph: its arrows follow the node's settings, and only the steps
+    /// whose own state changed are built again.
+    fn diagram(&self) -> View {
+        let shape = self.data.clone();
+        let steps = self.data.clone();
+        let nodes = self.clone();
         let last = position(flow::PHASES.last().expect("Default has phases").id);
         overlay()
             .w(GRAPH_WIDTH)
             .h(last.1 + 29.)
             .child(
                 canvas(move |_| {
+                    let (edges, _) = shape.with(|data| plan(&data.phase, data.review_pr_changes));
                     let mut drawing = Canvas::new();
                     for (points, color) in &edges {
                         arrow(&mut drawing, points, color.color());
@@ -383,57 +260,29 @@ impl Panel {
                 .w_full()
                 .h_full(),
             )
-            .children_vec(nodes)
+            .child(
+                crate::list::rows(
+                    &self.runtime,
+                    move || {
+                        steps
+                            .with(|data| plan(&data.phase, data.review_pr_changes))
+                            .1
+                            .into_iter()
+                            .map(|step| (step.id.clone(), step))
+                            .collect()
+                    },
+                    move |_, step| nodes.node(step),
+                )
+                .absolute()
+                .left(0.)
+                .top(0.)
+                .w(0.)
+                .h(0.),
+            )
     }
 
-    fn cycle(
-        &self,
-        id: &'static str,
-        phase: (f32, f32),
-        cycle: WorkCycle,
-        edges: &mut Vec<(Vec<(f32, f32)>, Edge)>,
-        nodes: &mut Vec<View>,
-    ) {
-        let (x, y) = phase;
-        let check = y + 34.;
-        let fix = y + 72.;
-        edges.push((vec![(x, y + 15.), (x, check - 12.)], Edge::Quiet));
-        edges.push((vec![(x, check + 12.), (x, fix - 12.)], Edge::Amber));
-        edges.push((
-            vec![
-                (x - 43., fix),
-                (x - 56., fix),
-                (x - 56., check),
-                (x - 43., check),
-            ],
-            Edge::Amber,
-        ));
-        for (action, at, key, title) in [
-            (cycle.check, check, "check", "Run review"),
-            (cycle.rework, fix, "rework", "Fix findings"),
-        ] {
-            nodes.push(self.node(
-                Selection::Action(id, action),
-                format!("lifecycle-{key}-{id}"),
-                title.into(),
-                action.label().into(),
-                (x, at),
-                (86., 24.),
-                false,
-            ));
-        }
-    }
-
-    fn node(
-        &self,
-        selection: Selection,
-        id: String,
-        title: String,
-        label: String,
-        (x, y): (f32, f32),
-        (w, h): (f32, f32),
-        current: bool,
-    ) -> View {
+    fn node(&self, step: Step) -> View {
+        let Step { selection, id, title, label, at: (x, y), size: (w, h), current } = step;
         let active = self.selection.clone();
         let panel = self.clone();
         let edge = matches!(selection, Selection::Return(_));
@@ -482,22 +331,11 @@ impl Panel {
             })
     }
 
-    fn inspector(
-        &self,
-        selected: Selection,
-        data: Data,
-        editing: Option<&'static str>,
-        app: &App,
-    ) -> View {
+    fn inspector(&self, selected: Selection, app: &App) -> View {
         let (title, description, keys) = match selected {
             Selection::Phase(id) => {
                 let phase = flow::find_phase(id).expect("valid phase");
-                let description = if data.phase == id {
-                    format!("Current phase · {}", phase.work)
-                } else {
-                    phase.work.into()
-                };
-                (name(id), description, phase.settings)
+                (name(id), phase.work.to_owned(), phase.settings)
             }
             Selection::Gate(id) => {
                 let phase = flow::find_phase(id).expect("valid gate phase");
@@ -515,9 +353,8 @@ impl Panel {
                 } else {
                     cycle.rework_when
                 };
-                let mut content = detail(action.label(), &format!("{} · {condition}", name(id)));
-                content = content.child(self.agent(action.settings_key(), &data, editing, app));
-                return content;
+                let content = detail(action.label(), &format!("{} · {condition}", name(id)));
+                return content.child(self.agent(action.settings_key(), app));
             }
             Selection::Return(index) => {
                 let path = &flow::RETURN_PATHS[index];
@@ -533,50 +370,116 @@ impl Panel {
                 flow::SUPPORTING_AGENTS,
             ),
         };
-        let mut content = detail(&title, &description);
+        let mut content = match selected {
+            // Whether it is the current phase follows the node.
+            Selection::Phase(id) => {
+                let data = self.data.clone();
+                detail(&title, "").child(
+                    text_signal(move || {
+                        if data.with(|data| data.phase == id) {
+                            format!("Current phase · {description}")
+                        } else {
+                            description.clone()
+                        }
+                    })
+                    .text_wrap(true)
+                    .text_color(MUTED),
+                )
+            }
+            _ => detail(&title, &description),
+        };
         for key in keys {
-            content = content.child(self.agent(key, &data, editing, app));
+            content = content.child(self.agent(key, app));
         }
         if let Selection::Gate(id) = selected {
-            if let Some(criteria) = data.gates.get(id).filter(|criteria| !criteria.is_empty()) {
-                for check in criteria {
-                    let mut card = section()
-                        .child(text(check.label.clone()).text_wrap(true))
-                        .child(
-                            text(check.outcome.clone())
-                                .text_size(12.)
-                                .text_color(MUTED),
-                        );
-                    if let Some(description) = &check.detail {
-                        card = card.child(text(description.clone()).text_wrap(true));
-                    }
-                    content = content.child(card);
-                }
-            }
+            let data = self.data.clone();
+            let panel = self.clone();
+            content = content.child(switch_or_none(
+                move || data.with(|data| data.gates.get(id).is_some_and(|criteria| !criteria.is_empty())),
+                move |any, _| any.then(|| panel.criteria(id)),
+            ));
         }
-        if selected == Selection::Phase("done")
-            && let Some(delete) = data.delete_sandbox
-        {
-            content = content.child(
-                text(if delete {
-                    "Cloud sandbox is deleted on completion."
-                } else {
-                    "Cloud sandbox is kept on completion."
-                })
-                .text_wrap(true),
-            );
+        if selected == Selection::Phase("done") {
+            let data = self.data.clone();
+            content = content.child(switch_or_none(
+                move || data.with(|data| data.delete_sandbox),
+                |delete, _| {
+                    delete.map(|delete| {
+                        text(if delete {
+                            "Cloud sandbox is deleted on completion."
+                        } else {
+                            "Cloud sandbox is kept on completion."
+                        })
+                        .text_wrap(true)
+                    })
+                },
+            ));
         }
         content
     }
 
-    fn agent(
+    /// A gate's criteria, each card following its own outcome.
+    fn criteria(&self, gate: &'static str) -> View {
+        let data = self.data.clone();
+        crate::list::rows(
+            &self.runtime,
+            move || {
+                data.with(|data| {
+                    let mut seen = BTreeMap::new();
+                    data.gates
+                        .get(gate)
+                        .into_iter()
+                        .flatten()
+                        .map(|check| {
+                            let again = seen.entry(check.label.clone()).or_insert(0);
+                            *again += 1;
+                            ((check.label.clone(), *again), check.clone())
+                        })
+                        .collect()
+                })
+            },
+            |_, check: Criterion| {
+                let mut card = section()
+                    .child(text(check.label.clone()).text_wrap(true))
+                    .child(text(check.outcome.clone()).text_size(12.).text_color(MUTED));
+                if let Some(description) = &check.detail {
+                    card = card.child(text(description.clone()).text_wrap(true));
+                }
+                card
+            },
+        )
+        .flex_col()
+        .w_full()
+        .gap(10.)
+    }
+
+    /// One agent's card, built again only when its own settings or its
+    /// editing change.
+    fn agent(&self, key: &'static str, app: &App) -> View {
+        let data = self.data.clone();
+        let editing = self.editing.clone();
+        let panel = self.clone();
+        let app = app.clone();
+        switch(
+            move || {
+                let editing = editing.get() == Some(key);
+                data.with(|data| {
+                    let agent = data.agents.get(key).cloned().unwrap_or_default();
+                    (agent, data.editable, editing)
+                })
+            },
+            move |(agent, editable, editing), _| panel.agent_card(key, agent, editable, editing, &app),
+        )
+    }
+
+    fn agent_card(
         &self,
         key: &'static str,
-        data: &Data,
-        editing: Option<&'static str>,
+        agent: Agent,
+        editable: bool,
+        editing: bool,
         app: &App,
     ) -> View {
-        let agent = data.agents.get(key).cloned().unwrap_or_default();
         let title = name(&key.replace('_', " "));
         let mut card = section().child(text(title).text_size(13.));
         if !agent.effective_skills.is_empty() {
@@ -596,7 +499,7 @@ impl Panel {
         for check in &agent.checks {
             card = card.child(text(check.clone()).text_wrap(true).text_color(MUTED));
         }
-        if editing == Some(key) {
+        if editing {
             let save = app.clone();
             let form = self.clone();
             let cancel = self.clone();
@@ -633,7 +536,7 @@ impl Panel {
                 .child(control("Use inherited").on_click(move || {
                     inherit.save_lifecycle_agent(key, None, String::new(), String::new())
                 }))
-        } else if data.editable {
+        } else if editable {
             let form = self.clone();
             card.child(
                 control("Edit")
@@ -651,6 +554,192 @@ impl Panel {
         } else {
             card
         }
+    }
+}
+
+/// One button of the graph.
+#[derive(Clone, PartialEq)]
+struct Step {
+    selection: Selection,
+    id: String,
+    title: String,
+    label: String,
+    at: (f32, f32),
+    size: (f32, f32),
+    current: bool,
+}
+
+impl Step {
+    fn new(
+        selection: Selection,
+        id: String,
+        title: String,
+        label: String,
+        at: (f32, f32),
+        size: (f32, f32),
+        current: bool,
+    ) -> Self {
+        Self { selection, id, title, label, at, size, current }
+    }
+}
+
+type Edges = Vec<(Vec<(f32, f32)>, Edge)>;
+
+/// The graph's arrows and buttons for a node in `current`.
+fn plan(current: &str, review_pr_changes: bool) -> (Edges, Vec<Step>) {
+    let mut edges = Vec::new();
+    let mut nodes = Vec::new();
+    for phase in &flow::PHASES {
+        let id = phase.id;
+        let start = position(id);
+        let title = name(id);
+        let label = if current == id {
+            format!("{title}, current phase")
+        } else {
+            title.clone()
+        };
+        nodes.push(Step::new(
+            Selection::Phase(id),
+            format!("lifecycle-phase-{id}"),
+            title,
+            label,
+            start,
+            (NODE_WIDTH, NODE_HEIGHT),
+            current == id,
+        ));
+        let Some(next) = flow::next_phase(id) else {
+            continue;
+        };
+        let end = position(next.id);
+        let horizontal = start.1 == end.1;
+        let cycle = phase.cycle.or_else(|| {
+            (review_pr_changes && tod_core::pr_draft_review::reviews_on_pr(id))
+                .then_some(flow::REVIEW_CYCLE)
+        });
+        let mut gate = middle(start, end);
+        if !horizontal && cycle.is_some() {
+            // Leave room for the in-phase cycle under the phase box.
+            gate.0 += 61.;
+            let direction = (end.1 - start.1).signum();
+            edges.push((
+                vec![
+                    (start.0 + NODE_WIDTH / 2., start.1),
+                    (gate.0, start.1),
+                    (gate.0, gate.1 - 9. * direction),
+                ],
+                Edge::Quiet,
+            ));
+            edges.push((
+                vec![
+                    (gate.0, gate.1 + 9. * direction),
+                    (gate.0, end.1),
+                    (end.0 + NODE_WIDTH / 2., end.1),
+                ],
+                Edge::Quiet,
+            ));
+        } else {
+            let entry = boundary(end, start, NODE_WIDTH / 2., NODE_HEIGHT / 2.);
+            edges.push((vec![boundary(gate, end, 9., 9.), entry], Edge::Quiet));
+            if phase.cycle.is_none() {
+                let exit = boundary(start, end, NODE_WIDTH / 2., NODE_HEIGHT / 2.);
+                edges.push((vec![exit, boundary(gate, start, 9., 9.)], Edge::Quiet));
+            }
+        }
+
+        nodes.push(Step::new(
+            Selection::Gate(id),
+            format!("lifecycle-gate-{id}"),
+            "◇".into(),
+            phase.gate.into(),
+            gate,
+            (22., 24.),
+            false,
+        ));
+        if let Some(cycle) = cycle {
+            add_cycle(id, start, cycle, &mut edges, &mut nodes);
+            if phase.cycle.is_some() && horizontal {
+                let direction = (gate.0 - start.0).signum();
+                let from = (start.0 + direction * 43., start.1 + 34.);
+                let lane = gate.0 - direction * 7.;
+                edges.push((vec![from, (lane, from.1), (lane, gate.1)], Edge::Quiet));
+            }
+        }
+    }
+    for (index, route) in flow::RETURN_PATHS.iter().enumerate() {
+        let (from, to) = (position(route.from), position(route.to));
+        let (points, button) = if from.1 == to.1 {
+            let y = from.1 - 30.;
+            (
+                vec![
+                    (from.0, from.1 - 15.),
+                    (from.0, y),
+                    (to.0, y),
+                    (to.0, to.1 - 15.),
+                ],
+                (middle(from, to).0, y),
+            )
+        } else {
+            let rail = 12.;
+            let y = FIRST_Y - 27.;
+            (
+                vec![
+                    (from.0 - 53., from.1),
+                    (rail, from.1),
+                    (rail, y),
+                    (to.0, y),
+                    (to.0, to.1 - 15.),
+                ],
+                (rail, (from.1 + y) / 2.),
+            )
+        };
+        edges.push((points, Edge::Amber));
+        nodes.push(Step::new(
+            Selection::Return(index),
+            format!("lifecycle-return-{index}"),
+            "↶".into(),
+            format!("{} → {}", route.when, name(route.to)),
+            button,
+            (22., 24.),
+            false,
+        ));
+    }
+    (edges, nodes)
+}
+
+fn add_cycle(
+    id: &'static str,
+    phase: (f32, f32),
+    cycle: WorkCycle,
+    edges: &mut Vec<(Vec<(f32, f32)>, Edge)>,
+    nodes: &mut Vec<Step>,
+) {
+    let (x, y) = phase;
+    let check = y + 34.;
+    let fix = y + 72.;
+    edges.push((vec![(x, y + 15.), (x, check - 12.)], Edge::Quiet));
+    edges.push((vec![(x, check + 12.), (x, fix - 12.)], Edge::Amber));
+    edges.push((
+        vec![
+            (x - 43., fix),
+            (x - 56., fix),
+            (x - 56., check),
+            (x - 43., check),
+        ],
+        Edge::Amber,
+    ));
+    for (action, at, key, title) in [
+        (cycle.check, check, "check", "Run review"),
+        (cycle.rework, fix, "rework", "Fix findings"),
+    ] {
+        nodes.push(Step::new(
+            Selection::Action(id, action),
+            format!("lifecycle-{key}-{id}"),
+            title.into(),
+            action.label().into(),
+            (x, at),
+            (86., 24.),
+            false,
+        ));
     }
 }
 

@@ -13,14 +13,14 @@ use super::dyn_secrets::action;
 use super::{jobs, secrets};
 use crate::{
     live::{FleetAccess, refuse_write},
-    shell::settings::{card, setting_row},
+    shell::settings::{keyed_card, setting_row},
     theme,
 };
 use std::path::PathBuf;
 use tod_store::cloudflare_access::{self as cf, AppStatus};
 use tod_store::credentials::CredentialStore;
 use zgx::{
-    compose::{View, column, prelude::*, row, switch, text, text_input},
+    compose::{View, column, component, prelude::*, row, switch_keeping_focus, switch_or_none, text, text_input},
     input::{EventContext, EventPhase, InputEvent, Key},
     reactive::Signal,
     theme::tok,
@@ -46,6 +46,14 @@ pub fn expiry_words(expires_at: Option<i64>, now: i64) -> String {
 
 fn now_secs() -> i64 {
     tod_store::outline::now_ms() / 1000
+}
+
+/// A row of the sites card.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum SiteRow {
+    Site(String),
+    None,
+    Add,
 }
 
 #[derive(Clone)]
@@ -187,92 +195,132 @@ impl Sites {
         );
     }
 
+    /// A row for each site and the one that adds one, each changing only its
+    /// own part, so an address being typed stays.
     pub fn view(&self) -> View {
         let me = self.clone();
-        let (apps, error, note, busy, confirming) = (self.apps.clone(), self.error.clone(), self.note.clone(), self.busy.clone(), self.confirming.clone());
-        switch(
-            move || (apps.get(), error.get(), note.get(), busy.get(), confirming.get()),
-            move |(apps, error, note, busy, confirming), _| {
-                let mut rows: Vec<View> = Vec::new();
-                for app in apps.iter().flatten() {
-                    let host = app.host.clone();
-                    let expired = app.expired(now_secs());
-                    let mut stack = column().gap(6.).items_end().child(
-                        text(expiry_words(app.expires_at, now_secs()))
-                            .id(format!("cf-{host}-status"))
-                            .text_size(theme::TEXT_SM)
-                            .text_color(if expired { tok::DANGER } else { tok::TEXT_SECONDARY }),
-                    );
-                    if confirming.as_deref() == Some(host.as_str()) {
-                        let (yes, no, h) = (me.clone(), me.clone(), host.clone());
-                        stack = stack
-                            .child(text(format!("Remove {host}? Agents lose access to it, and it can’t be undone.")).id(format!("cf-{host}-ask")).text_size(theme::TEXT_SM))
-                            .child(
-                                row()
-                                    .gap(8.)
-                                    .child(action(format!("cf-{host}-remove-yes"), "Remove", move || yes.remove(h.clone())))
-                                    .child(action(format!("cf-{host}-remove-no"), "Keep it", move || { no.confirming.set(None); })),
-                            );
-                    } else if !busy {
-                        let (again, remove, h1, h2) = (me.clone(), me.clone(), host.clone(), host.clone());
-                        stack = stack.child(
+        component(move |cx| {
+            let (apps, rows) = (me.apps.clone(), me.clone());
+            keyed_card(
+                &cx.runtime(),
+                move || {
+                    let mut out: Vec<(SiteRow, Option<(AppStatus, String)>)> = Vec::new();
+                    apps.with(|apps| {
+                        for app in apps.iter().flatten() {
+                            let words = expiry_words(app.expires_at, now_secs());
+                            out.push((SiteRow::Site(app.host.clone()), Some((app.clone(), words))));
+                        }
+                        if apps.as_ref().is_some_and(Vec::is_empty) {
+                            out.push((SiteRow::None, None));
+                        }
+                    });
+                    out.push((SiteRow::Add, None));
+                    out
+                },
+                move |row, site| match (row, site) {
+                    (SiteRow::Site(_), Some((app, words))) => rows.site_row(app, words),
+                    (SiteRow::Add, _) => rows.add_row(),
+                    _ => setting_row("No sites yet", "Add one below.", column().into()),
+                },
+            )
+        })
+    }
+
+    fn site_row(&self, app: AppStatus, words: String) -> View {
+        let host = app.host.clone();
+        let expired = app.expired(now_secs());
+        let (confirming, busy, mine) = (self.confirming.clone(), self.busy.clone(), host.clone());
+        let (me, shown) = (self.clone(), host.clone());
+        let controls = switch_keeping_focus(
+            move || (confirming.with(|host| host.as_deref() == Some(mine.as_str())), busy.get()),
+            move |(asking, busy), _| {
+                let host = shown.clone();
+                if asking {
+                    let (yes, no, h) = (me.clone(), me.clone(), host.clone());
+                    column()
+                        .gap(6.)
+                        .items_end()
+                        .child(text(format!("Remove {host}? Agents lose access to it, and it can’t be undone.")).id(format!("cf-{host}-ask")).text_size(theme::TEXT_SM))
+                        .child(
                             row()
                                 .gap(8.)
-                                .child(action(format!("cf-{host}-again"), "Sign in again", move || again.sign_in(vec![h1.clone()])))
-                                .child(action(format!("cf-{host}-remove"), "Remove", move || { remove.confirming.set(Some(h2.clone())); })),
-                        );
-                    }
-                    rows.push(setting_row(&host, "Agents in the cloud can open this as you.", stack.into()));
-                }
-                if apps.as_ref().is_some_and(Vec::is_empty) {
-                    rows.push(setting_row("No sites yet", "Add one below.", column().into()));
-                }
-                let (add, keys, all) = (me.clone(), me.clone(), me.clone());
-                let mut controls = column().gap(6.).items_end().child(
+                                .child(action(format!("cf-{host}-remove-yes"), "Remove", move || yes.remove(h.clone())))
+                                .child(action(format!("cf-{host}-remove-no"), "Keep it", move || { no.confirming.set(None); })),
+                        )
+                } else if !busy {
+                    let (again, remove, h1, h2) = (me.clone(), me.clone(), host.clone(), host.clone());
                     row()
                         .gap(8.)
-                        .items_center()
-                        .child(
-                            text_input("Site address".to_string(), me.typed.clone())
-                                .id("cf-add-input")
-                                .placeholder("https://dagster.example.com")
-                                .w(240.)
-                                .h(theme::CONTROL_HEIGHT_SM + 6.)
-                                .px(8.)
-                                .rounded(theme::RADIUS_MD)
-                                .border(1.)
-                                .border_color(tok::BORDER)
-                                .bg(tok::SURFACE_SUNKEN)
-                                .text_size(theme::TEXT_SM)
-                                .on_event(move |event: &mut EventContext| {
-                                    if event.phase == EventPhase::Bubble {
-                                        return;
-                                    }
-                                    let InputEvent::KeyDown { key: Key::Enter, .. } = &event.event else { return };
-                                    keys.add();
-                                    event.prevent_default();
-                                    event.stop_propagation();
-                                }),
-                        )
-                        .child(if busy {
-                            text("Signing in…").id("cf-busy").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY).into()
-                        } else {
-                            action("cf-add".into(), "Sign in", move || add.add())
-                        }),
-                );
-                if !busy && apps.as_ref().is_some_and(|a| a.len() > 1) {
-                    controls = controls.child(action("cf-all".into(), "Sign in again to every site", move || all.sign_in(Vec::new())));
+                        .child(action(format!("cf-{host}-again"), "Sign in again", move || again.sign_in(vec![h1.clone()])))
+                        .child(action(format!("cf-{host}-remove"), "Remove", move || { remove.confirming.set(Some(h2.clone())); }))
+                } else {
+                    column()
                 }
-                if !note.is_empty() {
-                    controls = controls.child(text(note).id("cf-note").max_w(320.).text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY));
-                }
-                if !error.is_empty() {
-                    controls = controls.child(text(error).id("cf-error").max_w(320.).text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::DANGER));
-                }
-                rows.push(setting_row("Add a site", "Opens your browser to sign in to a site behind Cloudflare Access. Needs cloudflared.", controls.into()));
-                card(rows)
             },
-        )
+        );
+        let status = text(words)
+            .id(format!("cf-{host}-status"))
+            .text_size(theme::TEXT_SM)
+            .text_color(if expired { tok::DANGER } else { tok::TEXT_SECONDARY });
+        setting_row(&host, "Agents in the cloud can open this as you.", column().gap(6.).items_end().child(status).child(controls).into())
+    }
+
+    fn add_row(&self) -> View {
+        let (add, keys, all) = (self.clone(), self.clone(), self.clone());
+        let input = text_input("Site address".to_string(), self.typed.clone())
+            .id("cf-add-input")
+            .placeholder("https://dagster.example.com")
+            .w(240.)
+            .h(theme::CONTROL_HEIGHT_SM + 6.)
+            .px(8.)
+            .rounded(theme::RADIUS_MD)
+            .border(1.)
+            .border_color(tok::BORDER)
+            .bg(tok::SURFACE_SUNKEN)
+            .text_size(theme::TEXT_SM)
+            .on_event(move |event: &mut EventContext| {
+                if event.phase == EventPhase::Bubble {
+                    return;
+                }
+                let InputEvent::KeyDown { key: Key::Enter, .. } = &event.event else { return };
+                keys.add();
+                event.prevent_default();
+                event.stop_propagation();
+            });
+        let busy = self.busy.clone();
+        let sign_in = switch_keeping_focus(
+            move || busy.get(),
+            move |busy, _| {
+                let add = add.clone();
+                if busy {
+                    text("Signing in…").id("cf-busy").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY)
+                } else {
+                    action("cf-add".into(), "Sign in", move || add.add())
+                }
+            },
+        );
+        let (busy, apps) = (self.busy.clone(), self.apps.clone());
+        let every = switch_or_none(
+            move || !busy.get() && apps.with(|a| a.as_ref().is_some_and(|a| a.len() > 1)),
+            move |several, _| {
+                let all = all.clone();
+                several.then(|| action("cf-all".into(), "Sign in again to every site", move || all.sign_in(Vec::new())))
+            },
+        );
+        let line = |said: Signal<String>, id: &'static str, colour| {
+            switch_or_none(
+                move || said.get(),
+                move |said, _| (!said.is_empty()).then(|| text(said).id(id).max_w(320.).text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(colour)),
+            )
+        };
+        let controls = column()
+            .gap(6.)
+            .items_end()
+            .child(row().gap(8.).items_center().child(input).child(sign_in))
+            .child(every)
+            .child(line(self.note.clone(), "cf-note", tok::TEXT_SECONDARY))
+            .child(line(self.error.clone(), "cf-error", tok::DANGER));
+        setting_row("Add a site", "Opens your browser to sign in to a site behind Cloudflare Access. Needs cloudflared.", controls.into())
     }
 }
 

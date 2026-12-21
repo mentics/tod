@@ -4,8 +4,14 @@
 //! (`tod_core::shepherd`), and its state is in the data root
 //! (`tod_store::shepherd`), reached through [`ShepherdOps`] off the UI thread.
 
+use crate::list::InView;
 use super::{Slot, control, draft::{self, Pending}, SavedCollection};
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    rc::Rc,
+    sync::Arc,
+};
 use zgx::{
     compose::prelude::*,
     input::{EventPhase, InputEvent, Key},
@@ -192,6 +198,22 @@ impl Act {
     }
 }
 
+/// One line of the panel.
+#[derive(Clone, PartialEq)]
+enum Line {
+    Reading,
+    Unread(String),
+    /// The run at a glance, with Turn on while it is off.
+    Head { headline: String, totals: Option<String> },
+    Busy,
+    Refused(String),
+    Group { id: String, group: String, name: String, count: usize, closed: bool },
+    Task { id: Arc<str>, name: String, status: &'static str, phase: String, detail: String, first: bool },
+    FixesNote,
+    /// A problem in tod; `tasks` is filled while the cursor is on it (`open`).
+    Problem { fix: Fix, open: bool, stalled: String, tasks: Vec<String> },
+}
+
 /// Where the user's own actions go so ⌘Z undoes them (REQ-UNDO-01).
 pub(crate) type Recorder = Rc<std::cell::RefCell<Option<Rc<dyn Fn(crate::shell::layout::Action)>>>>;
 
@@ -356,67 +378,98 @@ impl Shared {
     }
 
     /// Settings › Shepherding: the switch that turns it on and off, and its limits.
+    /// Built once when the board is read: each part follows its own data, so
+    /// the fields being typed in stay as they are.
     pub fn settings_view(&self) -> View {
-        use crate::shell::settings::{card, number_field, section_block, setting_row, toggle};
         use zgx::theme::tok;
         let read = self.clone();
         let shared = self.clone();
         switch(
-            move || (read.board.get(), read.error.get(), read.busy.get()),
-            move |(board, error, _), _| {
-                let shared = shared.clone();
-                let board = match board {
-                    None => return text("Reading…").text_size(crate::theme::TEXT_SM),
-                    Some(Err(error)) => {
-                        return text(error).id("shepherd-setting-error").text_size(crate::theme::TEXT_SM).text_color(tok::DANGER);
-                    }
-                    Some(Ok(board)) => board,
-                };
-                if shared.slots_text.with_untracked(String::is_empty) {
-                    shared.slots_text.set(board.slots.to_string());
-                    shared.limit_text.set(board.day_limit_usd.to_string());
+            move || read.board.with(|board| board.as_ref().map(|board| board.as_ref().err().cloned())),
+            move |state, _| match state {
+                None => text("Reading…").text_size(crate::theme::TEXT_SM),
+                Some(Some(error)) => {
+                    text(error).id("shepherd-setting-error").text_size(crate::theme::TEXT_SM).text_color(tok::DANGER)
                 }
-                let (on, triage) = (board.enabled, board.triage);
-                let (enable, set_triage) = (shared.clone(), shared.clone());
-                let (slots, limit) = ((shared.clone(), board.clone()), (shared.clone(), board.clone()));
-                column()
-                    .w_full()
-                    .gap(10.)
-                    .child(section_block("Shepherd", vec![card(vec![
-                        setting_row(
-                            "Shepherd",
-                            &format!("Gets stalled tasks moving again, with no model. Now: {}.", board.status()),
-                            toggle("shepherd-setting-toggle", on, move |next| {
-                                enable.act(Act::Enable(next));
-                            }),
-                        ),
-                        setting_row(
-                            "Tasks at once",
-                            "Most tasks shepherded at the same time, 1–12. Enter applies it.",
-                            number_field("shepherd-setting-slots", "Tasks at once", shared.slots_text.clone(), "", move || {
-                                slots.0.apply_limits(&slots.1);
-                            }),
-                        ),
-                        setting_row(
-                            "Set aside a task over",
-                            "What it spent in the last day, 1–1000. It comes to you instead of running on.",
-                            number_field("shepherd-setting-limit", "Set aside a task over", shared.limit_text.clone(), "dollars", move || {
-                                limit.0.apply_limits(&limit.1);
-                            }),
-                        ),
-                    ]).into()]))
-                    .child(section_block("Blockers", vec![card(vec![setting_row(
+                Some(None) => shared.settings_cards(),
+            },
+        )
+    }
+
+    fn settings_cards(&self) -> View {
+        use crate::shell::settings::{card, number_field, section_block, setting_row, toggle};
+        use zgx::theme::tok;
+        if let Some(board) = self.board_now()
+            && self.slots_text.with_untracked(String::is_empty)
+        {
+            self.slots_text.set(board.slots.to_string());
+            self.limit_text.set(board.day_limit_usd.to_string());
+        }
+        let (read, enable) = (self.clone(), self.clone());
+        let switched = switch_or_none(
+            move || read.board_now().map(|board| (board.enabled, board.status())),
+            move |state, _| {
+                let enable = enable.clone();
+                state.map(|(on, status)| {
+                    setting_row(
+                        "Shepherd",
+                        &format!("Gets stalled tasks moving again, with no model. Now: {status}."),
+                        toggle("shepherd-setting-toggle", on, move |next| {
+                            enable.act(Act::Enable(next));
+                        }),
+                    )
+                })
+            },
+        );
+        let apply = |shared: Shared| {
+            move || {
+                if let Some(board) = shared.board_now() {
+                    shared.apply_limits(&board);
+                }
+            }
+        };
+        let (read, set_triage) = (self.clone(), self.clone());
+        let triage = switch_or_none(
+            move || read.board_now().map(|board| board.triage),
+            move |triage, _| {
+                let set_triage = set_triage.clone();
+                triage.map(|triage| {
+                    setting_row(
                         "Let an agent try first",
                         "A blocker reaches you only if an agent can't clear it.",
                         toggle("shepherd-setting-triage", triage, move |next| {
                             set_triage.act(Act::Triage(next));
                         }),
-                    )]).into()]))
-                    .children((!error.is_empty()).then(|| {
-                        text(error.clone()).id("shepherd-setting-error").text_size(crate::theme::TEXT_SM).text_color(tok::DANGER)
-                    }))
+                    )
+                })
             },
-        )
+        );
+        let error = self.error.clone();
+        column()
+            .w_full()
+            .gap(10.)
+            .child(section_block("Shepherd", vec![card(vec![
+                switched,
+                setting_row(
+                    "Tasks at once",
+                    "Most tasks shepherded at the same time, 1–12. Enter applies it.",
+                    number_field("shepherd-setting-slots", "Tasks at once", self.slots_text.clone(), "", apply(self.clone())),
+                ),
+                setting_row(
+                    "Set aside a task over",
+                    "What it spent in the last day, 1–1000. It comes to you instead of running on.",
+                    number_field("shepherd-setting-limit", "Set aside a task over", self.limit_text.clone(), "dollars", apply(self.clone())),
+                ),
+            ])]))
+            .child(section_block("Blockers", vec![card(vec![triage])]))
+            .child(switch_or_none(
+                move || error.get(),
+                move |error, _| {
+                    (!error.is_empty()).then(|| {
+                        text(error).id("shepherd-setting-error").text_size(crate::theme::TEXT_SM).text_color(tok::DANGER)
+                    })
+                },
+            ))
     }
 }
 
@@ -431,7 +484,7 @@ pub(super) struct Shepherd {
     /// The closed group the cursor is on, if it is on one.
     header: Signal<Option<String>>,
     offset: Signal<f32>,
-    reveal: crate::list::Reveal,
+    in_view: InView,
 }
 
 impl Shepherd {
@@ -444,7 +497,7 @@ impl Shepherd {
             folded: runtime.signal(Default::default()),
             header: runtime.signal(None),
             offset: runtime.signal(0.),
-            reveal: Default::default(),
+            in_view: Default::default(),
         }
     }
 
@@ -452,7 +505,7 @@ impl Shepherd {
     fn point_at(&self, id: &Arc<str>, index: usize) {
         self.header.set(None);
         self.cursor.set((Some(id.clone()), index));
-        self.reveal.ask(id);
+        self.in_view.show(id);
         if !id.starts_with("fix:") {
             self.shared.saved.select(self.slot, id);
         }
@@ -630,12 +683,339 @@ impl Shepherd {
         true
     }
 
-    pub(super) fn view(&self) -> View {
+    /// What the panel lists, each line keyed by what it is.
+    fn lines(&self) -> Vec<(String, Line)> {
+        let shared = &self.shared;
+        let board = match shared.board.get() {
+            None => return vec![("reading".into(), Line::Reading)],
+            Some(Err(error)) => return vec![("unread".into(), Line::Unread(error))],
+            Some(Ok(board)) => board,
+        };
+        let folded = self.folded.get();
+        let current = self.at().map(|(id, _)| id).filter(|_| self.header.get().is_none());
+        let names = shared.saved.items.get();
+        let item_of = |id: &Arc<str>| names.iter().find(|item| item.id == *id);
+        let name_of = |id: &Arc<str>| item_of(id).map_or_else(|| id.to_string(), |item| item.name.to_string());
+        let every = board.ordered();
+        let active = every.iter().filter(|t| t.group == SHEPHERDING || t.group == UP_NEXT).count();
+        // The run at a glance (`Shepherd`): what it is doing, and its totals.
+        let headline = match (board.enabled, board.paused, active) {
+            (false, ..) => "The Shepherd is off. Turn it on to get stalled tasks moving again.".to_string(),
+            (true, true, _) => "Paused. Nothing new is taken until you resume.".to_string(),
+            (true, false, 0) => "Nothing is stalled. Watching for more".to_string(),
+            (true, false, n) => format!("Shepherding {n} {}", if n == 1 { "task" } else { "tasks" }),
+        };
+        let totals = board.enabled.then(|| {
+            format!(
+                "{} got moving · ${:.2} spent by these tasks · {} at once, ${} a day per task",
+                board.moved,
+                board.micros as f64 / 1e6,
+                board.slots,
+                board.day_limit_usd,
+            )
+        });
+        let mut out = vec![("head".to_string(), Line::Head { headline, totals })];
+        if shared.busy.get() {
+            out.push(("busy".into(), Line::Busy));
+        }
+        let error = shared.error.get();
+        if !error.is_empty() {
+            out.push(("refused".into(), Line::Refused(error)));
+        }
+        let mut group = String::new();
+        for task in &every {
+            if task.group != group {
+                group = task.group.clone();
+                let id = format!("shepherd-group-{group}");
+                out.push((id.clone(), Line::Group {
+                    id,
+                    group: group.clone(),
+                    name: label(&group).to_string(),
+                    count: every.iter().filter(|t| t.group == group).count(),
+                    closed: folded.contains(&group),
+                }));
+            }
+            if folded.contains(&task.group) {
+                continue;
+            }
+            let item = item_of(&task.id);
+            let mut detail = task.step.clone();
+            if !task.why.is_empty() && task.why != task.step {
+                detail = format!("{} · {detail}", task.why);
+            }
+            out.push((format!("task:{}", task.id), Line::Task {
+                id: task.id.clone(),
+                name: name_of(&task.id),
+                status: item.map_or("", |item| item.status),
+                phase: item.map(|item| item.phase.to_string()).unwrap_or_default(),
+                detail,
+                first: task.first,
+            }));
+        }
+        if !board.fixes.is_empty() {
+            let closed = folded.contains(FIXES);
+            out.push(("shepherd-fixes".into(), Line::Group {
+                id: "shepherd-fixes".into(),
+                group: FIXES.into(),
+                name: "Problems in tod".into(),
+                count: board.fixes.len(),
+                closed,
+            }));
+            if !closed {
+                out.push(("fixes-note".into(), Line::FixesNote));
+            }
+            for fix in board.fixes.iter().filter(|_| !closed) {
+                let key = fix.key();
+                let open = current.as_ref() == Some(&key);
+                let stalled = match fix.tasks.as_slice() {
+                    [one] => format!("Stopped {}", name_of(one)),
+                    tasks => format!("Stopped {} tasks", tasks.len()),
+                };
+                let tasks = fix
+                    .tasks
+                    .iter()
+                    .filter(|_| open)
+                    .map(|id| match every.iter().find(|t| t.id == *id) {
+                        Some(task) => format!("Stopped {} · {}", name_of(id), label(&task.group)),
+                        None => format!("Stopped {}", name_of(id)),
+                    })
+                    .collect();
+                out.push((key.to_string(), Line::Problem { fix: fix.clone(), open, stalled, tasks }));
+            }
+        }
+        // A key given twice would be refused by the list.
+        let mut seen = HashSet::new();
+        out.retain(|(key, _)| seen.insert(key.clone()));
+        out
+    }
+
+    fn line(&self, line: Line, marked: &Signal<Option<Arc<str>>>) -> View {
         use zgx::theme::tok;
         let slot = self.slot;
+        // Under the cursor: highlighted where it is.
+        let highlight = |id: Arc<str>| {
+            let marked = marked.clone();
+            move || {
+                if marked.with(|on| on.as_ref() == Some(&id)) {
+                    Styles::new().bg(tok::SELECTION_ITEM)
+                } else {
+                    Styles::new()
+                }
+            }
+        };
+        match line {
+            Line::Reading => text("Reading the Shepherd…").text_size(crate::theme::TEXT_SM),
+            Line::Unread(error) => {
+                text(error).id(slot.id("shepherd-error")).text_size(crate::theme::TEXT_SM).text_color(tok::DANGER)
+            }
+            Line::Head { headline, totals } => {
+                let off = totals.is_none();
+                let mut summary = column().grow().min_w(0.).gap(2.).child(
+                    text(headline)
+                        .id(slot.id("shepherd-status"))
+                        .w_full()
+                        .text_wrap(true)
+                        .text_size(crate::theme::TEXT_SM)
+                        .font_weight(500),
+                );
+                if let Some(totals) = totals {
+                    summary = summary.child(
+                        text(totals)
+                            .id(slot.id("shepherd-totals"))
+                            .w_full()
+                            .text_wrap(true)
+                            .text_size(12.)
+                            .text_color(tok::TEXT_SECONDARY),
+                    );
+                }
+                let mut head = row()
+                    .w_full()
+                    .gap(10.)
+                    .px(8.)
+                    .py(8.)
+                    .items_start()
+                    .child(div().pt(1.).text_color(tok::TEXT_SECONDARY).child(crate::icons::icon("clock-circle", 14.)))
+                    .child(summary);
+                if off {
+                    let toggle = self.shared.clone();
+                    head = head.child(control("Turn on").id(slot.id("shepherd-toggle")).on_click(move || {
+                        toggle.toggle();
+                    }));
+                }
+                head
+            }
+            Line::Busy => text("Working…").px(8.).text_size(12.).text_color(tok::TEXT_TERTIARY),
+            Line::Refused(error) => {
+                text(error).id(slot.id("shepherd-message")).px(8.).text_size(crate::theme::TEXT_SM).text_color(tok::DANGER)
+            }
+            Line::Group { id, group, name, count, closed } => {
+                let (panel, header, mine) = (self.clone(), self.header.clone(), group.clone());
+                row()
+                    .id(slot.id(&id))
+                    .w_full()
+                    .h(26.)
+                    .px(8.)
+                    .mt(6.)
+                    .gap(6.)
+                    .items_center()
+                    .rounded(crate::theme::RADIUS_SM)
+                    .child(
+                        div()
+                            .text_color(tok::TEXT_TERTIARY)
+                            .child(crate::icons::icon(if closed { "alt-arrow-right" } else { "alt-arrow-down" }, 12.)),
+                    )
+                    .child(text(name).text_size(12.).text_color(tok::TEXT_SECONDARY))
+                    .child(text(count.to_string()).text_size(12.).text_color(tok::TEXT_TERTIARY))
+                    .hover(|style| style.bg(tok::HOVER))
+                    .focusable(false)
+                    .on_click(move || panel.toggle_group(&group))
+                    .reactive_style(move || {
+                        if header.with(|on| on.as_deref() == Some(mine.as_str())) {
+                            Styles::new().bg(tok::SELECTION_ITEM)
+                        } else {
+                            Styles::new()
+                        }
+                    })
+            }
+            Line::Task { id, name, status, phase, detail, first } => {
+                let (clicked, in_view) = (self.clone(), self.in_view.clone());
+                let (click_id, mount_id) = (id.clone(), id.clone());
+                row()
+                    .id(slot.id(&format!("shepherd-{id}")))
+                    .hover(|style| style.bg(tok::HOVER))
+                    .on_mount(move |node| in_view.mounted(&mount_id, node))
+                    .focusable(false)
+                    .on_click(move || clicked.click(&click_id))
+                    .w_full()
+                    .px(8.)
+                    .py(5.)
+                    .gap(10.)
+                    .items_start()
+                    .rounded(crate::theme::RADIUS_SM)
+                    .reactive_style(highlight(id))
+                    .child(div().pt(1.).child(status_mark(status)))
+                    .child(
+                        column()
+                            .grow()
+                            .min_w(0.)
+                            .gap(1.)
+                            .child(
+                                text(if first { format!("{name}  · next") } else { name })
+                                    .w_full()
+                                    .text_size(crate::theme::TEXT_SM)
+                                    .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                            )
+                            .child(
+                                text(detail)
+                                    .w_full()
+                                    .text_size(12.)
+                                    .text_color(tok::TEXT_SECONDARY)
+                                    .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                            ),
+                    )
+                    .child(text(phase).shrink_0().text_size(12.).text_color(tok::TEXT_TERTIARY))
+            }
+            Line::FixesNote => text("Why the Shepherd could not keep tasks moving. It does not change tod itself.")
+                .w_full()
+                .px(8.)
+                .py(2.)
+                .text_wrap(true)
+                .text_size(12.)
+                .text_color(tok::TEXT_TERTIARY),
+            Line::Problem { fix, open, stalled, tasks } => {
+                let key = fix.key();
+                let color = match fix.status.as_str() {
+                    "applied" => tok::SUCCESS,
+                    "new" => tok::DANGER,
+                    _ => tok::TEXT_SECONDARY,
+                };
+                let icon = fix.icon();
+                let mut body = column().grow().min_w(0.).gap(2.);
+                if open {
+                    // Under the cursor: all of it, its tasks and what can be done.
+                    body = body.child(text(fix.summary.clone()).w_full().text_size(crate::theme::TEXT_SM).text_wrap(true));
+                    for line in tasks {
+                        body = body.child(text(line).w_full().text_wrap(true).text_size(12.).text_color(tok::TEXT_SECONDARY));
+                    }
+                    let mut actions = row().gap(8.).pt(4.);
+                    let button = |name: &str, words: &str, act: Act| {
+                        let shared = self.shared.clone();
+                        control(words).id(slot.id(name)).on_click(move || {
+                            shared.act(act.clone());
+                        })
+                    };
+                    if fix.open() {
+                        actions = actions
+                            .child(button("shepherd-fixed", "Mark fixed · M", Act::Fixed(fix.lessons.clone())))
+                            .child(button("shepherd-dismiss", "Dismiss · X", Act::Dismiss(fix.lessons.clone())));
+                        body = body.child(
+                            text("Mark it fixed once tod no longer does this: tasks waiting for it go back Up next.")
+                                .w_full()
+                                .text_wrap(true)
+                                .text_size(12.)
+                                .text_color(tok::TEXT_TERTIARY),
+                        );
+                    } else if fix.status == "declined" {
+                        actions = actions.child(button("shepherd-reopen", "Reopen · R", Act::Reopen(fix.lessons.clone())));
+                    }
+                    body = body.child(actions);
+                } else {
+                    let title = fix.summary.lines().next().unwrap_or_default().to_string();
+                    body = body
+                        .child(
+                            text(title)
+                                .w_full()
+                                .text_size(crate::theme::TEXT_SM)
+                                .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                        )
+                        .child(
+                            text(stalled)
+                                .w_full()
+                                .text_size(12.)
+                                .text_color(tok::TEXT_SECONDARY)
+                                .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                        );
+                }
+                let (clicked, in_view) = (self.clone(), self.in_view.clone());
+                let (click_key, mount_key) = (key.clone(), key.clone());
+                row()
+                    .id(slot.id(&format!("shepherd-{key}")))
+                    .hover(|style| style.bg(tok::HOVER))
+                    .on_mount(move |node| in_view.mounted(&mount_key, node))
+                    .focusable(false)
+                    .on_click(move || clicked.click(&click_key))
+                    .w_full()
+                    .px(8.)
+                    .py(5.)
+                    .gap(10.)
+                    .items_start()
+                    .rounded(crate::theme::RADIUS_SM)
+                    .reactive_style(highlight(key))
+                    .child(div().pt(1.).text_color(color).child(crate::icons::icon(icon, 14.)))
+                    .child(body)
+                    .child(text(fix.stage()).shrink_0().text_size(12.).text_color(tok::TEXT_TERTIARY))
+            }
+        }
+    }
+
+    pub(super) fn view(&self) -> View {
+        let slot = self.slot;
         let keys = self.clone();
-        let list = self.clone();
-        let read = self.clone();
+        let runtime = self.shared.saved.runtime.clone();
+        let marked: Signal<Option<Arc<str>>> = runtime.signal(None);
+        let (read, mark) = (self.clone(), marked.clone());
+        let draw = self.clone();
+        let list = crate::list::rows(
+            &runtime,
+            move || {
+                mark.set(read.at().map(|(id, _)| id).filter(|_| read.header.get().is_none()));
+                read.lines()
+            },
+            move |_, line| draw.line(line, &marked),
+        )
+        .flex_col()
+        .w_full()
+        .gap(1.);
         column()
             .id(slot.id("shepherd"))
             .w_full()
@@ -658,291 +1038,7 @@ impl Shepherd {
             })
             // The rows and the viewport take no focus: a click on one puts the
             // keyboard in the panel, whose keys move the cursor.
-            .child(crate::list::scrolled(self.offset.clone()).focusable(false).w_full().grow().min_h(0.).child(switch(
-                move || {
-                    (
-                        read.shared.board.get(),
-                        read.shared.error.get(),
-                        read.shared.busy.get(),
-                        read.at().map(|(id, _)| id).filter(|_| read.header.get().is_none()),
-                        read.folded.get(),
-                        read.header.get(),
-                    )
-                },
-                move |(board, error, busy, current, folded, header), _| {
-                    let toggle = list.shared.clone();
-                    let board = match board {
-                        None => return text("Reading the Shepherd…").text_size(crate::theme::TEXT_SM),
-                        Some(Err(error)) => {
-                            return text(error).id(slot.id("shepherd-error")).text_size(crate::theme::TEXT_SM).text_color(tok::DANGER);
-                        }
-                        Some(Ok(board)) => board,
-                    };
-                    let action = match (board.enabled, board.paused) {
-                        (false, _) => "Turn on",
-                        (true, true) => "Resume",
-                        (true, false) => "Pause",
-                    };
-                    let every = board.ordered();
-                    let names = list.shared.saved.items.get();
-                    let item_of = |id: &Arc<str>| names.iter().find(|item| item.id == *id).cloned();
-                    let name_of = |id: &Arc<str>| item_of(id).map_or_else(|| id.to_string(), |item| item.name.to_string());
-                    let active = every.iter().filter(|t| t.group == SHEPHERDING || t.group == UP_NEXT).count();
-                    // The run at a glance (`Shepherd`): what it is doing, and its totals.
-                    let headline = match (board.enabled, board.paused, active) {
-                        (false, ..) => "The Shepherd is off. Turn it on to get stalled tasks moving again.".to_string(),
-                        (true, true, _) => "Paused. Nothing new is taken until you resume.".to_string(),
-                        (true, false, 0) => "Nothing is stalled. Watching for more".to_string(),
-                        (true, false, n) => format!("Shepherding {n} {}", if n == 1 { "task" } else { "tasks" }),
-                    };
-                    let mut summary = column()
-                        .grow()
-                        .min_w(0.)
-                        .gap(2.)
-                        .child(text(headline).id(slot.id("shepherd-status")).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM).font_weight(500));
-                    if board.enabled {
-                        summary = summary.child(
-                            text(format!(
-                                "{} got moving · ${:.2} spent by these tasks · {} at once, ${} a day per task",
-                                board.moved,
-                                board.micros as f64 / 1e6,
-                                board.slots,
-                                board.day_limit_usd,
-                            ))
-                            .id(slot.id("shepherd-totals"))
-                            .w_full()
-                            .text_wrap(true)
-                            .text_size(12.)
-                            .text_color(tok::TEXT_SECONDARY),
-                        );
-                    }
-                    let mut head = row()
-                        .w_full()
-                        .gap(10.)
-                        .px(8.)
-                        .py(8.)
-                        .items_start()
-                        .child(div().pt(1.).text_color(tok::TEXT_SECONDARY).child(crate::icons::icon("clock-circle", 14.)))
-                        .child(summary);
-                    if !board.enabled {
-                        head = head.child(control(action).id(slot.id("shepherd-toggle")).on_click(move || {
-                            toggle.toggle();
-                        }));
-                    }
-                    let mut out = column().w_full().gap(1.).child(head);
-                    if busy {
-                        out = out.child(text("Working…").px(8.).text_size(12.).text_color(tok::TEXT_TERTIARY));
-                    }
-                    if !error.is_empty() {
-                        out = out.child(
-                            text(error).id(slot.id("shepherd-message")).px(8.).text_size(crate::theme::TEXT_SM).text_color(tok::DANGER),
-                        );
-                    }
-                    let group_head = |id: String, name: &str, count: usize, closed: bool, chosen: bool, on_click: Option<Rc<dyn Fn()>>| {
-                        let mut line = row()
-                            .id(slot.id(&id))
-                            .w_full()
-                            .h(26.)
-                            .px(8.)
-                            .mt(6.)
-                            .gap(6.)
-                            .items_center()
-                            .rounded(crate::theme::RADIUS_SM)
-                            .child(
-                                div()
-                                    .text_color(tok::TEXT_TERTIARY)
-                                    .child(crate::icons::icon(if closed { "alt-arrow-right" } else { "alt-arrow-down" }, 12.)),
-                            )
-                            .child(text(name.to_string()).text_size(12.).text_color(tok::TEXT_SECONDARY))
-                            .child(text(count.to_string()).text_size(12.).text_color(tok::TEXT_TERTIARY));
-                        if chosen {
-                            line = line.bg(tok::SELECTION_ITEM);
-                        }
-                        if let Some(on_click) = on_click {
-                            line = line.hover(|style| style.bg(tok::HOVER)).focusable(false).on_click(move || on_click());
-                        }
-                        line
-                    };
-                    let mut group = String::new();
-                    for task in &every {
-                        if task.group != group {
-                            group = task.group.clone();
-                            let count = every.iter().filter(|t| t.group == task.group).count();
-                            out = out.child(group_head(
-                                format!("shepherd-group-{}", task.group),
-                                label(&task.group),
-                                count,
-                                folded.contains(&task.group),
-                                header.as_deref() == Some(task.group.as_str()),
-                                Some({
-                                    let (panel, name) = (list.clone(), task.group.clone());
-                                    Rc::new(move || panel.toggle_group(&name)) as Rc<dyn Fn()>
-                                }),
-                            ));
-                        }
-                        if folded.contains(&task.group) {
-                            continue;
-                        }
-                        let item = item_of(&task.id);
-                        let name = name_of(&task.id);
-                        let mut detail = task.step.clone();
-                        if !task.why.is_empty() && task.why != task.step {
-                            detail = format!("{} · {detail}", task.why);
-                        }
-                        let status = item.as_ref().map_or("", |item| item.status);
-                        let phase = item.as_ref().map(|item| item.phase.to_string()).unwrap_or_default();
-                        let on = current.as_ref() == Some(&task.id);
-                        let (clicked, revealed) = (list.clone(), list.clone());
-                        let (click_id, mount_id) = (task.id.clone(), task.id.clone());
-                        out = out.child(
-                            row()
-                                .id(slot.id(&format!("shepherd-{}", task.id)))
-                                .hover(|style| style.bg(tok::HOVER))
-                                .on_mount(move |node| revealed.reveal.mounted(&mount_id, node))
-                                .focusable(false)
-                                .on_click(move || clicked.click(&click_id))
-                                .w_full()
-                                .px(8.)
-                                .py(5.)
-                                .gap(10.)
-                                .items_start()
-                                .rounded(crate::theme::RADIUS_SM)
-                                .reactive_style(move || if on { Styles::new().bg(tok::SELECTION_ITEM) } else { Styles::new() })
-                                .child(div().pt(1.).child(status_mark(status)))
-                                .child(
-                                    column()
-                                        .grow()
-                                        .min_w(0.)
-                                        .gap(1.)
-                                        .child(
-                                            text(if task.first { format!("{name}  · next") } else { name })
-                                                .w_full()
-                                                .text_size(crate::theme::TEXT_SM)
-                                                .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
-                                        )
-                                        .child(
-                                            text(detail)
-                                                .w_full()
-                                                .text_size(12.)
-                                                .text_color(tok::TEXT_SECONDARY)
-                                                .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
-                                        ),
-                                )
-                                .child(text(phase).shrink_0().text_size(12.).text_color(tok::TEXT_TERTIARY)),
-                        );
-                    }
-                    if !board.fixes.is_empty() {
-                        let closed = folded.contains(FIXES);
-                        let panel = list.clone();
-                        out = out.child(group_head(
-                            "shepherd-fixes".into(),
-                            "Problems in tod",
-                            board.fixes.len(),
-                            closed,
-                            header.as_deref() == Some(FIXES),
-                            Some(Rc::new(move || panel.toggle_group(FIXES)) as Rc<dyn Fn()>),
-                        ));
-                        if !closed {
-                            out = out.child(
-                                text("Why the Shepherd could not keep tasks moving. It does not change tod itself.")
-                                    .w_full()
-                                    .px(8.)
-                                    .py(2.)
-                                    .text_wrap(true)
-                                    .text_size(12.)
-                                    .text_color(tok::TEXT_TERTIARY),
-                            );
-                        }
-                        for fix in board.fixes.iter().filter(|_| !closed) {
-                            let key = fix.key();
-                            let on = current.as_ref() == Some(&key);
-                            let held = fix.tasks.len();
-                            let stalled = match fix.tasks.as_slice() {
-                                [one] => format!("Stopped {}", name_of(one)),
-                                _ => format!("Stopped {held} tasks"),
-                            };
-                            let color = match fix.status.as_str() {
-                                "applied" => tok::SUCCESS,
-                                "new" => tok::DANGER,
-                                _ => tok::TEXT_SECONDARY,
-                            };
-                            let icon = fix.icon();
-                            let mut body = column().grow().min_w(0.).gap(2.);
-                            if on {
-                                // Under the cursor: all of it, its tasks and what can be done.
-                                body = body.child(text(fix.summary.clone()).w_full().text_size(crate::theme::TEXT_SM).text_wrap(true));
-                                for id in &fix.tasks {
-                                    let group = every.iter().find(|t| t.id == *id).map(|t| label(&t.group).to_string());
-                                    let line = match group {
-                                        Some(group) => format!("Stopped {} · {group}", name_of(id)),
-                                        None => format!("Stopped {}", name_of(id)),
-                                    };
-                                    body = body.child(text(line).w_full().text_wrap(true).text_size(12.).text_color(tok::TEXT_SECONDARY));
-                                }
-                                let mut actions = row().gap(8.).pt(4.);
-                                let button = |name: &str, words: &str, act: Act| {
-                                    let shared = list.shared.clone();
-                                    control(words).id(slot.id(name)).on_click(move || {
-                                        shared.act(act.clone());
-                                    })
-                                };
-                                if fix.open() {
-                                    actions = actions
-                                        .child(button("shepherd-fixed", "Mark fixed · M", Act::Fixed(fix.lessons.clone())))
-                                        .child(button("shepherd-dismiss", "Dismiss · X", Act::Dismiss(fix.lessons.clone())));
-                                    body = body.child(
-                                        text("Mark it fixed once tod no longer does this: tasks waiting for it go back Up next.")
-                                            .w_full()
-                                            .text_wrap(true)
-                                            .text_size(12.)
-                                            .text_color(tok::TEXT_TERTIARY),
-                                    );
-                                } else if fix.status == "declined" {
-                                    actions = actions.child(button("shepherd-reopen", "Reopen · R", Act::Reopen(fix.lessons.clone())));
-                                }
-                                body = body.child(actions);
-                            } else {
-                                let title = fix.summary.lines().next().unwrap_or_default().to_string();
-                                body = body
-                                    .child(
-                                        text(title)
-                                            .w_full()
-                                            .text_size(crate::theme::TEXT_SM)
-                                            .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
-                                    )
-                                    .child(
-                                        text(stalled)
-                                            .w_full()
-                                            .text_size(12.)
-                                            .text_color(tok::TEXT_SECONDARY)
-                                            .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
-                                    );
-                            }
-                            let (clicked, revealed) = (list.clone(), list.clone());
-                            let (click_key, mount_key) = (key.clone(), key.clone());
-                            out = out.child(
-                                row()
-                                    .id(slot.id(&format!("shepherd-{key}")))
-                                    .hover(|style| style.bg(tok::HOVER))
-                                    .on_mount(move |node| revealed.reveal.mounted(&mount_key, node))
-                                    .focusable(false)
-                                    .on_click(move || clicked.click(&click_key))
-                                    .w_full()
-                                    .px(8.)
-                                    .py(5.)
-                                    .gap(10.)
-                                    .items_start()
-                                    .rounded(crate::theme::RADIUS_SM)
-                                    .reactive_style(move || if on { Styles::new().bg(tok::SELECTION_ITEM) } else { Styles::new() })
-                                    .child(div().pt(1.).text_color(color).child(crate::icons::icon(icon, 14.)))
-                                    .child(body)
-                                    .child(text(fix.stage()).shrink_0().text_size(12.).text_color(tok::TEXT_TERTIARY)),
-                            );
-                        }
-                    }
-                    out
-                },
-            )))
+            .child(crate::list::scrolled(self.offset.clone()).focusable(false).w_full().grow().min_h(0.).child(list))
     }
 
     /// The slot's title bar (`Shepherd`): its name, its state, and Pause or
@@ -1046,5 +1142,39 @@ mod tests {
         let order: Vec<_> = board.ordered().into_iter().map(|t| t.id.to_string()).collect();
         assert_eq!(order, ["c", "b", "a"]);
         assert_eq!(board.status(), "Running");
+    }
+
+    /// A row under the cursor is scrolled to although it is not built again.
+    #[test]
+    fn a_row_already_built_is_brought_into_view() {
+        let mut ui = zgx::widgets::Ui::new(200., 100.);
+        let offset = ui.signal(0.);
+        let in_view = InView::default();
+        let mounted = in_view.clone();
+        let runtime = ui.runtime.clone();
+        ui.mount(
+            crate::list::scrolled(offset.clone()).w_full().h(100.).child(
+                crate::list::rows(
+                    &runtime,
+                    || (0..20).map(|n| (n, ())).collect(),
+                    move |n: i32, ()| {
+                        let in_view = mounted.clone();
+                        text("row").h(20.).on_mount(move |node| in_view.mounted(&n.to_string(), node))
+                    },
+                )
+                .flex_col()
+                .w_full(),
+            ),
+        );
+        ui.prepare_frame();
+        in_view.show("15");
+        ui.prepare_frame();
+        // The scroll eases there.
+        let start = std::time::Instant::now();
+        for millis in 1..=60 {
+            ui.advance_interactions(start + std::time::Duration::from_millis(millis * 16)).unwrap();
+            ui.prepare_frame();
+        }
+        assert!(offset.get() > 0., "scrolled to the row");
     }
 }

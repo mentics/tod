@@ -12,7 +12,7 @@ use super::model::{DEFAULT_ORDER, Doc, Item, Model, split_keys};
 use crate::{icons::icon, theme};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 use zgx::{
-    compose::{NodeHandle, View, button, column, component, div, prelude::*, row, switch, text},
+    compose::{NodeHandle, View, button, column, component, div, prelude::*, row, text},
     input::{EventContext, EventPhase, InputEvent, Key, PointerButton},
     theme::tok,
 };
@@ -139,6 +139,12 @@ fn track_focus(event: &EventContext, focused: &zgx::reactive::Signal<bool>) {
     }
 }
 
+/// The border of the row the keyboard cursor is on.
+fn ring_of(at: &zgx::reactive::Signal<usize>, focused: &zgx::reactive::Signal<bool>, index: usize) -> impl FnMut() -> Styles + 'static {
+    let (at, focused) = (at.clone(), focused.clone());
+    move || Styles::new().border_color(if focused.get() && at.get() == index { tok::ACCENT } else { tok::SURFACE_SUNKEN })
+}
+
 /// Toggle tags for `item`, whose saved value is `value`.
 pub fn tags<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options, value: &str) -> View {
     let model = model.clone();
@@ -150,13 +156,13 @@ pub fn tags<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options, 
         let (key_at, key_model, key_saved, key_focus, mount) = (at.clone(), model.clone(), saved.clone(), focused.clone(), node.clone());
         let strip = {
             let (at, focused, model, saved, node) = (at.clone(), focused.clone(), model.clone(), saved.clone(), node.clone());
-            let (watch_at, watch_focus) = (at.clone(), focused.clone());
-            switch(move || (watch_at.get(), watch_focus.get()), move |(cursor, has_focus), _| {
+            // Built once: only the ring follows the cursor.
+            {
                 let chosen = split_keys(&saved).into_iter().map(str::to_string).collect::<Vec<_>>();
                 let mut chips = row().flex_wrap().gap(4.);
                 for (index, (key, label)) in options.iter().enumerate() {
                     let on = chosen.iter().any(|k| k == key);
-                    let ringed = has_focus && cursor == index;
+                    let (ring_at, ring_focus) = (at.clone(), focused.clone());
                     let (click_model, click_saved, click_at, click_node) = (model.clone(), saved.clone(), at.clone(), node.clone());
                     chips = chips.child(
                         div()
@@ -170,7 +176,10 @@ pub fn tags<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options, 
                             .items_center()
                             .rounded(theme::RADIUS_SM)
                             .border(1.)
-                            .border_color(if ringed { tok::ACCENT } else if on { tok::BORDER_STRONG } else { tok::SURFACE_SUNKEN })
+                            .reactive_style(move || {
+                                let ringed = ring_focus.get() && ring_at.get() == index;
+                                Styles::new().border_color(if ringed { tok::ACCENT } else if on { tok::BORDER_STRONG } else { tok::SURFACE_SUNKEN })
+                            })
                             .bg(if on { tok::BUTTON_HOVER } else { tok::SURFACE_SUNKEN })
                             .text_color(if on { tok::TEXT_PRIMARY } else { tok::TEXT_SECONDARY })
                             .hover(|style| style.bg(tok::BUTTON_HOVER))
@@ -191,7 +200,7 @@ pub fn tags<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options, 
                     );
                 }
                 chips
-            })
+            }
         };
         column()
             .id(format!("setting-{}", item.id))
@@ -278,14 +287,13 @@ pub fn order<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options,
         let rows = {
             let (at, focused, order, left_out, save, grab, node) =
                 (at.clone(), focused.clone(), order.clone(), left_out.clone(), save.clone(), grab.clone(), node.clone());
-            let (watch_at, watch_focus) = (at.clone(), focused.clone());
-            switch(move || (watch_at.get(), watch_focus.get()), move |(cursor, has_focus), _| {
+            {
                 let mut list = column().w_full().gap(ROW_GAP);
                 for (index, key) in order.iter().enumerate() {
                     let (drag_grab, drag_order, drag_save, drag_at, drag_node) = (grab.clone(), order.clone(), save.clone(), at.clone(), node.clone());
                     let (rm_order, rm_save) = (order.clone(), save.clone());
                     let label = label_of(key);
-                    let here = has_focus && cursor == index;
+                    let ring = ring_of(&at, &focused, index);
                     let grip = div()
                         .id(format!("setting-{}-grip-{}", item.id, key))
                         .accessible_label(format!("Drag {label} to reorder"))
@@ -352,7 +360,7 @@ pub fn order<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options,
                             .items_center()
                             .rounded(theme::RADIUS_SM)
                             .border(1.)
-                            .border_color(if here { tok::ACCENT } else { tok::SURFACE_SUNKEN })
+                            .reactive_style(ring)
                             .child(grip)
                             .child(text(format!("{}", index + 1)).w(14.).text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY))
                             .child(text(label).grow().text_size(theme::TEXT_MD))
@@ -367,7 +375,7 @@ pub fn order<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options,
                     let (add_order, add_save, add_at) = (order.clone(), save.clone(), at.clone());
                     let label = label_of(key);
                     let key = key.to_string();
-                    let here = has_focus && cursor == index;
+                    let ring = ring_of(&at, &focused, index);
                     list = list.child(
                         button()
                             .id(format!("setting-{}-add-{}", item.id, key))
@@ -378,7 +386,7 @@ pub fn order<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options,
                             .items_center()
                             .rounded(theme::RADIUS_SM)
                             .border(1.)
-                            .border_color(if here { tok::ACCENT } else { tok::SURFACE_SUNKEN })
+                            .reactive_style(ring)
                             .hover(|style| style.bg(tok::BUTTON_HOVER))
                             .child(text("Add").text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY))
                             .child(text(label).text_size(theme::TEXT_MD).text_color(tok::TEXT_SECONDARY))
@@ -391,7 +399,7 @@ pub fn order<S: Doc>(model: &Model<S>, item: &'static Item<S>, options: Options,
                     );
                 }
                 list
-            })
+            }
         };
         let (key_at, key_order, key_left, key_save, key_focus, mount) = (at.clone(), order.clone(), left_out.clone(), save.clone(), focused.clone(), node.clone());
         let remember = model.clone();

@@ -10,8 +10,9 @@ use crate::{
 use std::{cell::RefCell, rc::Rc};
 use zgx::theme::tok;
 use zgx::{
-    compose::{View, button, component, column, prelude::*, row, scroll, switch, text, text_input},
+    compose::{View, button, component, column, prelude::*, row, switch, switch_keeping_focus, switch_or_none, text, text_input},
     input::{EventContext, EventPhase, InputEvent, Key},
+    reactive::{Runtime, Signal},
 };
 
 /// One Settings page: its group in the page list, its name, one line saying
@@ -36,6 +37,14 @@ pub struct SearchEntry {
     /// Other words it is found by: its section and the labels of its choices.
     pub words: String,
     pub build: Rc<dyn Fn() -> View>,
+}
+
+/// A row of the page list.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum NavRow {
+    Group(&'static str),
+    Page(&'static str),
+    NoMatch,
 }
 
 /// A Settings jump waiting for its section to be on screen.
@@ -465,63 +474,54 @@ impl Shell {
                     )
                     .child(keycap_text(self, "/")),
             )
-            .child(switch(
-                {
-                    let shell = self.clone();
-                    move || (shell.settings_query.get(), shell.settings_page.get(), shell.state.with(|s| s.appearance.theme))
-                },
-                move |(query, current, _), _| {
-                    let visible = list.visible_pages(&query);
-                    let t = list.tk();
-                    let mut out = column().w_full().px(6.).gap(1.);
-                    if visible.is_empty() {
-                        return out.child(
-                            text("No setting matches").p(8.).text_size(theme::TEXT_SM).text_color(rgba(t.text_tertiary)),
-                        );
-                    }
+            .child(self.settings_nav(list))
+    }
+
+    /// The page list's rows: a group heading, a page, or the word that a search
+    /// matches none. Only the rows a search adds or takes away change.
+    fn settings_nav(&self, list: Shell) -> View {
+        let shell = self.clone();
+        component(move |cx| {
+            let query = shell.settings_query.clone();
+            let listed = list.clone();
+            crate::list::rows(
+                &cx.runtime(),
+                move || {
+                    let mut out = Vec::new();
                     let mut group = "";
-                    for (page_group, name) in visible {
+                    let query = query.get();
+                    for (page_group, name) in listed.visible_pages(&query) {
                         if page_group != group {
                             group = page_group;
-                            out = out.child(
-                                text(group.to_uppercase())
-                                    .mt(8.)
-                                    .px(6.)
-                                    .h(18.)
-                                    .text_size(theme::TEXT_XS)
-                                    .text_color(rgba(t.text_tertiary)),
-                            );
+                            out.push((NavRow::Group(group), ()));
                         }
-                        let chosen = name == current;
-                        let open = list.clone();
-                        out = out.child(
-                            button()
-                                .id(format!("settings-nav-{}", name.to_lowercase().replace(' ', "-")))
-                                .accessible_label(if chosen { format!("{name}, shown") } else { name.to_string() })
-                                .h(theme::CONTROL_HEIGHT_SM + 4.)
-                                .w_full()
-                                .px(6.)
-                                .rounded(theme::RADIUS_MD)
-                                .items_center()
-                                .bg(rgba(if chosen { t.selected } else { 0 }))
-                                .hover(move |style| style.bg(rgba(if chosen { t.selected } else { t.hover })))
-                                .child(text(name).text_size(theme::TEXT_MD))
-                                .on_click(move || { open.settings_page.set(name); }),
-                        );
+                        out.push((NavRow::Page(name), ()));
+                    }
+                    if out.is_empty() {
+                        out.push((NavRow::NoMatch, ()));
                     }
                     out
                 },
-            ))
+                move |row, ()| match row {
+                    NavRow::NoMatch => text("No setting matches").p(8.).text_size(theme::TEXT_SM).text_color(tok::TEXT_TERTIARY),
+                    NavRow::Group(group) => text(group.to_uppercase()).mt(8.).px(6.).h(18.).text_size(theme::TEXT_XS).text_color(tok::TEXT_TERTIARY),
+                    NavRow::Page(name) => nav_button(&list, name),
+                },
+            )
+            .flex_col()
+            .w_full()
+            .px(6.)
+            .gap(1.)
+        })
     }
 
     /// What a search finds: each setting as its own control, its page named
     /// above it, in a column that scrolls.
     fn settings_results_view(&self, query: &str) -> View {
         let found = self.search_results(query);
-        let t = self.tk();
         let mut results = column().w_full().p(20.).gap(10.);
         if found.is_empty() {
-            results = results.child(text("No setting matches. The page list shows pages that do.").id("settings-no-results").text_size(theme::TEXT_MD).text_color(rgba(t.text_secondary)));
+            results = results.child(text("No setting matches. The page list shows pages that do.").id("settings-no-results").text_size(theme::TEXT_MD).text_color(tok::TEXT_SECONDARY));
         }
         for (index, (page, control)) in found.into_iter().enumerate() {
             results = results.child(
@@ -529,7 +529,7 @@ impl Shell {
                     .id(format!("settings-result-{index}"))
                     .w_full()
                     .gap(4.)
-                    .child(text(page).text_size(theme::TEXT_XS).text_color(rgba(t.text_tertiary)))
+                    .child(text(page).text_size(theme::TEXT_XS).text_color(tok::TEXT_TERTIARY))
                     .child(card(vec![control])),
             );
         }
@@ -568,16 +568,11 @@ impl Shell {
             .child(switch(
                 {
                     let content = content.clone();
-                    move || {
-                        (
-                            content.state.with(|s| s.settings),
-                            content.settings_page.get(),
-                            content.settings_query.get().trim().to_string(),
-                            content.state.with(|s| s.appearance.theme),
-                        )
-                    }
+                    // Not the theme: its colours follow it in place, so the page
+                    // keeps its scroll, drafts and folds.
+                    move || (content.state.with(|s| s.settings), content.settings_page.get(), content.settings_query.get().trim().to_string())
                 },
-                move |(open, name, query, _), _| {
+                move |(open, name, query), _| {
                     if !open {
                         return column();
                     }
@@ -592,7 +587,6 @@ impl Shell {
                         (page.about, page.build.clone())
                     };
 
-                    let t = content.tk();
                     // A long page scrolls inside its frame.
                     component(move |cx| {
                         let offset = cx.state(0f32);
@@ -608,7 +602,7 @@ impl Shell {
                                     .w_full()
                                     .p(20.)
                                     .gap(14.)
-                                    .child(text(about).text_size(theme::TEXT_MD).text_color(rgba(t.text_secondary)))
+                                    .child(text(about).text_size(theme::TEXT_MD).text_color(tok::TEXT_SECONDARY))
                                     .child(build()),
                             )
                             .into()
@@ -732,20 +726,59 @@ pub fn section(title: &str) -> View {
 
 /// A card of settings rows (Appearance's look in the mockup).
 pub fn card(rows: Vec<View>) -> View {
-    let mut out = column()
+    let mut out = card_box();
+    for (index, item) in rows.into_iter().enumerate() {
+        if index > 0 {
+            out = out.child(divider());
+        }
+        out = out.child(item);
+    }
+    out
+}
+
+/// A card whose rows follow their data in place ([`crate::list::rows`]): the
+/// rows that stay keep their focus and typed text as others come and go.
+pub fn keyed_card<K, T>(runtime: &Runtime, mut items: impl FnMut() -> Vec<(K, T)> + 'static, row: impl Fn(K, T) -> View + 'static) -> View
+where
+    K: Clone + Eq + std::hash::Hash + 'static,
+    T: Clone + PartialEq + 'static,
+{
+    let first: Signal<Option<K>> = runtime.signal(None);
+    let top = first.clone();
+    card_box().child(
+        crate::list::rows(
+            runtime,
+            move || {
+                let now = items();
+                top.set(now.first().map(|(key, _)| key.clone()));
+                now
+            },
+            move |key: K, item| {
+                let (first, mine) = (first.clone(), key.clone());
+                // No line above the first row.
+                let line = divider().reactive_style(move || {
+                    if first.with(|first| first.as_ref() == Some(&mine)) { Styles::new().hidden() } else { Styles::new() }
+                });
+                column().w_full().child(line).child(row(key, item))
+            },
+        )
+        .flex_col()
+        .w_full(),
+    )
+}
+
+fn card_box() -> View {
+    column()
         .w_full()
         .max_w(760.)
         .rounded(theme::RADIUS_LG)
         .border(1.)
         .border_color(tok::BORDER)
-        .bg(tok::SURFACE_RAISED);
-    for (index, item) in rows.into_iter().enumerate() {
-        if index > 0 {
-            out = out.child(div().h(1.).w_full().bg(tok::BORDER_SUBTLE));
-        }
-        out = out.child(item);
-    }
-    out
+        .bg(tok::SURFACE_RAISED)
+}
+
+fn divider() -> View {
+    div().h(1.).w_full().bg(tok::BORDER_SUBTLE)
 }
 
 /// One setting: its name and what it does on the left, its control on the right.
@@ -837,7 +870,7 @@ fn ghost_icon(shell: &Shell, name: &'static str, label: &str) -> View {
         .accessible_label(label)
         .bg(rgba(0))
         .reactive_style(move || Styles::new().text_color(rgba(shell.tk().text_secondary)))
-        .hover(|style| style.bg(rgba(theme::theme().hover)))
+        .hover(|style| style.bg(tok::HOVER))
         .child(icon(name, 14.))
 }
 
@@ -856,38 +889,72 @@ fn keycap_text(shell: &Shell, keys: &str) -> View {
 
 /// The theme choice: a segmented control.
 fn theme_choice(shell: &Shell) -> View {
-    let t = shell.tk();
-    let current = shell.state.with(|s| s.appearance);
     // A segmented control: the chosen theme has a tick as well as a fill (CON-VISUAL-01).
     let mut themes = row()
         .p(2.)
         .gap(2.)
         .rounded(theme::RADIUS_MD)
         .border(1.)
-        .border_color(rgba(t.border))
-        .bg(rgba(t.field));
+        .border_color(tok::BORDER)
+        .bg(tok::INPUT_BG);
     for id in ThemeId::ALL {
-        let shell = shell.clone();
-        let selected = id == current.theme;
+        let chosen = {
+            let state = shell.state.clone();
+            move || state.with(|s| s.appearance.theme) == id
+        };
+        let (styled, named, ticked) = (chosen.clone(), chosen.clone(), chosen);
+        let (paint, pick) = (shell.clone(), shell.clone());
         themes = themes.child(
             button()
                 .id(format!("theme-{}", id.key()))
-                .accessible_label(format!("{} theme{}", id.label(), if selected { ", selected" } else { "" }))
+                .accessible_label_when(move || format!("{} theme{}", id.label(), if named() { ", selected" } else { "" }))
                 .h(theme::CONTROL_HEIGHT_SM)
                 .px(10.)
                 .gap(4.)
                 .rounded(theme::RADIUS_SM)
                 .items_center()
                 .border(1.)
-                .border_color(rgba(if selected { t.border_strong } else { 0 }))
-                .bg(rgba(if selected { t.secondary_hover } else { 0 }))
-                .text_color(rgba(if selected { t.text_primary } else { t.text_secondary }))
-                .children(selected.then(|| icon("check", 12.)))
+                .reactive_style(move || {
+                    let selected = styled();
+                    let t = paint.tk();
+                    Styles::new()
+                        .border_color(rgba(if selected { t.border_strong } else { 0 }))
+                        .bg(rgba(if selected { t.secondary_hover } else { 0 }))
+                        .text_color(rgba(if selected { t.text_primary } else { t.text_secondary }))
+                })
+                .child(switch_or_none(ticked, |selected, _| selected.then(|| icon("check", 12.))))
                 .child(text(id.label()).text_size(theme::TEXT_SM))
-                .on_click(move || shell.set_appearance(|a| a.theme = id)),
+                .on_click(move || pick.set_appearance(|a| a.theme = id)),
         );
     }
     themes.into()
+}
+
+/// One page of the page list.
+fn nav_button(shell: &Shell, name: &'static str) -> View {
+    let chosen = {
+        let page = shell.settings_page.clone();
+        move || page.get() == name
+    };
+    let (styled, hovered, named) = (chosen.clone(), chosen.clone(), chosen);
+    let open = shell.clone();
+    button()
+        .id(format!("settings-nav-{}", name.to_lowercase().replace(' ', "-")))
+        .accessible_label_when(move || if named() { format!("{name}, shown") } else { name.to_string() })
+        .h(theme::CONTROL_HEIGHT_SM + 4.)
+        .w_full()
+        .px(6.)
+        .rounded(theme::RADIUS_MD)
+        .items_center()
+        .reactive_style(move || if styled() { Styles::new().bg(tok::SELECTION_ITEM) } else { Styles::new() })
+        .reactive_interaction(move || {
+            let hover = Styles::new().bg(if hovered() { tok::SELECTION_ITEM } else { tok::HOVER });
+            Some([Some(hover), None, None, None])
+        })
+        .child(text(name).text_size(theme::TEXT_MD))
+        .on_click(move || {
+            open.settings_page.set(name);
+        })
 }
 
 fn appearance(shell: &Shell) -> View {
@@ -902,7 +969,7 @@ fn appearance(shell: &Shell) -> View {
 fn hover_field(shell: &Shell) -> View {
     let shell = shell.clone();
     component(move |cx| {
-    let t = shell.tk();
+    let edge = shell.clone();
     let saved = shell.state.with(|s| s.appearance.hover_ms);
     let draft = cx.state(saved.to_string());
     let message = cx.state(String::new());
@@ -920,8 +987,8 @@ fn hover_field(shell: &Shell) -> View {
                 .px(8.)
                 .rounded(theme::RADIUS_MD)
                 .border(1.)
-                .border_color(rgba(t.field_edge))
-                .bg(rgba(t.field))
+                .reactive_style(move || Styles::new().border_color(rgba(edge.tk().field_edge)))
+                .bg(tok::INPUT_BG)
                 .on_event(move |event: &mut EventContext| {
                     if event.phase == EventPhase::Bubble {
                         return;
@@ -962,10 +1029,10 @@ fn hover_field(shell: &Shell) -> View {
                     }
                 }),
         )
-        .child(text(HOVER.unit).text_size(theme::TEXT_SM).text_color(rgba(t.text_secondary)))
+        .child(text(HOVER.unit).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY))
         .child(switch(
             move || show.get(),
-            move |message, _| text(message).text_size(theme::TEXT_SM).text_color(rgba(t.danger)),
+            move |message, _| text(message).text_size(theme::TEXT_SM).text_color(tok::DANGER),
         ))
     })
 }
@@ -974,11 +1041,11 @@ fn hover_field(shell: &Shell) -> View {
 fn follow_key_field(shell: &Shell) -> View {
     let state = shell.state.clone();
     let shell = shell.clone();
-    switch(
+    switch_keeping_focus(
         move || state.with(|s| (s.appearance.follow_key, s.recording.clone())),
         move |(current, recording), _| {
             let start = shell.clone();
-            let t = shell.tk();
+            let paint = shell.clone();
             let shown = match &recording {
                 Some(_) => "Press the new keys…  Esc cancels".to_string(),
                 None => current.label(),
@@ -995,13 +1062,13 @@ fn follow_key_field(shell: &Shell) -> View {
                             .px(10.)
                             .rounded(theme::RADIUS_MD)
                             .items_center()
-                            .bg(rgba(t.secondary))
+                            .reactive_style(move || Styles::new().bg(rgba(paint.tk().secondary)))
                             .child(text("Change").text_size(theme::TEXT_SM))
                             .on_click(move || start.start_recording()),
                     ),
             );
             if let Some(refused) = recording.filter(|r| !r.is_empty()) {
-                out = out.child(text(refused).id("follow-key-error").text_size(theme::TEXT_SM).text_color(rgba(t.danger)));
+                out = out.child(text(refused).id("follow-key-error").text_size(theme::TEXT_SM).text_color(tok::DANGER));
             }
             out
         },
