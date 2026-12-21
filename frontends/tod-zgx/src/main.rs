@@ -2103,7 +2103,10 @@ fn mount(
         );
         let bind = shell.clone();
         panels.set_bind(Rc::new(move |slot, id| {
-            bind.change(|layout| layout.set_panel(slot, Some(shell::layout::Panel::Collection(id))))
+            // A peek is no slot of the tree: it changes what it shows, unsaved.
+            if !bind.set_float_panel(slot, shell::layout::Panel::Collection(id.clone())) {
+                bind.change(|layout| layout.set_panel(slot, Some(shell::layout::Panel::Collection(id))))
+            }
         }));
         let beside = shell.clone();
         panels.set_beside(Rc::new(move |slot| beside.slot_beside(slot)));
@@ -2935,7 +2938,7 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
         ui.prepare_frame();
         let float = shell.layout().float().cloned().expect("still open");
         assert_eq!(float.slot, float_slot, "a link inside the floating inspector opens in it");
-        assert_eq!(float.item, child.as_ref(), "it now shows the link's item");
+        assert_eq!(float.item.as_deref(), Some(child.as_ref()), "it now shows the link's item");
         assert_eq!(ui.input.focused(), view.find(&format!("s{float_slot}-inspector")), "and keeps focus");
     }
     shell.close_float();
@@ -2943,7 +2946,7 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     assert!(!shell.link_item(0, &child), "an inspector that follows a panel leaves a link to its selection");
     assert!(shell.link_item(1, &child), "a pinned inspector opens the floating one");
     ui.prepare_frame();
-    assert_eq!(shell.layout().float().map(|f| f.item.clone()).as_deref(), Some(child.as_ref()));
+    assert_eq!(shell.layout().float().and_then(|f| f.item.clone()).as_deref(), Some(child.as_ref()));
     shell.close_float();
     ui.prepare_frame();
     shell.show_item(spec.to_string());
@@ -3889,30 +3892,54 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
                 ui.prepare_frame();
             }
         }
-        // The agents count opens the running-sessions collection beside the
-        // focused slot, which keeps what it showed (REQ-STATUS-01/02).
+        // The agents count peeks at the running-sessions collection over the
+        // slots; the count again closes it; its dock button keeps it in a slot
+        // beside the focused one, which keeps what it showed (REQ-STATUS-01/02).
         {
             let counts = app.collections.as_ref().unwrap().status_counts();
             let index = counts.iter().position(|(label, _)| label.ends_with("agents working") || label.ends_with("agent working")).expect("the status bar counts the agents working");
+            // One peek at a time: the inspector left floating above gives way to it.
+            shell.close_float();
+            ui.prepare_frame();
             let focus_before = shell.layout().focus();
             let panel_before = shell.layout().panel(focus_before).cloned();
-            let count = view.find(&format!("status-count-{index}")).expect("the agents count is in the status bar");
-            let bounds = ui.scene.borrow().visible_bounds(count).expect("the count is on screen");
-            let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
-            ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
-            ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
-            ui.prepare_frame();
+            let slots_before = shell.layout().without_float();
+            let click = |ui: &mut zgx::widgets::Ui, name: &str| {
+                let target = view.find(name).unwrap_or_else(|| panic!("{name} is on screen"));
+                let bounds = ui.scene.borrow().visible_bounds(target).expect("it is on screen");
+                let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+                ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+                ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+                ui.prepare_frame();
+            };
+            let count = format!("status-count-{index}");
+            click(ui, &count);
             let layout = shell.layout();
-            assert_ne!(layout.focus(), focus_before, "the sessions open in another slot");
-            assert_eq!(layout.panel(focus_before).cloned(), panel_before, "the slot that had focus is left as it was");
+            let peek = layout.float().cloned().expect("the count opens a peek");
+            assert_eq!(layout.focus(), peek.slot, "the peek takes focus");
+            assert_eq!(layout.root(), slots_before.root(), "no slot changed");
+            assert!(slots_before.slots().all(|slot| layout.panel(slot) == slots_before.panel(slot)), "nor what a slot shows");
             // The smoke root has not been given the shipped collection, so the
             // same query opens `<unsaved>`; a root that has it opens it by id.
-            match layout.panel(layout.focus()) {
-                Some(Panel::Collection(id)) => assert!(id == collection::RUNNING_SESSIONS || id.starts_with("unsaved-"), "the count opens the running sessions, not {id}"),
+            match &peek.panel {
+                Panel::Collection(id) => assert!(id == collection::RUNNING_SESSIONS || id.starts_with("unsaved-"), "the count opens the running sessions, not {id}"),
                 other => panic!("the count opens a collection, not {other:?}"),
             }
-            // Put the window back: drop the `<unsaved>` list, then undo the opening.
+            assert!(view.find("peek-collection").is_some(), "the peek is on screen");
+            click(ui, &count);
+            assert!(shell.layout().float().is_none(), "the count again closes it");
+            assert_eq!(shell.layout().focus(), focus_before, "focus goes back");
+            click(ui, &count);
+            assert!(shell.layout().float().is_some(), "and opens it again");
+            click(ui, "float-dock");
+            let layout = shell.layout();
+            assert!(layout.float().is_none(), "docking ends the peek");
             let opened = layout.focus();
+            assert_ne!(opened, focus_before, "the sessions are docked in another slot");
+            assert!(layout.slots().any(|slot| slot == opened), "a slot of the tree");
+            assert!(matches!(layout.panel(opened), Some(Panel::Collection(_))), "holding the collection");
+            assert_eq!(layout.panel(focus_before).cloned(), panel_before, "the slot that had focus is left as it was");
+            // Put the window back: drop the `<unsaved>` list, then undo the docking.
             app.collections.as_ref().unwrap().discard_unsaved(opened);
             for _ in 0..3 {
                 if shell.layout().panel(opened).is_none() && shell.layout().focus() == focus_before {
@@ -3956,7 +3983,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             assert_eq!(panels.notice_unread(), 1, "reading one lowers the count");
             let opened = shell.layout();
             assert_eq!(
-                opened.float().map(|float| float.item.clone()).as_deref(),
+                opened.float().and_then(|float| float.item.clone()).as_deref(),
                 Some(smoke_support::id(smoke_support::GRANDCHILD).as_ref()),
                 "the notice opened its task in an inspector"
             );

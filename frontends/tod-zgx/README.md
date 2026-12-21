@@ -93,8 +93,9 @@ follows a panel shows its name beside the pin when the slot is wide enough;
 pointing at it outlines that panel. **Enter** on an item (`Shell::show_item`)
 focuses the inspector that shows it, else the one that follows the source (the
 detail target, `Layout::detail_target`), else opens a **floating inspector**
-over the window (not saved or undone; Esc or its close button closes it, and
-focus returns where it was). The floating inspector takes keyboard focus when it
+over the window (a peek, below: not saved or undone; Esc, its close button or
+focusing a slot closes it, and focus returns where it was; its dock button keeps
+it as an inspector slot pinned to the item). The floating inspector takes keyboard focus when it
 opens, so 1-9 answer its decision. A link inside it opens in it; a link from an
 inspector pinned to an item focuses the inspector already showing the target,
 else opens the floating one (`Shell::link_item`, called from the inspector's
@@ -176,9 +177,14 @@ are its own; marking marks the item, so it reads marked on each row). **Agent se
 the type **Agent session** is opt-in like Activity; each live `chat` or
 `protocol:*` activity lease is an item with Model, Running (time) and Task columns
 and its cost so far; the shipped **Agent sessions running** collection lists them,
-and the status bar's **N agents working** opens it (or the same query `<unsaved>`
-when the root has deleted it) beside the focused slot. A count opens its panel in
-the next empty slot, else a new one to the right (`Shell::open_count`). The running
+and the status bar's **N agents working** peeks at it (or the same query `<unsaved>`
+when the root has deleted it). A count opens its panel as a **peek**
+(`Shell::open_count`, `Layout::open_peek`): the panel floats over the slots,
+rising from the status bar, takes focus, and is never saved or undone. The count
+again, Esc, or focusing a slot closes it. Its dock button (`Layout::dock_float`,
+one undo step) moves it, under the same slot id so its state goes with it, into
+the next empty slot after the one it came from, else a new one to that one's
+right. A count whose panel a slot shows is bold and focuses that slot. The running
 time advances every second while a session is listed (`SavedCollection::clock`, a once-a-second
 signal the Running cells read; no storage read). A session in a cloud sandbox is listed too,
 from the node's synced `conversation_live` row (schema v166 adds the turn's start and the
@@ -232,10 +238,12 @@ model.
 user makes one (a view, then Set Panel), and an inspector can follow its panel.
 **Layout › Resize Slot…** grows or
 shrinks the focused slot at each edge that has a divider. The status bar counts tasks that need you and
-tasks being shepherded; each count opens its panel. F1 shows the keys of the
-focused panel plus the Anywhere keys (Esc closes it). **⇧F1**, or the dialog's
-**Keep in a slot**, keeps it as a **Keys** slot at the right edge that lists the
-keys of the panel focused last (again, or its close button, removes it).
+tasks being shepherded; each count peeks at its panel. F1 (or the title bar's
+keys button) peeks at the keys of the focused panel plus the Anywhere keys, under
+the title bar at the right; it takes no focus, and F1 again or Esc closes it.
+**⇧F1**, or the peek's dock button, keeps it as a **Keys** slot at the right edge
+that lists the keys of the panel focused last (⇧F1 again, or its close button,
+removes it).
 **Layout** also has **Span Right/Left/Up/Down** (offered only where possible;
 `Layout::span`, one undo step), dividers you drag with the mouse (one undo step
 per drag, saved when it ends), **New Window** and **Pop Out Panel**. Every
@@ -328,7 +336,7 @@ Slack later, no phone) and Permission (opens the system settings); "tod is in fr
 the daemon's.
 
 The Views, Layout and Set Panel menus work by keys too (↑/↓, Enter, Esc); **New
-View…** and **Rename View…** ask for a name in place. F1 is a dialog of keycaps
+View…** and **Rename View…** ask for a name in place. F1's peek lists keycaps
 by section: the focused panel's, Slots, Anywhere.
 
 **Tag check** (`collection/inspect_more.rs`, `tag_check_section`, under the Tags row). A tagged

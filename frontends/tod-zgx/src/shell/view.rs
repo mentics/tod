@@ -4,7 +4,7 @@
 //! the arrangement changes.
 
 use super::{
-    layout::{Axis, Dir, Follow, History, Layout, PUSH_STEP, Panel, SlotId},
+    layout::{Anchor, Axis, Dir, Follow, History, Layout, PUSH_STEP, Panel, SlotId},
     views::Views,
 };
 use crate::{
@@ -28,8 +28,6 @@ pub enum Menu {
     SetPanel,
     /// What the focused slot follows (REQ-FOLLOW-01).
     Follow,
-    /// F1: the keys that work where focus is.
-    Keys,
     /// Naming a view: a new copy of this one (`true`), or this one renamed.
     NameView(bool),
     /// Grow or shrink an edge of the focused slot.
@@ -299,8 +297,9 @@ pub struct Shell {
     area: Rc<std::cell::RefCell<Option<Signal<zgx::scene::Rect>>>>,
     /// The window's size, for deciding whether a title bar has room for a name.
     viewport: Signal<(f32, f32)>,
-    /// How the inspector's body is made for a slot, kept for the floating one.
-    float_body: Rc<std::cell::RefCell<Option<Rc<dyn Fn(SlotId) -> View>>>>,
+    /// How each panel kind that can float makes its body for a slot, kept for
+    /// the peek (`visual-language.md`: peek, then dock).
+    float_body: Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Rc<dyn Fn(SlotId) -> View>>>>,
     /// Opens another window with this layout (New Window, Pop Out Panel).
     windows: Rc<std::cell::RefCell<Option<Rc<dyn Fn(Views)>>>>,
     /// The collection commands and the unsaved-collection question.
@@ -643,24 +642,117 @@ impl Shell {
         }
     }
 
-    /// What a status-bar count opens (REQ-STATUS-01). A panel the view already
-    /// shows is focused. Otherwise the panel opens in another slot (the next
-    /// empty one, else a new one to the right) and the slot that had focus is
-    /// left as it was: one undo step. A collection that is not saved opens
-    /// `<unsaved>`, as Create from selection does.
+    /// What a status-bar count opens (REQ-STATUS-01): a peek of its panel,
+    /// rising from the status bar; the count again closes it, and its dock
+    /// button keeps it in a slot. A panel the view already shows is focused
+    /// instead. A collection that is not saved on this data root opens
+    /// `<unsaved>` in a slot beside the focused one, as Create from selection
+    /// does.
     pub fn open_count(&self, target: &CountTarget) {
         match target {
-            CountTarget::Panel(panel) => self.open_panel_beside(panel),
+            CountTarget::Panel(panel) => {
+                self.peek_from(panel, Anchor::Status, Some(format!("count:{panel:?}")));
+            }
             CountTarget::Chips(chips) => {
                 let ops = self.collection_ops.borrow().clone();
                 let Some(ops) = ops else {
                     self.state.update(|s| s.error = "This window has no collections to open.".into());
                     return;
                 };
-                let Some(slot) = self.slot_beside(self.layout().focus()) else { return };
-                (ops.open_unsaved)(slot, chips.clone());
+                // The peek starts on no collection and binds itself to the new `<unsaved>` one.
+                let trigger = format!("count:{chips:?}");
+                if let Some(slot) = self.peek_from(&Panel::Collection(String::new()), Anchor::Status, Some(trigger)) {
+                    (ops.open_unsaved)(slot, chips.clone());
+                }
             }
         }
+    }
+
+    /// The panel a peek in `slot` shows changed (a collection panel bound to
+    /// another collection). False when `slot` is not the peek.
+    pub fn set_float_panel(&self, slot: SlotId, panel: Panel) -> bool {
+        let mut done = false;
+        self.state.update(|state| {
+            let mut layout = state.views.layout().clone();
+            if layout.set_float_panel(slot, panel) {
+                done = true;
+                state.views.update_unsaved(layout);
+            }
+        });
+        done
+    }
+
+    /// Peek at `panel` from a link-like control (`visual-language.md`: peek,
+    /// then dock). A slot that shows it is focused instead; a peek of it
+    /// already open is closed (the trigger toggles it). A panel that cannot
+    /// float opens beside the focused slot.
+    pub fn peek(&self, panel: &Panel, anchor: Anchor) {
+        self.peek_from(panel, anchor, None);
+    }
+
+    /// [`Shell::peek`] from `trigger` (a count), which then also closes it.
+    /// Returns the peek's slot when one opened.
+    fn peek_from(&self, panel: &Panel, anchor: Anchor, trigger: Option<String>) -> Option<SlotId> {
+        let layout = self.layout();
+        if let Some(slot) = slot_of(&layout, panel) {
+            self.focus(slot);
+            return None;
+        }
+        if layout.float().is_some_and(|float| {
+            float.item.is_none() && (float.panel == *panel || (trigger.is_some() && float.trigger == trigger))
+        }) {
+            self.close_float();
+            return None;
+        }
+        if !self.float_body.borrow().contains_key(panel.kind_name()) {
+            self.open_panel_beside(panel);
+            return None;
+        }
+        // Keys lists the keys of the focused slot, so it never takes focus.
+        let focus = *panel != Panel::Keys;
+        let panel = panel.clone();
+        let mut opened = None;
+        self.state.update(|state| {
+            state.menu = None;
+            let mut layout = state.views.layout().clone();
+            opened = Some(layout.open_peek(panel, anchor, focus, trigger));
+            state.views.update_unsaved(layout);
+        });
+        opened
+    }
+
+    /// Dock the peek in a slot (its dock button, ⇧F1 for Keys): one undo step.
+    pub fn dock_float(&self) {
+        let mut docked = None;
+        self.state.update(|state| {
+            let before = state.views.layout().clone();
+            let mut layout = before.clone();
+            let Some(slot) = layout.dock_float() else { return };
+            docked = Some((slot, layout.panel(slot).cloned(), layout.panel_name(slot)));
+            state.history.record(before.without_float());
+            if let Err(error) = state.views.update(layout) {
+                state.error = format!("Could not save the view: {error}");
+            }
+        });
+        if let Some((_, panel, name)) = docked {
+            // A collection is named by its own name, not "Collection 2".
+            let list = self.collections.borrow().clone();
+            let name = match (&panel, list) {
+                (Some(Panel::Collection(id)), Some(list)) => list().into_iter().find(|(c, _)| c == id).map(|(_, name)| name).or(name),
+                _ => name,
+            };
+            self.toast(format!("Docked {} in a slot", name.unwrap_or_else(|| "it".into())));
+        }
+    }
+
+    /// F1 and the title bar's Keys button: peek at the keys of the focused
+    /// slot, or close that peek. With Keys docked, the slot already shows them.
+    pub fn toggle_keys_peek(&self) {
+        if self.layout().keys_slot().is_some() {
+            self.toast("The Keys slot shows them.".into());
+            return;
+        }
+        self.peek(&Panel::Keys, Anchor::Keys);
     }
 
     /// Focus `panel` where it is shown, else open it beside the focused slot.
@@ -732,7 +824,7 @@ impl Shell {
     }
 
     fn show_in_float(&self, item: String) {
-        if self.float_body.borrow().is_none() {
+        if !self.float_body.borrow().contains_key(Panel::Inspector.kind_name()) {
             self.toast("This window has no inspector to show it in.".into());
             return;
         }
@@ -796,6 +888,9 @@ impl Shell {
     /// Keep the F1 keys dialog in a slot that follows the focused panel, or
     /// close that slot (Shift+F1).
     pub fn keep_keys(&self) {
+        if self.layout().float().is_some_and(|float| float.panel == Panel::Keys) {
+            return self.dock_float();
+        }
         let closing = self.layout().keys_slot().is_some();
         self.state.update(|state| state.menu = None);
         self.change(|layout| layout.toggle_keys());
@@ -1944,11 +2039,7 @@ impl Shell {
             return true;
         }
         if matches!(key, Key::Function(1)) && !primary && !modifiers.alt {
-            if self.state.with_untracked(|state| state.menu == Some(Menu::Keys)) {
-                self.close_menu();
-            } else {
-                self.open_menu(Menu::Keys);
-            }
+            self.toggle_keys_peek();
             return true;
         }
         if !primary
@@ -2064,7 +2155,7 @@ impl Shell {
         }
         if matches!(key, Key::Escape)
             && !self.state.with_untracked(|state| state.settings)
-            && self.state.with_untracked(|state| state.views.layout().float_focused())
+            && self.state.with_untracked(|state| state.views.layout().float().is_some())
         {
             self.close_float();
             return true;
@@ -2092,14 +2183,12 @@ impl Shell {
             hosted.push(Hosted {
                 panel: Panel::Keys,
                 title: "Keys".into(),
-                body: Body::PerSlot(Rc::new(move |_| keys.keys_slot_body())),
+                body: Body::PerSlot(Rc::new(move |slot| keys.keys_slot_body(slot))),
             });
         }
         for host in hosted {
-            if host.panel == Panel::Inspector
-                && let Body::PerSlot(make) = &host.body
-            {
-                *self.float_body.borrow_mut() = Some(make.clone());
+            if let Body::PerSlot(make) = &host.body {
+                self.float_body.borrow_mut().insert(host.panel.kind_name(), make.clone());
             }
             area = area.child(self.slot_host(host));
         }
@@ -2159,11 +2248,23 @@ impl Shell {
         let shell = self.clone();
         let notices = self.notices.borrow().clone();
         let unread = notices.as_ref().map(|hook| hook.unread.clone());
-        switch(move || (counts(), unread.as_ref().map(|unread| unread())), move |(counts, unread), _| {
+        let state = self.state.clone();
+        switch(
+            move || {
+                let counts = counts();
+                // A count whose panel a slot shows is drawn bold, and clicking it goes there.
+                let docked: Vec<bool> = state.with(|s| {
+                    let layout = s.views.layout();
+                    counts.iter().map(|(_, target)| matches!(target, CountTarget::Panel(panel) if slot_of(layout, panel).is_some())).collect()
+                });
+                (counts, docked, unread.as_ref().map(|unread| unread()))
+            },
+            move |(counts, docked, unread), _| {
             // Counts are plain links (`visual-language.md`): no fill, underlined on hover.
             let mut bar = row().id("status-bar").w_full().h(24.).px(10.).gap(14.).items_center();
             for (index, (label, target)) in counts.into_iter().enumerate() {
                 let open = shell.clone();
+                let weight = if docked.get(index).copied().unwrap_or(false) { 600 } else { 400 };
                 bar = bar.child(
                     button()
                         .id(format!("status-count-{index}"))
@@ -2174,7 +2275,7 @@ impl Shell {
                         .bg(rgba(0))
                         .hover(|style| style.bg(rgba(0)).text_underline(true))
                         .reactive_style(|| Styles::new().text_color(rgba(theme::theme().accent)))
-                        .child(text(label).text_size(theme::TEXT_SM))
+                        .child(text(label).text_size(theme::TEXT_SM).font_weight(weight))
                         .on_click(move || open.open_count(&target)),
                 );
             }
@@ -2203,7 +2304,8 @@ impl Shell {
                 );
             }
             bar
-        })
+            },
+        )
     }
 
     /// The title bar (`Window`): the view picker and the Layout menu on the left;
@@ -2298,7 +2400,7 @@ impl Shell {
                     let keys = keys.clone();
                     icon_button(&shell, "keyboard", "Keys")
                         .id("open-keys")
-                        .on_click(move || keys.open_menu(Menu::Keys))
+                        .on_click(move || keys.toggle_keys_peek())
                 }
             }))
     }
@@ -2647,26 +2749,31 @@ impl Shell {
     }
 
     /// The floating inspector over the slots, when one is open.
+    /// The peek (`visual-language.md`: peek, then dock): its panel's own body
+    /// over the slots, with dock and close at the right of its title bar.
     fn float_layer(&self) -> View {
         let state = self.state.clone();
         let shell = self.clone();
         switch_or_none(
             // The item is in the key: a new one is a fresh body, which takes focus again.
-            move || state.with(|s| s.views.layout().float().map(|f| (f.slot, f.item.clone()))),
+            move || state.with(|s| s.views.layout().float().map(|f| (f.slot, f.panel.clone(), f.item.clone()))),
             move |float, _| {
-                let (slot, _) = float?;
-                let make = shell.float_body.borrow().clone()?;
+                let (slot, panel, _) = float?;
+                let make = shell.float_body.borrow().get(panel.kind_name()).cloned()?;
                 let close = shell.clone();
+                let dock = shell.clone();
                 let click = shell.clone();
                 let style = shell.clone();
-                let own = shell.titles.borrow().get(Panel::Inspector.kind_name()).cloned();
+                let kind = panel.kind_name();
+                let own = shell.titles.borrow().get(kind).cloned();
                 let title = match own {
                     Some(own) => own(slot).px(4.).min_w(0.).grow(),
-                    None => text("Inspector").px(10.).text_size(theme::TEXT_MD).grow(),
+                    None => text(kind).px(10.).text_size(theme::TEXT_MD).grow(),
                 };
+                let id = if panel == Panel::Inspector { "float-inspector".to_string() } else { format!("peek-{}", kind.to_lowercase().replace(' ', "-")) };
                 Some(
                     column()
-                        .id("float-inspector")
+                        .id(id)
                         .absolute()
                         .overflow_hidden()
                         .rounded(theme::RADIUS_XL)
@@ -2676,14 +2783,20 @@ impl Shell {
                             let layout = state.views.layout();
                             let Some(rect) = layout.rect(slot) else { return Styles::new().hidden() };
                             let t = state.appearance.theme.tokens();
-                            place(rect).bg(rgba(t.surface_raised)).border_color(rgba(if state.active {
+                            let focused = layout.focus() == slot;
+                            // Opaque: the slots under a peek must not show through it.
+                            place(rect).bg(rgba(t.menu)).border_color(rgba(if focused && state.active {
                                 t.focus_edge
                             } else {
                                 t.border_strong
                             }))
                         })
                         .on_event(move |event: &mut EventContext| {
-                            if event.phase != EventPhase::Bubble && matches!(event.event, InputEvent::PointerDown { .. }) {
+                            // Keys lists the focused slot's keys: a click in it leaves focus where it is.
+                            if event.phase != EventPhase::Bubble
+                                && matches!(event.event, InputEvent::PointerDown { .. })
+                                && click.layout().panel(slot) != Some(&Panel::Keys)
+                            {
                                 click.focus(slot);
                             }
                         })
@@ -2698,15 +2811,21 @@ impl Shell {
                                         .h_full()
                                         .items_center()
                                         .justify_center()
+                                        .accessible_label(kind)
                                         .reactive_style({
                                             let shell = shell.clone();
                                             move || Styles::new().text_color(rgba(shell.tk().text_secondary))
                                         })
-                                        .child(icon(Panel::Inspector.icon_name(), 16.)),
+                                        .child(icon(panel.icon_name(), 16.)),
                                 )
                                 .child(title)
                                 .child(
-                                    icon_button(&shell, "close", "Close the floating inspector")
+                                    icon_button(&shell, "split-columns", "Dock in a slot")
+                                        .id("float-dock")
+                                        .on_click(move || dock.dock_float()),
+                                )
+                                .child(
+                                    icon_button(&shell, "close", "Close")
                                         .id("float-close")
                                         .mr(6.)
                                         .on_click(move || close.close_float()),
@@ -2718,8 +2837,9 @@ impl Shell {
         )
     }
 
-    /// The Keys slot's body: the keys of the panel that had focus last.
-    fn keys_slot_body(&self) -> View {
+    /// The Keys slot's body: the keys of the panel that had focus last. In the
+    /// peek, its title bar has the close.
+    fn keys_slot_body(&self, slot: SlotId) -> View {
         let state = self.state.clone();
         let shell = self.clone();
         switch(
@@ -2730,8 +2850,9 @@ impl Shell {
                 let panel = layout.panel(source).cloned();
                 let name = layout.panel_name(source).unwrap_or_else(|| "Empty slot".into());
                 let close = shell.clone();
+                let peeked = layout.float().is_some_and(|float| float.slot == slot);
                 column()
-                    .id("keys-slot")
+                    .id(if peeked { "keys-reference" } else { "keys-slot" })
                     .w_full()
                     .h_full()
                     .p(12.)
@@ -2744,11 +2865,11 @@ impl Shell {
                             .child(text("Keys for").text_size(theme::TEXT_SM).text_color(rgba(t.text_tertiary)))
                             .child(text(name).text_size(theme::TEXT_MD).font_weight(600))
                             .child(div().grow())
-                            .child(
+                            .children((!peeked).then(|| {
                                 icon_button(&shell, "close", "Close the Keys slot")
                                     .id("keys-slot-close")
-                                    .on_click(move || close.keep_keys()),
-                            ),
+                                    .on_click(move || close.keep_keys())
+                            })),
                     )
                     .child(key_groups(panel.as_ref()))
             },
@@ -3002,35 +3123,6 @@ impl Shell {
                         out
                     }));
                 }
-                Menu::Keys => {
-                    let layout = shell.state.with(|s| s.views.layout().clone());
-                    let panel = layout.panel(layout.focus()).cloned();
-                    let close = shell.clone();
-                    let keep = shell.clone();
-                    list = list.w(520.).p(16.).gap(4.).id("keys-reference").child(
-                        row()
-                            .items_center()
-                            .gap(8.)
-                            .mb(6.)
-                            .child(text("Keys").text_size(theme::TEXT_MD).font_weight(600))
-                            .children(panel.as_ref().map(|panel| {
-                                text(panel.kind_name().to_string()).text_size(theme::TEXT_SM).text_color(rgba(t.text_tertiary))
-                            }))
-                            .child(div().grow())
-                            .child(
-                                bar_button(&shell, "Keep in a slot  ⇧F1")
-                                    .id("keys-keep")
-                                    .mr(4.)
-                                    .on_click(move || keep.keep_keys()),
-                            )
-                            .child(
-                                icon_button(&shell, "close", "Close")
-                                    .id("keys-close")
-                                    .on_click(move || close.close_menu()),
-                            ),
-                    );
-                    list = list.child(key_groups(panel.as_ref()));
-                }
                 Menu::Follow => {
                     let (layout, index) = shell.state.with(|s| (s.views.layout().clone(), s.menu_index));
                     let slot = layout.focus();
@@ -3088,7 +3180,7 @@ impl Shell {
                         .child(panel.top(theme::SLOT_TITLE_HEIGHT - 2.).right(4.).pointer_events(true)),
                 );
             }
-            if matches!(menu, Menu::Keys | Menu::Notices) {
+            if menu == Menu::Notices {
                 return Some(
                     column()
                         .absolute()

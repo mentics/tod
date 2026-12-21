@@ -176,8 +176,9 @@ pub struct Layout {
     /// and undone with the rest of the layout.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     widths: BTreeMap<SlotId, Vec<(Column, u32)>>,
-    /// The floating inspector over the slots, when one is open. It is not a slot
-    /// of the tree and is never saved or undone: it is closed by Escape.
+    /// The peek over the slots, when one is open (a floating inspector, or a
+    /// panel a status-bar count or F1 opened). It is not a slot of the tree and
+    /// is never saved or undone: Escape closes it, and so does focusing a slot.
     #[serde(skip)]
     float: Option<Float>,
     /// The last focused slot that was not a Keys slot, whose keys it lists.
@@ -208,15 +209,46 @@ fn lenient_panels<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<Slo
         .collect())
 }
 
-/// A floating inspector (REQ-FOLLOW-01, "when no inspector shows the item").
+/// A peek: a panel over the slots, anchored to what opened it
+/// (`doc/redesign/visual-language.md`, "Peek, then dock"). The floating
+/// inspector (REQ-FOLLOW-01, "when no inspector shows the item") is one.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Float {
-    /// Its own id, never one of a slot in the tree.
+    /// Its own id, never one of a slot in the tree. Docking gives the slot it
+    /// moves into this id, so the panel's state goes with it.
     pub slot: SlotId,
-    /// The one item it shows.
-    pub item: String,
+    /// The panel it shows.
+    pub panel: Panel,
+    /// The one item a floating inspector shows.
+    pub item: Option<String>,
     /// The slot that had focus when it opened, which gets it back.
     pub from: SlotId,
+    /// Where it hangs.
+    pub anchor: Anchor,
+    /// What opened it (a status-bar count), which closes it again.
+    pub trigger: Option<String>,
+}
+
+/// Where a peek hangs over the slot area.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Anchor {
+    /// Centred: the floating inspector.
+    Center,
+    /// Rising from the status bar, at its left: a count's peek.
+    Status,
+    /// Under the title bar's Keys button, at the right: F1.
+    Keys,
+}
+
+impl Anchor {
+    /// Its rectangle in the slot area's unit square.
+    pub fn rect(self) -> Rect {
+        match self {
+            Anchor::Center => Rect { x: 0.17, y: 0.07, w: 0.66, h: 0.84 },
+            Anchor::Status => Rect { x: 0., y: 0.36, w: 0.5, h: 0.64 },
+            Anchor::Keys => Rect { x: 0.6, y: 0., w: 0.4, h: 0.72 },
+        }
+    }
 }
 
 /// A divider between the two halves of a split, for drawing and dragging it.
@@ -337,9 +369,8 @@ impl Layout {
     }
 
     pub fn panel(&self, slot: SlotId) -> Option<&Panel> {
-        if self.float.as_ref().is_some_and(|float| float.slot == slot) {
-            static INSPECTOR: Panel = Panel::Inspector;
-            return Some(&INSPECTOR);
+        if let Some(float) = self.float.as_ref().filter(|float| float.slot == slot) {
+            return Some(&float.panel);
         }
         self.panels.get(&slot)?.as_ref()
     }
@@ -354,6 +385,10 @@ impl Layout {
 
     pub fn set_focus(&mut self, slot: SlotId) -> bool {
         let open = self.panels.contains_key(&slot) || self.float.as_ref().is_some_and(|float| float.slot == slot);
+        // Focus leaving a peek closes it.
+        if open && self.float.as_ref().is_some_and(|float| float.slot != slot) {
+            self.float = None;
+        }
         if open && self.focus != slot {
             if self.panel(self.focus) != Some(&Panel::Keys) {
                 self.last_content = self.focus;
@@ -443,8 +478,8 @@ impl Layout {
 
     /// What `slot` follows.
     pub fn follow(&self, slot: SlotId) -> Follow {
-        if let Some(float) = self.float.as_ref().filter(|float| float.slot == slot) {
-            return Follow::Item(float.item.clone());
+        if let Some(item) = self.float.as_ref().filter(|float| float.slot == slot).and_then(|float| float.item.clone()) {
+            return Follow::Item(item);
         }
         self.links.get(&slot).cloned().unwrap_or(Follow::Any)
     }
@@ -672,7 +707,7 @@ impl Layout {
     /// The slot's rectangle, the floating inspector's included.
     pub fn rect(&self, slot: SlotId) -> Option<Rect> {
         if self.float.as_ref().is_some_and(|float| float.slot == slot) {
-            return Some(Rect { x: 0.17, y: 0.07, w: 0.66, h: 0.84 });
+            return Some(self.float.as_ref().map_or(Anchor::Center, |float| float.anchor).rect());
         }
         self.rects().get(&slot).copied()
     }
@@ -685,18 +720,94 @@ impl Layout {
     /// is reused, so its state stays. Returns its slot id.
     pub fn open_float(&mut self, item: impl Into<String>) -> SlotId {
         let item = item.into();
-        if let Some(float) = &mut self.float {
-            float.item = item;
+        if let Some(float) = self.float.as_mut().filter(|float| float.panel == Panel::Inspector) {
+            float.item = Some(item);
             let slot = float.slot;
             self.set_focus(slot);
             return slot;
         }
+        // A peek of another panel gives way; focus goes back where it came from.
+        let from = self.float.take().map_or(self.focus, |float| if self.focus == float.slot { float.from } else { self.focus });
         let slot = self.next;
         self.next += 1;
-        let from = self.focus;
-        self.float = Some(Float { slot, item, from });
+        self.float = Some(Float { slot, panel: Panel::Inspector, item: Some(item), from, anchor: Anchor::Center, trigger: None });
         self.set_focus(slot);
         slot
+    }
+
+    /// Peek at `panel` (a status-bar count, F1): it floats at `anchor` and
+    /// replaces any other peek. With `focus` it takes focus, else focus stays
+    /// where it is (the Keys peek lists the focused slot's keys). Returns its id.
+    pub fn open_peek(&mut self, panel: Panel, anchor: Anchor, focus: bool, trigger: Option<String>) -> SlotId {
+        let from = match self.float.take() {
+            Some(float) if self.focus == float.slot => {
+                self.focus = if self.panels.contains_key(&float.from) { float.from } else { first_slot(&self.root).expect("a layout has a slot") };
+                self.focus
+            }
+            _ => self.focus,
+        };
+        let slot = self.next;
+        self.next += 1;
+        self.float = Some(Float { slot, panel, item: None, from, anchor, trigger });
+        if focus {
+            self.set_focus(slot);
+        }
+        slot
+    }
+
+    /// Change what the peek in `slot` shows (a collection panel binding itself
+    /// to another collection). False when `slot` is not the peek.
+    pub fn set_float_panel(&mut self, slot: SlotId, panel: Panel) -> bool {
+        match self.float.as_mut().filter(|float| float.slot == slot) {
+            Some(float) => {
+                float.panel = panel;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Dock the peek: the same panel, under the same id so its state goes with
+    /// it, in the next empty slot after the one it came from, else a new slot
+    /// to that one's right. A floating inspector is docked pinned to its item;
+    /// Keys goes to the right edge, as ⇧F1 puts it. Focus goes to the docked
+    /// slot, except for Keys, which never takes it. Returns the slot.
+    pub fn dock_float(&mut self) -> Option<SlotId> {
+        let float = self.float.take()?;
+        let from = if self.panels.contains_key(&float.from) { float.from } else { first_slot(&self.root)? };
+        if self.focus == float.slot {
+            self.focus = from;
+        }
+        if float.panel == Panel::Keys {
+            if self.keys_slot().is_none() {
+                self.toggle_keys();
+            }
+            return self.keys_slot();
+        }
+        let order: Vec<SlotId> = self.slots().collect();
+        let start = order.iter().position(|slot| *slot == from).unwrap_or(0);
+        let empty = (1..=order.len())
+            .map(|step| order[(start + step) % order.len()])
+            .find(|slot| *slot != from && matches!(self.panels.get(slot), Some(None)));
+        let target = match empty {
+            Some(empty) => empty,
+            None => {
+                self.focus = from;
+                self.split(Axis::Horizontal)
+            }
+        };
+        let slot = float.slot;
+        replace_slot(&mut self.root, target, &mut |_| Node::Slot(slot));
+        self.panels.remove(&target);
+        self.links.remove(&target);
+        self.sources.remove(&target);
+        self.widths.remove(&target);
+        self.panels.insert(slot, Some(float.panel));
+        if let Some(item) = float.item {
+            self.links.insert(slot, Follow::Item(item));
+        }
+        self.focus = slot;
+        Some(slot)
     }
 
     /// Close the floating inspector; focus goes back to the slot it came from.
@@ -717,10 +828,16 @@ impl Layout {
         self.float.as_ref().is_some_and(|float| float.slot == self.focus)
     }
 
-    /// This layout as it is saved and undone: with no floating inspector.
+    /// This layout as it is saved and undone: with no peek, nor anything a
+    /// panel in it set for its slot.
     pub fn without_float(&self) -> Layout {
         let mut layout = self.clone();
-        layout.close_float();
+        if let Some(float) = layout.float.clone() {
+            layout.close_float();
+            layout.links.remove(&float.slot);
+            layout.sources.remove(&float.slot);
+            layout.widths.remove(&float.slot);
+        }
         layout
     }
 
@@ -1629,6 +1746,80 @@ mod tests {
         assert_eq!(layout.focus(), 0, "focus returns to where it was");
         assert!(!layout.close_float());
         assert_eq!(layout.without_float(), layout);
+    }
+
+    #[test]
+    fn a_peek_floats_any_panel_and_closes_when_focus_leaves_it() {
+        let mut layout = four();
+        let peek = layout.open_peek(Panel::Shepherd, Anchor::Status, true, Some("count".into()));
+        assert!(!layout.slots().any(|s| s == peek), "it is not in the tree");
+        assert_eq!(layout.panel(peek), Some(&Panel::Shepherd));
+        assert_eq!(layout.follow(peek), Follow::Any, "it holds no item");
+        assert_eq!(layout.rect(peek), Some(Anchor::Status.rect()));
+        assert_eq!(layout.focus(), peek);
+        assert!(layout.set_focus(2));
+        assert_eq!(layout.float(), None, "focusing a slot outside it closes it");
+        // One at a time: a peek replaces another, and the floating inspector replaces both.
+        let first = layout.open_peek(Panel::Shepherd, Anchor::Status, true, None);
+        let second = layout.open_peek(Panel::Blockers, Anchor::Status, true, None);
+        assert_ne!(first, second);
+        assert_eq!(layout.float().map(|f| f.from), Some(2), "it came from the slot the first came from");
+        layout.open_float("task-1");
+        assert_eq!(layout.float().map(|f| (f.panel.clone(), f.from)), Some((Panel::Inspector, 2)));
+        assert!(layout.close_float());
+        assert_eq!(layout.focus(), 2);
+    }
+
+    #[test]
+    fn the_keys_peek_leaves_focus_where_it_is() {
+        let mut layout = four();
+        layout.set_focus(2);
+        let peek = layout.open_peek(Panel::Keys, Anchor::Keys, false, None);
+        assert_eq!(layout.focus(), 2);
+        assert_eq!(layout.content_focus(), 2, "it lists the keys of the focused slot");
+        assert_eq!(layout.dock_float(), layout.keys_slot(), "docked, Keys goes to its own slot");
+        assert!(layout.float().is_none() && layout.panel(peek).is_none());
+        assert_eq!(layout.focus(), 2, "which does not take focus");
+    }
+
+    #[test]
+    fn docking_a_peek_keeps_its_id_in_the_next_empty_slot_else_a_new_one() {
+        let mut layout = four();
+        layout.set_panel(2, None);
+        layout.set_focus(1);
+        let peek = layout.open_peek(Panel::Shepherd, Anchor::Status, true, None);
+        assert_eq!(layout.dock_float(), Some(peek), "the slot takes the peek's id, so its state goes with it");
+        assert!(!layout.slots().any(|s| s == 2), "the empty slot after the one it came from is used");
+        assert_eq!(layout.panel(peek), Some(&Panel::Shepherd));
+        assert_eq!(layout.focus(), peek);
+        assert_eq!(layout.len(), 4);
+        // No empty slot: a new one beside the slot it came from.
+        layout.set_focus(0);
+        let peek = layout.open_peek(Panel::Blockers, Anchor::Status, true, None);
+        assert_eq!(layout.dock_float(), Some(peek));
+        assert_eq!(layout.len(), 5);
+        assert_eq!(layout.panel(0), Some(&Panel::Collection("a".into())), "the slot it came from keeps its panel");
+        assert_eq!(layout.rects()[&peek].x, layout.rects()[&0].x + layout.rects()[&0].w, "to its right");
+        let back = serde_json::from_str::<Layout>(&serde_json::to_string(&layout).unwrap()).unwrap();
+        assert_eq!(back.panel(peek), Some(&Panel::Blockers), "and it is saved with the view");
+        // A floating inspector docks pinned to its item.
+        let float = layout.open_float("task-1");
+        assert_eq!(layout.dock_float(), Some(float));
+        assert_eq!(layout.follow(float), Follow::Item("task-1".into()));
+        assert_eq!(layout.dock_float(), None, "nothing to dock");
+    }
+
+    #[test]
+    fn a_peek_changes_what_it_shows_and_leaves_nothing_saved() {
+        let mut layout = four();
+        let peek = layout.open_peek(Panel::Collection(String::new()), Anchor::Status, true, None);
+        assert!(layout.set_float_panel(peek, Panel::Collection("unsaved-1".into())));
+        assert_eq!(layout.panel(peek), Some(&Panel::Collection("unsaved-1".into())));
+        assert!(!layout.set_float_panel(0, Panel::Shepherd), "a slot of the tree is not the peek");
+        layout.widths.insert(peek, vec![]);
+        let saved = layout.without_float();
+        assert_eq!(saved.float(), None);
+        assert!(!saved.widths.contains_key(&peek), "nothing set for its slot is saved");
     }
 
     #[test]
