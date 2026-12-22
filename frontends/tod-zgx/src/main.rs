@@ -2347,7 +2347,7 @@ fn mount(
             .child(shell_view)
             .child(pages_layer(pages, app.surface.clone()))
             .child(message_bar(message))
-            .child(files_dialog.unwrap_or_else(div))
+            .children(files_dialog)
             .child(palette_backdrop(&app))
             .child(palette_view(&app)),
     );
