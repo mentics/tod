@@ -3,9 +3,12 @@
 //! in `tod-agentd`, any number at once, whether or not a panel shows them;
 //! nothing here starts an agent, keeps a transcript or knows a provider.
 
+mod changes;
 mod marks;
 mod page;
 mod picker;
+#[cfg(feature = "live")]
+pub(crate) mod smoke;
 mod source;
 mod stubs;
 
@@ -403,6 +406,7 @@ pub(crate) struct Panel {
     editing: Rc<Cell<Option<Uuid>>>,
     /// Who this panel is to the queue's edit holds.
     editor: Uuid,
+    changes: changes::Changes,
 }
 
 impl Panel {
@@ -450,6 +454,7 @@ impl Panel {
             improve_notice: runtime.signal(String::new()),
             editing: Rc::default(),
             editor: Uuid::new_v4(),
+            changes: changes::Changes::new(&runtime),
         };
         panel.publish();
         panel.answer_page();
@@ -719,6 +724,7 @@ impl Panel {
     /// Show `page` as it stands: any transcript, wherever it was read from.
     pub fn show_page(&self, ask: Ask, page: Page) {
         let turn = ask.turn;
+        self.chats.0.source.hold(ask.about, &page);
         let mut shown = Shown::new(ask, page.id);
         shown.page = Some(page);
         self.show(shown);
@@ -743,6 +749,7 @@ impl Panel {
         }
         self.improving.set(false);
         self.improve_notice.set(String::new());
+        self.changes.clear();
         self.shown.set(Some(next));
         self.publish();
     }
@@ -1197,6 +1204,7 @@ impl Panel {
         let (expanded, list) = (self.expanded.clone(), self.clone());
         let empty = self.shown.clone();
         let heading = head.title.clone();
+        let fixed = head.foreign || head.closed.is_some();
         column()
             .px(10.)
             .pt(8.)
@@ -1223,6 +1231,7 @@ impl Panel {
             .children(head.closed.map(quiet))
             .child(self.neighbours())
             .child(switch_or_none(move || expanded.get(), move |expanded, _| expanded.then(|| list.session_list())))
+            .child(self.change_list(fixed))
             .child(self.improve_block())
             .child(switch_or_none(
                 move || empty.with(|shown| shown.as_ref().is_some_and(|shown| shown.page.is_some() && !shown.has_messages())),

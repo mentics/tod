@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use tod_agent::{AgentProvider, AgentRunHandle, AgentRunState, PermissionOption, PermissionRequest, RunId, SessionTurn};
 use tod_store::chats::{Op, QueueOp, Send};
 use tod_store::interview::{ACTOR_USER, InterviewCommand};
+use tod_store::outline::OutlineMutation;
 
 /// Every session turn sent, and the state the test gives each run.
 #[derive(Default)]
@@ -409,4 +410,151 @@ fn a_chat_kept_in_a_file_becomes_a_conversation_and_the_file_moves() {
     assert_eq!(chat.turns.iter().map(|t| t.body.as_str()).collect::<Vec<_>>(), ["why?", "because"]);
     // Imported chats were read already.
     assert!(fx.fleet.read(|conn| conversation_marks(conn, &[])).unwrap().is_empty());
+}
+
+/// A conversation on the fixture's node, and what its agent wrote.
+fn agent_writes(fx: &Fixture, mutations: Vec<OutlineMutation>) -> Uuid {
+    let id = Uuid::new_v4();
+    fx.user(InterviewCommand::CreateConversation {
+        id,
+        focus: Focus::Node(fx.node),
+        protocol: ProtocolKind::Outline,
+        platform: None,
+        model: None,
+        effort: None,
+    });
+    for mutation in mutations {
+        fx.act(&tod_store::conversation::actor_for(id), InterviewCommand::Outline { mutation }).unwrap();
+    }
+    id
+}
+
+fn changes_of(fx: &Fixture, id: Uuid) -> Vec<changes::Change> {
+    fx.fleet.read(|conn| changes::list(conn, id)).unwrap()
+}
+
+fn requirement(node: Uuid, id: Uuid, body: &str) -> OutlineMutation {
+    OutlineMutation::CreateObligation {
+        obligation_id: Some(id),
+        node_id: node,
+        kind: "requirement".into(),
+        after_id: None,
+        before: false,
+        section: None,
+        body: body.into(),
+        phase: "requirements".into(),
+    }
+}
+
+fn body(id: Uuid, body: &str) -> OutlineMutation {
+    OutlineMutation::UpdateObligationBody { obligation_id: id, body: body.into() }
+}
+
+#[test]
+fn a_chats_change_is_listed_reversed_and_applied_again() {
+    let fx = fixture();
+    let old = fx.obligation("Exports are CSV.");
+    let id = agent_writes(&fx, vec![body(old, "Exports are JSON.")]);
+
+    let changes = changes_of(&fx, id);
+    assert_eq!(changes.len(), 1);
+    let change = &changes[0];
+    assert_eq!(
+        (change.what.as_str(), change.was.as_deref(), change.text.as_str(), change.on.as_deref()),
+        ("Changed requirement", Some("Exports are CSV."), "Exports are JSON.", Some("Interview node"))
+    );
+    assert_eq!(changes::reverse(&fx.fleet, id, &change.actions, None).unwrap(), changes::Outcome::Reversed);
+
+    let again = &changes_of(&fx, id)[0];
+    assert!(again.reversed);
+    assert_eq!((again.was.as_deref(), again.text.as_str()), (None, "Exports are CSV."));
+    assert_eq!(changes::reverse(&fx.fleet, id, &again.actions, None).unwrap(), changes::Outcome::Reversed);
+    assert_eq!(changes_of(&fx, id)[0].text, "Exports are JSON.");
+}
+
+#[test]
+fn reversing_past_a_later_edit_asks_first_and_asks_again_when_that_changes() {
+    let fx = fixture();
+    let old = fx.obligation("One.");
+    let id = agent_writes(&fx, vec![body(old, "Two.")]);
+    fx.outline(body(old, "Three, by hand."));
+    let actions = changes_of(&fx, id)[0].actions.clone();
+
+    let changes::Outcome::Confirm(ask) = changes::reverse(&fx.fleet, id, &actions, None).unwrap() else { panic!("reversed unasked") };
+    assert_eq!(ask.changed_since[0].text, "Three, by hand.");
+    assert_eq!(changes_of(&fx, id)[0].text, "Three, by hand.");
+
+    fx.outline(body(old, "Four, by hand."));
+    let changes::Outcome::Confirm(next) = changes::reverse(&fx.fleet, id, &actions, Some(&ask)).unwrap() else {
+        panic!("lost an edit the user was not shown")
+    };
+    assert_eq!(changes::reverse(&fx.fleet, id, &actions, Some(&next)).unwrap(), changes::Outcome::Reversed);
+    assert_eq!(changes_of(&fx, id)[0].text, "One.");
+}
+
+#[test]
+fn reversing_an_added_task_names_all_that_goes_with_it() {
+    let fx = fixture();
+    let list_id = fx.fleet.list_outline_lists().unwrap()[0].id;
+    let (task, by_agent, by_hand) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let id = agent_writes(
+        &fx,
+        vec![
+            OutlineMutation::CreateNode {
+                node_id: Some(task),
+                list_id,
+                parent_id: Some(fx.node),
+                anchor_id: None,
+                position: tod_store::outline::CreatePosition::Child,
+                title: "Fresh".into(),
+            },
+            OutlineMutation::EnableCapabilities { node_id: task, capabilities: vec![tod_store::outline::Capability::Spec] },
+            requirement(task, by_agent, "Made in the chat."),
+        ],
+    );
+    fx.outline(requirement(task, by_hand, "Made by hand."));
+
+    let changes = changes_of(&fx, id);
+    let added = changes.iter().find(|change| change.item == task).unwrap();
+    let changes::Outcome::Confirm(ask) = changes::reverse(&fx.fleet, id, &added.actions, None).unwrap() else { panic!("reversed unasked") };
+    assert_eq!(ask.also.iter().map(|change| change.text.as_str()).collect::<Vec<_>>(), ["Made in the chat."]);
+    assert_eq!(ask.others, ["Requirement on \"Fresh\": Made by hand."]);
+
+    // Reversing everything at once still names what was made by hand.
+    let all: Vec<i64> = changes.iter().flat_map(|change| change.actions.clone()).collect();
+    let changes::Outcome::Confirm(whole) = changes::reverse(&fx.fleet, id, &all, None).unwrap() else { panic!("reversed unasked") };
+    assert_eq!((whole.also.len(), whole.others.len()), (0, 1));
+
+    assert_eq!(changes::reverse(&fx.fleet, id, &added.actions, Some(&ask)).unwrap(), changes::Outcome::Reversed);
+    let left = changes_of(&fx, id);
+    assert!(left.iter().all(|change| change.reversed), "{left:?}");
+    assert_eq!(left.iter().find(|change| change.item == task).unwrap().text, "Fresh");
+}
+
+#[test]
+fn a_task_with_files_of_its_own_is_not_deleted_by_a_reversal() {
+    let fx = fixture();
+    let list_id = fx.fleet.list_outline_lists().unwrap()[0].id;
+    let task = Uuid::new_v4();
+    let id = agent_writes(
+        &fx,
+        vec![OutlineMutation::CreateNode {
+            node_id: Some(task),
+            list_id,
+            parent_id: Some(fx.node),
+            anchor_id: None,
+            position: tod_store::outline::CreatePosition::Child,
+            title: "Fresh".into(),
+        }],
+    );
+    rusqlite::Connection::open(fx.root.join("tod.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO node_files_locations (node_id, source_node_id, recipe, sandbox, created_at, updated_at) VALUES (?1, ?1, 'r', 'tod-x', 1, 1)",
+            [tod_store::outline::uuid_blob::uuid_to_blob(task)],
+        )
+        .unwrap();
+    let error = changes::reverse(&fx.fleet, id, &changes_of(&fx, id)[0].actions, None).unwrap_err().to_string();
+    assert!(error.contains("\"Fresh\", which has files of its own"), "{error}");
+    assert!(!changes_of(&fx, id)[0].reversed);
 }
