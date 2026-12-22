@@ -30,7 +30,7 @@ on another node must produce the same signature.
   `bug:babysitter:bot-ask-not-counted`, not `eng-2925-stuck`.
 
 `cli-parity` is a GUI action with no shepherd `tod-cli` verb. `ui-target` is
-an element the UI shepherd could not find in the accessibility tree.
+an element the UI shepherd could not find or name in the window's `tree`.
 
 ## Summary
 
