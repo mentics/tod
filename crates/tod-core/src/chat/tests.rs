@@ -647,7 +647,7 @@ fn confusing_words_go_to_the_session_that_read_the_request_or_become_a_lesson() 
     let (host, agent) = host(&fx);
     // (The session reads the request in the task's files.)
     fx.fleet
-        .enqueue_outline(tod_store::OutlineMutation::EnableCapabilities { node_id: fx.node, capabilities: vec![tod_store::outline::Capability::Files] })
+        .enqueue_outline(tod_store::outline::OutlineMutation::EnableCapabilities { node_id: fx.node, capabilities: vec![tod_store::outline::Capability::Files] })
         .unwrap();
     let place = tod_store::fleet::FilesPlace {
         id: Uuid::new_v4().to_string(),
