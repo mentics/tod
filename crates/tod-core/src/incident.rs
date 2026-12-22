@@ -14,6 +14,7 @@
 use tod_store::outline::DisplayTitle as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub mod board;
 pub mod cloud;
 
 use anyhow::Result;

@@ -23,6 +23,7 @@ use tod_store::{fleet::FleetStore, lifecycle_config};
 
 mod designer;
 mod improve;
+mod incidents;
 mod open_work;
 mod runner;
 mod stuck;

@@ -58,6 +58,8 @@ pub enum Panel {
     Blockers,
     /// What tod and its daemon logged (`doc/redesign/status-bar.md`, REQ-LOG-01).
     Log,
+    /// The open incidents (`doc/redesign/status-bar.md`, REQ-INCIDENT-01).
+    Incidents,
     /// The F1 keys dialog kept as a slot: it lists the keys of the panel that
     /// had focus last (`Shift+F1`).
     Keys,
@@ -115,7 +117,7 @@ impl Panel {
                 ("L  S", "Next level, next source"),
             ],
             Panel::Lifecycle | Panel::Workflows | Panel::Activity => &[("↑ ↓", "Move")],
-            Panel::Keys => &[],
+            Panel::Incidents | Panel::Keys => &[],
         }
     }
 
@@ -130,6 +132,7 @@ impl Panel {
             Panel::Shepherd => "Shepherd",
             Panel::Blockers => "Resolve blockers",
             Panel::Log => "Log",
+            Panel::Incidents => "Incidents",
             Panel::Keys => "Keys",
         }
     }
@@ -146,6 +149,7 @@ impl Panel {
             Panel::Shepherd => "users-group-rounded",
             Panel::Blockers => "inbox",
             Panel::Log => "document",
+            Panel::Incidents => "danger-triangle",
             Panel::Keys => "keyboard",
         }
     }

@@ -1,6 +1,7 @@
 mod blockers;
 pub(crate) mod designer;
 pub(crate) mod improve;
+pub(crate) mod incidents;
 pub(crate) mod notices;
 pub(crate) mod open_work;
 pub(crate) mod runner;
@@ -196,6 +197,8 @@ struct SavedCollection {
     follow_chat: RefCell<Option<Rc<dyn Fn(improve::ChatLink)>>>,
     /// The notices the status bar lists and the inspector's mute row (`notices`).
     notices: RefCell<Option<notices::Shared>>,
+    /// The open incidents: the status bar's count, their panel, a parked task's line (`incidents`).
+    incidents: RefCell<Option<incidents::Shared>>,
     /// A task's runner actions: the inspector's section, a row's menu and the
     /// palette's commands (`runner`).
     runner: RefCell<Option<runner::Shared>>,
@@ -3730,6 +3733,9 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     {
         body = body.child(runner.section(slot, node));
     }
+    if let (Some(incidents), Ok(node)) = (saved.incidents.borrow().clone(), item.id.parse()) {
+        body = body.child(incidents.line(slot, node));
+    }
     if !activity {
         body = body
             .child(inspect_more::tags_section(slot, saved, item.clone()))
@@ -3955,6 +3961,7 @@ impl Panels {
             improve: Default::default(),
             follow_chat: Default::default(),
             notices: Default::default(),
+            incidents: Default::default(),
             runner: Default::default(),
             designer: Default::default(),
             problem: Default::default(),
@@ -4111,6 +4118,9 @@ impl Panels {
             },
             target,
         ));
+        if let Some(open) = self.saved.incidents.borrow().as_ref().and_then(incidents::Shared::count) {
+            out.push((open, CountTarget::Panel(Panel::Incidents)));
+        }
         out
     }
 
@@ -4159,6 +4169,18 @@ impl Panels {
         let shared = notices::Shared::new(self.saved.clone());
         shared.set_ops(ops);
         *self.saved.notices.borrow_mut() = Some(shared);
+    }
+
+    /// How the open incidents reach the data root, what shows a task, and what
+    /// opens their panel.
+    pub(crate) fn set_incidents(&self, ops: incidents::Ops, show: Rc<dyn Fn(String)>, open: Rc<dyn Fn()>) {
+        *self.saved.incidents.borrow_mut() = Some(incidents::Shared::new(self.saved.clone(), ops, show, open));
+    }
+
+    /// The Incidents panel in `slot` (REQ-INCIDENT-01).
+    pub fn incidents_view(&self, slot: crate::shell::layout::SlotId) -> View {
+        let shared = self.saved.incidents.borrow().clone();
+        shared.map_or_else(column, |shared| shared.view(Slot(slot)))
     }
 
     /// How a task's runner actions reach the data root and the window.

@@ -42,6 +42,11 @@ at the detail chosen in Settings or with `--log-level error|info|debug|trace` fo
 `--read-only` and `--smoke-test` write no log. The Log panel (`src/log/`), opened from the right
 end of the status bar, shows it with the daemon's and the command-line tools' entries.
 
+**Incidents** (`src/collection/incidents.rs`, over `tod_core::incident::board`): the status bar counts the open ones, last among
+the counts, and opens their panel; a parked task's inspector names its own.
+**Report a problem…** (`src/report.rs`, over `tod_core::problem_report`), in the palette and the Log panel, saves a file the user
+reviewed, with a picture of tod's own window if they ask (`src/report/capture.rs`: macOS and Windows). It sends nothing.
+
 Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.
 **Option/Alt+↑/↓** jumps between sections. **Shift+Enter** opens actions.
 **Escape** returns to the previous palette page or workspace focus.

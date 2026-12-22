@@ -74,10 +74,12 @@ pub struct Logs {
     runtime: Runtime,
     tasks: TaskSpawner,
     panels: Rc<RefCell<BTreeMap<SlotId, LogPanel>>>,
+    /// Opens Report a problem.
+    report: Rc<dyn Fn()>,
 }
 
 impl Logs {
-    pub fn new(runtime: Runtime, tasks: TaskSpawner, feed: Feed) -> Self {
+    pub fn new(runtime: Runtime, tasks: TaskSpawner, feed: Feed, report: Rc<dyn Fn()>) -> Self {
         let mut told = feed.news();
         let news = runtime.signal(told.borrow_and_update().clone());
         let heard = news.clone();
@@ -88,7 +90,7 @@ impl Logs {
                 heard.set(now);
             }
         });
-        Self { feed, news, runtime, tasks, panels: Default::default() }
+        Self { feed, news, runtime, tasks, panels: Default::default(), report }
     }
 
     /// The panel's title and the status bar's way in.
@@ -396,7 +398,7 @@ impl LogPanel {
     }
 
     fn toolbar(&self) -> View {
-        let (mounted, keys) = (self.search.clone(), self.clone());
+        let (mounted, keys, report) = (self.search.clone(), self.clone(), self.logs.report.clone());
         row()
             .w_full()
             .flex_wrap()
@@ -443,6 +445,19 @@ impl LogPanel {
                         event.prevent_default();
                         event.stop_propagation();
                     }),
+            )
+            .child(
+                button()
+                    .id(self.id("report"))
+                    .h(26.)
+                    .px(8.)
+                    .shrink_0()
+                    .rounded(theme::RADIUS_MD)
+                    .items_center()
+                    .bg(tok::BUTTON_BG)
+                    .hover(|style| style.bg(tok::BUTTON_HOVER))
+                    .child(text("Report a problem…").text_size(theme::TEXT_SM))
+                    .on_click(move || report()),
             )
     }
 
@@ -743,8 +758,8 @@ impl LogPanel {
 
 /// The status bar says what the daemon logged, and leads to it (part of the
 /// window's smoke test, on its scratch data root).
-pub async fn smoke_test(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view: &zgx::compose::ViewHandle) -> bool {
-    match smoke_steps(feed, ui, shell, view).await {
+pub async fn smoke_test(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view: &zgx::compose::ViewHandle, report: &crate::report::Report) -> bool {
+    match smoke_steps(feed, ui, shell, view, report).await {
         Ok(()) => true,
         Err(error) => {
             eprintln!("The log panel's smoke test failed. {error}");
@@ -753,8 +768,7 @@ pub async fn smoke_test(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, v
     }
 }
 
-async fn smoke_steps(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view: &zgx::compose::ViewHandle) -> Result<(), String> {
-    use zgx::input::PointerButton;
+async fn smoke_steps(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view: &zgx::compose::ViewHandle, report: &crate::report::Report) -> Result<(), String> {
     let place = feed.places().iter().find(|(source, _)| *source == Source::Daemon).map(|(_, place)| place.clone());
     let place = place.ok_or("the daemon has no log")?;
     std::fs::create_dir_all(place.parent().ok_or("the daemon's log has no directory")?).map_err(|error| error.to_string())?;
@@ -762,17 +776,7 @@ async fn smoke_steps(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view
     let lines = format!("{now} ERROR tod_agentd: The smoke test broke\n{now}  INFO tod_agentd: The smoke test went on\n");
     std::fs::write(&place, lines).map_err(|error| error.to_string())?;
     let news = feed.news();
-    let click = |id: &str| -> Result<(), String> {
-        let mut ui = ui.upgrade().ok_or("the window closed")?;
-        ui.prepare_frame();
-        let node = view.find(id).ok_or(format!("no {id}"))?;
-        let bounds = ui.scene.borrow().visible_bounds(node).ok_or(format!("{id} is not on screen"))?;
-        let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
-        ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
-        ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
-        ui.prepare_frame();
-        Ok(())
-    };
+    let click = |id: &str| crate::click_on(ui, view, id);
     let until = async |what: &str, done: &dyn Fn() -> Result<bool, String>| -> Result<(), String> {
         for _ in 0..100 {
             if done()? {
@@ -794,6 +798,7 @@ async fn smoke_steps(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view
     until("the count's clearing", &|| Ok(news.borrow().unseen == Unseen::default())).await?;
     click(&format!("s{slot}-log-level-all"))?;
     until("showing every level", &|| Ok(rows()? == 2)).await?;
+    crate::report::smoke_test(report, place.parent().ok_or("the daemon's log has no directory")?, ui, view, slot).await?;
     shell.close_float();
     Ok(())
 }
