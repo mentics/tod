@@ -16,23 +16,28 @@
 # The host and sandbox builds run at the same time; the sandbox output is shown
 # after the host build's.
 #
-# Usage: scripts/build.sh [--data-root DIR]
+# Usage: scripts/build.sh [--data-root DIR] [--no-sandbox | --check-sandbox]
 #   The data root is --data-root, else TOD_DATA_ROOT, else the one in
 #   install.toml (what tod itself uses), so normally you pass nothing. With
 #   none of them the orchestrator and the watchdog are not checked (and the
 #   output says so).
-#   --no-sandbox   skip steps 2 to 4 (no cloud sandboxes in use)
+#   --no-sandbox     skip steps 2 to 4 (no cloud sandboxes in use)
+#   --check-sandbox  step 2 only reports stale sandbox binaries (what run.sh
+#                    asks for: rebuilding them slows every edit, and only work
+#                    in a cloud sandbox uses them)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source scripts/lib/stamp.sh
 
 root=""
 sandbox=1
+sandbox_build=1
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --data-root) root="${2:?--data-root needs a directory}"; shift ;;
         --no-sandbox) sandbox=0 ;;
-        *) echo "usage: $0 [--data-root DIR] [--no-sandbox]" >&2; exit 1 ;;
+        --check-sandbox) sandbox_build=0 ;;
+        *) echo "usage: $0 [--data-root DIR] [--no-sandbox | --check-sandbox]" >&2; exit 1 ;;
     esac
     shift
 done
@@ -66,7 +71,10 @@ sandbox_binaries() {
     for b in tod-relay tod-supervisor tod-orchestrator tod-cli tod-watchdog; do
         [[ -f target/sandbox/$b ]] || stale="$b is missing"
     done
-    if [[ -n $stale ]]; then
+    if [[ -n $stale && $sandbox_build == 0 ]]; then
+        echo "==> WARNING: sandbox binaries are out of date and were not rebuilt ($stale)." >&2
+        echo "    Cloud sandboxes would get the old ones. Rebuild them with: scripts/build.sh (or WITH_SANDBOX=1 scripts/run.sh)" >&2
+    elif [[ -n $stale ]]; then
         echo "==> sandbox binaries ($stale)"
         scripts/build-sandbox-binaries.sh
         printf '%s\n' "$want" > target/sandbox/.source-hash

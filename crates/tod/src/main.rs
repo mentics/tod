@@ -3,6 +3,7 @@
 //! (persistence).
 
 fn main() -> std::process::ExitCode {
+    tod_build_stamp::install();
     match tod_ui::run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {

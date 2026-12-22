@@ -30,7 +30,7 @@ pub const REMOVED: &str = "[removed]";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     pub version: String,
-    /// What it was built from ([`crate::CLI_BUILD_STAMP`]).
+    /// What it was built from ([`crate::build_info::BuildInfo::cli_stamp`]).
     pub build: String,
     /// The system it runs on ([`system`]).
     pub system: String,

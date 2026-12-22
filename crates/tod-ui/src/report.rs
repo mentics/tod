@@ -68,7 +68,7 @@ pub struct Report {
 fn program() -> Program {
     Program {
         version: env!("CARGO_PKG_VERSION").into(),
-        build: tod_core::CLI_BUILD_STAMP.into(),
+        build: tod_core::build_info::get().cli_stamp.clone().into(),
         system: problem_report::system(),
     }
 }

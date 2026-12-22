@@ -3,7 +3,6 @@ name = "tod-agentd-client"
 version = "0.1.0"
 edition = "2024"
 publish = false
-build = "build.rs"
 
 # What `tod`, `tod-cli`, and `tod-core` link to find the resident daemon
 # (`doc/agentd.md`), start it when none runs, and talk to it: the wire
@@ -11,6 +10,7 @@ build = "build.rs"
 # it. The daemon itself is `tod-agentd`, which depends on this and on
 # `tod-core`; this depends only on `tod-store`, so `tod-core` can use it.
 [dependencies]
+tod-build-info = { path = "../tod-build-info" }
 anyhow = "1.0"
 fs2 = "0.4"
 serde = { version = "1.0", features = ["derive"] }

@@ -5,7 +5,7 @@ Two scripts for development:
 | Script | Does |
 |---|---|
 | `scripts/build.sh` | Brings everything up to date, doing only what is stale. |
-| `scripts/run.sh [tod args]` | Runs `build.sh`, then `tod`. `SKIP_BUILD=1` skips the build. |
+| `scripts/run.sh [tod args]` | Runs `build.sh --check-sandbox`, then `tod`. `WITH_SANDBOX=1` also rebuilds stale sandbox binaries (do it before running work in the cloud); `SKIP_BUILD=1` skips the build. |
 | `scripts/deploy.sh` | Deploys whatever shared cloud piece is out of date (the orchestrator, the watchdog). No arguments. |
 
 `scripts/install.sh <dir>` installs a release build (`release.sh` / `release.ps1`
@@ -55,7 +55,8 @@ through; run `tod-sandbox orchestrator <options>` directly when you need one.
 4. **Watchdog job**: the same hash is compared with
    `<data root>/watchdog-deployed.hash`, reported the same way.
 
-Flags: `--data-root DIR` and `--no-sandbox` (skip 2 to 4).
+Flags: `--data-root DIR`, `--no-sandbox` (skip 2 to 4), and `--check-sandbox`
+(step 2 warns about stale sandbox binaries instead of rebuilding them).
 `run.sh` passes the `--data-root` you give `tod` on to `build.sh`; without one both use the default.
 
 Existing node sandboxes keep the binaries they were made with; `tod` uploads

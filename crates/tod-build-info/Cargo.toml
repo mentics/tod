@@ -1,0 +1,11 @@
+[package]
+name = "tod-build-info"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Which build this program is: set once by its main, read by every crate"
+
+# A leaf with no dependencies and no build script, so the crates that read the
+# build's identity do not recompile when it changes. The values come from
+# `tod-build-stamp`, which only executables link.
+[dependencies]

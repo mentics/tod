@@ -1,0 +1,13 @@
+[package]
+name = "tod-build-stamp"
+version = "0.1.0"
+edition = "2024"
+publish = false
+build = "build.rs"
+description = "Stamps an executable with the source and commit it was built from"
+
+# Its build script reruns on every source change. Only executables (and tests
+# that need the real stamp) may depend on it: a library that did would
+# recompile, with everything above it, on every edit of `tod-cli`.
+[dependencies]
+tod-build-info = { path = "../tod-build-info" }

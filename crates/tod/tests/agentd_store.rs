@@ -7,7 +7,9 @@ use tod_agentd_client::{client, remote};
 use tod_store::fleet::repos::task::FleetTask;
 use tod_store::fleet::writer::FleetMutation;
 
+/// The daemon, which serves only programs of its own build: this test says it is one.
 fn exe() -> PathBuf {
+    tod_build_stamp::install();
     PathBuf::from(env!("CARGO_BIN_EXE_tod-agentd"))
 }
 

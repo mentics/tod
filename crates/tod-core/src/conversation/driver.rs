@@ -2284,7 +2284,7 @@ fn check_tod_cli() -> Result<()> {
         .output()
         .with_context(|| format!("run {}", cli.display()))?;
     let stamp = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !out.status.success() || stamp != crate::CLI_BUILD_STAMP {
+    if !out.status.success() || stamp != crate::build_info::get().cli_stamp {
         anyhow::bail!(
             "{} was built from different source than this app, so the agent \
             would get commands that do not match its instructions. Rebuild it \
