@@ -95,13 +95,6 @@ pub fn install_config_path() -> Result<PathBuf> {
     Ok(app_config_dir()?.join("install.toml"))
 }
 
-pub fn load_data_root() -> Option<PathBuf> {
-    load_install_config()
-        .ok()
-        .flatten()
-        .map(|config| config.data_root)
-}
-
 pub fn load_install_config() -> Result<Option<InstallConfig>> {
     let path = install_config_path()?;
     if !path.is_file() {
@@ -178,6 +171,16 @@ mod tests {
             data_root.canonicalize().unwrap_or(data_root)
         );
         assert_eq!(loaded.version, INSTALL_VERSION);
+
+        // What a start with no `--data-root` and no `TOD_DATA_ROOT` goes by.
+        if crate::paths::resolve_data_root(None).is_none() {
+            assert_eq!(crate::paths::resolve_startup_data_root(None).unwrap(), Some(loaded.data_root));
+            std::fs::write(install_config_path().unwrap(), "data_root = [").unwrap();
+            let error = crate::paths::resolve_startup_data_root(None).unwrap_err();
+            assert!(format!("{error:#}").contains("install.toml"), "a broken file is named, not taken for a first run: {error:#}");
+            std::fs::remove_file(install_config_path().unwrap()).unwrap();
+            assert_eq!(crate::paths::resolve_startup_data_root(None).unwrap(), None);
+        }
 
         unsafe {
             if let Some(v) = prev {

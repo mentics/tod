@@ -415,7 +415,7 @@ What tod keeps on this computer, and what leaves it.
 | Journey storage | The oldest are removed first. | 1 or more MB; 1,024 | Integer field |
 | Milestones | Entering one of these phases closes a chapter of the journey. | Any lifecycle phases; Active, Verifying, Review, Approved, Done | Toggle tags |
 | **Files** |  | | |
-| Data folder | Tasks, settings and history. Chosen when tod starts. | Path | Read-only, with a button |
+| Data folder | Tasks, settings and history. Chosen when tod starts ([First run](first-run.md)). | Path | Read-only, with a button |
 | Log folder | Diagnostic logs. | Path | Read-only, with a button |
 | Log detail | More detail helps with a problem, and fills the space sooner. | Errors / Normal / Debug / Everything; Normal | Menu |
 | Log storage | The oldest are removed first. | 1 or more MB; 50 | Integer field |
