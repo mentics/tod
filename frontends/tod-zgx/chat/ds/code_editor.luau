@@ -2664,6 +2664,7 @@ return ui.component(function(props: Props): Node
 	end
 
 	local function textarea(lang: string?): Node
+		-- no-scrollbar: as tall as the lines in view, it never scrolls itself; the view around it has the bar.
 		return ui.textarea(EditorMenu.on({
 			id = if readonly then "code-viewer" else "code-editor",
 			ref = editor,
