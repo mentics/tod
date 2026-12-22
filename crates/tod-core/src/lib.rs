@@ -87,6 +87,7 @@ pub mod decision_recheck;
 pub mod lost_work;
 pub mod next_actor;
 pub mod supervision;
+pub mod chat;
 pub mod collection;
 pub mod node_block;
 pub mod node_problems;

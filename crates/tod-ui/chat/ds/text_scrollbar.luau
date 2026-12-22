@@ -21,12 +21,14 @@ export type Bar = { on: (props: any) -> any, view: (place: Place) -> Node }
 -- Ids of boxes gone, used again: each names two values the host shares.
 local free: { string } = {}
 local made = 0
+-- A window shows several chats, each a host of its own: the slot tells their boxes apart.
+local slot = ui.shared("tod.chat.slot", 0)
 
 function M.use(): Bar
 	local id = table.remove(free)
 	if not id then
 		made += 1
-		id = `text-box-{made}`
+		id = `text-box-{slot:get()}-{made}`
 	end
 	ui.on_cleanup(function()
 		table.insert(free, id)

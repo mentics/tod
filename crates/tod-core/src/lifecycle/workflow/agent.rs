@@ -547,6 +547,7 @@ mod tests {
                     options: vec![PermissionOption {
                         id: "allow-once".into(),
                         label: "Allow once".into(),
+                        kind: "allow_once".into(),
                     }],
                 })
             } else {

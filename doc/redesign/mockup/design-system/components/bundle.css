@@ -82,6 +82,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
 .z-row .type, .z-row .flag, .zw-slot-head .type, .zw-slot-head .flag { color: var(--text-tertiary); }
 .z-row .type.done, .zw-slot-head .type.done { color: var(--status-done); }
 .z-row .flag.working, .zw-slot-head .flag.working { color: var(--status-working); }
+.z-row .flag.permission, .zw-slot-head .flag.permission { color: var(--status-approval); }
 .z-row .flag.unseen, .zw-slot-head .flag.unseen { color: var(--text-primary); }
 .z-spin-g { transform-box: fill-box; transform-origin: center; animation: z-spin 1s steps(6) infinite; }
 .z-row .ttl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

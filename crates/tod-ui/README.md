@@ -90,11 +90,8 @@ Links are saved with the view and undone with it. The rules are plain data with
 tests in `shell/layout.rs` (`Follow`, loops, repair) and `shell/selection.rs`
 (what each slot shows). The conversation has the same pin: it opens the chat of
 the item it shows as that changes (`App::follow_chat`; an item with no record
-keeps the chat open, and a turn in progress is never switched). A conversation
-with an unsent message stays on its item and moves at the next selection once
-the message is sent or cleared: the Luau panel publishes `tod.chat.unsent`
-(composer text or attachments), which `chat::Slot::has_unsent` reads in the
-follow effect. A pin that
+keeps the chat open). Each slot has its own, and moving on leaves an agent
+that is replying at work and an unsent message with its conversation. A pin that
 follows a panel shows its name beside the pin when the slot is wide enough;
 pointing at it outlines that panel. **Enter** on an item (`Shell::show_item`)
 focuses the inspector that shows it, else the one that follows the source (the
@@ -470,23 +467,20 @@ item after or in the row, `F2` renames, `D` in the inspector edits the descripti
 
 Choose **Chat with an agent about this** from item details or a live outline.
 For tasks, the command is also in the palette. The source panel stays open
-and the item's chat appears in the right slot. **Sessions** expands or collapses the conversation list. Select a
-previous session to view it, or choose **New chat** to start another one for
-the same task. The new session appears in the list when you send its first
-message.
+and the item's chat appears in a conversation slot. Each slot is a panel of
+its own (`chat::Panel`). The clock lists the item's conversations with their
+marks, and **New conversation** starts another, at any time.
 
-Install `claude-agent-acp` and/or `codex-acp` and sign in to their respective
-CLIs. ZGX can use TOD’s managed adapters or the paths set in
-`CLAUDE_ACP_BIN` and `CODEX_ACP_BIN`. Select a model in the composer to switch
-providers. Live chats use the item’s local worktree or repository when one is
-available. For other items, the agent receives the item’s TOD context and
-works in a chat directory. Saved ZGX
-chats reopen with their transcript and pass prior messages to the new ACP
-session when you continue. Existing TOD freeform conversations can be
-opened for reading from the same picker.
+The panel only shows core's data: it reads `tod_core::chat::page` through
+`chat::Source`, and sends, stops and answers through `tod-agentd`, which runs
+every conversation and keeps running them after the window closes. Point a
+panel at another `Source` (or give it a page with `show_page`) to show another
+transcript. The agent, model and effort are picked above the transcript; no
+agent starts before the first message.
 
-New ZGX chats are stored in `zgx-chats` under the live data root.
-Pass `-- --chat-state <directory>` to choose another location.
+Conversations are in the data root's `tod.db`. Those the app once kept as JSON
+in `zgx-chats` are imported by the daemon when it starts. `--chat-state
+<directory>` only moves where a window keeps its panels' own state.
 
 The bundled Luau chat view and design system come from Zeron (MIT). See
 [LICENSE-zeron](chat/LICENSE-zeron) and the font licenses under

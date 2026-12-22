@@ -157,8 +157,9 @@ str_enum!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnHost {
-    /// The window: the conversations the user holds in it, and its
-    /// incoming-changes check.
+    /// The window: the conversations the user holds in the deprecated app's
+    /// drawer, and its incoming-changes check. (A chat with a `chat_state` row
+    /// is the daemon's: `crate::chats`.)
     App,
     /// `tod-agentd`: everything the autopilot drives.
     Daemon,

@@ -580,6 +580,14 @@ the task panel's state chip and the operator's `tod-cli lifecycle set`
 (refused in agent sessions, and into `pr_review` or beyond), and one for
 agents: the judging sessions' send-back (**Agent send-back** above).
 
+**Chats** (`tod_core::chat`, `tod_store::chats`, `tod_agentd::chats`). The
+app's freeform chats run in the daemon through this same driver, any number at
+once and several about one item, and go on after the app closes. The app only
+shows them: a panel reads `chat::page` and follows `Event::Chat`, and sends
+through the daemon. No agent process starts before a message is sent, and only
+the one picked (Claude, Codex, Cursor, Antigravity). Never put a transport,
+provider rule or transcript in a UI crate.
+
 **Protocols.** A conversation's `protocol` (schema v39) decides what kind of
 conversation it is: the context recipe, the working directory, the turn
 envelope, what "done" means, whether the app loops it without the user, and

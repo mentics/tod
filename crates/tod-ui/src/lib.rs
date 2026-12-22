@@ -90,9 +90,7 @@ enum Surface {
 #[derive(Clone)]
 struct App {
     workspace: Signal<Workspace>,
-    chat: chat::Slot,
-    #[cfg(feature = "live")]
-    chat_request: Rc<std::cell::Cell<u64>>,
+    chat: chat::Chats,
     collections: Option<collection::Panels>,
     lifecycle: lifecycle::Panel,
     workflow_editor: lifecycle_editor::Editor,
@@ -114,9 +112,6 @@ struct App {
     effects: Rc<RefCell<Vec<zgx::reactive::Effect>>>,
     /// The window's shell, once mounted.
     shell: Rc<RefCell<Option<shell::view::Shell>>>,
-    /// The next time the conversation becomes visible it was the conversation
-    /// following a selection, which must not take keyboard focus.
-    quiet_chat: Rc<std::cell::Cell<bool>>,
     palette: Signal<Option<Palette>>,
     /// The palette command waiting for the keys to give it (Shift+Enter on it).
     assigning: Signal<Option<Assigning>>,
@@ -334,7 +329,6 @@ impl App {
         let used = self.clone();
         shell.set_command_used(Rc::new(move |id| used.record_command_use(id)));
         let surface = self.surface.clone();
-        let follow = shell.clone();
         let has_collection = self.collections.is_some() || {
             #[cfg(feature = "live")]
             {
@@ -394,45 +388,28 @@ impl App {
                 surface_of_focus.set(wanted);
             }
         });
-        let (keys_shell, keys_chat) = (shell.clone(), self.chat.clone());
-        let keys_effect = cx.ui.runtime.effect(move || {
-            let has = keys_shell.state.with(|state| {
-                let layout = state.views.layout();
-                layout.panel(layout.focus()) == Some(&shell::layout::Panel::Conversation)
-            });
-            keys_chat.set_has_keys(has);
-        });
-        let visible = self.chat.visible_signal();
-        let follow = shell.clone();
-        let quiet = self.quiet_chat.clone();
-        let chat_effect = cx.ui.runtime.effect(move || {
-            if visible.get() && !quiet.replace(false) {
-                follow.reveal(&shell::layout::Panel::Conversation);
-            }
-        });
-        self.effects.borrow_mut().extend([surface_effect, focus_effect, chat_effect, keys_effect]);
-        // A conversation follows what it is pinned to (REQ-FOLLOW-01): it opens
-        // the chat for the item it shows, as that changes.
+        self.effects.borrow_mut().extend([surface_effect, focus_effect]);
+        let state = shell.state.clone();
+        self.effects.borrow_mut().push(self.chat.follow_layout(Rc::new(move || state.with(|s| s.views.layout().clone()))));
+        // Each conversation follows what its own slot is pinned to
+        // (REQ-FOLLOW-01): it opens the chat for the item it shows, as that changes.
         if let Some(panels) = self.collections.clone() {
             let (app, state, tasks) = (self.clone(), shell.state.clone(), cx.tasks.clone());
-            let last = RefCell::new(None::<String>);
+            let last = RefCell::new(std::collections::HashMap::<shell::layout::SlotId, String>::new());
             let effect = cx.ui.runtime.effect(move || {
                 let layout = state.with(|s| s.views.layout().clone());
-                let Some(slot) = layout.slots().find(|s| layout.panel(*s) == Some(&shell::layout::Panel::Conversation)) else {
-                    return;
-                };
-                let Some(id) = panels.shown(&layout, slot) else { return };
-                if last.borrow().as_deref() == Some(id.as_str()) {
-                    return;
+                let slots: Vec<_> =
+                    layout.slots().filter(|s| layout.panel(*s) == Some(&shell::layout::Panel::Conversation)).collect();
+                last.borrow_mut().retain(|slot, _| slots.contains(slot));
+                for slot in slots {
+                    let Some(id) = panels.shown(&layout, slot) else { continue };
+                    if last.borrow().get(&slot) == Some(&id) {
+                        continue;
+                    }
+                    last.borrow_mut().insert(slot, id.clone());
+                    let app = app.clone();
+                    tasks.spawn(async move { app.follow_chat(slot, &id) });
                 }
-                // An unsent message keeps the conversation on its item; it moves
-                // at the next selection once the message is sent or cleared.
-                if app.chat.has_unsent() {
-                    return;
-                }
-                last.replace(Some(id.clone()));
-                let app = app.clone();
-                tasks.spawn(async move { app.follow_chat(&id) });
             });
             self.effects.borrow_mut().push(effect);
         }
@@ -1264,110 +1241,54 @@ impl App {
 
     /// The conversation's pin moved it to `id`. An item with no record has no
     /// conversation to show; the one open stays.
-    fn follow_chat(&self, id: &str) {
+    fn follow_chat(&self, slot: shell::layout::SlotId, id: &str) {
         if self.workspace.with_untracked(|workspace| workspace.record(id).is_none()) {
             return;
         }
-        if !self.chat.visible_signal().with_untracked(|visible| *visible) {
-            self.quiet_chat.set(true);
+        if let Ok(node) = uuid::Uuid::parse_str(id) {
+            self.chat.panel(slot).open(chat::Ask::about(node));
         }
-        self.open_chat_at(id, None, None, None);
     }
 
     /// The user asked for the conversation about `id`: its panel gets the keyboard.
     fn open_chat(&self, id: &str) {
-        self.reveal_chat();
         self.open_chat_at(id, None, None, None);
     }
 
-    fn reveal_chat(&self) {
-        let shell = self.shell.borrow().clone();
-        if let Some(shell) = shell {
-            shell.reveal(&shell::layout::Panel::Conversation);
-        }
+    /// The conversation panel, focused; `None` with no shell.
+    fn reveal_chat(&self) -> Option<chat::Panel> {
+        let shell = self.shell.borrow().clone()?;
+        shell.reveal(&shell::layout::Panel::Conversation);
+        Some(self.chat.panel(shell.layout().focus()))
     }
 
     /// The conversation about `id`, at `session` when it has it, with `note`
     /// saying why it was opened there.
     fn open_chat_at(&self, id: &str, session: Option<uuid::Uuid>, turn: Option<i64>, note: Option<String>) {
-        let Some(record) = self.workspace.with(|workspace| workspace.record(id).cloned()) else {
+        let known = self.workspace.with(|workspace| workspace.record(id).is_some());
+        let Some(node) = uuid::Uuid::parse_str(id).ok().filter(|_| known) else {
             self.workspace.update(|workspace| workspace.message = "This item is no longer available.".into());
             return;
         };
-        if !self.chat.can_open(id) {
-            return;
+        if let Some(panel) = self.reveal_chat() {
+            panel.open(chat::Ask { conversation: session, turn, note, ..chat::Ask::about(node) });
         }
-        let context = chat::Context {
-            key: id.into(),
-            title: record.item.title,
-            description: record.description,
-            session,
-            focus_turn: turn,
-            ..Default::default()
-        };
-        #[cfg(feature = "live")]
-        if let Some(backend) = &self.backend {
-            let request = self.chat_request.get() + 1;
-            self.chat_request.set(request);
-            let task = backend.load_chat(context);
-            let app = self.clone();
-            self.tasks.spawn(async move {
-                let result = task.await;
-                if app.chat_request.get() != request {
-                    return;
-                }
-                match result {
-                    Ok(Ok((mut context, previous))) => {
-                        add_note(&mut context, note);
-                        app.chat.open(context, previous)
-                    }
-                    Ok(Err(error)) => { app.workspace.update(|workspace| workspace.message = error); },
-                    Err(error) => { app.workspace.update(|workspace| workspace.message = format!("Could not open chat. {error}")); },
-                }
-            });
-            return;
-        }
-        let mut context = context;
-        match std::env::current_dir() {
-            Ok(cwd) => context.cwd = Some(cwd),
-            Err(error) => context.note = Some(format!("Could not find the working directory. {error}")),
-        }
-        add_note(&mut context, note);
-        self.chat.open(context, #[cfg(feature = "live")] Vec::new());
     }
 
     #[cfg(feature = "live")]
     fn open_decision_chat(&self, decision: uuid::Uuid) {
-        let (Some(backend), Some((task, _))) = (&self.backend, self.workflow_runs.task.get()) else {
-            return;
-        };
-        if !self.chat.can_open(&format!("decision:{decision}")) {
-            return;
-        }
-        let request = self.chat_request.get() + 1;
-        self.chat_request.set(request);
-        let operation = backend.load_decision_chat(task.clone(), decision);
-        let app = self.clone();
-        self.tasks.spawn(async move {
-            let result = operation.await;
-            if app.chat_request.get() != request
-                || app.surface.get() != Surface::WorkflowRun
-                || !app.workflow_runs.task.with(|current| {
-                    current.as_ref().is_some_and(|(id, _)| id == &task)
-                })
-            {
+        let Some((task, _)) = self.workflow_runs.task.get() else { return };
+        let node = match uuid::Uuid::parse_str(&task) {
+            Ok(node) => node,
+            Err(error) => {
+                self.workflow_runs.notice.set(format!("Could not open the discussion: the task's id cannot be read. {error}"));
                 return;
             }
-            match result {
-                Ok(Ok((context, previous))) => app.chat.open(context, previous),
-                Ok(Err(error)) => {
-                    app.workflow_runs.notice.set(error);
-                }
-                Err(error) => {
-                    app.workflow_runs.notice.set(format!("Could not open decision chat. {error}"));
-                }
-            }
-        });
+        };
+        if let Some(panel) = self.reveal_chat() {
+            let about = chat::About { node, request: Some(decision) };
+            panel.open(chat::Ask { about, ..chat::Ask::about(node) });
+        }
     }
 
     /// Show what a `tod://` link names. A link only navigates.
@@ -1879,7 +1800,7 @@ fn surface_style(active: &Signal<Surface>, surface: Surface) -> Styles {
 
 fn mount(
     cx: &mut WindowContext,
-    chat: chat::Slot,
+    chat: chat::Chats,
     workspace: Workspace,
     usage_path: Option<PathBuf>,
     views_path: Option<PathBuf>,
@@ -1897,8 +1818,6 @@ fn mount(
     let written_uses = Rc::new(RefCell::new(workspace.frequency.clone()));
     let app = App {
         chat,
-        #[cfg(feature = "live")]
-        chat_request: Default::default(),
         workspace: cx.ui.signal(workspace),
         collections: collection_data.map(|data| collection::Panels::new(cx, data)),
         lifecycle: lifecycle::Panel::new(cx),
@@ -1920,7 +1839,6 @@ fn mount(
         surface: cx.ui.signal(Surface::Collections),
         effects: Default::default(),
         shell: Default::default(),
-        quiet_chat: Default::default(),
         palette: cx.ui.signal(None),
         assigning: cx.ui.signal(None),
         #[cfg(feature = "live")]
@@ -2027,6 +1945,8 @@ fn mount(
         });
         let discuss = app.clone();
         panels.set_discuss(Rc::new(move |id| discuss.open_chat(id)));
+        let chats = app.chat.clone();
+        panels.set_chat_mark(Rc::new(move |id| chats.mark(id)));
         let follow = app.clone();
         let follow_chat: Rc<dyn Fn(collection::improve::ChatLink)> = Rc::new(move |link| {
             let session = match link.session.as_deref().map(uuid::Uuid::parse_str).transpose() {
@@ -2041,7 +1961,6 @@ fn mount(
                 (Some(turn), excerpt) => Some(format!("A lesson was captured here at message {turn}, after: \u{201c}{excerpt}\u{201d}")),
                 (None, _) => None,
             };
-            follow.reveal_chat();
             follow.open_chat_at(&link.item, session, link.turn, note);
         });
         match app.backend.clone() {
@@ -2052,8 +1971,6 @@ fn mount(
                 let capture_for_chat: chat::ChatImprove =
                     Rc::new(move |c| collection::draft::joined(for_chat.improvement_capture(c)));
                 app.chat.set_improve(capture_for_chat);
-                let recorder = backend.clone();
-                app.chat.set_recorder(Rc::new(move |session| collection::draft::joined(recorder.record_chat_session(session))));
                 panels.set_improvement(
                     collection::improve::Ops {
                         detail: Rc::new(move |id| collection::draft::joined(detail.improvement_detail(id))),
@@ -2142,7 +2059,10 @@ fn mount(
     hosted.push(shell::view::Hosted {
         panel: shell::layout::Panel::Conversation,
         title: "Conversation".into(),
-        body: shell::view::Body::Once(app.chat.view()),
+        body: {
+            let chats = app.chat.clone();
+            shell::view::Body::PerSlot(Rc::new(move |slot| chats.panel(slot).view()))
+        },
     });
     let available: Vec<(shell::layout::Panel, String)> =
         hosted.iter().map(|host| (host.panel.clone(), host.title.clone())).collect();
@@ -2242,7 +2162,7 @@ fn mount(
         let effect = panels.attach_layout(Rc::new(move || state.with(|s| s.views.layout().clone())));
         app.effects.borrow_mut().push(effect);
         let chat = app.chat.clone();
-        shell.set_title(&shell::layout::Panel::Conversation, Rc::new(move |_| chat.title_view()));
+        shell.set_title(&shell::layout::Panel::Conversation, Rc::new(move |slot| chat.panel(slot).title_view()));
         let titles = panels.clone();
         shell.set_title(&shell::layout::Panel::Collection(String::new()), Rc::new(move |slot| titles.pane_title(slot)));
         let titles = panels.clone();
@@ -2507,7 +2427,6 @@ struct Observed {
 
 /// What every window of the app is built from.
 struct Env {
-    chat_handle: tokio::runtime::Handle,
     chat_state: PathBuf,
     workspace: Workspace,
     usage_path: Option<PathBuf>,
@@ -2539,7 +2458,18 @@ fn build_window(
         Some((_, number)) => env.chat_state.join("windows").join(number.to_string()),
         None => env.chat_state.clone(),
     };
-    let chat = chat::Slot::new(cx, env.chat_handle.clone(), state)?;
+    #[cfg(feature = "live")]
+    let source: Rc<dyn chat::Source> = match &env.backend {
+        Some(backend) => Rc::new(backend.clone()),
+        None => Rc::new(chat::Memory::default()),
+    };
+    #[cfg(not(feature = "live"))]
+    let source: Rc<dyn chat::Source> = Rc::new(chat::Memory::default());
+    let chat = chat::Chats::new(cx, source, state);
+    #[cfg(feature = "live")]
+    if let Some(backend) = &env.backend {
+        chat.follow(backend.conversations(), backend.changes());
+    }
     let own;
     let data = match (&window, data) {
         (None, data) => data,
@@ -2822,10 +2752,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let views_path = data_root
         .as_ref()
         .map_or_else(|| path.with_extension("views.json"), |root| root.join("zgx-views.json"));
-    let chat_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    let chat_handle = chat_runtime.handle().clone();
+    // The log window's reads.
+    let log_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
     let logs_of = data_root.as_deref().or_else(|| scratch.as_ref().map(|scratch| scratch.path())).ok_or("No data root to read the log of.")?;
-    let feed = log::feed::Feed::start(logs_of, launched, chat_handle.clone());
+    let feed = log::feed::Feed::start(logs_of, launched, log_runtime.handle().clone());
     let chat_error = Rc::new(RefCell::new(None));
     let capture_chat_error = chat_error.clone();
     let smoke_result = Rc::new(std::cell::Cell::new(false));
@@ -2850,7 +2780,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .run(move |cx| {
             app_icon::set_dock_icon();
             let env = Rc::new(Env {
-                chat_handle: chat_handle.clone(),
                 chat_state: chat_state.clone(),
                 workspace: workspace.clone(),
                 usage_path: (!smoke && backend.is_none()).then(|| path.clone()),
@@ -3005,12 +2934,12 @@ async fn chat_focus_smoke_test(ui: &zgx::widgets::WeakUi, app: &App, view: &View
     const KEY_TURNS: usize = 60;
     const WANTED: i64 = 45;
     // (The demo workspace has no records for `open_chat_at` to find, so this
-    // opens the chat as it does, with the same context, on an archived
-    // session as the store's arrive: no agent is started.)
-    let item = "smoke-conversation".to_string();
-    let session = chat::Slot::archived_session_for_smoke(KEY_TURNS);
-    let context = chat::Context { key: item.clone(), title: "A conversation".into(), session: Some(chat::Slot::session_id(&session)), focus_turn: Some(WANTED), ..Default::default() };
-    app.chat.open(context, vec![session]);
+    // shows the panel a transcript directly.)
+    let Some(panel) = app.reveal_chat() else { return false };
+    let page = smoke_support::conversation(KEY_TURNS);
+    let node = page.chat.as_ref().and_then(|chat| chat.focus.node_id()).expect("the page is about an item");
+    let session = page.id;
+    panel.show_page(chat::Ask { conversation: session, turn: Some(WANTED), ..chat::Ask::about(node) }, page);
     let message = |n: i64| format!("message-turn-{n}");
     let shown = |ui: &mut zgx::widgets::Ui, n: i64| {
         ui.prepare_frame();
@@ -3030,7 +2959,7 @@ async fn chat_focus_smoke_test(ui: &zgx::widgets::WeakUi, app: &App, view: &View
     let first_on_screen = shown(&mut ui, 1);
     if !on_screen || first_on_screen {
         let present: Vec<i64> = (1..=KEY_TURNS as i64).filter(|n| view.find(&message(*n)).is_some()).collect();
-        eprintln!("mounted messages: {present:?}; chat open: {}", app.chat.visible_signal().with_untracked(|v| *v));
+        eprintln!("mounted messages: {present:?}");
         eprintln!("The transcript did not scroll to message {WANTED}: it is {}on screen and message 1 is {}.", if on_screen { "" } else { "not " }, if first_on_screen { "on screen" } else { "not" });
         return false;
     }
@@ -3454,6 +3383,36 @@ fn shell_conflict_for_smoke(now: i64) -> tod_store::fleet::command_log::Conflict
 /// REQ-FOLLOW-01's acceptance: two pairs, each inspector changing only with its
 /// own collection; removing a collection sends its inspector back to any panel
 /// with a toast; undo brings the pair back. Links are made with the keyboard.
+/// The conversation's title buttons take a click: its list opens, a new
+/// conversation takes the place of the one shown, and Close empties the panel.
+fn conversation_header_smoke_test(ui: &mut zgx::widgets::Ui, view: &ViewHandle, panel: &chat::Panel) {
+    let page = smoke_support::conversation(2);
+    let node = page.chat.as_ref().and_then(|chat| chat.focus.node_id()).expect("the page is about an item");
+    panel.show_page(chat::Ask { conversation: page.id, ..chat::Ask::about(node) }, page);
+    let click = |ui: &mut zgx::widgets::Ui, name: &str| {
+        ui.prepare_frame();
+        ui.prepare_frame();
+        let id = panel.id(name);
+        let node = view.find(&id).unwrap_or_else(|| panic!("missing {id}"));
+        let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{id} is hidden"));
+        let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+        ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+        ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+        ui.prepare_frame();
+    };
+    let first = panel.conversation();
+    assert!(first.is_some(), "a conversation is shown");
+    click(ui, "chat-sessions");
+    assert!(panel.lists_conversations(), "the clock opens the item's conversations");
+    click(ui, "chat-new");
+    assert!(panel.conversation().is_some() && panel.conversation() != first, "New conversation shows another one");
+    click(ui, "chat-agent");
+    click(ui, "chat-agent-Codex");
+    assert!(panel.runs_on(tod_agent::AgentPlatform::OpenAi), "a press on a menu item in a slot picks it");
+    click(ui, "chat-close");
+    assert_eq!(panel.conversation(), None, "Close empties the panel");
+}
+
 fn follow_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, primary: Modifiers) {
     use shell::layout::Follow;
     let shell = app.shell.borrow().clone().expect("shell attached");
@@ -3746,7 +3705,11 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     press(ui, Key::Escape, ordinary);
     assert!(view.find("layout-split-right").is_none(), "Escape closes the menu");
     press(ui, Key::ArrowRight, alt_primary);
-    assert!(view.find("slot-conversation").is_some());
+    {
+        let layout = app.shell.borrow().as_ref().expect("shell attached").layout();
+        let slot = layout.slots().find(|slot| layout.panel(*slot) == Some(&shell::layout::Panel::Conversation)).expect("a conversation slot");
+        assert!(view.find(&format!("slot-conversation-{slot}")).is_some());
+    }
 
     // New collection and Open collection (Set Panel menu, palette) and the
     // question before an <unsaved> collection is closed or replaced.
@@ -4219,6 +4182,17 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             ui.prepare_frame();
             assert_ne!(shown().as_deref(), Some(cursor.as_str()), "a view switch does not leave the previous panel's item in the inspector");
             assert_eq!(shown(), panels.cursor_of(&shell.layout(), 3), "it shows what is under the Shepherd's cursor");
+
+            // One click fills an empty slot that did not have focus, with a
+            // panel another slot shows too.
+            let focused = shell.layout().focus();
+            shell.change(|layout| layout.set_panel(3, None));
+            shell.focus(0);
+            ui.prepare_frame();
+            collection::click_id(ui, view, "slot-3-set-Conversation");
+            ui.prepare_frame();
+            assert_eq!(shell.layout().panel(3), Some(&Panel::Conversation), "the first click sets the panel");
+            shell.focus(focused);
             shell.change(|layout| layout.set_panel(3, kept_panel.clone()));
             shell.change(|layout| {
                 layout.set_follow(4, kept_follow.clone());
@@ -4426,14 +4400,9 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         assert_eq!(shell.layout(), before);
     }
     layout_smoke_test(ui, app, view, primary);
-    // The composer's unsent text reaches Rust, for the conversation's follow effect.
-    assert!(!app.chat.has_unsent(), "an empty composer holds nothing unsent");
-    app.chat.set_draft_for_smoke("half a thought");
+    let conversation = app.reveal_chat().expect("a shell");
     ui.prepare_frame();
-    assert!(app.chat.has_unsent(), "typed text is unsent");
-    app.chat.set_draft_for_smoke("");
-    ui.prepare_frame();
-    assert!(!app.chat.has_unsent(), "clearing it releases the conversation");
+    conversation_header_smoke_test(ui, view, &conversation);
     follow_smoke_test(ui, app, view, primary);
     app.collections.as_ref().unwrap().smoke_reload(ui, view, &smoke_support::id(smoke_support::CHILD_A), 1);
 
@@ -4466,16 +4435,6 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "Being edited", "the page is loaded once");
         shell.set_settings(false);
         app.lifecycle.open(lifecycle::Data::default());
-    }
-}
-
-/// Say why a conversation was opened where it was, above its other notes.
-fn add_note(context: &mut chat::Context, note: Option<String>) {
-    if let Some(note) = note {
-        context.note = Some(match context.note.take() {
-            Some(old) => format!("{note}\n{old}"),
-            None => note,
-        });
     }
 }
 

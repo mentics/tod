@@ -30,7 +30,7 @@ pub const BUILD_STAMP: &str = env!("TOD_AGENTD_BUILD_STAMP");
 pub const BUILT_AT: u64 = parse_u64(env!("TOD_AGENTD_BUILT_AT"));
 /// The wire protocol's version. A change that an older client or daemon could
 /// misread bumps it.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 const fn parse_u64(s: &str) -> u64 {
     let bytes = s.as_bytes();
@@ -172,6 +172,13 @@ pub enum Command {
     RunnerStop { node: Uuid },
     /// Every node's runner state, as the `value` (a list of `RunnerState`).
     RunnerSnapshot,
+    /// Send a message to a chat, new or old (`tod_core::chat::host`). Answered
+    /// once it is accepted; the turn's progress comes as [`Event::Chat`].
+    ChatSend { send: tod_store::chats::Send },
+    /// Stop the reply a chat has in flight.
+    ChatCancel { conversation: Uuid },
+    /// Answer the permission request `run` waits on.
+    ChatRespond { conversation: Uuid, run: tod_agent::RunId, option: String },
 }
 
 /// A line the daemon pushes down a subscribed connection.
@@ -184,6 +191,9 @@ pub enum Event {
     /// crate does not know the type). A new subscriber is first sent every
     /// node's state.
     Runner { state: serde_json::Value },
+    /// A chat's turn in flight changed, or ended. A new subscriber is first
+    /// sent every chat the daemon has run.
+    Chat { live: tod_store::chats::Live },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

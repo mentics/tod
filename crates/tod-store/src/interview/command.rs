@@ -335,6 +335,8 @@ pub enum InterviewCommand {
     Shepherd(crate::shepherd::Op),
     /// A write of the saved views and collections (`crate::saved_views`).
     SavedViews(crate::saved_views::Op),
+    /// What tod keeps about the chats a person holds (`crate::chats`).
+    Chats(crate::chats::Op),
     /// A write of the notification choices and command shortcuts
     /// (`crate::machine_settings`).
     MachineSettings(crate::machine_settings::Op),
@@ -1167,6 +1169,7 @@ pub fn execute(
         InterviewCommand::Lessons(op) => crate::lessons::run_op(conn, actor, op),
         InterviewCommand::Shepherd(op) => crate::shepherd::run_op(conn, actor, op),
         InterviewCommand::SavedViews(op) => crate::saved_views::run_op(conn, actor, op),
+        InterviewCommand::Chats(op) => crate::chats::run_op(conn, actor, op),
         InterviewCommand::MachineSettings(op) => crate::machine_settings::run_op(conn, actor, op),
         InterviewCommand::WorkflowProposals(op) => crate::workflow_proposals::run_op(conn, actor, op),
         InterviewCommand::Relationships(op) => crate::relationships::run_op(conn, actor, op),

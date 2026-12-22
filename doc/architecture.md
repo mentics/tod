@@ -336,8 +336,9 @@ panel, an inspector, the chat, or a page such as Settings. Its live adapter
 framework-independent `tod-palette` crate owns the command palette's model and
 matching. The design is in [doc/redesign/](redesign/README.md).
 
-The daemon and the cloud supervisor host unattended runs. A chat's agent runs in
-the window's own process, so it stops with the app.
+The daemon and the cloud supervisor host unattended runs. Chats run in the
+daemon too, through `tod_core::chat`: the window only shows them, and they go on
+after it closes.
 
 The dev-only inspection socket (`driver.rs`, feature `agent-socket`) lets an
 agent drive the window by its element tree. The `tod-agentd` socket carries

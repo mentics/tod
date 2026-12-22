@@ -86,6 +86,10 @@ impl SessionPurpose {
 pub struct PermissionOption {
     pub id: String,
     pub label: String,
+    /// What choosing it does, as ACP names it: `allow_once`, `allow_always`,
+    /// `reject_once` or `reject_always`. Empty when the agent did not say.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
 }
 
 /// An agent is blocked waiting for the user to allow or deny an action. The
