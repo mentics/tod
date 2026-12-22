@@ -17,7 +17,7 @@ use gpui::WindowOptions;
 pub const APP_ID: &str = "tod";
 
 #[cfg_attr(target_os = "windows", allow(dead_code))]
-const ICON_PNG: &[u8] = include_bytes!("../../../../assets/icon/png/tod-512.png");
+const ICON_PNG: &[u8] = include_bytes!("../../../../../assets/icon/png/tod-512.png");
 
 /// Defaults for every window the app opens: use as the base of a
 /// `WindowOptions { .., ..app_icon::window_options() }` literal.

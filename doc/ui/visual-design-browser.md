@@ -1,6 +1,6 @@
 # Visual design in an external browser
 
-Status: built (`crates/tod-ui/src/visual_design/`: the design server, the
+Status: built (`crates/deprecated/tod-ui/src/visual_design/`: the design server, the
 browser launcher and window movers for Windows, macOS and Linux, and page
 feedback), with the browser mechanics first verified by a spike on Windows
 (section 12). It replaced the embedded `gpui_wry::WebView` panel, which is
@@ -57,7 +57,7 @@ Non-goals
  VisualDesignPanel ──open / re-dock / close──▶ BrowserLauncher ──▶ WindowMover
 ```
 
-Modules in `crates/tod-ui/src/visual_design/` (the server and launcher hold no
+Modules in `crates/deprecated/tod-ui/src/visual_design/` (the server and launcher hold no
 GPUI types, so they could move to `tod-core` if the CLI ever needs them):
 
 - `server.rs`: `DesignServer`

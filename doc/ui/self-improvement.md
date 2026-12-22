@@ -3,7 +3,7 @@
 Design: `doc/requests/design.md` 11.4. Loop: `doc/lifecycle/self-improvement.md`.
 
 A dialog opened from the status bar's **Lessons** button, like the incidents
-dialog. Code: `crates/tod-ui/src/views/self_improvement.rs`; what it shows is
+dialog. Code: `crates/deprecated/tod-ui/src/views/self_improvement.rs`; what it shows is
 `tod_core::self_improvement` and its lifecycle report projections, read off the UI thread.
 
 ## Lessons tab

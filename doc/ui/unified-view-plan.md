@@ -38,7 +38,7 @@ The facts that shape the plan:
 ### Wave 1: four items, all in parallel
 
 **W1. Skeleton and column model** (tod-ui)
-- New `crates/tod-ui/src/unified/`: the view root, a `ShellView::Unified`
+- New `crates/deprecated/tod-ui/src/unified/`: the view root, a `ShellView::Unified`
   variant, and a nav entry ("Workbench" is a placeholder name).
 - `unified/columns.rs`: the column model as plain Rust with no GPUI, fully unit
   tested. It holds the columns, which are pinned, and which has focus; the

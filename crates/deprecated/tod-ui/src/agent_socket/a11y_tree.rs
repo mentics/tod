@@ -1,7 +1,7 @@
 //! Finding and acting on elements by identity: `tree`, `act`, `wait-for`.
 //!
 //! GPUI builds an AccessKit tree during prepaint from every element that has an
-//! id and a role (`vendor/gpui-pre/README.md` says what tod added so that
+//! id and a role (`crates/deprecated/gpui-pre/README.md` says what tod added so that
 //! covers every clickable, focusable and text-input element, named from its
 //! text). The tree is only built while something asks for it, so the first
 //! command here forces it on (`Window::set_a11y_forced_active`) and it is

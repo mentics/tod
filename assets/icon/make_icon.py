@@ -108,7 +108,7 @@ def main() -> None:
 
     # One PNG per hicolor theme size, installed on Linux by scripts/install.sh.
     # tod-512.png is also compiled into the app for the macOS Dock and the X11
-    # window icon (crates/tod-ui/src/app/app_icon.rs).
+    # window icon (crates/deprecated/tod-ui/src/app/app_icon.rs).
     png_dir = HERE / "png"
     png_dir.mkdir(exist_ok=True)
     for px in PNG_SIZES:
