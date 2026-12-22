@@ -116,7 +116,7 @@ pub(crate) fn show(cx: &mut WindowContext, read_only: bool, enter: Enter) -> Vie
     };
     let quit = cx.window.clone();
     let enter_key = go.clone();
-    let shown = stage.clone();
+    let opening = stage.clone();
     let view = column()
         .id("first-run")
         .w_full()
@@ -124,6 +124,7 @@ pub(crate) fn show(cx: &mut WindowContext, read_only: bool, enter: Enter) -> Vie
         .p(24.)
         .gap(12.)
         .bg(tok::BACKGROUND)
+        .font_family("Geist")
         .child(text("Choose where tod keeps its data").text_size(18.).text_color(tok::TEXT_PRIMARY))
         .child(
             text("Your tasks, settings and history go in one folder on this computer. Choose a new or empty folder, or one tod already uses.")
@@ -159,16 +160,17 @@ pub(crate) fn show(cx: &mut WindowContext, read_only: bool, enter: Enter) -> Vie
                 .gap(8.)
                 .items_center()
                 .child(row().grow())
-                .child(form::action("first-run-quit".into(), "Quit", move || quit.close()))
                 .child(switch_or_none(
-                    move || shown.get(),
-                    move |stage, _| {
+                    move || opening.get() == Stage::Opening,
+                    |opening, _| opening.then(|| text("Opening…").id("first-run-opening").text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY).into()),
+                ))
+                .child(form::action("first-run-quit".into(), "Quit", move || quit.close()))
+                // It stays in place while the folder opens, so the focus does not fall on Quit.
+                .child(switch_or_none(
+                    move || stage.get() != Stage::Ended,
+                    move |going, _| {
                         let go = go.clone();
-                        match stage {
-                            Stage::Asking => Some(primary("first-run-continue", "Continue", move || go())),
-                            Stage::Opening => Some(text("Opening…").id("first-run-opening").text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY).into()),
-                            Stage::Ended => None,
-                        }
+                        going.then(|| primary("first-run-continue", "Continue", move || go()))
                     },
                 )),
         );
@@ -184,6 +186,7 @@ fn primary(id: &str, label: &str, click: impl Fn() + 'static) -> View {
         .rounded(theme::RADIUS_MD)
         .items_center()
         .bg(rgba(colours.primary))
+        .hover(move |style| style.bg(rgba(colours.primary)))
         .child(text(label.to_string()).text_size(theme::TEXT_SM).text_color(rgba(colours.primary_text)))
         .on_click(click)
 }

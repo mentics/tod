@@ -2667,7 +2667,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let outcome: Rc<Outcome> = Default::default();
     if !scratch_run && data_root.is_none() {
         // The same order as `tod-cli`'s: --data-root, TOD_DATA_ROOT, install.toml.
-        data_root = tod_store::paths::resolve_startup_data_root(None)?;
+        data_root = tod_store::paths::resolve_startup_data_root(None).map_err(|error| format!("{error:#}"))?;
     }
     let event_links = launch.links.clone();
     let asking = !scratch_run && data_root.is_none();
@@ -2750,6 +2750,8 @@ struct Outcome {
     error: RefCell<Option<String>>,
     passed: std::cell::Cell<bool>,
     backend: RefCell<Option<live::Backend>>,
+    /// Reads the log for as long as the app runs.
+    log_runtime: RefCell<Option<tokio::runtime::Runtime>>,
 }
 
 /// Fills the first window.
@@ -2868,6 +2870,7 @@ fn prepare(
     let log_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
     let logs_of = data_root.as_deref().or(scratch).ok_or("No data root to read the log of.")?;
     let feed = log::feed::Feed::start(logs_of, launch.launched, log_runtime.handle().clone());
+    outcome.log_runtime.replace(Some(log_runtime));
     Ok(Box::new(move |cx| {
         let env = Rc::new(Env {
             chat_state: chat_state.clone(),
