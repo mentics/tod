@@ -883,7 +883,7 @@ pub(super) fn description_section(slot: Slot, saved: &Rc<SavedCollection>, item:
                 );
             }
             Some(column().w_full().gap(2.).child(head).children(
-                words.map(|words| crate::markdown::view(&words, &slot.id("inspector-description"), crate::theme::TEXT_SM, 400)),
+                words.map(|words| crate::markdown::linked(&words, &slot.id("inspector-description"), crate::theme::TEXT_SM, 400, held.opener(&item.id))),
             ))
         },
     )
@@ -1496,6 +1496,7 @@ fn link_form(slot: Slot, saved: &Rc<SavedCollection>, extras: &Rc<Extras>, item:
 }
 
 pub(super) fn obligations_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+    let open = saved.opener(&item.id);
     let facts = facts_of(saved, &item.id);
     // The heading is the row keyed `None`, there only with something under it.
     rows(
@@ -1528,7 +1529,7 @@ pub(super) fn obligations_section(slot: Slot, saved: &Rc<SavedCollection>, item:
                         .grow()
                         .min_w(0.)
                         .gap(3.)
-                        .child(crate::markdown::view(&words, &slot.id(&format!("obligation-{id}")), crate::theme::TEXT_SM, 400))
+                        .child(crate::markdown::linked(&words, &slot.id(&format!("obligation-{id}")), crate::theme::TEXT_SM, 400, open.clone()))
                         // The id is a reference, not part of the sentence.
                         .child(
                             sources.items_center().child(

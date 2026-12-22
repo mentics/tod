@@ -368,6 +368,8 @@ pub struct Doubles {
     pub shepherd_board: Rc<RefCell<Board>>,
     pub shepherd_log: Rc<RefCell<Vec<String>>>,
     pub stuck_log: Rc<RefCell<Vec<String>>>,
+    pub suggestions: Rc<RefCell<Vec<tod_store::suggestions::Suggestion>>>,
+    pub open_log: Rc<RefCell<Vec<tod_core::open_work::Open>>>,
 }
 
 thread_local! {
@@ -526,6 +528,75 @@ pub fn stuck() -> crate::collection::stuck::Ops {
             Box::pin(async { Ok(()) })
         }),
     }
+}
+
+/// Two suggestions on `GRANDCHILD`, in memory: Accept is refused as it is with
+/// no Linear key (nothing here reaches Linear), Dismiss is recorded.
+pub fn suggestions() -> crate::collection::suggestions::Ops {
+    use crate::collection::suggestions::{Act, Ops};
+    use tod_store::suggestions::{Duplicate, FILED_BY_AGENT, KIND_FOLLOW_UP_TICKET, STATUS_DISMISSED, STATUS_OPEN, Suggestion};
+    let kept = doubles().suggestions;
+    let node = id(GRANDCHILD).parse::<Uuid>().expect("a smoke item's id is a uuid");
+    let suggestion = |title: &str, body: &str, duplicates: Vec<Duplicate>, note: &str| Suggestion {
+        id: Uuid::new_v4(),
+        node_id: node,
+        kind: KIND_FOLLOW_UP_TICKET.into(),
+        title: title.into(),
+        body: body.into(),
+        duplicates_checked_at: note.is_empty().then_some(1),
+        duplicates,
+        duplicates_note: note.into(),
+        status: STATUS_OPEN.into(),
+        conversation_id: None,
+        filed_by: FILED_BY_AGENT.into(),
+        result_id: String::new(),
+        result_url: String::new(),
+        created_at: 1,
+        updated_at: 1,
+        resolved_at: None,
+        resolved_by: None,
+    };
+    *kept.borrow_mut() = vec![
+        suggestion(
+            "Tidy the example",
+            "The rest of `src/example.rs:10` could go.",
+            vec![Duplicate { id: "SMOKE-1".into(), title: "Tidy an example".into(), url: "https://example.invalid/SMOKE-1".into() }],
+            "",
+        ),
+        suggestion("Write the guide", "", Vec::new(), "Linear was not searched."),
+    ];
+    let read = kept.clone();
+    Ops {
+        load: Rc::new(move |node| {
+            let found: Vec<_> = read.borrow().iter().filter(|one| one.node_id == node).cloned().collect();
+            Box::pin(async move { Ok(found) })
+        }),
+        act: Rc::new(move |id, act| {
+            let result = match act {
+                Act::Accept => Err("Could not accept the suggestion: no linear_api_key in this task's Environment".into()),
+                Act::Dismiss => {
+                    kept.borrow_mut().iter_mut().filter(|one| one.id == id).for_each(|one| one.status = STATUS_DISMISSED.into());
+                    Ok(())
+                }
+            };
+            Box::pin(async move { result })
+        }),
+    }
+}
+
+/// What opens a task's work, only recorded: a terminal says it opened, Zed
+/// that its container has no SSH server.
+pub fn opens() -> crate::collection::open_work::Opens {
+    use tod_core::open_work::{Failure, Open};
+    let log = doubles().open_log;
+    Rc::new(move |what, _| {
+        log.borrow_mut().push(what.clone());
+        let result = match what {
+            Open::Editor(_) => Err(Failure { message: "Could not open Zed: no SSH server".into(), no_sshd: Some("smoke".into()) }),
+            _ => Ok("Opened".to_string()),
+        };
+        Box::pin(async move { Ok(result) })
+    })
 }
 
 /// Shepherd ops: a board in memory; every act is applied to it and logged.
@@ -1142,6 +1213,38 @@ mod tests {
         let dir = scratch.path().to_path_buf();
         drop(scratch);
         assert!(!dir.exists(), "the scratch root is removed");
+    }
+
+    /// The app's own ops over a store: a suggestion loads, Accept without a
+    /// Linear key is refused and leaves it open, Dismiss is recorded, and the
+    /// task never waits on the user for it.
+    #[test]
+    fn a_suggestion_is_read_and_decided_through_the_store() {
+        use tod_store::interview::ACTOR_USER;
+        use tod_store::suggestions::{FILED_BY_APP, NewSuggestion};
+        let scratch = Scratch::new().unwrap();
+        let ids = seed(scratch.path()).unwrap();
+        let node: Uuid = ids[CHILD_A].parse().unwrap();
+        let fleet = FleetStore::open(scratch.path()).unwrap();
+        let new = NewSuggestion::follow_up_ticket(node, "Follow up", "As written.", FILED_BY_APP);
+        fleet.interview(FILED_BY_APP, InterviewCommand::FileSuggestion(new)).unwrap();
+        fleet.writer().flush().unwrap();
+        let read = |fleet: &FleetStore| fleet.read(|conn| tod_store::suggestions::list_for_node(conn, node)).unwrap();
+        let one = read(&fleet).remove(0);
+        let refused = tod_core::suggestions::accept_from_panel(&fleet, one.id, ACTOR_USER).unwrap_err();
+        assert!(refused.to_string().contains("cannot create the ticket"), "{refused:#}");
+        assert!(read(&fleet)[0].is_open());
+        drop(fleet);
+        {
+            let backend = crate::live::Backend::open_scratch(scratch.path()).unwrap();
+            let wait = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            let shown = wait.block_on((backend.suggestion_ops().load)(node)).unwrap();
+            assert_eq!(shown, [one.clone()]);
+            assert_eq!(backend.load_collection().unwrap().1.len(), 1, "only the seeded decision waits");
+        }
+        let fleet = FleetStore::open(scratch.path()).unwrap();
+        tod_core::suggestions::dismiss(&fleet, one.id, ACTOR_USER).unwrap();
+        assert!(!read(&fleet)[0].is_open());
     }
 
     #[test]

@@ -2,6 +2,7 @@ mod blockers;
 pub(crate) mod designer;
 pub(crate) mod improve;
 pub(crate) mod notices;
+pub(crate) mod open_work;
 pub(crate) mod runner;
 pub(crate) mod shepherd;
 mod completion;
@@ -10,6 +11,7 @@ pub(crate) mod outline_edit;
 pub(super) mod decision;
 mod inspect_more;
 pub(crate) mod stuck;
+pub(crate) mod suggestions;
 mod work;
 pub(crate) use work::WorkStore;
 pub(crate) use inspect_more::{InspectorStore, Job, LinkRequest, Taxonomy};
@@ -210,6 +212,9 @@ struct SavedCollection {
     /// Where a link inside an inspector opens (the shell's: the floating inspector
     /// and a pinned one need it); false when it left the link to `select`.
     open_link: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, &str) -> bool>>>,
+    /// A task's suggestions, and what opens its shell, editor and code.
+    suggestions: RefCell<Option<Rc<suggestions::Shared>>>,
+    open_work: open_work::Hook,
     /// Creates, renames, moves and deletes items (`outline_edit`).
     editor: RefCell<Option<Rc<outline_edit::Editor>>>,
     runtime: Runtime,
@@ -3450,15 +3455,16 @@ fn decision_content(
             Some((first, rest)) if !rest.trim().is_empty() => (first.trim().to_string(), Some(rest.trim().to_string())),
             _ => (found.question.trim().to_string(), None),
         };
-        one = one.child(crate::markdown::view(
+        one = one.child(crate::markdown::linked(
             &question,
             &slot.id(&format!("decision-{id}-question")),
             if compact { crate::theme::TEXT_MD } else { 15. },
             500,
+            saved.opener(item_id),
         ));
         if let Some(context) = context {
             one = one.child(
-                crate::markdown::view(&context, &slot.id(&format!("decision-{id}-context")), crate::theme::TEXT_SM, 400)
+                crate::markdown::linked(&context, &slot.id(&format!("decision-{id}-context")), crate::theme::TEXT_SM, 400, saved.opener(item_id))
                     .text_color(tok::TEXT_SECONDARY),
             );
         }
@@ -3759,6 +3765,7 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
             .child(work::sections(slot, saved, item.clone()))
             .child(inspect_more::obligations_section(slot, saved, item.clone()))
             .child(inspect_more::product_section(slot, saved, item.clone()))
+            .child(suggestions::section(slot, saved, &item.id))
             .child(inspect_more::activity_section(slot, saved, item.clone()));
         // What is set on the task: capabilities, files, branch, state.
         saved.in_setup.set(false);
@@ -3786,6 +3793,9 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     body = body.child(improve::inspector(slot, saved, &item));
     if saved.outline_editable(&item) {
         body = body.child(inspect_more::outline_actions(slot, saved, item.clone()));
+    }
+    if !activity {
+        body = body.child(open_work::section(slot, saved, &item.id));
     }
     // The item's actions (`Inspector`): talk to an agent about it.
     if let Some(discuss) = saved.discuss_hook() {
@@ -3955,6 +3965,8 @@ impl Panels {
             in_setup: Default::default(),
             in_design: Default::default(),
             open_link: Default::default(),
+            suggestions: Default::default(),
+            open_work: Default::default(),
             editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
@@ -4124,6 +4136,21 @@ impl Panels {
     /// The next inspector to open on `item` scrolls to its links.
     pub fn reveal_links(&self, item: &str) {
         *self.saved.reveal_links.borrow_mut() = Some(item.to_string());
+    }
+
+    /// How the inspector reads and decides a task's suggestions.
+    pub(crate) fn set_suggestions(&self, ops: suggestions::Ops) {
+        *self.saved.suggestions.borrow_mut() = Some(suggestions::Shared::new(&self.saved, ops));
+    }
+
+    /// How a task's shell, editor, code and agent session are opened, and where that is told.
+    pub(crate) fn set_open_work(&self, opens: open_work::Opens, toast: Rc<dyn Fn(String)>) {
+        *self.saved.open_work.borrow_mut() = Some(open_work::Shared::new(&self.saved, opens, toast));
+    }
+
+    /// What opens the code named in the text about `item`.
+    pub(crate) fn opener(&self, item: &str) -> Option<crate::markdown::Opener> {
+        self.saved.opener(item)
     }
 
     /// How the visual designer reaches its agent and its window.
@@ -5101,6 +5128,61 @@ impl Panels {
         assert_eq!(answer(), Some(0), "number key answers the open decision");
         // Leave it open for the next run of the demo.
         all.update(|all| decision::set_answer(all, &decision_id, None).unwrap());
+    }
+
+    /// Smoke check for the inspector in `slot`, already showing `task`, which
+    /// has two suggestions (`smoke_support::suggestions`): a refused Accept
+    /// stays open and says why, Dismiss is recorded, and neither makes the
+    /// task wait; the open buttons ask for this task's work.
+    pub fn smoke_suggestions(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId, task: &str) {
+        use tod_core::open_work::Open;
+        let slot = Slot(slot);
+        let doubles = crate::smoke_support::doubles();
+        let key = doubles.suggestions.borrow()[0].id;
+        let id = |part: &str| slot.id(&format!("suggestion-{key}-{part}"));
+        // Most of the section is below the fold: scroll to a button, then press it.
+        let click = |ui: &mut zgx::widgets::Ui, name: &str| {
+            ui.prepare_frame();
+            let seen = |ui: &zgx::widgets::Ui, name: &str| view.find(name).and_then(|node| ui.scene.borrow().visible_bounds(node));
+            let start = seen(ui, &slot.id("inspector")).expect("the inspector shows");
+            let (x, y) = (start.x + start.width / 2., start.y + start.height / 2.);
+            for delta_y in [-10_000.].into_iter().chain([80.; 80]) {
+                if seen(ui, name).is_some_and(|bounds| bounds.height > 20.) {
+                    break;
+                }
+                ui.dispatch(InputEvent::Scroll { x, y, delta_x: 0., delta_y });
+                ui.prepare_frame();
+            }
+            let bounds = seen(ui, name).unwrap_or_else(|| panic!("{name} cannot be scrolled to"));
+            let (x, y, button) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2., PointerButton::Primary);
+            ui.dispatch(InputEvent::PointerDown { x, y, button });
+            ui.dispatch(InputEvent::PointerUp { x, y, button });
+            ui.prepare_frame();
+        };
+        let waiting = self.saved.decisions.with_untracked(Vec::len);
+        assert!(view.find(&slot.id("suggestions")).is_some(), "the section shows");
+        assert!(view.find(&id("body")).is_some() && view.find(&id("duplicate-0")).is_some());
+        click(ui, &id("accept"));
+        assert!(view.find(&id("error")).is_some() && view.find(&id("accept")).is_some(), "a refused Accept says why and stays open");
+        click(ui, &id("dismiss"));
+        assert!(view.find(&id("decided")).is_some() && view.find(&id("accept")).is_none(), "Dismiss is recorded");
+        assert_eq!(self.saved.decisions.with_untracked(Vec::len), waiting, "a suggestion is never a request");
+        let node: uuid::Uuid = task.parse().expect("the task's id");
+        click(ui, &slot.id("open-shell"));
+        assert!(view.find(&slot.id("open-said")).is_some(), "what opened is said");
+        click(ui, &slot.id("open-editor"));
+        click(ui, &slot.id("open-install-sshd"));
+        self.opener(task).expect("code opens")("src/example.rs:10");
+        ui.prepare_frame();
+        assert_eq!(
+            *doubles.open_log.borrow(),
+            [
+                Open::Shell(node),
+                Open::Editor(node),
+                Open::InstallSshd("smoke".into()),
+                Open::Code { node: Some(node), target: "src/example.rs:10".into() },
+            ]
+        );
     }
 
     /// Smoke check for the inspector's tags and relationships in `slot`, which

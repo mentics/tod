@@ -599,17 +599,25 @@ fn finding_lines(work: &Work) -> Vec<(RowKey, Line)> {
     out
 }
 
+/// What a row offers from elsewhere: the visual designer of the inspected
+/// task, and what opens the code its text names.
+#[derive(Clone)]
+struct With {
+    designer: Option<(Uuid, Shared)>,
+    open: Option<crate::markdown::Opener>,
+}
+
 /// The three sections, each following only its own rows.
 pub(super) fn sections(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     let id = item.id.to_string();
     let extras = saved.extras.clone();
-    let designer = item.id.parse::<Uuid>().ok().zip(saved.designer.borrow().clone());
-    if let Some((node, designer)) = &designer {
+    let with = With { designer: item.id.parse::<Uuid>().ok().zip(saved.designer.borrow().clone()), open: saved.opener(&item.id) };
+    if let Some((node, designer)) = &with.designer {
         designer.load(*node);
     }
     let list = |name: &'static str, lines: fn(&Work, &Option<Form>) -> Vec<(RowKey, Line)>| {
         let (reads, of) = (extras.clone(), id.clone());
-        let (extras, id, designer) = (extras.clone(), id.clone(), designer.clone());
+        let (extras, id, with) = (extras.clone(), id.clone(), with.clone());
         rows(
             &saved.runtime,
             move || {
@@ -617,7 +625,7 @@ pub(super) fn sections(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> V
                 let form = reads.work.form.with(|open| open.as_ref().filter(|(item, _)| *item == of).map(|(_, form)| form.clone()));
                 reads.work(&of).map(|work| lines(&work, &form)).unwrap_or_default()
             },
-            move |key, line| line_view(slot, &extras, &id, &key, line, designer.as_ref()),
+            move |key, line| line_view(slot, &extras, &id, &key, line, &with),
         )
         .id(slot.id(name))
         .flex_col()
@@ -667,7 +675,7 @@ fn error_line(slot: Slot, extras: &Rc<Extras>, item: &str, place: Place) -> View
     )
 }
 
-fn line_view(slot: Slot, extras: &Rc<Extras>, item: &str, key: &RowKey, line: Line, designer: Option<&(Uuid, Shared)>) -> View {
+fn line_view(slot: Slot, extras: &Rc<Extras>, item: &str, key: &RowKey, line: Line, with: &With) -> View {
     match line {
         Line::Head { title, add } => {
             let mut head = row().w_full().items_center().child(label(&title)).child(div().grow());
@@ -698,9 +706,9 @@ fn line_view(slot: Slot, extras: &Rc<Extras>, item: &str, key: &RowKey, line: Li
                     .text_color(if missing { tok::DANGER } else { tok::TEXT_TERTIARY }),
             ),
         Line::Form(form) => form_view(slot, extras, item, form),
-        Line::Obligation(line) => obligation_view(slot, extras, item, &line, matches!(key, RowKey::Chosen(_)), designer),
-        Line::Step { line, links } => step_view(slot, extras, item, &line, links),
-        Line::Finding(finding) => finding_view(slot, extras, item, &finding),
+        Line::Obligation(line) => obligation_view(slot, extras, item, &line, matches!(key, RowKey::Chosen(_)), with),
+        Line::Step { line, links } => step_view(slot, extras, item, &line, links, with),
+        Line::Finding(finding) => finding_view(slot, extras, item, &finding, with),
     }
 }
 
@@ -768,7 +776,7 @@ fn action(slot: Slot, extras: &Rc<Extras>, item: &str, at: At, words: &str, keys
         .tooltip(zgx::compose::Tooltip::from(format!("{words}  {keys}")))
 }
 
-fn obligation_view(slot: Slot, extras: &Rc<Extras>, item: &str, line: &ObligationLine, chosen: bool, designer: Option<&(Uuid, Shared)>) -> View {
+fn obligation_view(slot: Slot, extras: &Rc<Extras>, item: &str, line: &ObligationLine, chosen: bool, with: &With) -> View {
     let obligation = &line.obligation;
     let id = obligation.id;
     let mut chips = row().flex_wrap().gap(4.).items_center();
@@ -779,13 +787,13 @@ fn obligation_view(slot: Slot, extras: &Rc<Extras>, item: &str, line: &Obligatio
     let mut content = column()
         .w_full()
         .gap(3.)
-        .child(crate::markdown::view(&obligation.body, &slot.id(&format!("obligation-{}", short_id(id))), crate::theme::TEXT_SM, 400))
+        .child(crate::markdown::linked(&obligation.body, &slot.id(&format!("obligation-{}", short_id(id))), crate::theme::TEXT_SM, 400, with.open.clone()))
         .child(chips.child(mono(id)));
     content = content.children(line.blocked_on.clone().map(|on| aside(format!("Waiting on you: {on}")).text_color(tok::DANGER)));
     if chosen {
         return content.id(slot.id(&format!("chosen-row-{}", short_id(id)))).px(6.).py(4.);
     }
-    if let Some((node, designer)) = designer {
+    if let Some((node, designer)) = &with.designer {
         let (cursor, of) = (extras.work.cursor.clone(), item.to_string());
         let here = move || cursor.with(|held| held.as_ref().is_some_and(|(on, at)| *on == of && *at == At::Obligation(id)));
         content = content.child(designer.row(slot, *node, id, here));
@@ -877,7 +885,7 @@ fn choice_list(slot: Slot, extras: &Rc<Extras>, item: &str, at: At) -> View {
     )
 }
 
-fn step_view(slot: Slot, extras: &Rc<Extras>, item: &str, line: &StepLine, links: Vec<String>) -> View {
+fn step_view(slot: Slot, extras: &Rc<Extras>, item: &str, line: &StepLine, links: Vec<String>, with: &With) -> View {
     let step = &line.step;
     let at = At::Step(step.id);
     let tone = match step.status.as_str() {
@@ -902,11 +910,12 @@ fn step_view(slot: Slot, extras: &Rc<Extras>, item: &str, line: &StepLine, links
                 .gap(6.)
                 .items_start()
                 .child(text(format!("{}.", step.ordinal)).text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_TERTIARY))
-                .child(column().grow().w(0.).child(crate::markdown::view(
+                .child(column().grow().w(0.).child(crate::markdown::linked(
                     &step.body,
                     &slot.id(&format!("plan-step-{}", short_id(step.id))),
                     crate::theme::TEXT_SM,
                     400,
+                    with.open.clone(),
                 ))),
         )
         .child(chips);
@@ -932,7 +941,7 @@ fn step_view(slot: Slot, extras: &Rc<Extras>, item: &str, line: &StepLine, links
     })
 }
 
-fn finding_view(slot: Slot, extras: &Rc<Extras>, item: &str, finding: &ReviewFinding) -> View {
+fn finding_view(slot: Slot, extras: &Rc<Extras>, item: &str, finding: &ReviewFinding, with: &With) -> View {
     let at = At::Finding(finding.id);
     let tone = if finding.status == FINDING_OPEN { Tone::Active } else { Tone::Plain };
     let mut chips = row().flex_wrap().gap(4.).items_center().child(status_button(slot, extras, item, at, &finding.status, tone));
@@ -962,16 +971,11 @@ fn finding_view(slot: Slot, extras: &Rc<Extras>, item: &str, finding: &ReviewFin
                 .tooltip(zgx::compose::Tooltip::from(format!("Next {}  {key}", score.label()))),
         );
     }
-    let summary = crate::markdown::view(&finding.summary, &slot.id(&format!("finding-{}", short_id(finding.id))), crate::theme::TEXT_SM, 400);
+    let summary = crate::markdown::linked(&finding.summary, &slot.id(&format!("finding-{}", short_id(finding.id))), crate::theme::TEXT_SM, 400, with.open.clone());
     let mut content = column().w_full().gap(3.).child(if finding.dismissed() { summary.text_color(tok::TEXT_TERTIARY) } else { summary });
     content = content.children(finding.location().map(|place| {
-        text(place)
-            .selectable(true)
-            .w_full()
-            .text_wrap(true)
-            .font_family("Geist Mono")
-            .text_size(10.)
-            .text_color(tok::TEXT_TERTIARY)
+        // As code: a link where it names a line and something can open it.
+        crate::markdown::linked(&format!("`{place}`"), &slot.id(&format!("finding-{}-at", short_id(finding.id))), crate::theme::TEXT_XS, 400, with.open.clone())
     }));
     content = content.child(chips).children(finding.response.clone().map(aside));
     let named = |name: &str, value: &Option<String>| value.as_ref().map(|value| format!("{name}: {value}"));
@@ -1034,19 +1038,13 @@ fn form_view(slot: Slot, extras: &Rc<Extras>, item: &str, form: Form) -> View {
     }
     let words = if step { "What this step does" } else { "What must hold" };
     fields = fields.child(
-        text_area(words, extras.work.body.clone())
-            .id(slot.id("work-body-input"))
-            .w_full()
-            .h(76.)
-            .p(8.)
-            .border(1.)
-            .border_color(tok::ACCENT)
-            .rounded(5.)
-            .on_mount(move |node| {
+        crate::text_box::text_box(words, extras.work.body.clone(), 76., move |area| {
+            area.id(slot.id("work-body-input")).p(8.).border(1.).border_color(tok::ACCENT).rounded(5.).on_mount(move |node| {
                 if focus.work.fresh.replace(false) {
                     node.focus();
                 }
-            }),
+            })
+        }),
     );
     if !step {
         fields = fields.child(field_input("Section (optional)", extras.work.section.clone(), slot.id("work-section-input"), false));

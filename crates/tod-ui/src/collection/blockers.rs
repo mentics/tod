@@ -844,7 +844,7 @@ impl Blockers {
             },
             move |id, _| {
                 let id = id?;
-                Some(decision_cards(slot, &saved, &id, false))
+                Some(column().w_full().child(decision_cards(slot, &saved, &id, false)).child(super::open_work::outcome(slot, &saved, &id)))
             },
         );
 
@@ -993,7 +993,7 @@ impl Blockers {
                 any.then(|| {
                     let toggle = panel.opened.clone();
                     let (mark, label, body) = (panel.opened.clone(), count.clone(), panel.clone());
-                    let (named, body_id) = (count.clone(), id.clone());
+                    let (named, body_id, linking) = (count.clone(), id.clone(), panel.clone());
                     column()
                         .w_full()
                         .gap(4.)
@@ -1036,6 +1036,7 @@ impl Blockers {
                             },
                             move |shown, _| {
                                 let shown = shown?;
+                                let open = linking.asked().and_then(|asked| linking.saved.opener(&asked.item));
                                 let mut part = column().w_full().gap(4.);
                                 for (n, line) in shown.iter().enumerate() {
                                     part = part.child(
@@ -1046,7 +1047,7 @@ impl Blockers {
                                             .items_start()
                                             .child(text("•").text_size(crate::theme::TEXT_SM).text_color(tok::TEXT_TERTIARY))
                                             .child(
-                                                crate::markdown::view(line, &slot.id(&format!("{body_id}-{n}")), crate::theme::TEXT_SM, 400)
+                                                crate::markdown::linked(line, &slot.id(&format!("{body_id}-{n}")), crate::theme::TEXT_SM, 400, open.clone())
                                                     .grow()
                                                     .min_w(0.),
                                             ),
