@@ -10,7 +10,7 @@
 --   Back { on_click }             a ghost pill with an arrow before its words
 --   Form { title, body, … }       a step's words and what it asks, one column
 --
--- Setup's window is 680 by 500 (src/main.rs `ONBOARDING_SIZE`) with an inset
+-- Setup's window is 680 by 500 (src/lib.rs `ONBOARDING_SIZE`) with an inset
 -- title bar. The gallery's examples stage a Step in a drawing of that window
 -- (demos/example_kit.luau); the app puts it in the real one, in a Frame.
 

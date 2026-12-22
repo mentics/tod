@@ -233,7 +233,7 @@ ui.effect(function()
 	end
 end)
 -- The window closing (the app quitting, or the window closed): Zeron's
--- window sets `app.closing` (src/main.rs) before it writes what the scripts
+-- window sets `app.closing` (src/lib.rs) before it writes what the scripts
 -- saved, and a save still waiting its turn goes now. (A timer never fires
 -- once the window has closed, and the last keystrokes were lost with it.)
 local closing = ui.shared("app.closing", false)

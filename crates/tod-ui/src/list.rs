@@ -367,6 +367,6 @@ mod tests {
                 }
             }
         }
-        assert!(bare.is_empty(), "start a dialog from `dialog` (src/main.rs): {bare:?}");
+        assert!(bare.is_empty(), "start a dialog from `dialog` (src/lib.rs): {bare:?}");
     }
 }

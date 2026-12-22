@@ -94,7 +94,7 @@ local function read(state: State<any>?, tracked: boolean): any
 	return if tracked then state:get() else state:peek()
 end
 
--- Whether the window is on macOS, as the host says (src/main.rs
+-- Whether the window is on macOS, as the host says (src/lib.rs
 -- `platform`): its buttons the traffic lights at the bar's left. Asked once.
 local platform: string? = nil
 local function platform_now(): string
