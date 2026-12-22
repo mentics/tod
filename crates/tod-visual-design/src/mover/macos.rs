@@ -39,6 +39,10 @@ impl WindowMover for MacMover {
         (!title.is_empty()).then_some(WindowHandle { id: 0, title })
     }
 
+    fn check(&self) -> Result<(), MoverError> {
+        run("tell application \"System Events\" to get name of windows of (first process whose frontmost is true)").map(|_| ())
+    }
+
     fn move_to(&self, w: &WindowHandle, r: NativeRect) -> Result<(), MoverError> {
         let t = escape(&w.title);
         run(&format!(

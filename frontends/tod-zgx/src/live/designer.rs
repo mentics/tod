@@ -54,7 +54,7 @@ impl Default for Hub {
 }
 
 impl Hub {
-    fn send(&self, access: &Arc<StoreAccess>, command: Command) {
+    fn send(self: &Arc<Self>, access: &Arc<StoreAccess>, command: Command) {
         let mut worker = self.worker.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((tx, _)) = worker.as_ref() {
             if tx.send(Message::Ui(command)).is_err() {
@@ -65,6 +65,11 @@ impl Hub {
                     ..Default::default()
                 });
             }
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Err(error) = at_exit::watch(self) {
+            self.snapshot.send_modify(|shown| shown.error = error);
             return;
         }
         let (tx, rx) = channel();
@@ -87,6 +92,29 @@ impl Hub {
             eprintln!("tod-zgx: the visual designer had stopped unexpectedly");
         }
         launcher::shutdown_all();
+    }
+}
+
+/// macOS's Quit ends the process from inside the event loop (`exit`), so what
+/// follows `Application::run` never happens; the design browser is closed here.
+#[cfg(target_os = "macos")]
+mod at_exit {
+    use super::Hub;
+    use std::sync::{Arc, OnceLock};
+
+    static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
+
+    extern "C" fn quit() {
+        if let Some(hub) = HUB.get() {
+            hub.quit();
+        }
+    }
+
+    pub(super) fn watch(hub: &Arc<Hub>) -> Result<(), String> {
+        if HUB.set(hub.clone()).is_ok() && unsafe { libc::atexit(quit) } != 0 {
+            return Err("Could not start the visual designer: the system refused its cleanup at exit.".into());
+        }
+        Ok(())
     }
 }
 
@@ -325,7 +353,10 @@ impl Worker {
                 LauncherEvent::MoverUnsupported(why) => {
                     self.shown.window_note = format!("The window was opened but not docked: {why}");
                 }
-                LauncherEvent::ChromeMissing(why) | LauncherEvent::PermissionDenied(why) | LauncherEvent::Failed(why) => {
+                LauncherEvent::PermissionDenied(why) => {
+                    self.shown.window_note = format!("Could not move the design window: {why}.");
+                }
+                LauncherEvent::ChromeMissing(why) | LauncherEvent::Failed(why) => {
                     self.shown.window_note = why;
                 }
             }

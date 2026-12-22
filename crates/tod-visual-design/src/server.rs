@@ -80,7 +80,9 @@ pub struct Feedback {
 pub type FeedbackHandler = Arc<dyn Fn(&str, Feedback) + Send + Sync>;
 type Handler = Arc<Mutex<Option<FeedbackHandler>>>;
 const DEBOUNCE: Duration = Duration::from_millis(150);
-const KEEPALIVE: Duration = Duration::from_secs(15);
+/// A page that is gone is only noticed when a write to it fails, so this is
+/// also how soon a window closed by hand is seen as closed.
+const KEEPALIVE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {

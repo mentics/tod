@@ -302,6 +302,7 @@ impl Shared {
                     .items_center()
                     .child(
                         zgx::compose::prelude::text_input("What to design or change", self.words.clone())
+                            .placeholder("What to design or change")
                             .id(slot.id("design-words"))
                             .grow()
                             .min_w(0.)

@@ -308,7 +308,10 @@ impl Launcher {
         let native = to_native_units(rect, dock.scale_factor, Platform::current());
         // Handles are opaque and may be stale: find again before every move.
         let Some(handle) = self.mover.find(prefix) else {
-            self.emit(LauncherEvent::Failed("the design window was not found".into()));
+            match self.mover.check() {
+                Ok(()) => self.emit(LauncherEvent::Failed("the design window was not found".into())),
+                Err(e) => self.report_mover(e),
+            }
             return false;
         };
         self.move_and_focus(&handle, native)

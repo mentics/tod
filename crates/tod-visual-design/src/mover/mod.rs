@@ -43,6 +43,10 @@ impl std::error::Error for MoverError {}
 pub trait WindowMover: Send + Sync {
     /// Find our window by its unique title; None if not open.
     fn find(&self, title_prefix: &str) -> Option<WindowHandle>;
+    /// Why `find` cannot see any window at all, such as a permission not granted.
+    fn check(&self) -> Result<(), MoverError> {
+        Ok(())
+    }
     fn move_to(&self, window: &WindowHandle, rect: NativeRect) -> Result<(), MoverError>;
     fn focus(&self, window: &WindowHandle) -> Result<(), MoverError>;
     /// Hide the window without closing it (fast; the page keeps running).
