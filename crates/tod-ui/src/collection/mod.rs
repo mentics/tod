@@ -2,6 +2,7 @@ mod blockers;
 pub(crate) mod designer;
 pub(crate) mod improve;
 pub(crate) mod notices;
+pub(crate) mod generated;
 pub(crate) mod open_work;
 pub(crate) mod runner;
 pub(crate) mod shepherd;
@@ -213,6 +214,8 @@ struct SavedCollection {
     /// A task's suggestions, and what opens its shell, editor and code.
     suggestions: RefCell<Option<Rc<suggestions::Shared>>>,
     open_work: open_work::Hook,
+    /// A generated list: how it stands, and refreshing it.
+    generated: generated::Hook,
     /// Creates, renames, moves and deletes items (`outline_edit`).
     editor: RefCell<Option<Rc<outline_edit::Editor>>>,
     runtime: Runtime,
@@ -3732,6 +3735,7 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     }
     if !activity {
         body = body
+            .child(generated::section(slot, saved, &item.id))
             .child(inspect_more::tags_section(slot, saved, item.clone()))
             .child(inspect_more::tag_check_section(slot, saved, item.clone()));
     }
@@ -3963,6 +3967,7 @@ impl Panels {
             open_link: Default::default(),
             suggestions: Default::default(),
             open_work: Default::default(),
+            generated: Default::default(),
             editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
@@ -4142,6 +4147,21 @@ impl Panels {
     /// How a task's shell, editor, code and agent session are opened, and where that is told.
     pub(crate) fn set_open_work(&self, opens: open_work::Opens, toast: Rc<dyn Fn(String)>) {
         *self.saved.open_work.borrow_mut() = Some(open_work::Shared::new(&self.saved, opens, toast));
+    }
+
+    /// How the inspector shows a generated list and has it refreshed.
+    pub(crate) fn set_generated(&self, ops: generated::Ops) {
+        *self.saved.generated.borrow_mut() = Some(generated::Shared::new(&self.saved, ops));
+    }
+
+    /// Refresh the generated list the current item is, or is in. `told` hears
+    /// what was started, or why nothing was.
+    pub(crate) fn refresh_list(&self, told: impl FnOnce(Result<String, String>) + 'static) {
+        let node = self.current_item().and_then(|item| item.id.parse::<uuid::Uuid>().ok());
+        match (node, self.saved.generated.borrow().clone()) {
+            (Some(node), Some(shared)) => shared.refresh(&self.saved, node, told),
+            _ => told(Err("Select a generated list, or an item in one, to refresh it.".into())),
+        }
     }
 
     /// What opens the code named in the text about `item`.
@@ -5196,6 +5216,32 @@ impl Panels {
                 Open::Code { node: Some(node), target: "src/example.rs:10".into() },
             ]
         );
+    }
+
+    /// Smoke check for a generated list (`smoke_support::generated`, on the item
+    /// the inspector in `slot` shows): its last failure, Refresh, and that it
+    /// cannot be pressed again while the refresh runs.
+    pub fn smoke_generated(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
+        let slot = Slot(slot);
+        let log = crate::smoke_support::doubles().generated_log;
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("generated-error")).is_some(), "why its last refresh failed is shown");
+        let press = |ui: &mut zgx::widgets::Ui| {
+            let node = view.find(&slot.id("generated-refresh")).expect("the list has a Refresh button");
+            let bounds = ui.scene.borrow().visible_bounds(node).expect("Refresh is on screen");
+            let (x, y, button) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2., PointerButton::Primary);
+            ui.dispatch(InputEvent::PointerDown { x, y, button });
+            ui.dispatch(InputEvent::PointerUp { x, y, button });
+            ui.prepare_frame();
+        };
+        press(ui);
+        assert_eq!(log.borrow().len(), 1, "Refresh starts one");
+        // The daemon's change event, once the refresh has started.
+        self.saved.extras.refreshed.update(|n| *n += 1);
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("generated-error")).is_none(), "the failure goes when a refresh starts");
+        press(ui);
+        assert_eq!(log.borrow().len(), 1, "it cannot be started twice");
     }
 
     /// Smoke check for the inspector's tags and relationships in `slot`, which
