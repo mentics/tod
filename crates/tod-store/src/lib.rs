@@ -131,7 +131,7 @@ pub use agent_traffic::SharedAgentTrafficLog;
 pub use credentials::{
     CredentialBackend, CredentialError, CredentialKind, CredentialStore, resolve_linear_api_key,
 };
-pub use install::{InstallConfig, load_data_root, load_install_config, save_data_root};
+pub use install::{InstallConfig, load_install_config, save_data_root};
 pub use linear::{LinearError, LinearIssue, fetch_issue};
 pub use log_level::LogLevel;
 pub use path_util::{canonicalize_if_possible, path_for_storage, path_is_under};

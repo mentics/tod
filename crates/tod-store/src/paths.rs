@@ -24,9 +24,14 @@ pub fn resolve_data_root(cli: Option<&Path>) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Resolve startup data root: CLI, env, then `install.toml` bootstrap.
-pub fn resolve_startup_data_root(cli: Option<&Path>) -> Option<PathBuf> {
-    resolve_data_root(cli).or_else(crate::install::load_data_root)
+/// Resolve startup data root: CLI, env, then `install.toml` bootstrap. `None`
+/// means none is configured. An `install.toml` that cannot be read is an error:
+/// it names a root nobody can see, and must not pass for a first run.
+pub fn resolve_startup_data_root(cli: Option<&Path>) -> Result<Option<PathBuf>> {
+    if let Some(root) = resolve_data_root(cli) {
+        return Ok(Some(root));
+    }
+    Ok(crate::install::load_install_config()?.map(|config| config.data_root))
 }
 
 /// Pin all durable tod paths under `root`. Call once at process start before `TodPaths::discover()`.

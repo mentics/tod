@@ -490,6 +490,14 @@ button.zw-navto:hover { background: var(--selected); }
 .zw-conflict .z-menu-inline .it { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: var(--radius-md); cursor: pointer; }
 .zw-conflict .z-menu-inline .it:hover, .zw-conflict .z-menu-inline .it.cur { background: var(--selected); }
 .zw-conflict .z-menu-inline .sp { flex: 1; }
+/* the first run: a window of its own, before the app's */
+.zw-first-bg { position: absolute; inset: 0; background: var(--window); z-index: 50; }
+.zw-first { width: 600px; min-height: 330px; display: flex; flex-direction: column; gap: 12px; padding: 24px; }
+.zw-first .t { font-size: 18px; }
+.zw-first .row { display: flex; gap: 8px; align-items: center; }
+.zw-first .row.end { margin-top: auto; justify-content: flex-end; }
+.zw-first .z-field { flex: 1; min-width: 0; }
+.zw-first .said { color: var(--danger); user-select: text; }
 /* editing a graph in place */
 .z-gnode.m-problem rect { stroke: var(--warning); stroke-width: 1.6; }
 .z-gnode.m-problem.sel rect { stroke: var(--focus-edge); }

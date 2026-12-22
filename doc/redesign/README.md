@@ -17,6 +17,7 @@ Working requirements for the redesign. The workspace should let a user define th
 | [Supervising many tasks](supervision.md) | The Shepherd and Resolve blockers panels, and when a draft is ready for the user |
 | [Self-improvement](self-improvement.md) | Lessons, analysis, process changes, metrics, and alerts |
 | [Undo, saving, and activity](undo-and-activity.md) | Undo and redo of every action, automatic saving, the activity list, and never blocking the UI |
+| [First run](first-run.md) | Choosing the folder tod keeps its data in, when none is configured |
 | [Settings](settings.md) | Every setting, how they are grouped, and the control each one uses |
 | [Status bar](status-bar.md) | The counts, notices and incidents along the bottom of the window, and where a count opens |
 | [Visual language](visual-language.md) | Colour, status, type and spacing rules, and shared interaction patterns, as set in the design mockup |

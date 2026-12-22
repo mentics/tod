@@ -11,8 +11,10 @@ cargo build -p tod -p tod-cli && cargo run -p tod
 `tod-agentd` and `tod-cli` of the same source beside it, and says so when they are not.
 
 It opens a tod data root, the one the app and `tod-cli` use. The root is
-`--data-root <dir>`, else `TOD_DATA_ROOT`, else the one `install.toml` names (read,
-never written). With none of those it stops and says so. **That default is the real
+`--data-root <dir>`, else `TOD_DATA_ROOT`, else the one `install.toml` names.
+With none of those a small window asks for a folder, saves the choice in `install.toml` and
+opens the app on it (`src/first_run.rs`, [First run](../../doc/redesign/first-run.md)): set
+`TOD_CONFIG_DIR` to a scratch directory before trying that. **That default is the real
 data**: the app reads the outlines and nodes there as collection items, and starts
 `tod-agentd` for the root if it is not running, as `tod` does, replacing one of an older build. A root that does not exist is created. For experiments, point
 `--data-root` at a copy (`sqlite3 'file:<root>/tod.db?mode=ro' ".backup <copy>/tod.db"`).
@@ -51,7 +53,7 @@ Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.
 **Option/Alt+↑/↓** jumps between sections. **Shift+Enter** opens actions.
 **Escape** returns to the previous palette page or workspace focus.
 
-Without a data root the app stops and says so (only `--smoke-test` runs without one, on a scratch root it seeds and removes). Command frequency is kept in the data root's `tod.db` (`tod_store::machine_settings`, table `command_uses`, machine-local like the command shortcuts), read when the app starts and added to off the UI thread as commands run (each window adds only what it counted). A `--state <file>` from an older build is taken in once on first open (marked in `machine_settings_imported`) and then never read; a window with no data root, and `--read-only`, keep their counts for the session only or in that file.
+Without a data root the app asks for one; `--read-only` stops and says so instead, and `--smoke-test` runs on a scratch root it seeds and removes. That smoke test also runs the first-run window (`--smoke-first-run quit|<seeded root>`, refused unless `TOD_CONFIG_DIR` is set), with a scratch configuration directory. Command frequency is kept in the data root's `tod.db` (`tod_store::machine_settings`, table `command_uses`, machine-local like the command shortcuts), read when the app starts and added to off the UI thread as commands run (each window adds only what it counted). A `--state <file>` from an older build is taken in once on first open (marked in `machine_settings_imported`) and then never read; a window with no data root, and `--read-only`, keep their counts for the session only or in that file.
 
 ## Shell: slots and views
 
