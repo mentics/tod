@@ -41,7 +41,7 @@ A2 alone makes the old `StartHere` fail for sandbox nodes); A9 last.
 
 ### A1. The menu as a pure function
 
-- New `crates/tod-ui/src/unified/panels/runner_menu.rs`: `RunnerInputs`,
+- New `crates/deprecated/tod-ui/src/unified/panels/runner_menu.rs`: `RunnerInputs`,
   `RunState`, `EndedHow`, `Place` (design, "The runner's state"); the new
   `RunnerAction` (`Start, Resume, ResumeFreshBudget, RunFresh, Pause, StopNow,
   CheckNow, MigrateTo, ResetEnvironment, UpdateWorkspace, DeleteSandbox,
@@ -136,10 +136,10 @@ A2 alone makes the old `StartHere` fail for sandbox nodes); A9 last.
 - `crates/tod-store/src/fleet/store.rs`: `location_blocker` also names an
   activity lease of kind `run` or a live `cloud_activity` heartbeat, so no
   removal deletes a sandbox under a running runner.
-- `crates/tod-ui/src/ui/files_impact.rs`: `confirm_migrate(window, cx, fleet,
+- `crates/deprecated/tod-ui/src/ui/files_impact.rs`: `confirm_migrate(window, cx, fleet,
   paths, node, place, on_done)`: `keep_node_state` off the UI thread, then the
   impact dialog, then `migrate`, then `on_done`.
-- `crates/tod-ui/src/views/task_edit/mod.rs`: `choose_location` and
+- `crates/deprecated/tod-ui/src/views/task_edit/mod.rs`: `choose_location` and
   `write_location` go through `confirm_migrate`; for a node with children the
   refusal shows as the editor's toast. (Picking a location on a parent that
   has no Files location yet, to set what its children inherit, is a different
@@ -191,7 +191,7 @@ A2 alone makes the old `StartHere` fail for sandbox nodes); A9 last.
 
 ### A8. Wire the panel
 
-- `crates/tod-ui/src/unified/panels/task.rs`: the old `RunnerAction`,
+- `crates/deprecated/tod-ui/src/unified/panels/task.rs`: the old `RunnerAction`,
   `offers_check_now`, `runner_actions_for_place` and the `cloud_stop_answered`
   case go. `load_runner` returns what `RunnerInputs` needs (`runner_place::of`,
   whether a sandbox exists, a checkout, the list of `files_places`), off the UI
@@ -544,7 +544,7 @@ system as built:
   golden, adoption, automatic delete), the task-panel runner sentence, and the
   Agent chat context section, which described a conversation view, a
   lifecycle panel and Implement/Verify/Review/Advance buttons that no longer
-  exist (`crates/tod-ui/src/conversation/` is gone; Ctrl+J toggles the chat
+  exist (`crates/deprecated/tod-ui/src/conversation/` is gone; Ctrl+J toggles the chat
   drawer; gates are checked by the autopilot's `gate` step and Check now).
 - Comments in code that said otherwise: `make_sandbox`, `golden.rs` (a fork
   does install tod's files, without packages), `runner_menu.rs`,

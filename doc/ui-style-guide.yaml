@@ -504,7 +504,7 @@ styles:
   title-bar-shepherd-driving:
     # The window's title bar while the UI shepherd agent drives the app
     # through the dev control socket (driven mode,
-    # crates/tod-ui/src/agent_socket/mode.rs): a color nothing else uses,
+    # crates/deprecated/tod-ui/src/agent_socket/mode.rs): a color nothing else uses,
     # with the words "Shepherd driving" in it, so the person at the keyboard
     # knows the app is not theirs right now. The title bar is plain otherwise.
     color: shepherd-driving-text
