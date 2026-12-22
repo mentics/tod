@@ -5462,6 +5462,7 @@ dependencies = [
  "tod-store",
  "tod-visual-design",
  "tokio",
+ "tracing",
  "uuid",
  "zgx",
  "zgx-desktop",

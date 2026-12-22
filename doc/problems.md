@@ -5,6 +5,10 @@ Every executable tod builds reports its failures to the app's **log panel**
 (repeats of the same source and message within 60s collapse to one toast with a
 count). A WARN goes to the log only, highlighted.
 
+The app reads the same files itself (`tod_core::logging::reader`): `log/tod.log`,
+`daemon/agentd.log` and `problems/`, shown in its Log panel
+([status bar](redesign/status-bar.md), REQ-LOG-01).
+
 ## Local executables
 
 `crates/tod-problems` (a leaf crate, `serde_json` only) appends one JSON line

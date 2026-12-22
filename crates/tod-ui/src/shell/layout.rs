@@ -56,6 +56,8 @@ pub enum Panel {
     Shepherd,
     /// What waits on the user, one brief at a time.
     Blockers,
+    /// What tod and its daemon logged (`doc/redesign/status-bar.md`, REQ-LOG-01).
+    Log,
     /// The F1 keys dialog kept as a slot: it lists the keys of the panel that
     /// had focus last (`Shift+F1`).
     Keys,
@@ -104,6 +106,14 @@ impl Panel {
                 ("1  2", "A draft: mark ready, send back"),
                 ("R  P", "A draft: reviewer, priority"),
             ],
+            Panel::Log => &[
+                ("↑ ↓", "Move"),
+                ("⇧↑ ⇧↓", "Mark a range"),
+                ("Page Up/Down", "Page"),
+                ("⌘C", "Copy what is marked"),
+                ("/", "Search"),
+                ("L  S", "Next level, next source"),
+            ],
             Panel::Lifecycle | Panel::Workflows | Panel::Activity => &[("↑ ↓", "Move")],
             Panel::Keys => &[],
         }
@@ -119,6 +129,7 @@ impl Panel {
             Panel::Activity => "Activity",
             Panel::Shepherd => "Shepherd",
             Panel::Blockers => "Resolve blockers",
+            Panel::Log => "Log",
             Panel::Keys => "Keys",
         }
     }
@@ -134,6 +145,7 @@ impl Panel {
             Panel::Activity => "clock-circle",
             Panel::Shepherd => "users-group-rounded",
             Panel::Blockers => "inbox",
+            Panel::Log => "document",
             Panel::Keys => "keyboard",
         }
     }
