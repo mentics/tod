@@ -22,7 +22,7 @@ Each is a session of its own, in its own worktree, merged to main when done. `to
 Not assigned yet:
 
 - **Install the macOS bundle.** `scripts/macos-app.sh` builds `tod.app`; `install.sh` installs a bare program, which cannot take `tod://` links.
-- Then, as ordinary work: incidents, transcripts, PR controls beyond ready drafts, pasted images, "This is confusing", Report a problem.
+- Then, as ordinary work: transcripts, PR controls beyond ready drafts, pasted images, "This is confusing".
 
 Rules for all of them:
 

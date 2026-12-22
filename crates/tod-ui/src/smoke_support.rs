@@ -804,6 +804,59 @@ pub fn notices() -> crate::collection::notices::Ops {
     }
 }
 
+/// Incidents with no data root: one that parks two tasks, and a notice whose
+/// Dismiss is refused.
+pub fn incidents() -> crate::collection::incidents::Ops {
+    use std::cell::RefCell;
+    use tod_core::incident::board::{Open, Task};
+    let task = |node: &str, title: &str, trying: bool| Task {
+        node: id(node).parse().expect("a seeded id is a UUID"),
+        title: title.into(),
+        operation: "Implement".into(),
+        trying,
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    let open = |n: u128, summary: &str| Open {
+        id: Uuid::from_u128(n),
+        summary: summary.into(),
+        notice: false,
+        first_seen: now - 600_000,
+        last_seen: now - 60_000,
+        failed_tries: 0,
+        next_try_at: None,
+        investigating: false,
+        asked_on: None,
+        parked: Vec::new(),
+        error: String::new(),
+    };
+    let board = Rc::new(RefCell::new(vec![
+        Open {
+            failed_tries: 2,
+            next_try_at: Some(now + 240_000),
+            parked: vec![task(GRANDCHILD, "Grandchild", true), task(CHILD_A, "Child A", false)],
+            error: "HTTP 503 from Linear".into(),
+            ..open(1, "Linear is down")
+        },
+        Open { notice: true, ..open(2, "A review bot is silent") },
+    ]));
+    let read = board.clone();
+    crate::collection::incidents::Ops {
+        load: Rc::new(move || {
+            let board = read.borrow().clone();
+            Box::pin(async move { Ok(board) })
+        }),
+        dismiss: Rc::new(move |id| {
+            let result = if id == Uuid::from_u128(1) {
+                board.borrow_mut().retain(|open| open.id != id);
+                Ok(())
+            } else {
+                Err("It is already over.".to_string())
+            };
+            Box::pin(async move { result })
+        }),
+    }
+}
+
 /// The store's rules (`tod_store::shepherd::apply`), for the in-memory board.
 fn apply(board: &mut Board, act: &Act) -> Result<(), String> {
     use crate::collection::shepherd::{LEFT, UP_NEXT};
