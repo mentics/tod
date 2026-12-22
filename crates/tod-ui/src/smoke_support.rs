@@ -1337,6 +1337,7 @@ pub(crate) fn conversation(turns: usize) -> tod_core::chat::Page {
             used: None,
             turns,
             queue: Vec::new(),
+            changes: Vec::new(),
             live: None,
             error: None,
         }),

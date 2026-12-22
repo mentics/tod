@@ -12,6 +12,8 @@ The conversation panel takes ordinary conversation with an agent, about a target
 
 **What it runs on** — The agent (Claude, Codex, Cursor or Antigravity), its model and its effort are picked above the transcript. They start at the item's default, and a pick overrides it for that conversation until **Use the default**. No agent process starts before a message is sent, and only the picked one starts. Cursor has no effort to pick: its models carry their own.
 
+**Reversing its changes** — Under the header, a conversation says how many items it changed. Open, the list has one entry an item, however often the agent changed it, with its text before and now, and **Reverse** or, once reversed, **Apply again**; **Reverse all** takes every change still in effect. The word is "reverse", never "undo": it is built from the conversation's own record, not from what the user did last. Before anything the user would not expect is lost, the panel names it and waits: edits made to the item since, changes of the conversation that depend on it, and items others made inside a task it added. What was confirmed is what is done; if something changes meanwhile, it asks again. A task with a worktree or sandbox of its own is not deleted this way. A lifecycle session's changes can be read, not reversed. The rules are `tod_core::chat::changes`.
+
 **Marks** — Each conversation, and each item with one, shows whether it is working, needs permission or has an unread reply ([visual language](visual-language.md)). A reply counts as seen once its panel is on screen in the front window.
 
 See [Define and assign lifecycles](lifecycles.md#req-lifecycle-01--define-and-assign-lifecycles) for workflow authoring and execution.

@@ -2385,15 +2385,20 @@ button.zw-navto:hover { background: var(--selected); }
         var d = m.decisionOf ? byId(m.decisionOf) : null;
         return '<div class="zc-agent"><div class="zc-who">' + icon('spark') + ' ' + esc(MODELS[S.model]) + '</div>' + (m.text ? '<div>' + esc(m.text) + '</div>' : '<div class="z-sec">Done, no notes</div>') +
           (d && d.decision ? DecisionCard({ decision: d.decision, item: d.id, keys: F && !d.decision.answer }) : '') +
-          (m.changes || []).map(function (c, ci) { return '<div class="zc-change' + (c.kind === 'suggested' ? ' suggested' : '') + '">' + icon(c.kind === 'suggested' ? 'tag' : 'pen', 'z-ter') + '<span style="flex:1">' + esc(c.text) + '</span>' + (c.kind === 'suggested' ? (c.done ? Badge({ label: c.done, tone: c.done === 'Accepted' ? 'success' : '' }) : Button({ label: 'Accept', size: 'sm', act: 'acceptsug', arg: log.indexOf(m) + '|' + ci }) + Button({ label: 'Dismiss', variant: 'ghost', size: 'sm', act: 'dismisssug', arg: log.indexOf(m) + '|' + ci })) : '<span class="z-ter z-sm">Recorded</span> <span class="z-link z-sm" data-act="toast" data-arg="Reversed">Reverse</span>') + '</div>'; }).join('') + '</div>';
+          (m.changes || []).map(function (c, ci) { return '<div class="zc-change' + (c.kind === 'suggested' ? ' suggested' : '') + '">' + icon(c.kind === 'suggested' ? 'tag' : 'pen', 'z-ter') + '<span style="flex:1">' + esc(c.text) + '</span>' + (c.kind === 'suggested' ? (c.done ? Badge({ label: c.done, tone: c.done === 'Accepted' ? 'success' : '' }) : Button({ label: 'Accept', size: 'sm', act: 'acceptsug', arg: log.indexOf(m) + '|' + ci }) + Button({ label: 'Dismiss', variant: 'ghost', size: 'sm', act: 'dismisssug', arg: log.indexOf(m) + '|' + ci })) : '<span class="z-ter z-sm">Recorded</span>') + '</div>'; }).join('') + '</div>';
       }).join('') || '<div class="z-sec" style="text-align:center;padding:24px 8px"><div style="font-size:28px;font-weight:600;line-height:32px;color:var(--text-primary);margin-bottom:6px">Ask about ' + esc(t ? titleOf(t) : 'this') + '</div>The agent gets this item\'s context. It can answer, decide with you, or change things; every change is reversible.</div>';
       var draft = S.draft[S.chatTarget] || '';
+      /* what this conversation changed in the outline, reversed one by one or all at once */
+      var made = [].concat.apply([], log.map(function (m) { return (m.changes || []).filter(function (c) { return c.kind === 'recorded'; }); }));
+      var gone = made.filter(function (c) { return c.reversed; }).length, left = made.length - gone;
+      var changes = made.length ? '<div class="zc-target"><span class="z-link" style="flex:1" data-act="changes">' + made.length + (made.length === 1 ? ' change' : ' changes') + (gone ? ', ' + gone + ' reversed' : '') + '</span>' + (left > 1 ? '<span class="z-link z-sm" data-act="reverse" data-arg="all">Reverse all</span>' : '') + '</div>' +
+        (S.changesOpen ? '<div class="zc-sessions">' + made.map(function (c, i) { return '<div class="zc-change"><span style="flex:1' + (c.reversed ? ';color:var(--text-tertiary)' : '') + '">' + esc(c.text) + '</span><span class="z-link z-sm" data-act="reverse" data-arg="' + i + '">' + (c.reversed ? 'Apply again' : 'Reverse') + '</span></div>'; }).join('') + '</div>' : '') : '';
       return slotOpen(s) + '<div class="zw-slot-head">' + slotTitle('conversation', convTitle(log)) + '<span class="sp"></span>' + pinBtn(s) +
         Button({ icon: 'history', variant: 'ghost', size: 'sm icon', act: 'sessions', title: 'Sessions' }) + Button({ icon: 'chatNew', variant: 'ghost', size: 'sm icon', act: 'newchat', title: 'New conversation' }) + '</div>' + sessions +
         '<div class="zc-target">' + (t ? icon(TYPE_ICON[t.type], 'z-ter') + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">About <span class="z-link" data-act="inspect" data-arg="' + t.id + '">' + esc(titleOf(t)) + '</span></span>' : '<span style="flex:1"></span>') +
         '</div>' +
         /* what the next message runs on; picking starts nothing */
-        '<div class="zc-target">' + Button({ label: 'Claude', size: 'sm', act: 'toast', arg: 'Claude, Codex, Cursor or Antigravity', title: 'Agent' }) + Button({ label: MODELS[S.model], size: 'sm', act: 'model', title: 'Model' }) + Button({ label: 'high', size: 'sm', act: 'toast', arg: 'Effort', title: 'Effort' }) + '<span class="z-ter z-sm">Default</span></div>' +
+        '<div class="zc-target">' + Button({ label: 'Claude', size: 'sm', act: 'toast', arg: 'Claude, Codex, Cursor or Antigravity', title: 'Agent' }) + Button({ label: MODELS[S.model], size: 'sm', act: 'model', title: 'Model' }) + Button({ label: 'high', size: 'sm', act: 'toast', arg: 'Effort', title: 'Effort' }) + '<span class="z-ter z-sm">Default</span></div>' + changes +
         '<div class="zc-log" data-sk="' + esc(S.chatTarget) + '">' + msgs + '</div>' +
         '<div class="zc-composer' + (F ? ' focused' : '') + '"><textarea id="zw-chat-in" placeholder="Ask, or tell the agent what to change">' + esc(draft) + '</textarea><div class="zc-tools">' +
         Button({ icon: 'clip', variant: 'ghost', size: 'sm icon', act: 'toast', arg: 'Attach files or @mention items' }) +
@@ -3252,6 +3257,8 @@ button.zw-navto:hover { background: var(--selected); }
         case 'takeup': S.suggested = S.suggested || {}; S.suggested[arg.split(':')[1]] = arg.split(':')[0]; break;
         case 'chatabout': chatAbout(arg); break;
         case 'sessions': S.sessionsOpen = !S.sessionsOpen; break;
+        case 'changes': S.changesOpen = !S.changesOpen; break;
+        case 'reverse': (S.chats[S.chatTarget] || []).reduce(function (all, m) { return all.concat((m.changes || []).filter(function (c) { return c.kind === 'recorded'; })); }, []).forEach(function (c, i) { if (arg === 'all') c.reversed = true; else if (String(i) === arg) c.reversed = !c.reversed; }); break;
         case 'newchat': S.chats[S.chatTarget] = []; toast('New chat · appears in Sessions after its first message'); break;
         case 'model': S.model = (S.model + 1) % MODELS.length; break;
         case 'send': send(); return;
