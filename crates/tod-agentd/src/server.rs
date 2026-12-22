@@ -1,7 +1,7 @@
 //! The daemon process: take the lock, open the store, publish [`Info`], serve
 //! requests until `quit`, then drain and remove the info file.
 
-use tod_agentd_client::{BUILD_STAMP, BUILT_AT, Command, Event, Info, PROTOCOL, Paths, Request, Response};
+use tod_agentd_client::{Command, Event, Info, PROTOCOL, Paths, Request, Response};
 use anyhow::{Context, Result};
 use fs2::FileExt;
 use std::collections::VecDeque;
@@ -22,11 +22,12 @@ use uuid::Uuid;
 /// Which build the daemon says it is. The environment overrides exist so a
 /// test can run two "builds" from one binary.
 fn identity() -> (String, u64) {
-    let stamp = std::env::var("TOD_AGENTD_TEST_STAMP").unwrap_or_else(|_| BUILD_STAMP.to_string());
+    let build = tod_core::build_info::get();
+    let stamp = std::env::var("TOD_AGENTD_TEST_STAMP").unwrap_or_else(|_| build.agentd_stamp.clone());
     let built_at = std::env::var("TOD_AGENTD_TEST_BUILT_AT")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(BUILT_AT);
+        .unwrap_or(build.built_at);
     (stamp, built_at)
 }
 
@@ -95,7 +96,7 @@ pub fn run(data_root: &Path) -> Result<bool> {
 
     // Before anything can start an agent. Only the holder of the daemon lock
     // gets here, so nobody else replaces the copy.
-    match pinned_cli::pin(&tod_store::fleet::cli_relay::installed_tod_cli(), &paths.cli(), BUILD_STAMP) {
+    match pinned_cli::pin(&tod_store::fleet::cli_relay::installed_tod_cli(), &paths.cli(), &tod_core::build_info::get().agentd_stamp) {
         Ok(true) => tod_store::fleet::cli_relay::pin_tod_cli(paths.cli()),
         Ok(false) => {}
         // Agents run the installed one, which refuses with what to rebuild

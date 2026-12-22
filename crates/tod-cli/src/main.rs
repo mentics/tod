@@ -154,6 +154,7 @@ const NOUNS: &[(&str, &str)] = &[
 ];
 
 fn main() -> ExitCode {
+    tod_build_stamp::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(output) => {
@@ -364,9 +365,9 @@ fn run_with(args: &[String], env: operator::Env) -> anyhow::Result<String> {
     }
     match rest[0].as_str() {
         "help" => return Ok(help::run(&rest[1..], &top, operator)),
-        "--build-stamp" => return Ok(tod_core::CLI_BUILD_STAMP.to_string()),
+        "--build-stamp" => return Ok(tod_core::build_info::get().cli_stamp.clone()),
         // The build the daemon compares this program with (`direct_store::through_daemon`).
-        "--daemon-stamp" => return Ok(tod_agentd_client::BUILD_STAMP.to_string()),
+        "--daemon-stamp" => return Ok(tod_core::build_info::get().agentd_stamp.clone()),
         _ => {}
     }
 

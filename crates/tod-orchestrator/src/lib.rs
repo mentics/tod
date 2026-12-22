@@ -223,7 +223,7 @@ impl Server {
 
     /// This orchestrator's version contract (`GET /health`).
     pub fn contract(&self) -> tod_store::sync::contract::Contract {
-        tod_store::sync::contract::Contract::current(tod_core::CLI_BUILD_STAMP)
+        tod_store::sync::contract::Contract::current(&tod_core::build_info::get().cli_stamp)
     }
 
     /// `POST /tick`: the orchestrator's own wake schedule firing

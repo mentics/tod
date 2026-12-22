@@ -54,14 +54,14 @@ app starts it, owns nothing itself, and hosts no runs: see `doc/agentd.md`; a
 stale `tod-agentd` is refused with the command to rebuild it). `cargo run -p tod` rebuilds only `tod`, never the `tod-cli` beside it. After
 changing anything `tod-cli` is built from, run `cargo build -p tod-cli` too: a
 conversation refuses to send a turn when the two were built from different
-source (`tod_core::CLI_BUILD_STAMP`), rather than let the agent work from
+source (`tod_build_info::BuildInfo::cli_stamp`), rather than let the agent work from
 stale commands.
 
 CI runs `cargo check --workspace --all-targets` on Ubuntu, Windows, and macOS. Code behind `#[cfg(target_os = "...")]` is only type-checked on the matching OS — a change can pass locally and still fail on another platform until CI or a same-OS build runs it.
 
 ### Running builds/tests without getting stuck
 
-- `tod-core`'s `build.rs` stamps the build with the git commit and a hash of the `tod-cli` sources. Anything it makes cargo treat as changed recompiles `tod-core` and every crate above it (~15s even when nothing changed). It must only `rerun-if-changed` paths that exist (use `git rev-parse --git-path`; in a worktree the branch ref is in the common dir) and, in dev builds, must not track git HEAD.
+- The build's identity (source hashes of `tod-cli` and `tod-agentd`, git commit) changes with nearly every edit, so only executables compile it in: `tod-build-stamp`'s `build.rs` computes it, each `main` calls `tod_build_stamp::install()` first, and libraries read `tod_build_info::get()`. Never make a library depend on `tod-build-stamp`: it and every crate above it would recompile on each `tod-cli` edit. Its `build.rs` must only `rerun-if-changed` paths that exist (use `git rev-parse --git-path`; in a worktree the branch ref is in the common dir) and, in dev builds, must not track git HEAD.
 
 - Always run `cargo check` / `cargo test` / `cargo build` with an explicit ~120s timeout, even when you expect them to be fast. Tests can hang intermittently (a spawned process, a port, a wait on stdin); a timeout is cheap insurance and should be the default, not a special case. If 120s proves too short for a particular command, raise it for that command rather than dropping the policy.
 - Scope test runs to what the change actually touches (`cargo nextest run -p tod-store ...`) rather than defaulting to the whole workspace, which pulls in the full UI build. Use `--workspace` when the change is broad or you need the CI-equivalent check.
@@ -92,6 +92,7 @@ reverse.**
 - `crates/tod-cli` — the `tod-cli` binary that agents shell out to. Depends on `tod-core` + `tod-store` only (no UI, no agent transport) so it starts fast.
 - `crates/tod-core` — policy and orchestration shared by the UI and the CLI: conversation and interview flow, process/phase rules, bundled process- and media-doc resolution, path/settings resolution, the task model, and agent context assembly. Decides *when* and *what* to persist.
 - `crates/tod-agent` — agent transport: the provider interface and its implementations across platforms (Cursor, Claude, mock) and environments. **A leaf crate with no `tod-*` dependencies by design** — it knows how to hold conversations and sessions, and nothing about paths, settings, process docs, or persistence. It is told what to say and reports back.
+- `crates/tod-build-info` (leaf) and `crates/tod-build-stamp` (executables only) — which build a program is: see the build rule above.
 - `crates/tod-visual-design` — the browser half of visual design: the local server and bridge script, the browser launcher and window movers, page feedback and screenshots. **A leaf crate** (no `tod-*` dependencies, no UI toolkit); the conversation half is `tod_core::visual_design::session` and the `visual_design` protocol.
 - `crates/tod-store` — durable persistence. SQLite-backed (`rusqlite`) storage for **fleet** (agents/tasks/worktrees) and **outline** (task tree) data, plus credentials (OS keyring + `chacha20poly1305` encryption), settings, paths, and Linear API integration. Depends on `tod-agent` for the agent types it persists (`AgentPlatform`, `AgentLaunchOptions`).
 - Cloud sandboxes (Blaxel; [doc/cloud-sandboxes/setup.md](doc/cloud-sandboxes/setup.md), design in `blaxel-remote.md`): `crates/tod-sandbox` (leaf lib: Blaxel API, relay client, provisioning, `sandboxes.toml`; each writer saves only the keys it changed, under a lock, so a creation that takes minutes never puts back another writer's golden: `Config::save_changes`), `crates/tod-sandbox-cli` (the `tod-sandbox` binary), `crates/tod-zed-shim` (the `ssh`/`scp`/`sftp` Zed runs, routing `<name>.tod` hosts to sandboxes), `crates/tod-relay` (the Linux server inside each sandbox, cross-built for `x86_64-unknown-linux-musl`; protocol in `relay-protocol.md`), and `assets/sandbox/bootstrap.sh` (installs dependencies on any image).

@@ -23,25 +23,9 @@ use tod_store::fleet::writer::FleetMutation;
 use tod_store::interview::InterviewCommand;
 use uuid::Uuid;
 
-/// A hash of the source this build is made from.
-pub const BUILD_STAMP: &str = env!("TOD_AGENTD_BUILD_STAMP");
-/// When the source of this build last changed (seconds since the epoch):
-/// of two different builds, the larger is newer.
-pub const BUILT_AT: u64 = parse_u64(env!("TOD_AGENTD_BUILT_AT"));
 /// The wire protocol's version. A change that an older client or daemon could
 /// misread bumps it.
 pub const PROTOCOL: u32 = 3;
-
-const fn parse_u64(s: &str) -> u64 {
-    let bytes = s.as_bytes();
-    let mut n = 0u64;
-    let mut i = 0;
-    while i < bytes.len() {
-        n = n * 10 + (bytes[i] - b'0') as u64;
-        i += 1;
-    }
-    n
-}
 
 /// Where the daemon's files are.
 #[derive(Debug, Clone)]

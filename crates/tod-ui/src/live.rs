@@ -389,7 +389,7 @@ impl Backend {
             let paths = tod_agentd_client::Paths::new(&root);
             let executable = daemon_executable()?;
             if tod_agentd_client::client::connect(&paths)
-                .is_none_or(|connection| connection.info.stamp != tod_agentd_client::BUILD_STAMP)
+                .is_none_or(|connection| connection.info.stamp != tod_core::build_info::get().agentd_stamp)
             {
                 tod_agentd_client::client::ensure_running(&root, &executable).map_err(|error| {
                     format!("Could not start the TOD daemon for {}: {error:#}", root.display())

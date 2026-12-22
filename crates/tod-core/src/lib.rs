@@ -4,30 +4,7 @@
 //! process-doc resolution, path/settings resolution, and the task model.
 //! Persistence lives in `tod-store`; agent transport lives in `tod-agent`.
 
-/// A hash of the source `tod-cli` is compiled from (see `build.rs`). The app
-/// and a `tod-cli` built from the same source report the same stamp.
-pub const CLI_BUILD_STAMP: &str = env!("TOD_CLI_BUILD_STAMP");
-
-/// The git commit this binary was built from (`git rev-parse HEAD`), or
-/// `"unknown"` when git or the repository is missing (e.g. an installed
-/// build from a tarball with no `.git`). See `build.rs`.
-pub const GIT_COMMIT: &str = env!("TOD_GIT_COMMIT");
-
-/// The commit's time, unix seconds (`git log -1 --format=%ct`), or `"unknown"`
-/// as for [`GIT_COMMIT`]. It orders builds where a hash cannot
-/// (`tod_sandbox::golden`). See `build.rs`.
-pub const GIT_COMMIT_TIME: &str = env!("TOD_GIT_COMMIT_TIME");
-
-/// Whether the commit is an ancestor of `main` / `origin/main` at build time:
-/// `"true"`, `"false"`, or `"unknown"` when git cannot say. A golden sandbox
-/// made by a build that is not on main never blocks one that is
-/// (`tod_sandbox::golden::plan`). See `build.rs`.
-pub const GIT_ON_MAIN: &str = env!("TOD_GIT_ON_MAIN");
-
-/// Whether the working tree had uncommitted changes at build time
-/// (`git status --porcelain`), as `"true"` / `"false"`, or `"unknown"` when
-/// git or the repository is missing. See `build.rs`.
-pub const GIT_DIRTY: &str = env!("TOD_GIT_DIRTY");
+pub use tod_build_info as build_info;
 
 pub mod agent_context;
 pub mod attention;

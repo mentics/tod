@@ -21,10 +21,10 @@ use tod_store::fleet::sandbox::Sandboxes;
 /// cannot say which of two goldens is newer, so it is an error here, not 0.
 pub fn my_stamp(files: &InstallFiles) -> Result<GoldenStamp> {
     let contract = super::my_contract();
-    let built: u64 = crate::GIT_COMMIT_TIME.parse().map_err(|_| {
+    let built: u64 = crate::build_info::get().git_commit_time.parse().map_err(|_| {
         anyhow!("this tod was built without a commit time (not from a git checkout), so it cannot tell a newer golden sandbox from an older one")
     })?;
-    let on_main = match crate::GIT_ON_MAIN {
+    let on_main = match crate::build_info::get().git_on_main.as_str() {
         "true" => Some(true),
         "false" => Some(false),
         _ => None,

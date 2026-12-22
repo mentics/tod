@@ -157,8 +157,10 @@ mod tests {
         assert!(err.contains("cargo build -p tod-cli"), "{err}");
         assert!(!err.contains("held by another process"), "{err}");
         // Older daemon: the daemon must be rebuilt and restarted.
-        fake_daemon(&root, "0ldb01ld0ldb01ld", me.built_at.saturating_sub(100));
-        let err = open_waiting(&root, false, Duration::from_millis(300)).err().expect("refused").to_string();
+        fake_daemon(&root, "0ldb01ld0ldb01ld", 100);
+        let connection = daemon_client::probe(&Paths::new(&root)).unwrap();
+        let me = daemon_client::Identity { built_at: 200, ..me };
+        let err = through_daemon_as(&root, connection, &me).err().expect("refused").to_string();
         assert!(err.contains("different build") && err.contains("cargo build -p tod"), "{err}");
         assert!(err.contains("older than this program"), "{err}");
     }

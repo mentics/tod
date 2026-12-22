@@ -537,7 +537,7 @@ pub trait Orchestrator {
 
 /// This build's version contract with the orchestrator.
 pub fn my_contract() -> tod_store::sync::contract::Contract {
-    tod_store::sync::contract::Contract::current(crate::CLI_BUILD_STAMP)
+    tod_store::sync::contract::Contract::current(&crate::build_info::get().cli_stamp)
 }
 
 /// How many times a request that is safe to repeat is sent while the

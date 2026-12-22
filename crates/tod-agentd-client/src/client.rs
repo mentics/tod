@@ -2,7 +2,7 @@
 //! Used by `tod` and `tod-cli` (`doc/agentd.md`, "Starting, finding, and
 //! stopping it" and "Version check").
 
-use crate::{BUILD_STAMP, BUILT_AT, Command, Info, Paths, Request, Response};
+use crate::{Command, Info, Paths, Request, Response};
 use anyhow::{Context, Result, anyhow, bail};
 use fs2::FileExt;
 use std::io::{BufRead, BufReader, Write};
@@ -19,9 +19,10 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// The build this code is part of.
+    /// The build this program is.
     pub fn this() -> Self {
-        Self { stamp: BUILD_STAMP.to_string(), built_at: BUILT_AT }
+        let build = tod_build_info::get();
+        Self { stamp: build.agentd_stamp.clone(), built_at: build.built_at }
     }
 }
 
@@ -206,7 +207,7 @@ pub fn why_unreachable(paths: &Paths) -> String {
 /// reached, or `None` when both are the same build. A program never works
 /// through a daemon of a different build (the commands it knows may not be the
 /// ones the daemon serves), the same rule a conversation applies to `tod-cli`
-/// (`tod_core::CLI_BUILD_STAMP`); and never replaces one silently.
+/// (`tod_build_info::BuildInfo::cli_stamp`); and never replaces one silently.
 pub fn build_mismatch(daemon: &Info, caller: &Identity) -> Option<String> {
     match compare(daemon, caller) {
         Comparison::Same => None,

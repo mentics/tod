@@ -12,6 +12,7 @@ use tod_orchestrator::{Config, DEFAULT_BASE, DEFAULT_PORT, Server};
 const USAGE: &str = "usage: tod-orchestrator [--port N] [--bind ADDR] [--base DIR] [--tod-cli PATH]";
 
 fn main() {
+    tod_build_stamp::install();
     if let Err(err) = run() {
         eprintln!("tod-orchestrator: {err:#}");
         std::process::exit(1);

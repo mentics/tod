@@ -124,11 +124,16 @@ the ones below it.
           ├─ tod-agentd-client daemon protocol and client              │
           ├─ tod-orchestrator  server, and the types its clients share │
           ├─ tod-integration   external data sources (Linear, GitHub)  │  leaf
+          ├─ tod-build-info    which build this program is             │  leaf
           └─ tod-problems      the failure channel                     │  leaf
  tod-cli ──▶ tod-core, tod-store, tod-sandbox, tod-journey, tod-problems
  tod-supervisor ──▶ tod-core, tod-store, tod-agent, tod-orchestrator
  tod-relay ──▶ tod-problems          tod-zed-shim ──▶ tod-sandbox
  tod-journeys ──▶ tod-journey, tod-integration
+
+ Every tod executable but tod-relay, tod-zed-shim, tod-watchdog and
+ tod-journeys also links tod-build-stamp, which fills tod-build-info; no
+ library may (it changes on every edit).
  tod-visual-design   the visual design browser window: leaf, used by tod-ui
 ```
 

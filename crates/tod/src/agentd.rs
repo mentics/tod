@@ -2,13 +2,14 @@
 //! the operating system. See `doc/agentd.md`.
 
 fn main() {
+    tod_build_stamp::install();
     let mut args = std::env::args().skip(1);
     let mut root = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data-root" => root = args.next().map(std::path::PathBuf::from),
             "--build-stamp" => {
-                println!("{}", tod_agentd_client::BUILD_STAMP);
+                println!("{}", tod_agentd_client::client::Identity::this().stamp);
                 return;
             }
             other => {

@@ -8,7 +8,6 @@ use anyhow::{Context, Result, ensure};
 use tod_store::lessons::Attribution;
 use uuid::Uuid;
 
-const BUILD_MAIN: &str = include_str!(concat!(env!("OUT_DIR"), "/main-eras.txt"));
 const BUNDLED_MAIN: &str = include_str!("../data/main-eras.txt");
 
 #[derive(Debug)]
@@ -30,7 +29,7 @@ impl Eras {
             .flatten();
         Self::parse([
             current.as_deref().unwrap_or_default(),
-            BUILD_MAIN,
+            crate::build_info::get().main_eras,
             BUNDLED_MAIN,
         ])
     }
@@ -150,7 +149,7 @@ mod tests {
 
     #[test]
     fn packaged_eras_have_valid_commit_ids() {
-        let eras = Eras::parse([BUILD_MAIN, BUNDLED_MAIN]).unwrap();
+        let eras = Eras::parse([crate::build_info::get().main_eras, BUNDLED_MAIN]).unwrap();
         assert!(!eras.0.is_empty());
         assert!(eras.at(eras.0[0].seconds * 1000).is_some());
     }

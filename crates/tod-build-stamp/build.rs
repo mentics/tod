@@ -1,18 +1,42 @@
-//! Stamps the build with a hash of every source file that goes into `tod-cli`,
-//! so the app can tell when the `tod-cli` beside it was built from different
-//! source (`cargo run -p tod` rebuilds only `tod`). See `crate::CLI_BUILD_STAMP`.
+//! Stamps the build with a hash of the source of `tod-cli` and of
+//! `tod-agentd`, the time it was made, and its commit, so the app can tell when
+//! the `tod-cli` beside it was built from different source (`cargo run -p tod`
+//! rebuilds only `tod`), and whether the daemon it finds is the same build,
+//! older (restart it), or newer (leave it): `doc/agentd.md`, "Version check".
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 /// The crates `tod-cli` is compiled from, relative to this one.
-const SOURCES: &[&str] = &["../tod-cli", "../tod-core", "../tod-store", "../tod-agent"];
+const CLI: &[&str] = &["../tod-cli", "../tod-core", "../tod-store", "../tod-agent"];
+
+/// The crates the daemon is compiled from, and `tod-cli`: a daemon from before
+/// a `tod-cli` change would refuse its agents' turns once restarted, so that
+/// change is a new daemon build too.
+const AGENTD: &[&str] =
+    &["../tod-agentd-client", "../tod-agentd", "../tod-core", "../tod-store", "../tod-agent", "../tod-cli"];
 
 fn main() {
     let here = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    println!("cargo:rustc-env=TOD_CLI_BUILD_STAMP={}", source_hash(&here, CLI));
+    println!("cargo:rustc-env=TOD_AGENTD_BUILD_STAMP={}", source_hash(&here, AGENTD));
+    // This script reruns only when the source changes (in a release build, also
+    // on a commit), so the time it runs is when the source last changed.
+    let built_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is past 1970")
+        .as_secs();
+    println!("cargo:rustc-env=TOD_AGENTD_BUILT_AT={built_at}");
+
+    emit_git_identity(&here);
+    emit_main_eras(&here);
+}
+
+/// A hash of every source file of `crates`, which this script then reruns on.
+fn source_hash(here: &Path, crates: &[&str]) -> String {
     let mut files = Vec::new();
-    for crate_dir in SOURCES {
+    for crate_dir in crates {
         let dir = here.join(crate_dir);
         for part in ["src", "Cargo.toml"] {
             let path = dir.join(part);
@@ -23,19 +47,16 @@ fn main() {
     files.sort();
     let mut hasher = DefaultHasher::new();
     for file in &files {
-        file.strip_prefix(&here).unwrap_or(file).hash(&mut hasher);
+        file.strip_prefix(here).unwrap_or(file).hash(&mut hasher);
         // Line endings differ between checkouts of the same commit.
         std::fs::read(file)
-            .unwrap_or_default()
+            .unwrap_or_else(|err| panic!("read {}: {err}", file.display()))
             .into_iter()
             .filter(|b| *b != b'\r')
             .collect::<Vec<u8>>()
             .hash(&mut hasher);
     }
-    println!("cargo:rustc-env=TOD_CLI_BUILD_STAMP={:016x}", hasher.finish());
-
-    emit_git_identity(&here);
-    emit_main_eras(&here);
+    format!("{:016x}", hasher.finish())
 }
 
 fn emit_main_eras(manifest_dir: &Path) {
@@ -101,8 +122,8 @@ fn emit_git_identity(manifest_dir: &Path) {
     println!("cargo:rustc-env=TOD_GIT_DIRTY={dirty}");
 
     // A release build records the commit it was made from, so rerun when HEAD
-    // moves. A dev build does not: a commit would otherwise recompile this
-    // crate and everything above it, and the stamp above already reruns this
+    // moves. A dev build does not: a commit would otherwise relink every
+    // executable, and the stamps above already rerun this
     // script whenever the source changes, which is when the commit matters.
     if is_release_profile() {
         track_git_head(manifest_dir);

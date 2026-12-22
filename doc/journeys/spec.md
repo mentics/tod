@@ -291,7 +291,7 @@ A bundle is itself a journey stream (same format, same reader), holding in
 order:
 
 1. A `Manifest`: bundle id, reason (report or milestone and its state), node
-   id, slug, and title, the queued seq, build identity (`CLI_BUILD_STAMP`, git
+   id, slug, and title, the queued seq, build identity (`tod_build_info`: the `tod-cli` stamp, git
    commit and whether the tree was dirty, crate version), schema version, OS
    and architecture, and whether transcripts are included.
 2. A `Settings` snapshot (§7).

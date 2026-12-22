@@ -58,6 +58,7 @@ fn main() {
     // started when the next poke comes, which may be right away, and
     // SIGUSR1's default action ends the process.
     tod_supervisor::signal::install();
+    tod_build_stamp::install();
     {
         use tracing_subscriber::prelude::*;
         tracing_subscriber::registry()

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/tod-palette", "crates/tod-agent", "crates/tod-integration", "crates/tod-store", "crates/tod-core", "crates/tod-ui", "crates/tod-visual-design", "crates/tod-cli", "crates/tod", "crates/tod-journey", "crates/tod-journeys", "crates/tod-relay", "crates/tod-sandbox", "crates/tod-sandbox-cli", "crates/tod-zed-shim", "crates/tod-orchestrator", "crates/tod-supervisor", "crates/tod-agentd", "crates/tod-agentd-client", "crates/tod-problems", "crates/tod-test-util"]
+members = ["crates/tod-palette", "crates/tod-build-info", "crates/tod-build-stamp", "crates/tod-agent", "crates/tod-integration", "crates/tod-store", "crates/tod-core", "crates/tod-ui", "crates/tod-visual-design", "crates/tod-cli", "crates/tod", "crates/tod-journey", "crates/tod-journeys", "crates/tod-relay", "crates/tod-sandbox", "crates/tod-sandbox-cli", "crates/tod-zed-shim", "crates/tod-orchestrator", "crates/tod-supervisor", "crates/tod-agentd", "crates/tod-agentd-client", "crates/tod-problems", "crates/tod-test-util"]
 resolver = "2"
 
 # Dev profile (the one profile check, test, run and build use; see [profile.dev]):
@@ -68,6 +68,11 @@ strip = "none"
 opt-level = 0
 debug = "line-tables-only"
 codegen-units = 256
+# No dSYM: packing one took longer than the link itself, on every rebuild. Stack
+# traces still name file and line in our library crates (macOS reads them from
+# the .rlib files in target/), but not in the binary crate itself. "unpacked"
+# links as fast but leaves every .o it ever made in target/.
+split-debuginfo = "off"
 
 [profile.dev-fast.package.tod-ui]
 opt-level = 0
@@ -98,6 +103,7 @@ codegen-units = 256
 opt-level = 0
 debug = "line-tables-only"
 codegen-units = 256
+split-debuginfo = "off"
 
 [profile.dev-fast.package.tod-integration]
 opt-level = 0
@@ -112,6 +118,16 @@ debug = "line-tables-only"
 codegen-units = 256
 
 [profile.dev-fast.package.tod-agentd]
+opt-level = 0
+debug = "line-tables-only"
+codegen-units = 256
+
+[profile.dev-fast.package.tod-build-info]
+opt-level = 0
+debug = "line-tables-only"
+codegen-units = 256
+
+[profile.dev-fast.package.tod-build-stamp]
 opt-level = 0
 debug = "line-tables-only"
 codegen-units = 256

@@ -162,6 +162,7 @@ connect-info <name>      (internal) The relay URL, token, and idle times, as JSO
 ";
 
 fn main() {
+    tod_build_stamp::install();
     match run() {
         Ok(code) => std::process::exit(code),
         Err(err) => {

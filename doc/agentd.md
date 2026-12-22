@@ -179,8 +179,8 @@ one it runs from and the 3 newest, and logs each. `agentd.lock` and
 ## Version check
 
 A stamp, not a semver: dev builds change on every compile.
-`tod_core::CLI_BUILD_STAMP` is the pattern (`tod-core/build.rs` hashes the
-source). The handshake returns `{ stamp, protocol }`.
+`tod-build-stamp/build.rs` hashes the source; only executables link it, and
+libraries read `tod_build_info::get()`. The handshake returns `{ stamp, protocol }`.
 
 | App vs daemon | What the app does |
 |---|---|

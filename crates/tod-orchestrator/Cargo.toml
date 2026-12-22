@@ -18,6 +18,7 @@ name = "tod-orchestrator"
 path = "src/main.rs"
 
 [dependencies]
+tod-build-stamp = { path = "../tod-build-stamp" }
 tod-problems = { path = "../tod-problems" }
 anyhow = "1.0"
 fs2 = "0.4"

@@ -42,7 +42,7 @@ pub struct SettingsSnapshot {
     /// Path to the `tod-cli` binary the agent shells out to.
     pub cli_path: PathBuf,
     /// `tod-cli`'s build stamp, so a mismatch with the running app's own
-    /// stamp is visible in the snapshot (see `tod_core::CLI_BUILD_STAMP`).
+    /// stamp is visible in the snapshot (see `tod_build_info::BuildInfo::cli_stamp`).
     pub cli_build_stamp: String,
     /// The node's dev container settings, when the snapshot is for a node
     /// that has Files capability settings.
@@ -82,7 +82,7 @@ pub fn settings_snapshot(
         process_root: install.process_root().to_path_buf(),
         media_root: media.media_root().to_path_buf(),
         cli_path: cli_path.to_path_buf(),
-        cli_build_stamp: crate::CLI_BUILD_STAMP.to_string(),
+        cli_build_stamp: crate::build_info::get().cli_stamp.clone(),
         dev_container: node.cloned(),
     }
 }
@@ -149,7 +149,7 @@ mod tests {
             assert_eq!(resolved.effort, expected.effort);
         }
 
-        assert_eq!(snapshot.cli_build_stamp, crate::CLI_BUILD_STAMP);
+        assert_eq!(snapshot.cli_build_stamp, crate::build_info::get().cli_stamp);
         assert!(snapshot.dev_container.is_none());
     }
 
