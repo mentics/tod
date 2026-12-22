@@ -2176,10 +2176,15 @@ fn mount(
         let ops = match app.backend.clone() {
             Some(backend) => {
                 let (load, confirm, act) = (backend.clone(), backend.clone(), backend);
+                let files = app.files_impact.clone().expect("a window with a data root has the files dialog");
                 collection::runner::Ops {
                     load: Rc::new(move |node| collection::draft::joined(load.runner_board(node))),
                     confirm: Rc::new(move |node, verb, location| collection::draft::joined(confirm.runner_confirm(node, verb, location))),
                     act: Rc::new(move |node, what, progress| collection::draft::joined(act.runner_act(node, what, progress))),
+                    remove: Rc::new(move |asked, then| {
+                        let ask = files_impact::Ask { affected: asked.affected, title: asked.question, intro: asked.impact.join(" "), confirm: asked.apply.into() };
+                        files.confirm(ask, then);
+                    }),
                 }
             }
             None => smoke_support::runner(),

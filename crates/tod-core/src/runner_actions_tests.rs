@@ -70,8 +70,21 @@ fn go(fx: &Fixture, daemon: &Played, what: Act) -> Result<Done> {
     act_within(&ctx(fx, daemon), fx.node, &what, &Who::Operator, &mut |_| {}, QUICK)
 }
 
-fn run_act(verb: Verb, location: Option<&str>, stop: bool) -> Act {
-    Act::Run { verb, location: location.map(str::to_string), stop }
+fn run_act(verb: Verb) -> Act {
+    Act::Run { verb, stop: false }
+}
+
+fn migrate_to(location: &str) -> Act {
+    Act::Migrate { location: location.into(), left_sandbox: false }
+}
+
+/// What the files dialog does once confirmed.
+fn remove(fx: &Fixture, affected: &[AffectedLocation]) {
+    let paths = tod_store::TodPaths::at(&fx.root);
+    let settings = tod_store::TodSettings::load(&paths).unwrap();
+    for a in affected {
+        provision::remove_location(&fx.fleet, &paths, &settings, &a.node_id, &mut |_| {}).unwrap();
+    }
 }
 
 fn place(fx: &Fixture, name: &str) -> String {
@@ -96,7 +109,7 @@ fn a_running_task_offers_stop_now_and_never_pause() {
     let shown = labels(&board);
     assert!(!shown.contains(&"Pause"), "{shown:?}");
     assert_eq!(shown.iter().filter(|l| **l == "Stop now").count(), 1);
-    let refused = go(&fx, &Played::new(fx.node, true), run_act(Verb::Pause, None, false)).unwrap_err();
+    let refused = go(&fx, &Played::new(fx.node, true), run_act(Verb::Pause)).unwrap_err();
     assert!(refused.to_string().contains("defer it"), "{refused}");
 }
 
@@ -115,14 +128,14 @@ fn a_stopped_task_offers_what_the_old_menu_does_and_marks_what_is_confirmed() {
 #[test]
 fn an_action_not_offered_is_refused_in_the_menus_words() {
     let fx = task();
-    let error = go(&fx, &Played::new(fx.node, true), run_act(Verb::CheckNow, None, false)).unwrap_err().to_string();
+    let error = go(&fx, &Played::new(fx.node, true), run_act(Verb::CheckNow)).unwrap_err().to_string();
     assert!(error.starts_with("Check now is not offered for this task now: its run is running."), "{error}");
     let error = confirm(&ctx(&fx, &Played::new(fx.node, false)), fx.node, Verb::DeleteSandbox, None).unwrap_err();
     assert!(error.to_string().starts_with("Delete sandbox is not offered"), "{error}");
 }
 
 #[test]
-fn migrating_shows_what_goes_and_then_removes_it() {
+fn migrating_names_the_files_to_remove_and_moves_once_they_are_gone() {
     let fx = task();
     let (_, _, origin, dir) = made_worktree(&fx.fleet, &fx.root, fx.node);
     let to = place(&fx, "Elsewhere");
@@ -134,54 +147,45 @@ fn migrating_shows_what_goes_and_then_removes_it() {
     let asked = confirm(&ctx(&fx, &daemon), fx.node, Verb::Migrate, Some(&to)).unwrap();
     assert_eq!(asked.question, "Migrate this task to Elsewhere?");
     assert_eq!((asked.apply, asked.stop), ("Remove and migrate", false));
-    assert!(asked.impact[0].contains(dir.to_str().unwrap()), "{asked:?}");
+    assert_eq!(asked.affected.len(), 1);
+    assert!(asked.affected[0].location.describe().contains(dir.to_str().unwrap()), "{asked:?}");
     assert!(dir.exists(), "asking changes nothing");
 
+    let early = go(&fx, &daemon, migrate_to(&to)).unwrap_err().to_string();
+    assert!(early.contains("are still in") && early.contains(dir.to_str().unwrap()), "{early}");
+    assert!(dir.exists(), "moving removes nothing itself");
+
     let branch = git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    let done = go(&fx, &daemon, run_act(Verb::Migrate, Some(&to), false)).unwrap();
+    remove(&fx, &asked.affected);
+    let done = go(&fx, &daemon, migrate_to(&to)).unwrap();
     assert_eq!(done.message, "Migrated to Elsewhere. Nothing was started.");
     assert!(!dir.exists());
     git(&origin, &["rev-parse", "--verify", branch.trim()]);
-    let here = go(&fx, &daemon, run_act(Verb::Migrate, Some(&to), false)).unwrap_err();
+    let here = go(&fx, &daemon, migrate_to(&to)).unwrap_err();
     assert_eq!(here.to_string(), "This task is already in Elsewhere.");
 }
 
 #[test]
-fn uncommitted_work_refuses_a_migration_naming_where_it_is() {
-    let fx = task();
-    let (_, _, _, dir) = made_worktree(&fx.fleet, &fx.root, fx.node);
-    std::fs::write(dir.join("new.txt"), "work").unwrap();
-    let to = place(&fx, "Elsewhere");
-    let daemon = Played::new(fx.node, false);
-    let asked = confirm(&ctx(&fx, &daemon), fx.node, Verb::Migrate, Some(&to)).unwrap_err().to_string();
-    assert!(asked.contains(dir.to_str().unwrap()) && asked.contains("new.txt"), "{asked}");
-    let done = go(&fx, &daemon, run_act(Verb::Migrate, Some(&to), false)).unwrap_err().to_string();
-    assert_eq!(done, asked);
-    assert!(dir.join("new.txt").exists());
-}
-
-#[test]
-fn migrating_a_running_task_is_confirmed_then_stops_it_first() {
+fn migrating_a_running_task_stops_it_then_asks_again() {
     let fx = task();
     let to = place(&fx, "Elsewhere");
     let daemon = Played::new(fx.node, true);
-    let asked = confirm(&ctx(&fx, &daemon), fx.node, Verb::Migrate, Some(&to)).unwrap();
-    assert_eq!((asked.apply, asked.stop), ("Stop and migrate", true));
+    let ask = || confirm(&ctx(&fx, &daemon), fx.node, Verb::Migrate, Some(&to)).unwrap();
+    assert!(ask().stop && ask().affected.is_empty());
 
-    let error = go(&fx, &daemon, run_act(Verb::Migrate, Some(&to), false)).unwrap_err().to_string();
+    let error = go(&fx, &daemon, migrate_to(&to)).unwrap_err().to_string();
     assert!(error.contains("started running since you were asked"), "{error}");
     assert!(daemon.calls.borrow().is_empty());
 
-    // A run that does not end: nothing else is done.
-    let error = go(&fx, &daemon, run_act(Verb::Migrate, Some(&to), true)).unwrap_err().to_string();
+    // A run that does not end is an error.
+    let error = go(&fx, &daemon, Act::Stop).unwrap_err().to_string();
     assert!(error.contains("had not ended"), "{error}");
-    let still = fx.fleet.resolve_files_for_node(&fx.node.to_string()).unwrap();
-    assert!(still.is_none_or(|f| f.place_id.as_deref() != Some(to.as_str())));
 
     daemon.ends_after.set(Some(4));
-    let done = go(&fx, &daemon, run_act(Verb::Migrate, Some(&to), true)).unwrap();
-    assert_eq!(done.message, "Migrated to Elsewhere. Nothing was started.");
+    assert_eq!(go(&fx, &daemon, Act::Stop).unwrap().message, "Stopped.");
     assert_eq!(*daemon.calls.borrow(), ["stop", "stop"]);
+    assert_eq!((ask().apply, ask().stop), ("Migrate", false));
+    go(&fx, &daemon, migrate_to(&to)).unwrap();
 }
 
 #[test]

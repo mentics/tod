@@ -36,6 +36,8 @@ pub(crate) struct Ops {
     pub confirm: Rc<dyn Fn(Uuid, Verb, Option<String>) -> Pending<Confirm>>,
     /// Does it, and says what was done.
     pub act: Rc<dyn Fn(Uuid, Act, Progress) -> Pending<String>>,
+    /// The window's files dialog: removes what a migration leaves, then goes on.
+    pub remove: Rc<dyn Fn(Confirm, Box<dyn FnOnce()>)>,
 }
 
 /// How the popup reaches the window.
@@ -338,7 +340,7 @@ impl Shared {
     /// `verb` on `node`: asked about first when it removes something.
     fn choose(&self, node: Uuid, verb: Verb, location: Option<String>) {
         if !tod_core::runner_actions::confirms(verb) {
-            return self.act(node, Act::Run { verb, location, stop: false });
+            return self.act(node, Act::Run { verb, stop: false });
         }
         let open = self.popup.with_untracked(|p| p.as_ref().is_some_and(|p| p.node == node)) && (self.host.shown)();
         if open {
@@ -351,6 +353,18 @@ impl Shared {
             if shared.asked.get() != turn {
                 return;
             }
+            let asked = match asked {
+                // Files to remove have their own dialog, with what to do about
+                // uncommitted work in them.
+                Ok(asked) if !asked.affected.is_empty() => {
+                    let Some(location) = location else { return shared.turn(Page::Refused("Choose the location to migrate to.".into())) };
+                    let left_sandbox = asked.affected.iter().any(|a| a.location.sandbox().is_some());
+                    let then = shared.clone();
+                    shared.close();
+                    return (shared.ops.remove)(asked, Box::new(move || then.act(node, Act::Migrate { location, left_sandbox })));
+                }
+                asked => asked,
+            };
             shared.turn(match asked {
                 Ok(asked) => Page::Confirm { verb, location, asked },
                 Err(why) => Page::Refused(why),
@@ -367,6 +381,11 @@ impl Shared {
     /// Do `act`. The popup, when it is open on the task, follows it; so does
     /// the task's inspector.
     fn act(&self, node: Uuid, act: Act) {
+        self.act_then(node, act, |_| ());
+    }
+
+    /// [`Self::act`], and `next` once it has succeeded.
+    fn act_then(&self, node: Uuid, act: Act, next: impl FnOnce(&Self) + 'static) {
         if self.status.with_untracked(|all| all.get(&node).is_some_and(|s| s.working)) {
             (self.host.toast)("This task's last action is still being done.".into());
             return;
@@ -378,7 +397,13 @@ impl Shared {
         let (progress, mut said) = tokio::sync::mpsc::unbounded_channel();
         let pending = (self.ops.act)(node, act, progress);
         let follow = self.clone();
-        self.when(pending, move |shared, result| shared.finished(node, result));
+        self.when(pending, move |shared, result| {
+            let went = result.is_ok();
+            shared.finished(node, result);
+            if went {
+                next(shared);
+            }
+        });
         self.saved.tasks.spawn(async move {
             while let Some(text) = said.recv().await {
                 if follow.status.with_untracked(|all| all.get(&node).is_some_and(|s| s.working)) {
@@ -416,7 +441,13 @@ impl Shared {
             Step::BringBack => self.act(node, Act::BringBack),
             Step::Apply => {
                 if let Page::Confirm { verb, location, asked } = popup.page {
-                    self.act(node, Act::Run { verb, location, stop: asked.stop });
+                    match (verb, location) {
+                        (Verb::Migrate, Some(location)) if asked.stop => {
+                            self.act_then(node, Act::Stop, move |shared| shared.choose(node, Verb::Migrate, Some(location)));
+                        }
+                        (Verb::Migrate, Some(location)) => self.act(node, Act::Migrate { location, left_sandbox: false }),
+                        _ => self.act(node, Act::Run { verb, stop: asked.stop }),
+                    }
                 }
             }
             Step::Back => self.turn(Page::Menu),
@@ -747,11 +778,11 @@ fn working_text(act: &Act) -> &'static str {
     match act {
         Act::Defer(_) => "Deferring…",
         Act::BringBack => "Bringing it back…",
-        Act::Run { verb, stop, .. } => match (verb, stop) {
+        Act::Stop => "Stopping…",
+        Act::Migrate { .. } => "Migrating…",
+        Act::Run { verb, stop } => match (verb, stop) {
             (Verb::StopNow, _) => "Stopping…",
             (Verb::CheckNow, _) => "Checking the gate…",
-            (Verb::Migrate, true) => "Stopping, then migrating…",
-            (Verb::Migrate, _) => "Migrating…",
             (Verb::ResetEnvironment, _) => "Setting the environment up again…",
             (Verb::UpdateWorkspace, _) => "Updating the workspace to the latest main…",
             (Verb::DeleteSandbox | Verb::DeleteSandboxAnyway, true) => "Stopping, then deleting the sandbox…",
@@ -814,11 +845,11 @@ mod tests {
 
     #[test]
     fn a_confirmation_starts_on_cancel() {
-        let asked = Confirm { question: "?".into(), impact: vec![], apply: "Remove and migrate", stop: false };
-        let page = Page::Confirm { verb: Verb::Migrate, location: None, asked };
+        let asked = Confirm { question: "?".into(), impact: vec![], apply: "Reset environment", stop: false, affected: vec![] };
+        let page = Page::Confirm { verb: Verb::ResetEnvironment, location: None, asked };
         let choices = lines(&popup(page.clone(), false), None);
         assert_eq!(choices[first_index(&page)].step, Step::Close);
-        assert_eq!(choices[0].label, "Remove and migrate");
+        assert_eq!(choices[0].label, "Reset environment");
     }
 
     #[test]

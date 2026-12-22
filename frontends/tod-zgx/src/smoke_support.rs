@@ -491,8 +491,9 @@ pub fn runner() -> crate::collection::runner::Ops {
                     _ => Ok(Confirm {
                         question: format!("{}?", verb.action().label()),
                         impact: vec!["Its files are removed.".into()],
-                        apply: "Remove and migrate",
+                        apply: "Migrate",
                         stop: false,
+                        affected: Vec::new(),
                     }),
                 }
             })
@@ -501,6 +502,7 @@ pub fn runner() -> crate::collection::runner::Ops {
             RUNNER_ACTS.with(|acts| acts.borrow_mut().push(format!("{act:?}")));
             Box::pin(async { Ok("Done.".into()) })
         }),
+        remove: Rc::new(|_, then| then()),
     }
 }
 

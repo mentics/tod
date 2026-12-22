@@ -11,8 +11,11 @@
 //!   ([`crate::defer`]) is offered where the task is waiting on the user.
 //! - **Confirmation.** [`confirm`] says what Migrate, Reset environment and
 //!   the two deletes would remove, before anything is touched.
-//! - **Stop first.** A confirmed Migrate or delete of a running task stops
-//!   the run, waits for it to end, then goes on ([`act`]).
+//! - **Stop first.** A confirmed delete of a running task stops the run, waits
+//!   for it to end, then goes on. Migrate stops it on its own ([`Act::Stop`])
+//!   and is then asked again, since what the run leaves is only known then.
+//! - **Migrate's files.** The app's files dialog removes them (commit, discard
+//!   and retry are its), then [`Act::Migrate`] moves the task.
 //!
 //! Everything here reads the store, git or the network: never on a UI thread.
 
@@ -23,7 +26,7 @@ use crate::runner_operator::{self as operator, Ctx, Done, Gathered, Options, Ver
 use anyhow::{Context, Result, bail};
 use std::time::Duration;
 use tod_store::fleet::provision::{self, AffectedLocation};
-use tod_store::fleet::{FilesPlace, LocationState};
+use tod_store::fleet::FilesPlace;
 use uuid::Uuid;
 
 /// One entry of the menu.
@@ -149,10 +152,16 @@ fn active(g: &Gathered) -> bool {
 pub enum Act {
     Run {
         verb: Verb,
-        /// Migrate: the location's id.
-        location: Option<String>,
         /// The user confirmed that an active run is stopped first.
         stop: bool,
+    },
+    /// Stop the run and wait until it has ended.
+    Stop,
+    /// Move the task to a location, once the files it leaves are removed.
+    Migrate {
+        location: String,
+        /// Those files were in a cloud sandbox.
+        left_sandbox: bool,
     },
     Defer(DeferFor),
     BringBack,
@@ -167,8 +176,11 @@ pub struct Confirm {
     /// The confirming button.
     pub apply: &'static str,
     /// The run is active, so confirming stops it first: goes back in
-    /// [`Act::Run`].
+    /// [`Act::Run`]. For Migrate, do [`Act::Stop`] and ask again.
     pub stop: bool,
+    /// Migrate: the files to remove before [`Act::Migrate`]. Empty while the
+    /// run has to be stopped first.
+    pub affected: Vec<AffectedLocation>,
 }
 
 fn ensure_offered(g: &Gathered, verb: Verb) -> Result<()> {
@@ -196,31 +208,26 @@ pub fn confirm(ctx: &Ctx, node: Uuid, verb: Verb, location: Option<&str>) -> Res
     ensure_offered(&g, verb)?;
     let stop = active(&g);
     let mut impact = Vec::new();
+    let mut leaves = Vec::new();
     let (question, apply) = match verb {
         Verb::Migrate => {
             let (place, affected) = migration(ctx, node, &g, location)?;
             if stop {
                 impact.push("Its run is stopped first: the turn in flight is cancelled.".to_string());
-            } else {
-                refuse_unready(ctx, &affected)?;
-            }
-            for a in &affected {
-                impact.push(format!(
-                    "{}’s files in {} are removed. The branch is pushed first; files git ignores are lost.",
-                    a.node_title,
-                    a.location.describe()
-                ));
-            }
-            if affected.is_empty() {
+                impact.push("Then you are asked about the files it leaves, if it has any.".to_string());
+            } else if affected.is_empty() {
                 impact.push("No files are removed: the task has none of its own to leave behind.".to_string());
             }
             impact.push(format!("Its files next come from {}, as {}.", place.name, place.describe()));
             impact.push("Its agent sessions are kept. Nothing is started.".to_string());
             let apply = match (stop, affected.is_empty()) {
-                (true, _) => "Stop and migrate",
+                (true, _) => "Stop and go on",
                 (false, false) => "Remove and migrate",
                 (false, true) => "Migrate",
             };
+            if !stop {
+                leaves = operator::prepare_migration(ctx.fleet, &node.to_string(), &place.id)?;
+            }
             (format!("Migrate this task to {}?", place.name), apply)
         }
         Verb::ResetEnvironment => {
@@ -269,7 +276,7 @@ pub fn confirm(ctx: &Ctx, node: Uuid, verb: Verb, location: Option<&str>) -> Res
         }
         other => bail!("{} is not confirmed: it runs at once.", other.action().label()),
     };
-    Ok(Confirm { question, impact, apply, stop })
+    Ok(Confirm { question, impact, apply, stop, affected: leaves })
 }
 
 /// Where Migrate goes and what it removes, or why it cannot.
@@ -295,31 +302,6 @@ fn migration(ctx: &Ctx, node: Uuid, g: &Gathered, location: Option<&str>) -> Res
     }
     let affected = tod_store::fleet::places::migrate_impact(ctx.fleet, &id, &place.id)?;
     Ok((place.clone(), affected))
-}
-
-/// Refuses files that cannot be removed as they are, naming where they are.
-fn refuse_unready(ctx: &Ctx, affected: &[AffectedLocation]) -> Result<()> {
-    let paths = tod_store::TodPaths::at(ctx.root);
-    for a in affected {
-        let place = a.location.describe();
-        let state = provision::location_state(ctx.fleet, &paths, &a.node_id)
-            .with_context(|| format!("Could not check {}’s files in {place}", a.node_title))?;
-        match state {
-            LocationState::Clean | LocationState::Gone => {}
-            LocationState::Busy(why) => bail!("{}’s files in {place} are in use: {why}", a.node_title),
-            LocationState::Dirty(lines) => {
-                let more = lines.len().saturating_sub(3);
-                bail!(
-                    "{}’s files in {place} have uncommitted changes: {}{}. Commit or discard them there, then try again. \
-                     Nothing was changed.",
-                    a.node_title,
-                    lines.iter().take(3).map(|l| l.trim()).collect::<Vec<_>>().join("; "),
-                    if more > 0 { format!("; and {more} more") } else { String::new() }
-                );
-            }
-        }
-    }
-    Ok(())
 }
 
 /// How long a stopped run has to end, and how often it is looked at.
@@ -371,48 +353,51 @@ fn act_within(
             Ok(done("Brought back: it is on your list again.".to_string()))
         }
         Act::Run { verb: Verb::Pause, .. } => bail!("A task is not paused for good: defer it, or stop its run."),
-        Act::Run { verb, location, stop } => run(ctx, node, *verb, location.as_deref(), *stop, who, progress, bounds),
+        Act::Run { verb: Verb::Migrate, .. } => bail!("Choose the location to migrate to."),
+        Act::Run { verb, stop } => run(ctx, node, *verb, *stop, who, progress),
+        Act::Stop => {
+            if active(&operator::gather(ctx, node)?) {
+                operator::perform(ctx, node, Verb::StopNow, &Options::default(), who, progress)?;
+                wait_for_end(ctx, node, bounds)?;
+            }
+            Ok(done("Stopped.".to_string()))
+        }
+        Act::Migrate { location, left_sandbox } => migrate(ctx, node, location, *left_sandbox).map(done),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run(
-    ctx: &Ctx,
-    node: Uuid,
-    verb: Verb,
-    location: Option<&str>,
-    stop: bool,
-    who: &Who,
-    progress: &mut dyn FnMut(&str),
-    bounds: Bounds,
-) -> Result<Done> {
+fn run(ctx: &Ctx, node: Uuid, verb: Verb, stop: bool, who: &Who, progress: &mut dyn FnMut(&str)) -> Result<Done> {
     let g = operator::gather(ctx, node)?;
     ensure_offered(&g, verb)?;
-    if confirms(verb) && active(&g) && !stop {
-        bail!("This task started running since you were asked. Nothing was changed; choose {} again.", verb.action().label());
-    }
-    let mut place_name = String::new();
-    if verb == Verb::Migrate {
-        let (place, _) = migration(ctx, node, &g, location)?;
-        if active(&g) {
-            progress("Stopping the run…");
-            operator::perform(ctx, node, Verb::StopNow, &Options::default(), who, progress)?;
-            wait_for_end(ctx, node, bounds)?;
+    if confirms(verb) && active(&g) {
+        if verb == Verb::ResetEnvironment {
+            bail!("This task is running. Stop it, then reset its environment.");
         }
-        let g = operator::gather(ctx, node)?;
-        let (_, affected) = migration(ctx, node, &g, location)?;
-        refuse_unready(ctx, &affected)?;
-        place_name = place.name;
+        if !stop {
+            bail!("This task started running since you were asked. Nothing was changed; choose {} again.", verb.action().label());
+        }
     }
-    if verb == Verb::ResetEnvironment && active(&g) {
-        bail!("This task is running. Stop it, then reset its environment.");
+    operator::perform(ctx, node, verb, &Options { stop, ..Options::default() }, who, progress)
+}
+
+/// Moves `node`, whose files the files dialog has removed. Files that are
+/// still there refuse it: nothing here removes any.
+fn migrate(ctx: &Ctx, node: Uuid, location: &str, left_sandbox: bool) -> Result<String> {
+    let g = operator::gather(ctx, node)?;
+    ensure_offered(&g, Verb::Migrate)?;
+    if active(&g) {
+        bail!("This task started running since you were asked. It was not moved; choose Migrate to… again.");
     }
-    let options = Options { location: location.map(str::to_string), stop, ..Options::default() };
-    let done = operator::perform(ctx, node, verb, &options, who, progress)?;
-    if verb == Verb::Migrate {
-        return Ok(Done { message: format!("Migrated to {place_name}. Nothing was started."), ..done });
+    let (place, affected) = migration(ctx, node, &g, Some(location))?;
+    if let Some(a) = affected.first() {
+        bail!(
+            "{}’s files are still in {}, so it was not moved. Choose Migrate to… again.",
+            a.node_title,
+            a.location.describe()
+        );
     }
-    Ok(done)
+    operator::finish_migration(ctx.fleet, &node.to_string(), &place.id, left_sandbox)?;
+    Ok(format!("Migrated to {}. Nothing was started.", place.name))
 }
 
 /// Waits for a run that was asked to stop. One that does not end in time is an

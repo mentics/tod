@@ -21,7 +21,7 @@ What the user can do with a task's run, the same from three places: the inspecto
 - **Row menu.** Right-click, or `M` on the current row: the runner actions, then **Chat with an agent about this** and **Navigate to…**.
 - **Palette.** One command per action, on the selected task. One that its state does not offer says why.
 - **No open-ended pause.** A task is stopped, or [deferred](supervision.md) for a time the user picks.
-- **What removes something asks first.** Migrate to…, Reset environment and Delete sandbox list what would be stopped, pushed and removed. The highlight starts on **Cancel**. Uncommitted work in a location is refused with the location named, until its own dialog exists.
+- **What removes something asks first.** Migrate to…, Reset environment and Delete sandbox list what would be stopped, pushed and removed. The highlight starts on **Cancel**. Migrate to… removes files through the [files dialog](task-setup.md), which handles uncommitted work; a running task is stopped first, then asked about its files.
 - **Long work.** The popup shows progress and can be closed; the work goes on and says when it is done. A task does one at a time.
 
 ## Inside Settings
