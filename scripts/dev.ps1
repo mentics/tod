@@ -2,7 +2,7 @@
 # same target\{profile}\ dir, so tod-cli and the cloud-sandbox tools
 # (tod-sandbox, tod-zed-shim) are automatically siblings of tod -- no copying
 # needed for dev. Any args are passed through to `tod`, e.g.:
-#   scripts/dev.ps1 --data-root .local/test/sandbox --agent mock --no-focus
+#   scripts/dev.ps1 --data-root .local/test/sandbox
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 
