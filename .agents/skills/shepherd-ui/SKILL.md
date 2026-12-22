@@ -4,6 +4,8 @@ description: The UI shepherd's work, run by the ui-shepherd agent that shepherd-
 user_invocable: false
 ---
 
+> **Out of date (2026-12-21).** This skill drives the old app. The app is now `crates/tod-ui`, which has no `--agent-socket-port`, `--no-focus`, `--width` or `sock.py` protocol: it is driven through the inspection socket ([crates/tod-ui/README.md](../../../crates/tod-ui/README.md#zgx-inspection-socket)). Until this skill is ported, do not follow its socket commands; stop and report that to the manager.
+
 ## Your job
 
 You are the one UI shepherd. CLI shepherds move most nodes with `tod-cli`;

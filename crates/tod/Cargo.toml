@@ -21,7 +21,7 @@ default = ["agent-socket"]
 agent-socket = ["tod-ui/agent-socket"]
 
 [dependencies]
-tod-ui = { path = "../deprecated/tod-ui", default-features = false }
+tod-ui = { path = "../tod-ui" }
 tod-agentd = { path = "../tod-agentd" }
 tod-agentd-client = { path = "../tod-agentd-client" }
 tod-problems = { path = "../tod-problems" }

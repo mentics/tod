@@ -71,7 +71,7 @@ for dir in process media skills; do
 done
 
 # On Linux the shell shows an app's icon only through a .desktop file whose
-# name matches the window's app id ("tod", crates/deprecated/tod-ui/src/app/app_icon.rs),
+# StartupWMClass is the window's app id (`APP_ID` in crates/tod-ui/src/link.rs),
 # with the icon installed in the hicolor theme. Both go in the user's own data
 # dir, so this needs no root.
 install_desktop_entry() {
@@ -93,7 +93,7 @@ Name=tod
 Comment=Tasks, obligations, and the agents working on them
 Exec="$exec_path"
 Icon=tod
-StartupWMClass=tod
+StartupWMClass=com.cofactr.tod
 Terminal=false
 Categories=Development;
 EOF
