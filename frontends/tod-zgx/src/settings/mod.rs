@@ -381,7 +381,11 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
 
     if let Some(access) = access.clone() {
         let open = shell.clone();
-        let vms = cloud_vms::CloudVms::new(cx, access, Rc::new(move |task| open.show_item(task)));
+        let vms = cloud_vms::CloudVms::new(cx, access, Rc::new(move |task| {
+            // Settings covers the panels the task is shown in.
+            open.set_settings(false);
+            open.show_task(task);
+        }));
         page(
             "Workspaces",
             "Cloud VMs",
