@@ -8,7 +8,7 @@
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use tod_store::fleet::node_actions::resolve_files_for_node;
-use tod_store::fleet::{FleetStore, LocationState, provision};
+use tod_store::fleet::{AffectedLocation, FleetStore, LocationState, provision};
 use tod_store::interview::{ACTOR_USER, InterviewCommand};
 use tod_store::linear::{LinearError, LinearIssue};
 use tod_store::outline::repos::{GeneratorRepo, ListRepo, NodeRepo, OutlineRepo, TreeLoader};
@@ -379,9 +379,8 @@ pub fn step(fleet: &FleetStore, id: Uuid, step: Step) -> Result<()> {
 /// A worktree or sandbox a delete removes first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
-    pub node: String,
-    /// The item it belongs to, as the user sees it.
-    pub title: String,
+    /// It, and the item it belongs to.
+    pub made: AffectedLocation,
     /// "worktree /x", "sandbox y".
     pub described: String,
     pub state: LocationState,
@@ -401,6 +400,11 @@ impl Location {
                 if lines.len() == 1 { "it" } else { "them" },
             ),
         }
+    }
+
+    /// Whether it holds work to commit or discard.
+    pub fn dirty(&self) -> bool {
+        matches!(self.state, LocationState::Dirty(_))
     }
 
     pub fn ready(&self) -> bool {
@@ -432,7 +436,7 @@ impl Impact {
             self.locations
                 .iter()
                 .find(|location| !location.ready())
-                .map(|location| format!("{} ({}): {}", location.described, location.title, location.says()))
+                .map(|location| format!("{} ({}): {}", location.described, location.made.node_title, location.says()))
         })
     }
 }
@@ -459,14 +463,14 @@ pub fn delete_impact(fleet: &FleetStore, id: Uuid) -> Result<Impact> {
         let described = affected.location.describe();
         let state = provision::location_state(fleet, &paths, &affected.node_id)
             .with_context(|| format!("Could not check {described} ({}).", affected.node_title))?;
-        locations.push(Location { node: affected.node_id, title: affected.node_title, described, state });
+        locations.push(Location { made: affected, described, state });
     }
     // Something at work on an item with no location of its own.
     for (node, name) in std::iter::once((id, title.as_str())).chain(below.iter().map(|(id, _, name)| (*id, name.as_str()))) {
         if refused.is_some() {
             break;
         }
-        if locations.iter().any(|location| location.node == node.to_string()) {
+        if locations.iter().any(|location| location.made.node_id == node.to_string()) {
             continue;
         }
         refused = fleet.location_blocker(&node.to_string())?.map(|why| format!("{name}: {why}"));

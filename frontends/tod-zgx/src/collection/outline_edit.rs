@@ -8,6 +8,7 @@ use crate::theme;
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 use tod_core::collection::model::Item;
 use tod_core::outline_edit::{Created, Editable, Impact, Place, Step};
+use tod_store::fleet::AffectedLocation;
 use uuid::Uuid;
 use zgx::{
     compose::prelude::*,
@@ -88,6 +89,11 @@ enum Form {
     Delete { id: Uuid, name: String },
 }
 
+/// The window's files dialog (`crate::files_impact`): lists these worktrees and
+/// sandboxes under the title, offers what each needs, and runs the last
+/// argument once they are all gone.
+pub(crate) type ClearFiles = Rc<dyn Fn(Vec<AffectedLocation>, String, Box<dyn FnOnce()>)>;
+
 /// How tall what a delete removes can be before it scrolls.
 const IMPACT_HEIGHT: f32 = 320.;
 
@@ -115,6 +121,7 @@ pub(super) struct Editor {
     tasks: zgx_desktop::TaskSpawner,
     /// Says something in the window (its toast).
     say: Rc<dyn Fn(String)>,
+    clear: ClearFiles,
     /// Shows an item, once the list has it.
     show: Rc<dyn Fn(&str)>,
     waiting: Rc<RefCell<Option<String>>>,
@@ -164,7 +171,7 @@ fn targets(items: &[Item], id: &str, search: &str) -> Vec<(Arc<str>, String, Str
 }
 
 impl Editor {
-    fn new(saved: &Rc<SavedCollection>, store: Rc<dyn OutlineStore>, say: Rc<dyn Fn(String)>, show: Rc<dyn Fn(&str)>) -> Rc<Self> {
+    fn new(saved: &Rc<SavedCollection>, store: Rc<dyn OutlineStore>, say: Rc<dyn Fn(String)>, clear: ClearFiles, show: Rc<dyn Fn(&str)>) -> Rc<Self> {
         let runtime = &saved.runtime;
         let waiting: Rc<RefCell<Option<String>>> = Default::default();
         let arrivals = {
@@ -193,6 +200,7 @@ impl Editor {
             runtime: runtime.clone(),
             tasks: saved.tasks.clone(),
             say,
+            clear,
             show,
             waiting,
             _arrivals: arrivals,
@@ -373,7 +381,11 @@ impl Editor {
                 };
                 self.move_to(id, target);
             }
-            Form::Delete { .. } => self.delete(),
+            Form::Delete { .. } => {
+                if let Some(shown) = self.impact.with_untracked(Clone::clone).filter(Impact::ready) {
+                    self.delete(shown);
+                }
+            }
         }
     }
 
@@ -389,8 +401,18 @@ impl Editor {
         }
     }
 
-    fn delete(self: &Rc<Self>) {
-        let Some(shown) = self.impact.with_untracked(Clone::clone).filter(Impact::ready) else { return };
+    /// Settle the uncommitted work a delete is held by in the files dialog,
+    /// which removes each worktree and sandbox; then delete the item.
+    fn settle(self: &Rc<Self>) {
+        let Some(shown) = self.impact.with_untracked(Clone::clone).filter(|impact| impact.refused.is_none()) else { return };
+        self.open.set(false);
+        let affected = shown.locations.iter().map(|location| location.made.clone()).collect();
+        let (me, title) = (self.clone(), format!("Delete {}?", shown.title));
+        let rest = Impact { locations: Vec::new(), ..shown };
+        (self.clear)(affected, title, Box::new(move || me.delete(rest)));
+    }
+
+    fn delete(self: &Rc<Self>, shown: Impact) {
         let turn = self.turn.get();
         let (steps, mut heard) = tokio::sync::mpsc::unbounded_channel::<String>();
         let title = shown.title.clone();
@@ -660,7 +682,7 @@ fn delete_form(me: &Rc<Editor>, name: &str) -> View {
                             .w_full()
                             .pl(12.)
                             .child(
-                                text(format!("{} ({})", location.described, location.title))
+                                text(format!("{} ({})", location.described, location.made.node_title))
                                     .w_full()
                                     .text_wrap(true)
                                     .selectable(true)
@@ -690,12 +712,17 @@ fn delete_form(me: &Rc<Editor>, name: &str) -> View {
                 .reactive_style(move || Styles::new().h(shown.get().clamp(1., IMPACT_HEIGHT)))
                 .child(out);
             let ready = impact.ready();
+            let dirty = impact.refused.is_none() && impact.locations.iter().any(|location| location.dirty());
             let again = again.clone();
             Some(column().w_full().gap(8.).child(list).children((!ready).then(|| {
-                row().child(say_button("outline-edit-check", "Check again", move || {
-                    again.error.set(String::new());
-                    again.check();
-                }))
+                let settle = again.clone();
+                row()
+                    .gap(8.)
+                    .children(dirty.then(|| say_button("outline-edit-settle", "Commit or discard\u{2026}", move || settle.settle())))
+                    .child(say_button("outline-edit-check", "Check again", move || {
+                        again.error.set(String::new());
+                        again.check();
+                    }))
             })))
         },
     ))
@@ -742,21 +769,15 @@ fn view(me: Rc<Editor>) -> View {
                         .gap(9.)
                         .child(heading(format!("Description of {name}")))
                         .child(
-                            text_area("Description, in Markdown", build.words.clone())
-                                .id("outline-edit-text")
-                                .w_full()
-                                .h(280.)
-                                .p(8.)
-                                .rounded(theme::RADIUS_MD)
-                                .border(1.)
-                                .border_color(tok::ACCENT)
-                                .text_size(theme::TEXT_MD)
-                                .on_mount(|node| {
-                                    let later = node.clone();
-                                    node.after_layout(move || {
-                                        later.focus();
-                                    });
-                                }),
+                            crate::text_box::text_box("Description, in Markdown", build.words.clone(), 280., |area| {
+                                area.id("outline-edit-text")
+                                    .p(8.)
+                                    .rounded(theme::RADIUS_MD)
+                                    .border(1.)
+                                    .border_color(tok::ACCENT)
+                                    .text_size(theme::TEXT_MD)
+                                    .autofocus(true)
+                            }),
                         )
                         .child(small("⌘Enter saves. Esc leaves it as it was.")),
                     Form::Move { id, name } => move_form(&build, id, &name),
@@ -817,12 +838,12 @@ impl SavedCollection {
 impl Panels {
     /// Make the outline editable: `say` shows a message in the window, `show`
     /// opens an item. Returns the dialog, to put over the window.
-    pub fn outline_editor(&self, store: Rc<dyn OutlineStore>, say: Rc<dyn Fn(String)>) -> View {
+    pub fn outline_editor(&self, store: Rc<dyn OutlineStore>, say: Rc<dyn Fn(String)>, clear: ClearFiles) -> View {
         let panels = self.clone();
         let show: Rc<dyn Fn(&str)> = Rc::new(move |id| {
             panels.open_item(id);
         });
-        let editor = Editor::new(&self.saved, store, say, show);
+        let editor = Editor::new(&self.saved, store, say, clear, show);
         *self.saved.editor.borrow_mut() = Some(editor.clone());
         view(editor)
     }

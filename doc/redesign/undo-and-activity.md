@@ -92,4 +92,4 @@ The UI thread only handles input and draws. Every action shows its result at onc
 | Kept | Latest 50, in memory | Latest 512, across restarts (data steps) |
 | List | Command history window, undo through an entry | Activity panel, undo or redo to an entry |
 
-Reuse its approach of capturing the inverse with each change. [Command log](../../crates/tod-store/src/fleet/command_log.rs), [inverses](../../crates/tod-store/src/fleet/undo.rs), [off-thread writes](../../crates/tod-ui/src/ui/off_thread.rs)
+Reuse its approach of capturing the inverse with each change. [Command log](../../crates/tod-store/src/fleet/command_log.rs), [inverses](../../crates/tod-store/src/fleet/undo.rs), [off-thread writes](../../crates/deprecated/tod-ui/src/ui/off_thread.rs)

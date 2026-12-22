@@ -1375,19 +1375,6 @@ fn update_global_adapter(window: &mut Window, cx: &mut App) {
         .detach();
 }
 
-fn transcript_format_message(notice: &run_transcript::FormatNotice) -> String {
-    let problems = notice
-        .problems
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("; ");
-    format!(
-        "{}'s transcript format has changed: {problems}. Transcripts were read as far as possible; the reader needs updating.",
-        notice.platform.label()
-    )
-}
-
 pub fn open(cx: &mut AsyncApp, opts: LaunchOptions) -> Result<()> {
     #[cfg(feature = "agent-socket")]
     let socket_addr = opts.agent_socket;
@@ -1507,6 +1494,7 @@ pub fn open(cx: &mut AsyncApp, opts: LaunchOptions) -> Result<()> {
                         if let Err(err) = fleet.interview(
                             tod_store::interview::ACTOR_USER,
                             tod_store::interview::InterviewCommand::CloseInterruptedConversationTurns {
+                                host: tod_store::conversation::TurnHost::App,
                                 body: "Interrupted: the app stopped before the agent replied"
                                     .to_string(),
                             },
@@ -1516,22 +1504,8 @@ pub fn open(cx: &mut AsyncApp, opts: LaunchOptions) -> Result<()> {
                         // Every agent session is recorded as soon as the agent
                         // reports its id, so the transcripts window can read
                         // its transcript later, whatever started it.
-                        let observer_fleet = fleet.clone();
                         if let Ok(mut provider) = agent.lock() {
-                        provider.set_session_observer(Arc::new(move |started| {
-                            let session = tod_store::fleet::NewAgentSession {
-                                agent_session_id: started.agent_session_id,
-                                platform: started.platform.label().to_string(),
-                                session_key: started.key,
-                                title: started.title,
-                                cwd: started.cwd.display().to_string(),
-                            };
-                            if let Err(err) = observer_fleet
-                                .enqueue(tod_store::fleet::FleetMutation::RecordAgentSession(session))
-                            {
-                                tracing::warn!("recording agent session failed: {err}");
-                            }
-                        }));
+                            run_transcript::record_sessions(provider.as_mut(), fleet.clone());
                         }
                         // Reconcile stale agent/shell runtime status off the main thread. This
                         // probes OS process liveness for every reconnect-tracked row, which is
@@ -1539,19 +1513,12 @@ pub fn open(cx: &mut AsyncApp, opts: LaunchOptions) -> Result<()> {
                         // powershell.exe per row) — none of it needs to finish before the window
                         // is visible, so it must never sit on the path to `cx.open_window`.
                         let reattach_fleet = fleet.clone();
-                        let (format_tx, format_rx) =
-                            async_channel::unbounded::<run_transcript::FormatNotice>();
                         std::thread::spawn(move || {
                             if let Err(err) = reattach_fleet
                                 .run_launch_hooks(&tod_store::fleet::NoopGuestLiveness)
                             {
                                 tracing::error!("background launch-time reattach failed: {err:#}");
                             }
-                            // Started once reattach has settled which runs are
-                            // still live, so none of them is read mid-run.
-                            run_transcript::spawn_capture(reattach_fleet, move |notice| {
-                                let _ = format_tx.send_blocking(notice);
-                            });
                         });
                         // Not when the daemon owns the store: it syncs.
                         if !fleet.is_client() {
@@ -1696,21 +1663,6 @@ pub fn open(cx: &mut AsyncApp, opts: LaunchOptions) -> Result<()> {
                                     let _ = poll_entity.update(cx, |shell, cx| {
                                         shell.refresh_agent_status(cx);
                                     });
-                                }
-                            })
-                            .detach();
-                            // A transcript format the reader does not know is shown
-                            // at once, so the reader can be brought up to date.
-                            let notice_entity = cx.weak_entity();
-                            cx.spawn(async move |_, cx| {
-                                while let Ok(notice) = format_rx.recv().await {
-                                    let message = transcript_format_message(&notice);
-                                    let shown = notice_entity.update(cx, |shell, cx| {
-                                        shell.queue_error_toast(message, cx);
-                                    });
-                                    if shown.is_err() {
-                                        break;
-                                    }
                                 }
                             })
                             .detach();

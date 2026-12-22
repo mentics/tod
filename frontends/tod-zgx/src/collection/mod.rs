@@ -7,6 +7,7 @@ pub(crate) mod draft;
 pub(crate) mod outline_edit;
 pub(super) mod decision;
 mod inspect_more;
+pub(crate) mod stuck;
 pub(crate) use inspect_more::{InspectorStore, Job, LinkRequest, Taxonomy};
 mod inspector;
 #[cfg(feature = "live")]
@@ -131,6 +132,8 @@ struct SavedCollection {
     /// An item whose inspector should scroll to its links when it opens
     /// (undoing a link change goes there). Taken by the section that shows them.
     reveal_links: RefCell<Option<String>>,
+    /// Credentials asked for and plan steps handed back (`stuck`).
+    stuck: stuck::Stuck,
     /// The answered decision whose correction is being written, and the words.
     correcting: Signal<Option<String>>,
     correction_text: Signal<String>,
@@ -473,7 +476,11 @@ impl SavedCollection {
 
     /// Answer a decision with option `index` (0-based). Against a data root the answer
     /// is recorded first and shown only once recorded; a refusal is shown, not hidden.
-    fn answer(self: &Rc<Self>, id: &str, index: usize) {
+    /// A credential's value is typed in `slot`.
+    fn answer(self: &Rc<Self>, slot: Slot, id: &str, index: usize) {
+        if stuck::answer(self, slot, id, index) {
+            return;
+        }
         self.give(id, decision::Given::Option(index));
     }
 
@@ -3242,11 +3249,14 @@ fn decision_cards(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compac
                 .w_full()
                 .gap(6.);
                 let failure = saved.decision_error.clone();
+                // Resolve blockers shows it below, where it outlasts the card.
+                let warning = compact.then(|| stuck::warning(slot, &saved, Some(&item_id)));
                 column()
                     .w_full()
                     .gap(6.)
                     .mb(if compact { 4. } else { 0. })
                     .child(cards)
+                    .children(warning)
                     .child(switch_or_none(move || failure.get(), move |error, _| {
                         (!error.is_empty()).then(|| {
                             text(error)
@@ -3353,6 +3363,9 @@ fn decision_content(
     let decisions = saved.decisions.clone();
     let id = found.id.to_string();
     let open = found.answered_option().is_none();
+    if open && found.kind == decision::Kind::Credential {
+        return stuck::credential_card(slot, saved, &found, compact);
+    }
     let mut one = column().w_full().gap(8.);
         if compact {
             one = one.child(
@@ -3361,7 +3374,7 @@ fn decision_content(
                     .items_center()
                     .text_color(if open { tok::ACCENT } else { tok::TEXT_TERTIARY })
                     .child(crate::icons::icon(if open { "status-input" } else { "status-done" }, 14.))
-                    .child(text(if open { "NEEDS YOUR DECISION" } else { "DECIDED" }).text_size(11.).font_weight(500)),
+                    .child(text(found.heading(open)).text_size(11.).font_weight(500)),
             );
         }
         // The question in medium weight, as the mockup's card has it; what an
@@ -3400,7 +3413,7 @@ fn decision_content(
                                 .text_size(crate::theme::TEXT_SM)
                                 .text_color(tok::SUCCESS),
                         )
-                        .children(saved.answerer.is_some().then(|| {
+                        .children((saved.answerer.is_some() && found.kind != decision::Kind::Step).then(|| {
                             let start = saved.clone();
                             let start_id = id.clone();
                             button()
@@ -3469,7 +3482,7 @@ fn decision_content(
                                     .font_weight(500)
                                     .text_color(if primary { tok::SURFACE_SUNKEN } else { tok::TEXT_PRIMARY }),
                             )
-                            .on_click(move || answer.answer(&answer_id, index)),
+                            .on_click(move || answer.answer(slot, &answer_id, index)),
                     );
                 }
                 one = one.child(options);
@@ -3561,7 +3574,7 @@ fn decision_content(
                                         .text_color(tok::TEXT_SECONDARY)
                                     })),
                             )
-                            .on_click(move || answer.answer(&answer_id, index)),
+                            .on_click(move || answer.answer(slot, &answer_id, index)),
                     );
                 }
             }
@@ -3826,6 +3839,7 @@ impl Panels {
             answerer: data.answerer.clone(),
             decision_error: cx.ui.signal(String::new()),
             reveal_links: RefCell::new(None),
+            stuck: stuck::Stuck::new(&cx.ui.runtime),
             correcting: cx.ui.signal(None),
             correction_text: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
@@ -3939,6 +3953,11 @@ impl Panels {
     pub(crate) fn set_improvement(&self, ops: improve::Ops, follow: Rc<dyn Fn(improve::ChatLink)>) {
         *self.saved.improve.borrow_mut() = Some(Rc::new(ops));
         *self.saved.follow_chat.borrow_mut() = Some(follow);
+    }
+
+    /// How a requested credential and a handed-back plan step are answered.
+    pub(crate) fn set_stuck(&self, ops: stuck::Ops) {
+        self.saved.stuck.set_ops(ops);
     }
 
     /// How Resolve blockers marks drafts ready and sends them back.
@@ -4711,6 +4730,7 @@ impl Panels {
         let key_shown = shown_id.clone();
         let key_saved = saved.clone();
         let view_saved = saved.clone();
+        let mounted = saved.clone();
         // The floating inspector takes keyboard focus when it opens, so 1-9
         // answer its decision without a click.
         let floating = {
@@ -4723,6 +4743,7 @@ impl Panels {
             .h_full()
             .focusable(true)
             .on_mount(move |node| {
+                mounted.stuck.panel(slot, node.clone());
                 if floating() && !node.focus() {
                     let later = node.clone();
                     node.after_layout(move || {
@@ -4754,7 +4775,7 @@ impl Panels {
                 }
                 let Some(item) = key_shown() else { return };
                 let found = key_saved.items.with(|items| items.iter().find(|held| held.id.as_ref() == item).cloned());
-                if key_saved.extras.forms_open() {
+                if key_saved.extras.forms_open() || stuck::typing(&key_saved, slot, &item) {
                     return;
                 }
                 if let Some(found) = found {
@@ -4783,9 +4804,9 @@ impl Panels {
                 let Some(open) = decision::for_item(&all, &item).into_iter().find(|d| d.answer.is_none()) else {
                     return;
                 };
-                if let Some(index) = decision::option_for_key(value, open.options.len()) {
+                if let Some(index) = decision::option_for_key(value, open.keys()) {
                     let id = open.id.to_string();
-                    key_saved.answer(&id, index);
+                    key_saved.answer(slot, &id, index);
                     event.prevent_default();
                 }
             })
