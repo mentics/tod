@@ -4364,17 +4364,18 @@ impl Panels {
             },
             shepherd::Held {
                 id: "handed-task".into(),
-                group: "handed".into(),
+                group: "waiting_fix".into(),
                 why: "Failed again".into(),
-                step: "Handed to you".into(),
+                step: "Stopped by a problem in tod: waiting for a new build".into(),
                 attempts: 1,
                 first: false,
             }],
             fixes: vec![shepherd::Fix {
                 summary: "Resume refused a stop at a round limit".into(),
-                status: "grouped".into(),
-                applied_ref: String::new(),
+                stage: "Waiting for a new build".into(),
+                trying: false,
                 tasks: vec!["handed-task".into()],
+                held: vec!["handed-task".into()],
                 lessons: vec!["l1".into()],
             }],
             ..shepherd::Board::default()
@@ -4432,21 +4433,14 @@ impl Panels {
         press(ui, Key::End);
         let selected = self.saved.selections.with(|s| s.selected(slot).map(str::to_string));
         assert_eq!(selected.as_deref(), Some("lesson:l1"), "the cursor's problem is selected");
-        let offered = Slot(inspector).id("shepherd-fixed");
-        assert!(view.find(&offered).is_some(), "the inspector offers to mark the problem fixed");
-        assert!(view.find(&id("shepherd-fixed")).is_none(), "the row does not open in place");
-        let fixed = |p: &Self| p.shepherd.board_now().map(|b| b.fixes[0].status.clone());
-        press(ui, ch("m"));
-        assert_eq!(fixed(self).as_deref(), Some("applied"), "M marks it fixed");
-        assert!(view.find(&offered).is_none(), "a fixed problem offers no more");
-        assert!(view.find(&id("shepherd-fixes")).is_none(), "a fixed problem leaves the list");
-        ui.dispatch(InputEvent::KeyDown {
-            key: ch("z"),
-            modifiers: Modifiers { meta: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..Default::default() },
-            repeat: false,
-        });
+        let stage = Slot(inspector).id("shepherd-stage");
+        assert!(view.find(&stage).is_some(), "the inspector says where the problem stands");
+        assert!(view.find(&Slot(inspector).id("shepherd-fixed")).is_none(), "nothing to press: tod closes it itself");
+        // Once a build gets past it, it leaves the list.
+        crate::smoke_support::doubles().shepherd_board.borrow_mut().fixes[0].held.clear();
+        self.shepherd.reload();
         ui.prepare_frame();
-        assert_eq!(fixed(self).as_deref(), Some("new"), "⌘Z takes it back");
+        assert!(view.find(&id("shepherd-fixes")).is_none(), "a problem holding nothing leaves the list");
         press(ui, Key::Home);
         // ⌘Z undoes the give-back, then the leave.
         let primary = Modifiers {

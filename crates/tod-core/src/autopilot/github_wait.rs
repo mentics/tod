@@ -401,6 +401,14 @@ const NEXT_PUSH_DUE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 ///
 /// The one place a failed push is handled; it is never only logged.
 pub fn branch_push_failed(fleet: &FleetStore, node: uuid::Uuid, error: &str, retrier: PushRetrier) -> Result<Outcome> {
+    // The checkout's container or Docker is down: no try of GitHub is spent on
+    // it, the node waits with the others until tod sees it back.
+    if retrier == PushRetrier::Run
+        && let Some(outcome) = crate::incident::environment::park(fleet, node, "pushing the branch", error)?
+    {
+        branch_push_ok(fleet, node)?;
+        return Ok(outcome);
+    }
     let now = chrono::Utc::now().timestamp_millis();
     let existing = fleet
         .read(|conn| WaitRepo::new(conn).list_pending_for_node(node))?

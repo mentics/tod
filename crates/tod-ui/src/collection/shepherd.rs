@@ -30,8 +30,6 @@ pub(crate) const GROUPS: [(&str, &str); 7] = [
     ("finished", "Finished"),
 ];
 pub(crate) const UP_NEXT: &str = "up_next";
-const WAITING_FIX: &str = "waiting_fix";
-const HANDED: &str = "handed";
 pub(crate) const LEFT: &str = "left";
 pub(crate) const SHEPHERDING: &str = "shepherding";
 
@@ -50,21 +48,26 @@ pub(crate) struct Held {
     pub first: bool,
 }
 
-/// A cause in tod the Shepherd recorded, and the tasks it holds up.
+/// A problem in tod the Shepherd found (`tod_core::shepherd::Fix`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Fix {
     pub summary: String,
-    pub status: String,
-    pub applied_ref: String,
+    /// Where it stands, in words.
+    pub stage: String,
+    /// A new build is being tried on one of its tasks.
+    pub trying: bool,
+    /// Every task it stopped, and those it still holds.
     pub tasks: Vec<Arc<str>>,
+    pub held: Vec<Arc<str>>,
     /// The lessons behind it.
     pub lessons: Vec<String>,
 }
 
+/// What happens to a problem without the user.
+const WAITS: &str = "Nothing for you to do. Each new build of tod is tried on one of these tasks; once it gets past the problem, the rest go on.";
+
 /// The problems' group, after the task groups.
 const FIXES: &str = "fixes";
-/// What the user marking a problem fixed records as what fixed it.
-pub(crate) const BY_USER: &str = "marked fixed by the user";
 
 /// The problem `item` (a lesson item) belongs to, and the board it is on.
 fn problem_of(board: Option<&Board>, item: &str) -> Option<(Fix, Board)> {
@@ -75,39 +78,14 @@ fn problem_of(board: Option<&Board>, item: &str) -> Option<(Fix, Board)> {
 }
 
 impl Board {
-    /// The problems the panel lists: not fixed or dismissed yet, and holding a
-    /// task (one waiting for the fix, or handed to the user). Each with the
-    /// tasks it holds. The rest are read in self-improvement.
-    fn holding(&self) -> Vec<(Fix, Vec<Arc<str>>)> {
-        let held = |id: &Arc<str>| self.tasks.iter().any(|t| t.id == *id && matches!(t.group.as_str(), WAITING_FIX | HANDED));
-        self.fixes
-            .iter()
-            .filter(|fix| fix.open())
-            .map(|fix| (fix.clone(), fix.tasks.iter().filter(|id| held(id)).cloned().collect::<Vec<_>>()))
-            .filter(|(_, tasks)| !tasks.is_empty())
-            .collect()
+    /// The problems the panel lists: those holding a task. The rest are read
+    /// in self-improvement.
+    fn holding(&self) -> Vec<Fix> {
+        self.fixes.iter().filter(|fix| !fix.held.is_empty()).cloned().collect()
     }
 }
 
 impl Fix {
-    /// Where the fix stands, in words.
-    pub fn stage(&self) -> String {
-        match self.status.as_str() {
-            "new" => "Not fixed".into(),
-            "grouped" => "Being fixed".into(),
-            "applied" if self.applied_ref.is_empty() => "Fixed".into(),
-            "applied" if self.applied_ref == BY_USER => "Marked fixed".into(),
-            "applied" => format!("Fixed in {}", self.applied_ref),
-            "declined" => "Dismissed".into(),
-            other => other.into(),
-        }
-    }
-
-    /// Still to be fixed or dismissed.
-    pub fn open(&self) -> bool {
-        matches!(self.status.as_str(), "new" | "grouped")
-    }
-
     /// Its row's key in the panel.
     fn key(&self) -> Arc<str> {
         format!("fix:{}", self.lessons.first().map_or(self.summary.as_str(), String::as_str)).into()
@@ -115,12 +93,7 @@ impl Fix {
 
     /// Its icon, saying where the fix stands.
     fn icon(&self) -> &'static str {
-        match self.status.as_str() {
-            "applied" => "check",
-            "declined" => "close-circle",
-            "grouped" => "clock-circle",
-            _ => "danger-triangle",
-        }
+        if self.trying { "refresh" } else { "clock-circle" }
     }
 }
 
@@ -194,12 +167,6 @@ pub(crate) enum Act {
     Triage(bool),
     /// Take tasks only from this saved collection, or every stalled task.
     Source(Option<String>),
-    /// A problem in tod is fixed (its lessons), and taking that back.
-    Fixed(Vec<String>),
-    Unfixed(Vec<String>),
-    /// Do not fix a problem, and taking that back.
-    Dismiss(Vec<String>),
-    Reopen(Vec<String>),
 }
 
 impl Act {
@@ -214,10 +181,6 @@ impl Act {
             Act::GiveBack(id) => (Act::Leave(id.clone()), "Gave a task back to the Shepherd".into()),
             Act::Limits(..) => (Act::Limits(before.slots, before.day_limit_usd), "Changed the Shepherd's limits".into()),
             Act::Source(_) => (Act::Source(before.source.clone()), "Changed where the Shepherd takes tasks from".into()),
-            Act::Fixed(ids) => (Act::Unfixed(ids.clone()), "Marked a problem in tod fixed".into()),
-            Act::Unfixed(ids) => (Act::Fixed(ids.clone()), "Took back marking a problem fixed".into()),
-            Act::Dismiss(ids) => (Act::Reopen(ids.clone()), "Dismissed a problem in tod".into()),
-            Act::Reopen(ids) => (Act::Dismiss(ids.clone()), "Reopened a problem in tod".into()),
             Act::Triage(on) => (Act::Triage(!on), if *on { "Let an agent try first" } else { "Stopped letting an agent try first" }.into()),
         }
     }
@@ -315,7 +278,7 @@ impl Shared {
 
     /// The inspector's part for a lesson that is one of the problems the
     /// Shepherd recorded: where the fix stands, the tasks it stopped, and what
-    /// can be done. Empty for any other item.
+    /// happens next. Empty for any other item.
     pub fn problem_section(&self, slot: Slot, item: String) -> View {
         let shared = self.clone();
         let board = self.board.clone();
@@ -329,7 +292,7 @@ impl Shared {
                     .w_full()
                     .gap(2.)
                     .child(crate::collection::inspect_more::label("Problem in tod"))
-                    .child(text(fix.stage()).id(slot.id("shepherd-stage")).text_size(crate::theme::TEXT_SM));
+                    .child(text(fix.stage.clone()).id(slot.id("shepherd-stage")).text_size(crate::theme::TEXT_SM));
                 for id in &fix.tasks {
                     let name = names.iter().find(|item| item.id == *id).map_or_else(|| id.to_string(), |item| item.name.to_string());
                     let line = match board.tasks.iter().find(|t| t.id == *id) {
@@ -338,36 +301,24 @@ impl Shared {
                     };
                     out = out.child(text(line).w_full().text_wrap(true).text_size(12.).text_color(tok::TEXT_SECONDARY));
                 }
-                let button = |name: &str, words: &str, act: Act| {
-                    let shared = shared.clone();
-                    control(words).id(slot.id(name)).on_click(move || {
-                        shared.act(act.clone());
-                    })
-                };
-                let mut actions = row().flex_wrap().gap(8.).pt(4.);
-                if fix.open() {
-                    actions = actions
-                        .child(button("shepherd-fixed", "Mark fixed · M", Act::Fixed(fix.lessons.clone())))
-                        .child(button("shepherd-dismiss", "Dismiss · X", Act::Dismiss(fix.lessons.clone())));
-                    out = out.child(actions).child(
-                        text("Mark it fixed once tod no longer does this: tasks waiting for it go back Up next.")
+                if !fix.held.is_empty() {
+                    out = out.child(
+                        text(WAITS)
                             .w_full()
                             .text_wrap(true)
                             .text_size(12.)
                             .text_color(tok::TEXT_TERTIARY),
                     );
-                } else if fix.status == "declined" {
-                    out = out.child(actions.child(button("shepherd-reopen", "Reopen", Act::Reopen(fix.lessons.clone()))));
                 }
                 out
             },
         )
     }
 
-    /// Whether `item` is the lesson of a problem, which `problem_section` then
-    /// gives its own actions.
+    /// Whether `item` is the lesson of a problem that holds tasks, which tod
+    /// settles itself.
     pub fn is_problem(&self, item: &str) -> bool {
-        problem_of(self.board_now().as_ref(), item).is_some()
+        problem_of(self.board_now().as_ref(), item).is_some_and(|(fix, _)| !fix.held.is_empty())
     }
 
     pub fn board_now(&self) -> Option<Board> {
@@ -631,7 +582,7 @@ impl Shepherd {
         let mut out: Vec<_> = self.all().into_iter().map(|task| (task.id, task.group)).collect();
         if !self.folded.with(|folded| folded.contains(FIXES)) {
             let fixes = self.shared.board_now().map(|b| b.holding()).unwrap_or_default();
-            out.extend(fixes.iter().map(|(fix, _)| (fix.key(), FIXES.to_string())));
+            out.extend(fixes.iter().map(|fix| (fix.key(), FIXES.to_string())));
         }
         out
     }
@@ -689,12 +640,6 @@ impl Shepherd {
         self.all().into_iter().find(|task| task.id == id)
     }
 
-    /// The problem under the cursor, if it is on one.
-    fn current_fix(&self) -> Option<Fix> {
-        let (id, _) = self.at()?;
-        self.shared.board_now()?.fixes.into_iter().find(|fix| fix.key() == id)
-    }
-
     fn step(&self, by: isize) {
         if let Some(group) = self.header.get() {
             return self.leave_header(&group, by);
@@ -707,14 +652,6 @@ impl Shepherd {
         let to = (at as isize + by).clamp(0, stops.len() as isize - 1) as usize;
         // The task under the cursor is the selected one (REQ-FOLLOW-01).
         self.point_at(&stops[to].0, to);
-    }
-
-    /// M, X: mark the cursor's problem fixed, or dismiss it.
-    fn settle(&self, make: fn(Vec<String>) -> Act, from: fn(&Fix) -> bool) -> bool {
-        match self.current_fix() {
-            Some(fix) if from(&fix) => self.shared.act(make(fix.lessons)),
-            _ => false,
-        }
     }
 
     /// F: do this one next, or no longer next.
@@ -754,8 +691,6 @@ impl Shepherd {
                 inspect(self.slot.0);
             }
             Key::Character(c) if c.eq_ignore_ascii_case("p") => return self.shared.toggle(),
-            Key::Character(c) if c.eq_ignore_ascii_case("m") => return self.settle(Act::Fixed, Fix::open),
-            Key::Character(c) if c.eq_ignore_ascii_case("x") => return self.settle(Act::Dismiss, Fix::open),
             Key::Character(c) if c.eq_ignore_ascii_case("f") => return self.next(),
             Key::Character(c) if c.eq_ignore_ascii_case("l") => return self.leave(),
             _ => return false,
@@ -844,9 +779,9 @@ impl Shepherd {
             if !closed {
                 out.push(("fixes-note".into(), Line::FixesNote));
             }
-            for (fix, held) in holding.iter().filter(|_| !closed) {
+            for fix in holding.iter().filter(|_| !closed) {
                 let key = fix.key();
-                let stalled = match held.as_slice() {
+                let stalled = match fix.held.as_slice() {
                     [one] => format!("Holds up {}", name_of(one)),
                     tasks => format!("Holds up {} tasks", tasks.len()),
                 };
@@ -985,7 +920,7 @@ impl Shepherd {
                     )
                     .child(text(phase).shrink_0().text_size(12.).text_color(tok::TEXT_TERTIARY))
             }
-            Line::FixesNote => text("Why the Shepherd could not keep tasks moving. It does not change tod itself.")
+            Line::FixesNote => text(WAITS)
                 .w_full()
                 .px(8.)
                 .py(2.)
@@ -994,11 +929,7 @@ impl Shepherd {
                 .text_color(tok::TEXT_TERTIARY),
             Line::Problem { fix, stalled } => {
                 let key = fix.key();
-                let color = match fix.status.as_str() {
-                    "applied" => tok::SUCCESS,
-                    "new" => tok::DANGER,
-                    _ => tok::TEXT_SECONDARY,
-                };
+                let color = if fix.trying { tok::ACCENT } else { tok::TEXT_SECONDARY };
                 let icon = fix.icon();
                 let mut body = column().grow().min_w(0.).gap(2.);
                 let title = fix.summary.lines().next().unwrap_or_default().to_string();
@@ -1033,7 +964,7 @@ impl Shepherd {
                     .reactive_style(highlight(key))
                     .child(div().pt(1.).text_color(color).child(crate::icons::icon(icon, 14.)))
                     .child(body)
-                    .child(text(fix.stage()).shrink_0().text_size(12.).text_color(tok::TEXT_TERTIARY))
+                    .child(text(fix.stage.clone()).shrink_0().text_size(12.).text_color(tok::TEXT_TERTIARY))
             }
         }
     }

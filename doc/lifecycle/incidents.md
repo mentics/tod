@@ -24,6 +24,7 @@ itself: it reports what it sees and the daemon parks and holds it (see
 | `service_down` | `service_down:github`, `service_down:<host>` | yes |
 | `provider` | `provider:overloaded`, `provider:rate_limit`, `provider:not_offered:<host>:<model\|effort>:<value>` (agent turns) | yes |
 | `tool_broken` | `tool_broken:<hash>` (`tod-cli`, shims) | yes |
+| `environment` | `environment:docker`, `environment:container:<name>`, `environment:program:<name>[:<container>]` | yes, at the first sighting |
 | `ci_infra` | `ci_infra:<kind>` (`github::infra_kind`) | no: rerun per job |
 | `work` | everything else, including a spent GitHub rate limit | no |
 
@@ -74,6 +75,21 @@ The daemon tick (`incident::tick` then `take_released`) runs `Op::Pass`:
   no verdict after a 3-minute grace counts as success where the operation has
   no hook (provider, tool).
 - Restart-safe: `resumed_at` and `consumed_at` mark released but not started.
+
+## What this machine provides
+
+Docker, a dev container or a program tod runs (`environment`) needs no agent
+and no node to test: `tod_core::incident::environment` looks itself, off the
+store's writer, every minute (`Machine`). A run that fails on one parks instead
+of failing, and a run that had already failed on it is taken in.
+
+- Back up: the incident resolves and its nodes resume, staggered.
+- A stopped **existing** container is started once (`docker start`); tod never
+  creates or rebuilds one, and starts neither Docker nor a missing program.
+- Still down after 3 looks, the start refused, or down 3 times in an hour: ONE
+  user request for the incident, with the command. It goes on looking, so the
+  request withdraws itself when the thing is back; an answer that did not help
+  is asked again.
 
 ## Escalation, once per incident
 

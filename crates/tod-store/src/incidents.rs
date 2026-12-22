@@ -96,7 +96,8 @@ pub const CREATE_TABLES: &str = "
         escalation_decision         BLOB,
         escalation_acked            INTEGER NOT NULL DEFAULT 0,
         investigation_conversation  BLOB,
-        resolved_at                 INTEGER
+        resolved_at                 INTEGER,
+        start_tried_at              INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_incidents_signature ON incidents(signature, status);
     CREATE TABLE IF NOT EXISTS incident_nodes (
@@ -162,6 +163,16 @@ pub const CREATE_TABLES: &str = "
     );
     CREATE INDEX IF NOT EXISTS idx_incident_sighting_log_seen ON incident_sighting_log(seen_at);
 ";
+
+/// Adds what an older store's tables lack: when tod itself tried to start what
+/// an `environment` incident says is down.
+pub fn ensure_columns(conn: &Connection) -> Result<()> {
+    let has = conn.prepare("SELECT 1 FROM pragma_table_info('incidents') WHERE name = 'start_tried_at'")?.exists([])?;
+    if !has {
+        conn.execute_batch("ALTER TABLE incidents ADD COLUMN start_tried_at INTEGER")?;
+    }
+    Ok(())
+}
 
 /// Where a failure's agent ran, and when that place last started. Recorded
 /// with every `auth` failure ([`auth_by_environment`]).
@@ -365,6 +376,12 @@ pub enum Op {
     ClearEscalation { incident: Uuid },
     /// The investigation session ran on the node's autopilot.
     RecordInvestigation { incident: Uuid, conversation: Uuid },
+    /// What an `environment` incident is about works again.
+    Recovered { incident: Uuid, now: i64 },
+    /// It is still down.
+    StillDown { incident: Uuid, now: i64 },
+    /// tod is about to start it, once.
+    StartTried { incident: Uuid, now: i64 },
     /// The user says it is over (or not worth tracking).
     Dismiss { incident: Uuid, now: i64 },
 }
@@ -424,7 +441,18 @@ pub fn run_op(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
             )?;
             serde_json::Value::Null
         }
-        Op::Dismiss { incident, now } => {
+        Op::StillDown { incident, now } => {
+            still_down(conn, *incident, *now)?;
+            serde_json::Value::Null
+        }
+        Op::StartTried { incident, now } => {
+            conn.execute(
+                "UPDATE incidents SET start_tried_at = ?2 WHERE id = ?1",
+                params![uuid_to_blob(*incident), now],
+            )?;
+            serde_json::Value::Null
+        }
+        Op::Dismiss { incident, now } | Op::Recovered { incident, now } => {
             resolve(conn, *incident, *now)?;
             serde_json::Value::Null
         }
@@ -629,7 +657,8 @@ fn open_incident(conn: &Connection, c: &Classification, notice: bool, now: i64) 
             c.summary,
             now,
             notice,
-            (!notice).then_some(now + probe_backoff_ms(0)),
+            // What this machine provides is only looked at, so at once.
+            (!notice).then_some(if c.kind == Kind::Environment { now } else { now + probe_backoff_ms(0) }),
         ],
     )?;
     get(conn, id)?.ok_or_else(|| anyhow::anyhow!("the incident just opened is not there"))
@@ -1000,7 +1029,76 @@ fn observe_classified_inner(
 /// or effort the provider refuses (gap 167). Retrying either per node only
 /// ended as a failed stop each, so the first sighting opens the incident.
 fn opens_on_first_sighting(signature: &str) -> bool {
-    signature == "auth:agent" || signature.starts_with("provider:not_offered:")
+    signature == "auth:agent" || signature.starts_with("provider:not_offered:") || signature.starts_with("environment:")
+}
+
+/// How often tod looks whether an `environment` incident is over.
+pub const ENVIRONMENT_CHECK_MS: i64 = 60 * 1000;
+/// Looks that found it down before the user is asked.
+const ENVIRONMENT_LOOKS: u32 = 3;
+/// A thing tod started, or that came back [`ENVIRONMENT_FLAPS`] times, within
+/// this long and is down again is not fixed by looking or starting once more.
+const ENVIRONMENT_FLAP_MS: i64 = 60 * 60 * 1000;
+const ENVIRONMENT_FLAPS: i64 = 3;
+
+/// An `environment` incident due to be looked at.
+#[derive(Debug, Clone)]
+pub struct EnvironmentDue {
+    pub incident: Incident,
+    /// tod has not tried to start it lately, in this incident or an earlier one.
+    pub may_start: bool,
+    /// It looked fine and failed again several times: a look that finds it
+    /// working proves nothing until the user has dealt with it.
+    pub flapping: bool,
+}
+
+/// The `environment` incidents due to be looked at `now`.
+pub fn environment_due(conn: &Connection, now: i64) -> Result<Vec<EnvironmentDue>> {
+    let mut out = Vec::new();
+    for incident in list_open(conn)? {
+        if incident.notice || incident.kind != Kind::Environment || incident.next_probe_at.is_some_and(|at| at > now) {
+            continue;
+        }
+        let started: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM incidents WHERE signature = ?1 AND start_tried_at > ?2)",
+            params![incident.signature, now - ENVIRONMENT_FLAP_MS],
+            |r| r.get(0),
+        )?;
+        let flaps: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM incidents WHERE signature = ?1 AND status = 'resolved' AND resolved_at > ?2",
+            params![incident.signature, now - ENVIRONMENT_FLAP_MS],
+            |r| r.get(0),
+        )?;
+        let answered: bool = conn.query_row(
+            "SELECT escalation_acked != 0 FROM incidents WHERE id = ?1",
+            params![uuid_to_blob(incident.id)],
+            |r| r.get(0),
+        )?;
+        let flapping = flaps >= ENVIRONMENT_FLAPS && !answered;
+        out.push(EnvironmentDue { may_start: !started, flapping, incident });
+    }
+    Ok(out)
+}
+
+/// A look found it down: the next one is due in [`ENVIRONMENT_CHECK_MS`]. When
+/// the user answered that it was fixed, they are asked once more.
+fn still_down(conn: &Connection, incident: Uuid, now: i64) -> Result<()> {
+    let Some(found) = get(conn, incident)?.filter(Incident::is_open) else { return Ok(()) };
+    conn.execute(
+        "UPDATE incidents SET probe_attempts = probe_attempts + 1, next_probe_at = ?2 WHERE id = ?1",
+        params![uuid_to_blob(incident), now + ENVIRONMENT_CHECK_MS],
+    )?;
+    let Some(decision) = found.escalation_decision else { return Ok(()) };
+    let answer = crate::decisions::DecisionRepo::new(conn).get_with_answers(decision)?.and_then(|d| d.answers.last().and_then(|a| a.option));
+    // Its first option is "Done, continue"; the other leaves it alone.
+    if answer == Some(1) {
+        conn.execute(
+            "UPDATE incidents SET escalated_at = NULL, escalation_decision = NULL, escalation_node = NULL,
+                 escalation_acked = 0 WHERE id = ?1",
+            params![uuid_to_blob(incident)],
+        )?;
+    }
+    Ok(())
 }
 
 fn decision_status(conn: &Connection, id: Uuid) -> Option<String> {
@@ -1414,6 +1512,7 @@ fn escalation_due(incident: &Incident, now: i64) -> bool {
     }
     match incident.kind {
         Kind::Auth | Kind::ToolBroken => true,
+        Kind::Environment => incident.probe_attempts >= ENVIRONMENT_LOOKS,
         _ => now - incident.first_seen >= ESCALATE_AFTER_MS,
     }
 }
@@ -1568,7 +1667,7 @@ pub fn pass(conn: &Connection, now: i64) -> Result<Passed> {
             out.resumed.push(blob_to_uuid_sql(&node)?);
         }
     }
-    for incident in list_open(conn)?.into_iter().filter(|i| !i.notice && requires_proof(i)) {
+    for incident in list_open(conn)?.into_iter().filter(|i| !i.notice && (requires_proof(i) || i.kind == Kind::Environment)) {
         out.adopted.extend(adopt_failed_stops(conn, &incident, now)?);
     }
     for incident in list_open(conn)?.into_iter().filter(|i| !i.notice) {
@@ -1603,7 +1702,7 @@ pub fn pass(conn: &Connection, now: i64) -> Result<Passed> {
         // run's end): the user has not been asked, or has not answered. It is
         // not a fix, so no probe starts; the one request is made again.
         if let Some(decision) = incident.escalation_decision
-            && incident.kind == Kind::Auth
+            && matches!(incident.kind, Kind::Auth | Kind::Environment)
             && decision_status(conn, decision).as_deref() == Some(crate::decisions::DECISION_WITHDRAWN)
         {
             conn.execute(
@@ -1640,14 +1739,15 @@ pub fn pass(conn: &Connection, now: i64) -> Result<Passed> {
             // An investigation runs on a local autopilot; when every node
             // that has it runs in a sandbox, none can, so it is the user's
             // one request instead, as for auth.
-            if incident.kind == Kind::Auth || is_cloud_node(conn, node) {
+            if matches!(incident.kind, Kind::Auth | Kind::Environment) || is_cloud_node(conn, node) {
                 out.requests.push((incident.id, node));
             }
             // Any other kind is investigated: the node is released as the
             // probe by the next pass (above) and its autopilot runs the session.
         }
         let incident = get(conn, incident.id)?.unwrap_or(incident);
-        if incident.probe_node.is_none() {
+        // tod looks at what this machine provides itself: no node is tried.
+        if incident.probe_node.is_none() && incident.kind != Kind::Environment {
             // A claimed investigation runs on its node's autopilot: that node
             // is released as the probe, once.
             if let Some(node) = incident.escalation_node.filter(|escalation| {
@@ -1717,7 +1817,7 @@ pub fn investigation_for(conn: &Connection, node: Uuid) -> Result<Option<Inciden
         .query_row(
             &format!(
                 "SELECT {INCIDENT_COLUMNS} FROM incidents WHERE escalation_node = ?1 AND status = 'open' AND notice = 0
-                 AND escalation_decision IS NULL AND investigation_conversation IS NULL AND kind != 'auth' LIMIT 1"
+                 AND escalation_decision IS NULL AND investigation_conversation IS NULL AND kind NOT IN ('auth', 'environment') LIMIT 1"
             ),
             params![uuid_to_blob(node)],
             incident_of,

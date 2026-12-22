@@ -1998,10 +1998,9 @@ impl Autopilot {
         hook: &mut H,
     ) -> Result<Option<Outcome>> {
         let node = self.node;
-        let owed = fleet.read(|conn| Ok(tod_store::shepherd::task(conn, node)?.is_some_and(|t| t.diagnose)))?;
-        if !owed {
+        let Some(owed) = fleet.read(|conn| tod_store::shepherd::task(conn, node))?.filter(|t| t.diagnose) else {
             return Ok(None);
-        }
+        };
         hook.working_on("diagnosing why it stalled");
         if let Some(outcome) = self.converse_group(fleet, agent, hook, ProtocolKind::Diagnose, None, 0)? {
             return Ok(Some(outcome));
@@ -2013,15 +2012,22 @@ impl Autopilot {
                     "autopilot",
                     InterviewCommand::Shepherd(tod_store::shepherd::Op::Diagnosed {
                         node,
-                        cause: "The diagnosis session recorded no cause.".into(),
+                        cause: crate::shepherd::NO_CAUSE.into(),
                         suggest: String::new(),
                         tod: false,
+                        unknown: true,
                         at: state::now_ms(),
                     }),
                 )
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
         }
-        Ok(Some(Outcome::Stopped { reason: DIAGNOSED.into() }))
+        // The run ends as it did before: the real reason stays the task's.
+        let reason = match (owed.stall.strip_prefix("Failed: "), owed.stall.strip_prefix("Stopped: ")) {
+            (Some(error), _) => format!("{}{error}", local::FAILED_PREFIX),
+            (_, Some(reason)) => reason.to_string(),
+            _ => DIAGNOSED.to_string(),
+        };
+        Ok(Some(Outcome::Stopped { reason }))
     }
 
     fn wait_for_files(&self, fleet: &FleetStore, what: String) -> Result<Outcome> {

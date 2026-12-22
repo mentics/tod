@@ -16,11 +16,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod board;
 pub mod cloud;
+pub mod environment;
 
 use anyhow::Result;
 use tod_store::decisions::{Brief, NewDecision, REASON_ACCESS};
 use tod_store::fleet::FleetStore;
-use tod_store::incident_class::{Kind, Source};
+use tod_store::incident_class::{Down, Kind, Source};
 use tod_store::incident_class;
 use tod_store::incidents::{self, EnvironmentSeen, Incident, Observed, Op, Parking, Passed, Verdict};
 use tod_store::interview::InterviewCommand;
@@ -229,14 +230,26 @@ pub fn refusal(parking: &Parking) -> String {
 }
 
 /// The command that fixes `incident`, where there is exactly one.
-fn fix_command(signature: &str) -> &'static str {
-    match signature {
-        "auth:aws" => "aws sso login",
-        _ => "",
+fn fix_command(signature: &str) -> String {
+    match Down::of_signature(signature) {
+        Some(Down::Container(name)) => format!("docker start {name}"),
+        _ if signature == "auth:aws" => "aws sso login".into(),
+        _ => String::new(),
     }
 }
 
 fn need_text(incident: &Incident) -> String {
+    match Down::of_signature(&incident.signature) {
+        Some(Down::Docker) => return "Docker running on this machine".into(),
+        Some(Down::Container(name)) => return format!("Dev container {name} running"),
+        Some(Down::Program { program, container: None }) => {
+            return format!("{program} installed on this machine, or its path set in Settings");
+        }
+        Some(Down::Program { program, container: Some(c) }) => {
+            return format!("{program} on the PATH in dev container {c}, or its path set in the location (Locations)");
+        }
+        None => {}
+    }
     match incident.signature.as_str() {
         "auth:github" => "A working GitHub token (Settings, GitHub)".to_string(),
         "auth:blaxel" => "A working Blaxel API key (Settings, Cloud sandboxes)".to_string(),
@@ -246,7 +259,8 @@ fn need_text(incident: &Incident) -> String {
     }
 }
 
-/// The one request an `auth` incident makes, for one representative node.
+/// The one request an `auth` or `environment` incident makes, for one
+/// representative node.
 pub fn auth_decision(incident: &Incident, nodes: &[(Uuid, String)]) -> NewDecision {
     let error = incident.samples.first().map(|s| s.error.clone()).unwrap_or_default();
     let mut tried: Vec<String> = vec![format!(
@@ -264,10 +278,15 @@ pub fn auth_decision(incident: &Incident, nodes: &[(Uuid, String)]) -> NewDecisi
         reason: REASON_ACCESS.to_string(),
         brief: Brief {
             need: need_text(incident),
-            command: fix_command(&incident.signature).to_string(),
+            command: fix_command(&incident.signature),
             error,
             tried,
-            after: "tod probes one parked node again; when it works, all of them resume, a few at a time.".to_string(),
+            after: if incident.kind == Kind::Environment {
+                "tod looks again at once, and every minute by itself; when it works, all of them resume, a few at a time."
+            } else {
+                "tod probes one parked node again; when it works, all of them resume, a few at a time."
+            }
+            .to_string(),
         },
         ..Default::default()
     }

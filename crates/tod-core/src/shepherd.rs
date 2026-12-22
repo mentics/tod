@@ -46,8 +46,25 @@ pub const ACTOR: &str = store::DAEMON_ACTOR;
 pub const TRIES: i64 = 1;
 
 pub const GIVE_BACK: &str = "Give it back to the Shepherd";
-pub const WAIT_FOR_FIX: &str = "Wait for a fix to tod";
+/// An option of requests filed by older builds: tod waits for a fix by itself now.
+const WAIT_FOR_FIX: &str = "Wait for a fix to tod";
 pub const LEAVE_TO_ME: &str = "Leave it to me";
+
+/// What a diagnosis run records when its session recorded nothing.
+pub const NO_CAUSE: &str = "The diagnosis session recorded no cause.";
+/// How many diagnoses a stall gets before it is handed over without a cause.
+pub const DIAGNOSES: i64 = 2;
+/// How long the task a new build is tried on must work, in the lifecycle state
+/// it stalled in, before the problem counts as gone.
+pub const TRIAL_MS: i64 = 30 * 60 * 1000;
+
+/// The running build of tod: its commit, then its source stamp. A problem in
+/// tod is tried again only when this changes.
+pub fn build() -> String {
+    let build = crate::build_info::get();
+    let commit: String = build.git_commit.chars().take(9).collect();
+    format!("{commit} {}", build.agentd_stamp)
+}
 
 /// What the pass knows beyond each task's standing.
 #[derive(Debug, Default, Clone)]
@@ -56,9 +73,12 @@ pub struct Limits {
     pub slots: usize,
     /// Tasks that spent more than the day's limit, with what they spent.
     pub over: HashMap<Uuid, String>,
-    /// Tasks waiting for a fix to tod: `Some(true)` once a lesson of theirs
-    /// is applied, `Some(false)` once all are declined, `None` meanwhile.
-    pub fixed: HashMap<Uuid, Option<bool>>,
+    /// Tasks waiting for a fix to tod that was declined.
+    pub declined: std::collections::HashSet<Uuid>,
+    /// The running build ([`build`]).
+    pub build: String,
+    /// The lifecycle state of each task a new build is tried on.
+    pub phases: HashMap<Uuid, String>,
     /// Now (ms): a diagnosis owed longer than [`DIAGNOSIS_WAIT_MS`] is given up.
     pub now: i64,
     /// The tasks its source collection selects; `None` takes every stalled task.
@@ -79,7 +99,41 @@ pub enum Decision {
     HandOver { node: Uuid, why: String },
     /// Before handing it over, diagnose why it stalled: owe a diagnosis and
     /// start its run with `verb`, whose first step is the diagnosis session.
-    Diagnose { node: Uuid, verb: Verb },
+    Diagnose { node: Uuid, verb: Verb, stall: String },
+    /// `problem` in tod stops it: it waits for another build. `found` is its
+    /// diagnosis the first time, `None` when a new build was tried in vain.
+    Hold { node: Uuid, problem: String, found: Option<String> },
+    /// Try this waiting task on the running build.
+    Try { node: Uuid },
+    /// The task a new build was tried on got past `problem`.
+    Solved { problem: String },
+}
+
+/// The same failure on several tasks is one problem: its signature, or the
+/// task itself when the words say nothing.
+fn problem_of(node: Uuid, stall: &str) -> String {
+    let signature = tod_store::failure_signature::of_text(stall);
+    if signature.is_empty() { node.to_string() } else { signature }
+}
+
+/// The waiting tasks to try on the running build: one for each problem not yet
+/// seen on it and not being tried, the longest waiting that may still spend.
+fn trials(held: &[Task], limits: &Limits) -> Vec<Decision> {
+    let mut problems: std::collections::BTreeMap<String, Vec<&Task>> = Default::default();
+    for task in held.iter().filter(|t| t.group == WAITING_FIX && !limits.declined.contains(&t.node_id)) {
+        problems.entry(task.problem.clone().unwrap_or_else(|| task.node_id.to_string())).or_default().push(task);
+    }
+    problems
+        .into_iter()
+        .filter(|(problem, tasks)| {
+            tasks.iter().all(|t| t.seen_build != limits.build)
+                && !held.iter().any(|t| t.trial_at.is_some() && t.problem.as_ref() == Some(problem))
+        })
+        .filter_map(|(_, tasks)| {
+            tasks.into_iter().filter(|t| !limits.over.contains_key(&t.node_id)).min_by_key(|t| (t.entered_at, t.node_id))
+        })
+        .map(|task| Decision::Try { node: task.node_id })
+        .collect()
 }
 
 fn stall_words(stall: &Stall) -> String {
@@ -144,23 +198,31 @@ pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>, limits: &L
     let mut up_next: Vec<&Task> = Vec::new();
     for task in held {
         if task.group == WAITING_FIX {
-            match limits.fixed.get(&task.node_id).copied().flatten() {
-                Some(true) => out.push(Decision::Put {
+            if limits.declined.contains(&task.node_id) {
+                out.push(Decision::HandOver {
                     node: task.node_id,
-                    group: UP_NEXT,
-                    why: None,
-                    step: "tod was fixed: up next".into(),
-                    attempts: Some(0),
-                }),
-                Some(false) => out.push(Decision::HandOver {
-                    node: task.node_id,
-                    why: "the fix to tod it waited for was declined".into(),
-                }),
-                None => {}
+                    why: "The fix to tod it waited for was declined.".into(),
+                });
             }
             continue;
         }
-        if matches!(task.group.as_str(), LEFT | FINISHED | HANDED) {
+        if task.group == HANDED {
+            // What it waited on the user for is over: follow it again.
+            if let Some(standing) = standings.get(&task.node_id)
+                && matches!(Supervision::of(standing), Supervision::Neither)
+                && !matches!(standing.actor, NextActor::Done)
+            {
+                out.push(Decision::Put {
+                    node: task.node_id,
+                    group: MOVING,
+                    why: None,
+                    step: moving_words(standing),
+                    attempts: Some(0),
+                });
+            }
+            continue;
+        }
+        if matches!(task.group.as_str(), LEFT | FINISHED) {
             continue;
         }
         if let Some(spent) = limits.over.get(&task.node_id) {
@@ -179,6 +241,24 @@ pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>, limits: &L
             continue;
         };
         let supervision = Supervision::of(standing);
+        if let (Some(since), Some(problem)) = (task.trial_at, &task.problem) {
+            let moved_on = !task.phase.is_empty()
+                && limits.phases.get(&task.node_id).is_some_and(|phase| *phase != task.phase);
+            let worked = task.group == MOVING
+                && matches!(standing.actor, NextActor::Working { .. })
+                && limits.now - since > TRIAL_MS;
+            if moved_on || worked || matches!(standing.actor, NextActor::Done) {
+                out.push(Decision::Solved { problem: problem.clone() });
+                continue;
+            }
+            if let Supervision::Stalled(stall) = &supervision
+                && task.group == MOVING
+                && problem_of(task.node_id, &stall_words(stall)) == *problem
+            {
+                out.push(Decision::Hold { node: task.node_id, problem: problem.clone(), found: None });
+                continue;
+            }
+        }
         match (&standing.actor, &supervision) {
             (NextActor::Done, _) => out.push(Decision::Put {
                 node: task.node_id,
@@ -195,9 +275,27 @@ pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>, limits: &L
                 attempts: None,
             }),
             (_, Supervision::Stalled(stall)) if task.group == MOVING && task.attempts >= TRIES => {
-                let words = format!("it stalled again after the Shepherd moved it. {}", stall_words(stall));
-                if let Some(found) = &task.diagnosis {
-                    out.push(Decision::HandOver { node: task.node_id, why: format!("{words}\n\nDiagnosis: {found}") });
+                // An older build let the diagnosis run replace the real reason.
+                let words = match stall_words(stall) {
+                    now if !task.stall.is_empty() && task.diagnosis.is_some() && !now.contains(crate::autopilot::DIAGNOSED) => now,
+                    _ if !task.stall.is_empty() => task.stall.clone(),
+                    now if now.contains(crate::autopilot::DIAGNOSED) && !task.why.is_empty() => task.why.clone(),
+                    now => now,
+                };
+                let nothing = task.found == store::FOUND_NOTHING || task.diagnosis.as_deref() == Some(NO_CAUSE);
+                let again = if nothing && task.diagnoses < DIAGNOSES { verb_for(standing).ok() } else { None };
+                if let Some(verb) = again {
+                    out.push(Decision::Diagnose { node: task.node_id, verb, stall: words });
+                } else if let Some(found) = &task.diagnosis {
+                    out.push(if task.found == store::FOUND_TOD {
+                        Decision::Hold {
+                            node: task.node_id,
+                            problem: problem_of(task.node_id, &words),
+                            found: Some(found.clone()),
+                        }
+                    } else {
+                        Decision::HandOver { node: task.node_id, why: format!("{words}\n\nDiagnosis: {found}") }
+                    });
                 } else if task.diagnose {
                     if limits.now - task.updated_at > DIAGNOSIS_WAIT_MS {
                         out.push(Decision::HandOver {
@@ -207,7 +305,7 @@ pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>, limits: &L
                     }
                 } else {
                     match verb_for(standing) {
-                        Ok(verb) => out.push(Decision::Diagnose { node: task.node_id, verb }),
+                        Ok(verb) => out.push(Decision::Diagnose { node: task.node_id, verb, stall: words }),
                         Err(_) => out.push(Decision::HandOver { node: task.node_id, why: words }),
                     }
                 }
@@ -232,6 +330,7 @@ pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>, limits: &L
             _ => {}
         }
     }
+    out.extend(trials(held, limits));
     // 3. Move up to SLOTS, the user's "next" first, then the longest waiting.
     up_next.sort_by_key(|t| (!t.first, t.entered_at));
     let busy = held.iter().filter(|t| t.group == store::SHEPHERDING).count();
@@ -260,7 +359,7 @@ fn put(ctx: &Ctx, node: Uuid, group: &str, why: Option<String>, step: String, at
     Ok(())
 }
 
-/// Hand `node` to the user: one pending request, a lesson, the Handed group.
+/// Hand `node` to the user: one pending request, the Handed group.
 fn hand_over(ctx: &Ctx, node: Uuid, why: &str, now: i64) -> Result<()> {
     let pending = ctx.fleet.read(|conn| {
         Ok(DecisionRepo::new(conn)
@@ -276,26 +375,79 @@ fn hand_over(ctx: &Ctx, node: Uuid, why: &str, now: i64) -> Result<()> {
                 conversation_id: None,
                 protocol: Some(PROTOCOL.into()),
                 decision: NewDecision {
-                    question: format!("The Shepherd could not get this task moving: {why}"),
-                    options: vec![GIVE_BACK.into(), WAIT_FOR_FIX.into(), LEAVE_TO_ME.into()],
+                    question: format!("tod could not get this task moving. {why}"),
+                    options: vec![GIVE_BACK.into(), LEAVE_TO_ME.into()],
                     reason: REASON_BROKEN.into(),
                     ..Default::default()
                 },
             },
         )?;
     }
-    // The same case on the same task is one lesson.
-    let signature: String = why.chars().filter(|c| c.is_ascii_alphanumeric()).take(48).collect();
+    put(ctx, node, HANDED, None, format!("Handed to you: {why}"), None, now)
+}
+
+/// Keep `node` until another build of tod. The first time, its problem is
+/// recorded as a lesson for whoever fixes tod; nobody is asked anything.
+fn hold(ctx: &Ctx, node: Uuid, problem: &str, found: Option<&str>, build: &str, now: i64) -> Result<()> {
+    let step = match found {
+        Some(found) => {
+            ctx.fleet.interview(
+                ACTOR,
+                InterviewCommand::Lessons(tod_store::lessons::Op::AddShepherdGap {
+                    node,
+                    text: found.replace(" (The cause is in the app, not the task.)", ""),
+                    target: "tod".into(),
+                    key: format!("{PROBLEM_KEY}{problem}:{now}"),
+                }),
+            )?;
+            "Stopped by a problem in tod: waiting for a new build".to_string()
+        }
+        None => format!("Still stops it on tod {}: waiting for a new build", store::build_name(build)),
+    };
     ctx.fleet.interview(
         ACTOR,
-        InterviewCommand::Lessons(tod_store::lessons::Op::AddShepherdGap {
-            node,
-            text: format!("The Shepherd handed this task to the user: {why}"),
-            target: "tod_core::shepherd".into(),
-            key: format!("shepherd:{node}:{signature}"),
-        }),
+        InterviewCommand::Shepherd(Op::Hold { node, problem: problem.into(), build: build.into(), step, at: now }),
     )?;
-    put(ctx, node, HANDED, None, format!("Handed to you: {why}"), None, now)
+    Ok(())
+}
+
+/// A task got past `problem` on this build: its lessons are applied, and the
+/// tasks waiting for it go on.
+fn solved(ctx: &Ctx, problem: &str, build: &str, now: i64) -> Result<()> {
+    let ids: Vec<Uuid> = ctx.fleet.read(|conn| {
+        Ok(fixes(conn)?.into_iter().filter(|fix| fix.problem == problem).flat_map(|fix| fix.open_lessons).collect())
+    })?;
+    if !ids.is_empty() {
+        let applied_ref = format!("tod {}", store::build_name(build));
+        ctx.fleet.interview(ACTOR, InterviewCommand::Lessons(tod_store::lessons::Op::Apply { ids, applied_ref }))?;
+    }
+    ctx.fleet.interview(
+        ACTOR,
+        InterviewCommand::Shepherd(Op::Solved { problem: problem.into(), build: build.into(), at: now }),
+    )?;
+    Ok(())
+}
+
+/// Tasks handed over when their diagnosis was lost are diagnosed once more by
+/// tod itself, a few at a time: their request is withdrawn.
+fn rediagnose_lost(ctx: &Ctx, held: &[Task], slots: i64, now: i64) -> Result<()> {
+    let busy = held.iter().filter(|t| t.diagnose).count();
+    let lost = held
+        .iter()
+        .filter(|t| t.group == HANDED && t.diagnoses == 0 && t.diagnosis.as_deref() == Some(NO_CAUSE))
+        .take((slots.max(1) as usize).saturating_sub(busy));
+    for task in lost {
+        let pending = ctx.fleet.read(|conn| {
+            Ok(DecisionRepo::new(conn)
+                .list_for_node(task.node_id)?
+                .into_iter()
+                .find(|d| d.status == DECISION_PENDING && d.protocol.as_deref() == Some(PROTOCOL)))
+        })?;
+        let Some(request) = pending else { continue };
+        ctx.fleet.interview(ACTOR, InterviewCommand::WithdrawDecision { decision_id: request.id })?;
+        put(ctx, task.node_id, MOVING, None, "Its diagnosis was lost: diagnosing it again".into(), Some(TRIES), now)?;
+    }
+    Ok(())
 }
 
 /// Act on the answers to the requests it filed: give back, or leave to the user.
@@ -310,13 +462,15 @@ fn settle_answers(ctx: &Ctx, held: &[Task], now: i64) -> Result<()> {
                 .last();
             Ok(match latest {
                 Some(d) if d.status != DECISION_PENDING => {
-                    repo.get_with_answers(d.id)?.and_then(|w| w.answers.last().and_then(|a| a.option))
+                    repo.get_with_answers(d.id)?
+                        .and_then(|w| w.answers.last().and_then(|a| a.option))
+                        .and_then(|n| d.options.get(usize::try_from(n).ok()?.checked_sub(1)?).cloned())
                 }
                 _ => None,
             })
         })?;
-        let op = match answered {
-            Some(1) => Op::Put {
+        let op = match answered.as_deref() {
+            Some(GIVE_BACK) => Op::Put {
                 node: task.node_id,
                 group: UP_NEXT.into(),
                 why: None,
@@ -324,7 +478,7 @@ fn settle_answers(ctx: &Ctx, held: &[Task], now: i64) -> Result<()> {
                 attempts: Some(0),
                 at: now,
             },
-            Some(2) => Op::Put {
+            Some(WAIT_FOR_FIX) => Op::Put {
                 node: task.node_id,
                 group: WAITING_FIX.into(),
                 why: None,
@@ -332,7 +486,7 @@ fn settle_answers(ctx: &Ctx, held: &[Task], now: i64) -> Result<()> {
                 attempts: None,
                 at: now,
             },
-            Some(3) => Op::Leave { node: task.node_id, at: now },
+            Some(LEAVE_TO_ME) => Op::Leave { node: task.node_id, at: now },
             _ => continue,
         };
         ctx.fleet.interview(ACTOR, InterviewCommand::Shepherd(op))?;
@@ -343,33 +497,34 @@ fn settle_answers(ctx: &Ctx, held: &[Task], now: i64) -> Result<()> {
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// What the pass needs to know beyond the standings: the limits, who spent
-/// too much in the last day, and how the fixes waited for went.
+/// too much in the last day, and which fixes were declined.
 fn limits(conn: &rusqlite::Connection, state: &store::State, held: &[Task], now: i64) -> Result<Limits> {
-    let mut out = Limits { slots: state.slots.max(1) as usize, now, ..Default::default() };
+    let mut out = Limits { slots: state.slots.max(1) as usize, now, build: build(), ..Default::default() };
+    let problems = fixes(conn)?;
     let limit_micros = state.day_limit_usd.max(0) as u64 * 1_000_000;
     for task in held {
         if matches!(task.group.as_str(), LEFT | FINISHED | HANDED) {
             continue;
         }
         if task.group == WAITING_FIX {
-            let lessons = tod_store::lessons::list(conn, None, Some(tod_store::lessons::SOURCE_SHEPHERD))?;
-            let mine: Vec<_> = lessons.iter().filter(|l| l.node_id == task.node_id).collect();
-            let fixed = if mine.iter().any(|l| l.status == tod_store::lessons::STATUS_APPLIED) {
-                Some(true)
-            } else if !mine.is_empty() && mine.iter().all(|l| l.status == tod_store::lessons::STATUS_DECLINED) {
-                Some(false)
-            } else {
-                None
-            };
-            out.fixed.insert(task.node_id, fixed);
-            continue;
+            let declined = problems.iter().any(|fix| {
+                Some(&fix.problem) == task.problem.as_ref() && fix.status == tod_store::lessons::STATUS_DECLINED
+            });
+            if declined {
+                out.declined.insert(task.node_id);
+            }
+        }
+        if task.trial_at.is_some()
+            && let Some(phase) = tod_store::phase::PhaseRepo::new(conn).current_state(task.node_id)?
+        {
+            out.phases.insert(task.node_id, phase);
         }
         let spent = tod_store::conversation_usage::node_cost_since(conn, task.node_id, now - DAY_MS)?;
         if spent.micros > limit_micros {
             out.over.insert(
                 task.node_id,
                 format!(
-                    "it spent ${:.2} in the last day, over the ${} limit",
+                    "It spent ${:.2} in the last day, over the ${} limit.",
                     spent.micros as f64 / 1e6,
                     state.day_limit_usd
                 ),
@@ -402,45 +557,82 @@ pub fn totals(conn: &rusqlite::Connection) -> Result<Totals> {
     Ok(Totals { run_since: Some(since), moved: state.moved, micros })
 }
 
-/// A cause in tod the Shepherd recorded, and the tasks it holds up.
+/// What the event key of a problem's lesson starts with, after its task: then
+/// the problem and when it was recorded. Other shepherd lessons (notes the
+/// shepherd agents make about their own instructions) are not problems in tod.
+const PROBLEM_KEY: &str = "tod:";
+
+/// A problem in tod the Shepherd found, and the tasks it stopped.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Fix {
+    /// What tells it from others ([`Task::problem`]).
+    pub problem: String,
     pub summary: String,
     /// `new` (recorded), `grouped` (a process review has it), `applied`
     /// (fixed: `applied_ref` says where), `declined`.
     pub status: String,
     pub applied_ref: String,
+    /// Every task it stopped, and those of them it still holds.
     pub nodes: Vec<Uuid>,
-    /// The lessons behind it, newest first.
+    pub held: Vec<Uuid>,
+    /// The task the running build is being tried on.
+    pub trying: Option<Uuid>,
+    /// The lessons behind it, newest first, and those not settled.
     pub lessons: Vec<Uuid>,
+    #[serde(skip)]
+    pub open_lessons: Vec<Uuid>,
 }
 
-/// The Shepherd's lessons, newest first, the same cause on several tasks as one.
+impl Fix {
+    /// Where it stands, in words.
+    pub fn stage(&self) -> String {
+        match self.status.as_str() {
+            _ if self.trying.is_some() => "Trying the fix on 1 task".into(),
+            tod_store::lessons::STATUS_DECLINED => "Dismissed".into(),
+            _ if !self.held.is_empty() => "Waiting for a new build".into(),
+            tod_store::lessons::STATUS_APPLIED if self.applied_ref.is_empty() => "Fixed".into(),
+            tod_store::lessons::STATUS_APPLIED => format!("Fixed in {}", self.applied_ref),
+            _ => "Holds nothing up".into(),
+        }
+    }
+}
+
+/// The problems in tod, newest first, one on several tasks as one.
 pub fn fixes(conn: &rusqlite::Connection) -> Result<Vec<Fix>> {
     let mut lessons = tod_store::lessons::list(conn, None, Some(tod_store::lessons::SOURCE_SHEPHERD))?;
     lessons.sort_by_key(|l| std::cmp::Reverse(l.created_at));
-    let mut out: Vec<(Option<Uuid>, Fix)> = Vec::new();
+    let tasks = store::tasks(conn)?;
+    let mut out: Vec<Fix> = Vec::new();
     for lesson in lessons {
-        // One cause: the pattern process review grouped them under, else the words.
-        let summary = lesson.summary.trim_start_matches("The Shepherd handed this task to the user: ").to_string();
-        let found = out.iter_mut().find(|(pattern, fix)| match (pattern, lesson.pattern_id) {
-            (Some(a), Some(b)) => *a == b,
-            _ => fix.summary == summary,
+        let prefix = format!("shepherd-gap:{}:{PROBLEM_KEY}", lesson.node_id);
+        let Some(problem) = lesson.event_key.strip_prefix(&prefix).and_then(|rest| rest.split(':').next()) else {
+            continue;
+        };
+        let at = out.iter().position(|fix| fix.problem == problem).unwrap_or_else(|| {
+            let mine = || tasks.iter().filter(|t| t.problem.as_deref() == Some(problem));
+            out.push(Fix {
+                problem: problem.to_string(),
+                summary: lesson.summary.clone(),
+                status: lesson.status.clone(),
+                applied_ref: lesson.applied_ref.clone(),
+                nodes: Vec::new(),
+                held: mine().map(|t| t.node_id).collect(),
+                trying: mine().find(|t| t.trial_at.is_some()).map(|t| t.node_id),
+                lessons: Vec::new(),
+                open_lessons: Vec::new(),
+            });
+            out.len() - 1
         });
-        match found {
-            Some((_, fix)) => {
-                fix.lessons.push(lesson.id);
-                if !fix.nodes.contains(&lesson.node_id) {
-                    fix.nodes.push(lesson.node_id);
-                }
-            }
-            None => out.push((
-                lesson.pattern_id,
-                Fix { summary, status: lesson.status, applied_ref: lesson.applied_ref, nodes: vec![lesson.node_id], lessons: vec![lesson.id] },
-            )),
+        let fix = &mut out[at];
+        fix.lessons.push(lesson.id);
+        if matches!(lesson.status.as_str(), tod_store::lessons::STATUS_NEW | tod_store::lessons::STATUS_GROUPED) {
+            fix.open_lessons.push(lesson.id);
+        }
+        if !fix.nodes.contains(&lesson.node_id) {
+            fix.nodes.push(lesson.node_id);
         }
     }
-    Ok(out.into_iter().map(|(_, fix)| fix).collect())
+    Ok(out)
 }
 
 /// The tasks the Shepherd's source collection selects, or `None` when it has
@@ -477,6 +669,8 @@ pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
     let held = ctx.fleet.read(|conn| store::tasks(conn))?;
     settle_answers(ctx, &held, now)?;
     let held = ctx.fleet.read(|conn| store::tasks(conn))?;
+    rediagnose_lost(ctx, &held, state.slots, now)?;
+    let held = ctx.fleet.read(|conn| store::tasks(conn))?;
     let mut limits = ctx.fleet.read(|conn| limits(conn, &state, &held, now))?;
     let standings = crate::next_actor::compute(ctx.fleet, ctx.root)?;
     limits.scope = ctx.fleet.read(|conn| scope(conn, &standings))?;
@@ -487,8 +681,18 @@ pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
                 hand_over(ctx, node, &why, now)?;
                 report.handed.push(node);
             }
-            Decision::Diagnose { node, verb } => {
-                ctx.fleet.interview(ACTOR, InterviewCommand::Shepherd(Op::Diagnose { node, at: now }))?;
+            Decision::Hold { node, problem, found } => hold(ctx, node, &problem, found.as_deref(), &limits.build, now)?,
+            Decision::Try { node } => {
+                let op = Op::Try { node, build: limits.build.clone(), at: now };
+                ctx.fleet.interview(ACTOR, InterviewCommand::Shepherd(op))?;
+            }
+            Decision::Solved { problem } => solved(ctx, &problem, &limits.build, now)?,
+            Decision::Diagnose { node, verb, stall } => {
+                let phase = ctx
+                    .fleet
+                    .read(|conn| tod_store::phase::PhaseRepo::new(conn).current_state(node))?
+                    .unwrap_or_default();
+                ctx.fleet.interview(ACTOR, InterviewCommand::Shepherd(Op::Diagnose { node, stall: stall.clone(), phase, at: now }))?;
                 let who = Who::Shepherd("daemon".into());
                 let started = crate::runner_operator::perform(ctx, node, verb, &Options::default(), &who, &mut |_| {});
                 let failed = match started {
@@ -497,7 +701,7 @@ pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
                     Err(error) => Some(format!("{error:#}")),
                 };
                 if let Some(error) = failed {
-                    let why = format!("it stalled again, and its diagnosis could not start: {error}");
+                    let why = format!("{stall}\n\nIts diagnosis could not start: {error}");
                     hand_over(ctx, node, &why, now)?;
                     report.failed.push((node, why));
                 }
@@ -555,7 +759,7 @@ mod tests {
             },
         })
     }
-    fn held(node: Uuid, group: &str, attempts: i64, entered_at: i64) -> Task {
+    pub(super) fn held(node: Uuid, group: &str, attempts: i64, entered_at: i64) -> Task {
         Task {
             node_id: node,
             group: group.into(),
@@ -567,6 +771,13 @@ mod tests {
             updated_at: entered_at,
             diagnose: false,
             diagnosis: None,
+            stall: String::new(),
+            diagnoses: 0,
+            found: String::new(),
+            problem: None,
+            seen_build: String::new(),
+            trial_at: None,
+            phase: String::new(),
         }
     }
 
@@ -619,7 +830,7 @@ mod tests {
         let tasks = [held(a, MOVING, 1, 1), held(b, UP_NEXT, 0, 2), held(d, MOVING, 1, 3)];
         let out = decide(&tasks, &standings, &three());
         // First it is diagnosed: its run starts with the diagnosis session.
-        assert!(out.iter().any(|x| matches!(x, Decision::Diagnose { node, verb: Verb::Resume } if *node == a)), "{out:?}");
+        assert!(out.iter().any(|x| matches!(x, Decision::Diagnose { node, verb: Verb::Resume, stall } if stall == "Failed: again" && *node == a)), "{out:?}");
         // While the diagnosis runs, nothing is decided for it.
         let mut owed = tasks.clone();
         owed[0].diagnose = true;
@@ -660,7 +871,7 @@ mod limit_tests {
     use crate::next_actor::YouReason;
 
     fn task(node: Uuid, group: &str) -> Task {
-        Task { node_id: node, group: group.into(), why: String::new(), step: String::new(), attempts: 0, first: false, entered_at: 0, updated_at: 0, diagnose: false, diagnosis: None }
+        super::tests::held(node, group, 0, 0)
     }
 
     #[test]
@@ -671,9 +882,7 @@ mod limit_tests {
         let limits = Limits {
             slots: 2,
             over: HashMap::from([(a, "it spent $50.00".to_string())]),
-            fixed: HashMap::new(),
-            now: 0,
-            scope: None,
+            ..Default::default()
         };
         let out = decide(&[task(a, UP_NEXT), task(b, UP_NEXT), task(c, store::SHEPHERDING)], &standings, &limits);
         assert!(out.iter().any(|d| matches!(d, Decision::HandOver { node, .. } if *node == a)), "{out:?}");
@@ -681,20 +890,86 @@ mod limit_tests {
         assert_eq!(moved.len(), 1, "one slot is taken: {out:?}");
     }
 
+    fn failed(id: Uuid, error: &str) -> (Uuid, NodeStanding) {
+        let actor = NextActor::You { why: YouReason::Failed { error: error.into() }, since: 0 };
+        (id, NodeStanding { node_id: id, actor, deferred: None, dependency_detail: None })
+    }
+
+    fn waiting(node: Uuid, seen: &str, entered_at: i64) -> Task {
+        Task { problem: Some("p".into()), seen_build: seen.into(), entered_at, ..task(node, WAITING_FIX) }
+    }
+
+    fn on(build: &str) -> Limits {
+        Limits { slots: 3, build: build.into(), ..Default::default() }
+    }
+
     #[test]
-    fn a_task_waiting_for_a_fix_comes_back_once_it_is_applied_or_to_you_if_declined() {
+    fn a_new_build_is_tried_on_one_waiting_task_that_may_still_spend() {
         let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        let limits = Limits {
-            slots: 3,
-            over: HashMap::new(),
-            fixed: HashMap::from([(a, Some(true)), (b, Some(false)), (c, None)]),
-            now: 0,
-            scope: None,
+        let tasks = [waiting(a, "one", 1), waiting(b, "one", 2), waiting(c, "one", 3)];
+        assert!(decide(&tasks, &HashMap::new(), &on("one")).is_empty(), "the same build is not tried");
+        assert_eq!(decide(&tasks, &HashMap::new(), &on("two")), [Decision::Try { node: a }]);
+        let over = Limits { over: HashMap::from([(a, "spent".to_string())]), ..on("two") };
+        assert_eq!(decide(&tasks, &HashMap::new(), &over), [Decision::Try { node: b }]);
+        // While one is tried, or once one failed on this build, the rest wait.
+        let trying = Task { trial_at: Some(1), ..waiting(a, "two", 1) };
+        let trying = Task { group: LEFT.into(), ..trying };
+        assert!(decide(&[trying, tasks[1].clone()], &HashMap::new(), &on("two")).is_empty());
+        assert!(decide(&[waiting(a, "two", 1), tasks[1].clone()], &HashMap::new(), &on("two")).is_empty());
+    }
+
+    #[test]
+    fn a_declined_fix_hands_its_tasks_over() {
+        let a = Uuid::new_v4();
+        let limits = Limits { declined: [a].into_iter().collect(), ..on("two") };
+        let out = decide(&[waiting(a, "one", 1)], &HashMap::new(), &limits);
+        assert!(matches!(&out[..], [Decision::HandOver { node, .. }] if *node == a), "{out:?}");
+    }
+
+    #[test]
+    fn a_tried_task_proves_the_fix_only_by_getting_past_where_it_stalled() {
+        let a = Uuid::new_v4();
+        let problem = problem_of(a, "Failed: boom");
+        let tried = Task {
+            problem: Some(problem.clone()),
+            trial_at: Some(0),
+            phase: "active".into(),
+            attempts: 1,
+            ..task(a, MOVING)
         };
-        let out = decide(&[task(a, WAITING_FIX), task(b, WAITING_FIX), task(c, WAITING_FIX)], &HashMap::new(), &limits);
-        assert!(out.iter().any(|d| matches!(d, Decision::Put { node, group: UP_NEXT, .. } if *node == a)), "{out:?}");
-        assert!(out.iter().any(|d| matches!(d, Decision::HandOver { node, .. } if *node == b)), "{out:?}");
-        assert_eq!(out.len(), 2, "{out:?}");
+        let run = |standing: (Uuid, NodeStanding), now: i64, phase: &str| {
+            let limits = Limits { now, phases: HashMap::from([(a, phase.to_string())]), ..on("two") };
+            decide(std::slice::from_ref(&tried), &HashMap::from([standing]), &limits)
+        };
+        let solved = [Decision::Solved { problem: problem.clone() }];
+        let hold = [Decision::Hold { node: a, problem, found: None }];
+        assert_eq!(run(failed(a, "boom"), 1, "active"), hold, "the same failure: not fixed");
+        assert!(matches!(&run(failed(a, "other"), 1, "active")[..], [Decision::Diagnose { .. }]), "another failure proves nothing");
+        assert_eq!(run(failed(a, "boom"), 1, "verifying"), solved, "it reached another state");
+        let working = || {
+            let actor = NextActor::Working { what: crate::next_actor::Work::GateCheck, since: 0 };
+            (a, NodeStanding { node_id: a, actor, deferred: None, dependency_detail: None })
+        };
+        assert!(!run(working(), 1, "active").iter().any(|d| matches!(d, Decision::Solved { .. })), "starting is no proof");
+        assert_eq!(run(working(), TRIAL_MS + 1, "active"), solved);
+    }
+
+    #[test]
+    fn a_diagnosis_decides_who_waits_and_an_empty_one_is_tried_once_more() {
+        let a = Uuid::new_v4();
+        let diagnosed = |found: &str, diagnoses: i64| Task {
+            attempts: 1,
+            stall: "Failed: boom".into(),
+            diagnosis: Some("Because.".into()),
+            found: found.into(),
+            diagnoses,
+            ..task(a, MOVING)
+        };
+        let run = |task: Task| decide(&[task], &HashMap::from([failed(a, "boom")]), &on("one")).remove(0);
+        assert!(matches!(run(diagnosed(store::FOUND_TOD, 1)), Decision::Hold { found: Some(_), .. }));
+        assert!(matches!(run(diagnosed(store::FOUND_TASK, 1)), Decision::HandOver { why, .. } if why.contains("boom") && why.contains("Because.")));
+        assert!(matches!(run(diagnosed(store::FOUND_NOTHING, 1)), Decision::Diagnose { .. }));
+        assert!(matches!(run(diagnosed(store::FOUND_NOTHING, 2)), Decision::HandOver { .. }));
     }
 }
 
@@ -752,7 +1027,7 @@ mod store_tests {
     }
 
     #[test]
-    fn handing_over_files_one_request_and_a_lesson_and_an_answer_gives_it_back() {
+    fn handing_over_files_one_request_and_no_lesson_and_an_answer_gives_it_back() {
         let fx = fixture();
         crate::lifecycle::set_lifecycle(&fx.fleet, fx.node, "active").unwrap();
         let daemon = FakeDaemon::default();
@@ -774,7 +1049,7 @@ mod store_tests {
             })
             .unwrap();
         assert_eq!(requests.len(), 1, "one request, however often");
-        assert_eq!(lessons, 1, "one lesson for the same case");
+        assert_eq!(lessons, 0, "what only the user can settle is no problem in tod");
         assert_eq!(held(&fx).unwrap().group, HANDED);
         fx.fleet
             .interview(
@@ -785,5 +1060,57 @@ mod store_tests {
         let task = held(&fx).unwrap();
         settle_answers(&ctx, &[task], 5).unwrap();
         assert_eq!(held(&fx).unwrap().group, UP_NEXT, "given back");
+    }
+
+    fn on(fx: &crate::interview::test_support::Fixture) {
+        fx.fleet.interview(ACTOR, InterviewCommand::Shepherd(Op::Enable { on: true, at: 1 })).unwrap();
+    }
+
+    #[test]
+    fn a_problem_in_tod_asks_nobody_and_closes_itself_once_a_build_gets_past_it() {
+        let fx = fixture();
+        let ctx = Ctx { fleet: &fx.fleet, root: &fx.root, daemon: None };
+        on(&fx);
+        put(&ctx, fx.node, MOVING, None, "up".into(), Some(1), 2).unwrap();
+        hold(&ctx, fx.node, "p", Some("It crashes. (The cause is in the app, not the task.)"), "one s1", 3).unwrap();
+        let problems = || fx.fleet.read(|conn| fixes(conn)).unwrap();
+        let found = problems();
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].summary.as_str(), found[0].stage().as_str()), ("It crashes.", "Waiting for a new build"));
+        assert_eq!(held(&fx).unwrap().group, WAITING_FIX);
+        let asked = fx.fleet.read(|conn| Ok(DecisionRepo::new(conn).list_for_node(fx.node)?.len())).unwrap();
+        assert_eq!(asked, 0, "the user is asked nothing");
+        fx.fleet
+            .interview(ACTOR, InterviewCommand::Shepherd(Op::Try { node: fx.node, build: "two s2".into(), at: 4 }))
+            .unwrap();
+        assert_eq!(problems()[0].stage(), "Trying the fix on 1 task");
+        solved(&ctx, "p", "two s2", 5).unwrap();
+        let found = problems();
+        assert_eq!((found[0].stage().as_str(), found[0].held.len()), ("Fixed in tod two", 0));
+        assert_eq!(held(&fx).unwrap().problem, None);
+    }
+
+    #[test]
+    fn a_lost_diagnosis_is_run_again_without_the_user() {
+        let fx = fixture();
+        let ctx = Ctx { fleet: &fx.fleet, root: &fx.root, daemon: None };
+        on(&fx);
+        put(&ctx, fx.node, MOVING, None, "up".into(), Some(1), 2).unwrap();
+        let shepherd = |actor: &str, op: Op| fx.fleet.interview(actor, InterviewCommand::Shepherd(op)).unwrap();
+        shepherd(ACTOR, Op::Diagnose { node: fx.node, stall: "Failed: x".into(), phase: "active".into(), at: 3 });
+        let lost = Op::Diagnosed { node: fx.node, cause: NO_CAUSE.into(), suggest: String::new(), tod: false, unknown: true, at: 4 };
+        shepherd("autopilot", lost);
+        hand_over(&ctx, fx.node, NO_CAUSE, 5).unwrap();
+        let task = held(&fx).unwrap();
+        rediagnose_lost(&ctx, std::slice::from_ref(&task), 3, 6).unwrap();
+        assert_eq!(held(&fx).unwrap().group, HANDED, "already diagnosed by this build: the user decides");
+        // As an older build left it.
+        rediagnose_lost(&ctx, &[Task { diagnoses: 0, ..task }], 3, 7).unwrap();
+        assert_eq!(held(&fx).unwrap().group, MOVING);
+        let pending = fx
+            .fleet
+            .read(|conn| Ok(DecisionRepo::new(conn).list_for_node(fx.node)?.iter().filter(|d| d.status == DECISION_PENDING).count()))
+            .unwrap();
+        assert_eq!(pending, 0, "its request is withdrawn");
     }
 }
