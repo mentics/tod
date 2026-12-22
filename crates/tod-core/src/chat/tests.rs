@@ -16,6 +16,8 @@ struct Script {
     turns: Vec<(RunId, SessionTurn)>,
     states: HashMap<RunId, AgentRunState>,
     answered: Vec<(RunId, String)>,
+    /// As an agent that takes none.
+    refuses_images: bool,
 }
 
 /// An agent whose turns run until the test ends them.
@@ -60,6 +62,9 @@ impl AgentProvider for Held {
     fn send_session_turn(&mut self, turn: SessionTurn) -> anyhow::Result<AgentRunHandle> {
         let id = RunId::new();
         let mut script = self.0.lock().unwrap();
+        if script.refuses_images && !turn.images.is_empty() {
+            anyhow::bail!("this agent does not accept images; send the message without them");
+        }
         script.states.insert(id, AgentRunState::InFlight(Some("Thinking".into())));
         script.turns.push((id, turn));
         Ok(AgentRunHandle { id })
@@ -108,7 +113,7 @@ fn host(fx: &Fixture) -> (ChatHost, Held) {
 }
 
 fn message(fx: &Fixture, conversation: Uuid, text: &str) -> Send {
-    Send { conversation, focus: Focus::Node(fx.node), text: text.into(), launch: None, request: None }
+    Send { conversation, focus: Focus::Node(fx.node), text: text.into(), attachments: Vec::new(), launch: None, request: None }
 }
 
 fn wait(what: &str, mut done: impl FnMut() -> bool) {
@@ -335,10 +340,10 @@ fn a_message_being_edited_is_not_sent_until_the_edit_ends() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(queued(&fx, id), ["bravo"]);
     assert!(host.has_work(), "the daemon stays for it");
-    host.queue(id, QueueOp::Save { item: bravo, by: me, text: "better".into() }).unwrap();
+    host.queue(id, QueueOp::Save { item: bravo, by: me, text: "better".into(), attachments: Vec::new() }).unwrap();
     end(&agent, "better");
     wait("the queue to empty", || queued(&fx, id).is_empty() && !replying(&host, id));
-    assert!(host.queue(id, QueueOp::Save { item: bravo, by: me, text: "late".into() }).is_err());
+    assert!(host.queue(id, QueueOp::Save { item: bravo, by: me, text: "late".into(), attachments: Vec::new() }).is_err());
 }
 
 #[test]
@@ -557,4 +562,56 @@ fn a_task_with_files_of_its_own_is_not_deleted_by_a_reversal() {
     let error = changes::reverse(&fx.fleet, id, &changes_of(&fx, id)[0].actions, None).unwrap_err().to_string();
     assert!(error.contains("\"Fresh\", which has files of its own"), "{error}");
     assert!(!changes_of(&fx, id)[0].reversed);
+}
+
+/// An image attached to a message reaches the agent with it, also when the
+/// message waited in the queue and was edited there.
+#[test]
+fn a_messages_images_go_to_the_agent_with_it_and_stay_with_the_turn() {
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    let id = Uuid::new_v4();
+    let image = |shade: u8| {
+        let pixels = images::Picture::Pixels { width: 1, height: 1, rgba: vec![shade, 0, 0, 255] };
+        images::attach(&fx.root, id, pixels).unwrap()
+    };
+    let (first, second, third) = (image(1), image(2), image(3));
+    let data = |kept: &tod_store::conversation::TurnAttachment| tod_agent::PromptImage { mime_type: "image/png".into(), data: kept.read(&fx.root).unwrap() };
+    host.send(Send { attachments: vec![first.clone()], ..message(&fx, id, "look at this") }).unwrap();
+    let (run, turn) = agent.turn("look at this");
+    assert_eq!(turn.images, [data(&first)]);
+
+    // Images alone, queued, then changed.
+    assert!(host.send(Send { attachments: vec![second], ..message(&fx, id, "") }).unwrap());
+    let item = view(&fx, &host, id).queue[0].id;
+    let by = Uuid::new_v4();
+    host.queue(id, QueueOp::Edit { item, by }).unwrap();
+    host.queue(id, QueueOp::Save { item, by, text: "and this".into(), attachments: vec![third.clone()] }).unwrap();
+    agent.set(run, AgentRunState::Success(Some("seen".into())));
+    let (run, turn) = agent.turn("and this");
+    assert_eq!(turn.images, [data(&third)]);
+    agent.set(run, AgentRunState::Success(Some("seen too".into())));
+    wait("the last reply", || !replying(&host, id));
+    let sent: Vec<_> = view(&fx, &host, id).turns.into_iter().filter(|turn| turn.role == TurnRole::User).map(|turn| turn.attachments).collect();
+    assert_eq!(sent, [vec![first.clone()], vec![third]]);
+
+    std::fs::remove_file(first.path(&fx.root)).unwrap();
+    let error = host.send(Send { attachments: vec![first], ..message(&fx, id, "again") }).unwrap_err();
+    assert!(format!("{error:#}").contains("an attached image is gone"), "{error:#}");
+}
+
+/// The user must not be left thinking the agent saw it.
+#[test]
+fn an_agent_that_takes_no_images_fails_the_message_and_says_so() {
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    agent.0.lock().unwrap().refuses_images = true;
+    let id = Uuid::new_v4();
+    let image = images::attach(&fx.root, id, images::Picture::Pixels { width: 1, height: 1, rgba: vec![0; 4] }).unwrap();
+    host.send(Send { attachments: vec![image], ..message(&fx, id, "look") }).unwrap();
+    wait("the refusal", || !replying(&host, id) && view(&fx, &host, id).turns.len() > 1);
+    let turns = view(&fx, &host, id).turns;
+    assert_eq!(turns.iter().map(|turn| turn.role).collect::<Vec<_>>(), [TurnRole::User, TurnRole::Error]);
+    assert!(turns[1].body.contains("does not accept images"), "{}", turns[1].body);
+    assert!(agent.0.lock().unwrap().turns.is_empty(), "nothing was sent without it");
 }

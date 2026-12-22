@@ -6,7 +6,11 @@ use tod_core::chat::{
     Overview, Page, Provider,
     changes::{Ask, Outcome},
 };
-use tod_store::chats::{Live, QueueOp, Send};
+use tod_core::chat::images::Picture;
+use tod_store::{
+    chats::{Live, QueueOp, Send},
+    conversation::TurnAttachment,
+};
 use uuid::Uuid;
 
 use super::About;
@@ -22,6 +26,10 @@ pub(crate) trait Source {
     /// `true` when the agent is still replying there, and the message is queued.
     fn send(&self, send: Send) -> Pending<bool>;
     fn queue(&self, conversation: Uuid, op: QueueOp) -> Pending<()>;
+    /// Keep `pictures` for a message to `conversation` (`tod_core::chat::images`).
+    fn attach(&self, conversation: Uuid, pictures: Vec<Picture>) -> Pending<Vec<TurnAttachment>>;
+    /// The folder attachments are kept under.
+    fn root(&self) -> std::path::PathBuf;
     /// Answers after `time`.
     fn after(&self, time: std::time::Duration) -> Pending<()>;
     fn stop(&self, conversation: Uuid) -> Pending<()>;
@@ -41,6 +49,13 @@ pub(crate) struct Memory(pub std::cell::RefCell<std::collections::HashMap<Uuid, 
 
 fn done<T: 'static>(result: Result<T, String>) -> Pending<T> {
     Box::pin(std::future::ready(result))
+}
+
+fn attach(root: &std::path::Path, conversation: Uuid, pictures: Vec<Picture>) -> Result<Vec<TurnAttachment>, String> {
+    pictures
+        .into_iter()
+        .map(|picture| tod_core::chat::images::attach(root, conversation, picture).map_err(|error| format!("{error:#}.")))
+        .collect()
 }
 
 const NO_ROOT: &str = "This window has no data root, so no agent can run.";
@@ -74,6 +89,13 @@ impl Source for Memory {
     }
     fn queue(&self, _: Uuid, _: QueueOp) -> Pending<()> {
         done(Err(NO_ROOT.into()))
+    }
+    fn attach(&self, conversation: Uuid, pictures: Vec<Picture>) -> Pending<Vec<TurnAttachment>> {
+        done(attach(&self.root(), conversation, pictures))
+    }
+    /// The smoke test removes it.
+    fn root(&self) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("tod-chat-smoke-{}", std::process::id()))
     }
     fn after(&self, _: std::time::Duration) -> Pending<()> {
         done(Err(NO_ROOT.into()))
@@ -153,6 +175,17 @@ mod data_root {
                     .chat_queue(conversation, op.clone())
                     .map_err(|error| format!("Could not change the queued messages. {error:#}"))
             }))
+        }
+        fn attach(&self, conversation: Uuid, pictures: Vec<Picture>) -> Pending<Vec<TurnAttachment>> {
+            let pictures = std::sync::Mutex::new(pictures);
+            joined(self.with_store(move |_, root| {
+                refuse_write("Attaching an image")?;
+                let pictures = std::mem::take(&mut *pictures.lock().unwrap_or_else(|e| e.into_inner()));
+                attach(root, conversation, pictures)
+            }))
+        }
+        fn root(&self) -> std::path::PathBuf {
+            Backend::root(self).to_path_buf()
         }
         fn after(&self, time: std::time::Duration) -> Pending<()> {
             joined(self.after(time))

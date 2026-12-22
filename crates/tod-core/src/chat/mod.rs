@@ -9,6 +9,7 @@
 //! chat, a lifecycle session, or an old transcript.
 
 pub mod changes;
+pub mod images;
 pub mod host;
 pub mod import;
 

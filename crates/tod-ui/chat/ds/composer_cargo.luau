@@ -174,6 +174,8 @@ local function cross(item: Item, lit: () -> boolean, on_remove: (id: string) -> 
 		return locale.s("ds.composer_cargo.remove", { name = if name then name() else item.name })
 	end
 	return ui.button {
+		-- (tod: by its number in the draft, for the smoke test.)
+		id = if type((item :: any).mention) == "number" then `composer-attached-{(item :: any).mention}-remove` else nil,
 		absolute = true,
 		top = -CROSS_OUT,
 		right = -CROSS_OUT,
@@ -246,6 +248,7 @@ local function image_chip(item: Item, row: State<Item>, props: Props): Node
 	local cut = hollow(lit)
 	local lifted = if props.source then props.source(item) else nil
 	return ui.overlay {
+		id = if type((item :: any).mention) == "number" then `composer-attached-{(item :: any).mention}` else nil,
 		w = w,
 		h = h,
 		shrink = 0,

@@ -1,12 +1,14 @@
 //! What the chat page (`chat/ui/panel.luau`) is given to draw: core's
 //! conversation as the page's own shapes. Nothing here acts or keeps state.
 
+use std::path::Path;
+
 use serde_json::{Value as Json, json};
 use tod_agent::{AgentPlatform, ReplyPart};
 use tod_core::chat::{Chat, Provider};
 use tod_store::{
-    chats::{Live, Queued},
-    conversation::{Turn, TurnRole},
+    chats::{Live, Queued, Send},
+    conversation::{Turn, TurnAttachment, TurnRole},
 };
 use uuid::Uuid;
 use zgx_script::Value;
@@ -37,6 +39,7 @@ pub(super) struct Sending {
     /// The page's id for the message, kept for the turn it becomes.
     pub id: String,
     pub text: String,
+    pub attachments: Vec<TurnAttachment>,
     pub at: i64,
 }
 
@@ -150,8 +153,31 @@ fn reply(
     row
 }
 
-fn user(id: &str, text: &str, at: i64, waiting: bool) -> Json {
-    let mut row = json!({ "id": id, "role": "user", "text": text, "at": clock(at), "copy": text });
+/// The images of a message, as the page's chips and thumbnails: each a file
+/// under `root`.
+pub(super) fn attachments(root: &Path, kept: &[TurnAttachment]) -> Json {
+    kept.iter()
+        .enumerate()
+        .map(|(index, kept)| {
+            let path = kept.path(root).display().to_string();
+            json!({ "kind": "image", "name": format!("Image {}", index + 1), "src": path, "path": path })
+        })
+        .collect()
+}
+
+/// The attachments of a request of the page's.
+pub(super) fn attached(root: &Path, request: &Json) -> Result<Vec<TurnAttachment>, String> {
+    let list = request["attachments"].as_array().map_or(&[][..], Vec::as_slice);
+    list.iter()
+        .map(|item| {
+            let path = item["path"].as_str().ok_or("An attachment has no file.")?;
+            TurnAttachment::from_path(root, Path::new(path)).map_err(|error| format!("{error:#}."))
+        })
+        .collect()
+}
+
+fn user(id: &str, text: &str, attachments: Json, at: i64, waiting: bool) -> Json {
+    let mut row = json!({ "id": id, "role": "user", "text": text, "at": clock(at), "copy": text, "attachments": attachments });
     if waiting {
         row["waiting"] = "working".into();
         row["since"] = (at as f64 / 1000.).into();
@@ -162,6 +188,7 @@ fn user(id: &str, text: &str, at: i64, waiting: bool) -> Json {
 /// The transcript: the finished turns, the message on its way, and the reply
 /// being written. `alias` is the page's own id for a turn it sent.
 pub(super) fn messages(
+    root: &Path,
     chat: Option<&Chat>,
     live: Option<&Live>,
     sending: Option<&Sending>,
@@ -185,6 +212,7 @@ pub(super) fn messages(
                 rows.push(user(
                     &id,
                     &turn.body,
+                    attachments(root, &turn.attachments),
                     turn.created_at,
                     last && running && parts.is_empty() && sending.is_none(),
                 ));
@@ -231,6 +259,7 @@ pub(super) fn messages(
         rows.push(user(
             &sending.id,
             &sending.text,
+            attachments(root, &sending.attachments),
             sending.at,
             running && parts.is_empty(),
         ));
@@ -247,6 +276,15 @@ pub(super) fn messages(
     Json::Array(rows)
 }
 
+fn queued_text(send: &Send) -> String {
+    let images = match send.attachments.len() {
+        0 => return send.text.clone(),
+        1 => "1 image".to_string(),
+        n => format!("{n} images"),
+    };
+    if send.text.is_empty() { images } else { format!("{} · {images}", send.text) }
+}
+
 /// The messages waiting, without `sending`, which is on its way: the
 /// transcript shows that one. `editing` is the one this panel edits.
 pub(super) fn queue(queue: &[Queued], sending: Option<Uuid>, editing: Option<Uuid>) -> Json {
@@ -256,7 +294,7 @@ pub(super) fn queue(queue: &[Queued], sending: Option<Uuid>, editing: Option<Uui
         .map(|queued| {
             json!({
                 "id": queued.id,
-                "text": queued.send.text,
+                "text": queued_text(&queued.send),
                 "at": queued.at as f64 / 1000.,
                 "editing": Some(queued.id) == editing,
             })
@@ -375,11 +413,13 @@ mod tests {
         let sending = Sending {
             id: "m1".into(),
             text: "hello".into(),
+            attachments: vec![TurnAttachment { file: "conversation-attachments/c/a.png".into(), mime_type: "image/png".into() }],
             at: 1000,
         };
-        let rows = messages(None, Some(&live(Vec::new())), Some(&sending), |_| None);
+        let rows = messages(Path::new("/r"), None, Some(&live(Vec::new())), Some(&sending), |_| None);
         assert_eq!(rows[0]["id"], "m1");
         assert_eq!(rows[0]["waiting"], "working");
+        assert_eq!(rows[0]["attachments"][0]["src"], "/r/conversation-attachments/c/a.png");
         assert_eq!(rows.as_array().unwrap().len(), 1);
     }
 
@@ -393,6 +433,7 @@ mod tests {
                 text: text.into(),
                 launch: None,
                 request: None,
+                attachments: Vec::new(),
             },
             at: 2000,
         };
@@ -409,7 +450,7 @@ mod tests {
             tool_part("b", "`cargo check`"),
             ReplyPart::Text { text: "ok".into() },
         ];
-        let rows = messages(None, Some(&live(parts)), None, |_| None);
+        let rows = messages(Path::new("/r"), None, Some(&live(parts)), None, |_| None);
         let blocks = rows[0]["blocks"].as_array().unwrap();
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0]["tools"].as_array().unwrap().len(), 2);

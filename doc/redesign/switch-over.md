@@ -23,7 +23,7 @@ Not assigned yet:
 - **Choosing the data root in the app.** With none configured, the app stops and says so; it only reads `install.toml`.
 - **Generated lists.** Refreshing a generator (a list filled from Linear, say) and editing its settings ran only in the old app; `tod_core::generator` still does the work. `clear_interrupted_refreshes` has to run in whichever process refreshes them.
 - **Install the macOS bundle.** `scripts/macos-app.sh` builds `tod.app`; `install.sh` installs a bare program, which cannot take `tod://` links.
-- Then, as ordinary work: incidents, transcripts, PR controls beyond ready drafts, pasted images, "This is confusing", Report a problem.
+- Then, as ordinary work: incidents, transcripts, PR controls beyond ready drafts, "This is confusing", Report a problem.
 
 Rules for all of them:
 

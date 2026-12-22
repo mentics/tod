@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use tod_agent::agent_launch::platform_storage;
 use tod_agent::{RunId, SharedAgent};
 use tod_store::chats::{self, Live, Op, QueueOp, Queued, Send};
-use tod_store::conversation::{ConversationRepo, ProtocolKind};
+use tod_store::conversation::{ConversationRepo, ProtocolKind, TurnAttachment};
 use tod_store::decisions::DecisionRepo;
 use tod_store::fleet::FleetStore;
 use tod_store::interview::{ACTOR_USER, InterviewCommand};
@@ -133,9 +133,10 @@ impl ChatHost {
         if self.inner.draining.load(Ordering::SeqCst) {
             bail!("tod's background service is restarting; send again in a moment");
         }
-        if send.text.trim().is_empty() {
+        if send.text.trim().is_empty() && send.attachments.is_empty() {
             bail!("nothing to send");
         }
+        self.inner.kept(&send.attachments)?;
         let _order = self.inner.order();
         if self.inner.running(send.conversation) {
             self.inner.enqueue(send)?;
@@ -201,14 +202,15 @@ impl ChatHost {
                     }
                     inner.edits().insert(item, (by, Instant::now() + EDIT_HOLD));
                 }
-                QueueOp::Save { by, text, .. } => {
+                QueueOp::Save { by, text, attachments, .. } => {
                     if inner.edited(item).is_some_and(|other| other != by) {
                         bail!("that message is being edited in another panel");
                     }
-                    if text.trim().is_empty() {
+                    if text.trim().is_empty() && attachments.is_empty() {
                         bail!("an empty message cannot be queued; remove it instead");
                     }
-                    inner.write(Op::Requeue { id: item, text })?;
+                    inner.kept(&attachments)?;
+                    inner.write(Op::Requeue { id: item, text, attachments })?;
                     inner.edits().remove(&item);
                 }
                 QueueOp::Release { by, .. } => {
@@ -323,6 +325,14 @@ impl Inner {
         self.edits().get(&item).filter(|(_, until)| *until > Instant::now()).map(|(by, _)| *by)
     }
 
+    /// Whether every image a message carries is still there to send.
+    fn kept(&self, attachments: &[TurnAttachment]) -> Result<()> {
+        for attachment in attachments {
+            let path = attachment.path(self.store.paths().root());
+            std::fs::metadata(&path).with_context(|| format!("an attached image is gone ({})", path.display()))?;
+        }
+        Ok(())
+    }
     fn running(&self, id: Uuid) -> bool {
         self.chats().get(&id).is_some_and(|chat| chat.live.running)
     }
@@ -561,7 +571,7 @@ impl Turn {
         driver.ensure_saved(&inner.store)?;
         let queued = inner.chats().get(&id).and_then(|chat| chat.live.queued);
         inner.write(Op::Sent { conversation: id, queued: queued.is_some(), launch: send.launch.clone(), request: send.request })?;
-        ConversationService::send_driver(driver, &inner.store, &mut agent, &send.text, Vec::new())?;
+        driver.send_with_attachments(&inner.store, &mut agent, &send.text, send.attachments.clone())?;
         // Only now is it in the transcript: until here a failure leaves it queued.
         if let Some(item) = queued {
             inner.write(Op::Unqueue { id: item })?;

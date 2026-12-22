@@ -1681,6 +1681,10 @@ fn a_user_turn_keeps_its_attached_images() {
     // A turn with none reads as none.
     assert!(repo.turns(fx.conv).unwrap()[0].attachments.is_empty());
     assert!(TurnAttachment::save(&root, fx.conv, "image/bmp", b"").is_err());
+    assert_eq!(TurnAttachment::from_path(&root, &image.path(&root)).unwrap(), image);
+    for other in ["tod.db", "conversation-attachments/../tod.db", "conversation-attachments/a/../b.png"] {
+        assert!(TurnAttachment::from_path(&root, &root.join(other)).is_err(), "{other}");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 

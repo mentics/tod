@@ -20,17 +20,18 @@ use std::{
     sync::Arc,
 };
 
-use serde_json::json;
+use serde_json::{Value as Json, json};
 use tod_agent::AgentLaunchOptions;
-use tod_core::chat::{Mark, Overview, Page};
+use tod_core::chat::{Mark, Overview, Page, images::Picture};
 use tod_store::{
     chats::{Live, QueueOp, Send},
-    conversation::{Focus, TurnRole},
+    conversation::{Focus, TurnAttachment, TurnRole},
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use uuid::Uuid;
 use zgx::{
     compose::{NodeHandle, prelude::*},
+    platform::PlatformService,
     reactive::Signal,
 };
 use zgx_desktop::{Application, FontData, WindowContext};
@@ -93,6 +94,8 @@ struct Inner {
     runtime: zgx::reactive::Runtime,
     viewport: Signal<(f32, f32)>,
     tasks: zgx_desktop::TaskSpawner,
+    /// Whose clipboard an image is pasted from.
+    platform: RefCell<Option<Rc<PlatformService>>>,
     path: PathBuf,
 }
 
@@ -138,6 +141,7 @@ impl Chats {
             runtime: cx.ui.runtime.clone(),
             viewport: cx.viewport.clone(),
             tasks: cx.tasks.clone(),
+            platform: RefCell::default(),
             path,
         }));
         chats.read_overview();
@@ -376,7 +380,7 @@ impl Shown {
             && let Some(queued) = chat.queue.iter().find(|queued| queued.id == item)
         {
             self.sending = Some(Sending {
-                row: page::Sending { id: item.to_string(), text: queued.send.text.clone(), at: started },
+                row: page::Sending { id: item.to_string(), text: queued.send.text.clone(), attachments: queued.send.attachments.clone(), at: started },
                 after: chat.last_seq(),
                 queued: Some(item),
             });
@@ -482,15 +486,27 @@ impl Panel {
             async move {
                 let request = page::args(&request);
                 let text = request["text"].as_str().unwrap_or_default().trim().to_string();
-                if text.is_empty() {
+                let panel = panel.ok_or("This conversation's panel is closed.")?;
+                let attachments = page::attached(&panel.chats.0.source.root(), &request)?;
+                if text.is_empty() && attachments.is_empty() {
                     return Err("Enter a message first.".into());
                 }
-                if request["attachments"].as_array().is_some_and(|items| !items.is_empty()) {
-                    return Err("This chat only sends text messages.".into());
-                }
-                let panel = panel.ok_or("This conversation's panel is closed.")?;
-                panel.send(request["session"].as_str(), request["message_id"].as_str(), text).await?;
+                panel.send(request["session"].as_str(), request["message_id"].as_str(), text, attachments).await?;
                 Ok(Value::Nil)
+            }
+        });
+        let paste = handle.clone();
+        self.host.async_action("chat.paste_image", move |_| {
+            let panel = paste.panel();
+            async move { panel.ok_or("This conversation's panel is closed.")?.paste_image().await.map(page::value) }
+        });
+        let attach = handle.clone();
+        self.host.async_action("chat.attach_images", move |paths| {
+            let panel = attach.panel();
+            async move {
+                let paths = page::args(&paths);
+                let files = paths.as_array().into_iter().flatten().filter_map(Json::as_str).map(|path| Picture::File(path.into())).collect();
+                panel.ok_or("This conversation's panel is closed.")?.attach(files).await.map(page::value)
             }
         });
         let stop = handle.clone();
@@ -535,17 +551,20 @@ impl Panel {
                 let id = panel.accepts(request["id"].as_str())?;
                 let item = page::item(&request)?;
                 panel.chats.0.source.queue(id, QueueOp::Edit { item, by: panel.editor }).await?;
-                let text = panel
+                let send = panel
                     .shown
-                    .with_untracked(|shown| Some(shown.as_ref()?.chat()?.queue.iter().find(|queued| queued.id == item)?.send.text.clone()));
-                let Some(text) = text else {
+                    .with_untracked(|shown| Some(shown.as_ref()?.chat()?.queue.iter().find(|queued| queued.id == item)?.send.clone()));
+                let Some(send) = send else {
                     panel.chats.0.source.queue(id, QueueOp::Release { item, by: panel.editor }).await?;
                     return Err("Another conversation was opened here. Try again.".into());
                 };
                 panel.editing.set(Some(item));
                 panel.publish();
                 handle.hold_edit(id, item);
-                Ok(page::value(json!({ "text": text, "attachments": [] })))
+                Ok(page::value(json!({
+                    "text": send.text,
+                    "attachments": page::attachments(&panel.chats.0.source.root(), &send.attachments),
+                })))
             }
         });
         let finish = handle.clone();
@@ -561,7 +580,8 @@ impl Panel {
                 let op = match request["action"].as_str() {
                     Some("commit") => {
                         let text = request["text"].as_str().unwrap_or_default().trim().to_string();
-                        QueueOp::Save { item, by, text }
+                        let attachments = page::attached(&panel.chats.0.source.root(), &request)?;
+                        QueueOp::Save { item, by, text, attachments }
                     }
                     Some("cancel") => QueueOp::Release { item, by },
                     other => return Err(format!("{other:?} does not end an edit.")),
@@ -596,6 +616,24 @@ impl Panel {
         }
     }
 
+    /// The image on the clipboard, kept for the message being written.
+    pub(crate) async fn paste_image(&self) -> Result<Json, String> {
+        let platform = self.chats.0.platform.borrow().clone().ok_or("The clipboard cannot be read here.")?;
+        let image = platform.0.clipboard_image().await.ok_or("There is no image on the clipboard.")?;
+        self.attach(vec![Picture::Pixels { width: image.width(), height: image.height(), rgba: image.pixels().to_vec() }]).await
+    }
+
+    /// Keep `pictures` for the message being written: what the page attaches.
+    async fn attach(&self, pictures: Vec<Picture>) -> Result<Json, String> {
+        let source = &self.chats.0.source;
+        if let Some(why) = source.closed() {
+            return Err(why);
+        }
+        let id = self.accepts(None)?;
+        let kept = source.attach(id, pictures).await?;
+        Ok(page::attachments(&source.root(), &kept))
+    }
+
     /// The open conversation, when `session` (the page's) is still it.
     fn accepts(&self, session: Option<&str>) -> Result<Uuid, String> {
         let id = self.shown.with_untracked(|shown| shown.as_ref()?.id).ok_or("No conversation is open.")?;
@@ -605,7 +643,7 @@ impl Panel {
         }
     }
 
-    async fn send(&self, session: Option<&str>, message: Option<&str>, text: String) -> Result<(), String> {
+    async fn send(&self, session: Option<&str>, message: Option<&str>, text: String, attachments: Vec<TurnAttachment>) -> Result<(), String> {
         let id = self.accepts(session)?;
         if let Some(why) = self.chats.0.source.closed() {
             return Err(why);
@@ -617,6 +655,7 @@ impl Panel {
                 conversation: id,
                 focus: Focus::Node(shown.ask.about.node),
                 text: text.clone(),
+                attachments: attachments.clone(),
                 launch: shown.chosen(),
                 request: shown.ask.about.request,
             });
@@ -629,6 +668,7 @@ impl Panel {
                 row: page::Sending {
                     id: message.map_or_else(|| Uuid::new_v4().to_string(), str::to_string),
                     text,
+                    attachments,
                     at: chrono::Utc::now().timestamp_millis(),
                 },
                 after: shown.last_seq(),
@@ -879,6 +919,7 @@ impl Panel {
                 }
             };
             let messages = page::messages(
+                &self.chats.0.source.root(),
                 shown.chat(),
                 shown.live.as_ref(),
                 shown.sending.as_ref().map(|sending| &sending.row),
@@ -1077,7 +1118,7 @@ impl Panel {
             ))
             .child(overlay().w_full().grow().min_h(0.).child(self.host.view()));
         // Until a conversation is opened the slot says how to start one.
-        overlay()
+        let view = overlay()
             .w_full()
             .h_full()
             .child(
@@ -1103,7 +1144,16 @@ impl Panel {
                         .text_color(zgx::theme::tok::TEXT_SECONDARY),
                     ),
             )
-            .child(chat)
+            .child(chat);
+        let chats = self.chats.clone();
+        component(move |cx| {
+            // (Kept once found: a smoke check puts a stand-in here.)
+            let mut platform = chats.0.platform.borrow_mut();
+            if platform.is_none() {
+                *platform = cx.try_service::<PlatformService>();
+            }
+            view
+        })
     }
 
     /// `name`, for this slot's own part.

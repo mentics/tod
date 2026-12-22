@@ -1263,6 +1263,27 @@ local function Composer(): Node
 		}
 	end
 
+	-- Images on their way into the message: chips once they are kept.
+	-- (The chat they were pasted in keeps them if another is shown by then.)
+	local function attach(kept: any)
+		local key = shared.showing()
+		own_notice:set(nil)
+		kept:after(function(images: { any })
+			for _, image in images do
+				shared.push_cargo(key, {
+					id = store.new_id(),
+					kind = "image",
+					name = image.name,
+					src = image.src,
+					path = image.path,
+				})
+			end
+			shared.focus:add(1)
+		end, function(err: any)
+			own_notice:set { tone = "danger", text = err and err.message, dismissable = true }
+		end)
+	end
+
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
 	local function composer(): Node
 		return ds.Composer {
@@ -1290,6 +1311,19 @@ local function Composer(): Node
 			end,
 			on_pill_width = shared.pill_teller("waiting", "window"),
 			value = shared.text,
+			cargo = shared.cargo,
+			on_remove_cargo = shared.remove_cargo,
+			on_paste_image = function(): boolean
+				attach(store.paste_image())
+				return true
+			end,
+			on_files = function(files: { any })
+				local paths = {}
+				for _, f in files do
+					table.insert(paths, f.path)
+				end
+				attach(store.attach_images(paths))
+			end,
 			placeholder = "Ask, or tell the agent what to change",
 			expanded = shown_new,
 			snap = snap,
