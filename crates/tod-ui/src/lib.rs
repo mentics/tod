@@ -19,9 +19,13 @@ mod settings;
 mod graph_view;
 mod lifecycle_editor;
 mod undo_scope;
+mod lifecycle_form;
 mod lifecycle_settings;
+mod form;
 #[cfg(feature = "live")]
 mod files_impact;
+#[cfg(feature = "live")]
+mod task_setup;
 #[cfg(feature = "live")]
 mod improvement_settings;
 #[cfg(feature = "live")]
@@ -134,6 +138,9 @@ struct App {
     /// The window's one dialog for a change that removes a task's files.
     #[cfg(feature = "live")]
     files_impact: Option<files_impact::FilesImpact>,
+    /// The task the Lifecycle page is to show next, when it is not the one in focus.
+    #[cfg(feature = "live")]
+    lifecycle_target: Rc<RefCell<Option<String>>>,
     #[cfg(feature = "live")]
     tasks: zgx_desktop::TaskSpawner,
 }
@@ -478,6 +485,17 @@ impl App {
         });
     }
 
+    /// Open the Lifecycle settings page on `node`.
+    #[cfg(feature = "live")]
+    fn open_lifecycle_of(&self, node: uuid::Uuid, shell: &shell::view::Shell) {
+        self.lifecycle_target.replace(Some(node.to_string()));
+        shell.open_settings_page(lifecycle_settings::LIFECYCLE);
+        // The page was open already, or loads later: either way it is asked for once.
+        if self.lifecycle_target.borrow().is_some() {
+            self.load_lifecycle();
+        }
+    }
+
     /// Load the Lifecycle settings page for the task in focus.
     fn load_lifecycle(&self) {
         if self.lifecycle.busy.get() {
@@ -488,6 +506,8 @@ impl App {
             .outline
             .as_ref()
             .and_then(|outline| outline.palette_context()?.focused);
+        #[cfg(feature = "live")]
+        let outlined = self.lifecycle_target.take().or(outlined);
         #[cfg(not(feature = "live"))]
         let outlined: Option<String> = None;
         #[cfg(feature = "live")]
@@ -517,7 +537,7 @@ impl App {
                 .notice
                 .set("Loading lifecycle details…".into());
             let task = backend.load_lifecycle(id.clone());
-            let panel = self.lifecycle.clone();
+            let (panel, app) = (self.lifecycle.clone(), self.clone());
             self.tasks.spawn(async move {
                 let result = task.await;
                 panel.busy.set(false);
@@ -531,6 +551,10 @@ impl App {
                             .notice
                             .set(format!("Could not load lifecycle details. {error}"));
                     }
+                }
+                // Another task was asked for while this one loaded.
+                if app.lifecycle_target.borrow().is_some() {
+                    app.load_lifecycle();
                 }
             });
             return;
@@ -792,25 +816,16 @@ impl App {
         });
     }
 
-    fn save_lifecycle_agent(
-        &self,
-        key: &'static str,
-        skills: Option<String>,
-        model: String,
-        effort: String,
-    ) {
+    fn save_lifecycle(&self, edit: lifecycle_form::Edit) {
         #[cfg(feature = "live")]
-        if let (Some(backend), Some(id)) = (
-            &self.backend,
-            self.lifecycle.data.with(|data| data.node.clone()),
-        ) {
+        if let (Some(backend), Some(id)) = (&self.backend, self.lifecycle.data.with(|data| data.node.clone())) {
             if self.lifecycle.busy.get() {
                 return;
             }
             let panel = self.lifecycle.clone();
             panel.busy.set(true);
             panel.notice.set("Saving…".into());
-            let task = backend.save_lifecycle_agent(id, key, skills, model, effort);
+            let task = backend.save_lifecycle(id, edit);
             self.tasks.spawn(async move {
                 let result = task.await;
                 panel.busy.set(false);
@@ -823,15 +838,15 @@ impl App {
                         panel.notice.set(error);
                     }
                     Err(error) => {
-                        panel
-                            .notice
-                            .set(format!("Could not save lifecycle settings. {error}"));
+                        panel.notice.set(format!("Could not save lifecycle settings. {error}"));
                     }
                 }
             });
             return;
         }
-        let _ = (key, skills, model, effort);
+        #[cfg(not(feature = "live"))]
+        drop(edit);
+        self.lifecycle.notice.set("Open a live TOD data root to change the lifecycle config.".into());
     }
 
     fn escape(&self) {
@@ -1911,6 +1926,8 @@ fn mount(
         #[cfg(feature = "live")]
         written_uses,
         #[cfg(feature = "live")]
+        lifecycle_target: Default::default(),
+        #[cfg(feature = "live")]
         files_impact: backend.as_ref().map(|backend| files_impact::FilesImpact::new(cx, backend.fleet_access())),
         #[cfg(feature = "live")]
         backend,
@@ -2042,6 +2059,20 @@ fn mount(
                 );
             }
             None => panels.set_improvement(smoke_support::improvement(), Rc::new(|_| {})),
+        }
+        #[cfg(feature = "live")]
+        if let (Some(backend), Some(files)) = (&app.backend, app.files_impact.clone()) {
+            let go = app.clone();
+            let setup = task_setup::TaskSetup::new(cx, backend.fleet_access(), files, move |to| {
+                let shell = go.shell.borrow().clone().expect("shell attached");
+                match to {
+                    task_setup::Goto::Locations => {
+                        shell.open_settings_page("Locations");
+                    }
+                    task_setup::Goto::Lifecycle(node) => go.open_lifecycle_of(node, &shell),
+                }
+            });
+            panels.set_setup(Rc::new(move |id, node, changed| setup.section(move |name| id(name), node, changed)));
         }
         match app.backend.clone() {
             Some(backend) => {
@@ -4329,6 +4360,17 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         app.lifecycle.refresh(data("node-a", "While busy"));
         assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "After", "nothing changes during a save");
         app.lifecycle.busy.set(false);
+        // A save that ends does not load its page again, which would drop the form.
+        let shell = app.shell.borrow().clone().expect("shell attached");
+        shell.open_settings_page(lifecycle_settings::LIFECYCLE);
+        ui.prepare_frame();
+        app.lifecycle.open(data("node-a", "Being edited"));
+        app.lifecycle.busy.set(true);
+        ui.prepare_frame();
+        app.lifecycle.busy.set(false);
+        ui.prepare_frame();
+        assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "Being edited", "the page is loaded once");
+        shell.set_settings(false);
         app.lifecycle.open(lifecycle::Data::default());
     }
 }
