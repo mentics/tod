@@ -43,9 +43,11 @@ fn model_label(platform: AgentPlatform, model: &str, listed: &[String]) -> Strin
     };
     let mut name = tier.name().to_string();
     name[..1].make_ascii_uppercase();
-    match tier.newest_in(listed) {
+    // The list names the sizes too: only a real model answers which one it is.
+    let models: Vec<String> = listed.iter().filter(|id| ModelTier::from_token(id).is_none()).cloned().collect();
+    match tier.newest_in(&models) {
         _ if platform == AgentPlatform::Claude => name,
-        Some(id) => id.to_string(),
+        Some(id) => format!("{id} (newest)"),
         None => format!("{name} size"),
     }
 }
@@ -215,9 +217,9 @@ mod tests {
 
     #[test]
     fn a_size_is_named_for_the_agent_it_runs_on() {
-        let listed = vec!["tier:sonnet".to_string(), "gpt-6-terra".into(), "gpt-5-terra".into()];
+        let listed = vec!["tier:sonnet".to_string(), "tier:haiku".into(), "gpt-6-terra".into(), "gpt-5-terra".into()];
         assert_eq!(model_label(AgentPlatform::Claude, "tier:sonnet", &listed), "Sonnet");
-        assert_eq!(model_label(AgentPlatform::OpenAi, "tier:sonnet", &listed), "gpt-6-terra");
+        assert_eq!(model_label(AgentPlatform::OpenAi, "tier:sonnet", &listed), "gpt-6-terra (newest)");
         assert_eq!(model_label(AgentPlatform::OpenAi, "tier:haiku", &listed), "Haiku size");
         assert_eq!(model_label(AgentPlatform::Cursor, "grok-4.7", &[]), "grok-4.7");
     }

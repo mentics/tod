@@ -5728,7 +5728,7 @@ fn smoke_test(
 /// An item with several parents shows one row under each, each with a key and
 /// element id of its own; marking acts on the item, so every row of it reads
 /// marked, and the keyboard moves through the rows. Leaves the collection as it was.
-fn click_id(ui: &mut zgx::widgets::Ui, view: &ViewHandle, id: &str) {
+pub(crate) fn click_id(ui: &mut zgx::widgets::Ui, view: &ViewHandle, id: &str) {
     ui.prepare_frame();
     ui.prepare_frame();
     let node = view.find(id).unwrap_or_else(|| panic!("missing {id}"));

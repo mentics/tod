@@ -4053,6 +4053,17 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             ui.prepare_frame();
             assert_ne!(shown().as_deref(), Some(cursor.as_str()), "a view switch does not leave the previous panel's item in the inspector");
             assert_eq!(shown(), panels.cursor_of(&shell.layout(), 3), "it shows what is under the Shepherd's cursor");
+
+            // One click fills an empty slot that did not have focus, with a
+            // panel another slot shows too.
+            let focused = shell.layout().focus();
+            shell.change(|layout| layout.set_panel(3, None));
+            shell.focus(0);
+            ui.prepare_frame();
+            collection::click_id(ui, view, "slot-3-set-Conversation");
+            ui.prepare_frame();
+            assert_eq!(shell.layout().panel(3), Some(&Panel::Conversation), "the first click sets the panel");
+            shell.focus(focused);
             shell.change(|layout| layout.set_panel(3, kept_panel.clone()));
             shell.change(|layout| {
                 layout.set_follow(4, kept_follow.clone());
