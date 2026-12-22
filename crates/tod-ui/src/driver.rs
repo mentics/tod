@@ -592,11 +592,11 @@ fn listen(dir: &std::path::Path, pid: u32, about: &str, queue: Queue) -> std::io
     let about_path = dir.join(format!("{pid}.json"));
     std::fs::write(&about_path, json!({"pid": pid, "app": about}).to_string())?;
     std::fs::set_permissions(&about_path, std::fs::Permissions::from_mode(0o600))?;
-    std::thread::Builder::new().name("tod-zgx-inspect".into()).spawn(move || {
+    std::thread::Builder::new().name("tod-ui-inspect".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
             let queue = queue.clone();
             let _ = std::thread::Builder::new()
-                .name("tod-zgx-inspect-client".into())
+                .name("tod-ui-inspect-client".into())
                 .spawn(move || connection(stream, queue, None));
         }
     })?;
@@ -612,11 +612,11 @@ fn listen(dir: &std::path::Path, pid: u32, about: &str, queue: Queue) -> std::io
     let token = format!("{:032x}", uuid::Uuid::new_v4().as_u128());
     let path = dir.join(format!("{pid}.json"));
     std::fs::write(&path, json!({"pid": pid, "app": about, "port": port, "token": token}).to_string())?;
-    std::thread::Builder::new().name("tod-zgx-inspect".into()).spawn(move || {
+    std::thread::Builder::new().name("tod-ui-inspect".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
             let (queue, token) = (queue.clone(), token.clone());
             let _ = std::thread::Builder::new()
-                .name("tod-zgx-inspect-client".into())
+                .name("tod-ui-inspect-client".into())
                 .spawn(move || connection(stream, queue, Some(token)));
         }
     })?;

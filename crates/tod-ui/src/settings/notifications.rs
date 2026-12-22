@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn a_legacy_file_reads_as_the_old_build_wrote_it_and_a_broken_one_is_refused() {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-notify-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-notify-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         assert_eq!(legacy(&dir).unwrap(), None);
         fs::write(

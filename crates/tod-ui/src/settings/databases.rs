@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn the_list_round_trips_through_sandboxes_toml() {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-databases-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-databases-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut doc = Databases::load(&dir, &None).unwrap();
         assert!(doc.list.is_empty());

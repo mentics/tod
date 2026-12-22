@@ -68,7 +68,7 @@ pub struct Scratch(PathBuf);
 
 impl Scratch {
     pub fn new() -> std::io::Result<Self> {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-smoke-{}-{}", std::process::id(), Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-smoke-{}-{}", std::process::id(), Uuid::new_v4()));
         std::fs::create_dir_all(&dir)?;
         Ok(Self(dir))
     }
@@ -81,7 +81,7 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         if let Err(error) = std::fs::remove_dir_all(&self.0) {
-            eprintln!("tod-zgx: could not remove the smoke test's scratch directory {}: {error}", self.0.display());
+            eprintln!("tod: could not remove the smoke test's scratch directory {}: {error}", self.0.display());
         }
     }
 }

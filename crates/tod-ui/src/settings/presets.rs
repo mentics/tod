@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn the_list_round_trips_through_the_users_file_and_keeps_what_it_does_not_show() {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-presets-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-presets-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut doc = Presets::load(&dir, &None).unwrap();
         assert!(doc.list.is_empty());

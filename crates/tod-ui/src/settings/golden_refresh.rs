@@ -117,7 +117,7 @@ mod tests {
     struct Dir(PathBuf);
     impl Dir {
         fn new(toml: Option<&str>) -> Self {
-            let dir = std::env::temp_dir().join(format!("tod-zgx-golden-{}", uuid::Uuid::new_v4()));
+            let dir = std::env::temp_dir().join(format!("tod-ui-golden-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&dir).unwrap();
             if let Some(toml) = toml {
                 std::fs::write(dir.join("sandboxes.toml"), toml).unwrap();

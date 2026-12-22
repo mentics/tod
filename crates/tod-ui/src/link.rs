@@ -9,7 +9,7 @@
 pub const SCHEME: &str = "tod";
 
 /// The application ID, which is also the macOS bundle identifier.
-pub const APP_ID: &str = "com.cofactr.tod.zgx";
+pub const APP_ID: &str = "com.cofactr.tod";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Link {

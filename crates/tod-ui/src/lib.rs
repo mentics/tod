@@ -1,3 +1,4 @@
+mod app_icon;
 mod chat;
 #[cfg(feature = "agent-socket")]
 mod driver;
@@ -1993,6 +1994,8 @@ fn mount(
                 let capture_for_chat: chat::ChatImprove =
                     Rc::new(move |c| collection::draft::joined(for_chat.improvement_capture(c)));
                 app.chat.set_improve(capture_for_chat);
+                let recorder = backend.clone();
+                app.chat.set_recorder(Rc::new(move |session| collection::draft::joined(recorder.record_chat_session(session))));
                 panels.set_improvement(
                     collection::improve::Ops {
                         detail: Rc::new(move |id| collection::draft::joined(detail.improvement_detail(id))),
@@ -2414,7 +2417,7 @@ fn build_window(
         let (env, report) = (opener.clone(), report.clone());
         windows.open(
             WindowOptions {
-                title: "tod · ZGX".into(),
+                title: "tod".into(),
                 width: 1000.,
                 height: 700.,
                 min_size: Some((640., 400.)),
@@ -2483,27 +2486,39 @@ fn save_usage(
 #[cfg(feature = "agent-socket")]
 fn start_socket(cx: &mut WindowContext, view: ViewHandle, app: &App) -> std::io::Result<()> {
     use zgx_script::{ScriptHost, inspect};
-    let host = ScriptHost::inline(&cx.ui.runtime, "tod ZGX", "");
+    let host = ScriptHost::inline(&cx.ui.runtime, "tod", "");
     let session = inspect::Session::new(&cx.ui, view, &host, None);
     let shell = app.shell.borrow().clone().ok_or_else(|| std::io::Error::other("the window has no shell"))?;
     // The socket is served here, not by `inspect::serve`, so that a command
     // can wait while the user has the window (`driver.rs`).
     let driver = driver::Driver::new(shell, app.collections.clone(), cx.ui.downgrade(), Default::default());
-    let server = driver::serve(driver.clone(), session, "tod ZGX", cx.tasks.clone())?;
+    let server = driver::serve(driver.clone(), session, "tod", cx.tasks.clone())?;
     cx.tasks.spawn(driver::run_ticks(driver));
     eprintln!("ZGX inspection socket at {}", server.path().display());
     cx.on_closed(move || drop(server));
     Ok(())
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// Finds the bundled process docs and skills, says where they are, and opens nothing.
+fn verify_process_bundle() -> Result<(), Box<dyn std::error::Error>> {
+    let install = tod_core::process_bundle::TodInstallPaths::discover()?;
+    tod_core::process_bundle::ProcessManifest::load(&install)?;
+    println!("ok process_root={}", install.process_root().display());
+    println!("ok skills_root={}", tod_core::skills::SkillsPaths::discover()?.root().display());
+    Ok(())
+}
+
+/// The `tod` program: its launch options, the data root, and the first window.
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // This process can make a node's sandbox (opening its shell or editor).
+    tod_core::cloud_sync::register_sandbox_host();
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.local/agent/scratchpad/tod-zgx/palette-usage.json");
+        .join("../../.local/agent/scratchpad/tod/palette-usage.json");
     let mut smoke = false;
     let mut data_root: Option<PathBuf> = None;
     let mut chat_state = None;
     // Read the data root only: no daemon is started or contacted, every write is refused.
-    let mut read_only = std::env::var("TOD_ZGX_READ_ONLY").is_ok_and(|value| !value.is_empty() && value != "0");
+    let mut read_only = std::env::var("TOD_READ_ONLY").is_ok_and(|value| !value.is_empty() && value != "0");
     // Links waiting to be shown: from the operating system's open-URL event
     // (which can arrive before the window exists) or from the command line.
     let links: Arc<Mutex<Vec<String>>> = Default::default();
@@ -2516,6 +2531,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             link_handler::register().map_err(|error| format!("Could not register {}:// links. {error}", link::SCHEME))?;
             println!("{}", link_handler::status()?.describe());
             return Ok(());
+        } else if arg == "--verify-process-bundle" {
+            return verify_process_bundle();
         } else if arg == "--seed-smoke-root" {
             // Fill a new, empty directory with the smoke test's data, to run
             // `--smoke-test --data-root <dir>` on, and stop.
@@ -2557,7 +2574,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // This only reads install.toml; it never writes it.
         data_root = tod_store::paths::resolve_startup_data_root(None);
         if data_root.is_none() {
-            return Err("No data root. Pass --data-root <dir>, set TOD_DATA_ROOT, or choose one in tod.".into());
+            return Err("No data root. Pass --data-root <dir>, set TOD_DATA_ROOT, or name one in install.toml.".into());
         }
     }
     let backend = data_root.as_deref().map(|root| live::Backend::open(root, read_only)).transpose()?;
@@ -2653,13 +2670,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .window(WindowOptions {
-            title: "tod · ZGX".into(),
+            title: "tod".into(),
             width: 1160.,
             height: 750.,
             min_size: Some((960., 550.)),
             ..Default::default()
         })
         .run(move |cx| {
+            app_icon::set_dock_icon();
             let env = Rc::new(Env {
                 chat_handle: chat_handle.clone(),
                 chat_state: chat_state.clone(),
@@ -2765,7 +2783,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // from the palette) run on a second scratch root, in a new process of
         // this same program: `--seed-smoke-root`, then `--smoke-test --data-root
         // <it> --read-only`. Nothing else is read or written.
-        let dir = std::env::temp_dir().join(format!("tod-zgx-smoke-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-smoke-{}", std::process::id()));
         let guard = scopeguard_remove(dir.clone());
         let exe = std::env::current_exe()?;
         let run = |args: &[&std::ffi::OsStr]| std::process::Command::new(&exe).args(args).status();

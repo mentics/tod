@@ -39,7 +39,7 @@ The workspace navigation design will decide where opening an item displays its d
 
 ## ZGX integration
 
-The [standalone ZGX frontend](../../frontends/tod-zgx/README.md) implements the palette in the redesigned shell. The Rust model owns search, section ordering, command targets, and returning to the prior result. ZGX presents that model and handles native focus and keyboard events.
+The [standalone ZGX frontend](../../crates/tod-ui/README.md) implements the palette in the redesigned shell. The Rust model owns search, section ordering, command targets, and returning to the prior result. ZGX presents that model and handles native focus and keyboard events.
 
 The default ZGX demo covers named dynamic collections, multiple selected tasks, and mock runner and conversation effects. The optional live build searches saved TOD nodes and outlines and calls the existing runner API for pause and resume. Its detail pane is provisional.
 

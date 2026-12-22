@@ -266,7 +266,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn the_list_round_trips_and_a_credential_is_set_and_goes_with_its_service() {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-services-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-services-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut doc = Services::load(&dir, &None).unwrap();
         assert!(doc.list.is_empty());

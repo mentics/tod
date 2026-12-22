@@ -139,7 +139,7 @@ pub fn read_only() -> bool {
 
 fn read_only_message(root: &Path) -> String {
     format!(
-        "This window is read-only (--read-only), so nothing was changed in {}. Start tod-zgx without --read-only to make changes.",
+        "This window is read-only (--read-only), so nothing was changed in {}. Start tod without --read-only to make changes.",
         root.display()
     )
 }
@@ -165,7 +165,7 @@ pub fn read_only_smoke_check() {
     assert!(format!("{error}").contains("--read-only"), "{error}");
     assert!(writer.flush().is_err() && writer.undo_last().is_err());
     // A root older than this build is refused before anything else, and left as it was.
-    let root = std::env::temp_dir().join(format!("tod-zgx-smoke-old-schema-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("tod-ui-smoke-old-schema-{}", std::process::id()));
     std::fs::create_dir_all(&root).expect("a scratch root");
     let db = root.join("tod.db");
     {
@@ -260,68 +260,20 @@ impl FleetAccess {
     }
 }
 
-/// The `tod-agentd` of this program's build, to start (or replace an older
-/// daemon with): the one installed beside this program, else, for a build in
-/// a checkout (`frontends/tod-zgx/target/`, where nothing builds one), the
-/// checkout's own, built now with `tod-cli` when missing or of another build.
-/// The daemon's build stamp is a hash of its source, so the checkout's build
-/// matches this one when both come from the same source.
+/// The `tod-agentd` beside this program, to start (or replace an older daemon
+/// with). Building `tod` leaves it there, and an install puts it there.
 fn daemon_executable() -> Result<PathBuf, Box<dyn std::error::Error>> {
     let name = format!("tod-agentd{}", std::env::consts::EXE_SUFFIX);
-    if let Some(directory) = tod_store::install::program_dir() {
-        let beside = directory.join(&name);
-        if beside.is_file() {
-            return Ok(beside);
-        }
-    }
-    let exe = std::env::current_exe()?.canonicalize()?;
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().ok();
-    let Some(manifest) = manifest.filter(|m| exe.starts_with(m.join("target"))) else {
+    let directory = tod_store::install::program_dir().ok_or("Could not find the directory this program runs from.")?;
+    let executable = directory.join(&name);
+    if !executable.is_file() {
         return Err(format!(
-            "tod-agentd is not installed beside {}; install tod, tod-cli and tod-agentd there",
-            exe.display()
+            "{name} is not beside this program in {}. From a checkout, run `cargo build -p tod`; else install tod again.",
+            directory.display()
         )
         .into());
-    };
-    let checkout = manifest.join("../..").canonicalize()?;
-    const PROFILE: &str = "dev-fast";
-    let executable = checkout.join("target").join(PROFILE).join(&name);
-    if stamp_of(&executable).as_deref() != Some(tod_agentd_client::BUILD_STAMP) {
-        eprintln!(
-            "tod-zgx: building tod-agentd and tod-cli in {} (profile {PROFILE}) to match this build…",
-            checkout.display()
-        );
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let status = std::process::Command::new(&cargo)
-            .current_dir(&checkout)
-            .args(["build", "--profile", PROFILE, "-p", "tod", "-p", "tod-cli"])
-            .env_remove("CARGO_TARGET_DIR")
-            .status()
-            .map_err(|e| format!("run cargo ({}) in {}: {e}", cargo.to_string_lossy(), checkout.display()))?;
-        if !status.success() {
-            return Err(format!(
-                "`cargo build --profile {PROFILE} -p tod -p tod-cli` in {} failed ({status})",
-                checkout.display()
-            )
-            .into());
-        }
-        let built = stamp_of(&executable);
-        if built.as_deref() != Some(tod_agentd_client::BUILD_STAMP) {
-            return Err(format!(
-                "{} reports build {built:?} after building, not this program's {}: the checkout's source differs from the source tod-zgx was built from; rebuild tod-zgx",
-                executable.display(),
-                tod_agentd_client::BUILD_STAMP
-            )
-            .into());
-        }
     }
     Ok(executable)
-}
-
-/// The build stamp `executable` reports, or `None` when it is missing or says nothing.
-fn stamp_of(executable: &Path) -> Option<String> {
-    let out = std::process::Command::new(executable).arg("--build-stamp").output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// How often a read-only window looks at the data root's files.
@@ -401,8 +353,12 @@ pub(crate) fn watch_files(
 
 impl Backend {
     pub fn open(root: &Path, read_only: bool) -> Result<Self, Box<dyn std::error::Error>> {
+        if !read_only {
+            // A new root starts empty: the daemon makes its `tod.db`.
+            std::fs::create_dir_all(root).map_err(|error| format!("Could not create the data root {}: {error}", root.display()))?;
+        }
         let root = root.canonicalize()?;
-        if !root.join("tod.db").is_file() {
+        if read_only && !root.join("tod.db").is_file() {
             return Err(format!("No TOD data root at {}", root.display()).into());
         }
         if read_only {
@@ -1252,6 +1208,31 @@ impl Backend {
     /// The data root this window works in.
     pub fn root(&self) -> &Path {
         &self.access.root
+    }
+
+    /// Records an agent session a chat opened, as `tod-agentd` records those
+    /// of the runs it hosts: the daemon captures its transcript from there.
+    pub fn record_chat_session(&self, session: crate::chat::StartedSession) -> tokio::task::JoinHandle<Result<(), String>> {
+        use tod_agent::AgentPlatform;
+        use tod_store::fleet::{FleetMutation, NewAgentSession};
+        let access = self.fleet_access();
+        let platform = match session.harness {
+            crate::chat::Harness::Claude => AgentPlatform::Claude,
+            crate::chat::Harness::Codex => AgentPlatform::OpenAi,
+        };
+        let row = NewAgentSession {
+            agent_session_id: session.agent_session_id,
+            platform: platform.label().to_string(),
+            session_key: session.key,
+            title: session.title,
+            cwd: session.cwd.display().to_string(),
+        };
+        self.runtime.spawn_blocking(move || {
+            access.run(|fleet, _| {
+                fleet.enqueue(FleetMutation::RecordAgentSession(row.clone())).map_err(|error| format!("{error:#}"))?;
+                fleet.writer().flush().map_err(|error| format!("{error:#}"))
+            })
+        })
     }
 
     /// The open store, for Settings' managers to run slow work on a thread of
@@ -2327,7 +2308,7 @@ mod watch_tests {
 
     #[test]
     fn a_read_only_window_hears_of_changes_on_disk_once_per_burst_and_writes_nothing() {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-watch-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-watch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("tod.db");
         let wal = dir.join("tod.db-wal");
@@ -2362,7 +2343,7 @@ mod watch_tests {
 
     #[test]
     fn a_file_that_cannot_be_looked_at_is_an_error_not_silence() {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-watch-bad-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-watch-bad-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("not-a-dir");
         std::fs::write(&file, b"x").unwrap();

@@ -5,7 +5,7 @@
 //! clock (every call takes `now` in milliseconds), so the rules are unit
 //! tested by feeding it events and time. It is shared by both frontends: the
 //! GPUI app (`tod-ui`'s `agent_socket::driver`) and the ZGX app
-//! (`frontends/tod-zgx/src/driver.rs`) feed it real events and do what its
+//! (`crates/tod-ui/src/driver.rs`) feed it real events and do what its
 //! [`Effect`]s ask (save and restore the view).
 //!
 //! Modes:

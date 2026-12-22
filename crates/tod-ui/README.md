@@ -1,19 +1,20 @@
-# tod · ZGX
+# tod-ui
 
-This standalone native frontend brings together the redesigned command palette,
-collection panels, and agent chat. It uses its own Cargo workspace.
-
-Run it from the repository root.
+The tod app's window: the command palette, collection panels, inspectors and the
+agent chat, built on ZGX. `crates/tod` is the program that launches it.
 
 ```sh
-cargo run --release --locked --manifest-path frontends/tod-zgx/Cargo.toml
+cargo build -p tod -p tod-cli && cargo run -p tod
 ```
+
+`cargo run` builds only `tod` itself, so build first: the app needs the
+`tod-agentd` and `tod-cli` of the same source beside it, and says so when they are not.
 
 It opens a tod data root, the one the app and `tod-cli` use. The root is
 `--data-root <dir>`, else `TOD_DATA_ROOT`, else the one `install.toml` names (read,
 never written). With none of those it stops and says so. **That default is the real
 data**: the app reads the outlines and nodes there as collection items, and starts
-`tod-agentd` for the root if it is not running, as `tod` does, replacing one of an older build. Run from the checkout, where nothing builds a `tod-agentd` beside it, it uses the checkout's `target/dev-fast/tod-agentd`, first building it and `tod-cli` (`cargo build --profile dev-fast -p tod -p tod-cli`) when it is missing or from other source. For experiments, point
+`tod-agentd` for the root if it is not running, as `tod` does, replacing one of an older build. A root that does not exist is created. For experiments, point
 `--data-root` at a copy (`sqlite3 'file:<root>/tod.db?mode=ro' ".backup <copy>/tod.db"`).
 Views and saved collections are configuration in the root's `tod.db`
 (`tod_store::saved_views`, on this machine only), written off the UI thread. A root
@@ -375,7 +376,7 @@ the way back (no reverse-from-Activity or undo-to-here, by decision).
 
 `tod://node/<id, slug or Linear ID>` opens that item in this app, from any
 document, chat or ticket. The OS needs the app bundle's `Info.plist` to claim
-the scheme: `scripts/zgx-app.sh` builds `tod-zgx.app` that does and registers
+the scheme: `scripts/macos-app.sh` builds `tod.app` that does and registers
 it. Test with `open tod://node/<slug>` against a data root.
 
 **Settings → Links** shows which app opens `tod://` links and has a button that
@@ -410,16 +411,6 @@ The inspector of a task linked to a product definition shows **Implements <produ
 **Tasks** shows a flat catalog from TOD's existing store. Search the command
 palette by task title, slug, or linked Linear ticket ID.
 
-Live runner controls use the TOD daemon. Build ZGX and its companion binaries
-from the same checkout after each update. Place them next to ZGX or point
-`TOD_PROGRAM_DIR` at their directory. From the repository root:
-
-```sh
-cargo build --release --locked -p tod --bin tod-agentd
-cargo build --release --locked -p tod-cli -p tod-supervisor
-TOD_PROGRAM_DIR="$PWD/target/release" cargo run --release --locked --manifest-path frontends/tod-zgx/Cargo.toml --features live -- --data-root /path/to/tod/data
-```
-
 ### The daemon, and read-only mode
 
 The window is a client of `tod-agentd`: it reads on its own connection and its
@@ -430,7 +421,7 @@ off the UI thread and try once more; a restart that fails is shown where the
 action was taken, with **Try again** on the pages that load (Settings pages never
 sit on "Loading…" after an error).
 
-`--read-only` (or `TOD_ZGX_READ_ONLY=1`) opens the data root for reading only,
+`--read-only` (or `TOD_READ_ONLY=1`) opens the data root for reading only,
 for inspecting a copy of real data: no daemon is started or contacted (the
 store is opened with no lock, as a client whose every write is refused), the
 title bar says **Read-only**, and every write path (answers, the Shepherd,
@@ -555,12 +546,12 @@ return to the decision card to record your answer.
   grouping, result navigation, and transitions between palette pages.
 - [workspace.rs](src/workspace.rs) supplies the palette's commands and applies their
   effects. [live.rs](src/live.rs) connects the existing TOD APIs.
-- [main.rs](src/main.rs) renders the model with ZGX and translates native
+- [lib.rs](src/lib.rs) renders the model with ZGX and translates native
   input into model calls. The framework is absent from the model crate.
 - [collection](src/collection/) owns the collection panel views, shared saved
   config, and per-slot navigation state.
 
-Run the native smoke test with `cargo run --locked -- --smoke-test`; it prints
+Run the native smoke test with `cargo run -p tod -- --smoke-test`; it prints
 "Native ZGX palette and collection checks passed". Its writes never reach a store:
 the saved collections' writer, the inspector's tags and links, and the improvement,
 draft and Shepherd ops are in-memory recorders ([smoke_support.rs](src/smoke_support.rs)).
@@ -568,24 +559,24 @@ The checks that need a data root (Settings' provider order list and journey mile
 tags, and giving a palette command a key with Shift+Enter, then running it by that key) run in the
 same command: when it ends, it seeds a second scratch root (`--seed-smoke-root`) and runs
 `--smoke-test --data-root <it> --read-only` in a new process, removing the root afterwards. To check a data root's catalog search and navigation instead, make a seeded one with
-`tod-zgx --seed-smoke-root <new empty dir>` and run
-`tod-zgx --smoke-test --data-root <dir> --read-only` (prints "Native ZGX live palette checks passed"; a root made this way also holds a long conversation on Child task A and a lesson captured at its message 31, to try the conversation link by hand in a window that is not read-only). The [design doc](../../doc/ui/command-palette.md)
+`tod --seed-smoke-root <new empty dir>` and run
+`tod --smoke-test --data-root <dir> --read-only` (prints "Native ZGX live palette checks passed"; a root made this way also holds a long conversation on Child task A and a lesson captured at its message 31, to try the conversation link by hand in a window that is not read-only). The [design doc](../../doc/ui/command-palette.md)
 defines the agreed interaction.
 
 ## ZGX inspection socket
 
 ```sh
-ZGX_INSPECT_SOCKET=1 cargo run --release --locked --features agent-socket --manifest-path frontends/tod-zgx/Cargo.toml
+ZGX_INSPECT_SOCKET=1 cargo run -p tod -- --data-root <dir> --state <file>
 ```
 
-The app prints the path of its user-local socket. It accepts one JSON request
+The app prints the path of its user-local socket. Release builds (`--no-default-features`) have none. `ZGX_OFFSCREEN=1` keeps every window from showing (macOS), so a test never takes the focus. It accepts one JSON request
 per line. Send `{"cmd":"help"}` for the protocol. Use a separate `--state` file and `--data-root` for a disposable test profile.
 
 ### Sharing the window with an agent (driven and user mode)
 
 With `agent-socket`, the app serves the socket itself (`src/driver.rs`), not
 through the framework's `inspect::serve`, so it can hold a command back. The
-rules are the GPUI app's (`tod_core::driver_mode`): an agent's first input
+rules are `tod_core::driver_mode`'s: an agent's first input
 command starts **driving** and tints the title bar with "Shepherd driving"; the
 user's first key, click, scroll or pointer move takes the window back (a key or
 click is consumed, so it never lands in a field the agent focused). Their view

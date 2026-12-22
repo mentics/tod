@@ -341,7 +341,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn a_site_is_listed_with_its_expiry_and_removed() {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-cf-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-cf-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = CredentialStore::from_data_root(&dir);
         // A token the way Access issues one: three parts, the middle holding `exp`.

@@ -462,7 +462,7 @@ mod tests {
     // A debug build keeps credentials in the data root's encrypted files, never the
     // keychain (`CredentialStore::keyring_entry`), so these touch only a scratch dir.
     fn scratch() -> (PathBuf, CredentialStore) {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-secrets-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-secrets-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = CredentialStore::from_data_root(&dir);
         (dir, store)

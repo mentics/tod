@@ -152,6 +152,19 @@ fn history(root: &Path, key: &str) -> io::Result<Vec<Session>> {
 }
 
 /// Records a lesson captured in a conversation; the answer is the new lesson's item id.
+/// An agent session a chat message opened.
+pub(crate) struct StartedSession {
+    pub harness: acp::Harness,
+    pub agent_session_id: String,
+    /// tod's key for it, `chat-<conversation id>`.
+    pub key: String,
+    pub title: String,
+    pub cwd: PathBuf,
+}
+
+/// Records an agent session in the data root.
+pub(crate) type RecordSession = Rc<dyn Fn(StartedSession) -> crate::collection::draft::Pending<()>>;
+
 pub(crate) type ChatImprove = Rc<dyn Fn(crate::collection::improve::Capture) -> crate::collection::draft::Pending<String>>;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -272,6 +285,11 @@ impl Slot {
         self.host
             .shared("tod.chat.has_keys", true)
             .set(zgx_script::Value::Bool(has));
+    }
+
+    /// Where the chat's agent sessions are recorded.
+    pub fn set_recorder(&self, recorder: RecordSession) {
+        self.bridge.set_recorder(recorder);
     }
 
     /// What Improve this does with a lesson written in the conversation.

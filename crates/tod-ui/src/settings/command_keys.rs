@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn a_legacy_file_reads_and_a_broken_one_is_refused() {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-keys-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-keys-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         assert_eq!(CommandKeys::legacy(&dir).unwrap(), None);
         let mut keys = CommandKeys::default();

@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn saves_and_reloads_and_defaults_when_absent() {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-appearance-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-appearance-{}", uuid::Uuid::new_v4()));
         let path = dir.join("appearance.json");
         assert_eq!(Appearance::load(&path).unwrap(), Appearance::default());
         let set = Appearance { theme: ThemeId::Mono, hover_ms: 120, follow_key: Shortcut::follow() };

@@ -305,7 +305,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn a_token_is_set_replaced_and_goes_when_its_entry_does_without_the_file_holding_it() {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-gh-tokens-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-gh-tokens-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut doc = Tokens::load(&dir, &None).unwrap();
         (SECTIONS[0].items[0].write)(&mut doc, &rows(&[("acme", "acme/*")])).unwrap();

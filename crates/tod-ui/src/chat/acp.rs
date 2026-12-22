@@ -20,6 +20,9 @@ use tokio::{
 pub enum Event {
     /// The session is open.
     Ready(Config),
+    /// The session got its first message, so it is worth recording: a session
+    /// opened with the chat but never written to is not.
+    Started { session_id: String },
     /// The session's choices changed (a model switch changes the efforts).
     Config(Config),
     /// A piece of the reply (or of its thinking).
@@ -432,9 +435,13 @@ async fn run(
     }
     let _ = events.send(Event::Ready(config));
 
+    let mut started = false;
     while let Some(command) = commands.recv().await {
         match command {
             Command::Prompt(text) => {
+                if !std::mem::replace(&mut started, true) {
+                    let _ = events.send(Event::Started { session_id: session_id.clone() });
+                }
                 let (events, session_id, call) = (events.clone(), session_id.clone(), call.clone());
                 tokio::spawn(async move {
                     let reply = call(

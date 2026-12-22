@@ -457,7 +457,7 @@ mod tests {
     }
 
     fn tod_scratch() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-views-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-views-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

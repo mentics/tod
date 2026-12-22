@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn with_no_workspace_the_check_says_so_and_asks_for_one() {
-        let dir = std::env::temp_dir().join(format!("tod-zgx-blaxel-check-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tod-ui-blaxel-check-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(check(&dir).unwrap_err().contains("set one first"));
         std::fs::remove_dir_all(dir).unwrap();

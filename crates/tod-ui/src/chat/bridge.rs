@@ -128,6 +128,8 @@ impl Message {
     }
 }
 
+use super::StartedSession;
+
 struct Ask {
     request: u64,
     tool: ToolCall,
@@ -169,9 +171,13 @@ struct State {
     running: bool,
     ask: Option<Ask>,
     todos: Vec<(String, String)>,
+    /// Agent sessions that got their first message and are not recorded yet.
+    started: Vec<StartedSession>,
 }
 
 pub(super) struct Chat {
+    /// Records an agent session in the data root (none without one).
+    recorder: RefCell<Option<super::RecordSession>>,
     state: RefCell<State>,
     path: PathBuf,
     generation: Cell<u64>,
@@ -323,6 +329,7 @@ impl State {
 
     fn apply(&mut self, event: Event) {
         match event {
+            Event::Started { session_id } => self.note_started(self.harness, session_id),
             Event::Ready(config) => {
                 self.state = "ready";
                 self.take_config(config);
@@ -393,11 +400,24 @@ impl State {
         }
     }
 
+    fn note_started(&mut self, harness: Harness, agent_session_id: String) {
+        self.started.push(StartedSession {
+            harness,
+            agent_session_id,
+            key: format!("chat-{}", self.id),
+            title: self.context.title.clone(),
+            cwd: self.cwd.clone(),
+        });
+    }
+
     /// Events from every running agent: the active one's change the chat, a
     /// parked one's only update its slot.
     fn apply_from(&mut self, from: Harness, event: Event) {
         if from == self.harness {
             return self.apply(event);
+        }
+        if let Event::Started { session_id } = event {
+            return self.note_started(from, session_id);
         }
         let Some(slot) = self.parked.iter_mut().find(|s| s.harness == from) else {
             return;
@@ -884,11 +904,33 @@ impl State {
             running: false,
             ask: None,
             todos: Vec::new(),
+            started: Vec::new(),
         }
     }
 }
 
 impl Chat {
+    pub(super) fn set_recorder(&self, recorder: super::RecordSession) {
+        *self.recorder.borrow_mut() = Some(recorder);
+    }
+
+    /// Records the sessions in `started`, so their transcripts can be read
+    /// later. A failure is shown in the chat they belong to.
+    fn record(self: &Rc<Self>, started: Vec<StartedSession>) {
+        let Some(recorder) = self.recorder.borrow().clone() else { return };
+        for session in started {
+            let (pending, chat, generation) = (recorder(session), self.clone(), self.generation.get());
+            self.tasks.spawn(async move {
+                if let Err(error) = pending.await
+                    && chat.generation.get() == generation
+                {
+                    chat.state.borrow_mut().notice = Some(format!("This agent session was not recorded. {error}"));
+                    chat.publish();
+                }
+            });
+        }
+    }
+
     pub(super) fn running(&self) -> bool {
         self.state.borrow().running
     }
@@ -981,7 +1023,9 @@ impl Chat {
                     state.apply_from(harness, event);
                 }
                 let finished = was_running && !state.running;
+                let started = std::mem::take(&mut state.started);
                 drop(state);
+                chat.record(started);
                 if finished {
                     chat.persist();
                 }
@@ -1039,6 +1083,7 @@ pub(super) fn install(
         title: host.shared("tod.chat.title", ""),
         unsent: host.shared("tod.chat.unsent", false),
         tasks,
+        recorder: RefCell::default(),
         generation: Cell::new(0),
         runtime,
         path,

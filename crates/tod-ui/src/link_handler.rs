@@ -108,7 +108,7 @@ mod platform {
         let exe = this_exe()?;
         bundle_of(&exe).ok_or_else(|| {
             format!(
-                "This copy is not running from an .app bundle ({}), and macOS only hands links to bundles. Build one with scripts/zgx-app.sh and run that.",
+                "This copy is not running from an .app bundle ({}), and macOS only hands links to bundles. Build one with scripts/macos-app.sh and run that.",
                 exe.display()
             )
         })
@@ -190,7 +190,7 @@ mod platform {
 
     pub(super) fn desktop_file(exe: &Path) -> String {
         format!(
-            "[Desktop Entry]\nType=Application\nName=tod ZGX\nExec=\"{}\" %u\nMimeType=x-scheme-handler/{SCHEME};\nNoDisplay=true\n",
+            "[Desktop Entry]\nType=Application\nName=tod\nExec=\"{}\" %u\nMimeType=x-scheme-handler/{SCHEME};\nNoDisplay=true\n",
             exe.display()
         )
     }
@@ -305,11 +305,11 @@ mod tests {
     #[test]
     fn finds_the_bundle_holding_an_executable() {
         assert_eq!(
-            bundle_of(Path::new("/Apps/tod ZGX.app/Contents/MacOS/tod-zgx")),
-            Some(PathBuf::from("/Apps/tod ZGX.app"))
+            bundle_of(Path::new("/Apps/tod.app/Contents/MacOS/tod")),
+            Some(PathBuf::from("/Apps/tod.app"))
         );
-        assert_eq!(bundle_of(Path::new("/repo/target/release/tod-zgx")), None);
-        assert_eq!(bundle_of(Path::new("/x/Foo.app/Contents/Other/tod-zgx")), None);
+        assert_eq!(bundle_of(Path::new("/repo/target/release/tod")), None);
+        assert_eq!(bundle_of(Path::new("/x/Foo.app/Contents/Other/tod")), None);
     }
 
     #[cfg(target_os = "macos")]
@@ -322,8 +322,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_desktop_file_claims_the_scheme() {
-        let text = platform::desktop_file(Path::new("/opt/tod zgx"));
-        assert!(text.contains("Exec=\"/opt/tod zgx\" %u"));
+        let text = platform::desktop_file(Path::new("/opt/my tod"));
+        assert!(text.contains("Exec=\"/opt/my tod\" %u"));
         assert!(text.contains("x-scheme-handler/tod;"));
     }
 }

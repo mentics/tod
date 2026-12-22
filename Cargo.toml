@@ -1,10 +1,12 @@
 [workspace]
-members = ["crates/tod-palette", "crates/tod-agent", "crates/tod-integration", "crates/tod-store", "crates/tod-core", "crates/deprecated/tod-ui", "crates/tod-cli", "crates/tod", "crates/tod-journey", "crates/tod-journeys", "crates/tod-relay", "crates/tod-sandbox", "crates/tod-sandbox-cli", "crates/tod-zed-shim", "crates/tod-orchestrator", "crates/tod-supervisor", "crates/tod-agentd", "crates/tod-agentd-client", "crates/tod-problems", "crates/tod-test-util"]
+members = ["crates/tod-palette", "crates/tod-agent", "crates/tod-integration", "crates/tod-store", "crates/tod-core", "crates/tod-ui", "crates/tod-cli", "crates/tod", "crates/tod-journey", "crates/tod-journeys", "crates/tod-relay", "crates/tod-sandbox", "crates/tod-sandbox-cli", "crates/tod-zed-shim", "crates/tod-orchestrator", "crates/tod-supervisor", "crates/tod-agentd", "crates/tod-agentd-client", "crates/tod-problems", "crates/tod-test-util"]
+# The old GPUI app: source to port from, never built. See its README.
+exclude = ["crates/deprecated"]
 resolver = "2"
 
 # Dev profile (the one profile check, test, run and build use; see [profile.dev]):
 # - local crates stay unoptimized (opt-level 0) so edits recompile fast
-# - dependencies are optimized (opt-level 3; gpui's GPU code needs it) with no
+# - dependencies are optimized (opt-level 3; the UI framework's GPU code needs it) with no
 #   debug info, built once and shared through the clone of target/
 # - line tables only in our crates: stack traces, no full debug info
 # - incremental on for our crates; `cargo sweep --maxsize` bounds its disk use
@@ -16,7 +18,7 @@ strip = "symbols"
 
 # The one profile for check, test, run and build. Our crates compile fast
 # (opt-level 0, incremental); dependencies are optimized and carry no debug info
-# or symbols, so GPU-heavy code (gpui) runs at speed.
+# or symbols, so GPU-heavy code (zgx) runs at speed.
 [profile.dev]
 # Line tables only: stack traces with file and line, no full debug info.
 debug = "line-tables-only"
@@ -31,17 +33,9 @@ opt-level = 3
 debug = 0
 strip = "debuginfo"
 
-# Build scripts run at real speed. debug-assertions off here (not for our code)
-# keeps gpui's build script compiling its Windows shaders with fxc, which it
-# gates on `not(debug_assertions)`.
+# Build scripts run at real speed.
 [profile.dev.build-override]
 opt-level = 3
-debug-assertions = false
-
-# gpui's proc macros are built with build-override too, and gate
-# #[derive_inspector_reflection] on debug_assertions: keep them on.
-[profile.dev.package.gpui-pre-macros]
-debug-assertions = true
 
 # `sandbox-fast`: the Linux binaries that run in cloud sandboxes and the cloud
 # orchestrator, as scripts/build.sh and deploy.sh build them. Dependencies stay
@@ -62,13 +56,8 @@ opt-level = 3
 codegen-units = 16
 incremental = false
 
-# `dev-fast`: use for day-to-day `cargo run` when you want GPUI running at real
-# release performance. This profile *inherits from release*, so build scripts
-# (including gpui's, which gates fxc.exe shader precompilation on
-# PROFILE=release) see PROFILE=release and dependencies are fully optimized —
-# opt-level/codegen-units cannot fake that on their own, since PROFILE is fixed
-# per build graph, not per package. Our own workspace crates are then dialed
-# back down for fast incremental rebuilds.
+# `dev-fast`: day-to-day `cargo run`, with dependencies (zgx's GPU code) fully
+# optimized and our own crates dialed back for fast incremental rebuilds.
 # Usage: cargo run --profile dev-fast -p tod
 [profile.dev-fast]
 inherits = "release"
@@ -124,7 +113,12 @@ opt-level = 0
 debug = "line-tables-only"
 codegen-units = 256
 
-
-# Dev-only accessibility hooks for the agent control socket: see crates/deprecated/gpui-pre-patches.md.
+# The zgx fork's patched dependencies; the same rev as crates/tod-ui's zgx.
 [patch.crates-io]
-gpui-pre = { path = "crates/deprecated/gpui-pre" }
+wgpu-hal = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
+winit = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
+accesskit_macos = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
+accesskit_consumer = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
+accesskit_atspi_common = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
+accesskit_unix = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
+accesskit_windows = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
