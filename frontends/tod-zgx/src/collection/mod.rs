@@ -1,4 +1,5 @@
 mod blockers;
+pub(crate) mod designer;
 pub(crate) mod improve;
 pub(crate) mod notices;
 pub(crate) mod shepherd;
@@ -181,6 +182,8 @@ struct SavedCollection {
     follow_chat: RefCell<Option<Rc<dyn Fn(improve::ChatLink)>>>,
     /// The notices the status bar lists and the inspector's mute row (`notices`).
     notices: RefCell<Option<notices::Shared>>,
+    /// The visual designer, under a task's own obligations (`designer`).
+    designer: RefCell<Option<designer::Shared>>,
     /// The Shepherd's problems, for the inspector of a lesson that is one.
     problem: RefCell<Option<shepherd::Shared>>,
     /// Where a link inside an inspector opens (the shell's: the floating inspector
@@ -3820,6 +3823,7 @@ impl Panels {
             improve: Default::default(),
             follow_chat: Default::default(),
             notices: Default::default(),
+            designer: Default::default(),
             problem: Default::default(),
             open_link: Default::default(),
             runtime: cx.ui.runtime.clone(),
@@ -3977,6 +3981,10 @@ impl Panels {
     }
 
     /// How the status bar's notices and the inspector's mute reach the data root.
+    pub fn set_designer(&self, ops: designer::Ops) {
+        *self.saved.designer.borrow_mut() = Some(designer::Shared::new(&self.saved, ops));
+    }
+
     pub fn set_notices(&self, ops: notices::Ops) {
         let shared = notices::Shared::new(self.saved.clone());
         shared.set_ops(ops);

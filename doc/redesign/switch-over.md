@@ -51,7 +51,7 @@ Each is a session of its own, in its own worktree, merged to main when done. The
 | Suggestions and opening work | Accept and dismiss suggestions; open a task's terminal and code editor |
 | Log window | Errors, warnings, and logs of the app and the daemon |
 | Cloud VMs | List and delete the workspace's sandboxes |
-| Visual designer | The browser design flow, in a crate of its own |
+| Visual designer (done) | The browser design flow, in `crates/tod-visual-design`; Design on an obligation in the inspector |
 
 Rules for all of them:
 

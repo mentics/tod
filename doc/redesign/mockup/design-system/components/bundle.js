@@ -1662,6 +1662,16 @@
         '<div class="zi-desc">' + esc(g.text) + '</div><div class="zi-sec z-label">Problem in tod</div><div class="z-sm">' + GAP_ST[g.st][1] + '</div>' +
         g.tasks.map(function (t) { return '<div class="z-sm z-sec">Stopped ' + esc(byId(t).title) + '</div>'; }).join('') + '</div></div>';
     }
+    /* Design a mockup for one of the task's own obligations: the agent's page opens beside the window. */
+    function designSection(it) {
+      if (it.type !== 'Task') return '';
+      var d = S.design === it.id;
+      return '<div class="zi-sec z-label">Written on this task</div><div class="zi-ob">' + icon('req', 'z-ter') + '<span>The screen matches its accepted mockup.</span></div>' +
+        (d ? '<div style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--hover)"><span class="z-sm z-sec">The draft is not accepted yet.</span>' +
+          '<input style="height:28px;padding:0 8px;border:1px solid var(--border);border-radius:5px;background:transparent;color:var(--text-primary)" aria-label="What to design or change" placeholder="What to design or change">' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' + Button({ label: 'Open window', size: 'sm', act: 'toast', arg: 'The draft opens in a browser window beside this one' }) + Button({ label: 'Accept', size: 'sm', act: 'toast', arg: 'Saved as this obligation\'s mockup' }) + Button({ label: 'End design', variant: 'ghost', size: 'sm', act: 'design', arg: '' }) + '</div></div>'
+          : '<div>' + Button({ label: 'Design', size: 'sm', act: 'design', arg: it.id }) + '</div>');
+    }
     function renderInspector(s) {
       var F = S.surface === 'view' && S.focus === s.id, it = byId(shownIn(s)), fs = s.panel.follow && s.panel.follow.slot;
       var gap = S.shep.gaps.filter(function (g) { return 'fix:' + g.id === shownIn(s); })[0];
@@ -1677,7 +1687,7 @@
           '<dt>Tags</dt><dd>' + (it.tags || []).map(function (t) { return Badge({ label: t, tone: t === 'Keyboard-first' ? 'accent' : '' }); }).join('') + '<span class="z-link z-sm" data-act="toast" data-arg="Edit tags shows manual and automatic tags">Edit</span></dd>' +
           (it.cost != null ? '<dt>Agent cost</dt><dd>$' + it.cost.toFixed(2) + '</dd>' : '') +
           Object.keys(it.rel).map(function (k) { return '<dt>' + esc(k) + '</dt><dd>' + relLinks(it.rel[k]) + '</dd>'; }).join('') + '</dl>' +
-          (ob.length ? '<div class="zi-sec z-label">Effective obligations</div>' + ob.map(function (o) { var x = byId(o.id); return '<div class="zi-ob">' + icon(x && x.type === 'Constraint' ? 'con' : 'req', 'z-ter') + '<span><span class="z-link" data-act="inspect" data-arg="' + o.id + '">' + esc(x ? x.title : o.id) + '</span> <span class="z-mono z-ter">' + esc(o.id) + '</span></span><span class="src">' + Badge({ label: o.src, tone: /^Tag/.test(o.src) ? 'accent' : '' }) + '</span></div>'; }).join('') : '') +
+          (ob.length ? '<div class="zi-sec z-label">Effective obligations</div>' + ob.map(function (o) { var x = byId(o.id); return '<div class="zi-ob">' + icon(x && x.type === 'Constraint' ? 'con' : 'req', 'z-ter') + '<span><span class="z-link" data-act="inspect" data-arg="' + o.id + '">' + esc(x ? x.title : o.id) + '</span> <span class="z-mono z-ter">' + esc(o.id) + '</span></span><span class="src">' + Badge({ label: o.src, tone: /^Tag/.test(o.src) ? 'accent' : '' }) + '</span></div>'; }).join('') : '') + designSection(it) +
           (recOf(it.id) ? '' : '<div class="zi-sec z-label" style="display:flex;gap:8px">Activity<span class="z-link" data-act="toast" data-arg="Opens the Activity collection narrowed to this item (Text contains its id) in the next slot">Show all</span></div><div class="z-sm z-sec" style="display:flex;flex-direction:column;gap:4px;padding:0 8px">' +
           (it.type === 'Task' ? '<span>Review agent recorded 2 findings · 25m</span><span>You moved it to Review · 2h</span><span>Implement agent finished 6 steps · 3h</span>' : '<span>Revision 2 saved · yesterday</span><span>Linked to ' + esc((it.rel['Exercised by'] || ['a task'])[0]) + ' · 3d</span>') + '</div>') +
           '<div style="display:flex;gap:6px;margin-top:8px">' + Button({ label: 'Chat with an agent about this', icon: 'spark', size: 'sm', act: 'chatabout', arg: it.id }) + Button({ label: 'Improve this', variant: 'ghost', size: 'sm', act: 'toast', arg: 'Lesson editor opens with this item as its source' }) + '</div>';
@@ -2550,6 +2560,7 @@
         case 'suggest': S.chipEdit.text = arg; chipApply(arg); break;
         case 'answer': var parts = arg.split('|'); answer(parts[0], +parts[1]); break;
         case 'discuss': chatAbout(arg); break;
+        case 'design': S.design = arg || null; break;
         case 'chatabout': chatAbout(arg); break;
         case 'sessions': S.sessionsOpen = !S.sessionsOpen; break;
         case 'newchat': S.chats[S.chatTarget] = []; toast('New chat · appears in Sessions after its first message'); break;

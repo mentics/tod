@@ -18,6 +18,7 @@ tod-agentd-client = { path = "../../crates/tod-agentd-client", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tod-core = { path = "../../crates/tod-core" }
+tod-visual-design = { path = "../../crates/tod-visual-design" }
 tod-sandbox = { path = "../../crates/tod-sandbox" }
 tod-store = { path = "../../crates/tod-store", optional = true }
 serde = { version = "1", features = ["derive"] }

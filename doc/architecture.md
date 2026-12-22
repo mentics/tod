@@ -129,6 +129,7 @@ the ones below it.
  tod-supervisor ──▶ tod-core, tod-store, tod-agent, tod-orchestrator
  tod-relay ──▶ tod-problems          tod-zed-shim ──▶ tod-sandbox
  tod-journeys ──▶ tod-journey, tod-integration
+ tod-visual-design   the visual design browser window: leaf, used by tod-ui and frontends/tod-zgx
 ```
 
 What each layer may know:
@@ -406,7 +407,7 @@ tokens.
 | Agent prompts, surface by surface | `doc/agent-context-map.md` |
 | Files locations and worktrees | `doc/files-locations.md` |
 | Cloud sandboxes, the orchestrator, autonomous nodes, the relay | `doc/cloud-sandboxes/` |
-| Unified view, task panel, item list, visual design browser | `doc/ui/` |
+| Unified view, task panel, item list, visual design browser (`crates/tod-visual-design`) | `doc/ui/` |
 | Journeys (problem reports) | `doc/journeys/spec.md` |
 | Problems channel | `doc/problems.md` |
 | Live verification of the whole process | `doc/live-verification.md` |

@@ -5207,6 +5207,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "tod-visual-design"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "image",
+ "notify",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "ureq",
+ "uuid",
+ "windows 0.57.0",
+]
+
+[[package]]
 name = "tod-zgx"
 version = "0.0.0"
 dependencies = [
@@ -5224,6 +5241,7 @@ dependencies = [
  "tod-palette",
  "tod-sandbox",
  "tod-store",
+ "tod-visual-design",
  "tokio",
  "uuid",
  "zgx",

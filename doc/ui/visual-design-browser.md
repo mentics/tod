@@ -1,6 +1,6 @@
 # Visual design in an external browser
 
-Status: built (`crates/tod-ui/src/visual_design/`: the design server, the
+Status: built (`crates/tod-visual-design/`: the design server, the
 browser launcher and window movers for Windows, macOS and Linux, and page
 feedback), with the browser mechanics first verified by a spike on Windows
 (section 12). It replaced the embedded `gpui_wry::WebView` panel, which is
@@ -57,8 +57,8 @@ Non-goals
  VisualDesignPanel ──open / re-dock / close──▶ BrowserLauncher ──▶ WindowMover
 ```
 
-Modules in `crates/tod-ui/src/visual_design/` (the server and launcher hold no
-GPUI types, so they could move to `tod-core` if the CLI ever needs them):
+Modules in `crates/tod-visual-design/src/`, a leaf crate with no `tod-*`
+dependency and no UI toolkit, used by both apps:
 
 - `server.rs`: `DesignServer`
 - `browser.rs`: the `Browser` trait, `chrome.rs` its only implementation
@@ -358,7 +358,7 @@ region is its `clip` parameter and the full page is `captureBeyondViewport`.
   writes the chosen port to `DevToolsActivePort` in our profile directory. The
   port binds loopback only. Any local process could drive that browser, which
   is acceptable: the profile is dedicated and has no sign-ins.
-- `visual_design/cdp.rs` (about 150-250 lines, plus a websocket crate such as
+- `cdp.rs` (about 150-250 lines, plus a websocket crate such as
   `tungstenite`): read `DevToolsActivePort`, list targets over HTTP, pick the
   page whose title carries our token prefix, open its websocket, send one
   command, decode the base64 PNG. It runs off the UI thread.
@@ -374,6 +374,17 @@ region is its `clip` parameter and the full page is `captureBeyondViewport`.
   turn is sent without it, with a note saying a screenshot was left out.
 - `Capabilities` gains `screenshot: bool`, so a browser without CDP simply does
   not offer the buttons. Chromium-family browsers added later share it.
+
+### In the ZGX app
+
+`tod_core::visual_design::session::DesignSession` runs the conversation for an
+app: it opens the obligation's latest one, sends what the user writes and what
+the page posts one turn at a time, and accepts the draft. The ZGX app holds one
+session and one design window for the whole app on a thread of its own
+(`frontends/tod-zgx/src/live/designer.rs`); the inspector starts it, shows its
+progress and errors, and ends it (`src/collection/designer.rs`,
+[panel types](../redesign/panel-types.md)). One mockup is designed at a time,
+because the browser profile is one per data root.
 
 ## 8. Where it lives: the `VisualDesign` conversation protocol
 

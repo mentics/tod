@@ -2173,6 +2173,10 @@ fn mount(
             }
             None => panels.set_notices(smoke_support::notices()),
         }
+        panels.set_designer(match &app.backend {
+            Some(backend) => backend.designer_ops(collection::designer::dock_reader(cx.window_info.clone())),
+            None => smoke_support::designer(),
+        });
         let (unread, lines, read) = (panels.clone(), panels.clone(), panels.clone());
         shell.set_notices(shell::view::NoticesHook {
             unread: Rc::new(move || unread.notice_unread()),
@@ -2645,7 +2649,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = smoke_result.clone();
     let event_links = links.clone();
     let window_links = links.clone();
-    chat::with_fonts(Application::new())?
+    let quitting = backend.clone();
+    let ran = chat::with_fonts(Application::new())?
         .application_id(link::APP_ID)?
         .on_application_event(move |event, _| {
             if let ApplicationEvent::OpenUrls(urls) = event {
@@ -2748,7 +2753,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     window.close();
                 });
             }
-        })?;
+        });
+    if let Some(backend) = &quitting {
+        backend.quit_designer();
+    }
+    ran?;
     if let Some(error) = chat_error.take() {
         return Err(format!("Could not load the chat panel. {error}").into());
     }
@@ -3969,6 +3978,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.collections.as_ref().unwrap().smoke_product(ui, view, 1, &smoke_support::id(smoke_support::CHILD_C), &smoke_support::id(smoke_support::SPEC_1));
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::GRANDCHILD));
     ui.prepare_frame();
+    app.collections.as_ref().unwrap().smoke_design(ui, view, 1, &smoke_support::id(smoke_support::GRANDCHILD));
     app.collections.as_ref().unwrap().smoke_improvement(ui, view, 0, 1);
     {
         // Resolve blockers in the second inspector's slot, then back.

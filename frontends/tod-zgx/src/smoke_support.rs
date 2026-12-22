@@ -456,6 +456,50 @@ pub fn shepherd() -> ShepherdOps {
     }
 }
 
+/// The grandchild's own obligation, for the designer's check.
+const SMOKE_DESIGNABLE: &str = "The settings screen shows every option.";
+
+/// A designer with no data root, agent or browser: one design in memory, whose
+/// agent answers each message with a draft at once.
+pub fn designer() -> crate::collection::designer::Ops {
+    use crate::collection::designer::{Command, Ops, Snapshot, dock_of};
+    use tod_core::visual_design::session::{DesignState, Designable};
+    let (shown, follow) = tokio::sync::watch::channel(Snapshot::default());
+    let accepted: Rc<RefCell<Option<String>>> = Default::default();
+    let saved = accepted.clone();
+    let grandchild = id(GRANDCHILD).parse::<Uuid>().ok();
+    Ops {
+        follow,
+        send: Rc::new(move |command| {
+            shown.send_modify(|shown| match command {
+                Command::Begin { obligation, title, .. } => {
+                    *shown = Snapshot { active: Some(obligation), title, ..Default::default() };
+                    shown.state.accepted = accepted.borrow().clone();
+                }
+                Command::Say(_) => shown.state = DesignState { draft: true, differs: true, accepted: accepted.borrow().clone(), ..Default::default() },
+                Command::Accept => {
+                    *accepted.borrow_mut() = Some("mockup.html".into());
+                    shown.state.accepted = accepted.borrow().clone();
+                    shown.state.differs = false;
+                }
+                Command::Window(_) => shown.window_open = true,
+                Command::End => *shown = Snapshot::default(),
+                Command::Retry | Command::Stop | Command::Permit(_) => {}
+            });
+        }),
+        list: Rc::new(move |node| {
+            let own = (Some(node) == grandchild).then(|| Designable {
+                id: Uuid::from_u128(0xde51),
+                label: "requirement-1".into(),
+                text: SMOKE_DESIGNABLE.into(),
+                accepted: saved.borrow().clone(),
+            });
+            Box::pin(std::future::ready(Ok(own.into_iter().collect())))
+        }),
+        dock: Rc::new(|| dock_of(&zgx_desktop::WindowBounds::new(1160, 750), &[], None)),
+    }
+}
+
 /// Notices ops with no data root: a board in memory, with the store's rules
 /// (a notice read once stays read; an unknown key is refused).
 pub fn notices() -> crate::collection::notices::Ops {
@@ -719,8 +763,9 @@ pub fn inspector() -> Rc<dyn InspectorStore> {
             Box::pin(async move { Ok(taxonomy) })
         }
 
-        fn detail(&self, _item: &str) -> Job<tod_core::collection::detail::Detail> {
-            Box::pin(async { Ok(Default::default()) })
+        fn detail(&self, item: &str) -> Job<tod_core::collection::detail::Detail> {
+            let own = (item == &*id(GRANDCHILD)).then(|| ("requirement-1".to_string(), SMOKE_DESIGNABLE.to_string()));
+            Box::pin(std::future::ready(Ok(tod_core::collection::detail::Detail { obligations: own.into_iter().collect(), ..Default::default() })))
         }
 
         fn set_tags(&self, _item: &str, _tags: Vec<String>) -> Job<()> {

@@ -405,6 +405,17 @@ both panels.
 
 The inspector of a task linked to a product definition shows **Implements <product>**: the product's obligations as *Not implemented*, *Changed* (with the words removed and added since the verified revision) and *Current* (collapsed, **Show** to choose one for rework). Each row is a button (Tab, Enter) that chooses or drops the obligation; **Take the change set** (`T`) chooses every not-implemented and changed one. A choice is a link by id at the current revision. The product's inspector lists each obligation's standing, the open tasks that chose it, and those no open task has chosen. Link a task to a product first (`L`). A task's lifecycle baseline counts what it chose, like its own obligations (choosing or dropping one after `ready` sends it back to design). The [mockup](../../doc/redesign/mockup/README.md#demo-paths) shows the same picker and both conflict prompts. Smoke: `smoke_product` walks the acceptance steps.
 
+### Visual design
+
+**Design**, under a task's own obligation in the inspector, opens the obligation's
+visual-design conversation: say what to design, and the page opens in a browser
+window beside this one once there is a draft. What you pick or write in the page
+goes to the agent as its next message, with a screenshot; Accept saves the draft as
+the obligation's mockup, End design closes the window. One design runs at a time,
+whichever window it was started from, and quitting the app ends it.
+`TOD_ZGX_AGENT=mock` uses the in-process fake agent (`draft <html>` writes the draft).
+See `doc/ui/visual-design-browser.md`.
+
 ## Existing TOD workspace
 
 **Tasks** shows a flat catalog from TOD's existing store. Search the command
