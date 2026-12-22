@@ -2014,6 +2014,7 @@ fn mount(
             None => panels.set_drafts(smoke_support::drafts()),
         }
         panels.set_suggestions(app.backend.as_ref().map_or_else(smoke_support::suggestions, live::Backend::suggestion_ops));
+        panels.set_pull_requests(app.backend.as_ref().map_or_else(smoke_support::pull_requests, live::Backend::pull_request_ops));
         let told = app.clone();
         panels.set_open_work(
             app.backend.as_ref().map_or_else(smoke_support::opens, live::Backend::opens),
@@ -4289,6 +4290,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_decision(ui, view, 1);
     app.collections.as_ref().unwrap().smoke_suggestions(ui, view, 1, &smoke_support::id(smoke_support::GRANDCHILD));
+    app.collections.as_ref().unwrap().smoke_pull_requests(ui, view, 1);
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::PARENT));
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_inspector(ui, view, 1);

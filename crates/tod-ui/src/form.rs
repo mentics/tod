@@ -142,6 +142,27 @@ pub fn named(name: &str, control: View) -> View {
         .child(control)
 }
 
+/// A value, as the button that opens the list beneath it.
+pub fn opener(id: String, says: impl Fn() -> String + 'static, value: impl Fn() -> String + 'static, click: impl Fn() + 'static) -> View {
+    button()
+        .id(id)
+        .accessible_label_when(says)
+        .w_full()
+        .h(28.)
+        .px(8.)
+        .gap(6.)
+        .items_center()
+        .justify_start()
+        .rounded(theme::RADIUS_MD)
+        .border(1.)
+        .border_color(tok::BORDER)
+        .bg(tok::BUTTON_BG)
+        .hover(|style| style.bg(tok::BUTTON_HOVER))
+        .child(text_signal(value).grow().min_w(0.).text_size(theme::TEXT_SM))
+        .child(crate::icons::icon("alt-arrow-down", 11.))
+        .on_click(click)
+}
+
 /// The value `current`, which opens the list of `choices` beneath it. `pick`
 /// is given the chosen key, never the current one.
 pub fn picker(
@@ -180,27 +201,9 @@ pub fn picker(
                     event.stop_propagation();
                 }
             })
-            .child(
-                button()
-                    .id(id)
-                    .accessible_label_when(move || format!("{name}: {}. Choose another", said()))
-                    .w_full()
-                    .h(28.)
-                    .px(8.)
-                    .gap(6.)
-                    .items_center()
-                    .justify_start()
-                    .rounded(theme::RADIUS_MD)
-                    .border(1.)
-                    .border_color(tok::BORDER)
-                    .bg(tok::BUTTON_BG)
-                    .hover(|style| style.bg(tok::BUTTON_HOVER))
-                    .child(text_signal(move || label()).grow().min_w(0.).text_size(theme::TEXT_SM))
-                    .child(crate::icons::icon("alt-arrow-down", 11.))
-                    .on_click(move || {
-                        toggled.update(|open| *open = !*open);
-                    }),
-            )
+            .child(opener(id, move || format!("{name}: {}. Choose another", said()), move || label(), move || {
+                toggled.update(|open| *open = !*open);
+            }))
             .child({
                 let watched = open.clone();
                 switch_or_none(
@@ -238,7 +241,8 @@ pub fn picker(
     })
 }
 
-fn option(id: String, selected: bool, choice: Choice, click: impl Fn() + 'static) -> View {
+/// One row of a list to choose from.
+pub fn option(id: String, selected: bool, choice: Choice, click: impl Fn() + 'static) -> View {
     let mut words = column()
         .grow()
         .min_w(0.)

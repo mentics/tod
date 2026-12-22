@@ -12,6 +12,7 @@ Working requirements for the redesign. The workspace should let a user define th
 | [Conversation panel](conversation.md) | Chatting with an agent and answering its decisions |
 | [Task setup](task-setup.md) | Changing a task's capabilities, files, branch, phases and state, and the dialog for a change that removes its files |
 | [Suggestions and opening work](suggestions-and-opening.md) | Accepting or dismissing out-of-scope work, and opening a task's shell, editor, code and agent session |
+| [A task's pull requests](pull-requests.md) | Where each pull request of a task stands, and its labels, draft state and reviewer |
 | [Lifecycle workflows](lifecycles.md) | Workflow authoring, typed gate conditions, execution, and self-improvement |
 | [Collection panel](collection-panel.md) | Collection config, inline chips, autosave, configurable row display, and collection pane interactions |
 | [Supervising many tasks](supervision.md) | The Shepherd and Resolve blockers panels, and when a draft is ready for the user |

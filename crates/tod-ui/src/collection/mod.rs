@@ -8,6 +8,7 @@ pub(crate) mod shepherd;
 mod completion;
 pub(crate) mod draft;
 pub(crate) mod outline_edit;
+pub(crate) mod pull_requests;
 pub(super) mod decision;
 mod inspect_more;
 pub(crate) mod stuck;
@@ -213,6 +214,8 @@ struct SavedCollection {
     /// A task's suggestions, and what opens its shell, editor and code.
     suggestions: RefCell<Option<Rc<suggestions::Shared>>>,
     open_work: open_work::Hook,
+    /// A task's pull requests.
+    pull_requests: RefCell<Option<Rc<pull_requests::Shared>>>,
     /// Creates, renames, moves and deletes items (`outline_edit`).
     editor: RefCell<Option<Rc<outline_edit::Editor>>>,
     runtime: Runtime,
@@ -3707,6 +3710,26 @@ fn inspect_heading(slot: Slot, reference: String, name: String) -> View {
         )
 }
 
+/// Scroll the inspector in `slot` to the button `name`, then press it.
+fn smoke_click(ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: Slot, name: &str) {
+    ui.prepare_frame();
+    let seen = |ui: &zgx::widgets::Ui, name: &str| view.find(name).and_then(|node| ui.scene.borrow().visible_bounds(node));
+    let start = seen(ui, &slot.id("inspector")).expect("the inspector shows");
+    let (x, y) = (start.x + start.width / 2., start.y + start.height / 2.);
+    for delta_y in [-10_000.].into_iter().chain([80.; 80]) {
+        if seen(ui, name).is_some_and(|bounds| bounds.height > 20.) {
+            break;
+        }
+        ui.dispatch(InputEvent::Scroll { x, y, delta_x: 0., delta_y });
+        ui.prepare_frame();
+    }
+    let bounds = seen(ui, name).unwrap_or_else(|| panic!("{name} cannot be scrolled to"));
+    let (x, y, button) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2., PointerButton::Primary);
+    ui.dispatch(InputEvent::PointerDown { x, y, button });
+    ui.dispatch(InputEvent::PointerUp { x, y, button });
+    ui.prepare_frame();
+}
+
 fn outline_node(item: &Item) -> bool {
     item.id.parse::<uuid::Uuid>().is_ok() || matches!(item.kind, "Node" | "Outline")
 }
@@ -3729,6 +3752,9 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
         && let (Some(runner), Ok(node)) = (saved.runner.borrow().clone(), item.id.parse())
     {
         body = body.child(runner.section(slot, node));
+    }
+    if runner::is_task(&item) {
+        body = body.child(pull_requests::section(slot, saved, &item.id));
     }
     if !activity {
         body = body
@@ -3963,6 +3989,7 @@ impl Panels {
             open_link: Default::default(),
             suggestions: Default::default(),
             open_work: Default::default(),
+            pull_requests: Default::default(),
             editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
@@ -4137,6 +4164,11 @@ impl Panels {
     /// How the inspector reads and decides a task's suggestions.
     pub(crate) fn set_suggestions(&self, ops: suggestions::Ops) {
         *self.saved.suggestions.borrow_mut() = Some(suggestions::Shared::new(&self.saved, ops));
+    }
+
+    /// How the inspector reads and changes a task's pull requests.
+    pub(crate) fn set_pull_requests(&self, ops: pull_requests::Ops) {
+        *self.saved.pull_requests.borrow_mut() = Some(pull_requests::Shared::new(&self.saved, ops));
     }
 
     /// How a task's shell, editor, code and agent session are opened, and where that is told.
@@ -5153,25 +5185,7 @@ impl Panels {
         let doubles = crate::smoke_support::doubles();
         let key = doubles.suggestions.borrow()[0].id;
         let id = |part: &str| slot.id(&format!("suggestion-{key}-{part}"));
-        // Most of the section is below the fold: scroll to a button, then press it.
-        let click = |ui: &mut zgx::widgets::Ui, name: &str| {
-            ui.prepare_frame();
-            let seen = |ui: &zgx::widgets::Ui, name: &str| view.find(name).and_then(|node| ui.scene.borrow().visible_bounds(node));
-            let start = seen(ui, &slot.id("inspector")).expect("the inspector shows");
-            let (x, y) = (start.x + start.width / 2., start.y + start.height / 2.);
-            for delta_y in [-10_000.].into_iter().chain([80.; 80]) {
-                if seen(ui, name).is_some_and(|bounds| bounds.height > 20.) {
-                    break;
-                }
-                ui.dispatch(InputEvent::Scroll { x, y, delta_x: 0., delta_y });
-                ui.prepare_frame();
-            }
-            let bounds = seen(ui, name).unwrap_or_else(|| panic!("{name} cannot be scrolled to"));
-            let (x, y, button) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2., PointerButton::Primary);
-            ui.dispatch(InputEvent::PointerDown { x, y, button });
-            ui.dispatch(InputEvent::PointerUp { x, y, button });
-            ui.prepare_frame();
-        };
+        let click = |ui: &mut zgx::widgets::Ui, name: &str| smoke_click(ui, view, slot, name);
         let waiting = self.saved.decisions.with_untracked(Vec::len);
         assert!(view.find(&slot.id("suggestions")).is_some(), "the section shows");
         assert!(view.find(&id("body")).is_some() && view.find(&id("duplicate-0")).is_some());
@@ -5196,6 +5210,41 @@ impl Panels {
                 Open::Code { node: Some(node), target: "src/example.rs:10".into() },
             ]
         );
+    }
+
+    /// Smoke check for the inspector in `slot`, already showing the task that
+    /// has a draft pull request (`smoke_support::pull_requests`): choices are
+    /// kept and sent only after a confirmation that says what they do, and a
+    /// refusal is shown and still there once GitHub is read again.
+    pub fn smoke_pull_requests(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
+        let slot = Slot(slot);
+        let log = crate::smoke_support::doubles().pull_log;
+        let id = |part: &str| slot.id(&format!("pulls-smoke-app-7-{part}"));
+        let click = |ui: &mut zgx::widgets::Ui, name: &str| smoke_click(ui, view, slot, name);
+        ui.prepare_frame();
+        assert!(view.find(&id("line-0")).is_some(), "where the pull request stands shows without being asked");
+        assert!(view.find(&id("update")).is_none(), "nothing is chosen yet, so nothing can be sent");
+        click(ui, &id("labels"));
+        click(ui, &id("labels-bug"));
+        assert!(view.find(&id("labels-docs")).is_some(), "several labels can be chosen from the open list");
+        click(ui, &id("labels"));
+        click(ui, &id("state"));
+        click(ui, &id("state-ready"));
+        click(ui, &id("reviewer"));
+        click(ui, &id("reviewer-ann"));
+        assert!(!log.borrow().iter().any(|did| did.starts_with("send")), "choosing sends nothing");
+        click(ui, &id("update"));
+        assert!(view.find(&id("confirm-warning")).is_some(), "what is not clear is said before it is sent");
+        click(ui, &id("confirm-cancel"));
+        assert!(view.find(&id("confirm")).is_none() && view.find(&id("update")).is_some(), "Cancel sends nothing and keeps the choice");
+        click(ui, &id("update"));
+        click(ui, &id("confirm-send"));
+        assert!(view.find(&id("failed")).is_some(), "a refusal stays through the reading that follows it");
+        click(ui, &slot.id("pulls-open"));
+        let log = log.borrow();
+        assert_eq!(log.first().map(String::as_str), Some("load Linked"), "only the linked ones are read unasked: {log:?}");
+        assert_eq!(log.iter().filter(|did| did.starts_with("send")).collect::<Vec<_>>(), ["send labels bug, open true, reviewer ann"]);
+        assert_eq!(log.last().map(String::as_str), Some("load AllOpen again"));
     }
 
     /// Smoke check for the inspector's tags and relationships in `slot`, which

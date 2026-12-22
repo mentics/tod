@@ -1711,6 +1711,50 @@
         '<div class="z-sm z-ter">Possible duplicates</div><div class="z-sm z-sec"><span class="z-link">' + SUGGESTED.dup[0] + '</span> looks like this: ' + SUGGESTED.dup[1] + '</div>' +
         '<div style="display:flex;gap:6px;margin-top:6px">' + Button({ label: 'Accept', size: 'sm', act: 'takeup', arg: 'accept:' + it.id }) + Button({ label: 'Dismiss', size: 'sm', act: 'takeup', arg: 'dismiss:' + it.id }) + '</div></div>';
     }
+    /* REQ-PULLS-01/02: where each pull request stands; a choice is sent only after Update pull request… is confirmed. */
+    var PULLS = {
+      'WORK-RETRY': { repo: 'acme/app', num: 412, title: 'Review retry policy', lines: [['!', 'Readiness', 'Waiting on the review bot'], ['✓', 'Checks', '14 passed'], ['✓', 'Threads', 'No open review thread'], ['', 'Review bot', 'greptile has not reviewed this commit (an earlier one scored 3, needs 4)'], ['✓', 'tod’s review', 'Clean at 4f35a61f'], ['', 'People', 'Nobody asked to review']], left: 'greptile has not reviewed this commit' },
+      'WORK-LEDGER': { repo: 'acme/ledger', num: 88, title: 'Export totals match the ledger', lines: [['✓', 'Readiness', 'Ready to open and assign'], ['✓', 'Checks', '9 passed'], ['✓', 'Threads', 'No open review thread'], ['✓', 'tod’s review', 'Clean at 1f4f436f'], ['', 'People', 'Nobody asked to review']], left: '' }
+    };
+    function pullOf(id) { S.pulls = S.pulls || {}; return S.pulls[id] || (S.pulls[id] = { now: { labels: [], state: 'Draft', who: '' }, want: {}, ask: false, said: '' }); }
+    function pullSteps(p) {
+      var w = p.want, out = [];
+      if (w.labels) out.push('Set the labels to ' + (w.labels.join(', ') || 'none') + '.');
+      if (w.state) out.push(w.state === 'Draft' ? 'Turn it back into a draft.' : 'Mark it ready for review. Everyone watching the repository is told.');
+      if (w.who) out.push('Ask ' + w.who + ' to review it. GitHub notifies them, which can’t be undone.');
+      return out;
+    }
+    function pullSection(it) {
+      var d = PULLS[it.id]; if (!d) return '';
+      var p = pullOf(it.id), v = Object.assign({}, p.now, p.want), steps = pullSteps(p);
+      var field = function (name, part, value) { return '<div class="z-sm z-ter" style="margin-top:4px">' + name + '</div>' + Button({ label: value, size: 'sm', act: 'pull', arg: part + ':' + it.id }); };
+      var out = '<div class="zi-sec z-label">Pull requests</div><div style="display:flex;gap:6px;flex-wrap:wrap">' + Button({ label: 'Check GitHub again', size: 'sm', act: 'toast', arg: 'Read from GitHub again' }) + Button({ label: 'From its branch', size: 'sm', act: 'toast', arg: 'Every pull request from the task’s branch, in each repository' }) + Button({ label: 'Every open one', size: 'sm', act: 'toast', arg: 'Every open pull request in its repositories' }) + '</div>' +
+        '<div class="z-sm z-ter">The ones linked to the task. Read at 14:05</div><div class="z-sm z-ter">' + d.repo + '</div><div class="z-card">' +
+        '<div style="display:flex;gap:8px"><span style="flex:1"><span class="z-link">#' + d.num + ' ' + esc(d.title) + '</span> · ' + (p.now.state === 'Draft' ? 'Draft' : 'Open') + '</span><span class="z-link z-sm">Copy link</span></div>' +
+        d.lines.map(function (l) { return '<div class="z-sm" style="display:flex;gap:6px"><span style="width:10px;flex:none">' + l[0] + '</span><span class="z-ter" style="width:78px;flex:none">' + l[1] + '</span><span>' + l[2] + '</span></div>'; }).join('') +
+        field('Labels', 'labels', v.labels.join(', ') || 'None') + field('State', 'state', v.state) + field('Reviewer', 'who', v.who || 'Nobody asked');
+      if (p.said) out += '<div class="z-sm" style="margin-top:6px">' + p.said + '</div>';
+      if (steps.length) out += '<div class="z-sm z-ter" style="margin:6px 0">Not sent to GitHub yet</div>' + Button({ label: 'Update pull request…', size: 'sm', act: 'pull', arg: 'ask:' + it.id });
+      if (steps.length && p.ask) out += '<div class="z-card" style="margin-top:6px"><div>Update ' + d.repo + '#' + d.num + ' on GitHub?</div><div class="z-sm z-sec">' + steps.join('<br>') + '</div>' +
+        (d.left && (p.want.state === 'Ready for review' || p.want.who) ? '<div class="z-sm" style="margin-top:6px">tod will refuse to ' + (p.want.state ? 'mark it ready' : 'ask for a review') + ' until this is clear. Outstanding when last read: ' + d.left + '</div>' : '') +
+        '<div style="display:flex;gap:6px;margin-top:6px">' + Button({ label: 'Cancel', size: 'sm', act: 'pull', arg: 'cancel:' + it.id }) + Button({ label: 'Update on GitHub', size: 'sm', act: 'pull', arg: 'send:' + it.id }) + '</div></div>';
+      return out + '</div>';
+    }
+    function pullAct(t, arg) {
+      var part = arg.split(':')[0], id = arg.split(':')[1], p = pullOf(id), at = t.getBoundingClientRect();
+      var want = function (key, value) { if (String(p.now[key]) === String(value)) delete p.want[key]; else p.want[key] = value; p.ask = false; p.said = ''; };
+      var pick = function (title, items) { S.menu = { kind: 'pick', title: title, x: at.left, y: at.bottom + 4, i: 0, items: items }; };
+      if (part === 'ask') p.ask = !p.ask;
+      else if (part === 'cancel') p.ask = false;
+      else if (part === 'send') {
+        p.ask = false;
+        if (PULLS[id].left && (p.want.state === 'Ready for review' || p.want.who)) { p.said = PULLS[id].repo + '#' + PULLS[id].num + ' can’t go to a person yet: ' + PULLS[id].left; return; }
+        Object.assign(p.now, p.want); p.want = {}; note('Updated ' + PULLS[id].repo + '#' + PULLS[id].num); toast('Updated ' + PULLS[id].repo + '#' + PULLS[id].num);
+      }
+      else if (part === 'labels') { var now = p.want.labels || p.now.labels; pick('Labels', ['bug', 'docs', 'priority: high'].map(function (l) { var on = now.indexOf(l) >= 0; return { l: (on ? '✓ ' : '') + l, run: function () { want('labels', on ? now.filter(function (x) { return x !== l; }) : now.concat([l])); } }; })); }
+      else if (part === 'state') pick('State', ['Draft', 'Ready for review'].map(function (l) { return { l: l, run: function () { want('state', l); } }; }));
+      else if (part === 'who') pick('Reviewer', [['ann', 'ann (Ann) · suggested'], ['sam', 'sam (Sam)']].map(function (w) { return { l: w[1], run: function () { want('who', w[0]); } }; }));
+    }
     var OPEN_WORK = [['Open a shell', 'Opened a shell in this task’s directory'], ['Open in Zed', 'Opened this task’s directory in Zed'], ['Continue in a terminal', 'Resumes the task’s agent session in the agent’s own CLI']];
     function productSection(it) {
       var os = PRODUCT[it.id]; if (!os) return '';
@@ -1843,7 +1887,7 @@
         var ob = effectiveObligations(it);
         body = '<div class="zi-meta"><span class="z-mono z-ter">' + esc(it.id) + '</span>' + (it.phase ? Badge({ label: it.phase }) : '') + '</div>' +
           '<div class="zi-desc">' + esc(it.desc) + (it.type === 'Task' ? ' <span class="z-link z-sm" data-act="toast" data-arg="Edits the description in a dialog; ⌘Enter saves">Edit</span>' : '') + '</div>' +
-          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + runnerSection(it) + opsSection(it) + implSection(it) + productSection(it) + suggestSection(it) + setupSection(it) +
+          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + runnerSection(it) + pullSection(it) + opsSection(it) + implSection(it) + productSection(it) + suggestSection(it) + setupSection(it) +
           '<dl class="zi-fields">' +
           '<dt>Tags</dt><dd>' + (it.tags || []).map(function (t) { return Badge({ label: t, tone: t === 'Keyboard-first' ? 'accent' : '' }); }).join('') + '<span class="z-link z-sm" data-act="toast" data-arg="Edit tags shows manual and automatic tags">Edit</span></dd>' +
           (it.cost != null ? '<dt>Agent cost</dt><dd>$' + it.cost.toFixed(2) + '</dd>' : '') +
@@ -2753,6 +2797,7 @@
         case 'discuss': chatAbout(arg); break;
         case 'design': S.design = arg || null; break;
         case 'setup': S.setupOpen = !S.setupOpen; break;
+        case 'pull': pullAct(t, arg); render(); return;
         case 'takeup': S.suggested = S.suggested || {}; S.suggested[arg.split(':')[1]] = arg.split(':')[0]; break;
         case 'chatabout': chatAbout(arg); break;
         case 'sessions': S.sessionsOpen = !S.sessionsOpen; break;

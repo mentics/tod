@@ -370,6 +370,7 @@ pub struct Doubles {
     pub stuck_log: Rc<RefCell<Vec<String>>>,
     pub suggestions: Rc<RefCell<Vec<tod_store::suggestions::Suggestion>>>,
     pub open_log: Rc<RefCell<Vec<tod_core::open_work::Open>>>,
+    pub pull_log: Rc<RefCell<Vec<String>>>,
 }
 
 thread_local! {
@@ -580,6 +581,87 @@ pub fn suggestions() -> crate::collection::suggestions::Ops {
                 }
             };
             Box::pin(async move { result })
+        }),
+    }
+}
+
+/// One task with a draft pull request that tod has not cleared; what is asked
+/// of GitHub is only recorded, and an update is refused.
+pub fn pull_requests() -> crate::collection::pull_requests::Ops {
+    use tod_core::{
+        pr_actions::PrFacts,
+        pr_choices::Choice,
+        pr_panel::{Board, Line, Links, Pull, Repo, Standing, Tone},
+    };
+    use tod_store::github::{NodePr, PullState, PullSummary, RepoLabel, Reviewer};
+    let task = id(GRANDCHILD).parse::<Uuid>().expect("a smoke item's id is a uuid");
+    let pr = NodePr::new("smoke", "app", 7);
+    let labels = || ["bug", "docs"].map(|name| RepoLabel { name: name.into(), color: String::new() }).to_vec();
+    let people = || vec![Reviewer { login: "ann".into(), name: Some("Ann".into()), suggested: true }];
+    let facts = PrFacts {
+        pr: pr.clone(),
+        draft: true,
+        merged: false,
+        review_clean: false,
+        not_clean_because: "Checks are still running.".into(),
+        waiting_on: "CI is running".into(),
+        labels: Vec::new(),
+        only_behind: false,
+        requested_reviewers: Vec::new(),
+        outstanding: vec!["the pull request itself: CI is running".into()],
+        dependency_hold: None,
+        head: Some("abc1234".into()),
+    };
+    let kept = Rc::new(RefCell::new(Choice::default()));
+    let (load_log, send_log, load_kept) = (doubles().pull_log, doubles().pull_log, kept.clone());
+    let linked = pr.clone();
+    crate::collection::pull_requests::Ops {
+        settle: Rc::new(|| Box::pin(async { Ok(()) })),
+        links: Rc::new(move |node| {
+            let links = if node == task {
+                Links { linked: vec![linked.clone()], invalid: Vec::new(), phase: "pr_draft".into(), has_files: true }
+            } else {
+                Links::default()
+            };
+            Box::pin(async move { Ok(links) })
+        }),
+        load: Rc::new(move |_, which, again| {
+            load_log.borrow_mut().push(format!("load {which:?}{}", if again { " again" } else { "" }));
+            let standing = Standing {
+                facts: facts.clone(),
+                lines: vec![Line { name: "Checks", text: "Running; 1 of 2 passed".into(), tone: Tone::Plain }],
+                choice: load_kept.borrow().clone(),
+                labels: labels(),
+                reviewers: people(),
+            };
+            let summary = PullSummary {
+                number: 7,
+                title: "Exercise the example".into(),
+                url: pr.url.clone(),
+                state: PullState::Draft,
+                author: None,
+                head: "task/example".into(),
+                base: "main".into(),
+                updated_at: String::new(),
+            };
+            let pulls = vec![Pull { pr: pr.clone(), summary, standing: Some(Ok(standing)) }];
+            let repos = vec![Repo { heading: "smoke/app".into(), pulls, note: None, failed: None }];
+            Box::pin(async move { Ok(Board { which, branch: Some("task/example".into()), repos, warnings: Vec::new() }) })
+        }),
+        choose: Rc::new(move |_, choice| {
+            *kept.borrow_mut() = choice;
+            Box::pin(async { Ok(()) })
+        }),
+        labels: Rc::new(move |_| Box::pin(async move { Ok(labels()) })),
+        reviewers: Rc::new(move |_| Box::pin(async move { Ok(people()) })),
+        send: Rc::new(move |_, _, choice| {
+            let labels = choice.labels.unwrap_or_default().join(", ");
+            send_log.borrow_mut().push(format!(
+                "send labels {labels}, open {}, reviewer {}",
+                choice.open.unwrap_or_default(),
+                choice.reviewer.unwrap_or_default()
+            ));
+            Box::pin(async { Err("smoke/app#7 can't be opened for review yet".into()) })
         }),
     }
 }

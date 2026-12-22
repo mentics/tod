@@ -85,9 +85,37 @@ fn own_outstanding(
         out.push(format!("{}: {why}", check.criterion.label));
     }
     if !facts.review_clean && !facts.waiting_on.is_empty() {
-        out.push(format!("the pull request itself: {}", facts.waiting_on));
+        out.push(itself(facts));
     }
     Ok(out)
+}
+
+/// The outstanding item that repeats what GitHub shows of `facts`.
+pub(crate) fn itself(facts: &PrFacts) -> String {
+    format!("the pull request itself: {}", facts.waiting_on)
+}
+
+/// One thing a pull request needs, said to the user (`render_work` says it to
+/// the agent, with the commands to run). `None` when another one covers it.
+fn needs(work: &crate::pr_readiness::Work, assessment: &crate::pr_readiness::Assessment) -> Option<String> {
+    use crate::pr_readiness::Work;
+    let count = |n: &usize, one: &str, many: &str| format!("{n} {}", if *n == 1 { one } else { many });
+    Some(match work {
+        Work::Conflict => "it conflicts with its base branch".to_string(),
+        Work::Behind if assessment.conflicted() => return None,
+        Work::Behind => "it is behind its base branch".to_string(),
+        Work::BranchesWithoutPr(branches) => format!("pushed with no pull request: {}", branches.join(", ")),
+        Work::Threads(n) => count(n, "review thread is open", "review threads are open"),
+        Work::FailingChecks(names) if names.is_empty() => "a check is failing (GitHub named none)".to_string(),
+        Work::FailingChecks(names) => format!("failing: {}", names.join(", ")),
+        Work::ChangesRequested => "a reviewer asked for changes".to_string(),
+        Work::ReviewComments(n) => count(n, "review comment is not answered", "review comments are not answered"),
+        Work::LowScore { bot, score, min } => format!("{bot} scored it {score}, needs {min}"),
+        Work::BotReviewMissing { bot, minutes, low_last_score } => {
+            let earlier = low_last_score.map(|(score, min)| format!(" (an earlier one scored {score}, needs {min})")).unwrap_or_default();
+            format!("{bot} has not reviewed the latest commit in {minutes} minutes{earlier}")
+        }
+    })
 }
 
 fn github(data_root: &Path) -> Result<Github, String> {
@@ -114,15 +142,39 @@ pub fn load(
     node: uuid::Uuid,
     pr: &NodePr,
 ) -> Result<PrFacts, String> {
+    let mut facts = read(data_root, fleet, node, pr)?.facts;
+    facts.labels = labels(data_root, pr)?;
+    Ok(facts)
+}
+
+/// `pr`'s labels, from GitHub.
+pub(crate) fn labels(data_root: &Path, pr: &NodePr) -> Result<Vec<String>, String> {
+    github(data_root)?.pr_labels(&pr.owner, &pr.repo, pr.pr_number).map_err(say)
+}
+
+/// What [`read`] found: the facts, and what they were judged from.
+pub(crate) struct Reading {
+    pub facts: PrFacts,
+    pub assessment: crate::pr_readiness::Assessment,
+    /// Where tod's own review stands for the node.
+    pub own_review: tod_store::OwnReviewState,
+}
+
+/// [`load`] without the labels, with the assessment behind it.
+pub(crate) fn read(
+    data_root: &Path,
+    fleet: &tod_store::fleet::FleetStore,
+    node: uuid::Uuid,
+    pr: &NodePr,
+) -> Result<Reading, String> {
     let feed = crate::pr_readiness::feed_for(data_root)
         .ok_or_else(|| crate::pull_requests::NO_TOKEN.to_string())?;
     let settings = crate::pr_readiness::settings_for_node(fleet, node, data_root).map_err(|e| e.to_string())?;
     let answered_at = crate::pr_readiness::agent_answered_at(fleet, node).map_err(|e| e.to_string())?;
-    let (mut facts, head) = facts_with_head(feed.as_ref(), &settings, answered_at, pr)?;
+    let (mut facts, assessment) = facts_with_assessment(feed.as_ref(), &settings, answered_at, pr)?;
     facts.dependency_hold = dependency_hold(fleet, node)?;
-    facts.outstanding = own_outstanding(fleet, node, &settings, head.as_deref(), &facts)?;
-    facts.labels = github(data_root)?.pr_labels(&pr.owner, &pr.repo, pr.pr_number).map_err(say)?;
-    Ok(facts)
+    facts.outstanding = own_outstanding(fleet, node, &settings, facts.head.as_deref(), &facts)?;
+    Ok(Reading { facts, assessment, own_review: settings.own_review })
 }
 
 /// [`load`] without the labels: what the feed shows, judged by `settings`
@@ -134,16 +186,16 @@ fn facts_from(
     answered_at: Option<chrono::DateTime<chrono::Utc>>,
     pr: &NodePr,
 ) -> Result<PrFacts, String> {
-    facts_with_head(feed, settings, answered_at, pr).map(|(facts, _)| facts)
+    facts_with_assessment(feed, settings, answered_at, pr).map(|(facts, _)| facts)
 }
 
-/// [`facts_from`], with the head commit GitHub named.
-fn facts_with_head(
+/// The facts the feed shows, and the assessment they come from.
+fn facts_with_assessment(
     feed: &dyn crate::pr_readiness::PrFeed,
     settings: &tod_store::PrReadinessSettings,
     answered_at: Option<chrono::DateTime<chrono::Utc>>,
     pr: &NodePr,
-) -> Result<(PrFacts, Option<String>), String> {
+) -> Result<(PrFacts, crate::pr_readiness::Assessment), String> {
     let snapshot = feed.snapshot(pr)?;
     let assessment = crate::pr_readiness::assess(feed, pr, &snapshot, settings, chrono::Utc::now())?
         .answered_through(answered_at);
@@ -172,13 +224,10 @@ fn facts_with_head(
     let not_clean_because = if review_clean {
         String::new()
     } else {
-        let mut why = String::new();
-        if !assessment.work().is_empty() {
-            why = crate::pr_readiness::render_work(&pr.url, &assessment);
-        }
+        let mut why: Vec<String> = assessment.work().iter().filter_map(|work| needs(work, &assessment)).collect();
         for wait in assessment.waits() {
             use crate::pr_readiness::Wait;
-            let line = match wait {
+            why.push(match wait {
                 Wait::BotReview { bot } => format!("waiting for {bot} to review the latest commit"),
                 Wait::OwnReview { bot } => {
                     format!("waiting for tod's own review of the latest commit, before {bot} is asked")
@@ -186,10 +235,9 @@ fn facts_with_head(
                 Wait::ChecksRunning => "checks are still running".to_string(),
                 Wait::GitHub => "GitHub has not computed the merge state yet".to_string(),
                 Wait::HumanReview => continue,
-            };
-            why.push_str(&format!("\n- {line}"));
+            });
         }
-        why
+        why.iter().map(|line| format!("- {line}")).collect::<Vec<_>>().join("\n")
     };
     Ok((PrFacts {
         pr: pr.clone(),
@@ -206,7 +254,7 @@ fn facts_with_head(
         outstanding: Vec::new(),
         dependency_hold: None,
         head: snapshot.status.head_sha.clone(),
-    }, snapshot.status.head_sha.clone()))
+    }, assessment))
 }
 
 /// Read the repository's labels from GitHub and remember them.
@@ -293,7 +341,7 @@ pub fn update(
         crate::pr_readiness::forget_snapshot(pr);
         facts = load(data_root, fleet, node, pr)?;
     }
-    let not_clean = || format!("the code review has not passed yet: {}", facts.not_clean_because);
+    let not_clean = || format!("the code review has not passed yet:\n{}", facts.not_clean_because);
     let mut draft = facts.draft;
     if let Some(labels) = &choice.labels {
         let mut want = labels.clone();

@@ -128,6 +128,7 @@ pub mod blocker_brief;
 pub mod draft_handoff;
 pub mod pr_actions;
 pub mod pr_choices;
+pub mod pr_panel;
 pub mod pull_requests;
 pub mod run_transcript;
 pub mod session_profile;
