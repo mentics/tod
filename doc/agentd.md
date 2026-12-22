@@ -172,6 +172,9 @@ the root's lock compares build times (`Info::built_at`): when the other is
 older it asks it to `quit`, waits for it to drain, and takes over
 (`server::replace_older`); when it is the same or newer, it exits quietly.
 
+A starting daemon waits up to 30 s for the store's own lock (`tod.lock`): a
+`tod-cli` the old daemon ran can still hold it after that daemon has gone.
+
 On start the daemon removes the build copies in `<root>/daemon/` other than the
 one it runs from and the 3 newest, and logs each. `agentd.lock` and
 `start.lock` are untouched.
