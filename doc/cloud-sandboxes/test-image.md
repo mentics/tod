@@ -41,28 +41,29 @@ GPU:
 ## Building tod for it
 
 `scripts/build-linux-tod.sh` builds the Linux `tod`, `tod-agentd`, and
-`tod-cli` (glibc, with GPUI's X11 and Wayland) in a Debian bookworm container
+`tod-cli` (glibc) in a Debian bookworm container
 into `target/linux/`. The first build takes a long time; later ones are
 incremental (the target is in a Docker volume).
 
 ## Testing the app in it
 
-Verified: the Linux build runs in `tod-test:gui` under Xvfb with the mock
-agent, starts its own `tod-agentd`, and draws its window.
+Not yet verified with the app in `crates/tod-ui`: the old app ran here under
+Xvfb, started its own `tod-agentd`, and drew its window.
 
 ```sh
 docker run -d --name tod-gui tod-test:gui
 docker cp target/linux/. tod-gui:/opt/tod/app
 docker exec tod-gui chmod +x /opt/tod/app/tod /opt/tod/app/tod-agentd /opt/tod/app/tod-cli
-docker exec -d tod-gui sh -c 'xvfb-run -a -s "-screen 0 1280x800x24 -fbdir /tmp/fb"   /opt/tod/app/tod --data-root /root/data --agent mock --no-focus --agent-socket-port 47400'
+docker exec -d -e TOD_AGENTD_AGENT=mock -e ZGX_INSPECT_SOCKET=1 tod-gui sh -c 'xvfb-run -a -s "-screen 0 1280x800x24 -fbdir /tmp/fb"   /opt/tod/app/tod --data-root /root/data > /tmp/tod.log 2>&1'
 ```
 
-The agent control socket (`README.md`) listens on the container's loopback, so
-drive it with `docker exec tod-gui node -e '...'` (Node is in the image). Its
-own `shot` is not supported on Linux; instead Xvfb writes the screen to
-`/tmp/fb/Xvfb_screen0` (`-fbdir`), and `scripts/xwd2png.py` turns that into a
-PNG: `docker cp tod-gui:/tmp/fb/Xvfb_screen0 . && python scripts/xwd2png.py
-Xvfb_screen0 shot.png`. Quit it with `quit` on the socket, as on any machine.
+The app prints the path of its [inspection socket](../../crates/tod-ui/README.md#zgx-inspection-socket)
+in `/tmp/tod.log`: a Unix socket in the container, so drive it with
+`docker exec tod-gui node -e '...'` (Node is in the image). For a picture of
+the whole screen, Xvfb writes `/tmp/fb/Xvfb_screen0` (`-fbdir`), and
+`scripts/xwd2png.py` turns that into a PNG: `docker cp
+tod-gui:/tmp/fb/Xvfb_screen0 . && python scripts/xwd2png.py Xvfb_screen0
+shot.png`. Stop it with the container.
 
 ## A real Claude
 
