@@ -9,6 +9,7 @@ pub mod detail;
 pub mod links;
 pub mod model;
 pub mod product;
+mod session_log;
 pub mod sessions;
 pub mod tags;
 pub mod title;

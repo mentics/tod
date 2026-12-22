@@ -184,6 +184,9 @@ pub enum Command {
     ChatQueue { conversation: Uuid, op: tod_store::chats::QueueOp },
     /// Stop the reply a chat has in flight.
     ChatCancel { conversation: Uuid },
+    /// Let go of a chat's agent session, so a terminal can go on with it.
+    /// Refused while a reply is in flight.
+    ChatRelease { conversation: Uuid },
     /// Answer the permission request `run` waits on.
     ChatRespond { conversation: Uuid, run: tod_agent::RunId, option: String },
 }

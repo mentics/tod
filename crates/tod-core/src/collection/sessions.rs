@@ -119,7 +119,7 @@ fn conversation_of(conn: &Connection, node: Uuid) -> Result<Option<Conversation>
 }
 
 /// What kind of work a lease is, as a person says it.
-fn work_of(kind: &str) -> String {
+pub(super) fn work_of(kind: &str) -> String {
     match kind.strip_prefix(KIND_PROTOCOL_PREFIX) {
         Some(protocol) => {
             let words = protocol.replace('_', " ");
@@ -175,6 +175,12 @@ fn cloud_conversation(conn: &Connection, id: Uuid) -> Result<(Option<Conversatio
         None => KIND_CHAT.to_string(),
     };
     Ok((Some(Conversation { id, name: present(name), platform: present(platform), model: present(model), effort: present(effort) }), work_of(&kind)))
+}
+
+/// The nodes an agent turn is in flight on, wherever it runs.
+pub(super) fn working_nodes(conn: &Connection, now_ms: i64) -> Result<std::collections::HashSet<Uuid>> {
+    let here = live(conn, now_ms)?.into_iter().map(|lease| lease.node);
+    Ok(here.chain(cloud_live(conn, now_ms)?.into_iter().map(|cloud| cloud.node)).collect())
 }
 
 fn cloud_spent(turn: &LiveTurn) -> tod_store::conversation_usage::Spent {

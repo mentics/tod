@@ -611,6 +611,31 @@ impl TurnAttachment {
         Ok(attachment)
     }
 
+    /// The attachment kept at `path`, which must be one of `root`'s.
+    pub fn from_path(root: &std::path::Path, path: &std::path::Path) -> Result<Self> {
+        let not_kept = || anyhow::anyhow!("{} is not an attachment tod keeps", path.display());
+        let parts = path
+            .strip_prefix(root)
+            .map_err(|_| not_kept())?
+            .components()
+            .map(|part| match part {
+                std::path::Component::Normal(part) => part.to_str().ok_or_else(not_kept),
+                _ => Err(not_kept()),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if parts.len() != 3 || parts[0] != ATTACHMENTS_DIR {
+            return Err(not_kept());
+        }
+        let mime_type = match path.extension().and_then(|extension| extension.to_str()) {
+            Some("png") => "image/png",
+            Some("jpg") => "image/jpeg",
+            Some("gif") => "image/gif",
+            Some("webp") => "image/webp",
+            _ => return Err(not_kept()),
+        };
+        Ok(Self { file: parts.join("/"), mime_type: mime_type.into() })
+    }
+
     /// The file, under `root`.
     pub fn path(&self, root: &std::path::Path) -> std::path::PathBuf {
         self.file.split('/').fold(root.to_path_buf(), |path, part| path.join(part))

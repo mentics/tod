@@ -1299,6 +1299,15 @@ impl App {
         }
     }
 
+    /// Ask, in the conversation that read a request, about its confusing words.
+    fn ask_about_request(&self, flagged: tod_core::confusing::Flagged) {
+        let tod_core::confusing::Flagged::Ask { node, request, conversation, message } = flagged else { return };
+        if let Some(panel) = self.reveal_chat() {
+            let about = chat::About { node, request: Some(request) };
+            panel.say(chat::Ask { about, conversation: Some(conversation), ..chat::Ask::about(node) }, message);
+        }
+    }
+
     #[cfg(feature = "live")]
     fn open_decision_chat(&self, decision: uuid::Uuid) {
         let Some((task, _)) = self.workflow_runs.task.get() else { return };
@@ -2041,9 +2050,16 @@ fn mount(
         panels.set_pull_requests(app.backend.as_ref().map_or_else(smoke_support::pull_requests, live::Backend::pull_request_ops));
         panels.set_generated(app.backend.as_ref().map_or_else(smoke_support::generated, live::Backend::generated_ops));
         let told = app.clone();
+        app.chat.set_opens(app.backend.as_ref().map_or_else(smoke_support::opens, live::Backend::opens));
         panels.set_open_work(
             app.backend.as_ref().map_or_else(smoke_support::opens, live::Backend::opens),
             Rc::new(move |words| told.shell.borrow().clone().expect("shell attached").toast(words)),
+        );
+        let asker = app.clone();
+        panels.set_confusing(
+            app.backend.as_ref().map_or_else(smoke_support::flags, live::Backend::flags),
+            Rc::new(move |flagged| asker.ask_about_request(flagged)),
+            cx.ui.downgrade(),
         );
         panels.set_stuck(app.backend.as_ref().map_or_else(smoke_support::stuck, live::Backend::stuck_ops));
         match app.backend.clone() {
@@ -3023,6 +3039,15 @@ fn prepare(
                 #[cfg(feature = "live")]
                 if passed && demo {
                     passed = chat::smoke::run(&ui, &app.reveal_chat().expect("a shell"), &view).await;
+                }
+                #[cfg(feature = "live")]
+                if passed && demo {
+                    let shell = app.shell.borrow().clone().expect("shell attached");
+                    let (panels, chat) = (app.collections.clone().expect("collections"), app.reveal_chat().expect("a shell"));
+                    if let Err(why) = collection::confusing::smoke(&ui, &panels, &chat, &view, |item| shell.show_task(item.into())).await {
+                        eprintln!("Flagging a request failed: {why}");
+                        passed = false;
+                    }
                 }
                 if passed && demo {
                     let shell = app.shell.borrow().clone().expect("shell attached");

@@ -22,6 +22,7 @@
     x: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>',
     dock: '<rect x="2.5" y="3" width="11" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10 3v10" stroke="currentColor" stroke-width="1.3"/>',
     float: '<rect x="2.5" y="5.5" width="8" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6.5 3h7v7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>',
+    terminal: '<path d="M2 3h12v10H2zM4.5 6l2 2-2 2M8.5 10.5h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>',
     chatNew: '<path d="M2.5 3h11v8h-6l-3 2.5V11h-2z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M8 4.8v4.4M5.8 7h4.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>',
     chat: '<path d="M2.5 3h11v8h-6l-3 2.5V11h-2z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>',
     check: '<path d="M3 8.6l3.2 3.1L13 4.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>',
@@ -1964,7 +1965,7 @@
       var changes = made.length ? '<div class="zc-target"><span class="z-link" style="flex:1" data-act="changes">' + made.length + (made.length === 1 ? ' change' : ' changes') + (gone ? ', ' + gone + ' reversed' : '') + '</span>' + (left > 1 ? '<span class="z-link z-sm" data-act="reverse" data-arg="all">Reverse all</span>' : '') + '</div>' +
         (S.changesOpen ? '<div class="zc-sessions">' + made.map(function (c, i) { return '<div class="zc-change"><span style="flex:1' + (c.reversed ? ';color:var(--text-tertiary)' : '') + '">' + esc(c.text) + '</span><span class="z-link z-sm" data-act="reverse" data-arg="' + i + '">' + (c.reversed ? 'Apply again' : 'Reverse') + '</span></div>'; }).join('') + '</div>' : '') : '';
       return slotOpen(s) + '<div class="zw-slot-head">' + slotTitle('conversation', convTitle(log)) + '<span class="sp"></span>' + pinBtn(s) +
-        Button({ icon: 'history', variant: 'ghost', size: 'sm icon', act: 'sessions', title: 'Sessions' }) + Button({ icon: 'chatNew', variant: 'ghost', size: 'sm icon', act: 'newchat', title: 'New conversation' }) + '</div>' + sessions +
+        Button({ icon: 'history', variant: 'ghost', size: 'sm icon', act: 'sessions', title: 'Sessions' }) + (log.length ? Button({ icon: 'terminal', variant: 'ghost', size: 'sm icon', act: 'toast', arg: 'Goes on with this conversation in the agent’s own CLI', title: 'Continue in a terminal' }) : '') + Button({ icon: 'chatNew', variant: 'ghost', size: 'sm icon', act: 'newchat', title: 'New conversation' }) + '</div>' + sessions +
         '<div class="zc-target">' + (t ? icon(TYPE_ICON[t.type], 'z-ter') + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">About <span class="z-link" data-act="inspect" data-arg="' + t.id + '">' + esc(titleOf(t)) + '</span></span>' : '<span style="flex:1"></span>') +
         '</div>' +
         /* what the next message runs on; picking starts nothing */

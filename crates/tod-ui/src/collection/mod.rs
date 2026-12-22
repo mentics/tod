@@ -3,6 +3,7 @@ pub(crate) mod designer;
 pub(crate) mod improve;
 pub(crate) mod incidents;
 pub(crate) mod notices;
+pub(crate) mod confusing;
 pub(crate) mod generated;
 pub(crate) mod open_work;
 pub(crate) mod runner;
@@ -220,6 +221,8 @@ struct SavedCollection {
     open_work: open_work::Hook,
     /// A task's pull requests.
     pull_requests: RefCell<Option<Rc<pull_requests::Shared>>>,
+    /// Flags the words of a request that are confusing.
+    confusing: confusing::Hook,
     /// A generated list: how it stands, and refreshing it.
     generated: generated::Hook,
     /// Creates, renames, moves and deletes items (`outline_edit`).
@@ -1660,7 +1663,7 @@ fn key_event(event: &mut EventContext, handler: impl FnOnce(&Key, Modifiers) -> 
     }
 }
 
-fn control(label: impl Into<String>) -> View {
+pub(crate) fn control(label: impl Into<String>) -> View {
     button()
         .h(30.)
         .px(9.)
@@ -3361,7 +3364,12 @@ fn one_decision(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, id: Stri
     let content = {
         let (saved, item_id) = (saved.clone(), item_id.to_string());
         switch(found_in.clone(), move |found, _| match found {
-            Some(found) => decision_content(slot, &saved, &item_id, found, compact),
+            Some(found) => {
+                let (request, step) = (found.id.to_string(), found.kind == decision::Kind::Step);
+                let card = decision_content(slot, &saved, &item_id, found, compact);
+                // (A plan step handed back is no request.)
+                if step { card } else { confusing::flaggable(&saved, slot.id(&format!("decision-{request}")), &request, card) }
+            }
             None => column(),
         })
     };
@@ -4001,6 +4009,7 @@ impl Panels {
             suggestions: Default::default(),
             open_work: Default::default(),
             pull_requests: Default::default(),
+            confusing: Default::default(),
             generated: Default::default(),
             editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
@@ -4184,6 +4193,16 @@ impl Panels {
     /// How the inspector reads and changes a task's pull requests.
     pub(crate) fn set_pull_requests(&self, ops: pull_requests::Ops) {
         *self.saved.pull_requests.borrow_mut() = Some(pull_requests::Shared::new(&self.saved, ops));
+    }
+
+    /// How a request's words are flagged as confusing, and where the question about them goes.
+    pub(crate) fn set_confusing(&self, flags: confusing::Flags, asks: confusing::Asks, ui: zgx::widgets::WeakUi) {
+        self.saved.set_confusing(flags, asks, ui);
+    }
+
+    /// `card` of request `id`, with **This is confusing** for what is highlighted in it.
+    pub(crate) fn flaggable(&self, card_id: String, id: &str, card: View) -> View {
+        confusing::flaggable(&self.saved, card_id, id, card)
     }
 
     /// How a task's shell, editor, code and agent session are opened, and where that is told.
@@ -5317,10 +5336,25 @@ impl Panels {
         assert!(view.find(&slot.id("generated-error")).is_none(), "the failure goes when a refresh starts");
         press(ui);
         assert_eq!(log.borrow().len(), 1, "it cannot be started twice");
+        // The palette, with the collection's current row on another item, as when
+        // the list is not in that collection at all.
+        let list = self.inspected().expect("the inspector shows the list");
+        let pane = self.active().expect("a collection");
+        let cursor = pane.panel.with(|panel| panel.cursor.clone());
+        let other = pane.rows().iter().find(|row| row.item.as_ref().is_some_and(|item| *item.id != *list)).expect("another row").key.clone();
+        pane.panel.update(|panel| panel.cursor = Some(other));
+        let shown = self.current_layout().expect("a layout");
+        let mut on_collection = shown.clone();
+        let at = shown.slots().find(|slot| matches!(shown.panel(*slot), Some(crate::shell::layout::Panel::Collection(_)))).expect("a collection's slot");
+        on_collection.set_focus(at);
+        let real = self.layout.replace(Some(Rc::new(move || on_collection.clone())));
+        assert!(self.current_item().is_some_and(|item| *item.id != *list), "the current row is another item");
         let told = Rc::new(RefCell::new(None));
         let heard = told.clone();
         self.refresh_list(move |result| *heard.borrow_mut() = Some(result));
         assert!(matches!(&*told.borrow(), Some(Ok(_))), "the palette refreshes the list the inspector shows");
+        self.layout.replace(real);
+        pane.panel.update(|panel| panel.cursor = cursor);
     }
 
     /// Smoke check for the inspector's tags and relationships in `slot`, which

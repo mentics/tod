@@ -589,6 +589,7 @@ fn execute(shared: &Shared, command: Command) -> Response {
         },
         Command::ChatQueue { conversation, op } => crate::chats::answer(shared.chats.queue(conversation, op)),
         Command::ChatCancel { conversation } => crate::chats::answer(shared.chats.cancel(conversation)),
+        Command::ChatRelease { conversation } => crate::chats::answer(shared.chats.release(conversation)),
         Command::ChatRespond { conversation, run, option } => {
             crate::chats::answer(shared.chats.respond(conversation, run, &option))
         }

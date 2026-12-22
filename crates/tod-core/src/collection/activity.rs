@@ -10,12 +10,13 @@
 //!   it touched. Status `Reversed` once something reversed it.
 //! - **Event**: one `node_timeline` entry (a phase change, a gate or command
 //!   check, a send-back, a note). Phase is the state the node was in.
-//! - **Session**: the conversation an edit belongs to, so **Nest by Part of**
-//!   groups a session's edits under it.
+//! - **Session**: one conversation an agent held, with its transcript
+//!   ([`super::session_log`]). **Nest by Part of** groups its edits under it.
 //! - **Setting**: a secret set or removed in Settings (field only, never the
 //!   value; `tod_store::machine_settings::secret_changes`).
 //!
-//! The item's id carries its node (`edit:<node>:<action>`), so **Text
+//! The item's id carries its node (`edit:<node>:<action>`,
+//! `session:<node>:<conversation>`), so **Text
 //! contains** a node's id selects that item's activity. Only the newest
 //! [`LIMIT`] of each source are made, so a data root that has run for months
 //! costs what a screenful does. The journal (`journey_changes`) is the raw row
@@ -49,7 +50,7 @@ pub const LIMIT: usize = 1000;
 pub enum Id {
     Edit { node: Option<Uuid>, action: i64 },
     Event { node: Uuid, entry: Uuid },
-    Session(Uuid),
+    Session { node: Option<Uuid>, conversation: Uuid },
     Secret(i64),
 }
 
@@ -63,7 +64,7 @@ pub fn parse(id: &str) -> Option<Id> {
         ("edit", node, Some(action)) => Some(Id::Edit { node: Uuid::parse_str(node).ok(), action: action.parse().ok()? }),
         ("event", node, Some(entry)) => Some(Id::Event { node: Uuid::parse_str(node).ok()?, entry: Uuid::parse_str(entry).ok()? }),
         ("secret", change, None) => Some(Id::Secret(change.parse().ok()?)),
-        ("session", session, None) => Some(Id::Session(Uuid::parse_str(session).ok()?)),
+        ("session", node, Some(session)) => Some(Id::Session { node: Uuid::parse_str(node).ok(), conversation: Uuid::parse_str(session).ok()? }),
         _ => None,
     }
 }
@@ -89,7 +90,7 @@ fn entity_label(entity: Entity) -> &'static str {
     }
 }
 
-fn short(text: &str, longest: usize) -> String {
+pub(super) fn short(text: &str, longest: usize) -> String {
     let first = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
     if first.chars().count() <= longest {
         return first.to_string();
@@ -116,7 +117,7 @@ pub fn reversible(action: &ActionRow) -> bool {
     action.conversation_id.is_some() && action.kind != ActionKind::Reverse && action.reversed_by.is_none()
 }
 
-struct Titles<'a> {
+pub(super) struct Titles<'a> {
     nodes: NodeRepo<'a>,
     seen: HashMap<Uuid, Option<String>>,
 }
@@ -126,7 +127,7 @@ impl<'a> Titles<'a> {
         Self { nodes: NodeRepo::new(conn), seen: HashMap::new() }
     }
 
-    fn of(&mut self, node: Uuid) -> Result<Option<String>> {
+    pub(super) fn of(&mut self, node: Uuid) -> Result<Option<String>> {
         if let Some(found) = self.seen.get(&node) {
             return Ok(found.clone());
         }
@@ -136,7 +137,7 @@ impl<'a> Titles<'a> {
     }
 }
 
-fn edit_item(action: &ActionRow, titles: &mut Titles<'_>) -> Result<Item> {
+fn edit_item(action: &ActionRow, session: Option<String>, titles: &mut Titles<'_>) -> Result<Item> {
     let node = action.node_id.or((action.entity == Entity::Node).then_some(action.entity_id));
     let text = action
         .after
@@ -167,23 +168,31 @@ fn edit_item(action: &ActionRow, titles: &mut Titles<'_>) -> Result<Item> {
         cost: None,
         unpriced: 0,
         session: None,
-        parent: action.conversation_id.map(|id| format!("session:{id}").into()),
+        parent: session.map(Into::into),
         detail: None,
         at: millis(action.at),
     })
 }
 
 /// The Activity items of a data root: the newest edits, the newest timeline
-/// events, and the sessions the edits came from. Reads only.
+/// events, the newest agent sessions and those the edits came from. Reads only.
 pub fn items_of(conn: &Connection) -> Result<Vec<Item>> {
     let mut titles = Titles::new(conn);
     let mut out = Vec::new();
-    let mut sessions = BTreeSet::new();
-    for action in ConversationRepo::new(conn).recent_actions(LIMIT)? {
-        if let Some(session) = action.conversation_id {
-            sessions.insert(session);
-        }
-        out.push(edit_item(&action, &mut titles)?);
+    let actions = ConversationRepo::new(conn).recent_actions(LIMIT)?;
+    let edited: BTreeSet<Uuid> = actions.iter().filter_map(|action| action.conversation_id).collect();
+    let sessions = super::session_log::items(conn, &edited, &mut titles, chrono::Utc::now().timestamp_millis())?;
+    let by_conversation: HashMap<Uuid, String> = sessions
+        .iter()
+        .filter_map(|item| match parse(&item.id)? {
+            Id::Session { conversation, .. } => Some((conversation, item.id.to_string())),
+            _ => None,
+        })
+        .collect();
+    out.extend(sessions);
+    for action in actions {
+        let session = action.conversation_id.and_then(|id| by_conversation.get(&id).cloned());
+        out.push(edit_item(&action, session, &mut titles)?);
     }
     let mut stmt = conn.prepare(
         "SELECT id, node_id, kind, phase, title, failed, by_user, at FROM node_timeline ORDER BY at DESC, rowid DESC LIMIT ?1",
@@ -238,34 +247,6 @@ pub fn items_of(conn: &Connection) -> Result<Vec<Item>> {
             at: millis(change.at),
         });
     }
-    for session in sessions {
-        let found: Option<(Option<String>, i64)> = conn
-            .query_row(
-                "SELECT session_name, created_at FROM conversations WHERE id = ?1",
-                params![tod_store::outline::uuid_blob::uuid_to_blob(session)],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map(Some)
-            .or_else(|error| match error {
-                rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                other => Err(other),
-            })?;
-        let (name, at) = found.unwrap_or((None, 0));
-        out.push(Item {
-            id: format!("session:{session}").into(),
-            name: name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Agent session".to_string()).into(),
-            kind: KIND_SESSION,
-            status: "",
-            phase: "".into(),
-            tags: Arc::from([]),
-            cost: None,
-            unpriced: 0,
-            session: None,
-            parent: None,
-            detail: None,
-            at: millis(at),
-        });
-    }
     Ok(out)
 }
 
@@ -300,7 +281,7 @@ pub fn detail(conn: &Connection, id: &str) -> Result<Option<Detail>> {
                 what.push(Line { label: "Item".into(), text: title, link: Some(Link::Item(node.to_string())) });
             }
             if let Some(session) = row.conversation_id {
-                what.push(line("Session", session.to_string()));
+                what.push(super::session_log::transcript(node, session));
             }
             let mut sections = vec![Section { heading: "Change".into(), lines: what }];
             sections.push(Section {
@@ -370,9 +351,8 @@ pub fn detail(conn: &Connection, id: &str) -> Result<Option<Detail>> {
             let why = line("Why not", "A secret is never read back, so a change to one cannot be undone. Set it again, or remove it.".to_string());
             Detail { sections: vec![Section { heading: "Secret".into(), lines }, Section { heading: "Reversal".into(), lines: vec![why] }], actions: Vec::new() }
         }
-        Id::Session(session) => {
-            let lines = vec![line("Session", session.to_string())];
-            Detail { sections: vec![Section { heading: "Session".into(), lines }], actions: Vec::new() }
+        Id::Session { conversation, .. } => {
+            super::session_log::detail(conn, conversation, &mut titles, chrono::Utc::now().timestamp_millis())?
         }
     }))
 }
@@ -387,6 +367,10 @@ mod tests {
         assert_eq!(parse(&edit_id(Some(node), 7)), Some(Id::Edit { node: Some(node), action: 7 }));
         assert_eq!(parse(&edit_id(None, 3)), Some(Id::Edit { node: None, action: 3 }));
         assert_eq!(parse("secret:12"), Some(Id::Secret(12)));
+        let session = Uuid::new_v4();
+        for node in [Some(node), None] {
+            assert_eq!(parse(&super::super::session_log::id_of(node, session)), Some(Id::Session { node, conversation: session }));
+        }
         assert_eq!(parse("lesson:x"), None);
     }
 }

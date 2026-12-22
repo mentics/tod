@@ -97,7 +97,6 @@ const REJECTED: &[&str] = &[
     "billing.checkout",
     "billing.portal",
     "billing.status",
-    "chat.paste_image",
     "chat.question_back",
     "chat.remove_held",
     "chat.stop_task",

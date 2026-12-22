@@ -204,6 +204,12 @@ impl DaemonWriter {
         Ok(())
     }
 
+    /// Let go of a chat's agent session, for a terminal to go on with.
+    pub fn chat_release(&self, conversation: Uuid) -> Result<()> {
+        self.call(Command::ChatRelease { conversation })?;
+        Ok(())
+    }
+
     /// Answer a permission request a chat's agent waits on.
     pub fn chat_respond(&self, conversation: Uuid, run: tod_agent::RunId, option: String) -> Result<()> {
         self.call(Command::ChatRespond { conversation, run, option })?;

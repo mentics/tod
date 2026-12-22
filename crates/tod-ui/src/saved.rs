@@ -399,12 +399,12 @@ fn apply(
 
 #[cfg(test)]
 mod tests {
-    /// A root whose Activity still lists only Edit and Event (as version 2 shipped
-    /// it) comes to list the secrets changed in Settings too; one the user
+    /// A root whose Activity is as an older version shipped it comes to list
+    /// the secrets changed in Settings and the agent sessions too; one the user
     /// changed keeps its own filter.
     #[cfg(feature = "live")]
     #[test]
-    fn activity_comes_to_list_setting_changes_unless_the_user_changed_it() {
+    fn activity_comes_to_list_the_newer_kinds_unless_the_user_changed_it() {
         use tod_store::saved_views::{self as store, Op};
         let shipped = super::shipped_collections();
         let activity = super::row_of(shipped.get("activity").unwrap());
@@ -417,13 +417,13 @@ mod tests {
             }
             row
         };
-        assert!(activity.chips.to_string().contains("Edit, Event, Setting"), "the shipped Activity lists settings");
-        for (stored, takes) in [("Edit, Event", true), ("Edit", false)] {
+        assert!(activity.chips.to_string().contains("Edit, Event, Session, Setting"), "the shipped Activity lists sessions and settings");
+        for (stored, version, takes) in [("Edit, Event", 2, true), ("Edit, Event, Setting", 3, true), ("Edit", 2, false)] {
             let scratch = crate::smoke_support::Scratch::new().unwrap();
             let conn = tod_store::fleet::schema::open_writer_connection(&scratch.path().join("tod.db")).unwrap();
             let view = store::View { name: "Default".into(), layout: serde_json::json!({}) };
-            store::apply(&conn, &Op::Seed { collections: vec![with_kinds(stored)], views: vec![view], current: None, defaults_version: 2, at: 1 }).unwrap();
-            for op in super::owed_defaults(2).unwrap() {
+            store::apply(&conn, &Op::Seed { collections: vec![with_kinds(stored)], views: vec![view], current: None, defaults_version: version, at: 1 }).unwrap();
+            for op in super::owed_defaults(version).unwrap() {
                 store::apply(&conn, &op).unwrap();
             }
             let now = store::collection(&conn, "activity").unwrap().unwrap().chips;
@@ -461,7 +461,7 @@ mod tests {
         store::apply(&conn, &Op::PutCollection { collection: mine.clone(), at: 2 }).unwrap();
 
         let owed = super::owed_defaults(store::defaults_version(&conn).unwrap()).unwrap();
-        assert_eq!(owed.len(), 3, "one step per version shipped since");
+        assert_eq!(owed.len(), 4, "one step per version shipped since");
         for op in &owed {
             store::apply(&conn, op).unwrap();
         }

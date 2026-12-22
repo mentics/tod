@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tod_agent::{AgentLaunchOptions, PermissionRequest, ReplyPart};
 use uuid::Uuid;
 
-use crate::conversation::{ConversationRepo, Focus, ProtocolKind, TurnRole};
+use crate::conversation::{ConversationRepo, Focus, ProtocolKind, TurnAttachment, TurnRole};
 use crate::outline::uuid_blob::{blob_to_uuid_sql, uuid_to_blob};
 
 pub const CREATE_TABLES: &str = "
@@ -49,6 +49,10 @@ pub struct Send {
     pub conversation: Uuid,
     pub focus: Focus,
     pub text: String,
+    /// The images it carries, kept under the data root already
+    /// (`tod_core::chat::images::attach`). A message may be images alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<TurnAttachment>,
     /// What the user picked for this conversation; `None` runs it on the
     /// settings and the node's Agent capability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,8 +83,14 @@ pub enum QueueOp {
     /// Keep it from being sent while `by` edits it. The hold ends by itself
     /// unless it is asked for again (`tod_core::chat::host::EDIT_HOLD`).
     Edit { item: Uuid, by: Uuid },
-    /// End the edit, with its new words.
-    Save { item: Uuid, by: Uuid, text: String },
+    /// End the edit, with its new words and images.
+    Save {
+        item: Uuid,
+        by: Uuid,
+        text: String,
+        #[serde(default)]
+        attachments: Vec<TurnAttachment>,
+    },
     /// End the edit, leaving it as it was.
     Release { item: Uuid, by: Uuid },
 }
@@ -111,6 +121,10 @@ pub struct Live {
     /// the transcript.
     #[serde(default)]
     pub queued: Option<Uuid>,
+    /// It is a lifecycle session's turn, which the node's runner started, not
+    /// a chat's: shown while it runs, never marked as a chat.
+    #[serde(default)]
+    pub runner: bool,
 }
 
 /// What `chat_state` holds for one conversation.
@@ -158,8 +172,13 @@ pub enum Op {
     CloseInterrupted { body: String },
     /// Put a message at the end of its conversation's queue.
     Enqueue { id: Uuid, send: Send, at: i64 },
-    /// Change a queued message's words.
-    Requeue { id: Uuid, text: String },
+    /// Change a queued message's words and images.
+    Requeue {
+        id: Uuid,
+        text: String,
+        #[serde(default)]
+        attachments: Vec<TurnAttachment>,
+    },
     /// Take a message out of the queue.
     Unqueue { id: Uuid },
     /// The order of a conversation's queued messages.
@@ -226,12 +245,12 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
             )?;
             Ok(serde_json::Value::Null)
         }
-        Op::Requeue { id, text } => {
+        Op::Requeue { id, text, attachments } => {
             let message: Option<String> = conn
                 .query_row("SELECT message FROM chat_queue WHERE id = ?1", params![uuid_to_blob(*id)], |row| row.get(0))
                 .optional()?;
             let Some(message) = message else { bail!("that message is no longer queued") };
-            let send = Send { text: text.clone(), ..serde_json::from_str(&message)? };
+            let send = Send { text: text.clone(), attachments: attachments.clone(), ..serde_json::from_str(&message)? };
             conn.execute(
                 "UPDATE chat_queue SET message = ?2 WHERE id = ?1",
                 params![uuid_to_blob(*id), serde_json::to_string(&send)?],

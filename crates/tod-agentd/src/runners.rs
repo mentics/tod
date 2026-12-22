@@ -112,6 +112,9 @@ struct Inner {
     agent: SharedAgent,
     slots: Mutex<HashMap<Uuid, Slot>>,
     subscribers: Mutex<Vec<mpsc::Sender<Event>>>,
+    /// The agent turns in flight, which a conversation panel shows live.
+    /// Locked before `slots` and `subscribers`.
+    turns: Mutex<tod_core::chat::runner::Turns>,
     /// Each node's last actor, for the journey.
     actors: Mutex<ActorTracker>,
     /// When the stale waits were last swept (ms; 0 = never), so the
@@ -345,6 +348,7 @@ impl Runners {
                 agent,
                 slots: Mutex::new(HashMap::new()),
                 subscribers: Mutex::new(Vec::new()),
+                turns: Mutex::default(),
                 actors: Mutex::new(ActorTracker::default()),
                 last_wait_sweep: std::sync::atomic::AtomicI64::new(0),
                 last_stop_mismatch_log: Mutex::new((Vec::new(), 0)),
@@ -2431,8 +2435,13 @@ impl Runners {
     /// A feed of runner state changes, starting with every node's state now.
     pub fn subscribe(&self) -> mpsc::Receiver<Event> {
         let (tx, rx) = mpsc::channel();
+        let turns = self.inner.turns.lock().expect("runner turns");
         for state in self.snapshot() {
             let _ = tx.send(Inner::event(&state));
+        }
+        for live in turns.current() {
+            // (Its receiver is here: this cannot fail.)
+            let _ = tx.send(Event::Chat { live });
         }
         self.inner.subscribers.lock().expect("runner subscribers").push(tx);
         rx
@@ -2541,16 +2550,18 @@ impl Inner {
     }
 
     fn publish(&self, node: Uuid) {
+        let mut turns = self.turns.lock().expect("runner turns");
         let state = {
             let slots = self.slots.lock().expect("runner slots");
             let Some(slot) = slots.get(&node) else { return };
             Self::state(node, slot)
         };
-        let event = Self::event(&state);
+        let mut events = vec![Self::event(&state)];
+        events.extend(turns.take(&state).into_iter().map(|live| Event::Chat { live }));
         self.subscribers
             .lock()
             .expect("runner subscribers")
-            .retain(|tx| tx.send(event.clone()).is_ok());
+            .retain(|tx| events.iter().all(|event| tx.send(event.clone()).is_ok()));
     }
 
     fn on_event(this: &Arc<Self>, node: Uuid, event: LocalEvent) {

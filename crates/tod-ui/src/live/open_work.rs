@@ -52,6 +52,20 @@ impl Backend {
         }
     }
 
+    /// How a request's words are flagged as confusing.
+    pub fn flags(&self) -> crate::collection::confusing::Flags {
+        let backend = self.clone();
+        Rc::new(move |request, words| {
+            if let Err(error) = refuse_write("Flagging a request") {
+                return refused(error);
+            }
+            let access = backend.fleet_access();
+            joined(backend.runtime.spawn_blocking(move || {
+                access.run(|fleet, _| tod_core::confusing::flag(fleet, request, &words).map_err(|error| format!("{error:#}.")))
+            }))
+        })
+    }
+
     /// How the app opens a task's shell, editor, code and agent session.
     pub fn opens(&self) -> Opens {
         let backend = self.clone();

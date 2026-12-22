@@ -41,6 +41,18 @@
           }
         }
       ]
+    },
+    {
+      "version": 4,
+      "note": "Activity also lists the agent sessions (kind Session), each with its transcript.",
+      "steps": [
+        {
+          "replace_kinds": {
+            "collection": "activity",
+            "was": "Edit, Event, Setting"
+          }
+        }
+      ]
     }
   ]
 }

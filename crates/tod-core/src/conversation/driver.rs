@@ -136,6 +136,8 @@ pub struct ConversationStatus {
     /// Not sent to the app by the daemon: too chatty for a feed.
     #[serde(skip)]
     pub parts: Vec<ReplyPart>,
+    /// When the turn in flight began (ms); 0 when none is.
+    pub started_at: i64,
     /// The agent is blocked on a permission decision; answer it through the
     /// provider (`respond_to_permission`) with this request's run.
     pub permission: Option<PermissionRequest>,
@@ -176,6 +178,7 @@ struct Run {
     key: String,
     /// The user turn this run answers.
     user_seq: i64,
+    started_at: i64,
     /// The session was resumed from a recorded id with no live process, so a
     /// failure may mean it can no longer be resumed.
     cold_resume: bool,
@@ -228,6 +231,9 @@ pub struct ConversationDriver {
     launched: Option<AgentLaunchOptions>,
     /// A versioned workflow action supplies its own launch settings.
     launch_override: Option<AgentLaunchOptions>,
+    /// The user attached the images of the message being sent: an agent that
+    /// takes none fails it instead of getting the words alone.
+    images_required: bool,
     /// The provider, model and effort the user picked for this conversation.
     /// Unlike every other launch it is never moved to another provider.
     chosen: Option<AgentLaunchOptions>,
@@ -249,6 +255,13 @@ pub struct ConversationDriver {
     /// refreshed by [`Self::tick`]. A lease on the focus's node, of the
     /// protocol's kind (`next_actor::Work::conversation_kind`).
     lease: Option<tod_store::activity::ActivityLease>,
+}
+
+fn read_images(fleet: &FleetStore, attachments: &[TurnAttachment]) -> Result<Vec<PromptImage>> {
+    attachments
+        .iter()
+        .map(|kept| Ok(PromptImage { mime_type: kept.mime_type.clone(), data: kept.read(fleet.paths().root())? }))
+        .collect()
 }
 
 impl ConversationDriver {
@@ -275,6 +288,7 @@ impl ConversationDriver {
             live_usage: None,
             launched: None,
             launch_override: None,
+            images_required: false,
             chosen: None,
             new_id: None,
             about: None,
@@ -467,6 +481,7 @@ impl ConversationDriver {
             last_error: self.last_error.clone(),
             live_usage: self.live_usage.clone(),
             launch: self.launched.clone(),
+            started_at: self.run.as_ref().map_or(0, |run| run.started_at),
         }
     }
 
@@ -632,22 +647,58 @@ impl ConversationDriver {
         images: Vec<PromptImage>,
         before_launch: &mut dyn FnMut() -> Result<()>,
     ) -> Result<i64> {
-        if self.run.is_some() {
-            bail!("the agent is still working on the previous message");
-        }
-        let text = text.trim();
-        if text.is_empty() && images.is_empty() {
-            bail!("nothing to send");
-        }
-        self.last_error = None;
+        self.may_send(text, images.is_empty())?;
         let id = self.ensure_row(fleet)?;
-        let key = Self::session_key(id);
         let attachments = images
             .iter()
             .map(|image| {
                 TurnAttachment::save(fleet.paths().root(), id, &image.mime_type, &image.data)
             })
             .collect::<Result<Vec<_>>>()?;
+        self.send_kept(fleet, agent, text, images, attachments, before_launch)
+    }
+
+    /// [`Self::send`], with images already kept under the data root, for a
+    /// message the user attached them to: an agent that takes no images
+    /// refuses the message, and the transcript says so.
+    pub fn send_with_attachments<A: AgentAccess + ?Sized>(
+        &mut self,
+        fleet: &FleetStore,
+        agent: &mut A,
+        text: &str,
+        attachments: Vec<TurnAttachment>,
+    ) -> Result<i64> {
+        self.may_send(text, attachments.is_empty())?;
+        let images = read_images(fleet, &attachments)?;
+        self.images_required = true;
+        let sent = self.send_kept(fleet, agent, text, images, attachments, &mut || Ok(()));
+        self.images_required = false;
+        sent
+    }
+
+    fn may_send(&self, text: &str, no_images: bool) -> Result<()> {
+        if self.run.is_some() {
+            bail!("the agent is still working on the previous message");
+        }
+        if text.trim().is_empty() && no_images {
+            bail!("nothing to send");
+        }
+        Ok(())
+    }
+
+    fn send_kept<A: AgentAccess + ?Sized>(
+        &mut self,
+        fleet: &FleetStore,
+        agent: &mut A,
+        text: &str,
+        images: Vec<PromptImage>,
+        attachments: Vec<TurnAttachment>,
+        before_launch: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<i64> {
+        let text = text.trim();
+        self.last_error = None;
+        let id = self.ensure_row(fleet)?;
+        let key = Self::session_key(id);
 
         // Built before the user turn is appended: the user's corrections
         // since the previous prompt, which was built right after the previous
@@ -801,7 +852,7 @@ impl ConversationDriver {
             // An agent that takes no images still gets the message: the same
             // user turn is kept (it is already recorded), never added twice.
             if let Err(e) = &attempt {
-                if !images.is_empty() && e.to_string().contains(IMAGES_REFUSED) {
+                if !self.images_required && !images.is_empty() && e.to_string().contains(IMAGES_REFUSED) {
                     images.clear();
                     note = "
 
@@ -1223,10 +1274,7 @@ impl ConversationDriver {
                 .map(|turn| (turn.body, turn.attachments)).unwrap_or_default();
             Ok((conversation, text, attachments))
         })?;
-        let images = attachments.into_iter().map(|attachment| {
-            let data = attachment.read(fleet.paths().root())?;
-            Ok(PromptImage { mime_type: attachment.mime_type, data })
-        }).collect::<Result<Vec<_>>>()?;
+        let images = read_images(fleet, &attachments)?;
         Ok((conversation, text, images))
     }
 
@@ -1900,7 +1948,7 @@ impl ConversationDriver {
             Err(err) => {
                 let message = format!("{err:#}");
                 // The caller retries without the images; nothing to report.
-                if !turn_had_images || !message.contains(IMAGES_REFUSED) {
+                if self.images_required || !turn_had_images || !message.contains(IMAGES_REFUSED) {
                     self.append(fleet, id, TurnRole::Error, &message)?;
                 }
                 self.last_error = Some(message);
@@ -1927,6 +1975,7 @@ impl ConversationDriver {
             id: handle.id,
             key,
             user_seq,
+            started_at: now_ms(),
             cold_resume,
             chars_at_start,
             title,

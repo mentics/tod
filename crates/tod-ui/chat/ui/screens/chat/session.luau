@@ -19,11 +19,9 @@ local TurnGlue = require("@app/screens/chat/turn_glue")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
 local ReplyImages = require("@app/screens/chat/reply_images")
-local FileLinks = require("@app/screens/chat/file_links")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
-local boundary = require("@app/screens/shell/boundary")
 
 -- The pictures replies show, read from the open chat's folder on its device.
 local pictures = ReplyImages.for_session(function(): any
@@ -106,14 +104,8 @@ local function Session(id: Id?): Node
 			route.open_session(chat)
 			return
 		end
-		local s = store.session:peek()
-		local r = FileLinks.resolve(target, if s then s.cwd else nil)
-		local panel: any = boundary.load("@app/screens/panel")
-		local id = which()
-		if r and not r.outside and panel and panel.open_file and id then
-			-- (Its line too, for the files pane to go to.)
-			(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
-		end
+		-- (tod's: the code opens in the user's editor, and tod says so.)
+		ui.invoke("chat.open_code", target)
 	end
 	-- Watch the session the page is on, and let it go as the page goes.
 	ui.effect(function()

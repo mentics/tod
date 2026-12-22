@@ -2803,8 +2803,8 @@ fn an_agents_change_is_an_activity_item_that_can_be_reversed_from_it() {
     assert_eq!(edit.status, "Applied");
     assert!(edit.tags.iter().any(|tag| tag == "Agent") && edit.tags.iter().any(|tag| tag == "Reversible"));
     assert!(edit.at > 0);
-    assert_eq!(edit.parent.as_deref(), Some(format!("session:{conversation}").as_str()), "the session is its parent");
-    assert!(items.iter().any(|item| item.id.as_ref() == format!("session:{conversation}") && item.kind == activity::KIND_SESSION));
+    assert_eq!(edit.parent.as_deref(), Some(format!("session:{}:{conversation}", fx.node).as_str()), "the session is its parent");
+    assert!(items.iter().any(|item| item.id.as_ref() == format!("session:{}:{conversation}", fx.node) && item.kind == activity::KIND_SESSION));
     assert!(edit.id.contains(&fx.node.to_string()), "the item's id carries its node, so a Text criterion finds a node's activity");
 
     let detail = fx.fleet.read(|conn| activity::detail(conn, &edit.id)).unwrap().unwrap();
