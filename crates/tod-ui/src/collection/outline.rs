@@ -94,6 +94,7 @@ impl OutlinePanel {
             improve: Default::default(),
             follow_chat: Default::default(),
             notices: Default::default(),
+            designer: Default::default(),
             problem: Default::default(),
             setup: Default::default(),
             in_setup: Default::default(),
