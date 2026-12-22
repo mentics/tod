@@ -8,7 +8,7 @@ Each is a session of its own, in its own worktree, merged to main when done. `to
 
 | Piece | Holds |
 |---|---|
-| Stuck requests | Give or decline a credential, retry a setup, answer a plan-step hand-off |
+| Stuck requests | Give or decline a credential, retry a setup, answer a plan-step hand-off. **Built** |
 | Outline editing | Create (also from a Linear ticket), rename, describe, move, and delete an item, with what a delete removes shown first. **Built** ([REQ-COLLECTION-05](collection-panel.md#req-collection-05--edit-the-outline)) |
 | Obligations, plan steps, findings | See and edit all three |
 | Runner actions | Start, Stop now, Check now, Migrate to…, Reset environment, and the rest of `tod_core::runner_menu` |
@@ -23,7 +23,6 @@ Not assigned yet:
 - **Chats that outlive the window.** A chat's agent runs in the app's process, so closing the app ends its turn. In progress: chats hosted by `tod-agentd`.
 - **Choosing the data root in the app.** With none configured, the app stops and says so; it only reads `install.toml`.
 - **Generated lists.** Refreshing a generator (a list filled from Linear, say) and editing its settings ran only in the old app; `tod_core::generator` still does the work. `clear_interrupted_refreshes` has to run in whichever process refreshes them.
-- **Skills that drive the app.** `shepherd-ui`, `shepherd-manager` and `live-verify` use the old app's TCP socket (`sock.py`). They need the inspection socket.
 - **Install the macOS bundle.** `scripts/macos-app.sh` builds `tod.app`; `install.sh` installs a bare program, which cannot take `tod://` links.
 - Then, as ordinary work: incidents, transcripts, PR controls beyond ready drafts, pasted images, reversing a chat's changes, "This is confusing", Report a problem.
 
