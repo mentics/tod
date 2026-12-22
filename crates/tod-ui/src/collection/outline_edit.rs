@@ -868,15 +868,20 @@ impl Panels {
     /// The palette's outline commands: on the item in the focused inspector,
     /// else the current row of the active collection.
     pub fn edit_current(&self, edit: Edit) -> bool {
+        self.saved.edit_outline(edit, self.current_item())
+    }
+
+    /// The item commands act on: the one the focused inspector shows, else the
+    /// collection's current row.
+    pub(crate) fn current_item(&self) -> Option<Item> {
         let shown = self.current_layout().and_then(|layout| {
             let focus = layout.focus();
             matches!(layout.panel(focus), Some(crate::shell::layout::Panel::Inspector)).then(|| self.shown(&layout, focus)).flatten()
         });
-        let item = match shown {
+        match shown {
             Some(id) => super::inspect_more::shown_item(&self.saved, &id),
             None => self.active().and_then(|pane| pane.current_row_item()),
-        };
-        self.saved.edit_outline(edit, item)
+        }
     }
 }
 

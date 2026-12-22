@@ -51,6 +51,11 @@ impl Daemon for Played {
     }
 }
 
+/// For a run that ends: only a hang reaches the limit.
+const PATIENT: Bounds =
+    Bounds { poll: Duration::from_millis(1), local: Duration::from_secs(30), supervised: Duration::from_secs(30) };
+
+/// For a run that does not end.
 const QUICK: Bounds =
     Bounds { poll: Duration::from_millis(1), local: Duration::from_millis(200), supervised: Duration::from_millis(200) };
 
@@ -67,7 +72,7 @@ fn ctx<'a>(fx: &'a Fixture, daemon: &'a Played) -> Ctx<'a> {
 }
 
 fn go(fx: &Fixture, daemon: &Played, what: Act) -> Result<Done> {
-    act_within(&ctx(fx, daemon), fx.node, &what, &Who::Operator, &mut |_| {}, QUICK)
+    act_within(&ctx(fx, daemon), fx.node, &what, &Who::Operator, &mut |_| {}, PATIENT)
 }
 
 fn run_act(verb: Verb) -> Act {
@@ -178,7 +183,7 @@ fn migrating_a_running_task_stops_it_then_asks_again() {
     assert!(daemon.calls.borrow().is_empty());
 
     // A run that does not end is an error.
-    let error = go(&fx, &daemon, Act::Stop).unwrap_err().to_string();
+    let error = act_within(&ctx(&fx, &daemon), fx.node, &Act::Stop, &Who::Operator, &mut |_| {}, QUICK).unwrap_err().to_string();
     assert!(error.contains("had not ended"), "{error}");
 
     daemon.ends_after.set(Some(4));

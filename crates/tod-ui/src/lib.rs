@@ -210,8 +210,14 @@ impl App {
             }));
         }
         let context = if self.surface.get() == Surface::Collections {
-            self.collections.as_ref().map(|_| Context {
-                focused: Some(collection::ID.into()),
+            // A task's own commands act on the current one; with none, on the collection.
+            self.collections.as_ref().map(|panels| Context {
+                focused: Some(
+                    panels
+                        .current_item()
+                        .filter(|item| item.kind == "Task")
+                        .map_or_else(|| collection::ID.to_string(), |item| item.id.to_string()),
+                ),
                 ..Default::default()
             })
         } else {
@@ -4247,6 +4253,14 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             shell.close_menu();
             // The runner's actions, from the notice's inspector: the menu, a
             // location, and a confirmation that Enter alone does not accept.
+            app.open(None, false);
+            let palette = app.current().expect("the palette opens");
+            assert!(
+                palette.rows().iter().any(|row| row.title.starts_with("Migrate to ")),
+                "the palette offers the current task's runner commands: {:?}",
+                palette.rows().iter().map(|row| row.title.clone()).collect::<Vec<_>>()
+            );
+            app.open.set(false);
             let acts = || smoke_support::RUNNER_ACTS.with(|acts| acts.borrow().clone());
             let mods = zgx::input::Modifiers::default();
             let slot = shell.layout().float().map(|float| float.slot).expect("the inspector still floats");
