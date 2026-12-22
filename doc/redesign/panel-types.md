@@ -5,7 +5,7 @@ A view is a layout of slots, and each slot holds one panel ([slots and views](..
 | Panel type | Shows |
 |---|---|
 | [Collection](collection-panel.md) | The items a collection config selects, with the config widget above them. Browse and mark items, and see the scope of a bulk action before it runs |
-| Inspector | The selected item's relevant fields, relationships, effective obligations, history, and actions. It [follows any panel, follows one panel, or stays on one item](../ui/shell-redesign.md#req-follow-01--choose-what-a-panel-follows), chosen with the pin in its title bar |
+| Inspector | The selected item's relevant fields, relationships, effective obligations, history, and actions, and its [setup](task-setup.md). It [follows any panel, follows one panel, or stays on one item](../ui/shell-redesign.md#req-follow-01--choose-what-a-panel-follows), chosen with the pin in its title bar |
 | [Conversation](conversation.md) | A chat with an agent about a visible target, with structured results alongside a short reply |
 | Settings | Individual flags and numbers, and the larger managers that live inside it (below) |
 | [Shepherd](supervision.md#req-shepherd-01--see-and-steer-the-shepherd) | Get stalled tasks moving again, and show it live. A specialized panel, approved as an exception |
@@ -20,6 +20,7 @@ Settings holds plain settings (a theme, a hover delay) and also the places where
 - **Appearance** — theme and hover delay.
 - **Lifecycle editor** — author and publish workflows ([Lifecycle workflows](lifecycles.md)).
 - **Locations** — where a node's files come from (this machine, a dev container, a cloud sandbox).
+- **Cloud VMs** — the workspace's cloud sandboxes, and deleting one ([Settings](settings.md)).
 
 **Settings sections** — the complete list is kept in [settings](settings.md). Every page and every section is a palette result: choosing it opens Settings in the focused slot and jumps to that page, scrolled to the section, with its first control focused.
 

@@ -47,7 +47,7 @@ Product components, requirements, and constraints can describe tod itself. Give 
 
 **Acceptance** — Find `REQ-COLLECTION-01` in a collection, open its text, revise it, and follow its link to the work that implements it. The previous revision remains available from the same requirement.
 
-The native ZGX frontend uses the existing Markdown as the starting text for `REQ-COLLECTION-01`. Its inspector saves local revisions and links to the implementation task. [Native frontend](../../frontends/tod-zgx/README.md#collection-panels)
+The native ZGX frontend uses the existing Markdown as the starting text for `REQ-COLLECTION-01`. Its inspector saves local revisions and links to the implementation task. [Native frontend](../../crates/tod-ui/README.md#collection-panels)
 
 ## Applying this to the redesign today
 

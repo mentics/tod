@@ -39,7 +39,7 @@ pub use run_state::{
 pub use acp_host::AcpHost;
 use agent_traffic::SharedAgentTrafficLog;
 #[allow(unused_imports)]
-pub use cursor_acp::{AcpSessionCatalog, CursorAcpProvider, acp_session_catalog, resume_method};
+pub use cursor_acp::{AcpSessionCatalog, CursorAcpProvider, acp_session_catalog};
 pub use mock::{
     MockAgentProvider, MockInterviewHandler, MockInterviewTurn, MockReply,
     set_mock_interview_handler,

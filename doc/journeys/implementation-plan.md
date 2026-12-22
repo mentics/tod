@@ -32,7 +32,7 @@ for the names, not the numbers.
 | `journey_changes` table and triggers, submission queue table, turn-range query, per-turn context column | `crates/tod-store` | Schema and repos. |
 | Recorder (writer thread, global handle), change drain, validity tracking, bundle exporter, submission worker, settings snapshot | `crates/tod-core` (new `journey/` module) | Needs the store; shared by the app's threads. |
 | Protocol stop reasons, driver and gate-check recording | `crates/tod-core` (existing modules) | Where the decisions are made. |
-| App journey ring buffer, user-action recording, `ReportProblem`, dialog, screenshot, settings section | `crates/tod-ui` | GPUI. |
+| App journey ring buffer, user-action recording, `ReportProblem`, dialog, screenshot, settings section | `crates/deprecated/tod-ui` | GPUI. |
 | Receiver (`init`, `pull`, `show`, `stats`) | **new `crates/tod-journeys`** (binary) | Runs on the receiving desktop. Depends on `tod-journey` and `tod-integration` only. |
 
 Add both new crates to `members` in the root `Cargo.toml`. There is no
@@ -202,7 +202,7 @@ CREATE TABLE journey_changes (
     in-memory map).
   - Keep `high_water` in memory and in `journeys/changes.mark`. Every few
     minutes, and at startup, prune through it with the writer command.
-- `crates/tod-ui/src/app/window.rs`: start the recorder where the store and
+- `crates/deprecated/tod-ui/src/app/window.rs`: start the recorder where the store and
   mutation socket are started (~L1518) and `install` it. The recorder must
   not start for a data root that fails to open, and it stops with the app.
 
@@ -276,7 +276,7 @@ the `Started` / `Replied` / `ProtocolDecision` sequence.
 
 Build `Presented` from what each surface already computes:
 
-- **Conversation view**: `crates/tod-ui/src/conversation/lifecycle.rs`.
+- **Conversation view**: `crates/deprecated/tod-ui/src/conversation/lifecycle.rs`.
   `lifecycle_action` (~L382) is the single handler for every lifecycle button
   there, from both the transcript footer and the side pane. At its top,
   build `Presented` from `lifecycle_controls(cx)` (every `PanelAction`: id,
@@ -285,7 +285,7 @@ Build `Presented` from what each surface already computes:
   `UserAction { action: id, source, surface: "conversation" }` to the node's
   journey. The source (click or keyboard) has to be passed in from the two
   callers (`transcript.rs` ~L83, `side_pane.rs` ~L967).
-- **Lifecycle panel**: `crates/tod-ui/src/views/lifecycle_panel.rs`. Clicks
+- **Lifecycle panel**: `crates/deprecated/tod-ui/src/views/lifecycle_panel.rs`. Clicks
   today are separate `cx.listener` closures, and only the keyboard goes
   through `activate_focused` (~L350). Refactor so that every button's
   `on_click` and `activate_focused` both call one
@@ -299,13 +299,13 @@ Build `Presented` from what each surface already computes:
   text), `gate_status`, and `gate_error`. To keep the snapshot and the render
   from drifting apart, compute each button's primary/disabled flags in one
   function that both `render` and `perform` use.
-- **Sends**: in `ConversationView::send` (`crates/tod-ui/src/conversation/mod.rs`
+- **Sends**: in `ConversationView::send` (`crates/deprecated/tod-ui/src/conversation/mod.rs`
   ~L1325), record `UserAction { action: "send" }`. Record the turn seq and the
   text length, not the text; the text is in the transcript.
 
 ### 4b. The app journey ring buffer
 
-`crates/tod-ui/src/ui/journey.rs`: a GPUI `Global` modelled on the status hub
+`crates/deprecated/tod-ui/src/ui/journey.rs`: a GPUI `Global` modelled on the status hub
 (`ui/status.rs`, `HubGlobal`): a `VecDeque<Record>` trimmed to 30 minutes and
 5,000 entries, plus `record_nav`, `record_action`, and `snapshot()`. Feed it
 from:
@@ -352,15 +352,15 @@ agent settings for each role.
 ### 6a. Screenshot
 
 Move `capture_client_rgba`, `main_hwnd` / `find_main_hwnd`, and
-`write_png_fast` out of `crates/tod-ui/src/agent_socket/capture.rs` into an
-ungated `crates/tod-ui/src/ui/screenshot.rs` (`#[cfg(windows)]`; other
+`write_png_fast` out of `crates/deprecated/tod-ui/src/agent_socket/capture.rs` into an
+ungated `crates/deprecated/tod-ui/src/ui/screenshot.rs` (`#[cfg(windows)]`; other
 platforms return `None`). `agent_socket` calls the new module. Its
 dependencies (`image`, `windows`) are already unconditional. Capture happens
 off the UI thread.
 
 ### 6b. The action and entry points
 
-- `crates/tod-ui/src/ui/report_problem.rs`: `actions!(report_problem,
+- `crates/deprecated/tod-ui/src/ui/report_problem.rs`: `actions!(report_problem,
   [ReportProblem])` and a struct action `OpenReportDialog { key: JourneyKey,
   conversation: Option<Uuid> }`, following `ui/agent_chat.rs`
   (`OpenAgentChat` / `OpenConversation`). Bind `ctrl-shift-r` with no
@@ -490,7 +490,7 @@ becomes several parts that `join` restores.
 
 ### 8d. Settings section
 
-In `crates/tod-ui/src/interview/views/settings.rs`, add a `Journeys` variant
+In `crates/deprecated/tod-ui/src/interview/views/settings.rs`, add a `Journeys` variant
 to `SettingsSection` (~L100) and to `SECTIONS`, and render it in
 `render_active_section`:
 
@@ -500,7 +500,7 @@ to `SettingsSection` (~L100) and to `SECTIONS`, and render it in
 - **Warning callout**: the style guide has no warning callout (the orange
   `callout-stale` means something else). Add a `callout-warning` entry to
   `doc/ui-style-guide.yaml` and implement it as `style::callout_warning` /
-  `callout_warning_title` in `crates/tod-ui/src/ui/style.rs`, next to
+  `callout_warning_title` in `crates/deprecated/tod-ui/src/ui/style.rs`, next to
   `callout_stale`. Use it for both warnings in spec §9.1, with the exact text
   given there.
 - Rows: Send journeys (toggle, disabled until the relay code is valid),

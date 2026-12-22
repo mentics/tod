@@ -59,7 +59,7 @@ window onto the data; it is not the only thing that works on it.
 
 ```
                     ┌────────────────────────────────┐
-   user ──────────▶ │ tod            (GPUI app)      │ reads SQLite directly (read-only)
+   user ──────────▶ │ tod            (ZGX app)       │ reads SQLite directly (read-only)
                     └───────┬────────────────────────┘
                             │ loopback TCP, token in <data root>/daemon/
                             ▼
@@ -110,8 +110,8 @@ the ones below it.
 
 ```
  tod ─────────────────────────────────────────────────────────────────┐
-  └─ tod-ui          GPUI views, app shell, conversation view, unified  │
-      │              workbench, dev-only agent control socket          │
+  └─ tod-ui          the window: views, panels, inspectors, chat,     │
+      │              dev-only inspection socket                       │
       ├─ tod-agentd  the daemon (runs, scheduler, server)              │
       └─ tod-core    policy: conversation service and protocols, phase │
           │          and gate rules, context assembly, autopilot,      │
@@ -327,26 +327,23 @@ so a crash never leaves one awake. `doc/files-locations.md`,
 
 ## The user interface
 
-The [standalone ZGX frontend](../frontends/tod-zgx/README.md) hosts the
-redesigned command palette in a separate Cargo workspace. Its live adapter
-uses the existing store and runner APIs. The framework-independent
-`tod-palette` crate owns the palette model and fuzzy matching. The independent build keeps ZGX dependency patches
-local to its frontend.
+`tod-ui` ([README](../crates/tod-ui/README.md)) is built on ZGX, a GPU UI
+framework pinned to one revision, whose patched dependencies are in the root
+`Cargo.toml`. A window is a view: a layout of slots, each showing a collection
+panel, an inspector, the chat, or a page such as Settings. Its live adapter
+(`live.rs`) uses the store and the daemon like any other client. The
+framework-independent `tod-palette` crate owns the command palette's model and
+matching. The design is in [doc/redesign/](redesign/README.md).
 
-`tod-ui` is GPUI with `gpui-component`. The **unified view**
-(`unified/`) is the workbench: column one is always the node tree, and
-panels (task, details, obligations, plan, findings, settings, transcript)
-open in columns by one placement rule. Ctrl+J opens the **chat drawer** on
-the current selection. The drawer works with the framework-independent
-`tod_core::conversation::ConversationService` for interactive driver
-ownership and saved and live turns. The app schedules that service for the
-life of the app. The daemon and cloud supervisor host unattended runners.
-`views/` holds the rest: transcripts, locations, log panel, editors.
+The daemon and the cloud supervisor host unattended runs. A chat's agent runs in
+the window's own process, so it stops with the app.
 
-The dev-only desktop control socket has its own command parser and TCP
-framing under `tod-ui/src/agent_socket`. GPUI handlers provide the window,
-input, screenshots, and accessibility tree. The `tod-agentd` socket carries
-application commands and state changes for the app and CLI.
+The dev-only inspection socket (`driver.rs`, feature `agent-socket`) lets an
+agent drive the window by its element tree. The `tod-agentd` socket carries
+application commands and state changes for the app and the CLI.
+
+The app this one replaced (GPUI) is unbuilt source in
+[crates/deprecated/](../crates/deprecated/README.md), kept to port from.
 
 Conventions that every view follows: styles come from
 `doc/ui-style-guide.yaml` and are implemented once each; dynamic text is

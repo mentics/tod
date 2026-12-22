@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Brings everything up to date (scripts/build.sh), then runs tod. Args go to
 # tod, e.g.:
-#   scripts/run.sh --data-root .local/test/sandbox --agent mock --no-focus
+#   scripts/run.sh --data-root .local/test/sandbox
 # A --data-root among them is also the one build.sh checks the orchestrator for.
 # SKIP_BUILD=1 launches without the build step.
 set -euo pipefail
