@@ -65,7 +65,7 @@
 //! - `coverage [frames N]` — clickable versus exposed elements, optional frame timing
 //!
 //! `tree`/`act`/`wait-for`/`coverage` read GPUI's AccessKit tree, which the vendored
-//! `gpui-pre` (`vendor/README.md`, feature `tod-a11y`, on with `agent-socket`) lets us
+//! `gpui-pre` (`crates/deprecated/gpui-pre-patches.md`, feature `tod-a11y`, on with `agent-socket`) lets us
 //! switch on in-process. The first such command forces it on; `watch_a11y_idle` turns
 //! it off after 30 s without one, so an idle socket adds no per-frame work.
 //!
