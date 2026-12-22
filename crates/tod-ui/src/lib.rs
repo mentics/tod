@@ -4328,7 +4328,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             let decision = lines.iter().position(|l| l.node.is_some()).expect("the decision notice names its task");
             let click = |ui: &mut zgx::widgets::Ui, name: &str| {
                 let target = view.find(name).unwrap_or_else(|| panic!("{name} is on screen"));
-                let bounds = ui.scene.borrow().visible_bounds(target).expect("it is on screen");
+                let bounds = ui.scene.borrow().visible_bounds(target).unwrap_or_else(|| panic!("{name} is on screen, not cut off"));
                 let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
                 ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
                 ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
