@@ -30,6 +30,7 @@ mod task_setup;
 mod improvement_settings;
 #[cfg(feature = "live")]
 mod live;
+mod log;
 #[cfg(feature = "live")]
 mod live_outline;
 #[cfg(feature = "live")]
@@ -1879,6 +1880,7 @@ fn mount(
     #[cfg(feature = "live")] backend: Option<live::Backend>,
     // A window other than the first: the views it opens on (its own view current).
     window: Option<shell::views::Views>,
+    feed: log::feed::Feed,
 ) -> (App, ViewHandle) {
     #[cfg(feature = "live")]
     let outline = (backend.is_some() && workspace.collections().next().is_some())
@@ -2121,6 +2123,13 @@ fn mount(
             body: shell::view::Body::Once(overlay().w_full().h_full().child(live_screen)),
         });
     }
+    let logs = log::Logs::new(cx.ui.runtime.clone(), cx.tasks.clone(), feed);
+    let log_panels = logs.clone();
+    hosted.push(shell::view::Hosted {
+        panel: shell::layout::Panel::Log,
+        title: "Log".into(),
+        body: shell::view::Body::PerSlot(Rc::new(move |slot| log_panels.view(slot))),
+    });
     let has_inspector = app.collections.is_some();
     hosted.push(shell::view::Hosted {
         panel: shell::layout::Panel::Conversation,
@@ -2210,6 +2219,15 @@ fn mount(
     #[cfg(feature = "live")]
     if let (Some(saved), Some(backend)) = (&saved, &app.backend) {
         saved::follow(saved, backend.clone(), &cx.tasks, shell.clone(), app.collections.clone(), app.error.clone());
+    }
+    logs.attach(&shell);
+    {
+        let (messages, state) = (app.error.clone(), shell.state.clone());
+        let runtime = &cx.ui.runtime;
+        app.effects.borrow_mut().extend([
+            log::record_errors(runtime, move || messages.get()),
+            log::record_errors(runtime, move || state.with(|s| s.error.clone())),
+        ]);
     }
     if let Some(panels) = &app.collections {
         let state = shell.state.clone();
@@ -2466,6 +2484,8 @@ struct Env {
     observed: Option<RefCell<Vec<Observed>>>,
     #[cfg(feature = "live")]
     backend: Option<live::Backend>,
+    /// The data root's logs, followed once for every window.
+    feed: log::feed::Feed,
 }
 
 /// One window's chat and content. Every window shows one of the data root's
@@ -2501,6 +2521,7 @@ fn build_window(
         #[cfg(feature = "live")]
         env.backend.clone(),
         window.as_ref().map(|(views, _)| views.clone()),
+        env.feed.clone(),
     );
     // New Window and Pop Out Panel open a window from here.
     let shell = app.shell.borrow().clone().expect("shell attached");
@@ -2606,6 +2627,7 @@ fn verify_process_bundle() -> Result<(), Box<dyn std::error::Error>> {
 
 /// The `tod` program: its launch options, the data root, and the first window.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let launched = chrono::Utc::now();
     // This process can make a node's sandbox (opening its shell or editor).
     tod_core::cloud_sync::register_sandbox_host();
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2613,6 +2635,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut smoke = false;
     let mut data_root: Option<PathBuf> = None;
     let mut chat_state = None;
+    let mut log_level: Option<tod_store::LogLevel> = None;
     // Read the data root only: no daemon is started or contacted, every write is refused.
     let mut read_only = std::env::var("TOD_READ_ONLY").is_ok_and(|value| !value.is_empty() && value != "0");
     // Links waiting to be shown: from the operating system's open-URL event
@@ -2638,6 +2661,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         } else if arg == "--read-only" {
             read_only = true;
+        } else if arg == "--log-level" {
+            // This run's detail, over the setting (`tod.yml`, `log_level`).
+            let level = args.next().ok_or("--log-level needs error, info, debug or trace")?;
+            log_level = Some(level.to_string_lossy().parse()?);
         } else if arg == "--data-root" {
             data_root = Some(args.next().ok_or("--data-root needs a directory")?.into());
         } else if arg == "--state" {
@@ -2674,6 +2701,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let backend = data_root.as_deref().map(|root| live::Backend::open(root, read_only)).transpose()?;
+    // `log/tod.log` in the data root, as every process of tod reads it. A read-only run
+    // and the smoke test write nothing there.
+    if let Some(root) = data_root.as_deref().filter(|_| !read_only && !smoke) {
+        tod_core::logging::init_app(&tod_store::TodPaths::at(root), log_level).map_err(|error| format!("Could not start the log. {error:#}"))?;
+        tod_core::logging::log_panics();
+        tracing::info!("tod started");
+    }
     // The palette's use counts live in the data root's tod.db; a window with no
     // data root keeps them in its `--state` file as before.
     let frequency = match &backend {
@@ -2752,6 +2786,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map_or_else(|| path.with_extension("views.json"), |root| root.join("zgx-views.json"));
     let chat_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let chat_handle = chat_runtime.handle().clone();
+    let logs_of = data_root.as_deref().or_else(|| scratch.as_ref().map(|scratch| scratch.path())).ok_or("No data root to read the log of.")?;
+    let feed = log::feed::Feed::start(logs_of, launched, chat_handle.clone());
     let chat_error = Rc::new(RefCell::new(None));
     let capture_chat_error = chat_error.clone();
     let smoke_result = Rc::new(std::cell::Cell::new(false));
@@ -2787,6 +2823,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 observed: smoke.then(Default::default),
                 #[cfg(feature = "live")]
                 backend: backend.clone(),
+                feed: feed.clone(),
             });
             let (app, view) = match build_window(cx, &env, collection_data.as_ref(), None) {
                 Ok(built) => built,
@@ -2845,6 +2882,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     #[cfg(feature = "live")]
                     if passed && demo {
                         passed = chat_focus_smoke_test(&ui, &app, &view).await;
+                    }
+                    if passed && demo {
+                        let shell = app.shell.borrow().clone().expect("shell attached");
+                        passed = log::smoke_test(&env.feed, &ui, &shell, &view).await;
                     }
                     if passed {
                         passed = second_window_smoke_test(&env, &ui, &app, &view).await;

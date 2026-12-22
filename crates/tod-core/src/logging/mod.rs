@@ -2,6 +2,7 @@
 
 pub mod buffer;
 mod prune;
+pub mod reader;
 
 pub use prune::prune_log_dir;
 pub use tod_store::LogLevel;
@@ -53,11 +54,36 @@ impl RollingCondition for SizeCapCondition {
 /// duplicate PostScript name in the system UI font family (`.SFNS-Bold` is
 /// listed twice by CoreText); the duplicate is skipped correctly and nothing
 /// we configure can avoid it, so only its errors are worth keeping.
+/// The renderer's own detail is left out too: at `debug` its shader compiler
+/// writes 50 MB while the window opens, which rolls tod's entries out of the log.
 fn level_filter(level: LogLevel) -> EnvFilter {
+    let renderer = if level == LogLevel::Error { "error" } else { "warn" };
     EnvFilter::new(format!(
-        "{},gpui_macos::text_system=error",
+        "{},gpui_macos::text_system=error,naga={renderer},wgpu={renderer},wgpu_core={renderer},wgpu_hal={renderer}",
         level.as_filter_directive()
     ))
+}
+
+/// File logging for an app on `paths`: `log/tod.log` in its data root, at the
+/// level the command line gives, else the one in Settings.
+pub fn init_app(paths: &tod_store::TodPaths, cli_level: Option<LogLevel>) -> Result<()> {
+    let settings = tod_store::TodSettings::load(paths)?;
+    init(InitConfig {
+        log_dir: paths.log_dir(),
+        level: resolve_level(cli_level, settings.log_level),
+        max_size_kb: settings.log_max_size_kb,
+        cli_override: cli_level.is_some(),
+    })
+}
+
+/// Log a panic with its place before the usual report on stderr, which an app
+/// opened from the desktop shows nobody.
+pub fn log_panics() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!(target: "panic", "{info}");
+        usual(info);
+    }));
 }
 
 /// Initialize the global tracing subscriber with an NDJSON file sink under `log_dir`.
@@ -166,6 +192,23 @@ pub fn resolve_level(cli: Option<LogLevel>, settings: LogLevel) -> LogLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_renderers_detail_never_fills_the_log() {
+        let admits = |level, target_is_ours: bool, event: tracing::Level| {
+            let subscriber = tracing_subscriber::registry().with(level_filter(level));
+            tracing::subscriber::with_default(subscriber, || match (target_is_ours, event) {
+                (true, tracing::Level::DEBUG) => tracing::enabled!(target: "tod_core::gate", tracing::Level::DEBUG),
+                (false, tracing::Level::DEBUG) => tracing::enabled!(target: "naga::front", tracing::Level::DEBUG),
+                (false, _) => tracing::enabled!(target: "wgpu_hal::metal", tracing::Level::WARN),
+                (true, _) => tracing::enabled!(target: "tod_core::gate", tracing::Level::WARN),
+            })
+        };
+        assert!(admits(LogLevel::Debug, true, tracing::Level::DEBUG));
+        assert!(!admits(LogLevel::Debug, false, tracing::Level::DEBUG));
+        assert!(admits(LogLevel::Debug, false, tracing::Level::WARN));
+        assert!(!admits(LogLevel::Error, false, tracing::Level::WARN), "error means errors only");
+    }
 
     #[test]
     fn resolve_prefers_cli_over_settings() {
