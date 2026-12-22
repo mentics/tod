@@ -928,12 +928,9 @@ fn area(label: &str, value: Signal<String>, height: f32) -> View {
         .gap(3.)
         .child(text(label.to_owned()).text_size(12.).text_color(MUTED))
         .child(
-            text_area(label.to_owned(), value)
-                .h(height)
-                .p(8.)
-                .bg(BACKGROUND)
-                .border(1.)
-                .border_color(LINE),
+            crate::text_box::text_box(label, value, height, |area| {
+                area.p(8.).bg(BACKGROUND).border(1.).border_color(LINE)
+            }),
         )
 }
 
