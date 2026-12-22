@@ -2,7 +2,10 @@
 //! panel knows only this: point it at another source, and it shows that one.
 
 use tod_agent::{AgentPlatform, RunId};
-use tod_core::chat::{Overview, Page, Provider};
+use tod_core::chat::{
+    Overview, Page, Provider,
+    changes::{Ask, Outcome},
+};
 use tod_store::chats::{Live, QueueOp, Send};
 use uuid::Uuid;
 
@@ -24,6 +27,10 @@ pub(crate) trait Source {
     fn stop(&self, conversation: Uuid) -> Pending<()>;
     fn respond(&self, conversation: Uuid, run: RunId, option: String) -> Pending<()>;
     fn seen(&self, conversation: Uuid, seq: i64) -> Pending<()>;
+    /// Reverse changes a conversation made (`tod_core::chat::changes::reverse`).
+    fn reverse(&self, conversation: Uuid, actions: Vec<i64>, confirmed: Option<Ask>) -> Pending<Outcome>;
+    /// Keep a page to give when it is read again (the smoke test's).
+    fn hold(&self, _: About, _: &Page) {}
     /// Why nothing can be sent here, when nothing can.
     fn closed(&self) -> Option<String>;
 }
@@ -79,6 +86,25 @@ impl Source for Memory {
     }
     fn seen(&self, _: Uuid, _: i64) -> Pending<()> {
         done(Ok(()))
+    }
+    fn hold(&self, about: About, page: &Page) {
+        self.0.borrow_mut().insert(about.node, page.clone());
+    }
+    /// The first change of several to be reversed is asked about.
+    fn reverse(&self, conversation: Uuid, actions: Vec<i64>, confirmed: Option<Ask>) -> Pending<Outcome> {
+        let mut pages = self.0.borrow_mut();
+        let Some(chat) = pages.values_mut().filter_map(|page| page.chat.as_mut()).find(|chat| chat.id == conversation) else {
+            return done(Err(NO_ROOT.into()));
+        };
+        let mine = |change: &&mut tod_core::chat::changes::Change| change.actions.iter().any(|id| actions.contains(id));
+        if actions.len() > 1 && confirmed.is_none() {
+            let changed_since = chat.changes.iter_mut().filter(mine).take(1).map(|change| change.clone()).collect();
+            return done(Ok(Outcome::Confirm(Ask { changed_since, ..Default::default() })));
+        }
+        for change in chat.changes.iter_mut().filter(mine) {
+            change.reversed = !change.reversed;
+        }
+        done(Ok(Outcome::Reversed))
     }
     fn closed(&self) -> Option<String> {
         None
@@ -157,6 +183,13 @@ mod data_root {
                     )
                     .map(|_| ())
                     .map_err(|error| format!("Could not mark the conversation seen. {error:#}"))
+            }))
+        }
+        fn reverse(&self, conversation: Uuid, actions: Vec<i64>, confirmed: Option<Ask>) -> Pending<Outcome> {
+            joined(self.with_store(move |fleet, _| {
+                refuse_write("Reversing the change")?;
+                tod_core::chat::changes::reverse(fleet, conversation, &actions, confirmed.as_ref())
+                    .map_err(|error| format!("Could not reverse it: {error:#}."))
             }))
         }
         fn closed(&self) -> Option<String> {

@@ -8,6 +8,7 @@
 //! a permission. [`load`] takes any conversation, so the same view shows a
 //! chat, a lifecycle session, or an old transcript.
 
+pub mod changes;
 pub mod host;
 pub mod import;
 
@@ -176,6 +177,8 @@ pub struct Chat {
     pub live: Option<Live>,
     /// The messages waiting for the reply to end, the next one first.
     pub queue: Vec<chats::Queued>,
+    /// What it changed in the outline.
+    pub changes: Vec<changes::Change>,
     /// The last failure, when the transcript does not say it already.
     pub error: Option<String>,
 }
@@ -238,6 +241,7 @@ pub fn load(conn: &Connection, id: Uuid, live: &[Live]) -> Result<Option<Chat>> 
         turns,
         live: None,
         queue: chats::queue(conn, id)?,
+        changes: changes::list(conn, id)?,
         error,
     };
     chat.set_live(live);

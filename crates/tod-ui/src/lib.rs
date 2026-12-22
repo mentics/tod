@@ -2859,6 +2859,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if passed && demo {
                         passed = chat_focus_smoke_test(&ui, &app, &view).await;
                     }
+                    #[cfg(feature = "live")]
+                    if passed && demo {
+                        passed = chat::smoke::run(&ui, &app.reveal_chat().expect("a shell"), &view).await;
+                    }
                     if passed && demo {
                         let shell = app.shell.borrow().clone().expect("shell attached");
                         passed = log::smoke_test(&env.feed, &ui, &shell, &view).await;
