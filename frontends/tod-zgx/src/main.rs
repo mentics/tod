@@ -30,6 +30,8 @@ mod improvement_settings;
 #[cfg(feature = "live")]
 mod live;
 #[cfg(feature = "live")]
+mod live_outline;
+#[cfg(feature = "live")]
 mod workflow_assets;
 #[cfg(feature = "live")]
 mod workflow_proposals;
@@ -959,6 +961,19 @@ impl App {
                 _ => {
                     self.error.set("This window has no collection panels.".into());
                 }
+            }
+            return;
+        }
+        if let Effect::Run { command, .. } = &effect
+            && let Some(edit) = collection::outline_edit::Edit::command(command)
+        {
+            let mut workspace = self.workspace.get();
+            workspace.record_use(command);
+            self.save_frequency(&mut workspace);
+            self.workspace.set(workspace);
+            self.open.set(false);
+            if !self.collections.as_ref().is_some_and(|panels| panels.edit_current(edit)) {
+                self.error.set("The outline cannot be edited in this window.".into());
             }
             return;
         }
@@ -2159,6 +2174,22 @@ fn mount(
         Rc::new(move |layout: &shell::layout::Layout, slot| panels.shown(layout, slot)) as shell::view::ShownOf
     });
     let shell = shell::view::Shell::new(cx, views, available, appearance, appearance_path, shown_of);
+    let outline_dialog = match (&app.collections, &app.backend, &app.files_impact) {
+        (Some(panels), Some(backend), Some(files)) if !backend.is_read_only() => {
+            let (say, files) = (shell.clone(), files.clone());
+            let clear = Rc::new(move |affected, edit: &str, name: &str, then: Box<dyn FnOnce()>| {
+                let ask = files_impact::Ask {
+                    affected,
+                    title: format!("{edit} {name}?"),
+                    intro: "These are removed first. Each branch is pushed before that.".into(),
+                    confirm: format!("Remove and {}", edit.to_lowercase()),
+                };
+                files.confirm(ask, then);
+            });
+            Some(panels.outline_editor(Rc::new(backend.clone()), Rc::new(move |words| say.toast(words)), clear))
+        }
+        _ => None,
+    };
     #[cfg(feature = "live")]
     if let (Some(saved), Some(backend)) = (&saved, &app.backend) {
         saved::follow(saved, backend.clone(), &cx.tasks, shell.clone(), app.collections.clone(), app.error.clone());
@@ -2380,6 +2411,7 @@ fn mount(
             .child(shell_view)
             .child(pages_layer(pages, app.surface.clone()))
             .child(message_bar(message))
+            .children(outline_dialog)
             .children(files_dialog)
             .child(palette_backdrop(&app))
             .child(palette_view(&app)),

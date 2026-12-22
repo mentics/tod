@@ -4,6 +4,7 @@ pub(crate) mod notices;
 pub(crate) mod shepherd;
 mod completion;
 pub(crate) mod draft;
+pub(crate) mod outline_edit;
 pub(super) mod decision;
 mod inspect_more;
 pub(crate) mod stuck;
@@ -193,6 +194,8 @@ struct SavedCollection {
     /// Where a link inside an inspector opens (the shell's: the floating inspector
     /// and a pinned one need it); false when it left the link to `select`.
     open_link: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, &str) -> bool>>>,
+    /// Creates, renames, moves and deletes items (`outline_edit`).
+    editor: RefCell<Option<Rc<outline_edit::Editor>>>,
     runtime: Runtime,
 }
 
@@ -1474,6 +1477,25 @@ impl Collection {
         } else {
             self.toggle_branch(row);
         }
+    }
+
+    /// The item of the row the cursor is on.
+    fn current_row_item(&self) -> Option<Item> {
+        let rows = self.rows();
+        let row = self.panel.with(|panel| rows.iter().find(|row| Some(&row.key) == panel.cursor.as_ref()).cloned());
+        row.or_else(|| rows.first().cloned())?.item
+    }
+
+    /// A key that edits the outline. A manual list keeps ⌥↑ and ⌥↓ for its own
+    /// order, and grouped rows are not in the outline's.
+    fn edit_key(&self, key: &Key, modifiers: Modifiers) -> bool {
+        let Some(edit) = outline_edit::Edit::row_key(key, modifiers) else { return false };
+        let manual = self.outline.is_none() && self.config().members().is_some();
+        let own = manual || self.rows().iter().any(|row| row.item.is_none());
+        if own && matches!(key, Key::ArrowUp | Key::ArrowDown) {
+            return false;
+        }
+        self.saved.edit_outline(edit, self.current_row_item())
     }
 
     fn list_key(&self, key: &Key, shift: bool, alt: bool) -> bool {
@@ -3102,7 +3124,7 @@ fn rows_pane(collection: Collection, editable: bool) -> View {
                     _ => {}
                 }
             }
-            key_event(event, |key, modifiers| listen.list_key(key, modifiers.shift, modifiers.alt));
+            key_event(event, |key, modifiers| listen.edit_key(key, modifiers) || listen.list_key(key, modifiers.shift, modifiers.alt));
         });
         // The heading of the group in view, over the rows (sticky): it is the
         // heading of the row at the top, whose own row it covers.
@@ -3646,6 +3668,9 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
             .child(inspect_more::tags_section(slot, saved, item.clone()))
             .child(inspect_more::tag_check_section(slot, saved, item.clone()));
     }
+    if outline_node && !activity {
+        body = body.child(inspect_more::description_section(slot, saved, item.clone()));
+    }
     if !outline_node {
         let (described, id) = (saved.clone(), item.id.to_string());
         body = body.child(switch_or_none(
@@ -3694,6 +3719,9 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     }
     // Self-improvement: the evidence behind an improvement item, and Improve this.
     body = body.child(improve::inspector(slot, saved, &item));
+    if saved.outline_editable(&item) {
+        body = body.child(inspect_more::outline_actions(slot, saved, item.clone()));
+    }
     // The item's actions (`Inspector`): talk to an agent about it.
     if let Some(discuss) = saved.discuss_hook() {
         let target = item.id.to_string();
@@ -3858,6 +3886,7 @@ impl Panels {
             setup: Default::default(),
             in_setup: Default::default(),
             open_link: Default::default(),
+            editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
         if let Some(refresh) = data.refresh.borrow_mut().take() {
@@ -4755,6 +4784,17 @@ impl Panels {
                 if event.phase == EventPhase::Bubble {
                     return;
                 }
+                // F2 renames the item, ⌘⌫ deletes it.
+                if let InputEvent::KeyDown { key: key @ (Key::Function(2) | Key::Backspace), modifiers, .. } = &event.event
+                    && !key_saved.extras.forms_open()
+                    && let Some(edit) = outline_edit::Edit::row_key(key, *modifiers)
+                    && let Some(item) = key_shown().and_then(|id| inspect_more::shown_item(&key_saved, &id))
+                    && key_saved.outline_editable(&item)
+                {
+                    key_saved.edit_outline(edit, Some(item));
+                    event.prevent_default();
+                    return;
+                }
                 let InputEvent::KeyDown { key: Key::Character(value), modifiers, .. } = &event.event else {
                     return;
                 };
@@ -4766,11 +4806,21 @@ impl Panels {
                 if key_saved.extras.forms_open() || key_saved.in_setup.get() || stuck::typing(&key_saved, slot, &item) {
                     return;
                 }
-                if let Some(found) = found
-                    && key_saved.extras.shortcut(value, &found)
-                {
-                    event.prevent_default();
-                    return;
+                if let Some(found) = found {
+                    if key_saved.extras.shortcut(value, &found) {
+                        event.prevent_default();
+                        return;
+                    }
+                    let edit = match value.to_ascii_lowercase().as_str() {
+                        "d" => Some(outline_edit::Edit::Describe),
+                        "m" => Some(outline_edit::Edit::Move),
+                        _ => None,
+                    };
+                    if let Some(edit) = edit.filter(|_| key_saved.outline_editable(&found)) {
+                        key_saved.edit_outline(edit, Some(found));
+                        event.prevent_default();
+                        return;
+                    }
                 }
                 // A: this item's activity, in the Activity collection beside.
                 if value.eq_ignore_ascii_case("a") && item.parse::<uuid::Uuid>().is_ok() {

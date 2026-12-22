@@ -1266,6 +1266,10 @@ impl Backend {
     /// The open store, for Settings' managers to run slow work on a thread of
     /// their own (the work reads and writes the store, runs git, Docker or the
     /// network, so never on the UI thread).
+    pub(crate) fn runtime(&self) -> &tokio::runtime::Runtime {
+        &self.runtime
+    }
+
     pub fn fleet_access(&self) -> FleetAccess {
         FleetAccess(self.access.clone())
     }

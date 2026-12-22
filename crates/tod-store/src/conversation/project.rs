@@ -558,6 +558,7 @@ pub(super) fn creates(mutation: &OutlineMutation) -> bool {
     matches!(
         mutation,
         OutlineMutation::CreateNode { .. }
+            | OutlineMutation::CreateItem { .. }
             | OutlineMutation::CreateObligation { .. }
             | OutlineMutation::CreatePlanStep { .. }
             | OutlineMutation::RestoreNodeSubtree { .. }

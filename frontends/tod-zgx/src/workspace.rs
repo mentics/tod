@@ -86,6 +86,60 @@ const COMMANDS: &[Command] = &[
         shortcut: "",
         target: Target::Global,
     },
+    Command {
+        id: "new-item",
+        label: "New item…",
+        plural: None,
+        aliases: "create add task ticket linear sibling",
+        detail: "",
+        shortcut: "N",
+        target: Target::Global,
+    },
+    Command {
+        id: "new-child-item",
+        label: "New item in this one…",
+        plural: None,
+        aliases: "create add child task ticket linear below",
+        detail: "",
+        shortcut: "⇧N",
+        target: Target::Global,
+    },
+    Command {
+        id: "rename-item",
+        label: "Rename this item…",
+        plural: None,
+        aliases: "title edit",
+        detail: "",
+        shortcut: "F2",
+        target: Target::Global,
+    },
+    Command {
+        id: "describe-item",
+        label: "Edit this item's description…",
+        plural: None,
+        aliases: "details text notes",
+        detail: "",
+        shortcut: "D",
+        target: Target::Global,
+    },
+    Command {
+        id: "move-item",
+        label: "Move this item to…",
+        plural: None,
+        aliases: "reparent parent place",
+        detail: "",
+        shortcut: "M",
+        target: Target::Global,
+    },
+    Command {
+        id: "delete-item",
+        label: "Delete this item…",
+        plural: None,
+        aliases: "remove",
+        detail: "",
+        shortcut: "⌘⌫",
+        target: Target::Global,
+    },
 ];
 
 /// The ids of the commands the workspace defines.
@@ -115,6 +169,7 @@ impl Workspace {
                 .filter(|command| matches!(
                     command.id,
                     "pause" | "resume" | "conversation" | "new-collection" | "open-collection" | "create-collection-from-selection"
+                        | "new-item" | "new-child-item" | "rename-item" | "describe-item" | "move-item" | "delete-item"
                 ))
                 .cloned()
                 .collect(),

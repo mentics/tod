@@ -17,7 +17,7 @@ pub mod uuid_blob;
 pub use display_title::{DisplayTitle, TitleParts};
 pub use file_refs::{check_file_references, referenced_files};
 pub use gate_criteria_seed::{GATE_CRITERIA, seed_gate_criteria};
-pub use mutations::{CreatePosition, OutlineMutation, ReorderDirection};
+pub use mutations::{CreatePosition, PlaceAgent, OutlineMutation, ReorderDirection};
 pub use references::{BrokenReference, broken_references, check_references, referenced_slugs};
 pub use repos::gate::{
     ACTIVE_VERIFYING_PLAN_IMPLEMENTED_SLUG, BUILDABLE_CRITERION_SLUG, DESIGN_CONSTRAINTS_CRITERION_SLUG, GateCriterion, GateRepo, NodeGateEvaluation, OUTCOME_FAIL,
