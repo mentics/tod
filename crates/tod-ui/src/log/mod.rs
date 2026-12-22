@@ -291,7 +291,7 @@ impl LogPanel {
     /// The marked entries as text, in the order they were logged.
     fn text(&self) -> Option<(usize, String)> {
         let marked = self.marked()?;
-        Some((marked.len(), self.shown.with(|shown| as_text(&shown[marked]))))
+        Some((marked.clone().count(), self.shown.with(|shown| as_text(&shown[marked]))))
     }
 
     fn copy(&self, platform: Option<&PlatformService>) -> bool {
