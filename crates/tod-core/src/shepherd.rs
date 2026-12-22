@@ -61,8 +61,9 @@ pub const TRIAL_MS: i64 = 30 * 60 * 1000;
 /// The running build of tod: its commit, then its source stamp. A problem in
 /// tod is tried again only when this changes.
 pub fn build() -> String {
-    let commit: String = crate::GIT_COMMIT.chars().take(9).collect();
-    format!("{commit} {}", crate::CLI_BUILD_STAMP)
+    let build = crate::build_info::get();
+    let commit: String = build.git_commit.chars().take(9).collect();
+    format!("{commit} {}", build.agentd_stamp)
 }
 
 /// What the pass knows beyond each task's standing.

@@ -118,3 +118,19 @@ fn a_container_that_keeps_going_down_is_not_resumed_for_ever() {
     tick(&fx.fleet).unwrap();
     assert_eq!(requests(&fx).len(), 1);
 }
+
+/// Against Docker itself. Needs `TOD_TEST_STOPPED_CONTAINER`, a stopped
+/// container that keeps running once started.
+#[test]
+fn a_real_stopped_container_is_started() {
+    let Ok(name) = std::env::var("TOD_TEST_STOPPED_CONTAINER") else { return };
+    set_enabled(true);
+    let fx = fixture();
+    let error = format!("Dev container `{name}` is not running — start it, then try again");
+    assert!(park(&fx.fleet, fx.node, "running the task", &error).unwrap().is_some());
+    assert!(!devcontainer::is_running(&name).unwrap());
+    recover_on(&fx.fleet, &Here(&fx.fleet), crate::incident::now_ms()).unwrap();
+    assert!(devcontainer::is_running(&name).unwrap());
+    tick(&fx.fleet).unwrap();
+    assert_eq!(take_released(&fx.fleet).unwrap(), [fx.node]);
+}
