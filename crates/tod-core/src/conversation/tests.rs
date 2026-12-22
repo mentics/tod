@@ -28,9 +28,9 @@ use uuid::Uuid;
 
 /// Plays the mock conversation agent synchronously against the fixture's
 /// open store; every run finishes at once.
-struct FakeAgent {
+pub(crate) struct FakeAgent {
     fleet: Arc<FleetStore>,
-    turns: Vec<SessionTurn>,
+    pub(crate) turns: Vec<SessionTurn>,
     runs: HashMap<RunId, AgentRunState>,
     sessions: HashMap<String, String>,
     chars: HashMap<String, u64>,
@@ -38,12 +38,14 @@ struct FakeAgent {
     /// Refuse to resume a recorded session (as after it expired).
     fail_resume: bool,
     refuse_images: bool,
+    /// Refuse every turn before it starts.
+    pub(crate) refuse_all: bool,
     refuse_codex: bool,
     fail_cancel: bool,
 }
 
 impl FakeAgent {
-    fn new(fleet: &Arc<FleetStore>) -> Self {
+    pub(crate) fn new(fleet: &Arc<FleetStore>) -> Self {
         Self {
             fleet: fleet.clone(),
             turns: Vec::new(),
@@ -53,12 +55,13 @@ impl FakeAgent {
             parts: HashMap::new(),
             fail_resume: false,
             refuse_images: false,
+            refuse_all: false,
             refuse_codex: false,
             fail_cancel: false,
         }
     }
 
-    fn last(&self) -> &SessionTurn {
+    pub(crate) fn last(&self) -> &SessionTurn {
         self.turns.last().expect("a turn was sent")
     }
 }
@@ -77,6 +80,9 @@ impl AgentProvider for FakeAgent {
     }
 
     fn send_session_turn(&mut self, turn: SessionTurn) -> anyhow::Result<AgentRunHandle> {
+        if self.refuse_all {
+            anyhow::bail!("the agent is down");
+        }
         if self.refuse_codex && turn.options.platform == AgentPlatform::OpenAi {
             anyhow::bail!("codex-acp not found on PATH");
         }
@@ -185,7 +191,7 @@ fn media() -> MediaPaths {
     .unwrap()
 }
 
-fn config(fx: &Fixture, budget: u64) -> ConversationConfig {
+pub(crate) fn config(fx: &Fixture, budget: u64) -> ConversationConfig {
     ConversationConfig {
         data_root: fx.root.clone(),
         media: media(),

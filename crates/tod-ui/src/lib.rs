@@ -30,6 +30,7 @@ mod task_setup;
 mod improvement_settings;
 #[cfg(feature = "live")]
 mod live;
+mod log;
 #[cfg(feature = "live")]
 mod live_outline;
 #[cfg(feature = "live")]
@@ -217,9 +218,25 @@ impl App {
             }));
         }
         let context = if self.surface.get() == Surface::Collections {
-            self.collections.as_ref().map(|_| Context {
-                focused: Some(collection::ID.into()),
-                ..Default::default()
+            // A task's own commands act on the current one; with none, on the collection.
+            self.collections.as_ref().map(|panels| {
+                let task = panels.current_item().filter(|item| item.kind == "Task");
+                // The panels may hold a task the workspace's records do not yet:
+                // the palette offers its commands only for an item it knows.
+                if let Some(task) = &task
+                    && self.workspace.with(|workspace| workspace.record(&task.id).is_none())
+                {
+                    extra.push(tod_palette::Item {
+                        id: task.id.to_string(),
+                        title: task.name.to_string(),
+                        kind: tod_palette::Kind::Task,
+                        scope: None,
+                    });
+                }
+                Context {
+                    focused: Some(task.map_or_else(|| collection::ID.to_string(), |task| task.id.to_string())),
+                    ..Default::default()
+                }
             })
         } else {
             None
@@ -941,6 +958,24 @@ impl App {
             self.open_chat(id);
             return;
         }
+        #[cfg(feature = "live")]
+        if let Effect::Run { command, targets } = &effect
+            && let [id] = targets.as_slice()
+            && collection::runner::PALETTE.iter().any(|(own, ..)| own == command)
+        {
+            self.record_command_use(command);
+            self.open.set(false);
+            match self.collections.as_ref().and_then(collection::Panels::runner).map(|runner| runner.command(command, id)) {
+                Some(Ok(_)) => {}
+                Some(Err(why)) => {
+                    self.error.set(why);
+                }
+                None => {
+                    self.error.set("This window has no collection panels.".into());
+                }
+            }
+            return;
+        }
         if let Effect::Run {
             command: command @ ("new-collection" | "open-collection" | "create-collection-from-selection"),
             ..
@@ -1006,32 +1041,6 @@ impl App {
         if let Effect::Open(id) = &effect
             && self.open_saved_outline(id)
         {
-            return;
-        }
-        #[cfg(feature = "live")]
-        if let Some((command, task)) = self
-            .backend
-            .as_ref()
-            .and_then(|backend| backend.run(&effect))
-        {
-            self.open.set(false);
-            self.workspace
-                .update(|workspace| workspace.message = "Requesting runner action…".into());
-            let app = self.clone();
-            self.tasks.spawn(async move {
-                let result = task.await;
-                let mut workspace = app.workspace.get();
-                workspace.message = match result {
-                    Ok(Ok(message)) => {
-                        workspace.record_use(command);
-                        message
-                    }
-                    Ok(Err(message)) => format!("Runner action failed. {message}"),
-                    Err(error) => format!("Runner action worker failed. {error}"),
-                };
-                app.save_frequency(&mut workspace);
-                app.workspace.set(workspace);
-            });
             return;
         }
         let opened = match &effect {
@@ -1879,6 +1888,7 @@ fn mount(
     #[cfg(feature = "live")] backend: Option<live::Backend>,
     // A window other than the first: the views it opens on (its own view current).
     window: Option<shell::views::Views>,
+    feed: log::feed::Feed,
 ) -> (App, ViewHandle) {
     #[cfg(feature = "live")]
     let outline = (backend.is_some() && workspace.collections().next().is_some())
@@ -2115,6 +2125,13 @@ fn mount(
             body: shell::view::Body::Once(overlay().w_full().h_full().child(live_screen)),
         });
     }
+    let logs = log::Logs::new(cx.ui.runtime.clone(), cx.tasks.clone(), feed);
+    let log_panels = logs.clone();
+    hosted.push(shell::view::Hosted {
+        panel: shell::layout::Panel::Log,
+        title: "Log".into(),
+        body: shell::view::Body::PerSlot(Rc::new(move |slot| log_panels.view(slot))),
+    });
     let has_inspector = app.collections.is_some();
     hosted.push(shell::view::Hosted {
         panel: shell::layout::Panel::Conversation,
@@ -2205,6 +2222,15 @@ fn mount(
     if let (Some(saved), Some(backend)) = (&saved, &app.backend) {
         saved::follow(saved, backend.clone(), &cx.tasks, shell.clone(), app.collections.clone(), app.error.clone());
     }
+    logs.attach(&shell);
+    {
+        let (messages, state) = (app.error.clone(), shell.state.clone());
+        let runtime = &cx.ui.runtime;
+        app.effects.borrow_mut().extend([
+            log::record_errors(runtime, move || messages.get()),
+            log::record_errors(runtime, move || state.with(|s| s.error.clone())),
+        ]);
+    }
     if let Some(panels) = &app.collections {
         let state = shell.state.clone();
         let effect = panels.attach_layout(Rc::new(move || state.with(|s| s.views.layout().clone())));
@@ -2255,6 +2281,40 @@ fn mount(
             }
             None => panels.set_notices(smoke_support::notices()),
         }
+        let ops = match app.backend.clone() {
+            Some(backend) => {
+                let (load, confirm, act) = (backend.clone(), backend.clone(), backend);
+                let files = app.files_impact.clone().expect("a window with a data root has the files dialog");
+                collection::runner::Ops {
+                    load: Rc::new(move |node| collection::draft::joined(load.runner_board(node))),
+                    confirm: Rc::new(move |node, verb, location| collection::draft::joined(confirm.runner_confirm(node, verb, location))),
+                    act: Rc::new(move |node, what, progress| collection::draft::joined(act.runner_act(node, what, progress))),
+                    remove: Rc::new(move |asked, then| {
+                        let ask = files_impact::Ask { affected: asked.affected, title: asked.question, intro: asked.impact.join(" "), confirm: asked.apply.into() };
+                        files.confirm(ask, then);
+                    }),
+                }
+            }
+            None => smoke_support::runner(),
+        };
+        let (show, hide, shown, toast) = (shell.clone(), shell.clone(), shell.clone(), shell.clone());
+        panels.set_runner(
+            ops,
+            collection::runner::Host {
+                show: Rc::new(move || show.show_runner()),
+                hide: Rc::new(move || hide.hide_runner()),
+                shown: Rc::new(move || shown.runner_shown()),
+                toast: Rc::new(move |message| toast.toast(message)),
+            },
+        );
+        if let Some(runner) = panels.runner() {
+            let keys = runner.clone();
+            shell.set_runner(shell::view::RunnerHook { view: Rc::new(move |area| runner.view(area)), key: Rc::new(move |key| keys.key(key)) });
+        }
+        panels.set_designer(match &app.backend {
+            Some(backend) => backend.designer_ops(collection::designer::dock_reader(cx.window_info.clone())),
+            None => smoke_support::designer(),
+        });
         let (unread, lines, read) = (panels.clone(), panels.clone(), panels.clone());
         shell.set_notices(shell::view::NoticesHook {
             unread: Rc::new(move || unread.notice_unread()),
@@ -2456,6 +2516,8 @@ struct Env {
     observed: Option<RefCell<Vec<Observed>>>,
     #[cfg(feature = "live")]
     backend: Option<live::Backend>,
+    /// The data root's logs, followed once for every window.
+    feed: log::feed::Feed,
 }
 
 /// One window's chat and content. Every window shows one of the data root's
@@ -2491,6 +2553,7 @@ fn build_window(
         #[cfg(feature = "live")]
         env.backend.clone(),
         window.as_ref().map(|(views, _)| views.clone()),
+        env.feed.clone(),
     );
     // New Window and Pop Out Panel open a window from here.
     let shell = app.shell.borrow().clone().expect("shell attached");
@@ -2596,6 +2659,7 @@ fn verify_process_bundle() -> Result<(), Box<dyn std::error::Error>> {
 
 /// The `tod` program: its launch options, the data root, and the first window.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let launched = chrono::Utc::now();
     // This process can make a node's sandbox (opening its shell or editor).
     tod_core::cloud_sync::register_sandbox_host();
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2603,6 +2667,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut smoke = false;
     let mut data_root: Option<PathBuf> = None;
     let mut chat_state = None;
+    let mut log_level: Option<tod_store::LogLevel> = None;
     // Read the data root only: no daemon is started or contacted, every write is refused.
     let mut read_only = std::env::var("TOD_READ_ONLY").is_ok_and(|value| !value.is_empty() && value != "0");
     // Links waiting to be shown: from the operating system's open-URL event
@@ -2628,6 +2693,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         } else if arg == "--read-only" {
             read_only = true;
+        } else if arg == "--log-level" {
+            // This run's detail, over the setting (`tod.yml`, `log_level`).
+            let level = args.next().ok_or("--log-level needs error, info, debug or trace")?;
+            log_level = Some(level.to_string_lossy().parse()?);
         } else if arg == "--data-root" {
             data_root = Some(args.next().ok_or("--data-root needs a directory")?.into());
         } else if arg == "--state" {
@@ -2664,6 +2733,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let backend = data_root.as_deref().map(|root| live::Backend::open(root, read_only)).transpose()?;
+    // `log/tod.log` in the data root, as every process of tod reads it. A read-only run
+    // and the smoke test write nothing there.
+    if let Some(root) = data_root.as_deref().filter(|_| !read_only && !smoke) {
+        tod_core::logging::init_app(&tod_store::TodPaths::at(root), log_level).map_err(|error| format!("Could not start the log. {error:#}"))?;
+        tod_core::logging::log_panics();
+        tracing::info!("tod started");
+    }
     // The palette's use counts live in the data root's tod.db; a window with no
     // data root keeps them in its `--state` file as before.
     let frequency = match &backend {
@@ -2742,13 +2818,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map_or_else(|| path.with_extension("views.json"), |root| root.join("zgx-views.json"));
     let chat_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let chat_handle = chat_runtime.handle().clone();
+    let logs_of = data_root.as_deref().or_else(|| scratch.as_ref().map(|scratch| scratch.path())).ok_or("No data root to read the log of.")?;
+    let feed = log::feed::Feed::start(logs_of, launched, chat_handle.clone());
     let chat_error = Rc::new(RefCell::new(None));
     let capture_chat_error = chat_error.clone();
     let smoke_result = Rc::new(std::cell::Cell::new(false));
     let result = smoke_result.clone();
     let event_links = links.clone();
     let window_links = links.clone();
-    chat::with_fonts(Application::new())?
+    let quitting = backend.clone();
+    let ran = chat::with_fonts(Application::new())?
         .application_id(link::APP_ID)?
         .on_application_event(move |event, _| {
             if let ApplicationEvent::OpenUrls(urls) = event {
@@ -2776,6 +2855,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 observed: smoke.then(Default::default),
                 #[cfg(feature = "live")]
                 backend: backend.clone(),
+                feed: feed.clone(),
             });
             let (app, view) = match build_window(cx, &env, collection_data.as_ref(), None) {
                 Ok(built) => built,
@@ -2835,6 +2915,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if passed && demo {
                         passed = chat_focus_smoke_test(&ui, &app, &view).await;
                     }
+                    if passed && demo {
+                        let shell = app.shell.borrow().clone().expect("shell attached");
+                        passed = log::smoke_test(&env.feed, &ui, &shell, &view).await;
+                    }
                     if passed {
                         passed = second_window_smoke_test(&env, &ui, &app, &view).await;
                     }
@@ -2852,7 +2936,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     window.close();
                 });
             }
-        })?;
+        });
+    if let Some(backend) = &quitting {
+        backend.quit_designer();
+    }
+    ran?;
     if let Some(error) = chat_error.take() {
         return Err(format!("Could not load the chat panel. {error}").into());
     }
@@ -4073,6 +4161,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.collections.as_ref().unwrap().smoke_product(ui, view, 1, &smoke_support::id(smoke_support::CHILD_C), &smoke_support::id(smoke_support::SPEC_1));
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::GRANDCHILD));
     ui.prepare_frame();
+    app.collections.as_ref().unwrap().smoke_design(ui, view, 1, &smoke_support::id(smoke_support::GRANDCHILD));
     app.collections.as_ref().unwrap().smoke_improvement(ui, view, 0, 1);
     {
         // Resolve blockers in the second inspector's slot, then back.
@@ -4254,6 +4343,45 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             click(ui, "notices-read-all");
             assert_eq!(panels.notice_unread(), 0, "Mark all read clears the count");
             shell.close_menu();
+            // The runner's actions, from the notice's inspector: the menu, a
+            // location, and a confirmation that Enter alone does not accept.
+            app.open(None, false);
+            let palette = app.current().expect("the palette opens");
+            assert!(
+                palette.rows().iter().any(|row| row.title.starts_with("Migrate to ")),
+                "the palette offers the current task's runner commands: {:?}",
+                palette.rows().iter().map(|row| row.title.clone()).collect::<Vec<_>>()
+            );
+            app.open.set(false);
+            let acts = || smoke_support::RUNNER_ACTS.with(|acts| acts.borrow().clone());
+            let mods = zgx::input::Modifiers::default();
+            let slot = shell.layout().float().map(|float| float.slot).expect("the inspector still floats");
+            ui.prepare_frame();
+            click(ui, &format!("s{slot}-runner-default"));
+            assert_eq!(acts().len(), 1, "the split button resumes at once");
+            click(ui, &format!("s{slot}-runner-more"));
+            assert!(view.find("runner-popup").is_some() && view.find("runner-check-now").is_some(), "the arrow opens the menu");
+            click(ui, "runner-migrate");
+            click(ui, "runner-location-0");
+            assert!(view.find("runner-refused").is_some(), "where it already is, is refused with why");
+            assert!(shell.key(&Key::Escape, mods));
+            ui.prepare_frame();
+            assert!(view.find("runner-popup").is_none(), "Escape closes it");
+            click(ui, &format!("s{slot}-runner-more"));
+            click(ui, "runner-migrate");
+            click(ui, "runner-location-1");
+            assert!(view.find("runner-impact-0").is_some(), "a migration shows its impact first");
+            assert!(shell.key(&Key::Enter, mods));
+            ui.prepare_frame();
+            assert!(view.find("runner-popup").is_none() && acts().len() == 1, "Enter is on Cancel");
+            click(ui, &format!("s{slot}-runner-more"));
+            click(ui, "runner-migrate");
+            click(ui, "runner-location-1");
+            click(ui, "runner-apply");
+            assert!(acts()[1].contains("there"), "{:?}", acts());
+            click(ui, &format!("s{slot}-runner-defer"));
+            click(ui, "runner-defer-0");
+            assert!(acts()[2].starts_with("Defer("), "{:?}", acts());
             shell.close_float();
             ui.prepare_frame();
         }

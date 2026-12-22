@@ -1,6 +1,8 @@
 mod blockers;
+pub(crate) mod designer;
 pub(crate) mod improve;
 pub(crate) mod notices;
+pub(crate) mod runner;
 pub(crate) mod shepherd;
 mod completion;
 pub(crate) mod draft;
@@ -187,12 +189,19 @@ struct SavedCollection {
     follow_chat: RefCell<Option<Rc<dyn Fn(improve::ChatLink)>>>,
     /// The notices the status bar lists and the inspector's mute row (`notices`).
     notices: RefCell<Option<notices::Shared>>,
+    /// A task's runner actions: the inspector's section, a row's menu and the
+    /// palette's commands (`runner`).
+    runner: RefCell<Option<runner::Shared>>,
+    /// The visual designer, under a task's own obligations (`designer`).
+    designer: RefCell<Option<designer::Shared>>,
     /// The Shepherd's problems, for the inspector of a lesson that is one.
     problem: RefCell<Option<shepherd::Shared>>,
     /// A task's Setup section (`crate::task_setup`), once a data root is behind it.
     setup: RefCell<Option<SetupSection>>,
     /// Focus is in Setup, where a key is typed text and no shortcut.
     in_setup: std::cell::Cell<bool>,
+    /// The same, in the visual designer's message box.
+    in_design: std::cell::Cell<bool>,
     /// Where a link inside an inspector opens (the shell's: the floating inspector
     /// and a pinned one need it); false when it left the link to `select`.
     open_link: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, &str) -> bool>>>,
@@ -1582,9 +1591,20 @@ impl Collection {
                 }
             }
             Key::Enter => self.activate(row),
+            Key::Character(value) if value.eq_ignore_ascii_case("r") && row.item.is_some() => self.row_menu(row, None),
             _ => return false,
         }
         true
+    }
+
+    /// The menu of `row`'s item, at the pointer or (from the keyboard) in the
+    /// middle of the window. The row becomes the current one, so the menu's
+    /// target shows.
+    fn row_menu(&self, row: &Row, at: Option<(f32, f32)>) {
+        let Some(item) = &row.item else { return };
+        let Some(runner) = self.saved.runner.borrow().clone() else { return };
+        self.activate(row);
+        runner.open_row(&item.id, at);
     }
 }
 
@@ -2738,6 +2758,7 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
                 open.focus(|focus| focus.list.as_ref());
             })
     });
+    let (menu, menu_row) = (collection.clone(), item.clone());
     let action = collection.clone();
     let activate = item.clone();
     // Hover is painted under the row, so it never replaces the cursor's or a
@@ -2822,6 +2843,14 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
         .w_full()
         .h(ROW_HEIGHT)
         .hover(|style| style.bg(zgx::theme::tok::HOVER))
+        .on_event(move |event| {
+            if event.phase != EventPhase::Capture
+                && let InputEvent::PointerDown { x, y, button: PointerButton::Secondary } = event.event
+            {
+                menu.row_menu(&menu_row, Some((x, y)));
+                event.prevent_default();
+            }
+        })
         .child(line)
 }
 
@@ -3665,6 +3694,11 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     // no tags, links, obligations or history of its own to edit.
     let activity = model::ACTIVITY_KINDS.contains(&item.kind);
     body = body.child(inspect_more::fields(slot, saved, item.clone()));
+    if runner::is_task(&item)
+        && let (Some(runner), Ok(node)) = (saved.runner.borrow().clone(), item.id.parse())
+    {
+        body = body.child(runner.section(slot, node));
+    }
     if !activity {
         body = body
             .child(inspect_more::tags_section(slot, saved, item.clone()))
@@ -3701,6 +3735,7 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
             .child(inspect_more::activity_section(slot, saved, item.clone()));
         // What is set on the task: capabilities, files, branch, state.
         saved.in_setup.set(false);
+        saved.in_design.set(false);
         if let (Ok(node), Some(setup)) = (item.id.parse::<uuid::Uuid>(), saved.setup.borrow().clone()) {
             let within = saved.clone();
             body = body.child(setup(Rc::new(move |name| slot.id(name)), node, saved.extras.refreshed.clone()).on_event(move |event| {
@@ -3885,9 +3920,12 @@ impl Panels {
             improve: Default::default(),
             follow_chat: Default::default(),
             notices: Default::default(),
+            runner: Default::default(),
+            designer: Default::default(),
             problem: Default::default(),
             setup: Default::default(),
             in_setup: Default::default(),
+            in_design: Default::default(),
             open_link: Default::default(),
             editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
@@ -4055,11 +4093,33 @@ impl Panels {
         *self.saved.reveal_links.borrow_mut() = Some(item.to_string());
     }
 
+    /// How the visual designer reaches its agent and its window.
+    pub fn set_designer(&self, ops: designer::Ops) {
+        *self.saved.designer.borrow_mut() = Some(designer::Shared::new(&self.saved, ops));
+    }
+
     /// How the status bar's notices and the inspector's mute reach the data root.
     pub fn set_notices(&self, ops: notices::Ops) {
         let shared = notices::Shared::new(self.saved.clone());
         shared.set_ops(ops);
         *self.saved.notices.borrow_mut() = Some(shared);
+    }
+
+    /// How a task's runner actions reach the data root and the window.
+    pub fn set_runner(&self, ops: runner::Ops, host: runner::Host) {
+        let navigate = self.navigate.clone();
+        let go: Rc<dyn Fn(String)> = Rc::new(move |item| {
+            let open = navigate.borrow().clone();
+            if let Some(open) = open {
+                open(item);
+            }
+        });
+        *self.saved.runner.borrow_mut() = Some(runner::Shared::new(self.saved.clone(), ops, host, go));
+    }
+
+    /// The runner actions' popup, once the window is wired.
+    pub fn runner(&self) -> Option<runner::Shared> {
+        self.saved.runner.borrow().clone()
     }
 
     /// The notices not yet read, for the status bar (reactive).
@@ -4791,6 +4851,7 @@ impl Panels {
                 // While a correction or a stuck request's answer is typed, its keys are text.
                 if key_saved.correcting.with(Option::is_none)
                     && !key_saved.in_setup.get()
+                    && !key_saved.in_design.get()
                     && let Some(item) = key_shown().and_then(|id| inspect_more::shown_item(&key_saved, &id))
                     && !stuck::typing(&key_saved, slot, &item.id)
                     && key_saved.extras.work_key(slot, &item, event)
@@ -4817,7 +4878,7 @@ impl Panels {
                 }
                 let Some(item) = key_shown() else { return };
                 let found = key_saved.items.with(|items| items.iter().find(|held| held.id.as_ref() == item).cloned());
-                if key_saved.extras.forms_open(&item) || key_saved.in_setup.get() || stuck::typing(&key_saved, slot, &item) {
+                if key_saved.extras.forms_open(&item) || key_saved.in_setup.get() || key_saved.in_design.get() || stuck::typing(&key_saved, slot, &item) {
                     return;
                 }
                 if let Some(found) = found {

@@ -24,6 +24,7 @@ use zgx::{
 };
 use zgx::theme::tok;
 
+use super::designer::Shared;
 use super::inspect_more::{Cache, Extras, chip, field_input, label, link_button};
 use super::{Item, Job, SavedCollection, Slot, control};
 use crate::list::{InView, rows};
@@ -140,6 +141,14 @@ impl Panel {
 
     fn cursor_on(&self, item: &str) -> Option<At> {
         self.cursor.with(|held| held.as_ref().filter(|(of, _)| of == item).map(|(_, at)| *at))
+    }
+
+    pub(super) fn smoke_loaded(&self, item: &str, generation: u64, work: Work) {
+        let first = work.obligations.first().map(|line| line.obligation.id);
+        self.loaded.loaded(item, generation, Some(work));
+        if let Some(first) = first {
+            self.put_cursor(item, At::Obligation(first));
+        }
     }
 
     fn put_cursor(&self, item: &str, at: At) {
@@ -594,9 +603,13 @@ fn finding_lines(work: &Work) -> Vec<(RowKey, Line)> {
 pub(super) fn sections(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     let id = item.id.to_string();
     let extras = saved.extras.clone();
+    let designer = item.id.parse::<Uuid>().ok().zip(saved.designer.borrow().clone());
+    if let Some((node, designer)) = &designer {
+        designer.load(*node);
+    }
     let list = |name: &'static str, lines: fn(&Work, &Option<Form>) -> Vec<(RowKey, Line)>| {
         let (reads, of) = (extras.clone(), id.clone());
-        let (extras, id) = (extras.clone(), id.clone());
+        let (extras, id, designer) = (extras.clone(), id.clone(), designer.clone());
         rows(
             &saved.runtime,
             move || {
@@ -604,7 +617,7 @@ pub(super) fn sections(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> V
                 let form = reads.work.form.with(|open| open.as_ref().filter(|(item, _)| *item == of).map(|(_, form)| form.clone()));
                 reads.work(&of).map(|work| lines(&work, &form)).unwrap_or_default()
             },
-            move |key, line| line_view(slot, &extras, &id, &key, line),
+            move |key, line| line_view(slot, &extras, &id, &key, line, designer.as_ref()),
         )
         .id(slot.id(name))
         .flex_col()
@@ -654,7 +667,7 @@ fn error_line(slot: Slot, extras: &Rc<Extras>, item: &str, place: Place) -> View
     )
 }
 
-fn line_view(slot: Slot, extras: &Rc<Extras>, item: &str, key: &RowKey, line: Line) -> View {
+fn line_view(slot: Slot, extras: &Rc<Extras>, item: &str, key: &RowKey, line: Line, designer: Option<&(Uuid, Shared)>) -> View {
     match line {
         Line::Head { title, add } => {
             let mut head = row().w_full().items_center().child(label(&title)).child(div().grow());
@@ -685,7 +698,7 @@ fn line_view(slot: Slot, extras: &Rc<Extras>, item: &str, key: &RowKey, line: Li
                     .text_color(if missing { tok::DANGER } else { tok::TEXT_TERTIARY }),
             ),
         Line::Form(form) => form_view(slot, extras, item, form),
-        Line::Obligation(line) => obligation_view(slot, extras, item, &line, matches!(key, RowKey::Chosen(_))),
+        Line::Obligation(line) => obligation_view(slot, extras, item, &line, matches!(key, RowKey::Chosen(_)), designer),
         Line::Step { line, links } => step_view(slot, extras, item, &line, links),
         Line::Finding(finding) => finding_view(slot, extras, item, &finding),
     }
@@ -755,7 +768,7 @@ fn action(slot: Slot, extras: &Rc<Extras>, item: &str, at: At, words: &str, keys
         .tooltip(zgx::compose::Tooltip::from(format!("{words}  {keys}")))
 }
 
-fn obligation_view(slot: Slot, extras: &Rc<Extras>, item: &str, line: &ObligationLine, chosen: bool) -> View {
+fn obligation_view(slot: Slot, extras: &Rc<Extras>, item: &str, line: &ObligationLine, chosen: bool, designer: Option<&(Uuid, Shared)>) -> View {
     let obligation = &line.obligation;
     let id = obligation.id;
     let mut chips = row().flex_wrap().gap(4.).items_center();
@@ -771,6 +784,11 @@ fn obligation_view(slot: Slot, extras: &Rc<Extras>, item: &str, line: &Obligatio
     content = content.children(line.blocked_on.clone().map(|on| aside(format!("Waiting on you: {on}")).text_color(tok::DANGER)));
     if chosen {
         return content.id(slot.id(&format!("chosen-row-{}", short_id(id)))).px(6.).py(4.);
+    }
+    if let Some((node, designer)) = designer {
+        let (cursor, of) = (extras.work.cursor.clone(), item.to_string());
+        let here = move || cursor.with(|held| held.as_ref().is_some_and(|(on, at)| *on == of && *at == At::Obligation(id)));
+        content = content.child(designer.row(slot, *node, id, here));
     }
     let (acts, of, evidence) = (extras.clone(), item.to_string(), line.evidence.clone());
     let (approve, code_only) = (line.can_approve(), obligation.code_only.clone());

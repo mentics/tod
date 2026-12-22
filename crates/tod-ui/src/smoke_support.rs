@@ -545,6 +545,101 @@ pub fn shepherd() -> ShepherdOps {
     }
 }
 
+thread_local! {
+    /// The runner actions the smoke test asked for.
+    pub static RUNNER_ACTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runner ops with no data root: one stopped task's board, and a log of what
+/// was asked.
+pub fn runner() -> crate::collection::runner::Ops {
+    use tod_core::runner_actions::{Board, Confirm, Deferring, Offer, Target, confirms};
+    use tod_core::runner_operator::Verb;
+    let offer = |verb: Verb| Offer { verb, label: verb.action().label(), confirms: confirms(verb) };
+    let board = Board {
+        run: "stopped".into(),
+        active: false,
+        runs_on: "this machine".into(),
+        default: Some(offer(Verb::Resume)),
+        entries: [Verb::CheckNow, Verb::Migrate, Verb::ResetEnvironment].map(offer).to_vec(),
+        locations: vec![
+            Target { id: "here".into(), name: "Worktrees".into(), about: "a worktree on this machine".into(), current: true },
+            Target { id: "there".into(), name: "Sandboxes".into(), about: "a cloud sandbox".into(), current: false },
+        ],
+        deferring: Deferring::Offered,
+    };
+    crate::collection::runner::Ops {
+        load: Rc::new(move |_| {
+            let board = board.clone();
+            Box::pin(async move { Ok(board) })
+        }),
+        confirm: Rc::new(|_, verb, location| {
+            Box::pin(async move {
+                match location.as_deref() {
+                    Some("here") => Err("This task is already in Worktrees.".into()),
+                    _ => Ok(Confirm {
+                        question: format!("{}?", verb.action().label()),
+                        impact: vec!["Its files are removed.".into()],
+                        apply: "Migrate",
+                        stop: false,
+                        affected: Vec::new(),
+                    }),
+                }
+            })
+        }),
+        act: Rc::new(|_, act, _| {
+            RUNNER_ACTS.with(|acts| acts.borrow_mut().push(format!("{act:?}")));
+            Box::pin(async { Ok("Done.".into()) })
+        }),
+        remove: Rc::new(|_, then| then()),
+    }
+}
+
+/// The grandchild's own obligation, for the designer's check.
+const SMOKE_DESIGNABLE: &str = "The settings screen shows every option.";
+const SMOKE_OBLIGATION: Uuid = Uuid::from_u128(0xde51);
+
+/// A designer with no data root, agent or browser: one design in memory, whose
+/// agent answers each message with a draft at once.
+pub fn designer() -> crate::collection::designer::Ops {
+    use crate::collection::designer::{Command, Ops, Snapshot, dock_of};
+    use tod_core::visual_design::session::{DesignState, Designable};
+    let (shown, follow) = tokio::sync::watch::channel(Snapshot::default());
+    let accepted: Rc<RefCell<Option<String>>> = Default::default();
+    let saved = accepted.clone();
+    let grandchild = id(GRANDCHILD).parse::<Uuid>().ok();
+    Ops {
+        follow,
+        send: Rc::new(move |command| {
+            shown.send_modify(|shown| match command {
+                Command::Begin { obligation, title, .. } => {
+                    *shown = Snapshot { active: Some(obligation), title, ..Default::default() };
+                    shown.state.accepted = accepted.borrow().clone();
+                }
+                Command::Say(_) => shown.state = DesignState { draft: true, differs: true, accepted: accepted.borrow().clone(), ..Default::default() },
+                Command::Accept => {
+                    *accepted.borrow_mut() = Some("mockup.html".into());
+                    shown.state.accepted = accepted.borrow().clone();
+                    shown.state.differs = false;
+                }
+                Command::Window(_) => shown.window_open = true,
+                Command::End => *shown = Snapshot::default(),
+                Command::Retry | Command::Stop | Command::Permit(_) => {}
+            });
+        }),
+        list: Rc::new(move |node| {
+            let own = (Some(node) == grandchild).then(|| Designable {
+                id: SMOKE_OBLIGATION,
+                label: "requirement-1".into(),
+                text: SMOKE_DESIGNABLE.into(),
+                accepted: saved.borrow().clone(),
+            });
+            Box::pin(std::future::ready(Ok(own.into_iter().collect())))
+        }),
+        dock: Rc::new(|| dock_of(&zgx_desktop::WindowBounds::new(1160, 750), &[], None)),
+    }
+}
+
 /// Notices ops with no data root: a board in memory, with the store's rules
 /// (a notice read once stays read; an unknown key is refused).
 pub fn notices() -> crate::collection::notices::Ops {
@@ -734,8 +829,32 @@ pub fn inspector() -> Rc<dyn InspectorStore> {
     }
     // The seeded items have no obligations, plan or findings of their own.
     impl crate::collection::WorkStore for Memory {
-        fn work(&self, _item: &str) -> Job<tod_core::collection::work::Work> {
-            Box::pin(async { Ok(Default::default()) })
+        fn work(&self, item: &str) -> Job<tod_core::collection::work::Work> {
+            use tod_core::collection::work::{ObligationLine, Work};
+            use tod_store::outline::repos::obligations::AUTHORITY_AGENT;
+            use tod_store::outline::{ACTS_IN_ACTIVE, KIND_REQUIREMENT, NodeObligation};
+            let own = item.parse().ok().filter(|_| item == &*id(GRANDCHILD)).map(|node_id| ObligationLine {
+                obligation: NodeObligation {
+                    id: SMOKE_OBLIGATION,
+                    node_id,
+                    kind: KIND_REQUIREMENT.into(),
+                    ordinal: 1,
+                    section: None,
+                    body: SMOKE_DESIGNABLE.into(),
+                    phase: "requirements".into(),
+                    acts_in: ACTS_IN_ACTIVE.into(),
+                    visual_design_path: None,
+                    code_only: None,
+                    authority: AUTHORITY_AGENT.into(),
+                },
+                status: "not verified".into(),
+                method: None,
+                evidence: None,
+                unaccepted: false,
+                blocked_on: None,
+                product: None,
+            });
+            Box::pin(std::future::ready(Ok(Work { obligations: own.into_iter().collect(), ..Default::default() })))
         }
 
         fn edit(&self, _command: tod_store::interview::InterviewCommand) -> Job<()> {

@@ -932,8 +932,8 @@ pub fn smoke_check() {
     assert_eq!(notifications::Prefs::default().delivery("decision"), tod_store::machine_settings::Delivery::Desktop);
     let mut keys = CommandKeys::default();
     let key = Shortcut { key: 'j', primary: true, alt: true, shift: false };
-    keys.assign("pause", key, Shortcut::follow()).expect("a free combination");
-    assert!(keys.assign("resume", key, Shortcut::follow()).unwrap_err().contains("Pause runner"));
+    keys.assign("defer", key, Shortcut::follow()).expect("a free combination");
+    assert!(keys.assign("resume", key, Shortcut::follow()).unwrap_err().contains("Defer task"));
 }
 
 /// The settings document: the one list of pages and sections.

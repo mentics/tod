@@ -287,6 +287,15 @@ impl Extras {
         self.bump();
     }
 
+    /// Load an item's obligations, plan and findings now, with the cursor on
+    /// its first obligation.
+    pub fn smoke_load_work(&self, item: &str) {
+        let store = self.store.clone().expect("a store");
+        let work = Self::now(store.work(item)).expect("the work loads");
+        self.work.smoke_loaded(item, self.generation.get(), work);
+        self.bump();
+    }
+
     /// Run a choice now; the loaded scopes are dropped, as a refresh does.
     pub fn smoke_implement(&self, op: Op) {
         let store = self.store.clone().expect("a store");

@@ -46,6 +46,9 @@ pub enum Menu {
     /// The views whose collections list an item (`State::navigate`), to go to
     /// one and select it there.
     NavigateTo,
+    /// A task's runner actions (`RunnerHook`): the collection side draws it
+    /// and takes its keys.
+    Runner,
     /// An undo or redo met a change made since: Keep theirs, Take mine, or
     /// both (REQ-UNDO-01, "ask per conflict").
     UndoConflict,
@@ -214,6 +217,15 @@ pub enum CountTarget {
     Chips(Vec<tod_core::collection::model::Chip>),
 }
 
+/// How strongly the status bar draws the way into the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// Nothing new: grey.
+    Quiet,
+    Warning,
+    Danger,
+}
+
 /// What the shell asks the collection panels, for the collection commands and
 /// for the question before an `<unsaved>` collection is closed.
 #[derive(Clone)]
@@ -300,6 +312,14 @@ pub struct NavigateHook {
     pub select: Rc<dyn Fn(SlotId, &str)>,
 }
 
+/// A task's runner actions, drawn over the slots (`area`, in the window) while
+/// `Menu::Runner` is open; `key` gets every key meanwhile.
+#[derive(Clone)]
+pub struct RunnerHook {
+    pub view: Rc<dyn Fn(Option<zgx::scene::Rect>) -> View>,
+    pub key: Rc<dyn Fn(&Key)>,
+}
+
 /// What a slot holds that the shell can show: its panel and the body view.
 pub struct Hosted {
     pub panel: Panel,
@@ -346,12 +366,15 @@ pub struct Shell {
     pub(super) settings_list_node: Rc<std::cell::RefCell<Option<zgx::compose::NodeHandle>>>,
     /// The status bar's counts, each with the panel it opens. Read reactively.
     status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, CountTarget)>>>>>,
+    /// The way into the log: new errors and warnings, or a plain "Log". Read reactively.
+    log: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> (String, Tone)>>>>,
     /// Scrolls the inspector that opens on an item to its links (undo of a link change).
     reveal_links: Rc<std::cell::RefCell<Option<Rc<dyn Fn(&str)>>>>,
     /// The notices the status bar counts and lists.
     notices: Rc<std::cell::RefCell<Option<NoticesHook>>>,
     /// The saved collections a source can be, as (id, name).
     navigate: Rc<std::cell::RefCell<Option<NavigateHook>>>,
+    runner: Rc<std::cell::RefCell<Option<RunnerHook>>>,
     collections: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, String)>>>>>,
     /// The Shepherd's one source, kept with its state rather than the view:
     /// read it, and change it.
@@ -424,9 +447,11 @@ impl Shell {
             data_busy: Default::default(),
             settings_list_node: Default::default(),
             status: Default::default(),
+            log: Default::default(),
             reveal_links: Default::default(),
             notices: Default::default(),
             navigate: Default::default(),
+            runner: Default::default(),
             collections: Default::default(),
             shepherd_source: Default::default(),
             themes: themes.clone(),
@@ -1797,6 +1822,30 @@ impl Shell {
         *self.shepherd_source.borrow_mut() = Some((read, write));
     }
 
+    pub fn set_runner(&self, hook: RunnerHook) {
+        *self.runner.borrow_mut() = Some(hook);
+    }
+
+    /// Show the runner actions, in place of any other menu. A question about
+    /// an unsaved collection or an undo is answered first.
+    pub fn show_runner(&self) {
+        self.state.update(|state| {
+            if !matches!(state.menu, Some(Menu::Unsaved | Menu::UndoConflict)) {
+                state.menu = Some(Menu::Runner);
+            }
+        });
+    }
+
+    pub fn hide_runner(&self) {
+        if self.runner_shown() {
+            self.close_menu();
+        }
+    }
+
+    pub fn runner_shown(&self) -> bool {
+        self.state.with_untracked(|state| state.menu == Some(Menu::Runner))
+    }
+
     pub fn set_navigate(&self, hook: NavigateHook) {
         *self.navigate.borrow_mut() = Some(hook);
     }
@@ -2115,6 +2164,10 @@ impl Shell {
         *self.status.borrow_mut() = Some(counts);
     }
 
+    pub fn set_log(&self, log: Rc<dyn Fn() -> (String, Tone)>) {
+        *self.log.borrow_mut() = Some(log);
+    }
+
     pub fn delete_view(&self) {
         let slots: Vec<SlotId> = self.layout().slots().collect();
         self.guarded(slots, Rc::new(|s: &Shell| s.delete_view_now()));
@@ -2215,6 +2268,13 @@ impl Shell {
             }
             // The prompt owns the keyboard: nothing else (⌘Z again) reaches the window.
             return true;
+        }
+        if self.runner_shown() && !primary && !modifiers.alt {
+            let hook = self.runner.borrow().clone();
+            if let Some(hook) = hook {
+                (hook.key)(key);
+                return true;
+            }
         }
         if self.state.with_untracked(|state| state.menu == Some(Menu::Unsaved)) {
             match key {
@@ -2397,7 +2457,8 @@ impl Shell {
         let notices = self.notices.borrow().clone();
         let unread = notices.as_ref().map(|hook| hook.unread.clone());
         let state = self.state.clone();
-        switch(
+        let log = self.log_link();
+        let counts = switch(
             move || {
                 let counts = counts();
                 // A count whose panel a slot shows is drawn bold, and clicking it goes there.
@@ -2409,7 +2470,7 @@ impl Shell {
             },
             move |(counts, docked, unread), _| {
             // Counts are plain links (`visual-language.md`): no fill, underlined on hover.
-            let mut bar = row().id("status-bar").w_full().h(24.).px(10.).gap(14.).items_center();
+            let mut bar = row().id("status-bar").grow().h(24.).pl(10.).gap(14.).items_center();
             for (index, (label, target)) in counts.into_iter().enumerate() {
                 let open = shell.clone();
                 let weight = if docked.get(index).copied().unwrap_or(false) { 600 } else { 400 };
@@ -2427,6 +2488,7 @@ impl Shell {
                         .on_click(move || open.open_count(&target)),
                 );
             }
+            bar = bar.child(div().grow());
             if let Some(unread) = unread {
                 let open = shell.clone();
                 let label = match unread {
@@ -2434,7 +2496,7 @@ impl Shell {
                     1 => "1 unread notification".to_string(),
                     n => format!("{n} unread notifications"),
                 };
-                bar = bar.child(div().grow()).child(
+                bar = bar.child(
                     button()
                         .id("status-notices")
                         .accessible_label(label.clone())
@@ -2452,6 +2514,40 @@ impl Shell {
                 );
             }
             bar
+            },
+        );
+        row().w_full().h(24.).pr(10.).gap(14.).items_center().child(counts).child(log)
+    }
+
+    /// The way into the log, at the right end: what is new there (REQ-LOG-01).
+    fn log_link(&self) -> View {
+        let Some(log) = self.log.borrow().clone() else { return div() };
+        let (shell, state) = (self.clone(), self.state.clone());
+        switch(
+            move || (log(), state.with(|s| slot_of(s.views.layout(), &Panel::Log).is_some())),
+            move |((label, tone), docked), _| {
+                let open = shell.clone();
+                button()
+                    .id("status-log")
+                    .accessible_label(match tone {
+                        Tone::Quiet => label.clone(),
+                        _ => format!("New in the log: {label}"),
+                    })
+                    .focusable(false)
+                    .h(20.)
+                    .px(0.)
+                    .bg(rgba(0))
+                    .hover(|style| style.bg(rgba(0)).text_underline(true))
+                    .reactive_style(move || {
+                        let t = theme::theme();
+                        Styles::new().text_color(rgba(match tone {
+                            Tone::Quiet => t.text_tertiary,
+                            Tone::Warning => t.warning,
+                            Tone::Danger => t.danger,
+                        }))
+                    })
+                    .child(text(label).text_size(theme::TEXT_SM).font_weight(if docked { 600 } else { 400 }))
+                    .on_click(move || open.open_count(&CountTarget::Panel(Panel::Log)))
             },
         )
     }
@@ -3230,6 +3326,11 @@ impl Shell {
                             }
                         }));
                 }
+                Menu::Runner => {
+                    let hook = shell.runner.borrow().clone()?;
+                    let area = shell.area.borrow().as_ref().map(|area| area.with_untracked(|area| *area));
+                    return Some((hook.view)(area));
+                }
                 Menu::Unsaved => return Some(shell.unsaved_dialog()),
                 Menu::UndoConflict => return Some(shell.conflict_dialog()),
                 Menu::Notices => {
@@ -3697,7 +3798,7 @@ fn keycaps(keys: &str) -> View {
 }
 
 /// A menu entry; a shortcut after two spaces ("Set Panel…  ⌘P") sits at the right.
-fn menu_item(label: impl Into<String>) -> View {
+pub(crate) fn menu_item(label: impl Into<String>) -> View {
     let label = label.into();
     let (name, keys) = match label.rsplit_once("  ") {
         Some((name, keys)) if !keys.is_empty() && !keys.chars().next().is_some_and(char::is_alphanumeric) || keys.starts_with('F') && keys.len() <= 3 => {

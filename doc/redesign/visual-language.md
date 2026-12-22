@@ -69,7 +69,7 @@ The collection's chip count and item count belong to the whole collection, so th
   - A suggested change has a dashed outline and **Accept** / **Dismiss**.
   - A change that widens scope, such as a tag that brings an obligation, is always suggested, never recorded directly.
 - **Arrangement chips.** Criteria chips are solid. Show, Sort, Group, and Nest chips are dashed, appear at most once each, and come after the criteria in that order.
-- **Show the target.** Every contextual command and conversation names its target ("Pause runner · Fix sync retries", "About Exercise the query bar").
+- **Show the target.** Every contextual command and conversation names its target ("Stop runner now · Fix sync retries", "About Exercise the query bar").
 - **Counts are links.** A count in the status bar opens the panel or collection behind it as a peek ([status bar](status-bar.md)).
 - **Peek, then dock.** Anything opened from a link-like control (a status-bar count, F1, an item no inspector shows) opens as a **peek**: the panel itself, with its own keys and selection, floating over the slots and anchored to what opened it. A peek is never saved into the view and is not an undo step. One is open at a time, and opening another replaces it.
   - **The trigger toggles it.** Clicking the same count again, Esc, or focusing a slot outside it closes the peek, and focus goes back to where it was. Acting on an item in it (Enter, a link) opens the item by the usual rules, which takes focus away and closes the peek.

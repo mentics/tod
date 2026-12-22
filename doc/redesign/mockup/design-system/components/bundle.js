@@ -449,7 +449,7 @@
     });
   }
   /* slot title bar: the panel kind as an icon (named on hover), then the title of what it shows */
-  var KIND = { shepherd: ['shepherd', 'Shepherd'], blockers: ['unblock', 'Resolve blockers'], collection: ['coll', 'Collection'], inspector: ['inspect', 'Inspector'], conversation: ['chat', 'Conversation'], keys: ['keyboard', 'Keys'], activity: ['history', 'Activity'], empty: ['split', 'Empty slot'], settings: ['gear', 'Settings'], lifecycle: ['flow', 'Lifecycle'] };
+  var KIND = { shepherd: ['shepherd', 'Shepherd'], blockers: ['unblock', 'Resolve blockers'], collection: ['coll', 'Collection'], inspector: ['inspect', 'Inspector'], conversation: ['chat', 'Conversation'], keys: ['keyboard', 'Keys'], activity: ['history', 'Activity'], log: ['list', 'Log'], empty: ['split', 'Empty slot'], settings: ['gear', 'Settings'], lifecycle: ['flow', 'Lifecycle'] };
   function slotKind(k) { var x = KIND[k]; return '<span class="zw-kind" role="img" aria-label="' + x[1] + '" title="' + x[1] + '">' + icon(x[0]) + '</span>'; }
   function slotTitle(k, t) { return slotKind(k) + '<span class="t" title="' + esc(t) + '">' + esc(t) + '</span>'; }
   /* GraphView: the one component for every graph. It owns layout, edge routing, pan, zoom, minimap.
@@ -863,10 +863,11 @@
     function reset() {
       S = { setSel: 0,
         items: seed(), surface: opts.surface === 'settings' || opts.surface === 'lifecycle' ? 'settings' : 'view', page: opts.surface === 'lifecycle' ? 'flow' : 'appearance', sf: 0, focus: 's1', configName: 'Design work', chips: clone(CONFIGS['Design work']), configs: clone(CONFIGS),
-        views: starterViews(), viewName: 'Workbench', tree: starterViews()['Workbench'], hist: [], pos: 0, base: null, histId: null, float: null, pst: {}, bound: { collection: 's1', conversation: 's3' }, active: { collection: 's1', inspector: 's2', conversation: 's3' }, pickI: 0,
+        views: starterViews(), viewName: 'Workbench', tree: starterViews()['Workbench'], hist: [], pos: 0, base: null, histId: null, log: { level: 'All', source: 'All', q: '', cur: null, seen: false }, float: null, pst: {}, bound: { collection: 's1', conversation: 's3' }, active: { collection: 's1', inspector: 's2', conversation: 's3' }, pickI: 0,
         cursor: 'WORK-QUERY-PROTOTYPE', marks: {}, anchor: null, collapsed: {}, stripOpen: false, chipSel: 0, chipEdit: null, sugI: 0,
         inspect: 'WORK-QUERY-PROTOTYPE', chatTarget: 'WORK-QUERY-PROTOTYPE', sel: {}, nav: {}, sessionsOpen: false, model: 0, draft: {},
         unseen: { 'WORK-WEBHOOK': true },
+        runs: {},
         chats: {
           'WORK-CHIPS': [{ who: 'user', text: 'Split the chip parser from the renderer.' }, { who: 'working' }],
           'WORK-WEBHOOK': [{ who: 'user', text: 'Why did verification fail?' }, { who: 'agent', text: 'Obligation 3 failed twice: retries are logged before the backoff, so the trace shows a retry that never ran. I left the decision on the task.' }],
@@ -935,6 +936,7 @@
       S.float = { id: 'float', panel: config ? { kind: kind, config: config } : { kind: kind }, from: from, trigger: trigger, at: 'status' }; setFocus('float');
       if (kind === 'collection') { S.configName = config; S.chips = clone(S.configs[config]); S.chipEdit = null; S.marks = {}; var r = visibleRows().filter(function (x) { return x.kind === 'item'; })[0]; if (r) S.cursor = r.id; }
       if (kind === 'blockers') blkGo(blkCur(slotOf('float')));
+      if (kind === 'log') { S.log.level = S.log.seen ? 'All' : 'Warnings'; S.log.seen = true; }
     }
     function dockedTrigger(kind, config) { return leaves(S.tree).some(function (x) { return x.panel && x.panel.kind === kind && (!config || x.panel.config === config); }); }
     /* dock a peek: the same panel, its state kept, into the next empty slot beside the one it came from, else a new one to its right */
@@ -1426,7 +1428,7 @@
     }
     function pushEdge(dir, px) { var path = dividerAt(S.tree, S.focus, dir); if (path === null) return null; var n = splitAt(path), box = el.querySelector('.zw-split[data-path="' + path + '"]'), len = (n.axis === 'h' ? box.clientWidth : box.clientHeight) - 6; moveDivider(path, n.ratio + (dir === 'left' || dir === 'up' ? -px : px) / len); return path; }
     function panelChoices() {
-      return Object.keys(S.configs).map(function (c) { return { label: c, sub: 'Collection', icon: 'coll', kind: 'collection', config: c }; }).concat([{ label: 'New collection', sub: 'Collection', icon: 'plus', kind: 'collection' }, { label: 'Inspector', sub: 'The selected item', icon: 'inspect', kind: 'inspector' }, { label: 'Conversation', sub: 'An agent', icon: 'chat', kind: 'conversation' }, { label: 'Shepherd', sub: 'Gets stalled tasks moving', icon: 'shepherd', kind: 'shepherd' }, { label: 'Resolve blockers', sub: 'What waits for you', icon: 'unblock', kind: 'blockers' }, { label: 'Activity', sub: 'What you did', icon: 'history', kind: 'activity' }, { label: 'Keys', sub: 'What works now', icon: 'keyboard', kind: 'keys' }]);
+      return Object.keys(S.configs).map(function (c) { return { label: c, sub: 'Collection', icon: 'coll', kind: 'collection', config: c }; }).concat([{ label: 'New collection', sub: 'Collection', icon: 'plus', kind: 'collection' }, { label: 'Inspector', sub: 'The selected item', icon: 'inspect', kind: 'inspector' }, { label: 'Conversation', sub: 'An agent', icon: 'chat', kind: 'conversation' }, { label: 'Shepherd', sub: 'Gets stalled tasks moving', icon: 'shepherd', kind: 'shepherd' }, { label: 'Resolve blockers', sub: 'What waits for you', icon: 'unblock', kind: 'blockers' }, { label: 'Activity', sub: 'What you did', icon: 'history', kind: 'activity' }, { label: 'Log', sub: 'Errors, warnings and more', icon: 'list', kind: 'log' }, { label: 'Keys', sub: 'What works now', icon: 'keyboard', kind: 'keys' }]);
     }
     function slotName(id) { var s = slotOf(id); if (!s || !s.panel) return 'Empty slot'; var k = s.panel.kind; return k === 'collection' ? (s.panel.config || '<unsaved>') : k === 'inspector' && byId(shownIn(s)) ? 'Inspector · ' + titleOf(byId(shownIn(s))) : KIND[k][1]; }
     function layoutCommands() {
@@ -1442,7 +1444,7 @@
     }
     function renderSlot(s) {
       var k = s.panel ? s.panel.kind : 'empty'; bind(s.id);
-      return k === 'collection' ? renderCollection(s) : k === 'inspector' ? renderInspector(s) : k === 'conversation' ? renderChat(s) : k === 'keys' ? renderKeysSlot(s) : k === 'activity' ? renderActivity(s) : k === 'shepherd' ? renderShepherd(s) : k === 'blockers' ? renderBlockers(s) : renderEmptySlot(s);
+      return k === 'collection' ? renderCollection(s) : k === 'inspector' ? renderInspector(s) : k === 'conversation' ? renderChat(s) : k === 'keys' ? renderKeysSlot(s) : k === 'activity' ? renderActivity(s) : k === 'log' ? renderLog(s) : k === 'shepherd' ? renderShepherd(s) : k === 'blockers' ? renderBlockers(s) : renderEmptySlot(s);
     }
     function slotOpen(s, cls) { return '<div class="zw-slot' + (S.surface === 'view' && S.focus === s.id ? ' focused' : '') + (S.menu && S.menu.items && (S.menu.items[S.menu.i] || {}).slot === s.id ? ' aim' : '') + (cls ? ' ' + cls : '') + '" data-act="focus" data-slot="' + s.id + '">'; }
     function ago(t) { var m = Math.floor((Date.now() - t) / 60000); return m < 1 ? 'now' : m < 60 ? m + 'm' : Math.floor(m / 60) + 'h'; }
@@ -1455,6 +1457,29 @@
           (cur && !h.out ? Button({ label: gone ? 'Redo to here' : 'Undo to here', size: 'sm', act: 'histgo', arg: h.id, hint: F ? '↵' : '' }) : '') + '<span class="z-ter z-sm" style="width:28px;text-align:right">' + ago(h.t) + '</span></div>';
       }).join('') || '<div class="z-sec" style="padding:24px;text-align:center">What you do appears here, newest first</div>') + '</div></div>';
     }
+    /* ---------- the log (doc/redesign/status-bar.md, REQ-LOG-01) ---------- */
+    var LOG = [
+      ['15:42:10', 'Error', 'Daemon', 'Could not read the pull request of ENG-412. GitHub answered 502.', 'Could not read the pull request of ENG-412. GitHub answered 502.\nTried 3 times; the next try is in 2 minutes.'],
+      ['15:41:58', 'Info', 'App', 'Saved the view Workbench'],
+      ['15:41:31', 'Warning', 'Tools', '[tod-cli] Ignored the option --colour: obligations list does not read it'],
+      ['15:40:02', 'Info', 'Daemon', 'Resumed the run of ENG-398'],
+      ['15:38:47', 'Error', 'App', 'Could not save the settings. The disk is full.'],
+      ['15:38:45', 'Warning', 'Daemon', 'The review of ENG-377 has waited 40 minutes'],
+      ['15:37:12', 'Info', 'App', 'tod ZGX started'],
+      ['15:37:11', 'Info', 'Daemon', 'Listening for the app']
+    ];
+    function logRows() { var L = S.log, q = L.q.trim().toLowerCase(); return LOG.map(function (r, i) { return { i: i, r: r }; }).filter(function (x) { var r = x.r; return (L.level === 'All' || r[1] === 'Error' || (L.level === 'Warnings' && r[1] === 'Warning')) && (L.source === 'All' || L.source === r[2]) && (!q || (r[4] || r[3]).toLowerCase().indexOf(q) >= 0); }); }
+    function logLabel() { if (S.log.seen) return 'Log'; var n = function (k) { return LOG.filter(function (r) { return r[1] === k; }).length; }; return n('Error') + ' errors, ' + n('Warning') + ' warnings'; }
+    function renderLog(s) {
+      var L = S.log, rows = logRows(), cur = rows.filter(function (x) { return x.i === L.cur; })[0];
+      var seg = function (key, opts) { return '<div class="zs-seg" role="radiogroup" aria-label="' + key + '">' + opts.map(function (o) { return '<button class="zs-opt zw-log-opt' + (L[key] === o ? ' on' : '') + '" role="radio" aria-checked="' + (L[key] === o) + '" data-act="logset" data-arg="' + key + '|' + o + '">' + o + '</button>'; }).join('') + '</div>'; };
+      return slotOpen(s) + '<div class="zw-slot-head">' + slotTitle('log', 'Log') + '<span class="z-ter z-sm">' + rows.length + (rows.length === 1 ? ' entry' : ' entries') + '</span><span class="sp"></span></div>' +
+        '<div class="zw-log-bar">' + seg('level', ['All', 'Warnings', 'Errors']) + seg('source', ['All', 'App', 'Daemon', 'Tools']) + '<input id="zw-log-q" class="z-int" placeholder="Search" aria-label="Search the log" autocomplete="off" spellcheck="false" value="' + esc(L.q) + '"></div>' +
+        '<div class="zw-slot-body" style="gap:0">' + (rows.map(function (x) { var r = x.r; return '<div class="z-row zw-log-row' + (x.i === L.cur ? ' cur' : '') + '" data-act="logrow" data-arg="' + x.i + '"><span class="z-ter z-sm">' + r[0] + '</span><span class="z-sm lv ' + r[1].toLowerCase() + '">' + r[1] + '</span><span class="z-ter z-sm src">' + r[2] + '</span><span class="ttl">' + esc(r[3]) + '</span></div>'; }).join('') || '<div class="z-sec" style="padding:12px">No entries match.</div>') + '</div>' +
+        (cur ? '<div class="zw-log-det"><div style="display:flex;align-items:center;gap:8px"><span class="z-sec z-sm">' + cur.r[1] + ' · ' + cur.r[0] + ' · ' + cur.r[2] + '</span><span class="sp" style="flex:1"></span>' + Button({ label: 'Copy', size: 'sm', act: 'toast', arg: 'Copied' }) + '</div><pre>' + esc(cur.r[4] || cur.r[3]) + '</pre></div>' : '') +
+        '<div class="zw-log-foot">Read from log/tod.log, daemon/agentd.log, problems in ~/tod-data</div></div>';
+    }
+    function logStep(d) { var rows = logRows(), at = rows.findIndex(function (x) { return x.i === S.log.cur; }); if (rows.length) S.log.cur = rows[Math.max(0, Math.min(rows.length - 1, at < 0 ? 0 : at + d))].i; }
     function renderEmptySlot(s) {
       var F = S.focus === s.id;
       return slotOpen(s) + '<div class="zw-slot-head">' + slotTitle('empty', 'Empty slot') + '<span class="sp"></span>' + (leaves(S.tree).length > 1 ? Button({ icon: 'x', variant: 'ghost', size: 'sm icon', act: 'slotremove', arg: s.id, title: 'Remove slot' }) : '') + '</div><div class="zw-slot-body" style="gap:2px"><div class="z-label" style="padding:4px 8px">Choose a panel</div>' +
@@ -1619,7 +1644,7 @@
       var edit = [['Edit', '↵', 'Edits the text in place; ⌘Z undoes the save'], ['Add below', 'N', 'Opens an empty row below this one'], ['Move up', '⌥↑', 'Moved up'], ['Move down', '⌥↓', 'Moved down'], ['Delete', '⌫', 'Deleted; ⌘Z brings it back']];
       var rowOf = function (r, chips, more) {
         var on = S.workCur === it.id + r.id;
-        return '<div class="zi-work' + (on ? ' on' : '') + '" data-act="workcur" data-arg="' + it.id + r.id + '"><div>' + esc(r.text) + '</div>' + (r.at ? '<div class="z-sm z-ter z-mono">' + esc(r.at) + '</div>' : '') + '<div style="display:flex;gap:4px;flex-wrap:wrap">' + chips + '</div>' + (on ? more : '') + '</div>';
+        return '<div class="zi-work' + (on ? ' on' : '') + '" data-act="workcur" data-arg="' + it.id + r.id + '"><div>' + esc(r.text) + '</div>' + (r.at ? '<div class="z-sm z-ter z-mono">' + esc(r.at) + '</div>' : '') + '<div style="display:flex;gap:4px;flex-wrap:wrap">' + chips + '</div>' + (r.g ? designOf(it.id + r.id, on) : '') + (on ? more : '') + '</div>';
       };
       var head = function (t, add) { return '<div class="zi-sec z-label">' + t + '<span style="flex:1"></span>' + (add ? '<span class="z-link" data-act="toast" data-arg="Opens an empty row at the end">Add</span>' : '') + '</div>'; };
       var g = '', done = w.st.filter(function (r) { return !r.bad; }).length;
@@ -1710,14 +1735,48 @@
       var c = S.conflict, d = CONFLICTS[c.kind];
       return '<div class="zw-backdrop" data-act="cflcancel"></div><div class="zw-dialog zw-conflict" role="dialog" aria-label="' + esc(d.title) + '"><div class="t">' + esc(d.title) + '</div><div class="z-sm z-sec">' + esc(d.detail) + '</div>' +
         d.since.map(function (x) { return '<div class="z-sm">' + esc(x) + '</div>'; }).join('') +
-        '<div class="z-sm z-ter">Before: ' + esc(d.before) + '</div><div class="z-sm z-ter">Now: ' + esc(d.after) + '</div>' +
+        (d.before ? '<div class="z-sm z-ter">Before: ' + esc(d.before) + '</div><div class="z-sm z-ter">Now: ' + esc(d.after) + '</div>' : '') +
         '<div class="z-menu-inline">' + d.choices.concat(['Cancel']).map(function (ch, i) { return '<div class="it' + (i === c.i ? ' cur' : '') + '" data-act="cflchoose" data-arg="' + i + '"><span>' + esc(ch) + '</span><span class="sp"></span><span class="z-ter z-sm">' + (i + 1) + '</span></div>'; }).join('') + '</div>' +
-        '<div class="z-ter z-sm">↑ ↓ or 1–' + (d.choices.length) + ' choose · Enter · Esc keeps everything as it is</div></div>';
+        '<div class="z-ter z-sm">↑ ↓ or 1' + (d.choices.length > 1 ? '–' + d.choices.length : '') + ' choose · Enter · Esc keeps everything as it is</div></div>';
     }
     function cflChoose(i) {
       var c = S.conflict, d = CONFLICTS[c.kind]; S.conflict = null; el.focus();
-      if (i < d.choices.length) { toast(d.results[i]); } else toast('Nothing changed');
+      if (i < d.choices.length) { if (d.run) d.run(); toast(d.results[i]); } else toast('Nothing changed');
       render();
+    }
+    /* a task's runner actions: the inspector's split button, a row's menu and the palette
+       all lead here; what removes something asks first, with the highlight on Cancel */
+    var PLACES = [['Worktrees', 'this machine'], ['Dev container', 'api-dev'], ['Cloud sandboxes', 'cloud sandbox']];
+    function runs(it) { return it.type === 'Task' && it.phase !== 'Released'; }
+    function runnerOf(it) { return S.runs[it.id] || (S.runs[it.id] = { on: it.status === 'Working', place: 0, defer: '' }); }
+    function runnerSay(it, text) { note(text + ' · ' + titleOf(it)); toast(text + ' · ' + titleOf(it)); }
+    function runnerAsk(it, title, detail, impact, apply, done) {
+      CONFLICTS.runner = { title: title, detail: titleOf(it), since: impact, before: '', after: '', choices: [apply], results: [detail], run: done };
+      S.conflict = { kind: 'runner', i: 1 }; render(); el.focus();
+    }
+    function runnerDefault(it) { var r = runnerOf(it); return r.on ? { l: 'Stop now', run: function () { r.on = false; runnerSay(it, 'Stopped'); } } : { l: 'Resume', run: function () { r.on = true; runnerSay(it, 'Resumed'); } }; }
+    function runnerItems(it, at) {
+      var r = runnerOf(it), stop = r.on ? ['Its run is stopped first.'] : [];
+      return [runnerDefault(it),
+        { l: 'Check now', run: function () { runnerSay(it, 'Checked: the gate is not clear yet'); } },
+        { l: 'Migrate to…', run: function () { S.menu = { kind: 'pick', title: 'Migrate to', x: at.x, y: at.y, i: r.place ? 0 : 1, items: PLACES.map(function (pl, i) { return { l: pl[0], sub: pl[1], on: i === r.place, run: function () {
+          if (i === r.place) { toast('It is already in ' + pl[0]); return; }
+          runnerAsk(it, 'Migrate to ' + pl[0] + '?', 'Migrated to ' + pl[0], stop.concat(['Its branch is pushed, then its worktree in ' + PLACES[r.place][0] + ' is removed.', 'The next run sets its files up in ' + pl[0] + '.']), 'Remove and migrate', function () { r.place = i; r.on = false; }); } }; }) }; } },
+        { l: 'Reset environment…', run: function () { runnerAsk(it, 'Reset environment?', 'Environment reset', stop.concat(['Its branch is pushed, then its worktree is removed and made again.', 'Files git ignores (.env, build outputs) are lost.']), 'Reset environment', function () { r.on = false; }); } },
+        r.defer ? { l: 'Bring back', sep: true, run: function () { r.defer = ''; runnerSay(it, 'Brought back'); } } : { l: 'Defer…', sep: true, run: function () { runnerDefer(it, at); } }];
+    }
+    function runnerDefer(it, at) { var r = runnerOf(it); S.menu = { kind: 'pick', title: 'Defer for', x: at.x, y: at.y, i: 0, items: ['1 hour', '4 hours', 'Until tomorrow', '1 week'].map(function (d) { return { l: d, run: function () { r.defer = d; runnerSay(it, 'Deferred: ' + d.toLowerCase()); } }; }) }; }
+    function runnerMenu(it, at, more) { S.menu = { kind: 'pick', title: titleOf(it), x: at.x, y: at.y, i: 0, items: (runs(it) ? runnerItems(it, at) : []).concat(more || []) }; }
+    function middle() { var b = el.getBoundingClientRect(); return { x: Math.round(b.width / 2 - 120), y: Math.round(b.height / 4) }; }
+    function runnerSection(it) {
+      if (!runs(it)) return ''; var r = runnerOf(it);
+      return '<div class="zi-sec z-label">Runner</div><div class="z-sm">' + (r.on ? 'Running' : 'Stopped') + ' · ' + esc(PLACES[r.place][0]) + (r.defer ? ' · Deferred: ' + esc(r.defer.toLowerCase()) : '') + '</div><div style="display:flex;gap:6px">' +
+        Button({ label: runnerDefault(it).l, size: 'sm', act: 'runner', arg: it.id + '|default' }) + Button({ icon: 'chevD', size: 'sm icon', act: 'runner', arg: it.id + '|menu', title: 'More runner actions' }) +
+        Button({ label: r.defer ? 'Bring back' : 'Defer…', variant: 'ghost', size: 'sm', act: 'runner', arg: it.id + '|defer' }) + '</div>';
+    }
+    function runnerAct(t, arg) {
+      var q = arg.split('|'), it = byId(q[0]), r = runnerOf(it), a = t.getBoundingClientRect(), b = el.getBoundingClientRect(), at = { x: a.left - b.left, y: a.bottom - b.top + 4 };
+      if (q[1] === 'default') runnerDefault(it).run(); else if (q[1] === 'menu') runnerMenu(it, at); else if (r.defer) { r.defer = ''; runnerSay(it, 'Brought back'); } else runnerDefer(it, at);
     }
     function showConflict(kind) { S.conflict = { kind: kind, i: 0 }; render(); }
     /* a problem in tod, selected in the shepherd panel */
@@ -1725,6 +1784,13 @@
       return slotOpen(s) + '<div class="zw-slot-head">' + slotKind('inspector') + '<span class="t" title="' + esc(g.title) + '">' + esc(g.title) + '</span>' + pinBtn(s) + '</div><div class="zw-slot-body" data-sk="fix:' + g.id + '" style="padding:12px;gap:10px">' +
         '<div class="zi-desc">' + esc(g.text) + '</div><div class="zi-sec z-label">Problem in tod</div><div class="z-sm">' + GAP_ST[g.st][1] + '</div>' +
         g.tasks.map(function (t) { return '<div class="z-sm z-sec">Stopped ' + esc(byId(t).title) + '</div>'; }).join('') + '</div></div>';
+    }
+    /* Design a mockup for one of the task's own obligations: the agent's page opens beside the window. */
+    function designOf(key, on) {
+      if (S.design === key) return '<div style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--hover)"><span class="z-sm z-sec">The draft is not accepted yet.</span>' +
+          '<input style="height:28px;padding:0 8px;border:1px solid var(--border);border-radius:5px;background:transparent;color:var(--text-primary)" aria-label="What to design or change" placeholder="What to design or change">' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' + Button({ label: 'Open window', size: 'sm', act: 'toast', arg: 'The draft opens in a browser window beside this one' }) + Button({ label: 'Accept', size: 'sm', act: 'toast', arg: 'Saved as this obligation\'s mockup' }) + Button({ label: 'End design', variant: 'ghost', size: 'sm', act: 'design', arg: '' }) + '</div></div>';
+      return on ? '<div>' + Button({ label: 'Design', size: 'sm', act: 'design', arg: key }) + '</div>' : '';
     }
     /* what is set on one task: closed until asked for, then open in every inspector */
     function setupSection(it) {
@@ -1749,7 +1815,7 @@
         var ob = effectiveObligations(it);
         body = '<div class="zi-meta"><span class="z-mono z-ter">' + esc(it.id) + '</span>' + (it.phase ? Badge({ label: it.phase }) : '') + '</div>' +
           '<div class="zi-desc">' + esc(it.desc) + (it.type === 'Task' ? ' <span class="z-link z-sm" data-act="toast" data-arg="Edits the description in a dialog; ⌘Enter saves">Edit</span>' : '') + '</div>' +
-          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + opsSection(it) + implSection(it) + productSection(it) + setupSection(it) +
+          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + runnerSection(it) + opsSection(it) + implSection(it) + productSection(it) + setupSection(it) +
           '<dl class="zi-fields">' +
           '<dt>Tags</dt><dd>' + (it.tags || []).map(function (t) { return Badge({ label: t, tone: t === 'Keyboard-first' ? 'accent' : '' }); }).join('') + '<span class="z-link z-sm" data-act="toast" data-arg="Edit tags shows manual and automatic tags">Edit</span></dd>' +
           (it.cost != null ? '<dt>Agent cost</dt><dd>$' + it.cost.toFixed(2) + '</dd>' : '') +
@@ -2325,7 +2391,7 @@
     var OUTLINE_EDITS = [['New item in it', 'Asks for a title or a Linear ticket, and Task or Plain item'], ['Rename', 'Edits the title'], ['Move to…', 'Searches the outline for the new parent'], ['Delete', 'Lists the items below and the worktrees and sandboxes it removes; Delete is offered once nothing is in the way']];
     function paletteEntries() {
       var cur = byId(S.inspect);
-      var ctx = cur ? (cur.type === 'Task' ? [{ kind: 'cmd', name: cur.status === 'Working' ? 'Pause runner' : 'Resume runner', target: titleOf(cur), run: function () { note((cur.status === 'Working' ? 'Paused runner' : 'Resumed runner') + ' · ' + titleOf(cur)); toast((cur.status === 'Working' ? 'Paused' : 'Resumed') + ' · ' + titleOf(cur)); } }] : []).concat([
+      var ctx = cur ? (runs(cur) ? runnerItems(cur, middle()).map(function (a) { return { kind: 'cmd', name: a.l, target: titleOf(cur), run: a.run }; }).concat([{ kind: 'cmd', name: 'Runner actions…', target: titleOf(cur), run: function () { runnerMenu(cur, middle()); render(); } }]) : []).concat([
         { kind: 'cmd', name: 'Chat with an agent about this', target: titleOf(cur), run: function () { chatAbout(cur.id); } },
         { kind: 'cmd', name: 'New item in this one…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[0][1]); } },
         { kind: 'cmd', name: 'Rename this item…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[1][1]); } },
@@ -2347,6 +2413,7 @@
         { kind: 'cmd', name: 'Save a copy', target: S.configName || '<unsaved>', run: function () { var n = (S.configName || 'Collection') + ' copy'; S.configs[n] = clone(S.chips); S.configName = n; toast('Saved as ' + n); } },
         { kind: 'cmd', name: 'New collection', target: 'Collection panel', run: newCollection },
         { kind: 'cmd', name: 'Activity', target: 'What you did', run: function () { goKind('activity'); } },
+        { kind: 'cmd', name: 'Log', target: 'Errors, warnings and more', run: function () { S.log.seen = true; goKind('log'); } },
         { kind: 'cmd', name: 'Show the undo conflict prompt', target: 'Demo', run: function () { showConflict('newer'); } },
         { kind: 'cmd', name: 'Show the undo prompt for a workflow run', target: 'Demo', run: function () { showConflict('external'); } },
         { kind: 'cmd', name: 'Keys that work here', target: 'Help', run: function () { S.help = true; } },
@@ -2444,6 +2511,7 @@
       }
       if (fs === 'float') anywhere = [['Esc', 'Close the floating panel']].concat(anywhere);
       if (K === 'empty') { sec('Empty slot', [['↑ ↓', 'Choose a panel'], ['↵', 'Show it in this slot']]); sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Empty slot', groups: g }; }
+      if (K === 'log') { sec('Log', [['↑ ↓', 'Move'], ['⇧↑ ⇧↓', 'Mark a range'], ['⌘C', 'Copy what is marked'], ['/', 'Search'], ['L  S', 'Next level, next source']]); sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Log', groups: g }; }
       if (K === 'activity') { var ah = S.hist.filter(function (h) { return h.id === S.histId; })[0]; sec('Activity', [ah ? ['↑ ↓', 'Move'] : null, ah && !ah.out ? ['↵', S.hist.indexOf(ah) >= S.pos ? 'Redo to here' : 'Undo to here'] : null]); sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Activity', groups: g }; }
       if (K === 'shepherd' || K === 'blockers') { opsHelp(K, slotOf(fs), sec); sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: KIND[K][1], groups: g }; }
       if (K === 'keys') { sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Keys', groups: g }; }
@@ -2487,7 +2555,7 @@
         if (row && row.group) scopes.push(['This group', row.group, visibleRows().filter(function (r) { return r.group === row.group && r.kind === 'item'; }).length]);
         scopes.push(['All matches', results().length + ' items', results().length]);
         inner = '<div class="hd z-label">Act on</div>' + scopes.map(function (s, i) { return '<div class="it' + (i === m.i ? ' cur' : '') + '" data-act="scope" data-arg="' + i + '"><span>' + esc(s[0]) + '</span><span class="sp"></span><span class="z-ter z-sm">' + esc(s[1]) + '</span></div>'; }).join('') +
-          '<div class="z-sep"></div>' + ['Add tag…', 'Chat with an agent about this', 'Pause runner', 'All actions…'].map(function (a) { return '<div class="it" data-act="toast" data-arg="' + a + '">' + a + '</div>'; }).join('');
+          '<div class="z-sep"></div>' + ['Add tag…', 'Chat with an agent about this', 'All actions…'].map(function (a) { return '<div class="it" data-act="toast" data-arg="' + a + '">' + a + '</div>'; }).join('');
       }
       if (m.kind === 'panel') inner = ['New collection', 'Open collection', 'Save a copy', 'Rename collection', 'Delete collection', 'Create from selection'].map(function (a) { return '<div class="it" data-act="panelcmd" data-arg="' + a + '">' + a + '</div>'; }).join('');
       if (m.kind === 'layout') inner = '<div class="hd z-label">' + esc(slotName(S.focus)) + '</div>' + layoutCommands().map(function (c, i) { return '<div class="it' + (i === m.i ? ' cur' : '') + '" data-act="layoutcmd" data-arg="' + i + '"><span>' + c[0] + '</span><span class="sp"></span><span class="z-ter z-sm">' + c[1] + '</span></div>'; }).join('');
@@ -2503,14 +2571,14 @@
     }
     function render() {
       fixFollows(); track();
-      var ae = document.activeElement, keep = ae && (ae.id === 'zw-chat-in' || ae.id === 'zw-chip-in' || ae.id === 'zw-pal' || ae.id === 'zw-set-q' || ae.id === 'zw-blk-in' || /^zw-(st|int)-/.test(ae.id)) ? { id: ae.id, s: ae.selectionStart, e: ae.selectionEnd, v: ae.value } : null, oldPage = el.querySelector('.zs-page'), top = oldPage && S.setTop !== 0 ? oldPage.scrollTop : 0, oldNav = el.querySelector('.zs-navs'), navTop = oldNav ? oldNav.scrollTop : 0; S.setTop = null;
+      var ae = document.activeElement, keep = ae && (ae.id === 'zw-chat-in' || ae.id === 'zw-chip-in' || ae.id === 'zw-pal' || ae.id === 'zw-set-q' || ae.id === 'zw-blk-in' || ae.id === 'zw-log-q' || /^zw-(st|int)-/.test(ae.id)) ? { id: ae.id, s: ae.selectionStart, e: ae.selectionEnd, v: ae.value } : null, oldPage = el.querySelector('.zs-page'), top = oldPage && S.setTop !== 0 ? oldPage.scrollTop : 0, oldNav = el.querySelector('.zs-navs'), navTop = oldNav ? oldNav.scrollTop : 0; S.setTop = null;
       var SC = '.zw-slot-body, .zc-log, .zb-main', skey = function (n) { var q = n.closest('[data-slot]'); return (q ? q.getAttribute('data-slot') : '') + '|' + n.className + '|' + (n.getAttribute('data-sk') || ''); }, tops = {}, still = quiet; quiet = false; el.querySelectorAll(SC).forEach(function (n) { if (n.scrollTop) tops[skey(n)] = n.scrollTop; });
       var body = '<div class="zw-body">' + (S.surface === 'settings' ? renderSettings() : renderNode(S.tree, '')) + '</div>' +
         (S.float && S.surface === 'view' ? '<div class="zw-float' + (S.float.at ? ' at-' + S.float.at : '') + '">' + renderSlot(S.float) + '<span class="zw-float-acts">' + Button({ icon: 'dock', variant: 'ghost', size: 'sm icon', act: 'floatdock', title: 'Dock in a slot' }) + Button({ icon: 'x', variant: 'ghost', size: 'sm icon', act: 'floatclose', title: 'Close (Esc)' }) + '</span></div>' : '');
       bindActive();
       var need = S.items.filter(function (i) { return i.decision && !i.decision.answer; }).length;
       el.innerHTML = renderBar() + body +
-        '<div class="zw-status">' + statusCount('blockers', '', 'Resolve blockers', (need === 1 ? '1 task needs you' : need + ' tasks need you'), 'color:var(--status-input)') + statusCount('shepherd', '', 'the shepherd', (S.shep.run === 'on' ? heldIds().length + ' being shepherded' : S.shep.run === 'paused' ? 'Shepherd paused' : 'Shepherd off')) + statusCount('collection', 'Agents working', 'the agents working', S.items.filter(function (i) { return i.status === 'Working'; }).length + ' agents working') + '<span style="flex:1"></span><span>Mock data · ZGX look (Zeron)</span></div>' +
+        '<div class="zw-status">' + statusCount('blockers', '', 'Resolve blockers', (need === 1 ? '1 task needs you' : need + ' tasks need you'), 'color:var(--status-input)') + statusCount('shepherd', '', 'the shepherd', (S.shep.run === 'on' ? heldIds().length + ' being shepherded' : S.shep.run === 'paused' ? 'Shepherd paused' : 'Shepherd off')) + statusCount('collection', 'Agents working', 'the agents working', S.items.filter(function (i) { return i.status === 'Working'; }).length + ' agents working') + '<span style="flex:1"></span><span>Mock data · ZGX look (Zeron)</span>' + statusCount('log', '', 'the log', logLabel(), S.log.seen ? 'color:var(--text-tertiary)' : 'color:var(--danger)') + '</div>' +
         (S.palette ? renderPalette() : '') + (S.help ? renderHelp() : '') + (S.conflict ? renderConflict() : '') + renderMenu() +
         '<div class="zw-toasts">' + S.toasts.map(function (t) { return '<div class="zw-toast">' + esc(t.t) + '</div>'; }).join('') + '</div>';
       if (S.palette) { var pi = el.querySelector('#zw-pal'); pi.focus(); pi.setSelectionRange(pi.value.length, pi.value.length); }
@@ -2601,6 +2669,8 @@
         case 'sfocus': S.sf = +arg; break;
         case 'viewmenu': case 'layoutmenu': openBarMenu(a === 'viewmenu' ? 'views' : 'layout'); return;
         case 'hist': S.histId = +arg; break;
+        case 'logrow': S.log.cur = +arg; break;
+        case 'logset': var lv = arg.split('|'); S.log[lv[0]] = lv[1]; break;
         case 'histgo': goTo(+arg); break;
         case 'view': S.menu = null; openView(arg); break;
         case 'viewcmd': S.menu = null; viewCommands()[+arg][1](); break;
@@ -2619,6 +2689,7 @@
         case 'workcur': S.workCur = arg; break;
         case 'impl': case 'impltake': case 'implcur': var isl = t.closest('[data-slot]'); implAct(a, arg, isl && isl.getAttribute('data-slot')); break;
         case 'cflchoose': cflChoose(+arg); return;
+        case 'runner': runnerAct(t, arg); render(); return;
         case 'cflcancel': S.conflict = null; el.focus(); toast('Nothing changed'); return;
         case 'help': S.help = !S.help; break;
         case 'helpclose': S.help = false; break;
@@ -2639,6 +2710,7 @@
         case 'suggest': S.chipEdit.text = arg; chipApply(arg); break;
         case 'answer': var parts = arg.split('|'); answer(parts[0], +parts[1]); break;
         case 'discuss': chatAbout(arg); break;
+        case 'design': S.design = arg || null; break;
         case 'setup': S.setupOpen = !S.setupOpen; break;
         case 'chatabout': chatAbout(arg); break;
         case 'sessions': S.sessionsOpen = !S.sessionsOpen; break;
@@ -2691,7 +2763,7 @@
       var a = t.getAttribute('data-act');
       if (a === 'focus' && e.target !== t && e.target.closest('textarea,input')) { render(); return; }
       e.stopPropagation(); act(a, t, e);
-      if (!document.activeElement || !/^(zw-lc-in$|zw-chat-in$|zw-chip-in$|zw-pal$|zw-set-q$|zw-blk-in$|zw-st-|zw-int-)/.test(document.activeElement.id)) el.focus();
+      if (!document.activeElement || !/^(zw-lc-in$|zw-chat-in$|zw-chip-in$|zw-pal$|zw-set-q$|zw-blk-in$|zw-log-q$|zw-st-|zw-int-)/.test(document.activeElement.id)) el.focus();
     });
     el.addEventListener('mouseover', function (e) {
       var mi = e.target.closest('.z-menu .it'), src = e.target.closest('[data-src]'); if (!S.menu && !src && !el.querySelector('.zw-slot.aim')) return; if (S.menu && !mi) return;
@@ -2700,12 +2772,13 @@
     });
     el.addEventListener('contextmenu', function (e) {
       var row = e.target.closest('.z-row[data-act="row"]'); if (!row) return; e.preventDefault();
-      var b = el.getBoundingClientRect(); setFocus(row.closest('[data-slot]').getAttribute('data-slot')); S.cursor = row.getAttribute('data-arg'); S.menu = { kind: 'scope', x: e.clientX - b.left, y: e.clientY - b.top, i: 0 }; render();
+      var b = el.getBoundingClientRect(); setFocus(row.closest('[data-slot]').getAttribute('data-slot')); S.cursor = row.getAttribute('data-arg'); var rit = byId(S.cursor); runnerMenu(rit, { x: e.clientX - b.left, y: e.clientY - b.top }, [{ l: 'Chat with an agent about this', sep: runs(rit), run: function () { chatAbout(rit.id); } }, { l: 'Navigate to…', run: function () { toast('Navigate to · ' + titleOf(rit)); } }]); render();
     });
     el.addEventListener('input', function (e) {
       if (e.target.id === 'zw-pal') { S.palette.q = e.target.value; S.palette.i = 0; render(); }
       else if (e.target.id === 'zw-chip-in') { S.chipEdit.text = e.target.value; S.sugI = 0; render(); }
       else if (e.target.id === 'zw-blk-in') S.blk.text[e.target.getAttribute('data-item')] = e.target.value;
+      else if (e.target.id === 'zw-log-q') { S.log.q = e.target.value; render(); }
       else if (e.target.id === 'zw-chat-in') { S.draft[S.chatTarget] = e.target.value; }
     });
     /* the docked Keys slot follows focus without a full render */
@@ -2819,6 +2892,13 @@
         if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); S.pickI = Math.max(0, Math.min(panelChoices().length - 1, S.pickI + (k === 'ArrowDown' ? 1 : -1))); render(); }
         else if (k === 'Enter') { e.preventDefault(); var pk = panelChoices()[S.pickI]; setPanel(pk.kind, pk.config); render(); if (!S.chipEdit) el.focus(); }
         return;
+      }
+      if (fk === 'log' && !mod) {
+        if (id === 'zw-log-q') { if (k === 'Escape' || k === 'Enter' || k === 'ArrowDown') { e.preventDefault(); if (k === 'Escape' && S.log.q) S.log.q = ''; else { el.focus(); if (k !== 'Escape') logStep(0); } render(); } return; }
+        if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); logStep(k === 'ArrowDown' ? 1 : -1); render(); return; }
+        if (k === '/') { e.preventDefault(); el.querySelector('#zw-log-q').focus(); return; }
+        if (k === 'l' || k === 's') { var lk = k === 'l' ? 'level' : 'source', lo = k === 'l' ? ['All', 'Warnings', 'Errors'] : ['All', 'App', 'Daemon', 'Tools']; S.log[lk] = lo[(lo.indexOf(S.log[lk]) + 1) % lo.length]; render(); return; }
+        if (k === 'Escape' && S.log.cur !== null) { S.log.cur = null; render(); return; }
       }
       if (fk === 'activity' && k !== 'Escape') {
         var hr = histRows(), hi = hr.findIndex(function (h) { return h.id === S.histId; });

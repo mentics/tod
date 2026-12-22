@@ -5,11 +5,12 @@ A view is a layout of slots, and each slot holds one panel ([slots and views](..
 | Panel type | Shows |
 |---|---|
 | [Collection](collection-panel.md) | The items a collection config selects, with the config widget above them. Browse and mark items, and see the scope of a bulk action before it runs |
-| Inspector | The selected item's relevant fields, relationships, [obligations, plan steps and review findings](#a-tasks-work-in-the-inspector), effective obligations, history, and actions, and its [setup](task-setup.md). It [follows any panel, follows one panel, or stays on one item](../ui/shell-redesign.md#req-follow-01--choose-what-a-panel-follows), chosen with the pin in its title bar |
+| Inspector | The selected item's relevant fields, relationships, [obligations, plan steps and review findings](#a-tasks-work-in-the-inspector), effective obligations, history, and actions, and its [setup](task-setup.md). It [follows any panel, follows one panel, or stays on one item](../ui/shell-redesign.md#req-follow-01--choose-what-a-panel-follows), chosen with the pin in its title bar. A task's own obligation has **Design**: a block under it says what the agent is doing, takes a message, and has Open window (Re-dock), Accept, Stop and End design ([visual design](../ui/visual-design-browser.md)). |
 | [Conversation](conversation.md) | A chat with an agent about a visible target, with structured results alongside a short reply |
 | Settings | Individual flags and numbers, and the larger managers that live inside it (below) |
 | [Shepherd](supervision.md#req-shepherd-01--see-and-steer-the-shepherd) | Get stalled tasks moving again, and show it live. A specialized panel, approved as an exception |
 | [Resolve blockers](supervision.md#req-blockers-01--clear-what-waits-for-me-one-task-at-a-time) | Move through decisions and ready drafts, one brief at a time. A specialized panel, approved as an exception |
+| [Log](status-bar.md#req-log-01--see-what-went-wrong-and-what-tod-did) | What the app, the daemon and the command-line tools logged, as it is written |
 
 Every panel follows [CON-KEYBOARD-01](product-definitions.md#con-keyboard-01--operate-every-component-by-keyboard). A command behaves the same whether it comes from the palette, a menu, or a shortcut. Marked rows and the cursor are distinct. An unsent message stays on its original target while the user browses elsewhere. A conversation follows what it is pointed at the same way an inspector does.
 
@@ -19,6 +20,7 @@ A task's own **Obligations**, **Plan steps** and **Review findings** are inspect
 
 - **One cursor runs over all three** (↑ ↓, or a click) while the inspector has focus. The row it is on is highlighted and shows what can be done to it, each button naming its key, so the other rows stay quiet.
 - **Obligations** are grouped by kind, phase and section, each with where it stands (its verdict, or what it waits on) and whose it is: **yours** or **approved**, which no agent may change, or an agent's, with **Approve**. The user's edit makes it theirs. Product obligations the task chose are listed after them, read-only: they are edited on the product.
+- **Design** is offered on the obligation under the cursor. While one is being designed its block stays under it, wherever the cursor goes.
 - **Plan steps** keep their order and show status, note and links.
 - **Findings** keep the review's order. The status and the three scores are buttons on the row. A **left** finding can be reopened, and then blocks. Under them is what the latest review covered, a lens it did not record in the danger colour.
 
@@ -33,6 +35,17 @@ A task's own **Obligations**, **Plan steps** and **Review findings** are inspect
 | I, X, C | A finding's next importance, impact, complexity |
 
 Every edit is one ⌘Z. A refused one keeps what was typed and says why. **Effective obligations** lists only what reaches the task from elsewhere.
+
+## Runner actions
+
+What the user can do with a task's run, the same from three places: the inspector's **Runner** section, a collection row's menu, and the [command palette](command-palette.md). `tod_core::runner_actions` decides what is offered and does it, from the same rules as `tod-cli runner` and the Shepherd ([runner menu](../runner-menu/design.md)); the app only shows and asks.
+
+- **Inspector.** How the run stands and where it runs, a button with the action that state calls for (Start, Resume, Stop now…), an arrow with the rest, and **Defer…** or **Bring back**. The last action's result, or why it failed, stays below.
+- **Row menu.** Right-click, or `R` on the current row: the runner actions, then **Chat with an agent about this** and **Navigate to…**.
+- **Palette.** One command per action, on the selected task. One that its state does not offer says why.
+- **No open-ended pause.** A task is stopped, or [deferred](supervision.md) for a time the user picks.
+- **What removes something asks first.** Migrate to…, Reset environment and Delete sandbox list what would be stopped, pushed and removed. The highlight starts on **Cancel**. Migrate to… removes files through the [files dialog](task-setup.md), which handles uncommitted work; a running task is stopped first, then asked about its files.
+- **Long work.** The popup shows progress and can be closed; the work goes on and says when it is done. A task does one at a time.
 
 ## Inside Settings
 
