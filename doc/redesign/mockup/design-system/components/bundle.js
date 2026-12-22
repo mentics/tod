@@ -1790,6 +1790,23 @@
       if (q[1] === 'default') runnerDefault(it).run(); else if (q[1] === 'menu') runnerMenu(it, at); else if (r.defer) { r.defer = ''; runnerSay(it, 'Brought back'); } else runnerDefer(it, at);
     }
     function showConflict(kind) { S.conflict = { kind: kind, i: 0 }; render(); }
+    /* REQ-FIRST-RUN-01: with no data folder configured, a small window of its own asks before the app opens */
+    var FIRST_ROOT = '/Users/ana/Library/Application Support/tod';
+    function showFirstRun() { S.first = { path: FIRST_ROOT, said: '' }; render(); }
+    function renderFirstRun() {
+      var f = S.first;
+      return '<div class="zw-first-bg"></div><div class="zw-dialog zw-first" role="dialog" aria-label="Choose where tod keeps its data"><div class="t">Choose where tod keeps its data</div>' +
+        '<div class="z-sec">Your tasks, settings and history go in one folder on this computer. Choose a new or empty folder, or one tod already uses.</div>' +
+        '<label class="z-sm z-sec" for="zw-first-in">Data folder</label><div class="row"><input id="zw-first-in" class="z-field" autocomplete="off" spellcheck="false" placeholder="Full path of a folder" value="' + esc(f.path) + '">' + Button({ label: 'Choose…', size: 'sm', act: 'firstpick' }) + '</div>' +
+        '<div class="z-ter z-sm">tod remembers the choice in ' + esc(FIRST_ROOT) + '/install.toml</div>' + (f.said ? '<div class="z-sm said" role="alert">' + esc(f.said) + '</div>' : '') +
+        '<div class="row end">' + Button({ label: 'Quit', size: 'sm', act: 'firstquit' }) + Button({ label: 'Continue', variant: 'primary', size: 'sm', act: 'firstgo' }) + '</div></div>';
+    }
+    function firstGo() {
+      var p = S.first.path.trim();
+      S.first.said = !p ? 'Enter a folder.' : !/^[/~]/.test(p) ? 'Type the full path of the folder, starting from the top of the disk or from ~.' : '';
+      if (!S.first.said) { S.first = null; el.focus(); toast('tod opened on ' + p); }
+      render();
+    }
     /* a problem in tod, selected in the shepherd panel */
     function renderGap(s, g) {
       return slotOpen(s) + '<div class="zw-slot-head">' + slotKind('inspector') + '<span class="t" title="' + esc(g.title) + '">' + esc(g.title) + '</span>' + pinBtn(s) + '</div><div class="zw-slot-body" data-sk="fix:' + g.id + '" style="padding:12px;gap:10px">' +
@@ -2415,6 +2432,7 @@
         { kind: 'cmd', name: 'New item in this one…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[0][1]); } },
         { kind: 'cmd', name: 'Rename this item…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[1][1]); } },
         { kind: 'cmd', name: 'Move this item to…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[2][1]); } },
+        { kind: 'cmd', name: 'Refresh this list', target: titleOf(cur), run: function () { toast('A generated list fetches its items again; it says so in the inspector, with why when it fails'); } },
         { kind: 'cmd', name: 'Delete this item…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[3][1]); } },
         { kind: 'cmd', name: 'Add tag…', target: markedCount() ? markedCount() + ' marked items' : titleOf(cur), run: function () { toast('Tag picker with a preview of effects'); } },
         { kind: 'cmd', name: 'Pin tasks', target: markedCount() ? markedCount() + ' marked items' : titleOf(cur), run: function () { toast('Pinned'); } }
@@ -2435,6 +2453,7 @@
         { kind: 'cmd', name: 'Log', target: 'Errors, warnings and more', run: function () { S.log.seen = true; goKind('log'); } },
         { kind: 'cmd', name: 'Show the undo conflict prompt', target: 'Demo', run: function () { showConflict('newer'); } },
         { kind: 'cmd', name: 'Show the undo prompt for a workflow run', target: 'Demo', run: function () { showConflict('external'); } },
+        { kind: 'cmd', name: 'Show the first run', target: 'Demo', run: showFirstRun },
         { kind: 'cmd', name: 'Keys that work here', target: 'Help', run: function () { S.help = true; } },
         { kind: 'cmd', name: 'Open lifecycle', target: 'Settings', run: function () { openSettings('flow'); S.sf = 1; } },
         { kind: 'cmd', name: 'Settings', target: '⌘,', run: function () { openSettings(); } },
@@ -2598,8 +2617,9 @@
       var need = S.items.filter(function (i) { return i.decision && !i.decision.answer; }).length;
       el.innerHTML = renderBar() + body +
         '<div class="zw-status">' + statusCount('blockers', '', 'Resolve blockers', (need === 1 ? '1 task needs you' : need + ' tasks need you'), 'color:var(--status-input)') + statusCount('shepherd', '', 'the shepherd', (S.shep.run === 'on' ? heldIds().length + ' being shepherded' : S.shep.run === 'paused' ? 'Shepherd paused' : 'Shepherd off')) + statusCount('collection', 'Agents working', 'the agents working', S.items.filter(function (i) { return i.status === 'Working'; }).length + ' agents working') + '<span style="flex:1"></span><span>Mock data · ZGX look (Zeron)</span>' + statusCount('log', '', 'the log', logLabel(), S.log.seen ? 'color:var(--text-tertiary)' : 'color:var(--danger)') + '</div>' +
-        (S.palette ? renderPalette() : '') + (S.help ? renderHelp() : '') + (S.conflict ? renderConflict() : '') + renderMenu() +
+        (S.palette ? renderPalette() : '') + (S.help ? renderHelp() : '') + (S.conflict ? renderConflict() : '') + (S.first ? renderFirstRun() : '') + renderMenu() +
         '<div class="zw-toasts">' + S.toasts.map(function (t) { return '<div class="zw-toast">' + esc(t.t) + '</div>'; }).join('') + '</div>';
+      if (S.first) el.querySelector('#zw-first-in').focus();
       if (S.palette) { var pi = el.querySelector('#zw-pal'); pi.focus(); pi.setSelectionRange(pi.value.length, pi.value.length); }
       else if (S.chipEdit) { var ci = el.querySelector('#zw-chip-in'); if (ci) { ci.focus(); if (keep && keep.id === 'zw-chip-in') ci.setSelectionRange(keep.s, keep.e); else ci.setSelectionRange(ci.value.length, ci.value.length); } }
       else if (keep && keep.id === 'zw-chat-in') { var ta = kindOf(S.focus) === 'conversation' && slotEl(S.focus) && slotEl(S.focus).querySelector('#zw-chat-in'); if (ta) { ta.focus(); ta.setSelectionRange(keep.s, keep.e); } }
@@ -2709,6 +2729,9 @@
         case 'impl': case 'impltake': case 'implcur': var isl = t.closest('[data-slot]'); implAct(a, arg, isl && isl.getAttribute('data-slot')); break;
         case 'cflchoose': cflChoose(+arg); return;
         case 'runner': runnerAct(t, arg); render(); return;
+        case 'firstpick': S.first.path = '/Users/ana/tod-data'; S.first.said = ''; break;
+        case 'firstgo': firstGo(); return;
+        case 'firstquit': S.first = null; el.focus(); toast('tod closed; nothing was written'); render(); return;
         case 'cflcancel': S.conflict = null; el.focus(); toast('Nothing changed'); return;
         case 'help': S.help = !S.help; break;
         case 'helpclose': S.help = false; break;
@@ -2801,6 +2824,7 @@
       else if (e.target.id === 'zw-chip-in') { S.chipEdit.text = e.target.value; S.sugI = 0; render(); }
       else if (e.target.id === 'zw-blk-in') S.blk.text[e.target.getAttribute('data-item')] = e.target.value;
       else if (e.target.id === 'zw-log-q') { S.log.q = e.target.value; render(); }
+      else if (e.target.id === 'zw-first-in') S.first.path = e.target.value;
       else if (e.target.id === 'zw-chat-in') { S.draft[S.chatTarget] = e.target.value; }
     });
     /* the docked Keys slot follows focus without a full render */
@@ -2848,6 +2872,7 @@
         } else if (k === 'Enter') { e.preventDefault(); runPalette(e.shiftKey); }
         return;
       }
+      if (S.first) { if (k === 'Enter' && e.target.id === 'zw-first-in') { e.preventDefault(); firstGo(); } return; }
       if (S.conflict) {
         e.preventDefault(); var cn = CONFLICTS[S.conflict.kind].choices.length + 1;
         if (k === 'Escape') { S.conflict = null; el.focus(); toast('Nothing changed'); }

@@ -41,6 +41,8 @@ struct Shared {
     runners: Runners,
     /// The chats people hold (`crate::chats`).
     chats: tod_core::chat::host::ChatHost,
+    /// The refreshes of generated lists (`crate::generators`).
+    generators: tod_core::generator_refresh::Refreshes,
     quit: AtomicBool,
     /// Bumped on every change the store announces.
     seq: AtomicU64,
@@ -132,6 +134,7 @@ pub fn run(data_root: &Path) -> Result<bool> {
         tracing::error!("tod-agentd: closing the interrupted conversation turns failed: {err:#}");
     }
     let chats = crate::chats::start(&store, &agent, data_root);
+    let generators = crate::generators::start(&store);
     let runners = Runners::new(store.clone(), agent);
 
     let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -157,6 +160,7 @@ pub fn run(data_root: &Path) -> Result<bool> {
         store,
         runners,
         chats,
+        generators,
         quit: AtomicBool::new(false),
         seq: AtomicU64::new(0),
         answered: Mutex::new(VecDeque::new()),
@@ -211,6 +215,7 @@ pub fn run(data_root: &Path) -> Result<bool> {
     // The chats' replies get the same time to end, at the same time.
     std::thread::scope(|scope| {
         scope.spawn(|| shared.chats.drain(crate::runners::DRAIN_PATIENCE));
+        scope.spawn(|| shared.generators.drain(crate::runners::DRAIN_PATIENCE));
         shared.runners.drain();
     });
     // Drain: commit what is queued before the info file goes, so the next
@@ -403,7 +408,7 @@ fn watch_lifetime(shared: Arc<Shared>, root: std::path::PathBuf, port: u16) {
         let root_exists = root.exists();
         limit_log(&Paths::new(&root));
         let has_work = root_exists
-            && (shared.chats.has_work() || shared.runners.has_active_or_scheduled_work().unwrap_or_else(|err| {
+            && (shared.chats.has_work() || shared.generators.has_work() || shared.runners.has_active_or_scheduled_work().unwrap_or_else(|err| {
                 tracing::warn!("tod-agentd: cannot check scheduled work before idle exit: {err:#}");
                 true
             }));
@@ -573,6 +578,7 @@ fn execute(shared: &Shared, command: Command) -> Response {
             Ok(()) => Response::ok(),
             Err(err) => failed(&format!("{err:#}")),
         },
+        Command::GeneratorRefresh { node } => crate::generators::refresh(&shared.generators, node),
         Command::RunnerSnapshot => {
             let states: Vec<RunnerState> = shared.runners.snapshot();
             Response::value(serde_json::to_value(states).unwrap_or_default())

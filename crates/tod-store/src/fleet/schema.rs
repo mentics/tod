@@ -1408,6 +1408,9 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     // no schema version, not journaled (`crate::branch_starts`).
     conn.execute_batch(crate::branch_starts::CREATE_TABLE)?;
     crate::branch_starts::ensure_columns(conn)?;
+    // The refreshes of generated lists this machine started: machine-local, no
+    // schema version, not journaled (`crate::generator_refreshes`).
+    conn.execute_batch(crate::generator_refreshes::CREATE_TABLE)?;
     // The Shepherd's state: machine-local, no schema version, not journaled
     // (`crate::shepherd`).
     crate::shepherd::ensure(conn)?;

@@ -372,6 +372,7 @@ pub struct Doubles {
     pub open_log: Rc<RefCell<Vec<tod_core::open_work::Open>>>,
     /// The request and the words last flagged as confusing.
     pub flagged: Rc<RefCell<Option<(uuid::Uuid, String)>>>,
+    pub generated_log: Rc<RefCell<Vec<Uuid>>>,
 }
 
 thread_local! {
@@ -580,6 +581,35 @@ pub fn suggestions() -> crate::collection::suggestions::Ops {
                     kept.borrow_mut().iter_mut().filter(|one| one.id == id).for_each(|one| one.status = STATUS_DISMISSED.into());
                     Ok(())
                 }
+            };
+            Box::pin(async move { result })
+        }),
+    }
+}
+
+/// One generated list, `CHILD_B`, whose last refresh failed; one asked for only
+/// starts. Any other item is refused as the app refuses it.
+pub fn generated() -> crate::collection::generated::Ops {
+    use tod_core::generated_list::{GeneratedList, Refresh};
+    let log = doubles().generated_log;
+    let list = id(CHILD_B).parse::<Uuid>().expect("a smoke item's id is a uuid");
+    let started = log.clone();
+    crate::collection::generated::Ops {
+        load: Rc::new(move |node| {
+            let refresh = if started.borrow().is_empty() {
+                Refresh::Failed("Linear did not answer".into())
+            } else {
+                Refresh::Running { here: true }
+            };
+            let found = (node == list).then(|| GeneratedList { source: Some("Linear".into()), items: 2, refresh, at: Some(1) });
+            Box::pin(async move { Ok(found) })
+        }),
+        refresh: Rc::new(move |node| {
+            let result = if node == list {
+                log.borrow_mut().push(node);
+                Ok(format!("Refreshing {CHILD_B}"))
+            } else {
+                Err("This item is not a generated list, and is not in one.".into())
             };
             Box::pin(async move { result })
         }),

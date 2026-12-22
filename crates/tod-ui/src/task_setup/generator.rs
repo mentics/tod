@@ -2,7 +2,7 @@
 //! where an accepted one goes (`tod_core::task_setup::generator`).
 
 use super::Panel;
-use crate::{form::{Choice, action, hint, input, link, named, named_node, node_input, picker, says}, live::refuse_write, shell::settings::toggle, theme};
+use crate::{form::{Choice, action, hint, input, named, named_node, node_input, picker, says}, live::refuse_write, shell::settings::toggle, theme};
 use std::{collections::BTreeMap, rc::Rc};
 use tod_core::task_setup::generator::{self as core, ConfigField, ConfigFieldType, Generator};
 use tod_store::outline::Capability;
@@ -23,6 +23,14 @@ impl PartialEq for Fields {
     }
 }
 
+/// A save waiting for the user's word: what it does, and exactly what is saved.
+#[derive(Clone, PartialEq)]
+struct Impact {
+    words: String,
+    source: String,
+    values: BTreeMap<String, String>,
+}
+
 #[derive(Clone)]
 struct Form {
     panel: Panel,
@@ -35,6 +43,8 @@ struct Form {
     accept_to: Signal<String>,
     accept: Signal<Vec<Capability>>,
     busy: Signal<bool>,
+    /// What saving would do to the list's items, until it is confirmed.
+    ask: Signal<Option<Impact>>,
     said: Signal<(bool, String)>,
 }
 
@@ -49,6 +59,7 @@ pub fn view(panel: &Panel) -> View {
             accept_to: cx.state(String::new()),
             accept: cx.state(Vec::new()),
             busy: cx.state(false),
+            ask: cx.state(None),
             said: cx.state((false, String::new())),
             panel,
         };
@@ -122,7 +133,13 @@ impl Form {
         !same_source || self.typed().iter().any(|(name, value)| *value != stored.values.get(name).cloned().unwrap_or_default())
     }
 
-    fn write(&self, busy: &str, work: impl Fn(&tod_store::fleet::FleetStore) -> Result<(), String> + Send + 'static) {
+    /// Run `work` off the UI thread, one at a time; `then` has its result.
+    fn work<T: Send + 'static>(
+        &self,
+        busy: &str,
+        work: impl Fn(&tod_store::fleet::FleetStore, &std::path::Path) -> Result<T, String> + Send + 'static,
+        then: impl FnOnce(&Self, T) + 'static,
+    ) {
         if self.busy.with_untracked(|busy| *busy) {
             return;
         }
@@ -133,26 +150,84 @@ impl Form {
         self.busy.set(true);
         self.said.set((false, busy.into()));
         let me = self.clone();
-        self.panel.run(
-            move |fleet, _| work(fleet),
-            move |result| {
-                me.busy.set(false);
-                me.said.set(match result {
-                    Ok(()) => (false, String::new()),
-                    Err(error) => (true, error),
-                });
-                me.load();
-            },
-        );
+        self.panel.run(work, move |result| {
+            me.busy.set(false);
+            match result {
+                Ok(value) => {
+                    me.said.set((false, String::new()));
+                    then(&me, value);
+                }
+                Err(error) => {
+                    me.said.set((true, error));
+                }
+            }
+            me.load();
+        });
     }
 
+    /// Save the source, asking first when the list has items it changes.
     fn save(&self) {
-        let (node, source, values) = (self.panel.node, self.source.with_untracked(String::clone), self.typed());
+        let (source, values) = (self.source.with_untracked(String::clone), self.typed());
         if source.is_empty() {
             self.said.set((true, "Choose where the items come from first.".into()));
             return;
         }
-        self.write("Saving, and fetching the items…", move |fleet| core::save(fleet, node, &source, &values));
+        self.ask.set(None);
+        let node = self.panel.node;
+        self.work(
+            "Checking…",
+            {
+                let (source, values) = (source.clone(), values.clone());
+                move |fleet, _| core::impact(fleet, node, &source, &values)
+            },
+            move |me, impact| match impact {
+                Some(words) => {
+                    me.ask.set(Some(Impact { words, source, values }));
+                }
+                None => me.store(source, values),
+            },
+        );
+    }
+
+    fn store(&self, source: String, values: BTreeMap<String, String>) {
+        let node = self.panel.node;
+        self.work("Saving…", move |fleet, _| core::save(fleet, node, &source, &values), move |me, fetch| {
+            if fetch {
+                me.work(
+                    "Starting the refresh…",
+                    move |fleet, root| {
+                        tod_core::generator_refresh::request(fleet, root, node).map_err(|error| format!("The source was saved. {error}"))
+                    },
+                    |_, _| {},
+                );
+            }
+        });
+    }
+
+    fn ask_view(&self, impact: Impact) -> View {
+        let (yes, no) = (self.clone(), self.ask.clone());
+        let Impact { words, source, values } = impact;
+        column()
+            .id(self.id("ask"))
+            .w_full()
+            .gap(6.)
+            .p(8.)
+            .rounded(theme::RADIUS_MD)
+            .border(1.)
+            .border_color(tok::BORDER_STRONG)
+            .child(text("Save this source?").w_full().text_size(theme::TEXT_SM).font_weight(500))
+            .child(says(self.id("ask-impact"), words))
+            .child(
+                row()
+                    .gap(8.)
+                    .child(action(self.id("ask-confirm"), "Save and fetch", move || {
+                        yes.ask.set(None);
+                        yes.store(source.clone(), values.clone());
+                    }))
+                    .child(action(self.id("ask-cancel"), "Cancel", move || {
+                        no.set(None);
+                    })),
+            )
     }
 
     fn save_accept(&self) {
@@ -161,12 +236,12 @@ impl Form {
         let to = self.panel.nodes.with_untracked(|nodes| named_node(nodes, &typed)).unwrap_or(typed);
         let picked = self.accept_to.clone();
         picked.set(to.clone());
-        self.write("Saving…", move |fleet| core::save_accept(fleet, node, &to, accept.clone()));
+        self.work("Saving…", move |fleet, _| core::save_accept(fleet, node, &to, accept.clone()), |_, _| {});
     }
 
     fn view(&self) -> View {
         let (source, chooser, fields_of, me) = (self.source.clone(), self.clone(), self.values.clone(), self.clone());
-        let (said, said_id, status, status_me) = (self.said.clone(), self.id("said"), self.stored.clone(), self.clone());
+        let (said, said_id, ask, asker) = (self.said.clone(), self.id("said"), self.ask.clone(), self.clone());
         let save = self.clone();
         column()
             .w_full()
@@ -209,25 +284,7 @@ impl Form {
                 },
             ))
             .child(action(self.id("save"), "Save source", move || save.save()))
-            .child(switch_or_none(
-                move || status.with(|s| s.as_ref().map(|s| (s.source.is_some(), s.status.clone(), s.error.clone()))),
-                move |now, _| {
-                    let (saved, status, error) = now?;
-                    let refresh = status_me.clone();
-                    saved.then(|| {
-                        let mut out = column().w_full().gap(4.);
-                        if let Some(error) = error {
-                            out = out.child(says(status_me.id("error"), format!("The last refresh failed: {error}")).text_color(tok::DANGER));
-                        } else if let Some(status) = status {
-                            out = out.child(says(status_me.id("status"), format!("Last refresh: {status}")));
-                        }
-                        out.child(link(status_me.id("refresh"), "Refresh now", "Fetch the generator’s items now".into(), move || {
-                            let node = refresh.panel.node;
-                            refresh.write("Fetching the items…", move |fleet| core::refresh(fleet, node));
-                        }))
-                    })
-                },
-            ))
+            .child(switch_or_none(move || ask.get(), move |ask, _| ask.map(|impact| asker.ask_view(impact))))
             .child(self.accept_view())
             .child(switch_or_none(
                 move || said.with(|said| (!said.1.is_empty()).then(|| said.clone())),
@@ -323,6 +380,7 @@ impl Form {
                 move |title, _| title.map(|title| says(where_id.clone(), title)),
             ))
             .child(named("With these turned on", caps))
+            .child(hint("For items accepted from now on; ones already accepted stay where they are."))
             .child(action(self.id("accept-save"), "Save where they go", move || save.save_accept()))
     }
 }

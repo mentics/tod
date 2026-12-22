@@ -17,6 +17,25 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const LINEAR_GRAPHQL_URL: &str = "https://api.linear.app/graphql";
+/// A stand-in for Linear on this machine, for tests.
+const TEST_URL: &str = "TOD_TEST_LINEAR_URL";
+
+/// Where Linear is: `TOD_TEST_LINEAR_URL` when it is set, which must name this
+/// machine, so that a key never goes to another host and a test with a wrong
+/// value never reaches the real workspace.
+fn graphql_url() -> Result<String, DataSourceError> {
+    test_url(std::env::var(TEST_URL).ok())
+}
+
+fn test_url(set: Option<String>) -> Result<String, DataSourceError> {
+    let Some(url) = set else { return Ok(LINEAR_GRAPHQL_URL.into()) };
+    let port = url.strip_prefix("http://127.0.0.1:").map(|rest| rest.split('/').next().unwrap_or_default());
+    if port.is_some_and(|port| port.parse::<u16>().is_ok()) {
+        return Ok(url);
+    }
+    Err(DataSourceError::Fetch(format!("{TEST_URL} must be http://127.0.0.1:<port>/…, not {url}")))
+}
+
 const LINEAR_API_KEY: &str = "linear_api_key";
 const PAGE_SIZE: i32 = 50;
 const DEFAULT_RESULT_CAP: usize = 200;
@@ -434,7 +453,7 @@ fn fetch_workspace_slug(api_key: &str) -> Result<String, DataSourceError> {
     });
 
     let response = client
-        .post(LINEAR_GRAPHQL_URL)
+        .post(graphql_url()?)
         .headers(build_headers(api_key)?)
         .json(&body)
         .send()
@@ -507,7 +526,7 @@ fn fetch_introspection(api_key: &str) -> Result<IntrospectionCache, DataSourceEr
     });
 
     let response = client
-        .post(LINEAR_GRAPHQL_URL)
+        .post(graphql_url()?)
         .headers(build_headers(api_key)?)
         .json(&body)
         .send()
@@ -610,7 +629,7 @@ fn fetch_relation_options(
     "#;
 
     let response = client
-        .post(LINEAR_GRAPHQL_URL)
+        .post(graphql_url()?)
         .headers(build_headers(api_key)?)
         .json(&serde_json::json!({ "query": query }))
         .send()
@@ -678,7 +697,7 @@ fn fetch_enum_values(
     });
 
     let response = client
-        .post(LINEAR_GRAPHQL_URL)
+        .post(graphql_url()?)
         .headers(build_headers(api_key)?)
         .json(&body)
         .send()
@@ -845,7 +864,7 @@ fn fetch_all_issues(
         let response = loop {
             attempt += 1;
             let response = client
-                .post(LINEAR_GRAPHQL_URL)
+                .post(graphql_url()?)
                 .headers(build_headers(api_key)?)
                 .json(&body)
                 .timeout(Duration::from_secs(30))
@@ -1228,6 +1247,16 @@ struct AssigneeRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stand_in_for_linear_is_only_ever_on_this_machine() {
+        assert_eq!(test_url(None).unwrap(), LINEAR_GRAPHQL_URL);
+        assert_eq!(test_url(Some("http://127.0.0.1:81/graphql".into())).unwrap(), "http://127.0.0.1:81/graphql");
+        for bad in ["", "https://example.com/", "http://127.0.0.1:80@example.com/", "http://127.0.0.1.example.com:80/"] {
+            assert!(test_url(Some(bad.into())).is_err(), "{bad}");
+        }
+    }
+
 
     #[test]
     fn api_key_is_sent_bare_not_as_bearer() {

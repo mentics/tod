@@ -104,6 +104,7 @@ impl OutlinePanel {
             suggestions: Default::default(),
             open_work: Default::default(),
             confusing: Default::default(),
+            generated: Default::default(),
             editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
