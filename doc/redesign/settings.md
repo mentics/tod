@@ -424,7 +424,7 @@ What tod keeps on this computer, and what leaves it.
 
 | Where | What |
 |---|---|
-| A task, inherited by tasks under it | Agent, location, branch, environment and its secrets, ticket, obligations |
+| A task ([Setup](task-setup.md)), inherited by tasks under it | Agent, location, branch, environment and its secrets, ticket, obligations |
 | A workflow step ([Lifecycle workflows](lifecycles.md)) | Prompt, skills and their groups, agent, checks (command, folder, which files, setup, fix), whether to review a draft pull request, whether to delete the sandbox when done |
 | A collection | Criteria, shown fields, sorting, grouping, and (planned) scheduled analysis, metrics, and alerts |
 | Remembered without asking | Window position, the open view, layout |

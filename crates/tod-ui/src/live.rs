@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
+use tod_core::task_setup::phases::{self, PhaseEdit};
 use tod_core::{
     lifecycle::flow,
     runner_operator::{self, Options, Session, Verb, Who},
@@ -26,7 +27,8 @@ mod stuck;
 
 use crate::{
     collection::{OutlineData, decision::Decision},
-    lifecycle::{Agent, Criterion, Data},
+    lifecycle::{Agent, Criterion, Data, Switch},
+    lifecycle_form::Edit,
     workspace::{Record, Workspace},
 };
 
@@ -1277,73 +1279,22 @@ impl Backend {
         })
     }
 
-    pub fn save_lifecycle_agent(
-        &self,
-        id: String,
-        key: &'static str,
-        skills: Option<String>,
-        model: String,
-        effort: String,
-    ) -> tokio::task::JoinHandle<Result<Data, String>> {
+    /// Save a change to a task's lifecycle config, and read the page again.
+    pub fn save_lifecycle(&self, id: String, edit: Edit) -> tokio::task::JoinHandle<Result<Data, String>> {
         let access = self.access.clone();
         self.runtime.spawn_blocking(move || {
-            let save = || -> Result<Data, Box<dyn std::error::Error>> {
-                let node = id.parse()?;
-                let (_opening, session) = access.open()?;
-                let fleet = &session.fleet;
-                let (enabled, mut skill_map, mut agents) = fleet.read(|conn| {
-                    Ok((
-                        NodeRepo::new(conn)
-                            .list_capabilities(node)?
-                            .contains(&Capability::LifecycleConfig),
-                        lifecycle_config::skills(conn, node)?,
-                        lifecycle_config::agents(conn, node)?,
-                    ))
-                })?;
-                if !enabled || !lifecycle_config::is_phase(key) {
-                    return Err(
-                        "Lifecycle configuration is unavailable for this task or phase.".into(),
-                    );
-                }
-                let original_skills = skill_map.clone();
-                if lifecycle_config::takes_skills(key) {
-                    if let Some(skills) = &skills {
-                        skill_map.insert(key.into(), lifecycle_config::parse_list(skills)?);
-                    } else {
-                        skill_map.remove(key);
-                    }
-                }
-                let original_agents = agents.clone();
-                let agent = agents.entry(key.into()).or_default();
-                agent.model = non_empty(model);
-                agent.effort = non_empty(effort);
-                if agent.is_empty() {
-                    agents.remove(key);
-                }
-                if original_skills != skill_map {
-                    fleet.enqueue_outline(OutlineMutation::SetNodeLifecycleConfig {
-                        node_id: node,
-                        skills: skill_map,
-                    })?;
-                }
-                if original_agents != agents {
-                    fleet.enqueue_outline(OutlineMutation::SetNodeLifecycleAgents {
-                        node_id: node,
-                        agents,
-                    })?;
-                }
-                fleet.writer().flush()?;
-                fleet.reload_if_stale()?;
-                read_lifecycle(fleet, &id)
-            };
-            save().map_err(|error| format!("Could not save lifecycle settings. {error}"))
+            FleetAccess(access.clone()).run(|fleet, _| {
+                let node = id.parse().map_err(|e| format!("{id} is not a task: {e}"))?;
+                match edit.clone() {
+                    Edit::Phase(key, change) => phases::save(fleet, node, key, change),
+                    Edit::DeleteSandbox(value) => phases::set_delete_sandbox(fleet, node, value),
+                    Edit::ReviewPrChanges(value) => phases::set_pr_draft_review(fleet, node, value),
+                    Edit::Checks(yaml) => phases::import_checks(fleet, node, &yaml),
+                }?;
+                read_lifecycle(fleet, &id).map_err(|e| format!("Saved, but could not read it back. {e}"))
+            })
         })
     }
-}
-
-fn non_empty(value: String) -> Option<String> {
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.to_owned())
 }
 
 fn read_lifecycle(fleet: &FleetStore, id: &str) -> Result<Data, Box<dyn std::error::Error>> {
@@ -1356,50 +1307,62 @@ fn read_lifecycle(fleet: &FleetStore, id: &str) -> Result<Data, Box<dyn std::err
         let caps = repo.list_capabilities(node)?;
         let own_skills = lifecycle_config::skills(conn, node)?;
         let own_agents = lifecycle_config::agents(conn, node)?;
+        let own_checks = lifecycle_config::checks(conn, node)?;
+        // " · from <task>" when another task sets it.
+        let from = |source: uuid::Uuid| -> anyhow::Result<String> {
+            if source == node {
+                return Ok(String::new());
+            }
+            let title = repo.get(source)?.map_or_else(|| "an ancestor".into(), |task| task.display_title());
+            Ok(format!(" · from {title}"))
+        };
         let mut agents = BTreeMap::new();
         for key in lifecycle_config::PHASES {
             let skills = lifecycle_config::resolve(conn, node, key)?;
             let agent = lifecycle_config::resolve_agent(conn, node, key)?;
             let checks = lifecycle_config::resolve_checks(conn, node, key)?;
             let mut effective = Vec::new();
-            if let Some((platform, _)) = agent.platform {
-                effective.push(platform.label().to_owned());
+            if let Some((platform, source)) = agent.platform {
+                effective.push(format!("Provider: {}{}", platform.label(), from(source)?));
             }
-            if let Some((model, _)) = agent.model {
-                effective.push(model);
+            if let Some((model, source)) = agent.model {
+                effective.push(format!("Model: {model}{}", from(source)?));
             }
-            if let Some((effort, _)) = agent.effort {
-                effective.push(effort);
+            if let Some((effort, source)) = agent.effort {
+                effective.push(format!("Effort: {effort}{}", from(source)?));
             }
             agents.insert(
                 key,
                 Agent {
                     takes_skills: lifecycle_config::takes_skills(key),
-                    own_skills: own_skills
-                        .get(key)
-                        .map(|skills| lifecycle_config::format_list(skills)),
-                    own_model: own_agents
-                        .get(key)
-                        .and_then(|agent| agent.model.clone())
-                        .unwrap_or_default(),
-                    own_effort: own_agents
-                        .get(key)
-                        .and_then(|agent| agent.effort.clone())
-                        .unwrap_or_default(),
-                    effective_skills: skills.map_or_else(String::new, |skills| {
-                        if skills.skills.is_empty() {
-                            "No extra skills".into()
-                        } else {
-                            lifecycle_config::format_list(&skills.skills)
+                    takes_checks: lifecycle_config::takes_checks(key),
+                    own: PhaseEdit {
+                        skills: own_skills.get(key).map(|skills| lifecycle_config::format_list(skills)),
+                        agent: own_agents.get(key).cloned().unwrap_or_default(),
+                        checks: own_checks.get(key).cloned().unwrap_or_default(),
+                    },
+                    effective_skills: match skills {
+                        None => String::new(),
+                        Some(skills) if skills.skills.is_empty() => format!("No extra skills{}", from(skills.source_node)?),
+                        Some(skills) => format!("Skills: {}{}", lifecycle_config::format_list(&skills.skills), from(skills.source_node)?),
+                    },
+                    effective_agent: effective.join("\n"),
+                    checks: match checks {
+                        None => Vec::new(),
+                        Some(checks) => {
+                            let from = from(checks.source_node)?;
+                            checks.checks.iter().map(|check| format!("Check: {}{from}", check.display())).collect()
                         }
-                    }),
-                    effective_agent: effective.join(" · "),
-                    checks: checks.map_or_else(Vec::new, |checks| {
-                        checks.checks.iter().map(|check| check.display()).collect()
-                    }),
+                    },
                 },
             );
         }
+        let switch = |on: bool, source: Option<uuid::Uuid>| -> anyhow::Result<Switch> {
+            let from = source.map(&from).transpose()?.unwrap_or_default();
+            Ok(Switch { on, own: source == Some(node), from: from.trim_start_matches(" · ").to_string() })
+        };
+        let delete = lifecycle_config::resolve_delete_sandbox(conn, node)?;
+        let review = lifecycle_config::resolve_pr_draft_review(conn, node)?;
         let gate_repo = GateRepo::new(conn);
         let mut gates = BTreeMap::new();
         for pair in flow::PHASES.windows(2) {
@@ -1425,8 +1388,9 @@ fn read_lifecycle(fleet: &FleetStore, id: &str) -> Result<Data, Box<dyn std::err
             title: task.display_title(),
             phase: repo.get_lifecycle(node)?.unwrap_or_default(),
             editable: caps.contains(&Capability::LifecycleConfig),
-            review_pr_changes: lifecycle_config::resolve_pr_draft_review(conn, node)?.enabled,
-            delete_sandbox: Some(lifecycle_config::resolve_delete_sandbox(conn, node)?.enabled),
+            review_pr_changes: switch(review.enabled, review.source_node)?,
+            delete_sandbox: switch(delete.enabled, delete.source_node)?,
+            checks_yaml: phases::checks_to_yaml(&own_checks).map_err(anyhow::Error::msg)?,
             gates,
             agents,
         }))
