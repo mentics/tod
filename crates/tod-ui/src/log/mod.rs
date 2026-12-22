@@ -291,8 +291,7 @@ impl LogPanel {
     /// The marked entries as text, in the order they were logged.
     fn text(&self) -> Option<(usize, String)> {
         let marked = self.marked()?;
-        let lines: Vec<String> = self.shown.with(|shown| shown[marked].iter().rev().map(|entry| entry.text()).collect());
-        Some((lines.len(), lines.join("\n")))
+        Some((marked.len(), self.shown.with(|shown| as_text(&shown[marked]))))
     }
 
     fn copy(&self, platform: Option<&PlatformService>) -> bool {
@@ -807,6 +806,12 @@ fn level_color(level: Level) -> zgx::theme::ColorToken {
     }
 }
 
+/// Entries shown newest first, as text in the order they were logged.
+fn as_text(shown: &[Arc<Entry>]) -> String {
+    let lines: Vec<String> = shown.iter().rev().map(|entry| entry.text()).collect();
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,6 +838,13 @@ mod tests {
         assert_eq!(label(0, 1), ("1 warning".into(), Tone::Warning));
         assert_eq!(label(1, 0), ("1 error".into(), Tone::Danger));
         assert_eq!(label(2, 5), ("2 errors, 5 warnings".into(), Tone::Danger));
+    }
+
+    #[test]
+    fn copied_entries_are_in_the_order_they_were_logged() {
+        let text = as_text(&entries(&[3, 2]));
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.len() == 2 && lines[0].contains("entry 2") && lines[1].contains("entry 3"), "{text}");
     }
 
     #[test]
