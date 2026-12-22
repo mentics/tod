@@ -50,6 +50,7 @@ pub mod era;
 pub mod codebase_rules;
 pub mod context_manifest;
 pub mod context_recipes;
+pub mod confusing;
 pub mod conversation;
 pub mod dynamic;
 pub mod environment_context;

@@ -253,7 +253,7 @@ M.file_of = FileLinks.path_of
 
 local function is_image(name: string): boolean
 	local ext = string.match(string.lower(name), "%.(%a+)$")
-	return ext == "png" or ext == "jpg" or ext == "jpeg" or ext == "webp"
+	return ext == "png" or ext == "jpg" or ext == "jpeg" or ext == "webp" or ext == "gif"
 end
 
 -- The chat shown is now `key` (a session's id, or "" for a new chat): the
@@ -504,11 +504,18 @@ function M.restore_cargo_of(key: string, list: { any })
 	set_cargo(key, all)
 end
 
+-- The composer's own way to take files let go of anywhere on its page.
+M.take_files = nil :: ((files: { any }) -> ())?
+
 -- Files picked or dropped: chips, carried with the message. (`key`, a chat
 -- with a composer of its own: on that chat's draft, and the keys are its
 -- composer's to take. Else on the chat shown's, the window's composer taking
 -- the keys. So too `add_to_chat` and `mention_chat`.)
 function M.attach_files(files: { any }, key: string?)
+	if key == nil and M.take_files then
+		M.take_files(files)
+		return
+	end
 	for _, f in files do
 		local name = f.name or f.path or "file"
 		local picture = is_image(name)

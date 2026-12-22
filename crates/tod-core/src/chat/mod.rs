@@ -10,6 +10,7 @@
 
 pub mod changes;
 pub mod images;
+pub mod runner;
 pub mod host;
 pub mod import;
 
@@ -79,6 +80,8 @@ pub fn item_marks(conn: &Connection, live: &[Live]) -> Result<HashMap<Uuid, Mark
         .query_map([ProtocolKind::Outline.as_str()], |row| tod_store::outline::uuid_blob::blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let held = held.into_iter().map(|node| (node, Mark::Seen));
+    // A lifecycle session is not a chat: the item's own status says it runs.
+    let live: Vec<&Live> = live.iter().filter(|chat| !chat.runner).collect();
     let running = |id: Uuid| live.iter().any(|chat| chat.conversation == id && chat.running);
     let unread = chats::unread(conn)?
         .into_iter()
@@ -182,15 +185,11 @@ pub struct Chat {
     pub changes: Vec<changes::Change>,
     /// The last failure, when the transcript does not say it already.
     pub error: Option<String>,
+    /// Whether the user can send to it ([`takes_messages`]).
+    pub writable: bool,
 }
 
 impl Chat {
-    /// Whether the user can send to it: a chat, not one of the sessions the
-    /// lifecycle runs, which only its runner continues.
-    pub fn writable(&self) -> bool {
-        writable(self.protocol)
-    }
-
     /// Take what the conversation is doing now. A turn whose reply is already
     /// among the finished ones is over, whatever `live` still says of it, so
     /// the reply never shows twice.
@@ -211,6 +210,17 @@ impl Chat {
 
 pub(crate) fn writable(protocol: ProtocolKind) -> bool {
     matches!(protocol, ProtocolKind::Outline | ProtocolKind::Chat)
+}
+
+/// Whether the user can send to `conversation`: a chat, or the session that
+/// read a request which now waits for them (`doc/lifecycle/triage.md`). Any
+/// other session of the lifecycle's only its runner continues.
+pub(crate) fn takes_messages(conn: &Connection, conversation: &Conversation) -> Result<bool> {
+    Ok(writable(conversation.protocol)
+        || conversation.protocol == ProtocolKind::Triage
+            && DecisionRepo::new(conn)
+                .for_triage_conversation(conversation.id)?
+                .is_some_and(|request| request.status == tod_store::decisions::DECISION_PENDING))
 }
 
 /// The conversation `id`; `None` before its first message.
@@ -244,9 +254,21 @@ pub fn load(conn: &Connection, id: Uuid, live: &[Live]) -> Result<Option<Chat>> 
         queue: chats::queue(conn, id)?,
         changes: changes::list(conn, id)?,
         error,
+        writable: takes_messages(conn, &conversation)?,
     };
     chat.set_live(live);
     Ok(Some(chat))
+}
+
+/// Whether the task's runner has a turn in flight in `session`, a triage
+/// session: here (its activity lease), or in the task's sandbox.
+pub(crate) fn runner_is_replying(conn: &Connection, session: &Conversation, now_ms: i64) -> Result<bool> {
+    use tod_store::{activity, cloud_activity};
+    let Some(node) = session.focus.node_id() else { return Ok(false) };
+    let kind = format!("{}{}", activity::KIND_PROTOCOL_PREFIX, session.protocol.as_str());
+    let here = activity::ActivityRepo::new(conn).list_for_nodes(&[node])?.iter().any(|lease| lease.kind == kind && lease.is_live(now_ms));
+    let there = || Ok::<_, anyhow::Error>(runner_live(conn, session)?.is_some() && cloud_activity::get(conn, node)?.is_some_and(|beat| beat.is_live(now_ms)));
+    Ok(here || there()?)
 }
 
 /// The turn a node's runner has in flight for `conversation`, as the runner
@@ -265,6 +287,7 @@ fn runner_live(conn: &Connection, conversation: &Conversation) -> Result<Option<
         error: None,
         launch: None,
         queued: None,
+        runner: true,
     }))
 }
 

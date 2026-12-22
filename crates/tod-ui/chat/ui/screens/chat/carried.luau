@@ -178,7 +178,7 @@ function M.shown(p: Pack): { any }
 		table.insert(out, {
 			kind = if a.kind == "image" then "image" else "file",
 			name = a.name,
-			src = if a.kind == "image" then a.path else nil,
+			src = if a.kind == "image" then `host:{a.path}` else nil,
 		})
 	end
 	-- And each passage it carries, as a chip (as the host's copy shows

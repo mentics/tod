@@ -370,6 +370,8 @@ pub struct Doubles {
     pub stuck_log: Rc<RefCell<Vec<String>>>,
     pub suggestions: Rc<RefCell<Vec<tod_store::suggestions::Suggestion>>>,
     pub open_log: Rc<RefCell<Vec<tod_core::open_work::Open>>>,
+    /// The request and the words last flagged as confusing.
+    pub flagged: Rc<RefCell<Option<(uuid::Uuid, String)>>>,
 }
 
 thread_local! {
@@ -596,6 +598,22 @@ pub fn opens() -> crate::collection::open_work::Opens {
             _ => Ok("Opened".to_string()),
         };
         Box::pin(async move { Ok(result) })
+    })
+}
+
+/// Flags in memory: only the smoke check's own request was read by a session.
+pub fn flags() -> crate::collection::confusing::Flags {
+    use crate::collection::confusing::{ASKS, SESSION};
+    use tod_core::confusing::Flagged;
+    let log = doubles().flagged;
+    Rc::new(move |request, words| {
+        let flagged = if request == ASKS {
+            Flagged::Ask { node: uuid::Uuid::from_u128(1), request, conversation: SESSION, message: words.clone() }
+        } else {
+            Flagged::Noted
+        };
+        log.replace(Some((request, words)));
+        Box::pin(async move { Ok(flagged) })
     })
 }
 
@@ -1310,6 +1328,7 @@ pub(crate) fn conversation(turns: usize) -> tod_core::chat::Page {
             changes: Vec::new(),
             live: None,
             error: None,
+            writable: true,
         }),
         default_launch: launch,
     }

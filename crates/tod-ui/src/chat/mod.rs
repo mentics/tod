@@ -5,8 +5,10 @@
 
 mod changes;
 mod marks;
+mod opening;
 mod page;
 mod picker;
+mod pictures;
 #[cfg(feature = "live")]
 pub(crate) mod smoke;
 mod source;
@@ -89,6 +91,8 @@ struct Inner {
     /// The conversation last open for each thing.
     last: RefCell<HashMap<About, Uuid>>,
     improve: RefCell<Option<ChatImprove>>,
+    /// What opens code and terminals.
+    opens: RefCell<Option<crate::collection::open_work::Opens>>,
     on_screen: RefCell<Option<OnScreen>>,
     active: Signal<bool>,
     runtime: zgx::reactive::Runtime,
@@ -136,6 +140,7 @@ impl Chats {
             panels: RefCell::default(),
             last: RefCell::default(),
             improve: RefCell::default(),
+            opens: RefCell::default(),
             on_screen: RefCell::default(),
             active: cx.ui.observe_window_active(),
             runtime: cx.ui.runtime.clone(),
@@ -342,7 +347,7 @@ impl Shown {
     fn launch(&self) -> Option<AgentLaunchOptions> {
         let page = self.page.as_ref()?;
         if let Some(chat) = &page.chat
-            && !chat.writable()
+            && !chat.writable
         {
             return Some(chat.used.clone().unwrap_or_else(|| page.default_launch.clone()));
         }
@@ -411,6 +416,11 @@ pub(crate) struct Panel {
     /// Who this panel is to the queue's edit holds.
     editor: Uuid,
     changes: changes::Changes,
+    pictures: pictures::Pictures,
+    /// What was last opened outside tod from here (`opening`).
+    said: Signal<Option<crate::collection::open_work::Said>>,
+    /// Follows the message being written, for its images.
+    drafts: Rc<RefCell<Option<zgx::reactive::Effect>>>,
 }
 
 impl Panel {
@@ -459,17 +469,22 @@ impl Panel {
             editing: Rc::default(),
             editor: Uuid::new_v4(),
             changes: changes::Changes::new(&runtime),
+            pictures: Default::default(),
+            said: runtime.signal(None),
+            drafts: Rc::default(),
         };
         panel.publish();
         panel.answer_page();
+        panel.answer_opening();
         panel.broken = panel.host.reload().err();
+        panel.follow_draft();
         panel
     }
 
     /// The page's calls.
     fn answer_page(&self) {
         // Weak: the host holds these, and the panel holds the host.
-        let handle = PanelHandle { chats: Rc::downgrade(&self.chats.0), slot: self.slot };
+        let handle = self.handle();
         for name in ["chat.open", "chat.catalog", "chat.catalog_on"] {
             let handle = handle.clone();
             self.host.action(name, move |_| {
@@ -745,6 +760,25 @@ impl Panel {
         self.refresh();
     }
 
+    /// Say `text` in the conversation `ask` names, for the user. A refusal is
+    /// shown in the conversation, with what was to be said.
+    pub fn say(&self, ask: Ask, text: String) {
+        let id = ask.conversation;
+        self.open(ask);
+        let panel = self.clone();
+        self.chats.0.tasks.spawn(async move {
+            let id = id.map(|id| id.to_string());
+            if let Err(error) = panel.send(id.as_deref(), None, text.clone(), Vec::new()).await {
+                panel.shown.update(|shown| {
+                    if let Some(shown) = shown {
+                        shown.error = Some(format!("{error} This was not sent: {text}"));
+                    }
+                });
+                panel.publish();
+            }
+        });
+    }
+
     /// Start another conversation about the same thing. No agent starts until
     /// its first message.
     fn start_new(&self) {
@@ -790,6 +824,7 @@ impl Panel {
         self.improving.set(false);
         self.improve_notice.set(String::new());
         self.changes.clear();
+        self.said.set(None);
         self.shown.set(Some(next));
         self.publish();
     }
@@ -898,6 +933,37 @@ impl Panel {
         }
     }
 
+    fn handle(&self) -> PanelHandle {
+        PanelHandle { chats: Rc::downgrade(&self.chats.0), slot: self.slot }
+    }
+
+    /// Give the page the images of the message being written as it changes.
+    fn follow_draft(&self) {
+        let cargo = self.host.shared("chat.composer.cargo", page::value(json!([])));
+        let panel = self.handle();
+        let effect = self.chats.0.runtime.effect(move || {
+            cargo.get();
+            if let Some(panel) = panel.panel() {
+                panel.show_pictures();
+            }
+        });
+        *self.drafts.borrow_mut() = Some(effect);
+    }
+
+    /// The images of the messages shown and of the one being written.
+    fn show_pictures(&self) {
+        let mut wanted = std::collections::BTreeSet::new();
+        for rows in ["chat.messages", "chat.composer.cargo"] {
+            self.host.shared(rows, page::value(json!([]))).signal().with_untracked(|rows| pictures::wanted(&page::args(rows), &mut wanted));
+        }
+        let panel = self.handle();
+        self.pictures.show(&self.host, &self.chats.0.tasks, &wanted, move || {
+            if let Some(panel) = panel.panel() {
+                panel.publish();
+            }
+        });
+    }
+
     /// Give the page what is shown.
     fn publish(&self) {
         let closed = self.chats.0.source.closed();
@@ -912,6 +978,7 @@ impl Panel {
                         .error
                         .clone()
                         .or_else(|| shown.chat()?.error.clone())
+                        .or_else(|| self.pictures.failure())
                         .or_else(|| if shown.chat().is_none() { shown.live.as_ref()?.error.clone() } else { None });
                     let sending = shown.sending.as_ref().and_then(|sending| sending.queued).or_else(|| shown.live.as_ref()?.queued);
                     let queue = page::queue(shown.chat().map_or(&[], |chat| &chat.queue), sending, self.editing.get());
@@ -925,7 +992,7 @@ impl Panel {
                 shown.sending.as_ref().map(|sending| &sending.row),
                 |seq| shown.sent.get(&seq).cloned(),
             );
-            let writable = closed.is_none() && shown.page.is_some() && shown.chat().is_none_or(tod_core::chat::Chat::writable);
+            let writable = closed.is_none() && shown.page.is_some() && shown.chat().is_none_or(|chat| chat.writable);
             (page::value(session), messages, writable, id.to_string(), title)
         });
         let set = |name: &str, value: Value| {
@@ -934,6 +1001,7 @@ impl Panel {
         set("chat.catalog", page::value(self.chats.0.overview.with_untracked(|overview| page::catalog(&overview.providers))));
         set("chat.session", session);
         set("chat.messages", page::value(messages));
+        self.show_pictures();
         set("tod.chat.writable", Value::Bool(writable));
         set("app.cwd", Value::from(""));
         set("tod.chat.title", Value::from(title.as_str()));
@@ -1086,7 +1154,7 @@ impl Panel {
                 question: page.and_then(|page| page.question.clone()),
                 note: shown.ask.note.clone(),
                 closed: self.chats.0.source.closed(),
-                foreign: shown.chat().is_some_and(|chat| !chat.writable()),
+                foreign: shown.chat().is_some_and(|chat| !chat.writable),
             })
         })
     }
@@ -1183,9 +1251,10 @@ impl Panel {
                         }
                     })
                 };
-                let icon_button = |id: &str, icon: &'static str, label: &str, open: Option<Signal<bool>>, click: Box<dyn Fn()>| {
+                let ids = panel.clone();
+                let icon_button = Rc::new(move |id: &str, icon: &'static str, label: &str, open: Option<Signal<bool>>, click: Box<dyn Fn()>| {
                     let control = button()
-                        .id(panel.id(id))
+                        .id(ids.id(id))
                         .accessible_label(label.to_string())
                         .w(24.)
                         .h(24.)
@@ -1202,9 +1271,11 @@ impl Panel {
                     };
                     // Last: it wraps the button, and a wrapper takes no click.
                     control.on_click(move || click()).tooltip(zgx::compose::Tooltip::from(label.to_string()))
-                };
+                });
+                let terminal_button = icon_button.clone();
                 let (toggle, expanded) = (panel.expanded.clone(), panel.expanded.clone());
                 let (create, close) = (panel.clone(), panel.clone());
+                let (started, terminal) = (panel.shown.clone(), panel.clone());
                 row()
                     .w_full()
                     .min_w(0.)
@@ -1235,6 +1306,13 @@ impl Panel {
                         };
                         icon_button("chat-improve", "lightbulb-minimalistic", "Improve this", None, Box::new(click))
                     }))
+                    .child(switch_or_none(
+                        move || started.with(|shown| shown.as_ref().is_some_and(Shown::has_messages)),
+                        move |started, _| {
+                            let panel = terminal.clone();
+                            started.then(|| terminal_button("chat-terminal", "terminal", "Continue in a terminal", None, Box::new(move || panel.continue_in_terminal())))
+                        },
+                    ))
                     .children((!closed).then(|| {
                         icon_button("chat-new", "chat-add", "New conversation", None, Box::new(move || create.start_new()))
                     }))
@@ -1281,6 +1359,7 @@ impl Panel {
             .children(head.closed.map(quiet))
             .child(self.neighbours())
             .child(switch_or_none(move || expanded.get(), move |expanded, _| expanded.then(|| list.session_list())))
+            .child(self.opening_view())
             .child(self.change_list(fixed))
             .child(self.improve_block())
             .child(switch_or_none(

@@ -136,6 +136,8 @@ pub struct ConversationStatus {
     /// Not sent to the app by the daemon: too chatty for a feed.
     #[serde(skip)]
     pub parts: Vec<ReplyPart>,
+    /// When the turn in flight began (ms); 0 when none is.
+    pub started_at: i64,
     /// The agent is blocked on a permission decision; answer it through the
     /// provider (`respond_to_permission`) with this request's run.
     pub permission: Option<PermissionRequest>,
@@ -176,6 +178,7 @@ struct Run {
     key: String,
     /// The user turn this run answers.
     user_seq: i64,
+    started_at: i64,
     /// The session was resumed from a recorded id with no live process, so a
     /// failure may mean it can no longer be resumed.
     cold_resume: bool,
@@ -478,6 +481,7 @@ impl ConversationDriver {
             last_error: self.last_error.clone(),
             live_usage: self.live_usage.clone(),
             launch: self.launched.clone(),
+            started_at: self.run.as_ref().map_or(0, |run| run.started_at),
         }
     }
 
@@ -1971,6 +1975,7 @@ impl ConversationDriver {
             id: handle.id,
             key,
             user_seq,
+            started_at: now_ms(),
             cold_resume,
             chars_at_start,
             title,

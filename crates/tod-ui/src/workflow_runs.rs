@@ -383,7 +383,14 @@ impl Panel {
                         |state| {
                             state.decisions.iter().map(|d| (d.id, d.clone())).collect()
                         },
-                        move |_, decision| form.decision_form(decision, &app),
+                        move |_, decision| {
+                            let id = decision.id.to_string();
+                            let card = form.decision_form(decision, &app);
+                            match &app.collections {
+                                Some(panels) => panels.flaggable(format!("workflow-decision-{id}"), &id, card),
+                                None => card,
+                            }
+                        },
                     ))
             },
         )

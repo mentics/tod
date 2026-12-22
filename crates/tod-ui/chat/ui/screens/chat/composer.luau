@@ -1284,6 +1284,15 @@ local function Composer(): Node
 		end)
 	end
 
+	-- Copied or dropped, on the message box or anywhere else on the page.
+	shared.take_files = function(files: { any })
+		local paths = {}
+		for _, f in files do
+			table.insert(paths, f.path)
+		end
+		attach(store.attach_images(paths))
+	end
+
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
 	local function composer(): Node
 		return ds.Composer {
@@ -1317,13 +1326,7 @@ local function Composer(): Node
 				attach(store.paste_image())
 				return true
 			end,
-			on_files = function(files: { any })
-				local paths = {}
-				for _, f in files do
-					table.insert(paths, f.path)
-				end
-				attach(store.attach_images(paths))
-			end,
+			on_files = shared.take_files,
 			placeholder = "Ask, or tell the agent what to change",
 			expanded = shown_new,
 			snap = snap,

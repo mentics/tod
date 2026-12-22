@@ -16,6 +16,8 @@ struct Script {
     turns: Vec<(RunId, SessionTurn)>,
     states: HashMap<RunId, AgentRunState>,
     answered: Vec<(RunId, String)>,
+    /// The sessions let go of.
+    closed: Vec<String>,
     /// As an agent that takes none.
     refuses_images: bool,
 }
@@ -81,7 +83,9 @@ impl AgentProvider for Held {
     fn session_context_chars(&self, _: &str) -> Option<u64> {
         None
     }
-    fn close_session(&mut self, _: &str) {}
+    fn close_session(&mut self, key: &str) {
+        self.0.lock().unwrap().closed.push(key.into());
+    }
     fn poll_run(&mut self, id: RunId) -> Option<AgentRunState> {
         self.0.lock().unwrap().states.get(&id).cloned()
     }
@@ -243,6 +247,22 @@ fn stopping_one_reply_leaves_the_others_and_says_so() {
     assert!(replying(&host, kept));
     agent.set(run, AgentRunState::Success(None));
     assert!(host.wait_idle(Duration::from_secs(20)));
+}
+
+#[test]
+fn a_terminal_takes_a_conversations_session_only_while_no_reply_is_running() {
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    let id = Uuid::new_v4();
+    assert!(host.release(id).unwrap_err().to_string().contains("nothing has been said"));
+    host.send(message(&fx, id, "go")).unwrap();
+    let run = agent.run_of("go");
+    assert!(host.release(id).unwrap_err().to_string().contains("still replying"));
+    assert!(agent.0.lock().unwrap().closed.is_empty());
+    agent.set(run, AgentRunState::Success(None));
+    assert!(host.wait_idle(Duration::from_secs(20)));
+    host.release(id).unwrap();
+    assert_eq!(agent.0.lock().unwrap().closed, [format!("conversation-{id}")]);
 }
 
 /// The words queued in `id`, the next first.
@@ -614,4 +634,48 @@ fn an_agent_that_takes_no_images_fails_the_message_and_says_so() {
     assert_eq!(turns.iter().map(|turn| turn.role).collect::<Vec<_>>(), [TurnRole::User, TurnRole::Error]);
     assert!(turns[1].body.contains("does not accept images"), "{}", turns[1].body);
     assert!(agent.0.lock().unwrap().turns.is_empty(), "nothing was sent without it");
+}
+
+/// Words of a request that confuse the user go to the session that read it,
+/// which takes the user's messages while the request waits for them; with no
+/// session they become a lesson.
+#[test]
+fn confusing_words_go_to_the_session_that_read_the_request_or_become_a_lesson() {
+    use crate::confusing::{Flagged, flag};
+    use tod_store::{decisions::NewDecision, triage};
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    let ask = |question: &str| -> Uuid {
+        let command = InterviewCommand::AskDecision {
+            node_id: fx.node,
+            conversation_id: None,
+            protocol: Some("implementation".into()),
+            decision: NewDecision { question: question.into(), reason: "intent".into(), guard_reask: true, ..Default::default() },
+        };
+        fx.fleet.interview(tod_store::interview::ACTOR_AGENT, command).unwrap()["id"].as_str().unwrap().parse().unwrap()
+    };
+    let request = ask("Which cohort gets it?");
+    let conn = tod_store::rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
+    let session = ConversationRepo::new(&conn).create(Focus::Node(fx.node), ProtocolKind::Triage, None, None, None).unwrap().id;
+    let op = |op| fx.fleet.interview("autopilot", InterviewCommand::Triage(op)).unwrap();
+    op(triage::Op::Start { decision: request, conversation: session });
+    let error = host.send(message(&fx, session, "hello")).unwrap_err();
+    assert!(format!("{error:#}").contains("only the task's runner continues"), "{error:#}");
+
+    op(triage::Op::Escalate { decision: request, conversation: session, brief: "Pick the cohort.".into(), options: None, recommended: None });
+    let asked = flag(&fx.fleet, request, " the cohort ").unwrap();
+    let Flagged::Ask { node, request: about, conversation, message: said } = asked else { panic!("{asked:?}") };
+    assert_eq!((node, about, conversation), (fx.node, request, session));
+    assert!(said.contains("\"the cohort\""), "{said}");
+    assert!(view(&fx, &host, session).writable);
+    host.send(Send { request: Some(request), ..message(&fx, session, &said) }).unwrap();
+    agent.set(agent.run_of("\"the cohort\""), AgentRunState::Success(Some("The first ten customers.".into())));
+    assert!(host.wait_idle(Duration::from_secs(20)));
+    assert_eq!(view(&fx, &host, session).turns.last().unwrap().body, "The first ten customers.");
+
+    let alone = ask("And when?");
+    assert_eq!(flag(&fx.fleet, alone, "when").unwrap(), Flagged::Noted);
+    let lessons = fx.fleet.read(|conn| Ok(tod_store::lessons::for_decision(conn, alone)?)).unwrap();
+    assert_eq!(lessons.iter().map(|lesson| lesson.user_quote.as_str()).collect::<Vec<_>>(), ["when"]);
+    assert!(flag(&fx.fleet, alone, "  ").is_err());
 }

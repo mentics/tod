@@ -33,6 +33,8 @@ pub(crate) trait Source {
     /// Answers after `time`.
     fn after(&self, time: std::time::Duration) -> Pending<()>;
     fn stop(&self, conversation: Uuid) -> Pending<()>;
+    /// Let go of the agent's session, for a terminal to go on with.
+    fn release(&self, conversation: Uuid) -> Pending<()>;
     fn respond(&self, conversation: Uuid, run: RunId, option: String) -> Pending<()>;
     fn seen(&self, conversation: Uuid, seq: i64) -> Pending<()>;
     /// Reverse changes a conversation made (`tod_core::chat::changes::reverse`).
@@ -102,6 +104,9 @@ impl Source for Memory {
     }
     fn stop(&self, _: Uuid) -> Pending<()> {
         done(Err(NO_ROOT.into()))
+    }
+    fn release(&self, _: Uuid) -> Pending<()> {
+        done(Ok(()))
     }
     fn respond(&self, _: Uuid, _: RunId, _: String) -> Pending<()> {
         done(Err(NO_ROOT.into()))
@@ -196,6 +201,14 @@ mod data_root {
                 DaemonWriter::new(root, None)
                     .chat_cancel(conversation)
                     .map_err(|error| format!("Could not stop the reply. {error:#}"))
+            }))
+        }
+        fn release(&self, conversation: Uuid) -> Pending<()> {
+            joined(self.with_store(move |_, root| {
+                refuse_write("Continuing in a terminal")?;
+                DaemonWriter::new(root, None)
+                    .chat_release(conversation)
+                    .map_err(|error| format!("Could not continue in a terminal: {error:#}."))
             }))
         }
         fn respond(&self, conversation: Uuid, run: RunId, option: String) -> Pending<()> {

@@ -121,6 +121,10 @@ pub struct Live {
     /// the transcript.
     #[serde(default)]
     pub queued: Option<Uuid>,
+    /// It is a lifecycle session's turn, which the node's runner started, not
+    /// a chat's: shown while it runs, never marked as a chat.
+    #[serde(default)]
+    pub runner: bool,
 }
 
 /// What `chat_state` holds for one conversation.

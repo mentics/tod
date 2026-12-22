@@ -2,6 +2,7 @@ mod blockers;
 pub(crate) mod designer;
 pub(crate) mod improve;
 pub(crate) mod notices;
+pub(crate) mod confusing;
 pub(crate) mod open_work;
 pub(crate) mod runner;
 pub(crate) mod shepherd;
@@ -213,6 +214,8 @@ struct SavedCollection {
     /// A task's suggestions, and what opens its shell, editor and code.
     suggestions: RefCell<Option<Rc<suggestions::Shared>>>,
     open_work: open_work::Hook,
+    /// Flags the words of a request that are confusing.
+    confusing: confusing::Hook,
     /// Creates, renames, moves and deletes items (`outline_edit`).
     editor: RefCell<Option<Rc<outline_edit::Editor>>>,
     runtime: Runtime,
@@ -1651,7 +1654,7 @@ fn key_event(event: &mut EventContext, handler: impl FnOnce(&Key, Modifiers) -> 
     }
 }
 
-fn control(label: impl Into<String>) -> View {
+pub(crate) fn control(label: impl Into<String>) -> View {
     button()
         .h(30.)
         .px(9.)
@@ -3352,7 +3355,12 @@ fn one_decision(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, id: Stri
     let content = {
         let (saved, item_id) = (saved.clone(), item_id.to_string());
         switch(found_in.clone(), move |found, _| match found {
-            Some(found) => decision_content(slot, &saved, &item_id, found, compact),
+            Some(found) => {
+                let (request, step) = (found.id.to_string(), found.kind == decision::Kind::Step);
+                let card = decision_content(slot, &saved, &item_id, found, compact);
+                // (A plan step handed back is no request.)
+                if step { card } else { confusing::flaggable(&saved, slot.id(&format!("decision-{request}")), &request, card) }
+            }
             None => column(),
         })
     };
@@ -3963,6 +3971,7 @@ impl Panels {
             open_link: Default::default(),
             suggestions: Default::default(),
             open_work: Default::default(),
+            confusing: Default::default(),
             editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
@@ -4137,6 +4146,16 @@ impl Panels {
     /// How the inspector reads and decides a task's suggestions.
     pub(crate) fn set_suggestions(&self, ops: suggestions::Ops) {
         *self.saved.suggestions.borrow_mut() = Some(suggestions::Shared::new(&self.saved, ops));
+    }
+
+    /// How a request's words are flagged as confusing, and where the question about them goes.
+    pub(crate) fn set_confusing(&self, flags: confusing::Flags, asks: confusing::Asks, ui: zgx::widgets::WeakUi) {
+        self.saved.set_confusing(flags, asks, ui);
+    }
+
+    /// `card` of request `id`, with **This is confusing** for what is highlighted in it.
+    pub(crate) fn flaggable(&self, card_id: String, id: &str, card: View) -> View {
+        confusing::flaggable(&self.saved, card_id, id, card)
     }
 
     /// How a task's shell, editor, code and agent session are opened, and where that is told.

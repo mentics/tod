@@ -225,6 +225,27 @@ impl ChatHost {
         Ok(())
     }
 
+    /// Let go of the conversation's agent session, so a terminal can go on
+    /// with it. The next message here resumes it by its recorded id.
+    pub fn release(&self, conversation: Uuid) -> Result<()> {
+        let inner = &self.inner;
+        let _order = inner.order();
+        if inner.running(conversation) {
+            bail!("the agent is still replying in this conversation; stop it first");
+        }
+        // (The last turn here may have only just let go of its lease.)
+        inner.store.flush_on_quit().context("save what the last reply left")?;
+        let runs = inner.store.read(|conn| {
+            let row = ConversationRepo::new(conn).get(conversation)?.context("nothing has been said in this conversation yet")?;
+            super::runner_is_replying(conn, &row, now_ms())
+        })?;
+        if runs {
+            bail!("the task's runner is working in this conversation; pause or stop it first");
+        }
+        crate::conversation::handoff::release_session(&mut SharedAgentAccess(&inner.agent), conversation);
+        Ok(())
+    }
+
     /// Stop the turn in flight. What is queued waits.
     pub fn cancel(&self, conversation: Uuid) -> Result<()> {
         if let Some(chat) = self.inner.chats().get_mut(&conversation) {
@@ -340,11 +361,21 @@ impl Inner {
     /// Start a turn. The caller holds `order`; `queued` is the queued message
     /// it is for.
     fn begin(self: &Arc<Self>, send: Send, queued: Option<Uuid>) -> Result<()> {
-        let existing = self.store.read(|conn| ConversationRepo::new(conn).get(send.conversation))?;
-        if let Some(row) = &existing
-            && !super::writable(row.protocol)
-        {
+        // (The last turn here may have only just let go of its lease.)
+        self.store.flush_on_quit().context("save what the last reply left")?;
+        let (existing, open, runs) = self.store.read(|conn| {
+            let row = ConversationRepo::new(conn).get(send.conversation)?;
+            let (open, runs) = match &row {
+                Some(row) => (super::takes_messages(conn, row)?, !super::writable(row.protocol) && super::runner_is_replying(conn, row, now_ms())?),
+                None => (true, false),
+            };
+            Ok((row, open, runs))
+        })?;
+        if let Some(row) = existing.as_ref().filter(|_| !open) {
             bail!("this is a {} session, which only the task's runner continues", row.protocol.as_str().replace('_', " "));
+        }
+        if runs {
+            bail!("the task's runner is still working in this conversation. Send it again once it has finished");
         }
         let focus = existing.as_ref().map_or(send.focus, |row| row.focus);
         let driver = {
@@ -548,7 +579,12 @@ impl Turn {
         } else {
             ConversationDriver::new(config, send.focus, ProtocolKind::Outline).with_new_id(self.id)
         };
+        // The session that read a request was opened with it.
+        let read_it = driver.protocol().kind() == ProtocolKind::Triage;
         let about = store.read(|conn| {
+            if read_it {
+                return Ok(None);
+            }
             let request = chats::state(conn, self.id)?.and_then(|state| state.request).or(send.request);
             let Some(decision) = request.map(|id| DecisionRepo::new(conn).get(id)).transpose()?.flatten() else {
                 return Ok(None);
@@ -644,6 +680,7 @@ fn idle(conversation: Uuid, focus: tod_store::conversation::Focus) -> Live {
         error: None,
         launch: None,
         queued: None,
+        runner: false,
     }
 }
 

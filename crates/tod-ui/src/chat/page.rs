@@ -95,7 +95,7 @@ fn blocks(id: &str, parts: &[ReplyPart], streaming: bool) -> Vec<Json> {
         let id = format!("{id}-{index}");
         let live = streaming && index + 1 == parts.len();
         match part {
-            ReplyPart::Text { text } => out.push(json!({ "id": id, "kind": "text", "text": text })),
+            ReplyPart::Text { text } => out.push(json!({ "id": id, "kind": "text", "text": super::opening::linked(text) })),
             ReplyPart::Thought { text } => out.push(json!({
                 "id": id, "kind": "tools", "live": live,
                 "tools": [{ "id": format!("{id}t"), "kind": "thought", "verb": "Thinking", "prose": true, "call": text, "live": live }],
@@ -134,7 +134,7 @@ fn reply(
             .iter()
             .any(|part| matches!(part, ReplyPart::Text { .. }))
     {
-        blocks.push(json!({ "id": format!("{id}-answer"), "kind": "text", "text": text }));
+        blocks.push(json!({ "id": format!("{id}-answer"), "kind": "text", "text": super::opening::linked(text) }));
     }
     let mut row = json!({
         "id": id,
@@ -160,7 +160,7 @@ pub(super) fn attachments(root: &Path, kept: &[TurnAttachment]) -> Json {
         .enumerate()
         .map(|(index, kept)| {
             let path = kept.path(root).display().to_string();
-            json!({ "kind": "image", "name": format!("Image {}", index + 1), "src": path, "path": path })
+            json!({ "kind": "image", "name": format!("Image {}", index + 1), "src": format!("{}{path}", super::pictures::PREFIX), "path": path })
         })
         .collect()
 }
@@ -405,6 +405,7 @@ mod tests {
             error: None,
             launch: None,
             queued: None,
+            runner: false,
         }
     }
 
@@ -419,7 +420,7 @@ mod tests {
         let rows = messages(Path::new("/r"), None, Some(&live(Vec::new())), Some(&sending), |_| None);
         assert_eq!(rows[0]["id"], "m1");
         assert_eq!(rows[0]["waiting"], "working");
-        assert_eq!(rows[0]["attachments"][0]["src"], "/r/conversation-attachments/c/a.png");
+        assert_eq!(rows[0]["attachments"][0]["src"], "host:/r/conversation-attachments/c/a.png");
         assert_eq!(rows.as_array().unwrap().len(), 1);
     }
 
