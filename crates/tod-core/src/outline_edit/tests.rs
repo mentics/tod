@@ -146,6 +146,36 @@ fn moves_by_step_and_to_another_parent_and_back() {
 }
 
 #[test]
+fn a_task_moved_away_from_its_agent_keeps_it_in_one_undo_step() {
+    let w = world();
+    let is_task = |id| w.fleet.read(|conn| tod_store::fleet::node_actions::is_task_node(conn, id)).unwrap();
+    let above = create(&w.fleet, "Above", Place::Under(w.list), true).unwrap().node;
+    write(
+        &w.fleet,
+        OutlineMutation::SetNodeAgent {
+            node_id: above,
+            platform: Some("claude".into()),
+            model: Some("haiku".into()),
+            effort: None,
+        },
+    )
+    .unwrap();
+    let task = create(&w.fleet, "Task", Place::Under(above), true).unwrap().node;
+    assert!(!w.capabilities(task).contains(&Capability::Agent));
+    step(&w.fleet, task, Step::Out).unwrap();
+    assert!(is_task(task));
+    let agent = w.fleet.resolve_agent_for_node(&task.to_string()).unwrap().unwrap();
+    assert!(!agent.inherited);
+    assert_eq!(agent.agent.model.as_deref(), Some("haiku"));
+    w.fleet.undo_last().unwrap();
+    assert_eq!(w.tree(), ["Above", "  Task"]);
+    assert!(is_task(task) && !w.capabilities(task).contains(&Capability::Agent));
+    w.fleet.redo_last().unwrap();
+    assert_eq!(w.tree(), ["Above", "Task"]);
+    assert_eq!(w.fleet.resolve_agent_for_node(&task.to_string()).unwrap().unwrap().agent.model.as_deref(), Some("haiku"));
+}
+
+#[test]
 fn only_a_task_moves_into_an_item_grouped_by_phase() {
     let w = world();
     let group = w.plain("Group", Place::Under(w.list));
@@ -214,6 +244,11 @@ fn a_delete_removes_the_worktree_first_and_refuses_uncommitted_work_by_name() {
     let settings = TodSettings { worktree_backend: tod_store::WorktreeBackend::GitOnly, ..TodSettings::default() };
     let (dir, _) = provision::make_location(&w.fleet, &paths, &settings, &child.to_string(), &mut |_| {}).unwrap();
     let dir = dir.host_path().unwrap().to_path_buf();
+
+    // Moving it out would leave the worktree behind.
+    let error = step(&w.fleet, child, Step::Out).unwrap_err().to_string();
+    assert!(error.contains("Fix login has worktree"), "{error}");
+    assert_eq!(w.tree(), ["Tasks", "  Fix login"]);
 
     std::fs::write(dir.join("work.txt"), "x").unwrap();
     let shown = delete_impact(&w.fleet, parent).unwrap();

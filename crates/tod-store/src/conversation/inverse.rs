@@ -184,6 +184,7 @@ pub fn inverse(action: &ActionRow) -> Result<Vec<OutlineMutation>> {
                     node_id: id,
                     parent_id,
                     index: ordinal,
+                    agent: Default::default(),
                 },
                 _ => return Err(wrong()),
             }

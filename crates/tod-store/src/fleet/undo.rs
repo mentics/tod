@@ -6,7 +6,7 @@ use crate::fleet::repos::task::TaskRepo;
 use crate::fleet::writer::FleetMutation;
 use crate::outline::archive::{self, NodeSubtreeArchive};
 use crate::outline::mutations::{
-    OutlineMutation, ReorderDirection, ReorderOutcome, collapsed_from, plan_reorder,
+    OutlineMutation, PlaceAgent, ReorderDirection, ReorderOutcome, agent_to_keep, collapsed_from, plan_reorder,
 };
 use crate::outline::repos::{NodeRepo, OutlineRepo};
 use crate::outline::uuid_blob::{blob_to_uuid_sql, uuid_to_blob};
@@ -298,14 +298,22 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 None,
             )))
         }
-        OutlineMutation::PlaceNode { node_id, parent_id, index } => {
-            let Some(back) = place_as_it_is(conn, *node_id)? else {
+        OutlineMutation::PlaceNode { node_id, parent_id, index, agent } => {
+            let Some(mut back) = place_as_it_is(conn, *node_id)? else {
                 return Ok(None);
             };
             if let OutlineMutation::PlaceNode { parent_id: at, index: now, .. } = &back
                 && (at, now) == (parent_id, index)
             {
                 return Ok(None);
+            }
+            let undo = match agent {
+                PlaceAgent::Keep if agent_to_keep(conn, *node_id, *parent_id)?.is_some() => PlaceAgent::Drop,
+                PlaceAgent::Drop => PlaceAgent::Keep,
+                PlaceAgent::Keep | PlaceAgent::Leave => PlaceAgent::Leave,
+            };
+            if let OutlineMutation::PlaceNode { agent, .. } = &mut back {
+                *agent = undo;
             }
             Ok(Some(CommandEntry::new(
                 &format!("Moved \"{}\"", node_title(conn, *node_id)?),
@@ -594,7 +602,7 @@ fn place_as_it_is(conn: &Connection, node_id: Uuid) -> Result<Option<OutlineMuta
         outline.list_for_list(entry.list_id)?.into_iter().filter(|e| e.parent_id == entry.parent_id).collect();
     siblings.sort_by_key(|e| e.ordinal);
     let index = siblings.iter().position(|e| e.node_id == node_id).unwrap_or(0) as i32;
-    Ok(Some(OutlineMutation::PlaceNode { node_id, parent_id: entry.parent_id, index }))
+    Ok(Some(OutlineMutation::PlaceNode { node_id, parent_id: entry.parent_id, index, agent: PlaceAgent::Leave }))
 }
 
 fn node_title(conn: &Connection, node_id: Uuid) -> Result<String> {

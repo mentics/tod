@@ -20,6 +20,18 @@ pub enum CreatePosition {
     Above,
 }
 
+/// What a [`OutlineMutation::PlaceNode`] does about the node's Agent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PlaceAgent {
+    #[default]
+    Leave,
+    /// When the move would leave a task here with no agent (it inherits one
+    /// from an item it leaves), turn Agent on for the node with those settings.
+    Keep,
+    /// Undo a move that did: turn it off again.
+    Drop,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReorderDirection {
     Up,
@@ -349,6 +361,8 @@ pub enum OutlineMutation {
         node_id: Uuid,
         parent_id: Option<Uuid>,
         index: i32,
+        #[serde(default)]
+        agent: PlaceAgent,
     },
     SetExtraContent {
         node_id: Uuid,
@@ -1014,9 +1028,26 @@ impl OutlineMutation {
                 node_id,
                 parent_id,
                 index,
+                agent: keep,
             } => {
                 guard_not_in_generator_subtree(conn, *parent_id)?;
+                let agent = match keep {
+                    PlaceAgent::Keep => agent_to_keep(conn, *node_id, *parent_id)?,
+                    PlaceAgent::Leave | PlaceAgent::Drop => None,
+                };
                 place_node(conn, *node_id, *parent_id, *index)?;
+                if let Some(agent) = agent {
+                    NodeRepo::new(conn).enable_capabilities(*node_id, &[Capability::Agent])?;
+                    crate::fleet::repos::node_agent::NodeAgentRepo::new(conn).upsert(
+                        &node_id.to_string(),
+                        agent.platform.as_deref(),
+                        agent.model.as_deref(),
+                        agent.effort.as_deref(),
+                    )?;
+                }
+                if *keep == PlaceAgent::Drop {
+                    NodeRepo::new(conn).disable_capability_archive(*node_id, Capability::Agent)?;
+                }
             }
             OutlineMutation::SetExtraContent {
                 node_id,
@@ -1453,6 +1484,37 @@ pub(crate) fn restore_plan_step(
         }
     }
     Ok(())
+}
+
+/// The Agent settings `node_id` would lose by moving under `parent_id`: it
+/// inherits them now, nothing there has any, and it or an item below it has
+/// Lifecycle, which without an agent is no longer a task.
+pub(crate) fn agent_to_keep(
+    conn: &Connection,
+    node_id: Uuid,
+    parent_id: Option<Uuid>,
+) -> Result<Option<crate::fleet::NodeAgent>> {
+    use crate::fleet::node_actions::resolve_agent_for_node;
+    let Some(now) = resolve_agent_for_node(conn, &node_id.to_string())?.filter(|agent| agent.inherited) else {
+        return Ok(None);
+    };
+    if let Some(parent) = parent_id
+        && resolve_agent_for_node(conn, &parent.to_string())?.is_some()
+    {
+        return Ok(None);
+    }
+    let outline = OutlineRepo::new(conn);
+    let entry = outline.get_entry(node_id)?.context("node missing from outline")?;
+    let entries = outline.list_for_list(entry.list_id)?;
+    let nodes = NodeRepo::new(conn);
+    let mut below = vec![node_id];
+    while let Some(id) = below.pop() {
+        if nodes.list_capabilities(id)?.contains(&Capability::Lifecycle) {
+            return Ok(Some(now.agent));
+        }
+        below.extend(entries.iter().filter(|e| e.parent_id == Some(id)).map(|e| e.node_id));
+    }
+    Ok(None)
 }
 
 /// See [`OutlineMutation::PlaceNode`]. Renumbers the target parent's

@@ -95,6 +95,7 @@ impl OutlinePanel {
             notices: Default::default(),
             problem: Default::default(),
             open_link: Default::default(),
+            editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
         Self {

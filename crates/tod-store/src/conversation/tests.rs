@@ -517,6 +517,7 @@ fn every_mutation() -> Vec<(M, Option<ActionKind>)> {
                 node_id: id(),
                 parent_id: None,
                 index: 0,
+                agent: Default::default(),
             },
             Some(Move),
         ),

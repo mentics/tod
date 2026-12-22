@@ -13,6 +13,7 @@ use zgx::{
     compose::prelude::*,
     input::{EventPhase, InputEvent, Key, Modifiers},
     reactive::Signal,
+    semantics::Live,
     theme::tok,
 };
 
@@ -218,7 +219,7 @@ impl Editor {
 
     /// Whether the form opened as `turn` is still the one shown.
     fn current(&self, turn: u64) -> bool {
-        self.turn.get() == turn && self.open.get_untracked()
+        self.turn.get() == turn && self.open.with_untracked(Clone::clone)
     }
 
     fn ask(self: &Rc<Self>, edit: Edit, item: Option<Item>) {
@@ -285,7 +286,7 @@ impl Editor {
 
     /// Read what the delete removes, again.
     fn check(self: &Rc<Self>) {
-        let Some(Form::Delete { id, .. }) = self.form.get_untracked() else { return };
+        let Some(Form::Delete { id, .. }) = self.form.with_untracked(Clone::clone) else { return };
         let turn = self.turn.get();
         self.impact.set(None);
         self.busy.set("Checking what this removes…".into());
@@ -336,14 +337,14 @@ impl Editor {
     }
 
     fn submit(self: &Rc<Self>) {
-        if !self.busy.get_untracked().is_empty() {
+        if !self.busy.with_untracked(Clone::clone).is_empty() {
             return;
         }
-        let Some(form) = self.form.get_untracked() else { return };
-        let words = self.words.get_untracked();
+        let Some(form) = self.form.with_untracked(Clone::clone) else { return };
+        let words = self.words.with_untracked(Clone::clone);
         match form {
             Form::New { place, .. } => {
-                let job = self.store.create(words, place, self.task.get_untracked());
+                let job = self.store.create(words, place, self.task.with_untracked(Clone::clone));
                 self.write("Creating…", job, |me, made| {
                     if made.existing {
                         (me.say)(format!("{} is already here.", made.title));
@@ -361,7 +362,7 @@ impl Editor {
             }
             Form::Move { id, .. } => {
                 let found = self.items.with_untracked(|items| targets(items, &id.to_string(), &words));
-                let Some((target, ..)) = found.get(self.at.get_untracked()) else {
+                let Some((target, ..)) = found.get(self.at.with_untracked(Clone::clone)) else {
                     self.error.set("Choose where to move it.".into());
                     return;
                 };
@@ -384,7 +385,7 @@ impl Editor {
     }
 
     fn delete(self: &Rc<Self>) {
-        let Some(shown) = self.impact.get_untracked().filter(Impact::ready) else { return };
+        let Some(shown) = self.impact.with_untracked(Clone::clone).filter(Impact::ready) else { return };
         let turn = self.turn.get();
         let (steps, mut heard) = tokio::sync::mpsc::unbounded_channel::<String>();
         let title = shown.title.clone();
@@ -392,7 +393,7 @@ impl Editor {
         let me = self.clone();
         self.tasks.spawn(async move {
             while let Some(step) = heard.recv().await {
-                if me.current(turn) && !me.busy.get_untracked().is_empty() {
+                if me.current(turn) && !me.busy.with_untracked(Clone::clone).is_empty() {
                     me.busy.set(step);
                 }
             }
@@ -424,13 +425,13 @@ impl Editor {
     }
 
     fn move_highlight(&self, by: isize) {
-        let Some(Form::Move { id, .. }) = self.form.get_untracked() else { return };
+        let Some(Form::Move { id, .. }) = self.form.with_untracked(Clone::clone) else { return };
         let count = self
             .items
-            .with_untracked(|items| targets(items, &id.to_string(), &self.words.get_untracked()).len())
+            .with_untracked(|items| targets(items, &id.to_string(), &self.words.with_untracked(Clone::clone)).len())
             .min(MOVE_SHOWN);
         if count > 0 {
-            let next = self.at.get_untracked().min(count - 1) as isize + by;
+            let next = self.at.with_untracked(Clone::clone).min(count - 1) as isize + by;
             self.at.set(next.clamp(0, count as isize - 1) as usize);
         }
     }
@@ -438,7 +439,7 @@ impl Editor {
     /// The dialog's keys. Escape is the dialog's own (it closes).
     fn key(self: &Rc<Self>, key: &Key, modifiers: Modifiers) -> bool {
         let command = modifiers.primary_shortcut() || modifiers.control;
-        let form = self.form.get_untracked();
+        let form = self.form.with_untracked(Clone::clone);
         match (key, &form) {
             (Key::Enter, Some(Form::Describe { .. })) if !command => false,
             // Enter on a button presses it, and a delete is confirmed by its button.
@@ -589,7 +590,7 @@ fn move_form(me: &Rc<Editor>, id: Uuid, name: &str) -> View {
                         .py(4.)
                         .rounded(theme::RADIUS_SM)
                         .justify_start()
-                        .reactive_style(move || Styles::new().bg(if here.get() == at { tok::HOVER } else { rgba(0).into() }))
+                        .reactive_style(move || if here.get() == at { Styles::new().bg(tok::HOVER) } else { Styles::new().bg(rgba(0)) })
                         .child(
                             column()
                                 .grow()
@@ -598,7 +599,7 @@ fn move_form(me: &Rc<Editor>, id: Uuid, name: &str) -> View {
                                 .child(text(path).text_size(theme::TEXT_XS).text_color(tok::TEXT_TERTIARY).text_overflow(TextOverflow::Ellipsis)),
                         )
                         .on_click(move || {
-                            if let (true, Ok(id)) = (pick.busy.get_untracked().is_empty(), id.parse()) {
+                            if let (true, Ok(id)) = (pick.busy.with_untracked(Clone::clone).is_empty(), id.parse()) {
                                 pick.move_to(id, &target);
                             }
                         }),

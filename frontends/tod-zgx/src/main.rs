@@ -2135,7 +2135,7 @@ fn mount(
     });
     let shell = shell::view::Shell::new(cx, views, available, appearance, appearance_path, shown_of);
     let outline_dialog = match (&app.collections, &app.backend) {
-        (Some(panels), Some(backend)) => {
+        (Some(panels), Some(backend)) if !backend.is_read_only() => {
             let say = shell.clone();
             panels.outline_editor(Rc::new(backend.clone()), Rc::new(move |words| say.toast(words)))
         }

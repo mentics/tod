@@ -7,13 +7,14 @@
 //! deleting also use the network and git: never call it on the UI thread.
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use tod_store::fleet::node_actions::resolve_files_for_node;
 use tod_store::fleet::{FleetStore, LocationState, provision};
 use tod_store::interview::{ACTOR_USER, InterviewCommand};
 use tod_store::linear::{LinearError, LinearIssue};
 use tod_store::outline::repos::{GeneratorRepo, ListRepo, NodeRepo, OutlineRepo, TreeLoader};
 use tod_store::outline::types::{Capability, FlatNodeRow};
 use tod_store::outline::{
-    CreatePosition, DisplayTitle as _, EXTRA_CONTENT_DETAILS, OutlineMutation, ReorderDirection, TitleParts,
+    CreatePosition, DisplayTitle as _, EXTRA_CONTENT_DETAILS, OutlineMutation, PlaceAgent, TitleParts,
 };
 use tod_store::rusqlite::Connection;
 use tod_store::{TodPaths, TodSettings};
@@ -300,10 +301,31 @@ fn check_parent(conn: &Connection, id: Uuid, list: Uuid, parent: Option<Uuid>) -
     Ok(())
 }
 
+/// Move `id` to `index` among `parent`'s children. A task keeps the agent it
+/// inherited. Refused when it would leave a worktree or sandbox made from Files
+/// settings that no longer reach it.
+fn place(fleet: &FleetStore, id: Uuid, parent: Option<Uuid>, index: usize) -> Result<()> {
+    let source = |conn: &Connection, node: Uuid| {
+        Ok::<_, anyhow::Error>(resolve_files_for_node(conn, &node.to_string())?.map(|files| files.source_node_id))
+    };
+    let (now, then) = fleet.read(|conn| Ok((source(conn, id)?, parent.map(|parent| source(conn, parent)).transpose()?.flatten())))?;
+    if let Some(now) = now.filter(|now| *now != id.to_string() && Some(now) != then.as_ref()) {
+        let left = provision::locations_in_subtree(fleet, &id.to_string())?;
+        if let Some(one) = left.iter().find(|one| one.location.source_node_id == now) {
+            bail!(
+                "{} has {}, made from the Files settings it would leave behind. Remove that first, then move it.",
+                one.node_title,
+                one.location.describe()
+            );
+        }
+    }
+    write(fleet, OutlineMutation::PlaceNode { node_id: id, parent_id: parent, index: index as i32, agent: PlaceAgent::Keep })
+}
+
 /// Move `id` under `target` (an item, or its outline for the top level), as
 /// its last child.
 pub fn move_into(fleet: &FleetStore, id: Uuid, target: Uuid) -> Result<()> {
-    let place = fleet.read(|conn| {
+    let (parent, index) = fleet.read(|conn| {
         editable_node(conn, id)?;
         let list = OutlineRepo::new(conn).get_entry(id)?.context("That item is not in an outline.")?.list_id;
         let parent = if ListRepo::new(conn).get(target)?.is_some() {
@@ -313,47 +335,45 @@ pub fn move_into(fleet: &FleetStore, id: Uuid, target: Uuid) -> Result<()> {
             check_parent(conn, id, list, Some(target))?;
             Some(target)
         };
-        let others = children(conn, list, parent)?.into_iter().filter(|child| *child != id).count();
-        Ok(OutlineMutation::PlaceNode { node_id: id, parent_id: parent, index: others as i32 })
+        Ok((parent, children(conn, list, parent)?.into_iter().filter(|child| *child != id).count()))
     })?;
-    write(fleet, place)
+    place(fleet, id, parent, index)
 }
 
 /// Move `id` one step. Says so when there is nowhere to go.
 pub fn step(fleet: &FleetStore, id: Uuid, step: Step) -> Result<()> {
-    let mutation = fleet.read(|conn| {
+    let (parent, index) = fleet.read(|conn| {
         editable_node(conn, id)?;
         let outline = OutlineRepo::new(conn);
         let entry = outline.get_entry(id)?.context("That item is not in an outline.")?;
         let siblings = children(conn, entry.list_id, entry.parent_id)?;
-        let at = siblings.iter().position(|sibling| *sibling == id).unwrap_or(0);
+        let at = siblings.iter().position(|sibling| *sibling == id).context("That item is not in its outline.")?;
         match step {
             Step::Up => {
-                ensure!(at > 0 || entry.parent_id.is_some(), "It is already the first item.");
-                Ok(OutlineMutation::ReorderSibling { node_id: id, direction: ReorderDirection::Up })
+                ensure!(at > 0, "It is already the first item there.");
+                Ok((entry.parent_id, at - 1))
             }
             Step::Down => {
-                ensure!(at + 1 < siblings.len() || entry.parent_id.is_some(), "It is already the last item.");
-                Ok(OutlineMutation::ReorderSibling { node_id: id, direction: ReorderDirection::Down })
+                ensure!(at + 1 < siblings.len(), "It is already the last item there.");
+                Ok((entry.parent_id, at + 1))
             }
             Step::In => {
                 ensure!(at > 0, "There is no item above it to move it into.");
                 let parent = siblings[at - 1];
                 check_parent(conn, id, entry.list_id, Some(parent))?;
-                let index = children(conn, entry.list_id, Some(parent))?.len() as i32;
-                Ok(OutlineMutation::PlaceNode { node_id: id, parent_id: Some(parent), index })
+                Ok((Some(parent), children(conn, entry.list_id, Some(parent))?.len()))
             }
             Step::Out => {
                 let parent = entry.parent_id.context("It is already at the top level.")?;
                 let up = outline.get_entry(parent)?.context("Its parent is not in an outline.")?.parent_id;
                 check_parent(conn, id, entry.list_id, up)?;
                 let beside = children(conn, entry.list_id, up)?;
-                let after = beside.iter().position(|sibling| *sibling == parent).unwrap_or(0) + 1;
-                Ok(OutlineMutation::PlaceNode { node_id: id, parent_id: up, index: after as i32 })
+                let after = beside.iter().position(|sibling| *sibling == parent).context("Its parent is not in its outline.")?;
+                Ok((up, after + 1))
             }
         }
     })?;
-    write(fleet, mutation)
+    place(fleet, id, parent, index)
 }
 
 /// A worktree or sandbox a delete removes first.
