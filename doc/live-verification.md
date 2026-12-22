@@ -38,14 +38,13 @@ engineer on the team would, and fixing what breaks.
 
 ```sh
 cargo build -p tod -p tod-cli -p tod-sandbox-cli
-./target/debug/tod --data-root ~/.local/share/tod-live-verify --no-focus \
-  --width 1800 --height 1000 --agent-socket-port 47611
+ZGX_INSPECT_SOCKET=1 ZGX_OFFSCREEN=1 ./target/debug/tod --data-root ~/.local/share/tod-live-verify
 ```
 
-Drive it over the control socket (README.md). Use `shot2 <png>`, not `shot`:
-`shot` can be stale while the window is covered; `shot2` forces a draw.
-`scroll <x> <y> <dx> <dy>` scrolls (positive dy = down). Wait ~1 s after a
-click before the next one (dialogs animate).
+Drive it over the inspection socket: the `live-verify` skill
+([SKILL.md](../.agents/skills/live-verify/SKILL.md)) has the commands. What the
+app has no screen for yet ([switch-over.md](redesign/switch-over.md)) is done
+with `tod-cli`.
 
 ## The tree
 
@@ -138,7 +137,7 @@ regression test, merge, rebuild, relaunch, and rerun from the failing step.
   once on a fresh deploy and not again after a second one; the cause is not
   known (Python in the sandbox verified the proxy chain with the same bundle).
 - **A node with a live heartbeat is not reinstalled at app launch.** After a
-  deploy use the task panel's runner menu, Reset environment, to
+  deploy run `TOD_OPERATOR=shepherd tod-cli --data-root <root> runner reset-environment <node>` to
   put the new supervisor on it; check with `tod-sandbox exec <sandbox> --
   python3 -c ...` on `/var/lib/tod-supervisor/<node>/tod.db` (`user_version`).
 - **The live-verify root's `orchestrator-github.json`** lists the GitHub tokens
@@ -157,12 +156,10 @@ regression test, merge, rebuild, relaunch, and rerun from the failing step.
   ([blaxel-pitfalls.md](cloud-sandboxes/blaxel-pitfalls.md), "Fixed by Blaxel").
 - **A second `tod` on the root** (another session's) overwrites
   `sandboxes.toml` with its stale copy and logs "Could not checkpoint" for your
-  sandboxes; check `ps aux | grep 'debug/tod '` first, use your own port, and
+  sandboxes; check `ps aux | grep 'debug/tod '` first, and
   re-read `tod-sandbox golden` after anything you did to the golden.
-- **The control socket's `shot2` lags one action** after a click that opens a
-  menu or dialog: take it twice. A node's turn on a throwaway PR node lasts
-  ~20 s; catching "running" menus needs a script that clicks without a tool
-  round trip in between.
+- **A node's turn on a throwaway PR node lasts ~20 s**: catching it "running"
+  needs a script, without a tool round trip in between.
 - **No `timeout` command on macOS**: `timeout 120 cargo ...` fails with
   "command not found", and a pipeline that greps its output hides that. Run
   cargo plainly, or check the exit code. macOS `sed -i` needs `-i ''`.
@@ -196,7 +193,7 @@ due 3 minutes later):
    <uuid>` (needs the UUID), and set `node_lifecycle.state = 'pr_review'` in the
    root's `tod.db` (no CLI sets it). The Files location can stay
    `Golden workspace`: only the PR link matters for the wait.
-3. Run it in the cloud (task panel). With the PR having failing or stuck checks
+3. Start it (`TOD_OPERATOR=shepherd tod-cli --data-root <root> runner start <node>`). With the PR having failing or stuck checks
    the node ends `pr_stuck`; `gh workflow disable` the repo's two workflows and
    push a commit so the PR has none, then "Run with a new session": the node
    goes to `approved` and waits on `github:pr:<N>:merged`.
@@ -214,11 +211,6 @@ the app made; macOS `tar` adds `._` files that break a git checkout (use
 
 ## Gotchas from the live-root pr_draft pass (2026-11-11)
 
-- Typing into a request's free-text field: click it, send `key enter` (edit
-  mode), then `text ...`, then `key ctrl-enter` to submit. Without the Enter
-  the text goes nowhere.
-- The task panel's upper part scrolls: with a long failure text the runner
-  buttons sit below its fold (`scroll 1400 400 0 300` brings them up).
 - Sandboxes left asleep over an hour are deleted by Cofactr's `Blaxel Prune`
   workflow unless labelled `keep-when-idle=true` (goldens and the
   orchestrator are; node sandboxes are not, and are made again on the next start).
@@ -276,18 +268,12 @@ the app made; macOS `tar` adds `._` files that break a git checkout (use
   then launch (a commit after the refresh makes the daemon refresh it again).
 - Pre-existing-failure waivers and CI reruns are PR CI features; a failing local
   check goes to the quick fix, never to a waiver.
-- The Lessons dialog's `D` acts on the row under the cursor: it starts on the
-  section header, where it does nothing. Press Down first.
 
 ## Gotchas from the second requests pass (local scratch repo)
 
 - A local Files location without Treehouse needs `worktree_backend: git_only` in the root's `tod.yml` (`treehouse_required` fails the launch).
-- Control socket: `tree` lists elements and `act` drives them by selector; drag, press, moveto and release are unsupported on macOS. To get the text-highlight menu, `click` the text, `key cmd-a`, then `rclick`.
-- Settings menus: click the menu button, wait, then click the item by coordinates; a click made too soon closes the menu. The triage toggle is Settings, Lifecycle, `#lifecycle-triage-toggle`.
-- The autopilot advances a local node to `pr`, and the PR agent tries a GitHub `pr open` against the local owner (a 404 lookup; nothing is created). Check the selected node in a screenshot before clicking Resume, and pause nodes in review.
-- The Locations dialog closes by clicking outside it, not Escape or its X.
+- The autopilot advances a local node to `pr`, and the PR agent tries a GitHub `pr open` against the local owner (a 404 lookup; nothing is created). Pause nodes in review.
 - `tod-cli obligations add` defaults to agent authority, which the proposed agent may delete. `tod-cli lifecycle set <node> planning` starts a node at planning with contradictory obligations to exercise disputes.
-- Checks YAML is imported through the Settings panel.
 - `grep -r` over a worktree matches `.pyc` files; exclude them.
 - Foreground `sleep` over 90s is backgrounded; poll in loops under about 180s.
 
