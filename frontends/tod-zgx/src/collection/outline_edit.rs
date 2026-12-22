@@ -88,6 +88,9 @@ enum Form {
     Delete { id: Uuid, name: String },
 }
 
+/// How tall what a delete removes can be before it scrolls.
+const IMPACT_HEIGHT: f32 = 320.;
+
 /// How many places the move list shows at once; the rest need a longer search.
 const MOVE_SHOWN: usize = 40;
 
@@ -229,6 +232,8 @@ impl Editor {
                 .then(|| self.items.with_untracked(|items| items.iter().find(|item| item.kind == "Outline").cloned()))
                 .flatten()
         });
+        // As it is now: a button may hold the item from before its last change.
+        let item = item.map(|item| self.items.with_untracked(|items| items.iter().find(|now| now.id == item.id).cloned()).unwrap_or(item));
         let Some(item) = item else {
             return (self.say)("Select an item of the outline first.".into());
         };
@@ -478,6 +483,15 @@ fn small(words: impl Into<String>) -> View {
     text(words.into()).w_full().text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY)
 }
 
+/// Words that come and go, with no room kept for them while there are none.
+fn said(id: &'static str, words: Signal<String>, danger: bool) -> View {
+    let color = if danger { tok::DANGER } else { tok::TEXT_SECONDARY };
+    switch_or_none(
+        move || Some(words.get()).filter(|words| !words.is_empty()),
+        move |words, _| words.map(|words| small(words).id(id).text_color(color).live(Live::Polite)),
+    )
+}
+
 fn heading(words: String) -> View {
     text(words).id("outline-edit-title").w_full().text_wrap(true).text_size(theme::TEXT_MD).font_weight(600)
 }
@@ -615,6 +629,7 @@ fn move_form(me: &Rc<Editor>, id: Uuid, name: &str) -> View {
 fn delete_form(me: &Rc<Editor>, name: &str) -> View {
     let (impact, again) = (me.impact.clone(), me.clone());
     let scroll = me.scroll();
+    let tall = me.runtime.signal(0_f32);
     column().w_full().gap(9.).child(heading(format!("Delete {name}?"))).child(switch_or_none(
         move || impact.get(),
         move |impact, _| {
@@ -659,7 +674,21 @@ fn delete_form(me: &Rc<Editor>, name: &str) -> View {
             if let Some(why) = &impact.refused {
                 out = out.child(small(why.clone()).id("outline-edit-refused").text_color(tok::DANGER));
             }
-            let list = crate::list::scrolled(scroll.clone()).w_full().max_h(320.).child(out);
+            // As tall as what it lists, up to a point, then it scrolls.
+            let tall = tall.clone();
+            let shown = tall.clone();
+            let out = out.on_mount(move |node| {
+                let (measured, tall) = (node.clone(), tall.clone());
+                node.on_layout(move || {
+                    if let Some(scene) = measured.scene() {
+                        tall.set(scene.borrow().bounds(measured.node()).height);
+                    }
+                });
+            });
+            let list = crate::list::scrolled(scroll.clone())
+                .w_full()
+                .reactive_style(move || Styles::new().h(shown.get().clamp(1., IMPACT_HEIGHT)))
+                .child(out);
             let ready = impact.ready();
             let again = again.clone();
             Some(column().w_full().gap(8.).child(list).children((!ready).then(|| {
@@ -735,19 +764,8 @@ fn view(me: Rc<Editor>) -> View {
                 })
             },
         ))
-        .child(
-            text_signal(move || busy.get()).id("outline-edit-busy").text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY).live(Live::Polite),
-        )
-        .child(
-            text_signal(move || error.get())
-                .id("outline-edit-error")
-                .w_full()
-                .text_wrap(true)
-                .selectable(true)
-                .text_size(theme::TEXT_SM)
-                .text_color(tok::DANGER)
-                .live(Live::Polite),
-        )
+        .child(said("outline-edit-busy", busy, false))
+        .child(said("outline-edit-error", error, true))
         .child(
             row()
                 .gap(8.)
