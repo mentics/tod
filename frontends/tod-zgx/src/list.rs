@@ -349,4 +349,24 @@ mod tests {
         assert!(view.find("row-15").is_none() && view.find("row-99").is_some());
         assert_eq!(offset.get(), 96.);
     }
+
+    #[test]
+    fn what_opens_over_other_content_is_solid() {
+        for id in crate::theme::ThemeId::ALL {
+            let theme = id.tokens();
+            for (name, color) in [("menu", theme.menu), ("popover", theme.popover)] {
+                assert_eq!(color & 0xff, 0xff, "{name} is see-through in {id:?}");
+            }
+        }
+        let mut bare = Vec::new();
+        for (path, text) in sources("src", "rs") {
+            for (n, line) in text.lines().enumerate() {
+                let call = line.trim_start();
+                if call.starts_with("modal(") && call != "modal(label.into(), open)" {
+                    bare.push(format!("{}:{}", path.display(), n + 1));
+                }
+            }
+        }
+        assert!(bare.is_empty(), "start a dialog from `dialog` (src/main.rs): {bare:?}");
+    }
 }

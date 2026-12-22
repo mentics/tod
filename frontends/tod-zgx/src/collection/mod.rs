@@ -1879,7 +1879,7 @@ fn editor_view(collection: &Collection, value_start: usize) -> View {
                 .w(195.)
                 .p(4.)
                 .gap(2.)
-                .bg(zgx::theme::tok::SURFACE_RAISED)
+                .bg(zgx::theme::tok::POPOVER_BG)
                 .border(1.)
                 .border_color(zgx::theme::tok::BORDER_STRONG)
                 .rounded(6.)

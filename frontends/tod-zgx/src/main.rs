@@ -1633,6 +1633,17 @@ fn palette_backdrop(app: &App) -> View {
         .reactive_style(move || if open.get() { Styles::new() } else { Styles::new().hidden() })
 }
 
+/// A dialog over the window, on the solid surface everything that opens over
+/// other content has: the raised and field surfaces are tints, see-through
+/// here. Every dialog starts from this.
+fn dialog(label: impl Into<String>, open: Signal<bool>) -> View {
+    modal(label.into(), open)
+        .rounded(10.)
+        .bg(tok::MENU_BG)
+        .border(1.)
+        .border_color(tok::BORDER_STRONG)
+}
+
 fn palette_view(app: &App) -> View {
     let title = app.clone();
     let active = app.clone();
@@ -1644,7 +1655,7 @@ fn palette_view(app: &App) -> View {
     let show_key = app.clone();
     let error = app.error.clone();
     let assigning = app.assigning.clone();
-    modal("Command palette", app.open.clone())
+    dialog("Command palette", app.open.clone())
         .id("command-palette")
         .modal_placement(zgx::compose::ModalPlacement {
             x: zgx::compose::PlacementEdge::Center,
@@ -1656,9 +1667,6 @@ fn palette_view(app: &App) -> View {
         .gap(0.)
         .rounded(12.)
         .overflow_hidden()
-        .bg(tok::MENU_BG)
-        .border(1.)
-        .border_color(tok::BORDER_STRONG)
         .text_color(tok::TEXT_PRIMARY)
         .font_family("Geist")
         .dismiss_on_backdrop(false)
