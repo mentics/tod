@@ -29,7 +29,7 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use tod_store::decisions::{DECISION_PENDING, DecisionRepo, NewDecision, REASON_BROKEN};
+use tod_store::decisions::{DECISION_PENDING, DECISION_WITHDRAWN, DecisionRepo, NewDecision, REASON_BROKEN};
 use tod_store::interview::InterviewCommand;
 use tod_store::shepherd::{self as store, FINISHED, HANDED, LEFT, MOVING, Op, Task, UP_NEXT, WAITING_FIX};
 use uuid::Uuid;
@@ -75,6 +75,9 @@ pub struct Limits {
     pub over: HashMap<Uuid, String>,
     /// Tasks waiting for a fix to tod that was declined.
     pub declined: std::collections::HashSet<Uuid>,
+    /// Handed-over tasks whose request was withdrawn (a new build may have
+    /// removed its cause): nothing asks the user any more.
+    pub withdrawn: std::collections::HashSet<Uuid>,
     /// The running build ([`build`]).
     pub build: String,
     /// The lifecycle state of each task a new build is tried on.
@@ -207,6 +210,19 @@ pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>, limits: &L
             continue;
         }
         if task.group == HANDED {
+            // Its request is gone and it still stands: nobody has it, so try it again.
+            if limits.withdrawn.contains(&task.node_id)
+                && standings.get(&task.node_id).is_some_and(|s| matches!(Supervision::of(s), Supervision::Stalled(_)))
+            {
+                out.push(Decision::Put {
+                    node: task.node_id,
+                    group: UP_NEXT,
+                    why: None,
+                    step: "Its request was withdrawn: trying it again".into(),
+                    attempts: Some(0),
+                });
+                continue;
+            }
             // What it waited on the user for is over: follow it again.
             if let Some(standing) = standings.get(&task.node_id)
                 && matches!(Supervision::of(standing), Supervision::Neither)
@@ -503,6 +519,17 @@ fn limits(conn: &rusqlite::Connection, state: &store::State, held: &[Task], now:
     let problems = fixes(conn)?;
     let limit_micros = state.day_limit_usd.max(0) as u64 * 1_000_000;
     for task in held {
+        if task.group == HANDED {
+            // Newest first.
+            let asked = DecisionRepo::new(conn).list_for_node(task.node_id)?;
+            if asked
+                .iter()
+                .find(|d| d.protocol.as_deref() == Some(PROTOCOL))
+                .is_some_and(|d| d.status == DECISION_WITHDRAWN)
+            {
+                out.withdrawn.insert(task.node_id);
+            }
+        }
         if matches!(task.group.as_str(), LEFT | FINISHED | HANDED) {
             continue;
         }
@@ -1063,6 +1090,27 @@ mod store_tests {
         }
         assert!(daemon.calls.borrow().is_empty());
         assert!(fx.fleet.read(|conn| DecisionRepo::new(conn).list_for_node(fx.node)).unwrap().is_empty());
+    }
+
+    /// A new build withdraws the request; the task was then marked as the
+    /// user's with nothing for them to answer.
+    #[test]
+    fn a_handed_task_whose_request_was_withdrawn_is_tried_again() {
+        let fx = fixture();
+        crate::lifecycle::set_lifecycle(&fx.fleet, fx.node, "active").unwrap();
+        let daemon = FakeDaemon::default();
+        let ctx = Ctx { fleet: &fx.fleet, root: &fx.root, daemon: Some(&daemon) };
+        fx.fleet.interview(ACTOR, InterviewCommand::Shepherd(Op::Enable { on: true, at: 1 })).unwrap();
+        put(&ctx, fx.node, UP_NEXT, Some("Failed: x".into()), "up".into(), Some(1), 2).unwrap();
+        hand_over(&ctx, fx.node, "it failed twice", 3).unwrap();
+        pass(&ctx, 4).unwrap();
+        assert_eq!(held(&fx).unwrap().group, HANDED, "still the user's while the request is open");
+        let request = fx.fleet.read(|conn| DecisionRepo::new(conn).list_for_node(fx.node)).unwrap().remove(0);
+        fx.fleet.interview(ACTOR, InterviewCommand::WithdrawDecision { decision_id: request.id }).unwrap();
+        pass(&ctx, 5).unwrap();
+        let task = held(&fx).unwrap();
+        assert_eq!((task.group.as_str(), task.attempts), (UP_NEXT, 0));
+        assert_eq!(pass(&ctx, 6).unwrap().moved, vec![fx.node]);
     }
 
     #[test]
