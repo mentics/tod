@@ -302,29 +302,28 @@ fn check_parent(conn: &Connection, id: Uuid, list: Uuid, parent: Option<Uuid>) -
 }
 
 /// Move `id` to `index` among `parent`'s children. A task keeps the agent it
-/// inherited. Refused when it would leave a worktree or sandbox made from Files
-/// settings that no longer reach it.
-fn place(fleet: &FleetStore, id: Uuid, parent: Option<Uuid>, index: usize) -> Result<()> {
+/// inherited. When that would leave worktrees or sandboxes made from Files
+/// settings that no longer reach them, nothing moves and those are returned:
+/// they are removed first, then the move is asked for again.
+fn place(fleet: &FleetStore, id: Uuid, parent: Option<Uuid>, index: usize) -> Result<Vec<AffectedLocation>> {
     let source = |conn: &Connection, node: Uuid| {
         Ok::<_, anyhow::Error>(resolve_files_for_node(conn, &node.to_string())?.map(|files| files.source_node_id))
     };
     let (now, then) = fleet.read(|conn| Ok((source(conn, id)?, parent.map(|parent| source(conn, parent)).transpose()?.flatten())))?;
     if let Some(now) = now.filter(|now| *now != id.to_string() && Some(now) != then.as_ref()) {
-        let left = provision::locations_in_subtree(fleet, &id.to_string())?;
-        if let Some(one) = left.iter().find(|one| one.location.source_node_id == now) {
-            bail!(
-                "{} has {}, made from the Files settings it would leave behind. Remove that first, then move it.",
-                one.node_title,
-                one.location.describe()
-            );
+        let mut left = provision::locations_in_subtree(fleet, &id.to_string())?;
+        left.retain(|one| one.location.source_node_id == now);
+        if !left.is_empty() {
+            return Ok(left);
         }
     }
-    write(fleet, OutlineMutation::PlaceNode { node_id: id, parent_id: parent, index: index as i32, agent: PlaceAgent::Keep })
+    write(fleet, OutlineMutation::PlaceNode { node_id: id, parent_id: parent, index: index as i32, agent: PlaceAgent::Keep })?;
+    Ok(Vec::new())
 }
 
 /// Move `id` under `target` (an item, or its outline for the top level), as
-/// its last child.
-pub fn move_into(fleet: &FleetStore, id: Uuid, target: Uuid) -> Result<()> {
+/// its last child. What is returned kept it from moving, as in [`step`].
+pub fn move_into(fleet: &FleetStore, id: Uuid, target: Uuid) -> Result<Vec<AffectedLocation>> {
     let (parent, index) = fleet.read(|conn| {
         editable_node(conn, id)?;
         let list = OutlineRepo::new(conn).get_entry(id)?.context("That item is not in an outline.")?.list_id;
@@ -340,8 +339,9 @@ pub fn move_into(fleet: &FleetStore, id: Uuid, target: Uuid) -> Result<()> {
     place(fleet, id, parent, index)
 }
 
-/// Move `id` one step. Says so when there is nowhere to go.
-pub fn step(fleet: &FleetStore, id: Uuid, step: Step) -> Result<()> {
+/// Move `id` one step. Says so when there is nowhere to go. Returns the
+/// worktrees and sandboxes that must go before it can move; empty: it moved.
+pub fn step(fleet: &FleetStore, id: Uuid, step: Step) -> Result<Vec<AffectedLocation>> {
     let (parent, index) = fleet.read(|conn| {
         editable_node(conn, id)?;
         let outline = OutlineRepo::new(conn);

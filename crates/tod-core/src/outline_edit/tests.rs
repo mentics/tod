@@ -246,8 +246,8 @@ fn a_delete_removes_the_worktree_first_and_refuses_uncommitted_work_by_name() {
     let dir = dir.host_path().unwrap().to_path_buf();
 
     // Moving it out would leave the worktree behind.
-    let error = step(&w.fleet, child, Step::Out).unwrap_err().to_string();
-    assert!(error.contains("Fix login has worktree"), "{error}");
+    let left = step(&w.fleet, child, Step::Out).unwrap();
+    assert_eq!(left.iter().map(|one| one.node_title.as_str()).collect::<Vec<_>>(), ["Fix login"]);
     assert_eq!(w.tree(), ["Tasks", "  Fix login"]);
 
     std::fs::write(dir.join("work.txt"), "x").unwrap();

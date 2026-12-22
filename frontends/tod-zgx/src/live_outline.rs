@@ -4,7 +4,7 @@
 use crate::collection::{Job, outline_edit::OutlineStore};
 use crate::live::Backend;
 use tod_core::outline_edit::{self, Created, Editable, Impact, Place, Step};
-use tod_store::fleet::FleetStore;
+use tod_store::fleet::{AffectedLocation, FleetStore};
 use uuid::Uuid;
 
 impl Backend {
@@ -37,11 +37,11 @@ impl OutlineStore for Backend {
         self.edit(move |fleet| outline_edit::describe(fleet, id, &opened, &body))
     }
 
-    fn move_into(&self, id: Uuid, target: Uuid) -> Job<()> {
+    fn move_into(&self, id: Uuid, target: Uuid) -> Job<Vec<AffectedLocation>> {
         self.edit(move |fleet| outline_edit::move_into(fleet, id, target))
     }
 
-    fn step(&self, id: Uuid, step: Step) -> Job<()> {
+    fn step(&self, id: Uuid, step: Step) -> Job<Vec<AffectedLocation>> {
         self.edit(move |fleet| outline_edit::step(fleet, id, step))
     }
 

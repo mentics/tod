@@ -24,8 +24,10 @@ pub(crate) trait OutlineStore {
     fn create(&self, text: String, place: Place, task: bool) -> Job<Created>;
     fn rename(&self, id: Uuid, title: String) -> Job<()>;
     fn describe(&self, id: Uuid, opened: String, body: String) -> Job<()>;
-    fn move_into(&self, id: Uuid, target: Uuid) -> Job<()>;
-    fn step(&self, id: Uuid, step: Step) -> Job<()>;
+    /// A move answers with what must be removed before it can be made; empty
+    /// when it was made.
+    fn move_into(&self, id: Uuid, target: Uuid) -> Job<Vec<AffectedLocation>>;
+    fn step(&self, id: Uuid, step: Step) -> Job<Vec<AffectedLocation>>;
     fn delete_impact(&self, id: Uuid) -> Job<Impact>;
     /// Each step of the removal is said on `progress` as it starts.
     fn delete(&self, shown: Impact, progress: tokio::sync::mpsc::UnboundedSender<String>) -> Job<()>;
@@ -90,9 +92,9 @@ enum Form {
 }
 
 /// The window's files dialog (`crate::files_impact`): lists these worktrees and
-/// sandboxes under the title, offers what each needs, and runs the last
-/// argument once they are all gone.
-pub(crate) type ClearFiles = Rc<dyn Fn(Vec<AffectedLocation>, String, Box<dyn FnOnce()>)>;
+/// sandboxes, offers what each needs, and runs the last argument once they are
+/// all gone. The words are the edit ("Move", "Delete") and the item's name.
+pub(crate) type ClearFiles = Rc<dyn Fn(Vec<AffectedLocation>, &str, &str, Box<dyn FnOnce()>)>;
 
 /// How tall what a delete removes can be before it scrolls.
 const IMPACT_HEIGHT: f32 = 320.;
@@ -287,14 +289,23 @@ impl Editor {
                 self.check();
             }
             Edit::Step(step) => {
-                let (me, job) = (self.clone(), self.store.step(id, step));
-                self.tasks.spawn(async move {
-                    if let Err(error) = job.await {
-                        (me.say)(format!("Could not move {name}. {error}"));
-                    }
-                });
+                self.take_step(id, name, step);
             }
         }
+    }
+
+    fn take_step(self: &Rc<Self>, id: Uuid, name: String, step: Step) {
+        let (me, job) = (self.clone(), self.store.step(id, step));
+        self.tasks.spawn(async move {
+            match job.await {
+                Ok(left) if left.is_empty() => {}
+                Ok(left) => {
+                    let (again, named) = (me.clone(), name.clone());
+                    (me.clear)(left, "Move", &named, Box::new(move || again.take_step(id, name, step)));
+                }
+                Err(error) => (me.say)(format!("Could not move {name}. {error}")),
+            }
+        });
     }
 
     /// Read what the delete removes, again.
@@ -393,7 +404,16 @@ impl Editor {
         match target.parse() {
             Ok(target) => {
                 let job = self.store.move_into(id, target);
-                self.write("Moving…", job, move |me, ()| me.show_when_there(id.to_string()));
+                let (again, target) = (self.clone(), target.to_string());
+                self.write("Moving…", job, move |me, left| {
+                    if left.is_empty() {
+                        return me.show_when_there(id.to_string());
+                    }
+                    let name = me.items.with_untracked(|items| {
+                        items.iter().find(|item| item.id.as_ref() == id.to_string()).map(|item| item.name.to_string())
+                    });
+                    (me.clear)(left, "Move", &name.unwrap_or_else(|| "the item".into()), Box::new(move || again.move_to(id, &target)));
+                });
             }
             Err(error) => {
                 self.error.set(format!("That place's id cannot be read. {error}"));
@@ -407,9 +427,9 @@ impl Editor {
         let Some(shown) = self.impact.with_untracked(Clone::clone).filter(|impact| impact.refused.is_none()) else { return };
         self.open.set(false);
         let affected = shown.locations.iter().map(|location| location.made.clone()).collect();
-        let (me, title) = (self.clone(), format!("Delete {}?", shown.title));
+        let (me, title) = (self.clone(), shown.title.clone());
         let rest = Impact { locations: Vec::new(), ..shown };
-        (self.clear)(affected, title, Box::new(move || me.delete(rest)));
+        (self.clear)(affected, "Delete", &title, Box::new(move || me.delete(rest)));
     }
 
     fn delete(self: &Rc<Self>, shown: Impact) {

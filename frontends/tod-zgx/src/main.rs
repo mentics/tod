@@ -2146,9 +2146,14 @@ fn mount(
     let outline_dialog = match (&app.collections, &app.backend, &app.files_impact) {
         (Some(panels), Some(backend), Some(files)) if !backend.is_read_only() => {
             let (say, files) = (shell.clone(), files.clone());
-            let clear = Rc::new(move |affected, title, then: Box<dyn FnOnce()>| {
-                let intro = "Each is removed before the item is deleted. Its branch is pushed first.".into();
-                files.confirm(files_impact::Ask { affected, title, intro, confirm: "Remove and delete".into() }, then);
+            let clear = Rc::new(move |affected, edit: &str, name: &str, then: Box<dyn FnOnce()>| {
+                let ask = files_impact::Ask {
+                    affected,
+                    title: format!("{edit} {name}?"),
+                    intro: "These are removed first. Each branch is pushed before that.".into(),
+                    confirm: format!("Remove and {}", edit.to_lowercase()),
+                };
+                files.confirm(ask, then);
             });
             Some(panels.outline_editor(Rc::new(backend.clone()), Rc::new(move |words| say.toast(words)), clear))
         }

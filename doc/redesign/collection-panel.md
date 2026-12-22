@@ -90,7 +90,8 @@ Tasks and other outline items are created, renamed, described, moved and deleted
 | **Reorder** | `⌥←` out, `⌥→` in; `⌥↑` `⌥↓` among its siblings | The move is made in the outline, whatever order the rows show |
 | **Delete** | `⌘⌫` | Below |
 
-- **Delete shows what it removes first**: every item below, and every worktree and sandbox at or below it. Those are removed first, then the item. **Delete** is offered only while nothing is in the way: a location that cannot be removed yet is named with why, and **Check again** reads it anew. If something changed after the list was shown, nothing is deleted and the list is read again.
+- **Delete shows what it removes first**: every item below, and every worktree and sandbox at or below it. Those are removed first, then the item. **Delete** is offered only while nothing is in the way: a location that cannot be removed yet is named with why. **Commit or discard…** settles uncommitted work in the [files dialog](task-setup.md), which then removes the locations and deletes the item; **Check again** reads them anew. If something changed after the list was shown, nothing is deleted and the list is read again.
+- A move that would leave behind a worktree or sandbox made from the Files settings it leaves opens the same files dialog first. A task that got its agent from an item it leaves keeps those agent settings as its own.
 - A manual list keeps `⌫` (leave the list) and `⌥↑` `⌥↓` (its own order). In a grouped list `⌥↑` `⌥↓` do not reorder.
 - Each edit is one step for ⌘Z. Undoing a delete brings the items back, not a removed worktree or sandbox.
 
