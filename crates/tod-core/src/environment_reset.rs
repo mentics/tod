@@ -173,7 +173,7 @@ impl Actions for Real {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::runner_place::test_support::{sandbox, set_files};
     use tod_store::fleet::DevContainerSetting;
@@ -272,7 +272,7 @@ mod tests {
 
     // ---- a stale location (shepherd gap 46), with real git ----
 
-    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    pub(crate) fn git(dir: &std::path::Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -287,7 +287,7 @@ mod tests {
     /// A repository with a bare `origin`, a Files location for `node` that
     /// makes a git worktree of it, and that node's made worktree. Returns
     /// (paths, settings, origin dir, worktree dir).
-    fn made_worktree(
+    pub(crate) fn made_worktree(
         fleet: &FleetStore,
         root: &std::path::Path,
         node: Uuid,
@@ -337,7 +337,7 @@ mod tests {
     /// The node's location, now claiming to have been made from some other
     /// node's settings (one that was deleted or moved away): exactly the live
     /// rows of gap 46, which no ancestor will ever match again.
-    fn make_stale(fleet: &FleetStore, node: Uuid) {
+    pub(crate) fn make_stale(fleet: &FleetStore, node: Uuid) {
         let mut location = tod_store::fleet::provision::node_location(fleet, &node.to_string()).unwrap().unwrap();
         location.source_node_id = Uuid::new_v4().to_string();
         fleet.enqueue(tod_store::fleet::FleetMutation::RecordFilesLocation { location }).unwrap();

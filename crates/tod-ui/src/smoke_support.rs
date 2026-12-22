@@ -545,6 +545,56 @@ pub fn shepherd() -> ShepherdOps {
     }
 }
 
+thread_local! {
+    /// The runner actions the smoke test asked for.
+    pub static RUNNER_ACTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runner ops with no data root: one stopped task's board, and a log of what
+/// was asked.
+pub fn runner() -> crate::collection::runner::Ops {
+    use tod_core::runner_actions::{Board, Confirm, Deferring, Offer, Target, confirms};
+    use tod_core::runner_operator::Verb;
+    let offer = |verb: Verb| Offer { verb, label: verb.action().label(), confirms: confirms(verb) };
+    let board = Board {
+        run: "stopped".into(),
+        active: false,
+        runs_on: "this machine".into(),
+        default: Some(offer(Verb::Resume)),
+        entries: [Verb::CheckNow, Verb::Migrate, Verb::ResetEnvironment].map(offer).to_vec(),
+        locations: vec![
+            Target { id: "here".into(), name: "Worktrees".into(), about: "a worktree on this machine".into(), current: true },
+            Target { id: "there".into(), name: "Sandboxes".into(), about: "a cloud sandbox".into(), current: false },
+        ],
+        deferring: Deferring::Offered,
+    };
+    crate::collection::runner::Ops {
+        load: Rc::new(move |_| {
+            let board = board.clone();
+            Box::pin(async move { Ok(board) })
+        }),
+        confirm: Rc::new(|_, verb, location| {
+            Box::pin(async move {
+                match location.as_deref() {
+                    Some("here") => Err("This task is already in Worktrees.".into()),
+                    _ => Ok(Confirm {
+                        question: format!("{}?", verb.action().label()),
+                        impact: vec!["Its files are removed.".into()],
+                        apply: "Migrate",
+                        stop: false,
+                        affected: Vec::new(),
+                    }),
+                }
+            })
+        }),
+        act: Rc::new(|_, act, _| {
+            RUNNER_ACTS.with(|acts| acts.borrow_mut().push(format!("{act:?}")));
+            Box::pin(async { Ok("Done.".into()) })
+        }),
+        remove: Rc::new(|_, then| then()),
+    }
+}
+
 /// The grandchild's own obligation, for the designer's check.
 const SMOKE_DESIGNABLE: &str = "The settings screen shows every option.";
 

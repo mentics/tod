@@ -14,6 +14,17 @@ A view is a layout of slots, and each slot holds one panel ([slots and views](..
 
 Every panel follows [CON-KEYBOARD-01](product-definitions.md#con-keyboard-01--operate-every-component-by-keyboard). A command behaves the same whether it comes from the palette, a menu, or a shortcut. Marked rows and the cursor are distinct. An unsent message stays on its original target while the user browses elsewhere. A conversation follows what it is pointed at the same way an inspector does.
 
+## Runner actions
+
+What the user can do with a task's run, the same from three places: the inspector's **Runner** section, a collection row's menu, and the [command palette](command-palette.md). `tod_core::runner_actions` decides what is offered and does it, from the same rules as `tod-cli runner` and the Shepherd ([runner menu](../runner-menu/design.md)); the app only shows and asks.
+
+- **Inspector.** How the run stands and where it runs, a button with the action that state calls for (Start, Resume, Stop now…), an arrow with the rest, and **Defer…** or **Bring back**. The last action's result, or why it failed, stays below.
+- **Row menu.** Right-click, or `R` on the current row: the runner actions, then **Chat with an agent about this** and **Navigate to…**.
+- **Palette.** One command per action, on the selected task. One that its state does not offer says why.
+- **No open-ended pause.** A task is stopped, or [deferred](supervision.md) for a time the user picks.
+- **What removes something asks first.** Migrate to…, Reset environment and Delete sandbox list what would be stopped, pushed and removed. The highlight starts on **Cancel**. Migrate to… removes files through the [files dialog](task-setup.md), which handles uncommitted work; a running task is stopped first, then asked about its files.
+- **Long work.** The popup shows progress and can be closed; the work goes on and says when it is done. A task does one at a time.
+
 ## Inside Settings
 
 Settings holds plain settings (a theme, a hover delay) and also the places where larger things are managed. These are parts of Settings, not panel types of their own:

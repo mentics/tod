@@ -4,7 +4,7 @@ One overlay, opened with ⌘K from the title bar's Search button, for finding th
 
 ## REQ-PALETTE-01 · Find items and run commands from one place
 
-The palette finds items, saved collections, and commands. A command applies to the focused panel or to the selected items, and shows the exact scope before it runs. A command behaves the same from the palette, a menu, or a shortcut, and shows its shortcut wherever it is offered.
+The palette finds items, saved collections, and commands. A command applies to the focused panel or to the selected items, and shows the exact scope before it runs. A command behaves the same from the palette, a menu, or a shortcut, and shows its shortcut wherever it is offered. A task's own commands (its [runner's](panel-types.md#runner-actions), its conversation) are listed first and act on the current task: the one in the focused inspector, else the collection's current row.
 
 - **Set Panel** puts a collection or another [panel type](panel-types.md) into the focused slot ([slots and views](../ui/shell-redesign.md)).
 - **New collection** and **Open collection** are palette commands as well as panel menu entries ([collection panel](collection-panel.md#req-collection-02--save-and-manage-configs)).

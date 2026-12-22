@@ -46,6 +46,9 @@ pub enum Menu {
     /// The views whose collections list an item (`State::navigate`), to go to
     /// one and select it there.
     NavigateTo,
+    /// A task's runner actions (`RunnerHook`): the collection side draws it
+    /// and takes its keys.
+    Runner,
     /// An undo or redo met a change made since: Keep theirs, Take mine, or
     /// both (REQ-UNDO-01, "ask per conflict").
     UndoConflict,
@@ -309,6 +312,14 @@ pub struct NavigateHook {
     pub select: Rc<dyn Fn(SlotId, &str)>,
 }
 
+/// A task's runner actions, drawn over the slots (`area`, in the window) while
+/// `Menu::Runner` is open; `key` gets every key meanwhile.
+#[derive(Clone)]
+pub struct RunnerHook {
+    pub view: Rc<dyn Fn(Option<zgx::scene::Rect>) -> View>,
+    pub key: Rc<dyn Fn(&Key)>,
+}
+
 /// What a slot holds that the shell can show: its panel and the body view.
 pub struct Hosted {
     pub panel: Panel,
@@ -363,6 +374,7 @@ pub struct Shell {
     notices: Rc<std::cell::RefCell<Option<NoticesHook>>>,
     /// The saved collections a source can be, as (id, name).
     navigate: Rc<std::cell::RefCell<Option<NavigateHook>>>,
+    runner: Rc<std::cell::RefCell<Option<RunnerHook>>>,
     collections: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, String)>>>>>,
     /// The Shepherd's one source, kept with its state rather than the view:
     /// read it, and change it.
@@ -439,6 +451,7 @@ impl Shell {
             reveal_links: Default::default(),
             notices: Default::default(),
             navigate: Default::default(),
+            runner: Default::default(),
             collections: Default::default(),
             shepherd_source: Default::default(),
             themes: themes.clone(),
@@ -1809,6 +1822,30 @@ impl Shell {
         *self.shepherd_source.borrow_mut() = Some((read, write));
     }
 
+    pub fn set_runner(&self, hook: RunnerHook) {
+        *self.runner.borrow_mut() = Some(hook);
+    }
+
+    /// Show the runner actions, in place of any other menu. A question about
+    /// an unsaved collection or an undo is answered first.
+    pub fn show_runner(&self) {
+        self.state.update(|state| {
+            if !matches!(state.menu, Some(Menu::Unsaved | Menu::UndoConflict)) {
+                state.menu = Some(Menu::Runner);
+            }
+        });
+    }
+
+    pub fn hide_runner(&self) {
+        if self.runner_shown() {
+            self.close_menu();
+        }
+    }
+
+    pub fn runner_shown(&self) -> bool {
+        self.state.with_untracked(|state| state.menu == Some(Menu::Runner))
+    }
+
     pub fn set_navigate(&self, hook: NavigateHook) {
         *self.navigate.borrow_mut() = Some(hook);
     }
@@ -2231,6 +2268,13 @@ impl Shell {
             }
             // The prompt owns the keyboard: nothing else (⌘Z again) reaches the window.
             return true;
+        }
+        if self.runner_shown() && !primary && !modifiers.alt {
+            let hook = self.runner.borrow().clone();
+            if let Some(hook) = hook {
+                (hook.key)(key);
+                return true;
+            }
         }
         if self.state.with_untracked(|state| state.menu == Some(Menu::Unsaved)) {
             match key {
@@ -3290,6 +3334,11 @@ impl Shell {
                             }
                         }));
                 }
+                Menu::Runner => {
+                    let hook = shell.runner.borrow().clone()?;
+                    let area = shell.area.borrow().as_ref().map(|area| area.with_untracked(|area| *area));
+                    return Some((hook.view)(area));
+                }
                 Menu::Unsaved => return Some(shell.unsaved_dialog()),
                 Menu::UndoConflict => return Some(shell.conflict_dialog()),
                 Menu::Notices => {
@@ -3757,7 +3806,7 @@ fn keycaps(keys: &str) -> View {
 }
 
 /// A menu entry; a shortcut after two spaces ("Set Panel…  ⌘P") sits at the right.
-fn menu_item(label: impl Into<String>) -> View {
+pub(crate) fn menu_item(label: impl Into<String>) -> View {
     let label = label.into();
     let (name, keys) = match label.rsplit_once("  ") {
         Some((name, keys)) if !keys.is_empty() && !keys.chars().next().is_some_and(char::is_alphanumeric) || keys.starts_with('F') && keys.len() <= 3 => {

@@ -77,6 +77,7 @@ impl Panel {
                 ("N  ⇧N", "New item after it, in it"),
                 ("F2", "Rename"),
                 ("M", "Move to…"),
+                ("R", "Runner actions and more"),
                 ("⌥↑ ⌥↓", "Move up, down"),
                 ("⌥← ⌥→", "Move out, into the item above"),
                 ("⌘⌫", "Delete"),
