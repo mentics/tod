@@ -329,7 +329,12 @@ pub fn register(themes: &zgx::theme::Themes, id: ThemeId) {
             .with(tok::INPUT_BG, c(t.field))
             .with(tok::MENU_BG, c(t.menu))
             .with(tok::POPOVER_BG, c(t.popover))
-            .with(tok::BACKDROP, c(t.backdrop));
+            .with(tok::BACKDROP, c(t.backdrop))
+            // The one scrollbar, in every panel and the chat: a neutral thumb,
+            // no track of its own.
+            .with(tok::SCROLLBAR_TRACK, c(0))
+            .with(tok::SCROLLBAR_THUMB, c(t.text_tertiary))
+            .with(tok::SCROLLBAR_THUMB_ACTIVE, c(t.text_secondary));
         themes.register(theme);
     }
     if let Err(error) = themes.set(zgx_name(id)) {

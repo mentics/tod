@@ -1,6 +1,4 @@
-# vendor/
-
-## gpui-pre (gpui-pre 0.3.5, patched)
+# gpui-pre 0.3.5, patched
 
 A copy of the crates.io `gpui-pre` 0.3.5, substituted through
 `[patch.crates-io]` in the workspace `Cargo.toml`. About 3 MB: `src/`,
@@ -11,7 +9,7 @@ one new feature added.
 
 ### Why
 
-The dev-only agent control socket (`crates/tod-ui/src/agent_socket/`) finds and
+The dev-only agent control socket (`crates/deprecated/tod-ui/src/agent_socket/`) finds and
 acts on UI elements by identity through GPUI's AccessKit tree
 (`tree`, `act`, `wait-for`, `coverage`). Upstream gives no public way to do that
 in-process:
@@ -75,7 +73,7 @@ Search for `TOD PATCH` to find each change.
 
 ### Updating gpui
 
-Re-copy the new crate here and re-apply the patches (the `TOD PATCH` markers
+Re-copy the new crate to `gpui-pre/` and re-apply the patches (the `TOD PATCH` markers
 and `TOD_A11Y` guards show where). If upstream ever offers a public way to force
-the tree active and dispatch actions, delete this directory and the
+the tree active and dispatch actions, delete `gpui-pre/`, this file, and the
 `[patch.crates-io]` entry.
