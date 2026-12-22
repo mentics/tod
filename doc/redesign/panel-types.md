@@ -5,7 +5,7 @@ A view is a layout of slots, and each slot holds one panel ([slots and views](..
 | Panel type | Shows |
 |---|---|
 | [Collection](collection-panel.md) | The items a collection config selects, with the config widget above them. Browse and mark items, and see the scope of a bulk action before it runs |
-| Inspector | The selected item's relevant fields, relationships, [obligations, plan steps and review findings](#a-tasks-work-in-the-inspector), effective obligations, history, and actions. It [follows any panel, follows one panel, or stays on one item](../ui/shell-redesign.md#req-follow-01--choose-what-a-panel-follows), chosen with the pin in its title bar |
+| Inspector | The selected item's relevant fields, relationships, [obligations, plan steps and review findings](#a-tasks-work-in-the-inspector), effective obligations, history, and actions, and its [setup](task-setup.md). It [follows any panel, follows one panel, or stays on one item](../ui/shell-redesign.md#req-follow-01--choose-what-a-panel-follows), chosen with the pin in its title bar |
 | [Conversation](conversation.md) | A chat with an agent about a visible target, with structured results alongside a short reply |
 | Settings | Individual flags and numbers, and the larger managers that live inside it (below) |
 | [Shepherd](supervision.md#req-shepherd-01--see-and-steer-the-shepherd) | Get stalled tasks moving again, and show it live. A specialized panel, approved as an exception |
@@ -15,7 +15,7 @@ Every panel follows [CON-KEYBOARD-01](product-definitions.md#con-keyboard-01--op
 
 ## A task's work in the inspector
 
-A task's own **Obligations**, **Plan steps** and **Review findings** are inspector sections, read and edited in place (`frontends/tod-zgx/src/collection/work.rs`; every rule is in `tod_core::collection::work`, which the existing app shares).
+A task's own **Obligations**, **Plan steps** and **Review findings** are inspector sections, read and edited in place (`crates/tod-ui/src/collection/work.rs`; every rule is in `tod_core::collection::work`).
 
 - **One cursor runs over all three** (↑ ↓, or a click) while the inspector has focus. The row it is on is highlighted and shows what can be done to it, each button naming its key, so the other rows stay quiet.
 - **Obligations** are grouped by kind, phase and section, each with where it stands (its verdict, or what it waits on) and whose it is: **yours** or **approved**, which no agent may change, or an agent's, with **Approve**. The user's edit makes it theirs. Product obligations the task chose are listed after them, read-only: they are edited on the product.
@@ -30,7 +30,7 @@ A task's own **Obligations**, **Plan steps** and **Review findings** are inspect
 | ⌫ | Delete it. No confirmation: ⌘Z brings it back |
 | P | Approve an obligation |
 | S, then 1–9 | Set a plan step's or finding's status |
-| I, M, C | A finding's next importance, impact, complexity |
+| I, X, C | A finding's next importance, impact, complexity |
 
 Every edit is one ⌘Z. A refused one keeps what was typed and says why. **Effective obligations** lists only what reaches the task from elsewhere.
 
@@ -41,6 +41,7 @@ Settings holds plain settings (a theme, a hover delay) and also the places where
 - **Appearance** — theme and hover delay.
 - **Lifecycle editor** — author and publish workflows ([Lifecycle workflows](lifecycles.md)).
 - **Locations** — where a node's files come from (this machine, a dev container, a cloud sandbox).
+- **Cloud VMs** — the workspace's cloud sandboxes, and deleting one ([Settings](settings.md)).
 
 **Settings sections** — the complete list is kept in [settings](settings.md). Every page and every section is a palette result: choosing it opens Settings in the focused slot and jumps to that page, scrolled to the section, with its first control focused.
 

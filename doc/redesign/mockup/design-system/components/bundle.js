@@ -268,6 +268,21 @@
         { k: 'claudeVia', l: 'Give Claude its token by', h: 'The proxy keeps it out of the sandbox.', t: 'seg', o: ['Proxy', 'Environment'], d: 'Proxy' }
       ] }
     ] },
+    { id: 'vms', group: 'Workspaces', title: 'Cloud VMs', about: 'The workspace’s sandboxes: how each is billed, and the task it belongs to. Looking wakes none.', sections: [
+      { title: 'Golden sandboxes', note: '5 managed · refreshed 14:03:11 UTC · billing lags a few minutes', rows: [
+        { k: 'vmGolden', l: 'tod-golden-acme-widget', h: 'Standby · created 2026-10-28 14:03 UTC. New sandboxes are copied from it.', t: 'vm' }
+      ] },
+      { title: 'Tasks’ sandboxes', rows: [
+        { k: 'vmRun', l: 'tod-eng-512-exercise-the-query-bar-7f2c91', h: 'ENG-512: Exercise the query bar · Active (billed) · created 2026-11-02 09:12 UTC', t: 'vm', v: true, show: ['vmRun', true], ask: 'This task is running. Stop it and delete its sandbox? Its commits are pushed and its uncommitted changes are saved first.', go: 'Stop and delete' },
+        { k: 'vmIdle', l: 'tod-eng-498-import-suppliers-03be4d', h: 'ENG-498: Import suppliers · Standby · created 2026-11-01 16:40 UTC', t: 'vm', v: true, show: ['vmIdle', true], ask: 'Its commits are pushed and its uncommitted changes are saved first, which may wake it. The task gets a new sandbox when it next has work.', go: 'Delete' }
+      ] },
+      { title: 'Orphans', rows: [
+        { k: 'vmOrphan', l: 'node-4c1f', h: 'Standby · created 2026-09-30 11:05 UTC', t: 'vm', v: true, show: ['vmOrphan', true], ask: 'Delete node-4c1f at Blaxel? This cannot be undone. No task on this computer uses it.', go: 'Delete it' }
+      ] },
+      { title: 'Other sandboxes', rows: [
+        { k: 'vmOther', l: 'tod-fix-login-a91c02', h: 'Active (billed) · created 2026-11-02 08:31 UTC. No task on this computer uses it. It may be a teammate’s.', t: 'vm' }
+      ] }
+    ] },
     { id: 'data', group: 'Workspaces', title: 'Databases and services', about: 'What agents in the cloud can reach through this computer. Nothing here is stored in a sandbox.', sections: [
       { title: 'Databases', note: 'Agents sign in with a short-lived AWS login.', rows: [
         { k: 'databases', l: 'Databases', h: '', dh: 'The databases an agent can ask for by name.', t: 'list', one: 'database', name: 'name', sum: ['host'], d: [], v: [{ name: 'prod', host: 'prod.abc.us-east-1.rds.amazonaws.com', port: 5432, user: 'readonly', db: 'app', region: 'us-east-1', profile: 'acme-prod', sport: 15432 }], f: [
@@ -634,10 +649,10 @@
     var d = p.decision;
     if (d.answer) return '<div class="z-card decision resolved"><div class="z-label">Decision · answered</div><div class="q">' + esc(d.q) + '</div><div class="z-sm">' + Badge({ label: d.answer, tone: 'success' }) + ' <span class="z-ter">by you · ' + esc(d.when || 'now') + '</span></div></div>';
     if (d.kind === 'draft') return '<div class="z-card decision"><div style="display:flex;align-items:center;gap:6px">' + StatusIcon({ status: 'Approval', tip: false }) + '<span class="z-label" style="color:var(--status-approval)">Draft is ready for you</span><span style="flex:1"></span><span class="z-ter z-sm">' + esc(d.age || '') + '</span></div><div class="q">' + esc(d.q) + '</div><div class="z-opts">' + Button({ label: 'Look it over', variant: 'primary', size: 'sm', hint: p.keys ? '1' : null, act: 'op-brief', arg: p.item }) + '</div></div>';
-    return '<div class="z-card decision"><div style="display:flex;align-items:center;gap:6px">' + StatusIcon({ status: 'Needs decision', tip: false }) + '<span class="z-label" style="color:var(--status-input)">Needs your decision</span><span style="flex:1"></span><span class="z-ter z-sm">' + esc(d.age || '') + '</span></div>' +
+    return '<div class="z-card decision"><div style="display:flex;align-items:center;gap:6px">' + StatusIcon({ status: 'Needs decision', tip: false }) + '<span class="z-label" style="color:var(--status-input)">' + (d.kind === 'credential' ? 'Needs a credential' : 'Needs your decision') + '</span><span style="flex:1"></span><span class="z-ter z-sm">' + esc(d.age || '') + '</span></div>' +
       '<div class="q">' + esc(d.q) + '</div>' + (d.context ? '<div class="z-sec z-sm">' + esc(d.context) + '</div>' : '') +
       '<div class="z-opts">' + d.options.map(function (o, i) { return Button({ label: o, variant: i === 0 && p.primary !== false ? 'primary' : '', size: 'sm', hint: p.keys ? String(i + 1) : null, act: 'answer', arg: (p.item || '') + '|' + i }); }).join('') +
-      Button({ label: 'Answer…', variant: 'ghost', size: 'sm', act: 'toast', arg: 'Free-text answer opens here' }) + '</div>' +
+      (d.kind === 'credential' ? '' : Button({ label: 'Answer…', variant: 'ghost', size: 'sm', act: 'toast', arg: 'Free-text answer opens here' })) + '</div>' +
       '<div class="z-sm" style="display:flex;gap:12px">' + (d.evidence ? '<span class="z-link" data-act="toast" data-arg="Opens the evidence">' + icon('link') + ' ' + esc(d.evidence) + '</span>' : '') + '<span class="z-link" data-act="discuss" data-arg="' + esc(p.item || '') + '">Discuss with an agent</span>' + (BRIEFS[p.item] ? '<span class="z-link" data-act="op-brief" data-arg="' + esc(p.item) + '">Read the brief</span>' : '') + '</div></div>';
   }
 
@@ -719,8 +734,8 @@
       edges: [['in', 'log'], ['log', 'wait'], ['wait', 'send']],
       obl: [['Requirement 3', 'The log shows exactly the retries that ran. Failed twice.']],
       ev: ['Both runs: 4 retries in the log, 3 requests received.', 'Requirements 1, 2 and 4 passed in both runs.'], also: ['Fix sync retries uses the same log. It is being built now and would get the new order.'] },
-    'WORK-TOKEN': { short: 'Add a secret to staging', why: 'An agent tried first. It found the setting, but only you can see the secret’s value.', rec: 0, because: 'Without it, nothing about webhooks can be checked before release.',
-      opts: [{ what: 'You add WEBHOOK_SECRET to staging, then choose this.', then: 'The check runs at once. About 5 minutes.' }, { what: 'This one check is left for after the release.', then: 'The task moves on now. A problem would show up in production first.' }],
+    'WORK-TOKEN': { short: 'Give it a credential', why: 'An agent tried first. It found the setting, but only you can see the secret’s value. Sent only to staging.example.com; the agent never sees it.',
+      opts: [{ what: 'You type it here. It is stored for this task and never shown again.', then: 'The check runs at once.' }, { what: 'The agent is told, and goes on without it if it can.', then: 'A problem would show up in production first.' }, { what: 'You set it in the task’s environment: look again.', then: 'Waits here while it is still not set.' }],
       cap: 'Staging has no secret, so it refuses every webhook before the code being checked runs.',
       nodes: [['send', 'Test webhook', 'Signed', 'same', 0, 1], ['st', 'Staging', 'No secret set', 'fails', 1, 1], ['code', 'The new code', 'Never reached', 'same', 2, 1]], edges: [['send', 'st'], ['st', 'code', 'refused']],
       obl: [['Requirement 2', 'A signed webhook is accepted on staging.']], ev: ['8 of 8 test webhooks were answered 401.', 'Production has the secret; staging does not.'], also: [] },
@@ -856,7 +871,7 @@
           'WORK-CHIPS': [{ who: 'user', text: 'Split the chip parser from the renderer.' }, { who: 'working' }],
           'WORK-WEBHOOK': [{ who: 'user', text: 'Why did verification fail?' }, { who: 'agent', text: 'Obligation 3 failed twice: retries are logged before the backoff, so the trace shows a retry that never ran. I left the decision on the task.' }],
           'WORK-QUERY-PROTOTYPE': [{ who: 'user', text: 'Can the query filter by agent cost over $10?' }, { who: 'agent', text: 'Yes. One thing first:', decisionOf: 'WORK-QUERY-PROTOTYPE', changes: [{ kind: 'recorded', text: 'Added field Agent cost to the query schema' }] }] },
-        shep: opsSeed(), blk: { cur: null, skip: [], done: [], node: {}, text: {}, who: {}, prio: {}, note: false, busy: null, writing: {}, agent: { 'WORK-TOKEN': { why: 'Verification is stopped: staging refuses every webhook. An agent may be able to fix that without you.', now: 'Looking for where the secret is set', log: [[Date.now() - 120000, 'Looking for where the secret is set'], [Date.now() - 180000, 'Found that staging has no secret']], script: ['Found the setting. Checking whether it may fill it in', 'Only you can see the secret. Handing it over', 'Writing the brief'], end: { status: 'Needs decision', decision: { q: 'Can you add the webhook secret to staging?', options: ['I added it', 'Check it after the release'], age: 'now', evidence: '8 refused webhooks' } } } } },
+        shep: opsSeed(), blk: { cur: null, skip: [], done: [], node: {}, text: {}, who: {}, prio: {}, note: false, busy: null, writing: {}, agent: { 'WORK-TOKEN': { why: 'Verification is stopped: staging refuses every webhook. An agent may be able to fix that without you.', now: 'Looking for where the secret is set', log: [[Date.now() - 120000, 'Looking for where the secret is set'], [Date.now() - 180000, 'Found that staging has no secret']], script: ['Found the setting. Checking whether it may fill it in', 'Only you can see the secret. Handing it over', 'Writing the brief'], end: { status: 'Needs decision', decision: { kind: 'credential', q: 'The agent needs WEBHOOK_SECRET', options: ['Enter the value', 'I can’t provide it', 'Retry'], age: 'now', evidence: '8 refused webhooks' } } } } },
         palette: null, menu: null, help: false, toasts: [], usage: {}, lcSel: 'review', saved: false
       };
     }
@@ -1113,7 +1128,7 @@
       return r;
     }
     function blkCur(s) { var r = blkRows(s).filter(function (x) { return x.id; }); if (!r.some(function (x) { return x.id === S.blk.cur; })) { var f = r.filter(function (x) { return x.k === 'open'; })[0] || r[0]; S.blk.cur = f ? f.id : null; } return S.blk.cur; }
-    function blkGo(id) { if (id && id !== S.blk.cur) { S.blk.cur = id; S.blk.note = false; } if (id) select(id, ofKind('blockers')); }
+    function blkGo(id) { if (id && id !== S.blk.cur) { S.blk.cur = id; S.blk.note = false; if (S.blk.secret) { delete S.blk.text[S.blk.secret]; S.blk.secret = null; } } if (id) select(id, ofKind('blockers')); }
     function blkNextId(s, from) { var l = blkRows(s).filter(function (x) { return x.k === 'open'; }).map(function (x) { return x.id; }), i = l.indexOf(from); return l[i + 1] || l.filter(function (x) { return x !== from; })[0] || null; }
     function renderBlockers(s) {
       var F = S.surface === 'view' && S.focus === s.id, B = S.blk, cur = blkCur(s), rows = blkRows(s), src = opsSource(s, 'blockers'), left = openIds(s).length;
@@ -1153,10 +1168,16 @@
     }
     function markBadge(m) { return Badge({ label: { changed: 'Changed', affected: 'Affected', same: 'Not changed', fails: 'Fails here' }[m], tone: m === 'changed' ? 'accent' : m === 'affected' ? 'warning' : m === 'fails' ? 'danger' : '' }); }
     function blkInput(id, ph, btn) { return '<div class="zb-in"><input id="zw-blk-in" data-item="' + id + '" placeholder="' + ph + '" value="' + esc(S.blk.text[id] || '') + '">' + Button({ label: btn, size: 'sm', act: 'op-text', arg: id }) + '</div>'; }
+    function blkOption(id, k, s) {
+      var d = byId(id).decision; if (d.kind !== 'credential' || k === 1) { blkAnswer(id, d.options[k], s); return; }
+      if (k === 0) { S.blk.secret = id; focusBlk = true; } else toast('WEBHOOK_SECRET is still not set. Enter its value, or set it in the task’s environment, then Retry');
+    }
+    /* a credential's value is never put back in the page, so redrawing cannot show it */
+    function secretInput(id) { return '<div class="zb-in"><input id="zw-blk-in" type="password" autocomplete="off" data-item="' + id + '" placeholder="Value (never shown again)">' + Button({ label: 'Save', size: 'sm', act: 'op-text', arg: id }) + '</div>'; }
     function askCard(it, b, F) {
-      var d = it.decision;
+      var d = it.decision, asks = d.kind === 'credential';
       return '<div class="z-card decision zb-ask"><div class="q">' + esc(d.q) + '</div>' + d.options.map(function (o, i) { var x = (b.opts || [])[i]; return '<button class="zb-opt" data-act="op-answer" data-arg="' + it.id + '|' + i + '"><span class="z-kbd">' + (i + 1) + '</span><span class="b"><span class="l">' + esc(o) + (b.rec === i ? ' ' + Badge({ label: 'Recommended', tone: 'info' }) : '') + '</span>' + (x ? '<span>' + esc(x.what) + '</span><span class="z-ter">' + esc(x.then) + '</span>' : '') + (b.rec === i ? '<span class="z-ter">Why: ' + esc(b.because) + '</span>' : '') + '</span></button>'; }).join('') +
-        blkInput(it.id, 'Or answer in your own words', 'Answer') + '</div>';
+        (asks ? (S.blk.secret === it.id ? secretInput(it.id) : '') : blkInput(it.id, 'Or answer in your own words', 'Answer')) + '</div>';
     }
     function blkFoot(it, F, s) {
       var B = S.blk, id = it.id, draft = isDraft(it), open = openDec(it), more = blkNextId(s, id), side = Button({ label: 'Discuss', variant: 'ghost', size: 'sm', act: 'op-chat', arg: id, title: 'Talk it over with an agent (D)' });
@@ -1203,8 +1224,8 @@
         case 'row': S.shep.cur = arg; if (arg.indexOf('g:') === 0) S.shep.shut[arg.slice(2)] = !S.shep.shut[arg.slice(2)]; else shepInspect(arg); break;
         case 'goto': goPanel(arg); break; case 'hold': shepHold(arg); break; case 'front': shepFront(arg); break;
         case 'bl': blkGo(arg); break; case 'node': S.blk.node[S.blk.cur] = arg; break;
-        case 'answer': blkAnswer(p[0], byId(p[0]).decision.options[+p[1]], s); break;
-        case 'text': var tx = (S.blk.text[arg] || '').trim(); if (!tx) { toast(isDraft(byId(arg)) ? 'Say what should change first' : 'Write an answer first'); break; } blkAnswer(arg, (isDraft(byId(arg)) ? 'Sent back: ' : '') + tx, s); break;
+        case 'answer': blkOption(p[0], +p[1], s); break;
+        case 'text': var tx = (S.blk.text[arg] || '').trim(), sec = S.blk.secret === arg; if (sec) { delete S.blk.text[arg]; if (!tx) { toast('Enter the value first'); break; } S.blk.secret = null; blkAnswer(arg, 'Credential saved', s); break; } if (!tx) { toast(isDraft(byId(arg)) ? 'Say what should change first' : 'Write an answer first'); break; } blkAnswer(arg, (isDraft(byId(arg)) ? 'Sent back: ' : '') + tx, s); break;
         case 'pick': pickPerson(p[0], p[1]); return true;
         case 'ready': blkReady(arg, s); if (S.menu) return true; break; case 'back': S.blk.note = true; focusBlk = true; break;
         case 'next': blkSkip(s); break; case 'chat': chatAbout(arg); break; case 'brief': showBrief(arg); break;
@@ -1229,8 +1250,8 @@
         else if (low === 'n') blkSkip(s); else if (low === 'd' && it) { e.preventDefault(); chatAbout(id); render(); return true; }
         else if (open && dr && k === '1') { blkReady(id, s); menu = !!S.menu; } else if (open && dr && k === '2') { S.blk.note = true; focusBlk = true; }
         else if (open && dr && (low === 'r' || low === 'p')) { pickPerson(low === 'r' ? 'who' : 'prio', id); menu = true; }
-        else if (open && !dr && /^[1-9]$/.test(k) && it.decision.options[+k - 1]) blkAnswer(id, it.decision.options[+k - 1], s);
-        else if (open && !dr && k === 'Enter') focusBlk = true; else used = false;
+        else if (open && !dr && /^[1-9]$/.test(k) && it.decision.options[+k - 1]) blkOption(id, +k - 1, s);
+        else if (open && !dr && k === 'Enter') { if (it.decision.kind === 'credential') blkOption(id, 0, s); focusBlk = true; } else used = false;
       }
       if (used) { e.preventDefault(); if (!menu) render(); } return used;
     }
@@ -1240,7 +1261,7 @@
         sec('Shepherd', [['↑ ↓', 'Move'], r && r.label ? ['← →', 'Close or open the group'] : null, task ? ['↵', 'Open in the inspector'] : r ? ['↵', r.label ? 'Close or open the group' : 'Show or hide the details'] : null, g === 'queue' && task ? ['F', 'Do this one next'] : null, task && g !== 'done' && g !== 'you' ? ['L', g === 'hold' ? 'Give it back to the shepherd' : 'Leave it to me'] : null, ['P', S.shep.run === 'on' ? 'Pause' : S.shep.run === 'paused' ? 'Resume' : 'Start']]);
       } else {
         var it = byId(blkCur(s)), o = it && openDec(it), dr = it && isDraft(it);
-        sec('Resolve blockers', [it ? ['↑ ↓', 'Previous or next task'] : null, o && !dr ? ['1–' + it.decision.options.length, 'Answer: ' + it.decision.options.join(' / ')] : null, o && !dr ? ['↵', 'Answer in your own words'] : null, o && dr ? ['1', 'Mark ready and ask for review'] : null, o && dr ? ['2', 'Send it back with a note'] : null, o && dr ? ['R / P', 'Choose the reviewer or priority'] : null, dr ? ['← →', 'Previous or next part of the diagram'] : null, it ? ['Space', 'Scroll the brief (⇧ for up)'] : null, it ? ['N', 'Skip for now'] : null, it ? ['D', 'Discuss with an agent'] : null]);
+        sec('Resolve blockers', [it ? ['↑ ↓', 'Previous or next task'] : null, o && !dr ? ['1–' + it.decision.options.length, 'Answer: ' + it.decision.options.join(' / ')] : null, o && !dr ? ['↵', it.decision.kind === 'credential' ? 'Enter the value' : 'Answer in your own words'] : null, o && dr ? ['1', 'Mark ready and ask for review'] : null, o && dr ? ['2', 'Send it back with a note'] : null, o && dr ? ['R / P', 'Choose the reviewer or priority'] : null, dr ? ['← →', 'Previous or next part of the diagram'] : null, it ? ['Space', 'Scroll the brief (⇧ for up)'] : null, it ? ['N', 'Skip for now'] : null, it ? ['D', 'Discuss with an agent'] : null]);
       }
     }
     /* the mock agents: one small step every few seconds */
@@ -1609,7 +1630,7 @@
         head('Plan steps (' + done + ' of ' + w.st.length + ' done)', 1) + w.st.map(function (r, i) { return rowOf({ id: r.id, text: (i + 1) + '. ' + r.text }, Badge({ label: r.st, tone: r.bad ? 'danger' : '' }), acts([['Status', 'S', 'Offers the statuses, chosen with 1–9']].concat(edit))); }).join('') +
         head('Review findings (' + w.fi.filter(function (r) { return r.st === 'Open'; }).length + ' open of ' + w.fi.length + ')') + w.fi.map(function (r) {
           return rowOf(r, Badge({ label: r.st, tone: r.st === 'Open' ? 'accent' : '' }) + r.sc.map(function (c) { return Badge({ label: c }); }).join(''),
-            acts([['Status', 'S', r.st === 'Left' ? 'Reopen it: it then has to be fixed' : 'Out of scope, or declined']].concat([['Importance', 'I'], ['Impact', 'M'], ['Complexity', 'C']].map(function (a) { return [a[0], a[1], 'Next ' + a[0].toLowerCase()]; }))));
+            acts([['Status', 'S', r.st === 'Left' ? 'Reopen it: it then has to be fixed' : 'Out of scope, or declined']].concat([['Importance', 'I'], ['Impact', 'X'], ['Complexity', 'C']].map(function (a) { return [a[0], a[1], 'Next ' + a[0].toLowerCase()]; }))));
         }).join('') +
         '<div class="z-sm z-sec">What the latest review covered</div>' + w.cov.map(function (c) { return '<div class="z-sm" style="display:flex;gap:8px;padding:0 8px"><span class="z-sec" style="width:150px">' + c[0] + '</span><span' + (c[2] ? ' style="color:var(--danger)"' : ' class="z-ter"') + '>' + c[1] + '</span></div>'; }).join('');
     }
@@ -1705,6 +1726,19 @@
         '<div class="zi-desc">' + esc(g.text) + '</div><div class="zi-sec z-label">Problem in tod</div><div class="z-sm">' + GAP_ST[g.st][1] + '</div>' +
         g.tasks.map(function (t) { return '<div class="z-sm z-sec">Stopped ' + esc(byId(t).title) + '</div>'; }).join('') + '</div></div>';
     }
+    /* what is set on one task: closed until asked for, then open in every inspector */
+    function setupSection(it) {
+      if (it.type !== 'Task') return '';
+      var head = '<div class="zi-sec z-label"><span class="z-link" role="button" data-act="setup">' + (S.setupOpen ? '▾' : '▸') + ' Setup</span></div>';
+      if (!S.setupOpen) return head;
+      var pick = function (v) { return Button({ label: v, variant: 'ghost', size: 'sm', act: 'toast', arg: 'Opens its choices beneath it' }); };
+      var cap = function (name, on, more) { return '<dt>' + name + '</dt><dd>' + Badge({ label: on ? 'On' : 'Off', tone: on ? 'accent' : '' }) + (more || '') + '</dd>'; };
+      return head + '<dl class="zi-fields"><dt>State</dt><dd>' + pick(it.phase || 'Proposed') + '</dd>' +
+        cap('Agent', false, '<span class="z-ter z-sm">Claude · opus · high, from an ancestor</span>') +
+        cap('Files', true, pick('Worktrees') + '<span class="z-mono z-sm">task/' + esc(it.id.toLowerCase()) + '</span>') +
+        cap('Environment', true, '<span class="z-link z-sm" data-act="toast" data-arg="A secret’s value is typed masked and never shown again">Add variable or secret</span>') +
+        cap('Lifecycle config', true, '<span class="z-link z-sm" data-act="toast" data-arg="Opens this task’s phases in Settings">Skills, agents and checks by phase</span>') + '</dl>';
+    }
     function renderInspector(s) {
       var F = S.surface === 'view' && S.focus === s.id, it = byId(shownIn(s)), fs = s.panel.follow && s.panel.follow.slot;
       var gap = S.shep.gaps.filter(function (g) { return 'fix:' + g.id === shownIn(s); })[0];
@@ -1714,8 +1748,8 @@
       else {
         var ob = effectiveObligations(it);
         body = '<div class="zi-meta"><span class="z-mono z-ter">' + esc(it.id) + '</span>' + (it.phase ? Badge({ label: it.phase }) : '') + '</div>' +
-          '<div class="zi-desc">' + esc(it.desc) + '</div>' +
-          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + opsSection(it) + implSection(it) + productSection(it) +
+          '<div class="zi-desc">' + esc(it.desc) + (it.type === 'Task' ? ' <span class="z-link z-sm" data-act="toast" data-arg="Edits the description in a dialog; ⌘Enter saves">Edit</span>' : '') + '</div>' +
+          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + opsSection(it) + implSection(it) + productSection(it) + setupSection(it) +
           '<dl class="zi-fields">' +
           '<dt>Tags</dt><dd>' + (it.tags || []).map(function (t) { return Badge({ label: t, tone: t === 'Keyboard-first' ? 'accent' : '' }); }).join('') + '<span class="z-link z-sm" data-act="toast" data-arg="Edit tags shows manual and automatic tags">Edit</span></dd>' +
           (it.cost != null ? '<dt>Agent cost</dt><dd>$' + it.cost.toFixed(2) + '</dd>' : '') +
@@ -1724,6 +1758,7 @@
           (ob.length ? '<div class="zi-sec z-label">Effective obligations</div>' + ob.map(function (o) { var x = byId(o.id); return '<div class="zi-ob">' + icon(x && x.type === 'Constraint' ? 'con' : 'req', 'z-ter') + '<span><span class="z-link" data-act="inspect" data-arg="' + o.id + '">' + esc(x ? x.title : o.id) + '</span> <span class="z-mono z-ter">' + esc(o.id) + '</span></span><span class="src">' + Badge({ label: o.src, tone: /^Tag/.test(o.src) ? 'accent' : '' }) + '</span></div>'; }).join('') : '') +
           (recOf(it.id) ? '' : '<div class="zi-sec z-label" style="display:flex;gap:8px">Activity<span class="z-link" data-act="toast" data-arg="Opens the Activity collection narrowed to this item (Text contains its id) in the next slot">Show all</span></div><div class="z-sm z-sec" style="display:flex;flex-direction:column;gap:4px;padding:0 8px">' +
           (it.type === 'Task' ? '<span>Review agent recorded 2 findings · 25m</span><span>You moved it to Review · 2h</span><span>Implement agent finished 6 steps · 3h</span>' : '<span>Revision 2 saved · yesterday</span><span>Linked to ' + esc((it.rel['Exercised by'] || ['a task'])[0]) + ' · 3d</span>') + '</div>') +
+          (it.type === 'Task' ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">' + OUTLINE_EDITS.map(function (e) { return Button({ label: e[0], variant: 'ghost', size: 'sm', act: 'toast', arg: e[1] }); }).join('') + '</div>' : '') +
           '<div style="display:flex;gap:6px;margin-top:8px">' + Button({ label: 'Chat with an agent about this', icon: 'spark', size: 'sm', act: 'chatabout', arg: it.id }) + Button({ label: 'Improve this', variant: 'ghost', size: 'sm', act: 'toast', arg: 'Lesson editor opens with this item as its source' }) + '</div>';
       }
       return slotOpen(s) + '<div class="zw-slot-head">' + (it ? slotKind('inspector') + RowIcons(it, chatState(it.id), true) + '<button type="button" class="t zw-navto" data-act="navto" data-arg="' + s.id + '" title="Navigate to ' + esc(titleOf(it)) + '">' + esc(titleOf(it)) + icon('chevD', 'z-ter') + '</button>' : slotTitle('inspector', fs ? 'Nothing selected in ' + panelName(fs) : 'Nothing selected')) + '<span class="sp"></span>' +
@@ -2026,6 +2061,7 @@
         return (v ? '<span class="zs-ok">' + icon('check') + 'Stored</span>' + Button({ label: 'Replace', size: 'sm', act: 'secedit', arg: p, disabled: dis }) + Button({ label: 'Remove', variant: 'ghost', size: 'sm', act: 'secdel', arg: p, disabled: dis })
           : '<span class="z-ter z-sm">Not set</span>' + (d.get ? Button({ label: d.get, variant: 'ghost', size: 'sm', act: 'toast', arg: 'Opens a terminal running claude setup-token', disabled: dis }) : '') + Button({ label: 'Add', size: 'sm', act: 'secedit', arg: p, disabled: dis }));
       }
+      if (d.t === 'vm') return !d.ask ? '' : S.secDel === p ? '<span class="z-sm">' + esc(d.ask) + '</span>' + Button({ label: d.go, variant: 'danger', size: 'sm', act: 'vmgone', arg: p }) + Button({ label: 'Cancel', size: 'sm', act: 'seccancel' }) : Button({ label: 'Delete…', size: 'sm', act: 'secdel', arg: p });
       if (d.t === 'action') { var r = RUN[p], busy = r === 'busy'; return '<span class="zs-st" role="status">' + (busy ? StatusIcon({ status: 'Working', tip: false }) + esc(d.busy) : esc(d.now ? (function () { var n = shortcutRows().filter(isChanged).length; return n ? n + ' changed' : 'All at their defaults'; })() : r || (sPath(p).length > 2 && v) || d.st || '')) + '</span>' + Button({ label: d.b, size: 'sm', act: 'sdo', arg: p, disabled: dis || busy || (d.now && !shortcutRows().some(isChanged)) }); }
       if (d.t === 'keys') {
         if (S.rec === p && S.clash) return '<span class="z-sm" role="status">' + keyHtml(S.clash.combo) + ' is used by “' + esc(S.clash.l) + '”</span>' + Button({ label: 'Use it here', size: 'sm', act: 'ktake', arg: p, title: S.clash.l + ' is left with no shortcut' }) + Button({ label: 'Keep', variant: 'ghost', size: 'sm', act: 'kcancel' });
@@ -2229,6 +2265,7 @@
         case 'secedit': S.secEdit = p; S.secDel = null; break;
         case 'secdel': S.secDel = p; S.secEdit = null; break;
         case 'seccancel': S.secEdit = S.secDel = null; break;
+        case 'vmgone': S.secDel = null; sPut(p, false); note('Deleted ' + sDef(p).l); break;
         case 'secgone': S.secDel = null; sPut(p, false); note('Removed the ' + (pa.length > 2 ? SET[pa[0]][+pa[1]][DEFS[pa[0]].name] + ' ' : '') + sDef(p).l + ' secret'); break;
         case 'sadd': v = {}; DEFS[p].f.forEach(function (f) { if (f.d !== undefined) v[f.k] = f.d; }); SET[p] = SET[p].concat([v]); S.setOpen = p + '#' + (SET[p].length - 1); S.setSel = S.setOpen + '#' + DEFS[p].name; S.setFocus = true; break;
         case 'sdel': S.setOpen = null; DEFS[pa[0]].f.forEach(function (f) { var it = SET[pa[0]][+pa[1]]; if (f.t === 'secret' && it[f.k]) (S.keptSecrets = S.keptSecrets || {})[pa[0] + '/' + it[DEFS[pa[0]].name]] = true; }); SET[pa[0]] = SET[pa[0]].filter(function (_, n) { return n !== +pa[1]; }); S.setSel = pa[0] + '#' + (SET[pa[0]].length ? Math.max(0, +pa[1] - 1) : '+'); break;
@@ -2284,10 +2321,16 @@
     /* secrets are recorded but never undone, so they stay out of what undo compares and restores */
     function setWithout(o) { var c = clone(o); Object.keys(DEFS).forEach(function (k) { var r = DEFS[k]; if (r.t === 'secret') delete c[k]; else if (r.t === 'list') { var sk = r.f.filter(function (f) { return f.t === 'secret'; }).map(function (f) { return f.k; }); if (sk.length) c[k].forEach(function (it) { sk.forEach(function (x) { delete it[x]; }); }); } }); return c; }
     function putSet(o) { Object.keys(o).forEach(function (k) { var r = DEFS[k], old = SET[k], v = clone(o[k]); if (r && r.t === 'list') r.f.forEach(function (f) { if (f.t === 'secret') v.forEach(function (it) { var was = (S.keptSecrets || {})[k + '/' + it[r.name]]; var m = (old || []).filter(function (x) { return x[r.name] === it[r.name]; })[0]; it[f.k] = m ? m[f.k] : !!was; }); }); SET[k] = v; }); S.setOpen = S.secEdit = S.secDel = null; applyTheme(); }
+    /* one dialog in the window holds each of these forms (REQ-COLLECTION-05) */
+    var OUTLINE_EDITS = [['New item in it', 'Asks for a title or a Linear ticket, and Task or Plain item'], ['Rename', 'Edits the title'], ['Move to…', 'Searches the outline for the new parent'], ['Delete', 'Lists the items below and the worktrees and sandboxes it removes; Delete is offered once nothing is in the way']];
     function paletteEntries() {
       var cur = byId(S.inspect);
       var ctx = cur ? (cur.type === 'Task' ? [{ kind: 'cmd', name: cur.status === 'Working' ? 'Pause runner' : 'Resume runner', target: titleOf(cur), run: function () { note((cur.status === 'Working' ? 'Paused runner' : 'Resumed runner') + ' · ' + titleOf(cur)); toast((cur.status === 'Working' ? 'Paused' : 'Resumed') + ' · ' + titleOf(cur)); } }] : []).concat([
         { kind: 'cmd', name: 'Chat with an agent about this', target: titleOf(cur), run: function () { chatAbout(cur.id); } },
+        { kind: 'cmd', name: 'New item in this one…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[0][1]); } },
+        { kind: 'cmd', name: 'Rename this item…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[1][1]); } },
+        { kind: 'cmd', name: 'Move this item to…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[2][1]); } },
+        { kind: 'cmd', name: 'Delete this item…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[3][1]); } },
         { kind: 'cmd', name: 'Add tag…', target: markedCount() ? markedCount() + ' marked items' : titleOf(cur), run: function () { toast('Tag picker with a preview of effects'); } },
         { kind: 'cmd', name: 'Pin tasks', target: markedCount() ? markedCount() + ' marked items' : titleOf(cur), run: function () { toast('Pinned'); } }
       ]) : [];
@@ -2412,13 +2455,13 @@
         var row = visibleRows().filter(function (r) { return r.id === S.cursor; })[0], grp = row && row.kind === 'group', nest = S.chips.some(function (c) { return c.kind === 'nest'; });
         sec('Rows', [['↑ ↓', 'Move the cursor'], visibleRows().some(function (r) { return r.kind === 'group'; }) ? ['⌥↑ / ⌥↓', 'Previous or next group'] : null, grp ? null : ['Space', S.marks[S.cursor] ? 'Unmark the row' : 'Mark the row'], ['⇧↑ / ⇧↓', 'Mark a range'],
           grp ? ['← →', 'Collapse or expand the group'] : nest ? ['← →', 'Collapse or expand the branch'] : (row && row.group ? ['←', 'Go to the group'] : null),
-          grp ? ['↵', 'Collapse or expand'] : ['↵', 'Open in the inspector'], ['⇧↵', 'Actions' + (markedCount() ? ' for ' + markedCount() + ' marked' : ' for this row')], markedCount() ? ['Esc', 'Clear marks'] : null,
+          grp ? ['↵', 'Collapse or expand'] : ['↵', 'Open in the inspector'], ['⇧↵', 'Actions' + (markedCount() ? ' for ' + markedCount() + ' marked' : ' for this row')], grp ? null : ['N / ⇧N', 'New item after it, or in it'], grp ? null : ['F2', 'Rename'], grp ? null : ['M', 'Move to…'], grp ? null : ['⌥← / ⌥→', 'Move out, or into the item above'], grp ? null : ['⌘⌫', 'Delete, showing what it removes'], markedCount() ? ['Esc', 'Clear marks'] : null,
           S.stripOpen && visibleRows()[0] && visibleRows()[0].id === S.cursor ? ['↑', 'Up to the chips'] : null, S.stripOpen ? null : ['/', 'Edit the collection (chips)']]);
         sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Collection · rows', groups: g };
       }
       it = byId(K === 'inspector' ? shownIn(slotOf(fs)) : S.chatTarget); dec = it && it.decision && !it.decision.answer ? it.decision : null;
       if (dec && dec.kind === 'draft') sec(KIND[K][1], [['1', 'Look it over in Resolve blockers']]);
-      else if (K === 'inspector') sec('Inspector', [dec ? ['1–' + dec.options.length, 'Answer: ' + dec.options.join(' / ')] : null]);
+      else if (K === 'inspector') sec('Inspector', [dec ? ['1–' + dec.options.length, 'Answer: ' + dec.options.join(' / ')] : null, ['D', 'Edit the description'], ['F2', 'Rename'], ['M', 'Move to…'], ['⌘⌫', 'Delete, showing what it removes']]);
       else sec('Conversation', [dec ? ['1–' + dec.options.length, 'Answer: ' + dec.options.join(' / ')] : null, ['click the box', 'Write a message']]);
       sec('Slots', slotKeys); sec('Anywhere', anywhere);
       return { title: K === 'inspector' ? 'Inspector' : 'Conversation', groups: g };
@@ -2508,6 +2551,7 @@
     function chatAbout(id) { goKind('conversation'); S.chatTarget = id; var cp = slotOf(S.focus).panel; if (cp.follow && cp.follow.item && cp.follow.item !== id) { cp.follow = { item: id }; hint = 'Pinned Conversation to ' + titleOf(byId(id)); } setTimeout(function () { var t = slotEl(S.focus) && slotEl(S.focus).querySelector('#zw-chat-in'); if (t) t.focus(); }, 0); }
     function answer(id, k) {
       var it = byId(id); if (!it || !it.decision || it.decision.answer) return;
+      if (it.decision.kind === 'credential' && k !== 1) { showBrief(id); blkOption(id, k, slotOf(S.focus)); return; }
       it.decision.answer = it.decision.options[k]; it.decision.when = 'now';
       if (it.status === 'Needs decision' || it.status === 'Approval' || it.status === 'Failed') it.status = 'Working';
       toast('Answered · ' + it.decision.answer + ' · shown in the inspector and the conversation');
@@ -2571,7 +2615,7 @@
         case 'palette': openPalette(); return;
         case 'krec': case 'ktake': case 'kcancel': settingsAct(a, arg); break;
         case 'setsel': pickStop(arg); break;
-        case 'stog': case 'sseg': case 'smulti': case 'sopen': case 'spick': case 'sreset': case 'sdo': case 'secedit': case 'secdel': case 'seccancel': case 'secgone': case 'sadd': case 'sdel': case 'smove': case 'sunuse': case 'suse': settingsAct(a, arg); break;
+        case 'stog': case 'sseg': case 'smulti': case 'sopen': case 'spick': case 'sreset': case 'sdo': case 'secedit': case 'secdel': case 'seccancel': case 'secgone': case 'vmgone': case 'sadd': case 'sdel': case 'smove': case 'sunuse': case 'suse': settingsAct(a, arg); break;
         case 'workcur': S.workCur = arg; break;
         case 'impl': case 'impltake': case 'implcur': var isl = t.closest('[data-slot]'); implAct(a, arg, isl && isl.getAttribute('data-slot')); break;
         case 'cflchoose': cflChoose(+arg); return;
@@ -2595,6 +2639,7 @@
         case 'suggest': S.chipEdit.text = arg; chipApply(arg); break;
         case 'answer': var parts = arg.split('|'); answer(parts[0], +parts[1]); break;
         case 'discuss': chatAbout(arg); break;
+        case 'setup': S.setupOpen = !S.setupOpen; break;
         case 'chatabout': chatAbout(arg); break;
         case 'sessions': S.sessionsOpen = !S.sessionsOpen; break;
         case 'newchat': S.chats[S.chatTarget] = []; toast('New chat · appears in Sessions after its first message'); break;
@@ -2751,7 +2796,7 @@
         else if (k === 'Escape') { el.focus(); }
         return;
       }
-      if (id === 'zw-blk-in') { if (k === 'Enter') { e.preventDefault(); opsAct('text', e.target.getAttribute('data-item')); el.focus(); render(); } else if (k === 'Escape') { e.preventDefault(); S.blk.note = false; el.focus(); render(); } return; }
+      if (id === 'zw-blk-in') { if (k === 'Enter') { e.preventDefault(); opsAct('text', e.target.getAttribute('data-item')); el.focus(); render(); } else if (k === 'Escape') { e.preventDefault(); S.blk.note = false; if (S.blk.secret) { delete S.blk.text[S.blk.secret]; S.blk.secret = null; } el.focus(); render(); } return; }
       if (id === 'zw-chip-in') {
         var sug = suggestions();
         if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); S.sugI = Math.max(0, Math.min(sug.length - 1, S.sugI + (k === 'ArrowDown' ? 1 : -1))); render(); }

@@ -10,6 +10,7 @@ Working requirements for the redesign. The workspace should let a user define th
 | [Panel types](panel-types.md) | The panel types a slot can hold, and what lives inside Settings |
 | [Command palette](command-palette.md) | Finding items and running commands from one place |
 | [Conversation panel](conversation.md) | Chatting with an agent and answering its decisions |
+| [Task setup](task-setup.md) | Changing a task's capabilities, files, branch, phases and state, and the dialog for a change that removes its files |
 | [Lifecycle workflows](lifecycles.md) | Workflow authoring, typed gate conditions, execution, and self-improvement |
 | [Collection panel](collection-panel.md) | Collection config, inline chips, autosave, configurable row display, and collection pane interactions |
 | [Supervising many tasks](supervision.md) | The Shepherd and Resolve blockers panels, and when a draft is ready for the user |
@@ -34,11 +35,11 @@ Working requirements for the redesign. The workspace should let a user define th
 
 The [current architecture](../architecture.md) and [unified view](../ui/unified-view.md) describe the existing application. This folder describes the intended redesign.
 
-The [native ZGX frontend](../../frontends/tod-zgx/README.md#collection-panels) opens selected requirements from this directory as items. The Markdown files supply the initial requirement text.
+The [native ZGX frontend](../../crates/tod-ui/README.md#collection-panels) opens selected requirements from this directory as items. The Markdown files supply the initial requirement text.
 
 ## Keep the mockup and the app in step
 
-The [design mockup](mockup/README.md) (open `mockup/index.html` in a browser) and the [ZGX app](../../frontends/tod-zgx/README.md) show one design. These documents decide when the two differ.
+The [design mockup](mockup/README.md) (open `mockup/index.html` in a browser) and the [ZGX app](../../crates/tod-ui/README.md) show one design. These documents decide when the two differ.
 
 - Design changes normally start in the mockup. A change that starts in the app is brought back to the mockup in the same piece of work.
 - Either way, update the document that owns the behavior, and use the same names, wording, keys, and defaults in both.

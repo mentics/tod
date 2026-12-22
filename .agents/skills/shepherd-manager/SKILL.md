@@ -67,8 +67,12 @@ and reports.
    was deployed, or whose verdict came from an older shepherd version. A
    leftover ledger from an earlier run means most nodes need nothing: that is
    intended.
-5. If `ui_shepherd` is on, make sure the app runs, with its own default window size, with the
-   socket on `ui_socket_port` (see "Deploy", step 3, for the launch line).
+5. If `ui_shepherd` is on, check that the app serves its inspection socket for
+   this root: `python3 -I .agents/skills/shepherd-common/scripts/inspect_tod.py <root> mode`
+   prints `idle`, `driven` or `user`. Exit 3 means none does. If no `tod` has
+   this root open, launch it ("Deploy", step 3). If the user's own `tod` has it
+   open without the socket, leave it alone, start no UI shepherd, and give the
+   user the launch line once so they can restart it when it suits them.
 6. Say which nodes are in scope and how many are due.
 
 A node in scope that was never started, or sits in `proposed`, is the
@@ -95,7 +99,7 @@ After every sync:
    the brief so the worker can register the exact transcript. The brief
    also gives the root, claimed nodes,
    `nodes_per_shepherd`, `linger_minutes`, `max_visits_per_shepherd`, and for
-   the UI shepherd the socket port and window size.
+   the UI shepherd that the app is up with its socket (step 5 of "Start").
 4. The UI shepherd gets nodes where the GUI gets real use first: a pending
    request, a stop, a runner action to take.
 
@@ -152,9 +156,8 @@ shepherd that reported it.
 - A `cli-parity` gap's fix is a new verb in the shepherd tier of `tod-cli`
   (hidden from agents, refused in agent sessions) plus its line in
   `shepherd-common/operator-cli.md`. A `ui-target` gap's fix is at the
-  lowest shared point when it can be (the default roles, labels and
-  synthetic nodes in the patched gpui under `vendor/gpui-pre`, `TOD PATCH`
-  markers), and otherwise gives that element a stable `.id()` and a label.
+  lowest shared point when it can be (a shared component in `crates/tod-ui`),
+  and otherwise gives that element a stable id and a label.
 - You don't verify fixes yourself and never report a fixer's test results as
   checked. When a fixer reports, confirm its commit is on `origin/main`
   (`L gap set <id> --status fixing --commit <sha> --note "verifying"`) and start its verifier at once: a
@@ -200,11 +203,13 @@ you must deploy one without a pass, say so in your report.
       the shared orchestrator and the watchdog when stale and refreshes tod's
       golden for each repository. The orchestrator is shared by every root
       and user: say when you redeployed it.
-   3. **Restart tod.** Send `quit` on the control socket, then launch
-      `SKIP_BUILD=1 scripts/run.sh --data-root <root> --no-focus --agent-socket-port <port>`
-      (from the config's `ui_socket_port`) in the background. Never pass
-      `--width` or `--height`: a size on the command line makes the window
-      unresizable, and the user needs to resize it.
+   3. **Restart tod.** If you launched the running window, stop it with
+      `kill $(python3 -I .agents/skills/shepherd-common/scripts/inspect_tod.py <root> pid)`,
+      then launch it again in the background:
+      `ZGX_INSPECT_SOCKET=1 SKIP_BUILD=1 scripts/run.sh --data-root <root>`.
+      The window takes the focus once, as it opens. If the user launched it, ask
+      them to restart it with that same line. Then `inspect_tod.py <root> mode`
+      must answer before you resume the UI shepherd.
    4. **The daemon** (`tod-agentd`) survives the app. On launch the app asks
       a daemon from an older build to drain and restart with the new copy.
       It leaves a daemon from a newer build alone and says so: another

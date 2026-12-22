@@ -51,35 +51,42 @@ leave a copy of a sandbox binary in `target/debug/sandbox`.
 
 ## Launch (and relaunch after every rebuild)
 
-Stop only instances you started (control socket `quit`, then kill by data root
-or port), including this root's `tod-agentd` (it outlives the app and runs the
-database broker; an old build's daemon answers wrongly):
+Stop only instances you started, including this root's `tod-agentd` (it
+outlives the app and runs the database broker; an old build's daemon answers
+wrongly). Below, `T` is
+`python3 -I .agents/skills/shepherd-common/scripts/inspect_tod.py ~/.local/share/tod-live-verify`:
 
 ```sh
-python3 -c "import socket;s=socket.create_connection(('127.0.0.1',47611));s.sendall(b'quit\n')"
+kill $(T pid)
 pkill -f "tod-agentd.*tod-live-verify"
-./target/debug/tod --data-root ~/.local/share/tod-live-verify --no-focus \
-  --width 1800 --height 1000 --agent-socket-port 47611 &
+ZGX_INSPECT_SOCKET=1 ZGX_OFFSCREEN=1 ./target/debug/tod --data-root ~/.local/share/tod-live-verify &
+T mode                                             # answers once the window is up
 ```
+
+`ZGX_OFFSCREEN=1` (macOS) never shows the window, so it never takes the user's
+focus. The window has one size, 1160x750; there is no option for another.
 
 Launching the app reinstalls any idle node sandbox whose install is older than
 the build (`cloud_sync::refresh`), so a running node picks up fixes at relaunch.
-An unrelated toast (ACP adapter out of date) may cover the task panel; dismiss it.
 
 ## Drive it, and look at real images
 
-Control socket on 127.0.0.1:47611 (`key`, `text`, `click x y`, `sync`, `shot2
-<png>`, `scroll`, `quit`; README.md). Use `shot2`, never `shot`. Read the PNGs
-yourself (the Read tool): text dumps are not enough. Wait ~1.5 s between clicks
-(dialogs animate). Positions move; take a screenshot before clicking.
+"Driving the app" in [shepherd-ui](../shepherd-ui/SKILL.md) has the commands
+(`T tree`, `T click`, `T wait`, `T snapshot`, ...), how to name what you act on,
+and where things are. Act by target, never by coordinates, and use `T wait`
+rather than a pause. Take a picture of each state you check and read it yourself
+(the Read tool): text dumps are not enough.
 
-Useful in the task panel (Task pane, right side): the status line and "waiting
-on / working", the runner split button (Start / Resume / Pause as the default; its menu: Resume
-with a fresh budget, Run with a new session, Stop now, Check now, Migrate to…,
-Reset environment, Update workspace to latest main, Delete sandbox, Sync now), Watch, and the Log button (bottom right) for errors.
-`tod-cli --data-root <root> ...` reads and edits the root's data (a node id is a
-UUID: `node show <slug>`). Look in the sandbox with `tod-sandbox --data-root
-<root> exec <sandbox> -- sh -c '...'` (processes, files, logs).
+The app has no screen yet for what [switch-over.md](../../../doc/redesign/switch-over.md)
+lists under "What the old app did and the new one cannot yet", except the rows marked
+**Built**. Do those with
+`tod-cli --data-root <root> ...`, which also reads and edits the root's data (a
+node id is a UUID: `node show <slug>`): `TOD_OPERATOR=shepherd tod-cli
+--data-root <root> runner menu <node>` prints a node's runner menu, and
+`runner <verb> <node>` does each entry
+([operator-cli](../shepherd-common/operator-cli.md)). Look in the sandbox with
+`tod-sandbox --data-root <root> exec <sandbox> -- sh -c '...'` (processes, files,
+logs), and in `<root>/log/tod.log` for the app's errors.
 
 GitHub: test pull requests and branches go only in the private repo
 `joel-cofactr/build-test` (see doc/live-verification.md); never create, push,
@@ -116,8 +123,8 @@ Run tests with explicit timeouts and scoped (`cargo nextest run -p <crate> ...`)
   scheduled look (5 minutes by default, `pr_readiness.review_schedule`). The
   orchestrator's gate (`tod-orchestrator::github_gate`) answers each due wake
   itself with `tod_core::autopilot::check_github`; only feedback or a cleared
-  wait pokes the sandbox. No app needs to be running. "Check now" does the same
-  from the app and wakes the node.
+  wait pokes the sandbox. No app needs to be running. `runner check-now` does the
+  same and wakes the node.
 - Feedback the pr agent acts on: changes requested, open threads, failing
   checks, behind/conflict, a bot score under its minimum, and a person's
   COMMENTED review or top-level PR comment newer than the head commit and the
@@ -143,11 +150,6 @@ new gotcha to this file and `doc/live-verification.md` and merge them.
   Reset environment (runner menu) after a deploy, and check `user_version` of the
   supervisor's `tod.db` in the sandbox to be sure it is the new build.
 - No `timeout` on macOS; do not wrap cargo in it, and `sed -i ''`.
-- Typing into a request's free-text field: click it, send `key enter` (edit
-  mode), then `text ...`, then `key ctrl-enter` to submit. Without the Enter
-  the text goes nowhere.
-- The task panel's upper part scrolls: with a long failure text the runner
-  buttons sit below its fold (`scroll 1400 400 0 300` brings them up).
 - Sandboxes left asleep over an hour are deleted by Cofactr's `Blaxel Prune`
   workflow unless labelled `keep-when-idle=true` (goldens and the
   orchestrator are; node sandboxes are not, and are made again on the next start).
@@ -163,8 +165,7 @@ new gotcha to this file and `doc/live-verification.md` and merge them.
 - Requests pass (2026-11-20): see "Gotchas from the requests pass" in
   doc/live-verification.md. In short: a Build test golden needs a baked image
   (with jq) and restoring `default_image` at once; never point a node at Golden
-  workspace without emptying its `pr` skills (it opens a PR on Cofactr/workspace);
-  the Lessons dialog's `D` needs the cursor off the section header.
+  workspace without emptying its `pr` skills (it opens a PR on Cofactr/workspace).
 
 ## Gotchas from the third pass (build-test golden)
 
@@ -193,12 +194,8 @@ new gotcha to this file and `doc/live-verification.md` and merge them.
 ## Gotchas from the second requests pass (local scratch repo)
 
 - A local Files location without Treehouse needs `worktree_backend: git_only` in the root's `tod.yml` (`treehouse_required` fails the launch).
-- Control socket: `tree` lists elements and `act` drives them by selector; drag, press, moveto and release are unsupported on macOS. To get the text-highlight menu, `click` the text, `key cmd-a`, then `rclick`.
-- Settings menus: click the menu button, wait, then click the item by coordinates; a click made too soon closes the menu. The triage toggle is Settings, Lifecycle, `#lifecycle-triage-toggle`.
-- The autopilot advances a local node to `pr`, and the PR agent tries a GitHub `pr open` against the local owner (a 404 lookup; nothing is created). Check the selected node in a screenshot before clicking Resume, and pause nodes in review.
-- The Locations dialog closes by clicking outside it, not Escape or its X.
+- The autopilot advances a local node to `pr`, and the PR agent tries a GitHub `pr open` against the local owner (a 404 lookup; nothing is created). Pause nodes in review.
 - `tod-cli obligations add` defaults to agent authority, which the proposed agent may delete. `tod-cli lifecycle set <node> planning` starts a node at planning with contradictory obligations to exercise disputes.
-- Checks YAML is imported through the Settings panel.
 - `grep -r` over a worktree matches `.pyc` files; exclude them.
 - Foreground `sleep` over 90s is backgrounded; poll in loops under about 180s.
 

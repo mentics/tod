@@ -39,7 +39,7 @@ pub(crate) fn item_inverse(
     let before = || before.cloned().context("no prior state was recorded");
     let wrong = || anyhow::anyhow!("the wrong kind of state was recorded");
     Ok(match mutation {
-        M::CreateNode { .. } | M::RestoreNodeSubtree { .. } => M::DeleteNode { node_id: id },
+        M::CreateNode { .. } | M::CreateItem { .. } | M::RestoreNodeSubtree { .. } => M::DeleteNode { node_id: id },
         M::CreateObligation { .. } | M::RestoreObligationRow { .. } => {
             M::DeleteObligation { obligation_id: id }
         }
@@ -190,6 +190,7 @@ pub(crate) fn item_inverse(
                     node_id: id,
                     parent_id,
                     index: ordinal,
+                    agent: Default::default(),
                 },
                 _ => return Err(wrong()),
             }

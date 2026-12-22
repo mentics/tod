@@ -4,7 +4,7 @@
   never write it. Pass that root as `--data-root` on every launch and every
   `tod-cli` call.
 - Read its database read-only (`sqlite3 'file:<root>/tod.db?mode=ro'`). Change
-  node state only through `tod-cli` (CLI shepherds) or the app's control
+  node state only through `tod-cli` (CLI shepherds) or the app's inspection
   socket (the UI shepherd). The one file you write in the root is the
   shepherd ledger, and only through `ledger.py`.
 - Only the nodes you hold (a shepherd) or that are in scope (the manager).
