@@ -12,7 +12,8 @@
 //! - the **smoothed** rate is an exponential moving average of the last
 //!   [`SMOOTH_PAIRS`] pairs (about half an hour).
 //!
-//! Each has its own threshold ([`Thresholds`]); crossing one raises an error
+//! Each has its own threshold ([`Thresholds`], set in [`CONFIG_FILE`] in the
+//! data root); crossing one raises an error
 //! in the app's log (a toast) and a desktop notification, and again each
 //! [`REALERT_AFTER`] while it stays over. A sandbox awake for thirty seconds
 //! barely moves a five-minute pair, so a brief wake does not alert.
@@ -34,31 +35,50 @@ pub const SMOOTH_PAIRS: usize = 6;
 pub const REALERT_AFTER: Duration = Duration::from_secs(3600);
 const MONTH_SECS: f64 = 30.0 * 86_400.0;
 
-/// Overrides: dollars per month, as text.
-pub const ENV_IMMEDIATE: &str = "TOD_BILLING_ALERT_IMMEDIATE_PER_MONTH";
-pub const ENV_SMOOTHED: &str = "TOD_BILLING_ALERT_SMOOTHED_PER_MONTH";
+/// The file in the data root that holds the alert limits. It is read at every
+/// sample, so an edit takes effect without a rebuild or a restart.
+pub const CONFIG_FILE: &str = "billing-alerts.yml";
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// The limits, in dollars per month ([`CONFIG_FILE`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Thresholds {
-    /// The latest five-minute pair, as dollars per month.
+    /// The latest five-minute pair.
+    #[serde(rename = "immediate_per_month")]
     pub immediate: f64,
-    /// The moving average, as dollars per month.
+    /// The moving average.
+    #[serde(rename = "smoothed_per_month")]
     pub smoothed: f64,
 }
 
 impl Default for Thresholds {
     fn default() -> Self {
-        Self { immediate: 30.0, smoothed: 20.0 }
+        Self { immediate: 80.0, smoothed: 40.0 }
     }
 }
 
 impl Thresholds {
-    /// The defaults with either overridden by its variable; a value that is not a number is an error.
-    pub fn from_env() -> Result<Self> {
-        let mut t = Self::default();
-        for (var, slot) in [(ENV_IMMEDIATE, &mut t.immediate), (ENV_SMOOTHED, &mut t.smoothed)] {
-            if let Ok(text) = std::env::var(var) {
-                *slot = text.trim().parse().with_context(|| format!("{var} is {text:?}, not a number of dollars"))?;
+    /// Reads [`CONFIG_FILE`], first writing it with the defaults when the data
+    /// root has none, so there is a file to edit. A file that cannot be read,
+    /// or holds an unknown key or a limit that is not above zero, is an error.
+    pub fn load(root: &Path) -> Result<Self> {
+        let path = root.join(CONFIG_FILE);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let text = format!(
+                    "# Blaxel spend alert limits, in dollars per month. Read at every sample (5 minutes).\n{}",
+                    serde_yaml::to_string(&Self::default())?
+                );
+                std::fs::write(&path, &text).with_context(|| format!("write {}", path.display()))?;
+                text
+            }
+            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+        };
+        let t: Self = serde_yaml::from_str(&text).with_context(|| format!("read {}", path.display()))?;
+        for (key, value) in [("immediate_per_month", t.immediate), ("smoothed_per_month", t.smoothed)] {
+            if !(value.is_finite() && value > 0.0) {
+                bail!("{}: {key} is {value}, not a number of dollars above zero", path.display());
             }
         }
         Ok(t)
@@ -292,6 +312,20 @@ mod tests {
         assert!(total >= 0.0);
     }
 
+    #[test]
+    fn limits_come_from_the_file_which_is_written_when_missing() {
+        let dir = tod_test_util::scratch_dir("billing-config");
+        let root: &Path = dir.as_ref();
+        assert_eq!(Thresholds::load(root).unwrap(), Thresholds::default());
+        assert!(root.join(CONFIG_FILE).exists());
+        std::fs::write(root.join(CONFIG_FILE), "immediate_per_month: 5\n").unwrap();
+        assert_eq!(Thresholds::load(root).unwrap(), Thresholds { immediate: 5.0, smoothed: 40.0 });
+        for bad in ["immediate: 5\n", "smoothed_per_month: 0\n"] {
+            std::fs::write(root.join(CONFIG_FILE), bad).unwrap();
+            assert!(Thresholds::load(root).is_err(), "{bad}");
+        }
+    }
+
     fn s(min: i64, total: f64) -> Sample {
         Sample { at_ms: min * MIN, total }
     }
@@ -332,7 +366,7 @@ mod tests {
 
     #[test]
     fn each_threshold_alerts_on_its_own() {
-        let t = Thresholds::default();
+        let t = Thresholds { immediate: 30.0, smoothed: 20.0 };
         assert!(judge(Rates { immediate: 10.0, smoothed: 10.0 }, t).is_empty());
         assert_eq!(judge(Rates { immediate: 31.0, smoothed: 10.0 }, t).len(), 1);
         assert_eq!(judge(Rates { immediate: 10.0, smoothed: 21.0 }, t).len(), 1);

@@ -321,7 +321,7 @@ fn watch_billing(shared: Arc<Shared>, root: std::path::PathBuf) {
     let spawned = std::thread::Builder::new().name("tod-agentd-billing".into()).spawn(move || {
         let mut last_failure: Option<std::time::Instant> = None;
         while !shared.quit.load(Ordering::SeqCst) {
-            let result = bw::Thresholds::from_env().and_then(|t| bw::sample(&root, t));
+            let result = bw::Thresholds::load(&root).and_then(|t| bw::sample(&root, t));
             match result {
                 Ok(reading) => {
                     last_failure = None;
@@ -349,7 +349,7 @@ fn watch_billing(shared: Arc<Shared>, root: std::path::PathBuf) {
                 Err(err) => {
                     if last_failure.is_none_or(|t| t.elapsed() >= bw::REALERT_AFTER) {
                         last_failure = Some(std::time::Instant::now());
-                        let message = format!("The Blaxel spend watch could not read the billing: {err:#}");
+                        let message = format!("The Blaxel spend watch failed: {err:#}");
                         tod_core::logging::buffer::record(
                             tod_core::logging::buffer::Level3::Error,
                             tod_core::logging::buffer::LogSource::App,

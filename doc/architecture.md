@@ -323,9 +323,10 @@ delivers. Callers never ask "is there a sandbox?" themselves.
 
 A **billing watch** in the daemon (`tod_core::billing_watch`, every 5 minutes)
 reads Blaxel's cost through the Billing API with the credentials the app
-already holds, and notifies on this machine when the 5-minute rate passes
-$30/month or its smoothed rate (the last 6 samples) passes $20/month, in
-dollars-per-month equivalent. A read that fails is reported, not skipped.
+already holds, and notifies on this machine when the 5-minute rate or its
+smoothed rate (the last 6 samples) passes its limit, in dollars-per-month
+equivalent. The limits (default $80 and $40) are in `<data root>/billing-alerts.yml`,
+read at every sample. A read that fails is reported, not skipped.
 
 Every hold on an awake sandbox expires or is cleared by the hourly watchdog,
 so a crash never leaves one awake. `doc/files-locations.md`,
