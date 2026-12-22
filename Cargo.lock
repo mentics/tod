@@ -5460,6 +5460,7 @@ dependencies = [
  "tod-sandbox",
  "tod-store",
  "tokio",
+ "tracing",
  "uuid",
  "zgx",
  "zgx-desktop",

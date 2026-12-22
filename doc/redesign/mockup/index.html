@@ -289,14 +289,15 @@ button.zw-navto:hover { background: var(--selected); }
 /* a peek from a status-bar count rises from the bar, at its left */
 .zw-float.at-status { top: auto; right: auto; left: 16px; bottom: 30px; height: min(62%, 520px); width: min(620px, calc(100% - 32px)); }
 .zw-status .z-link.docked { font-weight: 600; }
-.zw-log-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 8px 6px; }
+.zw-log-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 8px 6px; }
 .zw-log-bar input { flex: 1; min-width: 120px; color: var(--text-primary); font: inherit; font-size: 12px; }
 .zw-log-opt { height: 20px; padding: 0 8px; font-size: 12px; }
 .zw-log-row { height: 24px; min-height: 24px; gap: 8px; }
 .zw-log-row .ttl { font-size: 12px; }
+.zw-log-row > :not(.ttl) { flex: none; }
 .zw-log-row .lv { width: 50px; color: var(--text-tertiary); }
-.zw-log-row .lv.error { color: var(--status-failed); }
-.zw-log-row .lv.warning { color: var(--status-input); }
+.zw-log-row .lv.error { color: var(--danger); }
+.zw-log-row .lv.warning { color: var(--warning); }
 .zw-log-row .src { width: 44px; }
 .zw-log-det { flex: none; padding: 6px 8px; border-top: 1px solid var(--border); }
 .zw-log-det pre { margin: 4px 0 0; max-height: 180px; overflow: auto; white-space: pre-wrap; user-select: text; font-size: 12px; }
@@ -2996,7 +2997,7 @@ button.zw-navto:hover { background: var(--selected); }
       bindActive();
       var need = S.items.filter(function (i) { return i.decision && !i.decision.answer; }).length;
       el.innerHTML = renderBar() + body +
-        '<div class="zw-status">' + statusCount('blockers', '', 'Resolve blockers', (need === 1 ? '1 task needs you' : need + ' tasks need you'), 'color:var(--status-input)') + statusCount('shepherd', '', 'the shepherd', (S.shep.run === 'on' ? heldIds().length + ' being shepherded' : S.shep.run === 'paused' ? 'Shepherd paused' : 'Shepherd off')) + statusCount('collection', 'Agents working', 'the agents working', S.items.filter(function (i) { return i.status === 'Working'; }).length + ' agents working') + '<span style="flex:1"></span><span>Mock data · ZGX look (Zeron)</span>' + statusCount('log', '', 'the log', logLabel(), S.log.seen ? 'color:var(--text-tertiary)' : 'color:var(--status-failed)') + '</div>' +
+        '<div class="zw-status">' + statusCount('blockers', '', 'Resolve blockers', (need === 1 ? '1 task needs you' : need + ' tasks need you'), 'color:var(--status-input)') + statusCount('shepherd', '', 'the shepherd', (S.shep.run === 'on' ? heldIds().length + ' being shepherded' : S.shep.run === 'paused' ? 'Shepherd paused' : 'Shepherd off')) + statusCount('collection', 'Agents working', 'the agents working', S.items.filter(function (i) { return i.status === 'Working'; }).length + ' agents working') + '<span style="flex:1"></span><span>Mock data · ZGX look (Zeron)</span>' + statusCount('log', '', 'the log', logLabel(), S.log.seen ? 'color:var(--text-tertiary)' : 'color:var(--danger)') + '</div>' +
         (S.palette ? renderPalette() : '') + (S.help ? renderHelp() : '') + (S.conflict ? renderConflict() : '') + renderMenu() +
         '<div class="zw-toasts">' + S.toasts.map(function (t) { return '<div class="zw-toast">' + esc(t.t) + '</div>'; }).join('') + '</div>';
       if (S.palette) { var pi = el.querySelector('#zw-pal'); pi.focus(); pi.setSelectionRange(pi.value.length, pi.value.length); }

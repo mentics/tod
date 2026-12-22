@@ -22,13 +22,14 @@ use std::{
 };
 use tod_core::logging::reader::{Entry, Filter, Level, Source, Unseen};
 use zgx::{
-    compose::{NodeHandle, Tasks, prelude::*},
+    compose::{NodeHandle, prelude::*},
     input::{EventPhase, InputEvent, Key},
     platform::PlatformService,
     reactive::{Effect, Runtime, Signal},
     text_layout::TextOverflow,
     theme::tok,
 };
+use zgx_desktop::TaskSpawner;
 
 const ROW: f32 = 24.;
 /// Rows a page key moves.
@@ -71,12 +72,12 @@ pub struct Logs {
     feed: Feed,
     news: Signal<News>,
     runtime: Runtime,
-    tasks: Tasks,
+    tasks: TaskSpawner,
     panels: Rc<RefCell<BTreeMap<SlotId, LogPanel>>>,
 }
 
 impl Logs {
-    pub fn new(runtime: Runtime, tasks: Tasks, feed: Feed) -> Self {
+    pub fn new(runtime: Runtime, tasks: TaskSpawner, feed: Feed) -> Self {
         let mut told = feed.news();
         let news = runtime.signal(told.borrow_and_update().clone());
         let heard = news.clone();
@@ -542,7 +543,7 @@ impl LogPanel {
             {
                 let id = self.id("empty");
                 let panel = self.clone();
-                move |is_empty, _| {
+                move |is_empty: bool, _| {
                     is_empty.then(|| {
                         let (level, source, query) = (panel.level.clone(), panel.source.clone(), panel.query.clone());
                         text_signal(move || {
@@ -618,7 +619,7 @@ impl LogPanel {
                     (format!("{count} entries marked"), String::new())
                 };
                 let (copy, clipboard, copied) = (panel.clone(), platform.clone(), panel.copied.clone());
-                let scrolled = cx.signal(0.);
+                let scrolled = cx.runtime().signal(0.);
                 let bar = row()
                     .w_full()
                     .gap(8.)
@@ -655,9 +656,8 @@ impl LogPanel {
                     .px(8.)
                     .py(6.)
                     .gap(4.)
-                    .border_t(1.)
-                    .border_color(tok::BORDER)
                     .selectable(true)
+                    .child(div().w_full().h(1.).bg(tok::BORDER))
                     .child(bar);
                 if count == 1 {
                     out = out.child(
@@ -745,7 +745,64 @@ impl LogPanel {
     }
 }
 
-fn level_color(level: Level) -> zgx::theme::Token {
+/// The status bar says what the daemon logged, and leads to it (part of the
+/// window's smoke test, on its scratch data root).
+pub async fn smoke_test(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view: &zgx::compose::ViewHandle) -> bool {
+    match smoke_steps(feed, ui, shell, view).await {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("The log panel's smoke test failed. {error}");
+            false
+        }
+    }
+}
+
+async fn smoke_steps(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view: &zgx::compose::ViewHandle) -> Result<(), String> {
+    use zgx::input::PointerButton;
+    let place = feed.places().iter().find(|(source, _)| *source == Source::Daemon).map(|(_, place)| std::path::PathBuf::from(place));
+    let place = place.ok_or("the daemon has no log")?;
+    std::fs::create_dir_all(place.parent().ok_or("the daemon's log has no directory")?).map_err(|error| error.to_string())?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let lines = format!("{now} ERROR tod_agentd: The smoke test broke\n{now}  INFO tod_agentd: The smoke test went on\n");
+    std::fs::write(&place, lines).map_err(|error| error.to_string())?;
+    let news = feed.news();
+    let click = |id: &str| -> Result<(), String> {
+        let mut ui = ui.upgrade().ok_or("the window closed")?;
+        ui.prepare_frame();
+        let node = view.find(id).ok_or(format!("no {id}"))?;
+        let bounds = ui.scene.borrow().visible_bounds(node).ok_or(format!("{id} is not on screen"))?;
+        let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+        ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+        ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+        ui.prepare_frame();
+        Ok(())
+    };
+    let until = async |what: &str, done: &dyn Fn() -> Result<bool, String>| -> Result<(), String> {
+        for _ in 0..100 {
+            if done()? {
+                return Ok(());
+            }
+            zgx::timer::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        Err(format!("{what} did not happen within 10 seconds"))
+    };
+    until("the status bar's count", &|| Ok(news.borrow().unseen == Unseen { errors: 1, warnings: 0 })).await?;
+    click("status-log")?;
+    let slot = shell.layout().float().map(|float| float.slot).ok_or("the count opened no peek")?;
+    let rows = || -> Result<usize, String> {
+        let ui = ui.upgrade().ok_or("the window closed")?;
+        ui.prepare_frame();
+        Ok((0..50).filter(|seq| view.find(&format!("s{slot}-log-row-{seq}")).is_some()).count())
+    };
+    until("the error in the panel", &|| Ok(rows()? == 1)).await?;
+    until("the count's clearing", &|| Ok(news.borrow().unseen == Unseen::default())).await?;
+    click(&format!("s{slot}-log-level-all"))?;
+    until("showing every level", &|| Ok(rows()? == 2)).await?;
+    shell.close_float();
+    Ok(())
+}
+
+fn level_color(level: Level) -> zgx::theme::ColorToken {
     match level {
         Level::Error => tok::DANGER,
         Level::Warn => tok::WARNING,

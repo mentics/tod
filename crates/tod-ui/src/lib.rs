@@ -2840,6 +2840,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if passed && demo {
                         passed = chat_focus_smoke_test(&ui, &app, &view).await;
                     }
+                    if passed && demo {
+                        let shell = app.shell.borrow().clone().expect("shell attached");
+                        passed = log::smoke_test(&env.feed, &ui, &shell, &view).await;
+                    }
                     if passed {
                         passed = second_window_smoke_test(&env, &ui, &app, &view).await;
                     }
