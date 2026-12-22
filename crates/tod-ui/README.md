@@ -391,8 +391,11 @@ the way back (no reverse-from-Activity or undo-to-here, by decision).
 
 `tod://node/<id, slug or Linear ID>` opens that item in this app, from any
 document, chat or ticket. The OS needs the app bundle's `Info.plist` to claim
-the scheme: `scripts/macos-app.sh` builds `tod.app` that does and registers
-it. Test with `open tod://node/<slug>` against a data root.
+the scheme: `scripts/install.sh` installs `tod.app`, which does, and makes it the
+one that opens them ([Installation](../../README.md#on-macos)); `scripts/macos-app.sh`
+only builds and registers it. An app macOS starts itself has the system's short
+`PATH`, so it takes the one the user's shell sets (`src/login_path.rs`), for the
+daemon and the agents it starts. Test with `open tod://node/<slug>` against a data root.
 
 **Settings → Links** shows which app opens `tod://` links and has a button that
 makes the running app the one (`--register-links` does the same from a script).

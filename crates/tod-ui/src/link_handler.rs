@@ -111,7 +111,7 @@ mod platform {
         let exe = this_exe()?;
         bundle_of(&exe).ok_or_else(|| {
             format!(
-                "This copy is not running from an .app bundle ({}), and macOS only hands links to bundles. Build one with scripts/macos-app.sh and run that.",
+                "This copy is not running from an .app bundle ({}), and macOS only hands links to bundles. Install one with scripts/install.sh, or build one with scripts/macos-app.sh, and run that.",
                 exe.display()
             )
         })

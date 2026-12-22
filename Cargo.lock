@@ -5484,6 +5484,7 @@ dependencies = [
  "tod-palette",
  "tod-sandbox",
  "tod-store",
+ "tod-test-util",
  "tod-visual-design",
  "tokio",
  "tracing",

@@ -32,6 +32,8 @@ mod improvement_settings;
 #[cfg(feature = "live")]
 mod live;
 mod log;
+#[cfg(target_os = "macos")]
+mod login_path;
 #[cfg(feature = "live")]
 mod live_outline;
 #[cfg(feature = "live")]
@@ -2676,6 +2678,11 @@ fn verify_process_bundle() -> Result<(), Box<dyn std::error::Error>> {
 /// The `tod` program: its launch options, the data root, and the first window.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let launched = chrono::Utc::now();
+    // Before anything starts a thread, or the daemon, which inherits it.
+    #[cfg(target_os = "macos")]
+    let path_problem = login_path::adopt().err();
+    #[cfg(not(target_os = "macos"))]
+    let path_problem = None;
     // This process can make a node's sandbox (opening its shell or editor).
     tod_core::cloud_sync::register_sandbox_host();
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2742,7 +2749,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
-    let launch = Launch { launched, path, chat_state, smoke, read_only, log_level, links };
+    let launch = Launch { launched, path, chat_state, smoke, read_only, log_level, links, path_problem };
     let outcome: Rc<Outcome> = Default::default();
     if !scratch_run && data_root.is_none() {
         // The same order as `tod-cli`'s: --data-root, TOD_DATA_ROOT, install.toml.
@@ -2821,6 +2828,8 @@ struct Launch {
     read_only: bool,
     log_level: Option<tod_store::LogLevel>,
     links: Arc<Mutex<Vec<String>>>,
+    /// Why the login shell's `PATH` could not be taken, for the log.
+    path_problem: Option<String>,
 }
 
 /// What the windows leave for `run` to report once they are closed.
@@ -2858,6 +2867,9 @@ fn start_log(launch: &Launch, root: &Path) -> Result<(), String> {
     tod_core::logging::init_app(&tod_store::TodPaths::at(root), launch.log_level).map_err(|error| format!("Could not start the log. {error:#}"))?;
     tod_core::logging::log_panics();
     tracing::info!("tod started");
+    if let Some(error) = &launch.path_problem {
+        tracing::error!("{error}");
+    }
     Ok(())
 }
 
