@@ -3841,8 +3841,9 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     if !activity {
         body = body.child(open_work::section(slot, saved, &item.id));
     }
-    // The item's actions (`Inspector`): talk to an agent about it.
-    if let Some(discuss) = saved.discuss_hook() {
+    // Talk to an agent about it: only an outline item has conversations, not a
+    // lesson, a problem in tod or an Activity entry.
+    if item.id.parse::<uuid::Uuid>().is_ok() && let Some(discuss) = saved.discuss_hook() {
         let target = item.id.to_string();
         body = body.child(
             row().mt(12.).gap(8.).child(
@@ -4435,6 +4436,7 @@ impl Panels {
         assert_eq!(selected.as_deref(), Some("lesson:l1"), "the cursor's problem is selected");
         let stage = Slot(inspector).id("shepherd-stage");
         assert!(view.find(&stage).is_some(), "the inspector says where the problem stands");
+        assert!(view.find(&Slot(inspector).id("inspector-chat")).is_none(), "and offers no chat");
         assert!(view.find(&Slot(inspector).id("shepherd-fixed")).is_none(), "nothing to press: tod closes it itself");
         // Once a build gets past it, it leaves the list.
         crate::smoke_support::doubles().shepherd_board.borrow_mut().fixes[0].held.clear();
@@ -5575,6 +5577,7 @@ impl Panels {
         ui.prepare_frame();
         assert!(view.find(&slot.id("improve-link-0")).is_some(), "a lesson shows its evidence as a link");
         assert!(view.find(&slot.id("improve-action-0")).is_some(), "a lesson can be declined");
+        assert!(view.find(&slot.id("inspector-chat")).is_none(), "a lesson has no conversations to open");
         click(ui, slot.id("improve-action-0"));
         assert!(crate::smoke_support::doubles().improve_log.borrow().iter().any(|l| l == "act Decline this lesson"), "Decline asks the ops");
         click(ui, slot.id("improve-this"));
