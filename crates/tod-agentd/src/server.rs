@@ -110,7 +110,23 @@ pub fn run(data_root: &Path) -> Result<bool> {
         let settings = tod_core::interview::TodSettings::load(&paths).unwrap_or_default();
         AgentBackend::from_platform(settings.platform_for(tod_store::AgentRole::Default))
     };
-    let runners = Runners::new(store.clone(), backend.create(tod_agent::agent_traffic::shared_log()));
+    let agent = backend.create(tod_agent::agent_traffic::shared_log());
+    tod_core::run_transcript::record_sessions(
+        agent.lock().unwrap_or_else(|e| e.into_inner()).as_mut(),
+        store.clone(),
+    );
+    // No run has been resumed yet, so a turn still waiting on its agent was
+    // cut off when the last daemon stopped.
+    if let Err(err) = store.interview(
+        tod_store::interview::ACTOR_USER,
+        tod_store::interview::InterviewCommand::CloseInterruptedConversationTurns {
+            host: tod_store::conversation::TurnHost::Daemon,
+            body: "Interrupted: tod-agentd stopped before the agent replied".to_string(),
+        },
+    ) {
+        tracing::error!("tod-agentd: closing the interrupted conversation turns failed: {err:#}");
+    }
+    let runners = Runners::new(store.clone(), agent);
 
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let (stamp, built_at) = identity();
@@ -158,6 +174,7 @@ pub fn run(data_root: &Path) -> Result<bool> {
             watch_billing(shared.clone(), data_root.to_path_buf());
         }
         tod_core::db_broker::start(shared.store.clone());
+        tod_core::run_transcript::spawn_capture(shared.store.clone(), report_transcript_format);
     }
     // Old build copies go (this one is running from `daemon/`, not removed).
     let running = std::env::current_exe().ok();
@@ -200,6 +217,16 @@ pub fn run(data_root: &Path) -> Result<bool> {
     drop(lock);
     eprintln!("tod-agentd {stamp} stopped");
     Ok(true)
+}
+
+/// A platform's transcript format has changed: an error in the log, since the
+/// reader has to be brought up to date.
+fn report_transcript_format(notice: tod_core::run_transcript::FormatNotice) {
+    let problems = notice.problems.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+    tracing::error!(
+        "{}'s transcript format has changed: {problems}. Transcripts were read as far as possible; the reader needs updating.",
+        notice.platform.label()
+    );
 }
 
 /// Another daemon holds the data root. When it is an older build than this

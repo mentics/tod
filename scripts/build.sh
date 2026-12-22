@@ -99,8 +99,8 @@ cat "$sandbox_log"
 want_orch="$(cat "$sandbox_log.orch")"
 
 if [[ -z $root ]]; then
-    echo "==> orchestrator not checked: no data root: pass --data-root DIR, set TOD_DATA_ROOT, or run tod once to create install.toml"
-    echo "==> watchdog not checked: no data root: pass --data-root DIR, set TOD_DATA_ROOT, or run tod once to create install.toml"
+    echo "==> orchestrator not checked: no data root: pass --data-root DIR, set TOD_DATA_ROOT, or name one in install.toml"
+    echo "==> watchdog not checked: no data root: pass --data-root DIR, set TOD_DATA_ROOT, or name one in install.toml"
     exit 0
 fi
 

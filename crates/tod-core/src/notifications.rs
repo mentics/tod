@@ -225,13 +225,13 @@ impl Deliver for System {
     }
 }
 
-/// The executable names of tod's own windows: the ZGX app and the older app.
-pub const TOD_EXECUTABLES: [&str; 2] = ["tod-zgx", "tod"];
+/// The executable name of tod's own windows.
+pub const TOD_EXECUTABLE: &str = "tod";
 
 /// Whether the frontmost process, by its executable's file name, is a tod window.
 pub fn is_tod_executable(comm: &str) -> bool {
     let name = comm.trim().rsplit('/').next().unwrap_or("");
-    TOD_EXECUTABLES.contains(&name)
+    name == TOD_EXECUTABLE
 }
 
 /// The pid in `lsappinfo info -only pid <asn>` output (`"pid"=123`).
@@ -1111,8 +1111,8 @@ mod tests {
     fn the_front_app_is_read_from_lsappinfo_and_ps() {
         assert_eq!(parse_lsappinfo_pid("\"pid\"=95295\n"), Some(95295));
         assert_eq!(parse_lsappinfo_pid("nothing"), None);
-        assert!(is_tod_executable("/Users/x/target/debug/tod-zgx\n"));
-        assert!(is_tod_executable("/Applications/tod ZGX.app/Contents/MacOS/tod-zgx"));
+        assert!(is_tod_executable("/Users/x/target/debug/tod\n"));
+        assert!(is_tod_executable("/Applications/tod.app/Contents/MacOS/tod"));
         assert!(is_tod_executable("tod"));
         assert!(!is_tod_executable("/Applications/Claude.app/Contents/MacOS/Claude"));
         assert!(!is_tod_executable("tod-agentd"), "the daemon is not a window");

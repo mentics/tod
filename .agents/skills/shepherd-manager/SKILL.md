@@ -67,8 +67,9 @@ and reports.
    was deployed, or whose verdict came from an older shepherd version. A
    leftover ledger from an earlier run means most nodes need nothing: that is
    intended.
-5. If `ui_shepherd` is on, make sure the app runs, with its own default window size, with the
-   socket on `ui_socket_port` (see "Deploy", step 3, for the launch line).
+5. Start no UI shepherd, whatever `ui_shepherd` says: its skill still drives
+   the old app and has to be ported to the new one's inspection socket first.
+   Tell the user once.
 6. Say which nodes are in scope and how many are due.
 
 A node in scope that was never started, or sits in `proposed`, is the
@@ -152,9 +153,8 @@ shepherd that reported it.
 - A `cli-parity` gap's fix is a new verb in the shepherd tier of `tod-cli`
   (hidden from agents, refused in agent sessions) plus its line in
   `shepherd-common/operator-cli.md`. A `ui-target` gap's fix is at the
-  lowest shared point when it can be (the default roles, labels and
-  synthetic nodes in the patched gpui under `vendor/gpui-pre`, `TOD PATCH`
-  markers), and otherwise gives that element a stable `.id()` and a label.
+  lowest shared point when it can be (a shared component in `crates/tod-ui`),
+  and otherwise gives that element a stable id and a label.
 - You don't verify fixes yourself and never report a fixer's test results as
   checked. When a fixer reports, confirm its commit is on `origin/main`
   (`L gap set <id> --status fixing --commit <sha> --note "verifying"`) and start its verifier at once: a
@@ -200,11 +200,9 @@ you must deploy one without a pass, say so in your report.
       the shared orchestrator and the watchdog when stale and refreshes tod's
       golden for each repository. The orchestrator is shared by every root
       and user: say when you redeployed it.
-   3. **Restart tod.** Send `quit` on the control socket, then launch
-      `SKIP_BUILD=1 scripts/run.sh --data-root <root> --no-focus --agent-socket-port <port>`
-      (from the config's `ui_socket_port`) in the background. Never pass
-      `--width` or `--height`: a size on the command line makes the window
-      unresizable, and the user needs to resize it.
+   3. **Restart tod.** If you launched the running window, stop that process
+      and launch `SKIP_BUILD=1 scripts/run.sh --data-root <root>` in the
+      background. If the user did, ask them to restart it.
    4. **The daemon** (`tod-agentd`) survives the app. On launch the app asks
       a daemon from an older build to drain and restart with the new copy.
       It leaves a daemon from a newer build alone and says so: another

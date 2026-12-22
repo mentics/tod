@@ -11,6 +11,35 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub const API: &str = "https://api.blaxel.ai/v0";
+
+/// Names a fake control plane for a debug build to use instead of [`API`].
+#[cfg(debug_assertions)]
+const API_OVERRIDE: &str = "TOD_BLAXEL_API";
+
+/// Where the control plane is: [`API`]. A debug build may be pointed at a fake
+/// on this computer with [`API_OVERRIDE`]; anywhere else is refused, so a token is
+/// never sent to another host. A release build has no override.
+fn api() -> &'static str {
+    #[cfg(debug_assertions)]
+    {
+        static FAKE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let fake = FAKE.get_or_init(|| {
+            let url = std::env::var(API_OVERRIDE).ok()?;
+            assert!(is_loopback(&url), "{API_OVERRIDE} must be http://127.0.0.1:<port>, not {url}");
+            Some(url)
+        });
+        if let Some(url) = fake {
+            return url;
+        }
+    }
+    API
+}
+
+/// Whether `url` is `http://127.0.0.1:<port>` and nothing more.
+#[cfg(debug_assertions)]
+fn is_loopback(url: &str) -> bool {
+    url.strip_prefix("http://127.0.0.1:").is_some_and(|port| port.parse::<u16>().is_ok())
+}
 /// The port the relay listens on inside every sandbox.
 pub const RELAY_PORT: u16 = 2222;
 
@@ -656,7 +685,7 @@ impl Blaxel {
     /// every decision tod makes on "it does not exist" (making a second golden,
     /// forgetting a sandbox) reads this, so it must never take that for gone.
     pub fn get(&self, name: &str) -> Result<Option<SandboxInfo>> {
-        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{API}/sandboxes/{name}"))).call())
+        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{}/sandboxes/{name}", api()))).call())
             .context("Blaxel API")?;
         if resp.status().as_u16() == 404 {
             let body = resp.body_mut().read_to_string().with_context(|| format!("read Blaxel's 404 for {name}"))?;
@@ -671,8 +700,8 @@ impl Blaxel {
     /// its `spec.network.proxy`; may hold rule values: never print it as is).
     /// `None` and the not-ready 404 as for [`Self::get`].
     pub fn get_json(&self, name: &str) -> Result<Option<Value>> {
-        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{API}/sandboxes/{name}"))).call())
-            .with_context(|| format!("Blaxel API: GET {API}/sandboxes/{name}"))?;
+        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{}/sandboxes/{name}", api()))).call())
+            .with_context(|| format!("Blaxel API: GET {}/sandboxes/{name}", api()))?;
         if resp.status().as_u16() == 404 {
             let body = resp.body_mut().read_to_string().with_context(|| format!("read Blaxel's 404 for {name}"))?;
             return not_found_means_gone(name, &body).map(|()| None);
@@ -684,7 +713,7 @@ impl Blaxel {
     /// The accounts this token can read: `(id, name)`. The Billing API is
     /// account-scoped (`GET /accounts/{id}/metrics`).
     pub fn accounts(&self) -> Result<Vec<(String, String)>> {
-        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{API}/accounts"))).call()).context("Blaxel API")?;
+        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{}/accounts", api()))).call()).context("Blaxel API")?;
         check(&mut resp, "list accounts")?;
         let v: Value = resp.body_mut().read_json()?;
         Ok(v.as_array()
@@ -706,7 +735,7 @@ impl Blaxel {
     /// Metering runs a few minutes behind, so the total only ever
     /// catches up.
     pub fn cost_between(&self, account: &str, start: &str, end: &str) -> Result<f64> {
-        let url = format!("{API}/accounts/{account}/metrics?startTime={start}&endTime={end}");
+        let url = format!("{}/accounts/{account}/metrics?startTime={start}&endTime={end}", api());
         let mut resp = self.cp(true, || self.auth(self.agent.get(&url)).call()).context("Blaxel API")?;
         check(&mut resp, "read billing")?;
         let v: Value = resp.body_mut().read_json()?;
@@ -716,7 +745,7 @@ impl Blaxel {
     }
 
     pub fn list(&self) -> Result<Vec<SandboxInfo>> {
-        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{API}/sandboxes"))).call()).context("Blaxel API")?;
+        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{}/sandboxes", api()))).call()).context("Blaxel API")?;
         check(&mut resp, "list sandboxes")?;
         let v: Value = resp.body_mut().read_json()?;
         Ok(v.as_array().map(|a| a.iter().map(parse_info).collect()).unwrap_or_default())
@@ -724,7 +753,7 @@ impl Blaxel {
 
     /// The listing as Blaxel returns it, for what [`SandboxInfo`] does not keep.
     pub fn list_json(&self) -> Result<Vec<Value>> {
-        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{API}/sandboxes"))).call()).context("Blaxel API")?;
+        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{}/sandboxes", api()))).call()).context("Blaxel API")?;
         check(&mut resp, "list sandboxes")?;
         let v: Value = resp.body_mut().read_json()?;
         Ok(v.as_array().cloned().unwrap_or_default())
@@ -750,20 +779,20 @@ impl Blaxel {
             body["spec"]["network"] = json!({ "proxy": proxy });
         }
         let mut resp =
-            self.cp(false, || self.auth(self.agent.post(&format!("{API}/sandboxes"))).send_json(&body)).context("Blaxel API")?;
+            self.cp(false, || self.auth(self.agent.post(&format!("{}/sandboxes", api()))).send_json(&body)).context("Blaxel API")?;
         check(&mut resp, "create sandbox")
     }
 
     /// Creates a sandbox from a full request body (see `node::create_body`).
     pub fn create_from_body(&self, body: &Value) -> Result<()> {
         let mut resp =
-            self.cp(false, || self.auth(self.agent.post(&format!("{API}/sandboxes"))).send_json(body)).context("Blaxel API")?;
+            self.cp(false, || self.auth(self.agent.post(&format!("{}/sandboxes", api()))).send_json(body)).context("Blaxel API")?;
         check(&mut resp, "create sandbox")
     }
 
     /// `GET {API}{path}`, for calls this type has no method for; `None` on a true 404; the not-ready 404 is an error, as for [`Self::get`].
     pub fn get_path(&self, path: &str, what: &str) -> Result<Option<Value>> {
-        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{API}{path}"))).call()).context("Blaxel API")?;
+        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{}{path}", api()))).call()).context("Blaxel API")?;
         if resp.status().as_u16() == 404 {
             let body = resp.body_mut().read_to_string().with_context(|| format!("read Blaxel's 404 for {path}"))?;
             return not_found_means_gone(path, &body).map(|()| None);
@@ -796,13 +825,13 @@ impl Blaxel {
 
     /// `PUT {API}{path}` with a JSON body, for calls this type has no method for.
     pub fn put_json(&self, path: &str, body: &Value, what: &str) -> Result<()> {
-        let mut resp = self.cp(false, || self.auth(self.agent.put(&format!("{API}{path}"))).send_json(body)).context("Blaxel API")?;
+        let mut resp = self.cp(false, || self.auth(self.agent.put(&format!("{}{path}", api()))).send_json(body)).context("Blaxel API")?;
         check(&mut resp, what)
     }
 
     /// `POST {API}{path}` with a JSON body, for calls this type has no method for.
     pub fn post_json(&self, path: &str, body: &Value, what: &str) -> Result<()> {
-        let mut resp = self.cp(false, || self.auth(self.agent.post(&format!("{API}{path}"))).send_json(body)).context("Blaxel API")?;
+        let mut resp = self.cp(false, || self.auth(self.agent.post(&format!("{}{path}", api()))).send_json(body)).context("Blaxel API")?;
         check(&mut resp, what)
     }
 
@@ -822,7 +851,7 @@ impl Blaxel {
         if !envs.is_empty() {
             body["envs"] = envs.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect();
         }
-        let mut resp = self.cp(false, || self.auth(self.agent.post(&format!("{API}/sandboxes/{source}/fork"))).send_json(&body))
+        let mut resp = self.cp(false, || self.auth(self.agent.post(&format!("{}/sandboxes/{source}/fork", api()))).send_json(&body))
             .context("Blaxel API")?;
         match resp.status().as_u16() {
             404 => {
@@ -852,7 +881,7 @@ impl Blaxel {
     /// `DELETE {API}{path}`; a 404 (already gone) is not an error, but one
     /// saying the workload is not ready is (it was not deleted).
     pub fn delete_path(&self, path: &str, what: &str) -> Result<()> {
-        let mut resp = self.cp(true, || self.auth(self.agent.delete(&format!("{API}{path}"))).call()).context("Blaxel API")?;
+        let mut resp = self.cp(true, || self.auth(self.agent.delete(&format!("{}{path}", api()))).call()).context("Blaxel API")?;
         if resp.status().as_u16() == 404 {
             let body = resp.body_mut().read_to_string().with_context(|| format!("read Blaxel's 404 for {path}"))?;
             return not_found_means_gone(path, &body);
@@ -862,7 +891,7 @@ impl Blaxel {
 
     /// The schedules on `sandbox` (a control-plane call: it does not wake it).
     pub fn list_schedules(&self, sandbox: &str) -> Result<Vec<Schedule>> {
-        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{API}/sandboxes/{sandbox}/schedules"))).call())
+        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{}/sandboxes/{sandbox}/schedules", api()))).call())
             .context("Blaxel API")?;
         check(&mut resp, "list schedules")?;
         let v: Value = resp.body_mut().read_json()?;
@@ -871,7 +900,7 @@ impl Blaxel {
 
     /// Creates a schedule on `sandbox` from [`schedule_body`]; Blaxel picks its id.
     pub fn create_schedule(&self, sandbox: &str, body: &Value) -> Result<Schedule> {
-        let mut resp = self.cp(false, || self.auth(self.agent.post(&format!("{API}/sandboxes/{sandbox}/schedules"))).send_json(body))
+        let mut resp = self.cp(false, || self.auth(self.agent.post(&format!("{}/sandboxes/{sandbox}/schedules", api()))).send_json(body))
             .context("Blaxel API")?;
         check(&mut resp, "create schedule")?;
         let v: Value = resp.body_mut().read_json()?;
@@ -898,7 +927,7 @@ impl Blaxel {
 
     /// A volume by name, if it exists: its raw record.
     pub fn get_volume(&self, name: &str) -> Result<Option<Value>> {
-        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{API}/volumes/{name}"))).call()).context("Blaxel API")?;
+        let mut resp = self.cp(true, || self.auth(self.agent.get(&format!("{}/volumes/{name}", api()))).call()).context("Blaxel API")?;
         if resp.status().as_u16() == 404 {
             let body = resp.body_mut().read_to_string().with_context(|| format!("read Blaxel's 404 for volume {name}"))?;
             return not_found_means_gone(name, &body).map(|()| None);
@@ -912,7 +941,7 @@ impl Blaxel {
     pub fn create_volume(&self, name: &str, region: &str, size_mb: u32, labels: &[(&str, &str)]) -> Result<bool> {
         let body = volume_body(name, region, size_mb, labels);
         let mut resp =
-            self.cp(false, || self.auth(self.agent.post(&format!("{API}/volumes"))).send_json(&body)).context("Blaxel API")?;
+            self.cp(false, || self.auth(self.agent.post(&format!("{}/volumes", api()))).send_json(&body)).context("Blaxel API")?;
         if resp.status().as_u16() == 409 {
             return Ok(false);
         }
@@ -937,7 +966,7 @@ impl Blaxel {
         }
         let body = json!({ "metadata": { "name": name }, "spec": { "region": region } });
         let mut resp =
-            self.cp(false, || self.auth(self.agent.post(&format!("{API}/drives"))).send_json(&body)).context("Blaxel API")?;
+            self.cp(false, || self.auth(self.agent.post(&format!("{}/drives", api()))).send_json(&body)).context("Blaxel API")?;
         // Another node's provisioning made it first.
         if resp.status().as_u16() != 409 {
             check(&mut resp, &format!("create drive {name}"))?;
@@ -948,7 +977,7 @@ impl Blaxel {
     /// A short-lived token (and its lifetime in seconds) for the drive's S3
     /// endpoint, sent as `Authorization: Bearer` (see [`crate::drive`]).
     pub fn drive_access_token(&self, name: &str) -> Result<(String, u64)> {
-        let mut resp = self.cp(false, || self.auth(self.agent.post(&format!("{API}/drives/{name}/access-token"))).send_empty())
+        let mut resp = self.cp(false, || self.auth(self.agent.post(&format!("{}/drives/{name}/access-token", api()))).send_empty())
             .context("Blaxel API")?;
         check(&mut resp, "drive access token")?;
         let v: Value = resp.body_mut().read_json()?;
@@ -973,7 +1002,7 @@ impl Blaxel {
 
     pub fn delete(&self, name: &str) -> Result<()> {
         let mut resp =
-            self.cp(true, || self.auth(self.agent.delete(&format!("{API}/sandboxes/{name}"))).call()).context("Blaxel API")?;
+            self.cp(true, || self.auth(self.agent.delete(&format!("{}/sandboxes/{name}", api()))).call()).context("Blaxel API")?;
         if resp.status().as_u16() == 404 {
             let body = resp.body_mut().read_to_string().with_context(|| format!("read Blaxel's 404 for {name}"))?;
             return not_found_means_gone(name, &body);
@@ -1533,6 +1562,14 @@ pub fn jwt_expiry(token: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_fake_on_this_computer_may_stand_in_for_blaxel() {
+        assert!(is_loopback("http://127.0.0.1:8080"));
+        for url in ["https://api.blaxel.ai/v0", "http://127.0.0.1:80@evil.test", "http://127.0.0.1.evil.test:80", "http://127.0.0.1:80/x", ""] {
+            assert!(!is_loopback(url), "{url}");
+        }
+    }
 
     /// A 404 that says the workload is not ready is unknown, not gone: a
     /// decision that acts on "it does not exist" must not read it as gone.
