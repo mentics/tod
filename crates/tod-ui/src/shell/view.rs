@@ -3496,6 +3496,9 @@ impl Shell {
             if menu == Menu::Notices {
                 return Some(
                     column()
+                        // A pressed row that took focus and went would hand it to
+                        // the last control of the inspector it opened, scrolling there.
+                        .focus_on_press(false)
                         .absolute()
                         .top(0.)
                         .left(0.)
