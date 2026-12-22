@@ -31,6 +31,8 @@ mod improvement_settings;
 #[cfg(feature = "live")]
 mod live;
 mod log;
+#[cfg(target_os = "macos")]
+mod login_path;
 #[cfg(feature = "live")]
 mod live_outline;
 #[cfg(feature = "live")]
@@ -2596,6 +2598,9 @@ fn verify_process_bundle() -> Result<(), Box<dyn std::error::Error>> {
 /// The `tod` program: its launch options, the data root, and the first window.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let launched = chrono::Utc::now();
+    // Before anything starts a thread, or the daemon, which inherits it.
+    #[cfg(target_os = "macos")]
+    let login_path = login_path::adopt();
     // This process can make a node's sandbox (opening its shell or editor).
     tod_core::cloud_sync::register_sandbox_host();
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2675,6 +2680,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         tod_core::logging::init_app(&tod_store::TodPaths::at(root), log_level).map_err(|error| format!("Could not start the log. {error:#}"))?;
         tod_core::logging::log_panics();
         tracing::info!("tod started");
+        #[cfg(target_os = "macos")]
+        if let Err(error) = &login_path {
+            tracing::error!("{error}");
+        }
     }
     // The palette's use counts live in the data root's tod.db; a window with no
     // data root keeps them in its `--state` file as before.

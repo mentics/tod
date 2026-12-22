@@ -37,3 +37,6 @@ objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSApplication", "
 
 [build-dependencies]
 zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7", default-features = false }
+
+[dev-dependencies]
+tod-test-util = { path = "../tod-test-util" }

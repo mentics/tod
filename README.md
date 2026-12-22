@@ -82,6 +82,27 @@ Use this for distributable installs. Dev builds keep `agent-socket` on by defaul
 
 User data (obligations, interviews, scratchpads) lives under a **data root** — not in `assets/process/`.
 
+### On macOS
+
+```bash
+scripts/install.sh ~/.local/bin
+```
+
+This builds tod and installs it as an app, with everything above inside it:
+
+| Where | What |
+|---|---|
+| `/Applications/tod.app` (`--app-dir DIR` for another folder) | The programs in `Contents/MacOS`, their documents in `Contents/Resources`, linked beside the programs, where tod looks for them. |
+| The folder you name | `tod`, `tod-cli` and `tod-sandbox`: small scripts that run the app's programs, so they work from a shell. |
+
+- **Links.** The installed app opens `tod://` links, and clicked notifications when no window is open. `--no-register` leaves that as it is. If another copy of the app holds the links, the install says which and how to remove it.
+- **Upgrades.** Run it again. It replaces an older app, or an older bare install in the folder you name, and says what it replaced. The new app is built and checked before the old one is moved. Something there that tod did not install stops it. Quit tod and open it again to run the new build.
+- **Data.** Your data root and `install.toml` are not touched.
+- **Signing.** The app is signed ad hoc, for the machine it was built on. It is not notarized, so it is not for handing to others.
+- **`PATH`.** An app opened from the Finder or a link gets the system's short `PATH`, so tod takes the one your shell sets.
+
+To remove it, delete the app and the commands.
+
 ### Data locations
 
 The **data root** holds everything tod stores. Its default is the `data_root` line of `install.toml` in the platform config dir (write it yourself: the app only reads it):
