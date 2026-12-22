@@ -60,6 +60,7 @@ local Draft = require("@self/draft_text")
 local Layout = require("@self/composer_layout")
 local ComposerMotion = require("@self/composer_motion")
 local EditorMenu = require("@self/editor_menu")
+local TextScrollbar = require("@self/text_scrollbar")
 
 type ViewGeometry = {
 	height: number, header_height: number, tray_inset: number,
@@ -1939,6 +1940,7 @@ return ui.component(function(props: Props): Node
 		end
 	end
 
+	local draft_bar = TextScrollbar.use()
 	local surface = ui.div {
 		ref = pill,
 		on_resize = measure(pill_w, "w"),
@@ -1997,7 +1999,7 @@ return ui.component(function(props: Props): Node
 			right = presented(function(g) return g.text.right end),
 			top = presented(function(g) return g.text.top end),
 			h = presented(function(g) return g.text.height end),
-			ui.textarea(EditorMenu.on({
+			ui.textarea(draft_bar.on(EditorMenu.on({
 				ref = field,
 				value = value,
 				label = locale.t("ds.composer.message"),
@@ -2140,7 +2142,16 @@ return ui.component(function(props: Props): Node
 					end
 					return false
 				end,
-			}, { takes_paste = props.on_paste_image ~= nil or props.on_files ~= nil })),
+			}, { takes_paste = props.on_paste_image ~= nil or props.on_files ~= nil }))),
+		},
+		-- Its scrollbar, in the room at the text's right.
+		draft_bar.view {
+			shown = function()
+				return target_geometry:get().overflows
+			end,
+			right = 0,
+			top = presented(function(g) return g.text.top end),
+			h = presented(function(g) return g.text.height end),
 		},
 		-- The controls, on the pill's foot.
 		ui.div {

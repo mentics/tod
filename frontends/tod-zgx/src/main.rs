@@ -7,6 +7,7 @@ mod collection;
 mod markdown;
 mod appearance;
 mod shell;
+mod text_box;
 mod theme;
 mod lifecycle;
 mod link;
@@ -19,9 +20,13 @@ mod lifecycle_editor;
 mod undo_scope;
 mod lifecycle_settings;
 #[cfg(feature = "live")]
+mod files_impact;
+#[cfg(feature = "live")]
 mod improvement_settings;
 #[cfg(feature = "live")]
 mod live;
+#[cfg(feature = "live")]
+mod live_outline;
 #[cfg(feature = "live")]
 mod workflow_assets;
 #[cfg(feature = "live")]
@@ -119,6 +124,9 @@ struct App {
     written_uses: Rc<RefCell<BTreeMap<String, u32>>>,
     #[cfg(feature = "live")]
     backend: Option<live::Backend>,
+    /// The window's one dialog for a change that removes a task's files.
+    #[cfg(feature = "live")]
+    files_impact: Option<files_impact::FilesImpact>,
     #[cfg(feature = "live")]
     tasks: zgx_desktop::TaskSpawner,
 }
@@ -918,6 +926,19 @@ impl App {
             }
             return;
         }
+        if let Effect::Run { command, .. } = &effect
+            && let Some(edit) = collection::outline_edit::Edit::command(command)
+        {
+            let mut workspace = self.workspace.get();
+            workspace.record_use(command);
+            self.save_frequency(&mut workspace);
+            self.workspace.set(workspace);
+            self.open.set(false);
+            if !self.collections.as_ref().is_some_and(|panels| panels.edit_current(edit)) {
+                self.error.set("The outline cannot be edited in this window.".into());
+            }
+            return;
+        }
         if let Some(panels) = &self.collections {
             match &effect {
                 Effect::Open(id) if panels.contains(id) => {
@@ -1533,6 +1554,17 @@ fn palette_backdrop(app: &App) -> View {
         .reactive_style(move || if open.get() { Styles::new() } else { Styles::new().hidden() })
 }
 
+/// A dialog over the window, on the solid surface everything that opens over
+/// other content has: the raised and field surfaces are tints, see-through
+/// here. Every dialog starts from this.
+fn dialog(label: impl Into<String>, open: Signal<bool>) -> View {
+    modal(label.into(), open)
+        .rounded(10.)
+        .bg(tok::MENU_BG)
+        .border(1.)
+        .border_color(tok::BORDER_STRONG)
+}
+
 fn palette_view(app: &App) -> View {
     let title = app.clone();
     let active = app.clone();
@@ -1544,7 +1576,7 @@ fn palette_view(app: &App) -> View {
     let show_key = app.clone();
     let error = app.error.clone();
     let assigning = app.assigning.clone();
-    modal("Command palette", app.open.clone())
+    dialog("Command palette", app.open.clone())
         .id("command-palette")
         .modal_placement(zgx::compose::ModalPlacement {
             x: zgx::compose::PlacementEdge::Center,
@@ -1556,9 +1588,6 @@ fn palette_view(app: &App) -> View {
         .gap(0.)
         .rounded(12.)
         .overflow_hidden()
-        .bg(tok::MENU_BG)
-        .border(1.)
-        .border_color(tok::BORDER_STRONG)
         .text_color(tok::TEXT_PRIMARY)
         .font_family("Geist")
         .dismiss_on_backdrop(false)
@@ -1797,6 +1826,8 @@ fn mount(
         #[cfg(feature = "live")]
         written_uses,
         #[cfg(feature = "live")]
+        files_impact: backend.as_ref().map(|backend| files_impact::FilesImpact::new(cx, backend.fleet_access())),
+        #[cfg(feature = "live")]
         backend,
         #[cfg(feature = "live")]
         tasks: cx.tasks.clone(),
@@ -1939,6 +1970,7 @@ fn mount(
             }
             None => panels.set_drafts(smoke_support::drafts()),
         }
+        panels.set_stuck(app.backend.as_ref().map_or_else(smoke_support::stuck, live::Backend::stuck_ops));
         match app.backend.clone() {
             Some(backend) => {
                 let (load, act) = (backend.clone(), backend);
@@ -2041,6 +2073,22 @@ fn mount(
         Rc::new(move |layout: &shell::layout::Layout, slot| panels.shown(layout, slot)) as shell::view::ShownOf
     });
     let shell = shell::view::Shell::new(cx, views, available, appearance, appearance_path, shown_of);
+    let outline_dialog = match (&app.collections, &app.backend, &app.files_impact) {
+        (Some(panels), Some(backend), Some(files)) if !backend.is_read_only() => {
+            let (say, files) = (shell.clone(), files.clone());
+            let clear = Rc::new(move |affected, edit: &str, name: &str, then: Box<dyn FnOnce()>| {
+                let ask = files_impact::Ask {
+                    affected,
+                    title: format!("{edit} {name}?"),
+                    intro: "These are removed first. Each branch is pushed before that.".into(),
+                    confirm: format!("Remove and {}", edit.to_lowercase()),
+                };
+                files.confirm(ask, then);
+            });
+            Some(panels.outline_editor(Rc::new(backend.clone()), Rc::new(move |words| say.toast(words)), clear))
+        }
+        _ => None,
+    };
     #[cfg(feature = "live")]
     if let (Some(saved), Some(backend)) = (&saved, &app.backend) {
         saved::follow(saved, backend.clone(), &cx.tasks, shell.clone(), app.collections.clone(), app.error.clone());
@@ -2166,7 +2214,7 @@ fn mount(
         });
         #[cfg(feature = "live")]
         let registered = if let Some(backend) = &app.backend {
-            let keys = settings::register(&shell, cx, backend.root().to_path_buf(), Some(backend.fleet_access()), links_view.clone());
+            let keys = settings::register(&shell, cx, backend.root().to_path_buf(), Some(backend.fleet_access()), app.files_impact.clone(), links_view.clone());
             keys.load();
             *app.command_keys.borrow_mut() = Some(keys);
             true
@@ -2205,6 +2253,10 @@ fn mount(
     app.attach_shell(&shell, cx);
     let open_search = app.clone();
     let shell_view = shell.view(hosted, move || open_search.open(None, false));
+    #[cfg(feature = "live")]
+    let files_dialog = app.files_impact.as_ref().map(files_impact::FilesImpact::view);
+    #[cfg(not(feature = "live"))]
+    let files_dialog: Option<View> = None;
     let view = cx.render(
         overlay()
             .w_full()
@@ -2258,9 +2310,12 @@ fn mount(
             .child(shell_view)
             .child(pages_layer(pages, app.surface.clone()))
             .child(message_bar(message))
+            .children(outline_dialog)
+            .children(files_dialog)
             .child(palette_backdrop(&app))
             .child(palette_view(&app)),
     );
+    text_box::register_window(&cx.ui, &view);
     (app, view)
 }
 
@@ -3208,6 +3263,9 @@ fn conversation_header_smoke_test(ui: &mut zgx::widgets::Ui, view: &ViewHandle, 
     assert!(panel.lists_conversations(), "the clock opens the item's conversations");
     click(ui, "chat-new");
     assert!(panel.conversation().is_some() && panel.conversation() != first, "New conversation shows another one");
+    click(ui, "chat-agent");
+    click(ui, "chat-agent-Codex");
+    assert!(panel.runs_on(tod_agent::AgentPlatform::OpenAi), "a press on a menu item in a slot picks it");
     click(ui, "chat-close");
     assert_eq!(panel.conversation(), None, "Close empties the panel");
 }
@@ -3937,6 +3995,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         shell.change(|layout| layout.set_panel(4, Some(Panel::Blockers)));
         ui.prepare_frame();
         app.collections.as_ref().unwrap().smoke_blockers(ui, view, 4);
+        app.collections.as_ref().unwrap().smoke_stuck(ui, view, 4);
         shell.change(|layout| layout.set_panel(4, Some(Panel::Shepherd)));
         ui.prepare_frame();
         // The inspector in slot 1 follows the Shepherd while it is checked.

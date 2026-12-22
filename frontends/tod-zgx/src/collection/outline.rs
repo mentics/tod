@@ -67,6 +67,7 @@ impl OutlinePanel {
             answerer: None,
             decision_error: cx.ui.signal(String::new()),
             reveal_links: Default::default(),
+            stuck: super::stuck::Stuck::new(&cx.ui.runtime),
             correcting: cx.ui.signal(None),
             correction_text: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
@@ -96,6 +97,7 @@ impl OutlinePanel {
             notices: Default::default(),
             problem: Default::default(),
             open_link: Default::default(),
+            editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
         Self {

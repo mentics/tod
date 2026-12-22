@@ -6,14 +6,12 @@
 //! runs git, Docker or the network runs off the UI thread.
 
 use super::jobs;
-use crate::{live::FleetAccess, shell::settings::{card, keyed_card, setting_row, toggle}, theme};
+use crate::{files_impact::{Ask, FilesImpact}, live::FleetAccess, shell::settings::{card, keyed_card, setting_row, toggle}, theme};
 use tod_agent::devcontainer;
 use tod_store::{
-    TodPaths, TodSettings,
     fleet::{
         DevContainerSetting, FilesPlace, SandboxFrom,
         places::{self, PlaceImpact},
-        provision::remove_location,
         sandbox as sandboxes,
     },
 };
@@ -75,6 +73,8 @@ type Listed = (FilesPlace, usize);
 #[derive(Clone)]
 pub struct Locations {
     access: FleetAccess,
+    /// Removes the worktrees and sandboxes a change leaves behind, first.
+    files: FilesImpact,
     tasks: TaskSpawner,
     mode: Signal<Mode>,
     places: Signal<Option<Vec<Listed>>>,
@@ -99,10 +99,11 @@ pub struct Locations {
 }
 
 impl Locations {
-    pub fn new(cx: &WindowContext, access: FleetAccess) -> Self {
+    pub fn new(cx: &WindowContext, access: FleetAccess, files: FilesImpact) -> Self {
         let s = |v: &str| cx.ui.signal(v.to_string());
         Self {
             access,
+            files,
             tasks: cx.tasks.clone(),
             mode: cx.ui.signal(Mode::List),
             places: cx.ui.signal(None),
@@ -281,10 +282,8 @@ impl Locations {
                     Err(error) => {
                         me.error.set(error);
                     }
-                    Ok(impact) if impact.is_empty() => me.apply(Change::Save(draft), Vec::new()),
-                    Ok(impact) => {
-                        me.mode.set(Mode::Confirm(Change::Save(draft), impact));
-                    }
+                    Ok(impact) if impact.is_empty() => me.apply(Change::Save(draft)),
+                    Ok(impact) => me.ask(Change::Save(draft), impact),
                 }
             },
         );
@@ -303,9 +302,7 @@ impl Locations {
             move |result| {
                 me.busy.set(String::new());
                 match result {
-                    Ok(impact) => {
-                        me.mode.set(Mode::Confirm(Change::Delete(place), impact));
-                    }
+                    Ok(impact) => me.ask(Change::Delete(place), impact),
                     Err(error) => {
                         me.error.set(format!("Could not check what deleting it touches. {error}"));
                     }
@@ -314,25 +311,42 @@ impl Locations {
         );
     }
 
-    /// Remove what the change leaves behind (pushing each branch first), then make it.
-    fn apply(&self, change: Change, remove: Vec<(String, String)>) {
+    /// Show what the change touches. With worktrees or sandboxes to remove, that
+    /// is the files dialog, which removes them before the change is made.
+    fn ask(&self, change: Change, impact: PlaceImpact) {
+        if impact.locations.is_empty() {
+            self.mode.set(Mode::Confirm(change, impact));
+            return;
+        }
+        let (name, deleting) = match &change {
+            Change::Save(place) => (&place.name, false),
+            Change::Delete(place) => (&place.name, true),
+        };
+        let me = self.clone();
+        self.files.confirm(
+            Ask {
+                title: if deleting { "Delete this location?" } else { "Change this location?" }.into(),
+                intro: removal_intro(name, deleting, &impact),
+                confirm: if deleting { "Remove and delete" } else { "Remove and change" }.into(),
+                affected: impact.locations,
+            },
+            move || me.apply(change),
+        );
+    }
+
+    /// Make the change.
+    fn apply(&self, change: Change) {
         if let Err(refused) = crate::live::refuse_write("Changing the locations") {
             self.error.set(refused);
             return;
         }
-        self.busy.set(if remove.is_empty() { "Saving…".into() } else { "Removing, then saving…".into() });
+        self.busy.set("Saving…".into());
         self.error.set(String::new());
         let (access, me, undone) = (self.access.clone(), self.clone(), change.clone());
         jobs::run(
             &self.tasks,
             move || {
-                access.run(|fleet, root| {
-                    let paths = TodPaths::at(root);
-                    let settings = TodSettings::load(&paths).map_err(|error| format!("Could not read the settings. {error:#}"))?;
-                    for (node, title) in &remove {
-                        remove_location(fleet, &paths, &settings, node, &mut |_| {})
-                            .map_err(|error| format!("Could not remove {title}’s files. {error:#}"))?;
-                    }
+                access.run(|fleet, _| {
                     match &change {
                         Change::Save(place) => places::save(fleet, place).map(|_| ()),
                         Change::Delete(place) => places::delete(fleet, &place.id),
@@ -664,8 +678,8 @@ impl Locations {
             .into()
     }
 
-    /// What the change touches, before it is made (the old Locations dialog's
-    /// confirmation): tasks that picked the location, worktrees and sandboxes to remove.
+    /// The tasks a change touches, before it is made, when it removes no files
+    /// ([`Self::ask`]).
     fn confirm_view(&self, change: Change, impact: PlaceImpact) -> View {
         let (place, deleting) = match &change {
             Change::Save(place) => (place, false),
@@ -681,20 +695,7 @@ impl Locations {
                 text(titles).max_w(300.).text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY).into(),
             ));
         }
-        for (index, affected) in impact.locations.iter().enumerate() {
-            rows.push(setting_row(
-                &affected.node_title,
-                "Made from the old settings; removed first, its branch pushed before it goes.",
-                text(affected.location.describe()).id(format!("location-affected-{index}")).max_w(300.).text_wrap(true).selectable(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY).into(),
-            ));
-        }
-        let remove: Vec<(String, String)> = impact.locations.iter().map(|a| (a.node_id.clone(), a.node_title.clone())).collect();
-        let label = match (deleting, remove.is_empty()) {
-            (true, true) => "Delete",
-            (true, false) => "Remove and delete",
-            (false, true) => "Change",
-            (false, false) => "Remove and change",
-        };
+        let label = if deleting { "Delete" } else { "Change" };
         let (confirm, cancel) = (self.clone(), self.clone());
         let back = if deleting { Mode::List } else { Mode::Edit };
         column()
@@ -706,7 +707,7 @@ impl Locations {
             .child(
                 row()
                     .gap(8.)
-                    .child(small_button("location-confirm", label, move || confirm.apply(change.clone(), remove.clone())))
+                    .child(small_button("location-confirm", label, move || confirm.apply(change.clone())))
                     .child(small_button("location-keep", "Keep it as it is", move || {
                         cancel.error.set(String::new());
                         cancel.mode.set(back.clone());
@@ -714,6 +715,17 @@ impl Locations {
             )
             .into()
     }
+}
+
+/// Why the files go, and which tasks picked the location.
+fn removal_intro(name: &str, deleting: bool, impact: &PlaceImpact) -> String {
+    let mut out = "These were made from its old settings, and are removed first (each branch is pushed before it goes).".to_string();
+    if !impact.users.is_empty() {
+        let titles = impact.users.iter().map(|user| user.node_title.as_str()).collect::<Vec<_>>().join(", ");
+        let after = if deleting { "They have no location afterwards, and the tasks under them inherit none." } else { "The tasks under them inherit the change." };
+        out.push_str(&format!(" {} task(s) use {name}: {titles}. {after}", impact.users.len()));
+    }
+    out
 }
 
 fn small_button(id: &str, label: &str, click: impl Fn() + 'static) -> View {

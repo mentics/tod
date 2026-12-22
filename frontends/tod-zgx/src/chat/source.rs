@@ -1,8 +1,8 @@
 //! Where a conversation panel's data comes from and its messages go. The
 //! panel knows only this: point it at another source, and it shows that one.
 
-use tod_agent::RunId;
-use tod_core::chat::{Overview, Page};
+use tod_agent::{AgentPlatform, RunId};
+use tod_core::chat::{Overview, Page, Provider};
 use tod_store::chats::{Live, Send};
 use uuid::Uuid;
 
@@ -47,7 +47,15 @@ impl Source for Memory {
     fn overview(&self, _: Vec<Live>) -> Pending<Overview> {
         done(Ok(Overview {
             marks: Default::default(),
-            providers: Vec::new(),
+            providers: [AgentPlatform::Claude, AgentPlatform::OpenAi]
+                .map(|platform| Provider {
+                    platform,
+                    models: Vec::new(),
+                    efforts: Vec::new(),
+                    default_model: "default".into(),
+                    default_effort: String::new(),
+                })
+                .into(),
         }))
     }
     fn send(&self, _: Send) -> Pending<()> {

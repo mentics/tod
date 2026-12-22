@@ -4,8 +4,10 @@ pub(crate) mod notices;
 pub(crate) mod shepherd;
 mod completion;
 pub(crate) mod draft;
+pub(crate) mod outline_edit;
 pub(super) mod decision;
 mod inspect_more;
+pub(crate) mod stuck;
 pub(crate) use inspect_more::{InspectorStore, Job, LinkRequest, Taxonomy};
 mod inspector;
 #[cfg(feature = "live")]
@@ -133,6 +135,8 @@ struct SavedCollection {
     /// An item whose inspector should scroll to its links when it opens
     /// (undoing a link change goes there). Taken by the section that shows them.
     reveal_links: RefCell<Option<String>>,
+    /// Credentials asked for and plan steps handed back (`stuck`).
+    stuck: stuck::Stuck,
     /// The answered decision whose correction is being written, and the words.
     correcting: Signal<Option<String>>,
     correction_text: Signal<String>,
@@ -191,6 +195,8 @@ struct SavedCollection {
     /// Where a link inside an inspector opens (the shell's: the floating inspector
     /// and a pinned one need it); false when it left the link to `select`.
     open_link: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, &str) -> bool>>>,
+    /// Creates, renames, moves and deletes items (`outline_edit`).
+    editor: RefCell<Option<Rc<outline_edit::Editor>>>,
     runtime: Runtime,
 }
 
@@ -475,7 +481,11 @@ impl SavedCollection {
 
     /// Answer a decision with option `index` (0-based). Against a data root the answer
     /// is recorded first and shown only once recorded; a refusal is shown, not hidden.
-    fn answer(self: &Rc<Self>, id: &str, index: usize) {
+    /// A credential's value is typed in `slot`.
+    fn answer(self: &Rc<Self>, slot: Slot, id: &str, index: usize) {
+        if stuck::answer(self, slot, id, index) {
+            return;
+        }
         self.give(id, decision::Given::Option(index));
     }
 
@@ -1466,6 +1476,25 @@ impl Collection {
         }
     }
 
+    /// The item of the row the cursor is on.
+    fn current_row_item(&self) -> Option<Item> {
+        let rows = self.rows();
+        let row = self.panel.with(|panel| rows.iter().find(|row| Some(&row.key) == panel.cursor.as_ref()).cloned());
+        row.or_else(|| rows.first().cloned())?.item
+    }
+
+    /// A key that edits the outline. A manual list keeps ⌥↑ and ⌥↓ for its own
+    /// order, and grouped rows are not in the outline's.
+    fn edit_key(&self, key: &Key, modifiers: Modifiers) -> bool {
+        let Some(edit) = outline_edit::Edit::row_key(key, modifiers) else { return false };
+        let manual = self.outline.is_none() && self.config().members().is_some();
+        let own = manual || self.rows().iter().any(|row| row.item.is_none());
+        if own && matches!(key, Key::ArrowUp | Key::ArrowDown) {
+            return false;
+        }
+        self.saved.edit_outline(edit, self.current_row_item())
+    }
+
     fn list_key(&self, key: &Key, shift: bool, alt: bool) -> bool {
         if matches!(key, Key::Character(value) if value == "/") {
             if self.saved.writer.is_none() {
@@ -1855,7 +1884,7 @@ fn editor_view(collection: &Collection, value_start: usize) -> View {
                 .w(195.)
                 .p(4.)
                 .gap(2.)
-                .bg(zgx::theme::tok::SURFACE_RAISED)
+                .bg(zgx::theme::tok::POPOVER_BG)
                 .border(1.)
                 .border_color(zgx::theme::tok::BORDER_STRONG)
                 .rounded(6.)
@@ -3114,7 +3143,7 @@ fn rows_pane(collection: Collection, editable: bool) -> View {
                     _ => {}
                 }
             }
-            key_event(event, |key, modifiers| listen.list_key(key, modifiers.shift, modifiers.alt));
+            key_event(event, |key, modifiers| listen.edit_key(key, modifiers) || listen.list_key(key, modifiers.shift, modifiers.alt));
         });
         // The heading of the group in view, over the rows (sticky): it is the
         // heading of the row at the top, whose own row it covers.
@@ -3247,11 +3276,14 @@ fn decision_cards(slot: Slot, saved: &Rc<SavedCollection>, item_id: &str, compac
                 .w_full()
                 .gap(6.);
                 let failure = saved.decision_error.clone();
+                // Resolve blockers shows it below, where it outlasts the card.
+                let warning = compact.then(|| stuck::warning(slot, &saved, Some(&item_id)));
                 column()
                     .w_full()
                     .gap(6.)
                     .mb(if compact { 4. } else { 0. })
                     .child(cards)
+                    .children(warning)
                     .child(switch_or_none(move || failure.get(), move |error, _| {
                         (!error.is_empty()).then(|| {
                             text(error)
@@ -3358,6 +3390,9 @@ fn decision_content(
     let decisions = saved.decisions.clone();
     let id = found.id.to_string();
     let open = found.answered_option().is_none();
+    if open && found.kind == decision::Kind::Credential {
+        return stuck::credential_card(slot, saved, &found, compact);
+    }
     let mut one = column().w_full().gap(8.);
         if compact {
             one = one.child(
@@ -3366,7 +3401,7 @@ fn decision_content(
                     .items_center()
                     .text_color(if open { tok::ACCENT } else { tok::TEXT_TERTIARY })
                     .child(crate::icons::icon(if open { "status-input" } else { "status-done" }, 14.))
-                    .child(text(if open { "NEEDS YOUR DECISION" } else { "DECIDED" }).text_size(11.).font_weight(500)),
+                    .child(text(found.heading(open)).text_size(11.).font_weight(500)),
             );
         }
         // The question in medium weight, as the mockup's card has it; what an
@@ -3405,7 +3440,7 @@ fn decision_content(
                                 .text_size(crate::theme::TEXT_SM)
                                 .text_color(tok::SUCCESS),
                         )
-                        .children(saved.answerer.is_some().then(|| {
+                        .children((saved.answerer.is_some() && found.kind != decision::Kind::Step).then(|| {
                             let start = saved.clone();
                             let start_id = id.clone();
                             button()
@@ -3474,7 +3509,7 @@ fn decision_content(
                                     .font_weight(500)
                                     .text_color(if primary { tok::SURFACE_SUNKEN } else { tok::TEXT_PRIMARY }),
                             )
-                            .on_click(move || answer.answer(&answer_id, index)),
+                            .on_click(move || answer.answer(slot, &answer_id, index)),
                     );
                 }
                 one = one.child(options);
@@ -3566,7 +3601,7 @@ fn decision_content(
                                         .text_color(tok::TEXT_SECONDARY)
                                     })),
                             )
-                            .on_click(move || answer.answer(&answer_id, index)),
+                            .on_click(move || answer.answer(slot, &answer_id, index)),
                     );
                 }
             }
@@ -3652,6 +3687,9 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
             .child(inspect_more::tags_section(slot, saved, item.clone()))
             .child(inspect_more::tag_check_section(slot, saved, item.clone()));
     }
+    if outline_node && !activity {
+        body = body.child(inspect_more::description_section(slot, saved, item.clone()));
+    }
     if !outline_node {
         let (described, id) = (saved.clone(), item.id.to_string());
         body = body.child(switch_or_none(
@@ -3688,6 +3726,9 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     }
     // Self-improvement: the evidence behind an improvement item, and Improve this.
     body = body.child(improve::inspector(slot, saved, &item));
+    if saved.outline_editable(&item) {
+        body = body.child(inspect_more::outline_actions(slot, saved, item.clone()));
+    }
     // The item's actions (`Inspector`): talk to an agent about it.
     if let Some(discuss) = saved.discuss_hook() {
         let target = item.id.to_string();
@@ -3825,6 +3866,7 @@ impl Panels {
             answerer: data.answerer.clone(),
             decision_error: cx.ui.signal(String::new()),
             reveal_links: RefCell::new(None),
+            stuck: stuck::Stuck::new(&cx.ui.runtime),
             correcting: cx.ui.signal(None),
             correction_text: cx.ui.signal(String::new()),
             tasks: cx.tasks.clone(),
@@ -3850,6 +3892,7 @@ impl Panels {
             notices: Default::default(),
             problem: Default::default(),
             open_link: Default::default(),
+            editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
         if let Some(refresh) = data.refresh.borrow_mut().take() {
@@ -3943,6 +3986,11 @@ impl Panels {
     pub(crate) fn set_improvement(&self, ops: improve::Ops, follow: Rc<dyn Fn(improve::ChatLink)>) {
         *self.saved.improve.borrow_mut() = Some(Rc::new(ops));
         *self.saved.follow_chat.borrow_mut() = Some(follow);
+    }
+
+    /// How a requested credential and a handed-back plan step are answered.
+    pub(crate) fn set_stuck(&self, ops: stuck::Ops) {
+        self.saved.stuck.set_ops(ops);
     }
 
     /// How Resolve blockers marks drafts ready and sends them back.
@@ -4715,6 +4763,7 @@ impl Panels {
         let key_shown = shown_id.clone();
         let key_saved = saved.clone();
         let view_saved = saved.clone();
+        let mounted = saved.clone();
         // The floating inspector takes keyboard focus when it opens, so 1-9
         // answer its decision without a click.
         let floating = {
@@ -4727,6 +4776,7 @@ impl Panels {
             .h_full()
             .focusable(true)
             .on_mount(move |node| {
+                mounted.stuck.panel(slot, node.clone());
                 if floating() && !node.focus() {
                     let later = node.clone();
                     node.after_layout(move || {
@@ -4739,6 +4789,17 @@ impl Panels {
                 if event.phase == EventPhase::Bubble {
                     return;
                 }
+                // F2 renames the item, ⌘⌫ deletes it.
+                if let InputEvent::KeyDown { key: key @ (Key::Function(2) | Key::Backspace), modifiers, .. } = &event.event
+                    && !key_saved.extras.forms_open()
+                    && let Some(edit) = outline_edit::Edit::row_key(key, *modifiers)
+                    && let Some(item) = key_shown().and_then(|id| inspect_more::shown_item(&key_saved, &id))
+                    && key_saved.outline_editable(&item)
+                {
+                    key_saved.edit_outline(edit, Some(item));
+                    event.prevent_default();
+                    return;
+                }
                 let InputEvent::KeyDown { key: Key::Character(value), modifiers, .. } = &event.event else {
                     return;
                 };
@@ -4747,14 +4808,24 @@ impl Panels {
                 }
                 let Some(item) = key_shown() else { return };
                 let found = key_saved.items.with(|items| items.iter().find(|held| held.id.as_ref() == item).cloned());
-                if key_saved.extras.forms_open() {
+                if key_saved.extras.forms_open() || stuck::typing(&key_saved, slot, &item) {
                     return;
                 }
-                if let Some(found) = found
-                    && key_saved.extras.shortcut(value, &found)
-                {
-                    event.prevent_default();
-                    return;
+                if let Some(found) = found {
+                    if key_saved.extras.shortcut(value, &found) {
+                        event.prevent_default();
+                        return;
+                    }
+                    let edit = match value.to_ascii_lowercase().as_str() {
+                        "d" => Some(outline_edit::Edit::Describe),
+                        "m" => Some(outline_edit::Edit::Move),
+                        _ => None,
+                    };
+                    if let Some(edit) = edit.filter(|_| key_saved.outline_editable(&found)) {
+                        key_saved.edit_outline(edit, Some(found));
+                        event.prevent_default();
+                        return;
+                    }
                 }
                 // A: this item's activity, in the Activity collection beside.
                 if value.eq_ignore_ascii_case("a") && item.parse::<uuid::Uuid>().is_ok() {
@@ -4766,9 +4837,9 @@ impl Panels {
                 let Some(open) = decision::for_item(&all, &item).into_iter().find(|d| d.answer.is_none()) else {
                     return;
                 };
-                if let Some(index) = decision::option_for_key(value, open.options.len()) {
+                if let Some(index) = decision::option_for_key(value, open.keys()) {
                     let id = open.id.to_string();
-                    key_saved.answer(&id, index);
+                    key_saved.answer(slot, &id, index);
                     event.prevent_default();
                 }
             })

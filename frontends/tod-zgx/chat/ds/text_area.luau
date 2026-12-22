@@ -13,6 +13,7 @@
 local locale = require("@self/locale")
 local control = require("@self/control")
 local field = require("@self/field")
+local TextScrollbar = require("@self/text_scrollbar")
 
 export type Props = {
 	value: State<string>,
@@ -59,6 +60,12 @@ return ui.component(function(props: Props): Node
 	local line = ui.theme.get("zeron.field.line") :: number? or 20
 	local rows, max_rows = props.rows or 3, props.max_rows or 10
 	local font = if props.mono then "$font.mono" else nil
+
+	-- Past its tallest the text scrolls, and leaves room for its bar.
+	local bar = TextScrollbar.use()
+	local function overflows(): boolean
+		return (measure.height or line) > line * max_rows
+	end
 
 	local height = ui.computed(function(): number
 		local h = measure.height or line
@@ -124,7 +131,7 @@ return ui.component(function(props: Props): Node
 		end
 	end
 
-	local area = ui.textarea(field.input({
+	local area = ui.textarea(bar.on(field.input({
 		ref = input_ref,
 		value = value,
 		label = props.label or props.name or props.placeholder or "",
@@ -149,7 +156,7 @@ return ui.component(function(props: Props): Node
 			end
 			return false
 		end,
-	}, size, focused))
+	}, size, focused)))
 
 	local box = field.frame {
 		size = size,
@@ -169,6 +176,9 @@ return ui.component(function(props: Props): Node
 			end
 		end,
 		area,
+		-- (Room for the bar, only while there is one: the frame's gap.)
+		ui.show(overflows, ui.div { w = 0, shrink = 0 }),
+		bar.view { shown = overflows, right = 0, top = 0, bottom = 0 },
 		-- The measure: the text wrapped as the field wraps it (a mark after
 		-- it, so a last empty line counts), unseen.
 		ui.text {

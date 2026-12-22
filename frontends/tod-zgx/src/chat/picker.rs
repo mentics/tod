@@ -1,7 +1,7 @@
 //! What a conversation runs on, picked above it: the agent, its model and its
 //! effort. Picking starts nothing; the next message runs on it.
 
-use tod_agent::{AgentLaunchOptions, AgentPlatform};
+use tod_agent::{AgentLaunchOptions, AgentPlatform, ModelTier};
 use tod_core::chat::Provider;
 use zgx::compose::prelude::*;
 
@@ -32,6 +32,21 @@ fn with_current(list: &[String], value: &str) -> Vec<String> {
         .into_iter()
         .chain(list.iter().cloned())
         .collect()
+}
+
+/// How a model is named: tod's own sizes (`tier:sonnet`) by Claude's name, or
+/// by the model that size is at another agent.
+fn model_label(platform: AgentPlatform, model: &str, listed: &[String]) -> String {
+    let Some(tier) = ModelTier::from_token(model) else {
+        return model.to_string();
+    };
+    let mut name = tier.name().to_string();
+    name[..1].make_ascii_uppercase();
+    match tier.newest_in(listed) {
+        _ if platform == AgentPlatform::Claude => name,
+        Some(id) => id.to_string(),
+        None => format!("{name} size"),
+    }
 }
 
 impl Panel {
@@ -83,7 +98,7 @@ impl Panel {
                 .into_iter()
                 .map(|model| {
                     (
-                        model.clone(),
+                        model_label(launch.platform, &model, &provider.models),
                         model == launch.model,
                         AgentLaunchOptions {
                             model,
@@ -110,6 +125,7 @@ impl Panel {
                     })
                     .collect()
             });
+        let model = model_label(launch.platform, &launch.model, provider.map_or(&[], |provider| &provider.models));
         let quiet = |words: &'static str| {
             text(words)
                 .text_size(11.)
@@ -123,7 +139,7 @@ impl Panel {
             .flex_wrap()
             .items_center()
             .child(self.dropdown("chat-agent", "Agent", launch.platform.label(), agents))
-            .child(self.dropdown("chat-model", "Model", &launch.model, models))
+            .child(self.dropdown("chat-model", "Model", &model, models))
             .children(
                 (!efforts.is_empty())
                     .then(|| self.dropdown("chat-effort", "Effort", &launch.effort, efforts)),
@@ -189,5 +205,19 @@ impl Panel {
                 })
                 .collect(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_is_named_for_the_agent_it_runs_on() {
+        let listed = vec!["tier:sonnet".to_string(), "gpt-6-terra".into(), "gpt-5-terra".into()];
+        assert_eq!(model_label(AgentPlatform::Claude, "tier:sonnet", &listed), "Sonnet");
+        assert_eq!(model_label(AgentPlatform::OpenAi, "tier:sonnet", &listed), "gpt-6-terra");
+        assert_eq!(model_label(AgentPlatform::OpenAi, "tier:haiku", &listed), "Haiku size");
+        assert_eq!(model_label(AgentPlatform::Cursor, "grok-4.7", &[]), "grok-4.7");
     }
 }

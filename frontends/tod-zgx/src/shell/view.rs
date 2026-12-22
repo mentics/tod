@@ -2627,6 +2627,9 @@ impl Shell {
             .then(|| self.pin(locate.clone()));
         column()
             .id(id)
+            // The layer slots lie on lets the pointer through, and so would a
+            // menu opened in one: a press on its item would only close it.
+            .pointer_events(true)
             .absolute()
             .overflow_hidden()
             .rounded(theme::RADIUS_XL)

@@ -37,6 +37,8 @@ export type Geometry = {
 	expanded: boolean,
 	next_text_expanded: boolean,
 	natural_height: number,
+	-- The draft is taller than the text box grows: it scrolls.
+	overflows: boolean,
 	height: number,
 	header_height: number,
 	tray_inset: number,
@@ -163,6 +165,7 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 		-- Natural is before the text box's min/max; height is the limited
 		-- target pill height. Neither is its animated/presented height.
 		natural_height = natural_height,
+		overflows = expanded and natural_box > TEXT_MAX,
 		height = height,
 		header_height = head,
 		tray_inset = chrome.tray_inset,

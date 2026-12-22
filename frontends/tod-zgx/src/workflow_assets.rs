@@ -383,13 +383,11 @@ fn choice_dialog(
     choices: impl IntoIterator<Item = View>,
 ) -> View {
     let cancel = opened.clone();
-    modal(title, opened.clone())
+    crate::dialog(title, opened.clone())
         .lazy()
         .w(460.)
         .p(14.)
         .gap(9.)
-        .rounded(9.)
-        .bg(BACKGROUND)
         .child(text(title).text_size(19.))
         .child(row().gap(6.).flex_wrap().children(choices))
         .child(control("Cancel").on_click(move || {
@@ -928,12 +926,9 @@ fn area(label: &str, value: Signal<String>, height: f32) -> View {
         .gap(3.)
         .child(text(label.to_owned()).text_size(12.).text_color(MUTED))
         .child(
-            text_area(label.to_owned(), value)
-                .h(height)
-                .p(8.)
-                .bg(BACKGROUND)
-                .border(1.)
-                .border_color(LINE),
+            crate::text_box::text_box(label, value, height, |area| {
+                area.p(8.).bg(BACKGROUND).border(1.).border_color(LINE)
+            }),
         )
 }
 

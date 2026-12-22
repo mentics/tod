@@ -26,14 +26,17 @@ use tod_store::{
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use uuid::Uuid;
-use zgx::{compose::prelude::*, reactive::Signal};
+use zgx::{
+    compose::{NodeHandle, prelude::*},
+    reactive::Signal,
+};
 use zgx_desktop::{Application, FontData, WindowContext};
 use zgx_script::{ScriptHost, Value};
 
 pub(crate) use marks::bubble;
 pub(crate) use source::{Memory, Source};
 
-use crate::shell::layout::SlotId;
+use crate::{shell::layout::SlotId, text_box::Number};
 
 /// What a conversation is about: an item, or one request on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -359,6 +362,8 @@ pub(crate) struct Panel {
     chats: Chats,
     slot: SlotId,
     host: Rc<ScriptHost>,
+    /// The mounted chat, for reaching its window.
+    root: Rc<RefCell<Option<NodeHandle>>>,
     /// Why the page could not be loaded.
     broken: Option<String>,
     shown: Signal<Option<Shown>>,
@@ -382,8 +387,26 @@ impl Panel {
         );
         host.window_size(chats.0.viewport.clone());
         host.shared("platform", std::env::consts::OS);
+        host.shared("tod.chat.slot", f64::from(slot));
         stubs::install(&host);
+        // A text box of the chat's asks for its scrollbar as it mounts
+        // (chat/ds/text_scrollbar.luau).
+        let root: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
+        let (shares, within, tasks) = (Rc::downgrade(&host), root.clone(), chats.0.tasks.clone());
+        host.action("text_box.follow", move |id| {
+            let Value::Str(id) = id else { return };
+            let (shares, within) = (shares.clone(), within.clone());
+            // Once what is mounting is all there.
+            tasks.spawn(async move {
+                let (Some(host), Some(root)) = (shares.upgrade(), within.borrow().clone()) else { return };
+                let number = |name: &str| Number::Shared(Rc::new(host.shared(&format!("{id}.{name}"), 0.)));
+                if let Err(error) = crate::text_box::follow_id(&id, &root, number("offset"), number("limit")) {
+                    eprintln!("The text box {id} has no scrollbar: {error}");
+                }
+            });
+        });
         let mut panel = Self {
+            root,
             chats,
             slot,
             host,
@@ -523,6 +546,11 @@ impl Panel {
     /// The conversation shown, if any.
     pub fn conversation(&self) -> Option<Uuid> {
         self.shown.with_untracked(|shown| shown.as_ref()?.id)
+    }
+
+    /// Smoke checks: whether the next message runs on `platform`.
+    pub fn runs_on(&self, platform: tod_agent::AgentPlatform) -> bool {
+        self.shown.with_untracked(|shown| shown.as_ref().and_then(Shown::launch).is_some_and(|launch| launch.platform == platform))
     }
 
     /// Smoke checks: whether the item's conversations are listed.
@@ -873,10 +901,13 @@ impl Panel {
         }
         let (visible, empty, open) = (self.shown.clone(), self.shown.clone(), self.clone());
         let read = self.clone();
-        let problem = self.chats.0.problem.clone();
+        let (problem, root) = (self.chats.0.problem.clone(), self.root.clone());
         let shown_when = |shown: bool| if shown { Styles::new() } else { Styles::new().hidden() };
         let chat = column()
             .id(self.id("chat-slot"))
+            .on_mount(move |node| {
+                root.replace(Some(node));
+            })
             .w_full()
             .min_w(0.)
             .h_full()
