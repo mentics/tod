@@ -100,6 +100,7 @@ pub mod logging;
 pub mod media;
 pub mod skills;
 pub mod node_context;
+pub mod open_work;
 pub mod outline_edit;
 pub mod outside_findings;
 pub mod kickbacks;

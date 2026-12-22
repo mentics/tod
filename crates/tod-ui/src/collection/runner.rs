@@ -504,6 +504,9 @@ impl Shared {
     pub fn view(&self, area: Option<zgx::scene::Rect>) -> View {
         let (outside, shared, read) = (self.clone(), self.clone(), self.popup.clone());
         overlay()
+            // A press here leaves focus where it is: a row that had it and went
+            // would hand it to the inspector's last control, scrolling there.
+            .focus_on_press(false)
             .absolute()
             .top(0.)
             .left(0.)

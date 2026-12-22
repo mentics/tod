@@ -1337,11 +1337,13 @@ impl Panel {
 
     fn decision_form(&self, decision: PendingDecision, app: &App) -> View {
         let id = decision.id;
+        let task = self.task.with_untracked(|task| task.as_ref().map(|(id, _)| id.clone()));
+        let open = task.and_then(|task| app.collections.as_ref().and_then(|panels| panels.opener(&task)));
         let mut form = section()
             .id(format!("workflow-decision-{id}"))
-            .child(crate::markdown::view(&decision.question, &format!("workflow-decision-{id}-question"), crate::theme::TEXT_MD, 500));
+            .child(crate::markdown::linked(&decision.question, &format!("workflow-decision-{id}-question"), crate::theme::TEXT_MD, 500, open.clone()));
         if let Some(detail) = decision.detail {
-            form = form.child(crate::markdown::view(&detail, &format!("workflow-decision-{id}-detail"), crate::theme::TEXT_SM, 400));
+            form = form.child(crate::markdown::linked(&detail, &format!("workflow-decision-{id}-detail"), crate::theme::TEXT_SM, 400, open));
         }
         #[cfg(feature = "live")]
         {

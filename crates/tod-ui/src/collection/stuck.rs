@@ -344,11 +344,12 @@ pub(super) fn credential_card(slot: Slot, saved: &Rc<SavedCollection>, request: 
                 .child(text(request.heading(true)).text_size(11.).font_weight(500)),
         );
     }
-    card = card.child(crate::markdown::view(
+    card = card.child(crate::markdown::linked(
         &name,
         &slot.id(&format!("decision-{id}-question")),
         if compact { crate::theme::TEXT_MD } else { 15. },
         500,
+        saved.opener(&request.item),
     ));
     if !why.is_empty() {
         card = card.child(line(format!("The agent says: {why}")).id(slot.id(&format!("credential-{id}-why"))));
