@@ -304,9 +304,9 @@ mod tests {
         let conn = tod_store::rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
         let repo = ConversationRepo::new(&conn);
         assert!(latest_session(&conn, fx.node).unwrap().is_none());
-        let first = repo.create(Focus::Node(fx.node), ProtocolKind::Implement, Some("claude"), None, None).unwrap();
+        let first = repo.create(Focus::Node(fx.node), ProtocolKind::Implementation, Some("claude"), None, None).unwrap();
         repo.set_agent_session(first.id, Some("s1"), None).unwrap();
-        repo.create(Focus::Node(fx.node), ProtocolKind::Verify, Some("claude"), None, None).unwrap();
+        repo.create(Focus::Node(fx.node), ProtocolKind::Verification, Some("claude"), None, None).unwrap();
         assert_eq!(latest_session(&conn, fx.node).unwrap().map(|c| c.id), Some(first.id));
     }
 }
