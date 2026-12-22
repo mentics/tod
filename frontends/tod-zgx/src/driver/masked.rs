@@ -7,7 +7,7 @@ use zgx::widgets::Ui;
 
 const DOTS: &str = "•••";
 /// Where the framework's replies cut a long text.
-const CUTS: [usize; 5] = [40, 60, 120, 200, usize::MAX];
+const CUTS: [usize; 4] = [40, 60, 120, 200];
 
 /// The text of every masked field in the window.
 pub fn typed(ui: &Ui) -> Vec<String> {
