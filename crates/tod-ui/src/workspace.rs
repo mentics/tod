@@ -24,24 +24,6 @@ pub struct Workspace {
 
 const COMMANDS: &[Command] = &[
     Command {
-        id: "pause",
-        label: "Pause runner",
-        plural: None,
-        aliases: "suspend",
-        detail: "",
-        shortcut: "",
-        target: Target::One(Kind::Task),
-    },
-    Command {
-        id: "resume",
-        label: "Resume runner",
-        plural: None,
-        aliases: "continue",
-        detail: "",
-        shortcut: "",
-        target: Target::One(Kind::Task),
-    },
-    Command {
         id: "conversation",
         label: "Chat with an agent about this",
         plural: None,
@@ -142,9 +124,27 @@ const COMMANDS: &[Command] = &[
     },
 ];
 
+/// The palette's commands: the workspace's, and a task's runner actions
+/// (`collection::runner`).
+fn commands() -> impl Iterator<Item = Command> {
+    #[cfg(not(feature = "live"))]
+    let runner = std::iter::empty();
+    #[cfg(feature = "live")]
+    let runner = crate::collection::runner::PALETTE.iter().map(|(id, label, aliases, _)| Command {
+        id,
+        label,
+        plural: None,
+        aliases,
+        detail: "",
+        shortcut: "",
+        target: Target::One(Kind::Task),
+    });
+    COMMANDS.iter().cloned().chain(runner)
+}
+
 /// The ids of the commands the workspace defines.
 pub fn command_ids() -> impl Iterator<Item = &'static str> {
-    COMMANDS.iter().map(|command| command.id)
+    commands().map(|command| command.id)
 }
 
 impl Workspace {
@@ -153,7 +153,7 @@ impl Workspace {
     pub fn local(frequency: BTreeMap<String, u32>) -> Self {
         Self {
             records: Vec::new().into(),
-            commands: COMMANDS.to_vec(),
+            commands: commands().collect(),
             live: false,
             message: String::new(),
             frequency,
@@ -164,15 +164,7 @@ impl Workspace {
     pub fn live(records: Vec<Record>, frequency: BTreeMap<String, u32>) -> Self {
         Self {
             records: records.into(),
-            commands: COMMANDS
-                .iter()
-                .filter(|command| matches!(
-                    command.id,
-                    "pause" | "resume" | "conversation" | "new-collection" | "open-collection" | "create-collection-from-selection"
-                        | "new-item" | "new-child-item" | "rename-item" | "describe-item" | "move-item" | "delete-item"
-                ))
-                .cloned()
-                .collect(),
+            commands: commands().filter(|command| command.id != "edit-collection").collect(),
             live: true,
             message: String::new(),
             frequency,
@@ -269,31 +261,10 @@ impl Workspace {
                 for id in &targets {
                     self.record(id).ok_or("A target is no longer in the workspace.")?;
                 }
-                self.message = match command {
-                    "edit-collection" => return Err("This window has no collection panels.".into()),
-                    "pause" | "resume" => {
-                        let task = std::sync::Arc::make_mut(&mut self.records)
-                            .iter_mut()
-                            .find(|record| record.item.id == targets[0])
-                            .ok_or("This task is no longer in the workspace.")?;
-                        let (required, next) = if command == "pause" {
-                            ("Running", "Paused")
-                        } else {
-                            ("Paused", "Running")
-                        };
-                        if task.status != required {
-                            return Err(format!(
-                                "{} must have a {} runner.",
-                                task.item.title,
-                                required.to_lowercase()
-                            ));
-                        }
-                        task.status = next.into();
-                        format!("{next} the runner for {}.", task.item.title)
-                    }
-                    _ => return Err(format!("Unknown command {command}.")),
-                };
-                self.record_use(command);
+                return Err(match command {
+                    "edit-collection" => "This window has no collection panels.".into(),
+                    _ => format!("Unknown command {command}."),
+                });
             }
         }
         Ok(())

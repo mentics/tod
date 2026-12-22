@@ -867,6 +867,7 @@
         cursor: 'WORK-QUERY-PROTOTYPE', marks: {}, anchor: null, collapsed: {}, stripOpen: false, chipSel: 0, chipEdit: null, sugI: 0,
         inspect: 'WORK-QUERY-PROTOTYPE', chatTarget: 'WORK-QUERY-PROTOTYPE', sel: {}, nav: {}, sessionsOpen: false, model: 0, draft: {},
         unseen: { 'WORK-WEBHOOK': true },
+        runs: {},
         chats: {
           'WORK-CHIPS': [{ who: 'user', text: 'Split the chip parser from the renderer.' }, { who: 'working' }],
           'WORK-WEBHOOK': [{ who: 'user', text: 'Why did verification fail?' }, { who: 'agent', text: 'Obligation 3 failed twice: retries are logged before the backoff, so the trace shows a retry that never ran. I left the decision on the task.' }],
@@ -1702,14 +1703,48 @@
       var c = S.conflict, d = CONFLICTS[c.kind];
       return '<div class="zw-backdrop" data-act="cflcancel"></div><div class="zw-dialog zw-conflict" role="dialog" aria-label="' + esc(d.title) + '"><div class="t">' + esc(d.title) + '</div><div class="z-sm z-sec">' + esc(d.detail) + '</div>' +
         d.since.map(function (x) { return '<div class="z-sm">' + esc(x) + '</div>'; }).join('') +
-        '<div class="z-sm z-ter">Before: ' + esc(d.before) + '</div><div class="z-sm z-ter">Now: ' + esc(d.after) + '</div>' +
+        (d.before ? '<div class="z-sm z-ter">Before: ' + esc(d.before) + '</div><div class="z-sm z-ter">Now: ' + esc(d.after) + '</div>' : '') +
         '<div class="z-menu-inline">' + d.choices.concat(['Cancel']).map(function (ch, i) { return '<div class="it' + (i === c.i ? ' cur' : '') + '" data-act="cflchoose" data-arg="' + i + '"><span>' + esc(ch) + '</span><span class="sp"></span><span class="z-ter z-sm">' + (i + 1) + '</span></div>'; }).join('') + '</div>' +
-        '<div class="z-ter z-sm">↑ ↓ or 1–' + (d.choices.length) + ' choose · Enter · Esc keeps everything as it is</div></div>';
+        '<div class="z-ter z-sm">↑ ↓ or 1' + (d.choices.length > 1 ? '–' + d.choices.length : '') + ' choose · Enter · Esc keeps everything as it is</div></div>';
     }
     function cflChoose(i) {
       var c = S.conflict, d = CONFLICTS[c.kind]; S.conflict = null; el.focus();
-      if (i < d.choices.length) { toast(d.results[i]); } else toast('Nothing changed');
+      if (i < d.choices.length) { if (d.run) d.run(); toast(d.results[i]); } else toast('Nothing changed');
       render();
+    }
+    /* a task's runner actions: the inspector's split button, a row's menu and the palette
+       all lead here; what removes something asks first, with the highlight on Cancel */
+    var PLACES = [['Worktrees', 'this machine'], ['Dev container', 'api-dev'], ['Cloud sandboxes', 'cloud sandbox']];
+    function runs(it) { return it.type === 'Task' && it.phase !== 'Released'; }
+    function runnerOf(it) { return S.runs[it.id] || (S.runs[it.id] = { on: it.status === 'Working', place: 0, defer: '' }); }
+    function runnerSay(it, text) { note(text + ' · ' + titleOf(it)); toast(text + ' · ' + titleOf(it)); }
+    function runnerAsk(it, title, detail, impact, apply, done) {
+      CONFLICTS.runner = { title: title, detail: titleOf(it), since: impact, before: '', after: '', choices: [apply], results: [detail], run: done };
+      S.conflict = { kind: 'runner', i: 1 }; render(); el.focus();
+    }
+    function runnerDefault(it) { var r = runnerOf(it); return r.on ? { l: 'Stop now', run: function () { r.on = false; runnerSay(it, 'Stopped'); } } : { l: 'Resume', run: function () { r.on = true; runnerSay(it, 'Resumed'); } }; }
+    function runnerItems(it, at) {
+      var r = runnerOf(it), stop = r.on ? ['Its run is stopped first.'] : [];
+      return [runnerDefault(it),
+        { l: 'Check now', run: function () { runnerSay(it, 'Checked: the gate is not clear yet'); } },
+        { l: 'Migrate to…', run: function () { S.menu = { kind: 'pick', title: 'Migrate to', x: at.x, y: at.y, i: r.place ? 0 : 1, items: PLACES.map(function (pl, i) { return { l: pl[0], sub: pl[1], on: i === r.place, run: function () {
+          if (i === r.place) { toast('It is already in ' + pl[0]); return; }
+          runnerAsk(it, 'Migrate to ' + pl[0] + '?', 'Migrated to ' + pl[0], stop.concat(['Its branch is pushed, then its worktree in ' + PLACES[r.place][0] + ' is removed.', 'The next run sets its files up in ' + pl[0] + '.']), 'Remove and migrate', function () { r.place = i; r.on = false; }); } }; }) }; } },
+        { l: 'Reset environment…', run: function () { runnerAsk(it, 'Reset environment?', 'Environment reset', stop.concat(['Its branch is pushed, then its worktree is removed and made again.', 'Files git ignores (.env, build outputs) are lost.']), 'Reset environment', function () { r.on = false; }); } },
+        r.defer ? { l: 'Bring back', sep: true, run: function () { r.defer = ''; runnerSay(it, 'Brought back'); } } : { l: 'Defer…', sep: true, run: function () { runnerDefer(it, at); } }];
+    }
+    function runnerDefer(it, at) { var r = runnerOf(it); S.menu = { kind: 'pick', title: 'Defer for', x: at.x, y: at.y, i: 0, items: ['1 hour', '4 hours', 'Until tomorrow', '1 week'].map(function (d) { return { l: d, run: function () { r.defer = d; runnerSay(it, 'Deferred: ' + d.toLowerCase()); } }; }) }; }
+    function runnerMenu(it, at, more) { S.menu = { kind: 'pick', title: titleOf(it), x: at.x, y: at.y, i: 0, items: (runs(it) ? runnerItems(it, at) : []).concat(more || []) }; }
+    function middle() { var b = el.getBoundingClientRect(); return { x: Math.round(b.width / 2 - 120), y: Math.round(b.height / 4) }; }
+    function runnerSection(it) {
+      if (!runs(it)) return ''; var r = runnerOf(it);
+      return '<div class="zi-sec z-label">Runner</div><div class="z-sm">' + (r.on ? 'Running' : 'Stopped') + ' · ' + esc(PLACES[r.place][0]) + (r.defer ? ' · Deferred: ' + esc(r.defer.toLowerCase()) : '') + '</div><div style="display:flex;gap:6px">' +
+        Button({ label: runnerDefault(it).l, size: 'sm', act: 'runner', arg: it.id + '|default' }) + Button({ icon: 'chevD', size: 'sm icon', act: 'runner', arg: it.id + '|menu', title: 'More runner actions' }) +
+        Button({ label: r.defer ? 'Bring back' : 'Defer…', variant: 'ghost', size: 'sm', act: 'runner', arg: it.id + '|defer' }) + '</div>';
+    }
+    function runnerAct(t, arg) {
+      var q = arg.split('|'), it = byId(q[0]), r = runnerOf(it), a = t.getBoundingClientRect(), b = el.getBoundingClientRect(), at = { x: a.left - b.left, y: a.bottom - b.top + 4 };
+      if (q[1] === 'default') runnerDefault(it).run(); else if (q[1] === 'menu') runnerMenu(it, at); else if (r.defer) { r.defer = ''; runnerSay(it, 'Brought back'); } else runnerDefer(it, at);
     }
     function showConflict(kind) { S.conflict = { kind: kind, i: 0 }; render(); }
     /* a problem in tod, selected in the shepherd panel */
@@ -1751,7 +1786,7 @@
         var ob = effectiveObligations(it);
         body = '<div class="zi-meta"><span class="z-mono z-ter">' + esc(it.id) + '</span>' + (it.phase ? Badge({ label: it.phase }) : '') + '</div>' +
           '<div class="zi-desc">' + esc(it.desc) + (it.type === 'Task' ? ' <span class="z-link z-sm" data-act="toast" data-arg="Edits the description in a dialog; ⌘Enter saves">Edit</span>' : '') + '</div>' +
-          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + opsSection(it) + implSection(it) + productSection(it) + suggestSection(it) + setupSection(it) +
+          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + runnerSection(it) + opsSection(it) + implSection(it) + productSection(it) + suggestSection(it) + setupSection(it) +
           '<dl class="zi-fields">' +
           '<dt>Tags</dt><dd>' + (it.tags || []).map(function (t) { return Badge({ label: t, tone: t === 'Keyboard-first' ? 'accent' : '' }); }).join('') + '<span class="z-link z-sm" data-act="toast" data-arg="Edit tags shows manual and automatic tags">Edit</span></dd>' +
           (it.cost != null ? '<dt>Agent cost</dt><dd>$' + it.cost.toFixed(2) + '</dd>' : '') +
@@ -2327,7 +2362,7 @@
     var OUTLINE_EDITS = [['New item in it', 'Asks for a title or a Linear ticket, and Task or Plain item'], ['Rename', 'Edits the title'], ['Move to…', 'Searches the outline for the new parent'], ['Delete', 'Lists the items below and the worktrees and sandboxes it removes; Delete is offered once nothing is in the way']];
     function paletteEntries() {
       var cur = byId(S.inspect);
-      var ctx = cur ? (cur.type === 'Task' ? [{ kind: 'cmd', name: cur.status === 'Working' ? 'Pause runner' : 'Resume runner', target: titleOf(cur), run: function () { note((cur.status === 'Working' ? 'Paused runner' : 'Resumed runner') + ' · ' + titleOf(cur)); toast((cur.status === 'Working' ? 'Paused' : 'Resumed') + ' · ' + titleOf(cur)); } }] : []).concat([
+      var ctx = cur ? (runs(cur) ? runnerItems(cur, middle()).map(function (a) { return { kind: 'cmd', name: a.l, target: titleOf(cur), run: a.run }; }).concat([{ kind: 'cmd', name: 'Runner actions…', target: titleOf(cur), run: function () { runnerMenu(cur, middle()); render(); } }]) : []).concat([
         { kind: 'cmd', name: 'Chat with an agent about this', target: titleOf(cur), run: function () { chatAbout(cur.id); } },
         { kind: 'cmd', name: 'New item in this one…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[0][1]); } },
         { kind: 'cmd', name: 'Rename this item…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[1][1]); } },
@@ -2491,7 +2526,7 @@
         if (row && row.group) scopes.push(['This group', row.group, visibleRows().filter(function (r) { return r.group === row.group && r.kind === 'item'; }).length]);
         scopes.push(['All matches', results().length + ' items', results().length]);
         inner = '<div class="hd z-label">Act on</div>' + scopes.map(function (s, i) { return '<div class="it' + (i === m.i ? ' cur' : '') + '" data-act="scope" data-arg="' + i + '"><span>' + esc(s[0]) + '</span><span class="sp"></span><span class="z-ter z-sm">' + esc(s[1]) + '</span></div>'; }).join('') +
-          '<div class="z-sep"></div>' + ['Add tag…', 'Chat with an agent about this', 'Pause runner', 'All actions…'].map(function (a) { return '<div class="it" data-act="toast" data-arg="' + a + '">' + a + '</div>'; }).join('');
+          '<div class="z-sep"></div>' + ['Add tag…', 'Chat with an agent about this', 'All actions…'].map(function (a) { return '<div class="it" data-act="toast" data-arg="' + a + '">' + a + '</div>'; }).join('');
       }
       if (m.kind === 'panel') inner = ['New collection', 'Open collection', 'Save a copy', 'Rename collection', 'Delete collection', 'Create from selection'].map(function (a) { return '<div class="it" data-act="panelcmd" data-arg="' + a + '">' + a + '</div>'; }).join('');
       if (m.kind === 'layout') inner = '<div class="hd z-label">' + esc(slotName(S.focus)) + '</div>' + layoutCommands().map(function (c, i) { return '<div class="it' + (i === m.i ? ' cur' : '') + '" data-act="layoutcmd" data-arg="' + i + '"><span>' + c[0] + '</span><span class="sp"></span><span class="z-ter z-sm">' + c[1] + '</span></div>'; }).join('');
@@ -2624,6 +2659,7 @@
         case 'stog': case 'sseg': case 'smulti': case 'sopen': case 'spick': case 'sreset': case 'sdo': case 'secedit': case 'secdel': case 'seccancel': case 'secgone': case 'vmgone': case 'sadd': case 'sdel': case 'smove': case 'sunuse': case 'suse': settingsAct(a, arg); break;
         case 'impl': case 'impltake': case 'implcur': var isl = t.closest('[data-slot]'); implAct(a, arg, isl && isl.getAttribute('data-slot')); break;
         case 'cflchoose': cflChoose(+arg); return;
+        case 'runner': runnerAct(t, arg); render(); return;
         case 'cflcancel': S.conflict = null; el.focus(); toast('Nothing changed'); return;
         case 'help': S.help = !S.help; break;
         case 'helpclose': S.help = false; break;
@@ -2707,7 +2743,7 @@
     });
     el.addEventListener('contextmenu', function (e) {
       var row = e.target.closest('.z-row[data-act="row"]'); if (!row) return; e.preventDefault();
-      var b = el.getBoundingClientRect(); setFocus(row.closest('[data-slot]').getAttribute('data-slot')); S.cursor = row.getAttribute('data-arg'); S.menu = { kind: 'scope', x: e.clientX - b.left, y: e.clientY - b.top, i: 0 }; render();
+      var b = el.getBoundingClientRect(); setFocus(row.closest('[data-slot]').getAttribute('data-slot')); S.cursor = row.getAttribute('data-arg'); var rit = byId(S.cursor); runnerMenu(rit, { x: e.clientX - b.left, y: e.clientY - b.top }, [{ l: 'Chat with an agent about this', sep: runs(rit), run: function () { chatAbout(rit.id); } }, { l: 'Navigate to…', run: function () { toast('Navigate to · ' + titleOf(rit)); } }]); render();
     });
     el.addEventListener('input', function (e) {
       if (e.target.id === 'zw-pal') { S.palette.q = e.target.value; S.palette.i = 0; render(); }
