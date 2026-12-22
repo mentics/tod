@@ -116,6 +116,7 @@ pub mod permission;
 pub mod phase;
 pub mod process;
 pub mod process_bundle;
+pub mod problem_report;
 pub mod orchestrator_github;
 pub mod checks;
 pub mod fixer;

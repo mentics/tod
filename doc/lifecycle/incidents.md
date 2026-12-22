@@ -3,8 +3,8 @@
 Spec: `doc/requests/design.md` 4.1, 4.3, 4.4 (build step 6). Code:
 `tod_store::incident_class`, `tod_store::incidents`, `tod_core::incident`,
 `tod_core::conversation::incident`, the daemon's `incident_pass`
-(`tod-agentd/src/runners.rs`), the status bar's Incidents button
-(`tod_ui::views::incidents_dialog`).
+(`tod-agentd/src/runners.rs`), the app's Incidents panel
+(`tod_core::incident::board`, `tod_ui::collection::incidents`).
 
 Fifty nodes hitting an expired GitHub token must be one problem, not fifty
 retry ladders and fifty requests. An **incident** is that one problem. The
@@ -98,9 +98,10 @@ bot-silence request (design 4.4's auto-proceed, step 1) is unchanged.
 
 ## Status bar
 
-Open incidents show as **Incidents (N)** in the status bar; it opens a list of
-each incident, the nodes parked on it, a sample error, and Dismiss
-(`Op::Dismiss`, which resolves and releases the nodes).
+The status bar counts open incidents and opens the Incidents panel
+([REQ-INCIDENT-01](../redesign/status-bar.md#req-incident-01--one-failure-that-holds-many-tasks)):
+what failed, the nodes parked on it, the next try, and Dismiss (`Op::Dismiss`,
+which resolves and releases the nodes).
 
 ## Storage
 
