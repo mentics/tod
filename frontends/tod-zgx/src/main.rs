@@ -19,6 +19,8 @@ mod lifecycle_editor;
 mod undo_scope;
 mod lifecycle_settings;
 #[cfg(feature = "live")]
+mod files_impact;
+#[cfg(feature = "live")]
 mod improvement_settings;
 #[cfg(feature = "live")]
 mod live;
@@ -124,6 +126,9 @@ struct App {
     written_uses: Rc<RefCell<BTreeMap<String, u32>>>,
     #[cfg(feature = "live")]
     backend: Option<live::Backend>,
+    /// The window's one dialog for a change that removes a task's files.
+    #[cfg(feature = "live")]
+    files_impact: Option<files_impact::FilesImpact>,
     #[cfg(feature = "live")]
     tasks: zgx_desktop::TaskSpawner,
 }
@@ -1879,6 +1884,8 @@ fn mount(
         #[cfg(feature = "live")]
         written_uses,
         #[cfg(feature = "live")]
+        files_impact: backend.as_ref().map(|backend| files_impact::FilesImpact::new(cx, backend.fleet_access())),
+        #[cfg(feature = "live")]
         backend,
         #[cfg(feature = "live")]
         tasks: cx.tasks.clone(),
@@ -2244,7 +2251,7 @@ fn mount(
         });
         #[cfg(feature = "live")]
         let registered = if let Some(backend) = &app.backend {
-            let keys = settings::register(&shell, cx, backend.root().to_path_buf(), Some(backend.fleet_access()), links_view.clone());
+            let keys = settings::register(&shell, cx, backend.root().to_path_buf(), Some(backend.fleet_access()), app.files_impact.clone(), links_view.clone());
             keys.load();
             *app.command_keys.borrow_mut() = Some(keys);
             true
@@ -2283,6 +2290,10 @@ fn mount(
     app.attach_shell(&shell, cx);
     let open_search = app.clone();
     let shell_view = shell.view(hosted, move || open_search.open(None, false));
+    #[cfg(feature = "live")]
+    let files_dialog = app.files_impact.as_ref().map(files_impact::FilesImpact::view);
+    #[cfg(not(feature = "live"))]
+    let files_dialog: Option<View> = None;
     let view = cx.render(
         overlay()
             .w_full()
@@ -2336,6 +2347,7 @@ fn mount(
             .child(shell_view)
             .child(pages_layer(pages, app.surface.clone()))
             .child(message_bar(message))
+            .child(files_dialog.unwrap_or_else(div))
             .child(palette_backdrop(&app))
             .child(palette_view(&app)),
     );
