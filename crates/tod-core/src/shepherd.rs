@@ -291,11 +291,14 @@ pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>, limits: &L
                 attempts: None,
             }),
             (_, Supervision::Stalled(stall)) if task.group == MOVING && task.attempts >= TRIES => {
-                // An older build let the diagnosis run replace the real reason.
+                // Why it stands now, unless that only says a diagnosis ran: then
+                // the reason kept when the diagnosis was asked for. An older kept
+                // reason never hides a newer stop (a spent session limit once
+                // reached the user as "Not started").
                 let words = match stall_words(stall) {
-                    now if !task.stall.is_empty() && task.diagnosis.is_some() && !now.contains(crate::autopilot::DIAGNOSED) => now,
+                    now if !now.contains(crate::autopilot::DIAGNOSED) => now,
                     _ if !task.stall.is_empty() => task.stall.clone(),
-                    now if now.contains(crate::autopilot::DIAGNOSED) && !task.why.is_empty() => task.why.clone(),
+                    _ if !task.why.is_empty() => task.why.clone(),
                     now => now,
                 };
                 let nothing = task.found == store::FOUND_NOTHING || task.diagnosis.as_deref() == Some(NO_CAUSE);
@@ -686,10 +689,21 @@ fn scope(
     ))
 }
 
-/// Whether the daemon has a run of `node` in progress.
-fn is_running(ctx: &Ctx, node: Uuid) -> Result<bool> {
-    let Some(daemon) = ctx.daemon else { return Ok(false) };
-    Ok(daemon.snapshot()?.iter().any(|run| run.node == node && run.running))
+/// Whether `node` still stands stalled, read again now: no run of it is in
+/// progress and it waits on nothing else.
+fn still_stalled(ctx: &Ctx, node: Uuid) -> Result<bool> {
+    if let Some(daemon) = ctx.daemon
+        && daemon.snapshot()?.iter().any(|run| run.node == node && run.running)
+    {
+        return Ok(false);
+    }
+    let standings = crate::next_actor::compute(ctx.fleet, ctx.root)?;
+    Ok(standings.get(&node).is_some_and(|s| matches!(Supervision::of(s), Supervision::Stalled(_))))
+}
+
+/// A task that got going by itself: followed afresh, owing no diagnosis.
+fn came_back(ctx: &Ctx, node: Uuid, now: i64) -> Result<()> {
+    put(ctx, node, MOVING, None, "It got going by itself".into(), Some(0), now)
 }
 
 /// One pass, when the Shepherd is on and not paused.
@@ -708,12 +722,13 @@ pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
     let standings = crate::next_actor::compute(ctx.fleet, ctx.root)?;
     limits.scope = ctx.fleet.read(|conn| scope(conn, &standings))?;
     for decision in decide(&held, &standings, &limits) {
-        // A run may have come back since the standings were read (the daemon
-        // resumes its runs as it starts): then nothing is stalled.
+        // A run may have come back, or gone on to a wait, since the standings
+        // were read (the daemon resumes its runs as it starts): then nothing is
+        // stalled. The same is asked again when the runner refuses.
         if let Decision::Diagnose { node, .. } | Decision::Move { node, .. } = &decision
-            && is_running(ctx, *node)?
+            && !still_stalled(ctx, *node)?
         {
-            put(ctx, *node, MOVING, None, "Working".into(), None, now)?;
+            came_back(ctx, *node, now)?;
             continue;
         }
         match decision {
@@ -742,6 +757,10 @@ pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
                     Err(error) => Some(format!("{error:#}")),
                 };
                 if let Some(error) = failed {
+                    if !still_stalled(ctx, node)? {
+                        came_back(ctx, node, now)?;
+                        continue;
+                    }
                     let why = format!("{stall}\n\nIts diagnosis could not start: {error}");
                     hand_over(ctx, node, &why, now)?;
                     report.failed.push((node, why));
@@ -760,6 +779,7 @@ pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
                         hand_over(ctx, node, &done.message, now)?;
                         report.handed.push(node);
                     }
+                    Err(_) if !still_stalled(ctx, node)? => came_back(ctx, node, now)?,
                     Err(error) => {
                         let why = format!("\"{}\" failed: {error:#}", verb.action().label());
                         hand_over(ctx, node, &why, now)?;
@@ -820,6 +840,23 @@ mod tests {
             trial_at: None,
             phase: String::new(),
         }
+    }
+
+    /// Seen live: 160 sessions spent reached the user as "Not started", the
+    /// reason kept from an earlier stall.
+    #[test]
+    fn a_kept_reason_never_hides_why_the_task_stands_now() {
+        let a = Uuid::new_v4();
+        let stopped = |reason: &str| HashMap::from([(a, you(YouReason::Stopped { reason: reason.into() }))]);
+        let task = Task { stall: "Not started".into(), ..held(a, MOVING, 1, 0) };
+        let spent = decide(std::slice::from_ref(&task), &stopped("budget spent: 160 sessions over the run"), &three());
+        assert_eq!(
+            spent,
+            vec![Decision::HandOver { node: a, why: "Stopped: budget spent: 160 sessions over the run".into() }]
+        );
+        let diagnosed = Task { diagnosis: Some("X".into()), found: store::FOUND_TASK.into(), ..task };
+        let after = decide(&[diagnosed], &stopped(crate::autopilot::DIAGNOSED), &three());
+        assert_eq!(after, vec![Decision::HandOver { node: a, why: "Not started\n\nDiagnosis: X".into() }]);
     }
 
     #[test]
@@ -1025,19 +1062,26 @@ mod store_tests {
     #[derive(Default)]
     struct FakeDaemon {
         calls: RefCell<Vec<String>>,
-        running: Option<Uuid>,
+        running: std::cell::Cell<Option<Uuid>>,
+        /// A start is refused because the run came back a moment before.
+        refuses: bool,
     }
 
     impl Daemon for FakeDaemon {
         fn snapshot(&self) -> Result<Vec<RunnerState>> {
             Ok(self
                 .running
+                .get()
                 .map(|node| RunnerState { node, running: true, pausing: false, since: 0, live: Default::default(), outcome: None })
                 .into_iter()
                 .collect())
         }
         fn start(&self, node: Uuid, renew_budget: bool) -> Result<()> {
             self.calls.borrow_mut().push(format!("start {node} renew={renew_budget}"));
+            if self.refuses {
+                self.running.set(Some(node));
+                anyhow::bail!("it is running");
+            }
             Ok(())
         }
         fn pause(&self, _: Uuid) -> Result<()> {
@@ -1078,7 +1122,7 @@ mod store_tests {
     fn a_run_that_came_back_since_the_standings_were_read_is_left_alone() {
         let fx = fixture();
         crate::lifecycle::set_lifecycle(&fx.fleet, fx.node, "active").unwrap();
-        let daemon = FakeDaemon { running: Some(fx.node), ..Default::default() };
+        let daemon = FakeDaemon { running: std::cell::Cell::new(Some(fx.node)), ..Default::default() };
         let ctx = Ctx { fleet: &fx.fleet, root: &fx.root, daemon: Some(&daemon) };
         fx.fleet.interview(ACTOR, InterviewCommand::Shepherd(Op::Enable { on: true, at: 1 })).unwrap();
         for (group, attempts) in [(MOVING, 1), (UP_NEXT, 0)] {
@@ -1086,10 +1130,30 @@ mod store_tests {
             let report = pass(&ctx, 3).unwrap();
             assert!(report.failed.is_empty() && report.handed.is_empty() && report.moved.is_empty(), "{report:?}");
             let task = held(&fx).unwrap();
-            assert_eq!((task.group.as_str(), task.attempts, task.diagnose), (MOVING, attempts, false));
+            assert_eq!((task.group.as_str(), task.attempts, task.diagnose), (MOVING, 0, false));
         }
         assert!(daemon.calls.borrow().is_empty());
         assert!(fx.fleet.read(|conn| DecisionRepo::new(conn).list_for_node(fx.node)).unwrap().is_empty());
+    }
+
+    /// Seen live: the diagnosis was refused ("it is waiting on something else")
+    /// because the task had gone on by itself, and that became a request.
+    #[test]
+    fn a_refusal_because_the_task_got_going_is_no_request() {
+        for (group, attempts) in [(MOVING, 1), (UP_NEXT, 0)] {
+            let fx = fixture();
+            crate::lifecycle::set_lifecycle(&fx.fleet, fx.node, "active").unwrap();
+            let daemon = FakeDaemon { refuses: true, ..Default::default() };
+            let ctx = Ctx { fleet: &fx.fleet, root: &fx.root, daemon: Some(&daemon) };
+            fx.fleet.interview(ACTOR, InterviewCommand::Shepherd(Op::Enable { on: true, at: 1 })).unwrap();
+            put(&ctx, fx.node, group, None, "up".into(), Some(attempts), 2).unwrap();
+            let report = pass(&ctx, 3).unwrap();
+            assert_eq!(daemon.calls.borrow().len(), 1);
+            assert!(report.failed.is_empty() && report.handed.is_empty() && report.moved.is_empty(), "{report:?}");
+            let task = held(&fx).unwrap();
+            assert_eq!((task.group.as_str(), task.attempts, task.diagnose), (MOVING, 0, false));
+            assert!(fx.fleet.read(|conn| DecisionRepo::new(conn).list_for_node(fx.node)).unwrap().is_empty());
+        }
     }
 
     /// A new build withdraws the request; the task was then marked as the
