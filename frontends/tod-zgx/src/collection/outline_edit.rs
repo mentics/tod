@@ -893,7 +893,14 @@ mod tests {
             name: name.into(),
             kind,
             parent: parent.map(|parent| Uuid::from_u128(parent).to_string().into()),
-            ..Item::default()
+            status: "",
+            phase: "".into(),
+            tags: Arc::new([]),
+            cost: None,
+            unpriced: 0,
+            detail: None,
+            at: 0,
+            session: None,
         }
     }
 
