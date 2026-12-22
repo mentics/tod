@@ -94,7 +94,11 @@ impl Autopilot {
             if let Some(outcome) = self.process_review_step(fleet, agent, hook)? {
                 return Ok(StepResult::Suspended(outcome));
             }
-            match self.reopen_lost_work(fleet, hook, &phase)? {
+            // As the local loop: a merged pull request goes straight to the gate.
+            let merge = self.look_for_merge(fleet, &phase)?;
+            let merged = matches!(merge, Merge::Merged(_));
+            let lost = if merged { ChecksStep::Proceed } else { self.reopen_lost_work(fleet, hook, &phase)? };
+            match lost {
                 ChecksStep::Proceed => {}
                 ChecksStep::Fixed => {
                     return Ok(workflow_values(
@@ -139,6 +143,14 @@ impl Autopilot {
                 return Ok(StepResult::Suspended(Outcome::NeedsHuman {
                     reason: NeedsHuman::Decision { pending },
                 }));
+            }
+            match merge {
+                Merge::Unsettled => {}
+                Merge::Unreadable(why) => {
+                    let outcome = github_wait::github_look_failed(fleet, self.node, false, &why)?;
+                    return self.workflow_suspend(fleet, &phase, entered_at, outcome);
+                }
+                Merge::Merged(_) => return self.workflow_gate(fleet, agent, hook, &phase),
             }
             if self.state.pending_groups.is_some() {
                 if let Some(outcome) = self.run_pending_groups(fleet, agent, hook, &phase)? {

@@ -5684,7 +5684,7 @@ fn a_merged_pull_request_beside_an_unapproved_behind_one_keeps_waiting_for_the_r
     // The gate reached directly (the run's hold on the review skipped: the
     // phase's entry ran first, or a look saw only API work) never stops on it.
     let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO);
-    let reached = pilot.gate(&fx.fleet, &mut agent, &mut (), "pr_review").unwrap();
+    let reached = pilot.gate(&fx.fleet, &mut agent, &mut (), "pr_review", false).unwrap();
     assert!(matches!(&reached, Some(Outcome::Waiting { what, .. }) if what.contains("a review")), "{reached:?}");
     // The settling step itself returns the review wait it recorded (it used to
     // drop it in pr_review and let the gate stop the node).
@@ -7831,4 +7831,136 @@ mod up_to_date_net {
         assert!(text.contains("502 on update-branch"), "{text}");
         assert!(!matches!(outcome, Outcome::NeedsHuman { reason: NeedsHuman::FailingCriteria { .. } }), "{text}");
     }
+}
+
+/// GitHub where some pull requests are merged (at `at`) with a check failing
+/// since, and the rest are open with the same check failing.
+struct SomeMerged {
+    merged: Vec<i64>,
+    at: String,
+}
+
+impl SomeMerged {
+    fn now(merged: &[i64]) -> Arc<Self> {
+        Arc::new(Self { merged: merged.to_vec(), at: chrono::Utc::now().to_rfc3339() })
+    }
+}
+
+impl crate::pr_readiness::PrFeed for SomeMerged {
+    fn viewer_login(&self) -> Result<String, String> {
+        Ok("tod-test-user".to_string())
+    }
+    fn snapshot(&self, pr: &tod_store::github::NodePr) -> Result<tod_store::github::PrSnapshot, String> {
+        let mut snap = AwaitingReview.snapshot(pr)?;
+        let merged = self.merged.contains(&pr.pr_number);
+        snap.status.merged = merged;
+        snap.status.open = !merged;
+        snap.status.draft = !merged;
+        snap.status.checks = Some("failure".into());
+        snap.status.failing_checks = vec!["cleanup / cleanup".into()];
+        Ok(snap)
+    }
+    fn merge(&self, pr: &tod_store::github::NodePr) -> Result<tod_store::github::PrMerge, String> {
+        let merged = self.merged.contains(&pr.pr_number);
+        Ok(tod_store::github::PrMerge {
+            title: "Mock change".into(),
+            merged,
+            merged_at: merged.then(|| self.at.clone()),
+            merge_commit_sha: None,
+        })
+    }
+}
+
+const PR_42: &str = "https://github.com/acme/app/pull/42";
+const PR_43: &str = "https://github.com/acme/app/pull/43";
+
+/// Whether an agent worked on the pull request: any turn of a `Pr`, `Fix`,
+/// `QuickFix` or `Review` session.
+fn pr_sessions(fx: &Fixture) -> usize {
+    [ProtocolKind::Pr, ProtocolKind::Fix, ProtocolKind::QuickFix, ProtocolKind::Review]
+        .into_iter()
+        .map(|kind| openings(fx, kind).len())
+        .sum()
+}
+
+/// The states the run moved the node through.
+fn moves(pilot: &Autopilot) -> Vec<String> {
+    pilot.state().steps.iter().map(|s| format!("{} {}->{}", s.step, s.from, s.to)).collect()
+}
+
+/// The pull request was merged while the node sat in `pr`, and a check that ran
+/// on the merge fails. The real gates move the node to `merged` with no agent
+/// on it, with no Files to run one in, and past a configured check.
+#[test]
+fn a_pull_request_merged_in_pr_moves_the_node_on_whatever_its_checks_say() {
+    for state in ["pr", "pr_draft", "pr_review"] {
+        let fx = setup();
+        with_check(&fx, state, "never passes", "exit 1");
+        linked_to_prs(&fx, state, &[PR_42]);
+        fx.fleet
+            .enqueue_outline(OutlineMutation::DisableCapability {
+                node_id: fx.node,
+                capability: Capability::Files,
+            })
+            .unwrap();
+        fx.fleet.writer().flush().unwrap();
+        crate::pr_readiness::set_feed_override(Some(SomeMerged::now(&[42])));
+        let mut agent = FakeAgent::new(&fx.fleet);
+        let mut pilot = autopilot(&fx, Budget::default());
+        // What `merged` does next (its phase agent) is not this test's.
+        let outcome = pilot.run(&fx.fleet, &mut agent);
+        assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "merged", "{state}: {outcome:?}");
+        assert_eq!(pr_sessions(&fx), 0, "{state}");
+        assert!(moves(&pilot).iter().any(|m| m == "advance pr_review->approved"), "{:?}", moves(&pilot));
+    }
+}
+
+/// One of two pull requests is merged: the node is not, and its agent still
+/// works on the open one.
+#[test]
+fn one_merged_and_one_open_pull_request_is_not_merged() {
+    let fx = setup();
+    linked_to_prs(&fx, "pr", &[PR_42, PR_43]);
+    crate::pr_readiness::set_feed_override(Some(SomeMerged::now(&[42])));
+    let look = |state: &str| fx.fleet.read_detached(|conn| crate::merged_prs::look(conn, fx.node, state)).unwrap();
+    for state in crate::merged_prs::STATES {
+        assert_eq!(look(state), Merge::Unsettled, "{state}");
+    }
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let mut pilot = autopilot(&fx, Budget { max_run_sessions: 1, ..Default::default() });
+    pilot.run(&fx.fleet, &mut agent).unwrap();
+    assert_eq!(openings(&fx, ProtocolKind::Pr).len(), 1, "the agent works on the open one");
+    let state = lifecycle::current_state(&fx.fleet, fx.node).unwrap();
+    assert!(matches!(state.as_str(), "pr" | "pr_draft"), "{state}");
+
+    crate::pr_readiness::set_feed_override(Some(SomeMerged::now(&[42, 43])));
+    assert!(matches!(look("pr"), Merge::Merged(_)), "{:?}", look("pr"));
+}
+
+/// A node sent back after its pull request merged comes to `pr` with new work:
+/// the old merge does not cover it, so the agent looks as before.
+#[test]
+fn a_merge_from_before_this_stay_in_pr_does_not_skip_the_agent() {
+    let fx = setup();
+    linked_to_prs(&fx, "pr", &[PR_42]);
+    crate::pr_readiness::set_feed_override(Some(Arc::new(SomeMerged {
+        merged: vec![42],
+        at: "2026-03-01T00:00:00Z".into(),
+    })));
+    let mut agent = FakeAgent::new(&fx.fleet);
+    autopilot(&fx, Budget { max_run_sessions: 1, ..Default::default() }).run(&fx.fleet, &mut agent).unwrap();
+    assert_eq!(openings(&fx, ProtocolKind::Pr).len(), 1);
+}
+
+/// GitHub that cannot be read is said, never taken as "not merged".
+#[test]
+fn an_unreadable_merge_in_pr_is_reported_and_starts_no_agent() {
+    let fx = setup();
+    linked_to_prs(&fx, "pr", &[PR_42]);
+    crate::pr_readiness::set_feed_override(Some(FailingGithub::new("401 Bad credentials")));
+    let mut agent = FakeAgent::new(&fx.fleet);
+    let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
+    assert!(format!("{outcome:?}").contains("401 Bad credentials"), "{outcome:?}");
+    assert_eq!(agent.turns, 0);
+    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "pr");
 }

@@ -183,7 +183,7 @@ fn a_quiet_resume_whose_wait_was_satisfied_and_state_advanced_leaves_no_row_nami
     hook.resume(&fx.fleet).unwrap();
     let mut agent = FakeAgent::new(&fx.fleet);
     let mut pilot = autopilot(&fx, Budget::default());
-    let outcome = pilot.gate(&fx.fleet, &mut agent, &mut hook, "review").unwrap();
+    let outcome = pilot.gate(&fx.fleet, &mut agent, &mut hook, "review", false).unwrap();
     assert_eq!(outcome, None);
     assert_ne!(crate::lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "review", "the node advanced");
     let row = wait_row(&fx);

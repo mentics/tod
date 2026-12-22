@@ -433,21 +433,32 @@ pub fn failing_gate_nodes(fleet: &FleetStore) -> Result<Vec<Uuid>> {
     })
 }
 
-/// The nodes whose local run the user stopped or paused ([`kind::PAUSED`],
-/// [`kind::STOPPED_NOW`]) while they are in a state that waits on a pull
-/// request (`pr_draft`, `pr_review`, `approved`): the daemon looks at whether
-/// the pull request was merged outside tod, a fact it records with no agent
-/// (gap 212, `crate::lifecycle::settle_merged_prs`).
-pub fn paused_pr_nodes(fleet: &FleetStore) -> Result<Vec<Uuid>> {
+/// A node whose local run is stopped in a state that works or waits on a pull
+/// request ([`stopped_pr_nodes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoppedPrNode {
+    pub node: Uuid,
+    /// The user paused or stopped it: only they start it again.
+    pub by_user: bool,
+}
+
+/// The nodes whose local run is stopped while they are in `pr`, `pr_draft`,
+/// `pr_review` or `approved` ([`crate::merged_prs::STATES`]): the daemon looks
+/// at whether the pull request was merged outside tod, a fact it records with
+/// no agent whatever stopped the run (gap 212,
+/// `crate::lifecycle::settle_merged_prs`). A run stopped on a failing gate is
+/// left to [`failing_gate_nodes`], whose check covers the merge too.
+pub fn stopped_pr_nodes(fleet: &FleetStore) -> Result<Vec<StoppedPrNode>> {
     fleet.read(|conn| {
         let mut found = Vec::new();
         for row in tod_store::run_state::list_stopped(conn)? {
-            if !matches!(row.reason_kind.as_str(), kind::PAUSED | kind::STOPPED_NOW) || row.writer != "local" {
+            if row.reason_kind == kind::GATE_FAILING || row.writer != "local" {
                 continue;
             }
             let state = tod_store::phase::PhaseRepo::new(conn).current_state(row.node_id)?;
-            if matches!(state.as_deref(), Some("pr_draft" | "pr_review" | "approved")) {
-                found.push(row.node_id);
+            if state.is_some_and(|state| crate::merged_prs::STATES.contains(&state.as_str())) {
+                let by_user = matches!(row.reason_kind.as_str(), kind::PAUSED | kind::STOPPED_NOW);
+                found.push(StoppedPrNode { node: row.node_id, by_user });
             }
         }
         Ok(found)

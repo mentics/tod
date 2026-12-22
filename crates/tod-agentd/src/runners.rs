@@ -1364,21 +1364,22 @@ impl Runners {
                 return;
             }
         };
-        // A paused or stopped node in a pull request state is looked at on the
-        // same gaps for a merge made outside tod (gap 212): recorded with no
-        // agent, and the run is never continued.
-        let paused = match tod_core::run_state::paused_pr_nodes(&self.inner.store) {
-            Ok(paused) => paused,
+        // A node stopped for any other reason in a pull request state is looked
+        // at on the same gaps for a merge made outside tod (gap 212): recorded
+        // with no agent. The run then continues, unless the user stopped it.
+        let stopped = match tod_core::run_state::stopped_pr_nodes(&self.inner.store) {
+            Ok(stopped) => stopped,
             Err(err) => {
-                tracing::error!("could not look for paused nodes waiting on a pull request: {err:#}");
+                tracing::error!("could not look for stopped nodes waiting on a pull request: {err:#}");
                 Vec::new()
             }
         };
         let mut watched = failing.clone();
-        watched.extend(paused.iter().copied().filter(|n| !failing.contains(n)));
+        watched.extend(stopped.iter().map(|s| s.node));
         let due = self.inner.gate_rechecks.lock().expect("gate rechecks").take_due(&watched, now_ms());
         for node in due {
-            let only_paused = !failing.contains(&node);
+            let stopped = stopped.iter().find(|s| s.node == node).copied();
+            let by_user = stopped.is_some_and(|s| s.by_user);
             let idle = {
                 let slots = self.inner.slots.lock().expect("runner slots");
                 slots.get(&node).is_none_or(|slot| {
@@ -1386,7 +1387,7 @@ impl Runners {
                     // only a node whose run could continue is held back by it.
                     slot.run.is_none()
                         && !slot.starting
-                        && (only_paused || !matches!(slot.desired, Desired::Pause | Desired::Stop))
+                        && (by_user || !matches!(slot.desired, Desired::Pause | Desired::Stop))
                 })
             };
             let local = match RunnerPlace::of(&self.inner.store, node) {
@@ -1406,13 +1407,20 @@ impl Runners {
                 // ends, by a panic too (gap 166).
                 let mut slot = GateRecheckSlot::new(&this.inner.gate_rechecks, node);
                 let root = this.inner.store.paths().root().to_path_buf();
-                if only_paused {
+                if stopped.is_some() {
                     match tod_core::lifecycle::settle_merged_prs(&this.inner.store, node, &root) {
                         Ok(entered) if !entered.is_empty() => {
-                            tracing::info!(%node, ?entered, "the pull request was merged outside tod; the paused node was moved on");
+                            tracing::info!(%node, ?entered, by_user, "the pull request was merged outside tod; the stopped node was moved on");
+                            if !by_user {
+                                slot.release();
+                                if let Err(err) = this.start_auto(node) {
+                                    tracing::error!(%node, "could not continue the run after its pull request was merged: {err:#}");
+                                }
+                                return;
+                            }
                         }
                         Ok(_) => {}
-                        Err(err) => tracing::warn!(%node, "could not check whether a paused node's pull request was merged: {err:#}"),
+                        Err(err) => tracing::warn!(%node, "could not check whether a stopped node's pull request was merged: {err:#}"),
                     }
                     slot.release();
                     return;

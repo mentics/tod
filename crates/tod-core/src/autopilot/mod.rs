@@ -53,6 +53,7 @@ use crate::conversation::protocol::protocol_for;
 use crate::lifecycle;
 use state::{PendingGroups, PrChange};
 use api_work::BotStep;
+use crate::merged_prs::Merge;
 use crate::lifecycle_next::{NextStep, Standing, next_step};
 use crate::phase::PhaseStanding;
 use tod_store::phase::PhaseRepo;
@@ -1359,9 +1360,15 @@ impl Autopilot {
                     },
                 });
             }
+            // A pull request merged on GitHub is a fact, looked at before any
+            // step that needs the node's files or an agent.
+            let merge = self.look_for_merge(fleet, &lifecycle)?;
+            let merged = matches!(merge, Merge::Merged(_));
             // Work the node's branch no longer holds is rebuilt, never asked
             // about, and comes before a question an agent asked about it.
-            match self.reopen_lost_work(fleet, hook, &lifecycle)? {
+            // Merged work is on the base branch, not lost.
+            let lost = if merged { ChecksStep::Proceed } else { self.reopen_lost_work(fleet, hook, &lifecycle)? };
+            match lost {
                 ChecksStep::Proceed => {}
                 ChecksStep::Fixed => {
                     last = None;
@@ -1407,6 +1414,21 @@ impl Autopilot {
                 return Ok(Outcome::NeedsHuman {
                     reason: NeedsHuman::Decision { pending },
                 });
+            }
+            match merge {
+                Merge::Unsettled => {}
+                Merge::Unreadable(why) => {
+                    return Ok(github_wait::github_look_failed(fleet, self.node, false, &why)?);
+                }
+                // Nothing is left to open, tend, review or check: on to the
+                // gate, with no agent and no configured checks.
+                Merge::Merged(_) => {
+                    if let Some(outcome) = self.gate(fleet, agent, hook, &lifecycle, true)? {
+                        return Ok(outcome);
+                    }
+                    last = None;
+                    continue;
+                }
             }
             // The later groups of the step that finished come before anything
             // after it, whatever stopped the run before they were done.
@@ -1510,7 +1532,7 @@ impl Autopilot {
                     self.record(fleet, step_name(step), &lifecycle, None)?;
                     None
                 }
-                NextStep::GateCheck => self.gate(fleet, agent, hook, &lifecycle)?,
+                NextStep::GateCheck => self.gate(fleet, agent, hook, &lifecycle, false)?,
             };
             // A round is a review that completed (recorded done): an agent
             // that failed or was killed part-way is not one, and is run again.
@@ -2193,13 +2215,32 @@ impl Autopilot {
         Ok(Some(self.wait_until(fleet, state::now_ms() + self.pr_poll.as_millis() as i64, what)?))
     }
 
-    /// Settle the gate and advance through it: the `GateCheck` step.
+    /// Whether the node's pull requests are already merged
+    /// ([`crate::merged_prs`]), in the states the run would otherwise work on
+    /// them in (`approved` waits for the merge itself). In `pr` a pull request
+    /// whose link never reached the task is looked for first.
+    fn look_for_merge(&self, fleet: &FleetStore, lifecycle: &str) -> Result<Merge> {
+        if !matches!(lifecycle, "pr" | "pr_draft" | "pr_review") {
+            return Ok(Merge::Unsettled);
+        }
+        if lifecycle == "pr"
+            && let Err(error) = crate::pr_discovery::discover_if_unlinked(fleet, self.node, &self.config.data_root)
+        {
+            return Ok(Merge::Unreadable(error.to_string()));
+        }
+        fleet.read_detached(|conn| crate::merged_prs::look(conn, self.node, lifecycle))
+    }
+
+    /// Settle the gate and advance through it: the `GateCheck` step. `merged`
+    /// is that the node's pull requests are already merged, so no agent works
+    /// on them first.
     fn gate<A: AgentAccess + ?Sized, H: StepHook + ?Sized>(
         &mut self,
         fleet: &FleetStore,
         agent: &mut A,
         hook: &mut H,
         from: &str,
+        merged: bool,
     ) -> Result<Option<Outcome>> {
         // In `pr` the agent opens the draft pull request (or reviews the one
         // an earlier stay left) and certifies it, which the gate checks. In
@@ -2207,19 +2248,21 @@ impl Autopilot {
         // pull request to where only a person is missing, then the gate
         // checks it.
         if from == "pr"
+            && !merged
             && let Some(outcome) = self.certify_draft_pr(fleet, agent, hook)?
         {
             return Ok(Some(outcome));
         }
         // The draft's later groups of skills run before the node moves on: the
         // run's next round does them, and comes back to the gate.
-        if from == "pr" && self.state.pending_groups.is_some() {
+        if from == "pr" && !merged && self.state.pending_groups.is_some() {
             return Ok(None);
         }
         // `pr_draft` stops short of waiting on a human reviewer (it is what
         // gets the draft ready for one), and in `pr_review` the babysitter
         // comes first too.
         if (from == "pr_draft" || from == "pr_review")
+            && !merged
             && let Some(outcome) = self.settle_pull_request(fleet, agent, hook, from)?
         {
             return Ok(Some(outcome));
@@ -2525,17 +2568,6 @@ impl Autopilot {
         hook: &mut H,
     ) -> Result<Option<Outcome>> {
         let node = self.node;
-        // A draft can already exist even when its link never reached the task.
-        if let Err(error) =
-            crate::pr_discovery::discover_if_unlinked(fleet, node, &self.config.data_root)
-        {
-            return Ok(Some(github_wait::github_look_failed(
-                fleet,
-                node,
-                false,
-                &error.to_string(),
-            )?));
-        }
         let certified = |fleet: &FleetStore| -> Result<bool> {
             fleet.read(|conn| {
                 Ok(matches!(

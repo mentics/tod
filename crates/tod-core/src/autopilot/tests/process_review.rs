@@ -101,7 +101,7 @@ fn a_ranked_process_review_cannot_enter_pr_with_excess_growth_or_missing_evidenc
     let mut agent = FakeAgent::new(&fx.fleet);
     let mut pilot = autopilot(&fx, Budget::default());
     let failed = |pilot: &mut Autopilot, agent: &mut FakeAgent| {
-        let outcome = pilot.gate(&fx.fleet, agent, &mut (), "review").unwrap();
+        let outcome = pilot.gate(&fx.fleet, agent, &mut (), "review", false).unwrap();
         assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "review");
         format!("{outcome:?}")
     };
@@ -116,7 +116,7 @@ fn a_ranked_process_review_cannot_enter_pr_with_excess_growth_or_missing_evidenc
     let row = record(small);
     let gate = crate::phase::settle_gate(&fx.fleet, fx.node, "task/{slug}").unwrap();
     assert!(gate.clear(), "{gate:?}");
-    assert!(pilot.gate(&fx.fleet, &mut agent, &mut (), "review").unwrap().is_none());
+    assert!(pilot.gate(&fx.fleet, &mut agent, &mut (), "review", false).unwrap().is_none());
     assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "pr");
     assert_eq!(fx.fleet.read(|conn| improvement_changes::get(conn, row)).unwrap().unwrap().tokens_delta, Some(4));
 }

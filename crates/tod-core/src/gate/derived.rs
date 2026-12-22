@@ -100,7 +100,7 @@ pub fn evaluate_derived_criterion(
             findings_answered_outcome(conn, node_id).map(Some)
         }
         PR_PR_DRAFT_PR_OPEN_SLUG => pr_open_outcome(conn, node_id).map(Some),
-        PR_PR_DRAFT_PHASE_CERTIFIED_SLUG => phase_certified_outcome(conn, node_id, "pr").map(Some),
+        PR_PR_DRAFT_PHASE_CERTIFIED_SLUG => pr_certified_outcome(conn, node_id).map(Some),
         PR_PR_REVIEW_READY_SLUG => pr_ready_for_review_outcome(conn, node_id).map(Some),
         PR_PR_REVIEW_REVIEWER_SLUG => pr_reviewer_outcome(conn, node_id).map(Some),
         PR_PR_REVIEW_OWN_REVIEW_SLUG => own_review_outcome(conn, node_id).map(Some),
@@ -206,6 +206,20 @@ fn phase_certified_outcome(conn: &Connection, node_id: Uuid, state: &str) -> Res
         CertificateStatus::Stale { changed, .. } => {
             fail(stale_certificate_detail(&changed))
         }
+    })
+}
+
+/// The `pr` phase's certificate, which a pull request merged in this stay makes
+/// needless: there is no draft left for an agent to open or certify.
+fn pr_certified_outcome(conn: &Connection, node_id: Uuid) -> Result<DerivedOutcome> {
+    let certified = phase_certified_outcome(conn, node_id, "pr")?;
+    if certified.outcome == OUTCOME_PASS {
+        return Ok(certified);
+    }
+    Ok(match crate::merged_prs::look(conn, node_id, "pr")? {
+        crate::merged_prs::Merge::Merged(what) => pass(format!("{what} Nothing is left to certify.")),
+        crate::merged_prs::Merge::Unsettled => certified,
+        crate::merged_prs::Merge::Unreadable(why) => fail(format!("{}; {why}", certified.detail)),
     })
 }
 

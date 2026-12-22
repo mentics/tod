@@ -216,7 +216,10 @@ pub fn check_gate(conn: &Connection, node: Uuid, from: &str) -> Result<GateCheck
     }
     // The commands configured for the phase come last, answered from their
     // latest run (`crate::checks`).
-    criteria.extend(crate::checks::gate_criteria(conn, node, from, to)?);
+    // Merged work has nothing left for them to check.
+    if !crate::merged_prs::waives_checks(conn, node, from)? {
+        criteria.extend(crate::checks::gate_criteria(conn, node, from, to)?);
+    }
     Ok(GateCheck {
         from: from.to_string(),
         to: Some(to.to_string()),
@@ -307,7 +310,12 @@ fn settle_gate_unleased(fleet: &FleetStore, node: Uuid, branch_template: &str, r
     }
     // The phase's configured checks run first, those whose files changed since
     // their last run; a command that cannot run is an error, not a failure.
-    let round = crate::checks::run_stale_with(fleet, node, &from, rerun_failed, on_work)?;
+    // None run for work already merged, whose files may be gone.
+    let round = if fleet.read_detached(|conn| crate::merged_prs::waives_checks(conn, node, &from))? {
+        crate::checks::Round::default()
+    } else {
+        crate::checks::run_stale_with(fleet, node, &from, rerun_failed, on_work)?
+    };
     if let Some(run) = round.broken().next() {
         anyhow::bail!("the check `{}` could not run: {}", crate::checks::run_name(run), crate::checks::broken_why(run));
     }

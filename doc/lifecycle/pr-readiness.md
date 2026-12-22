@@ -53,6 +53,26 @@ The two states, as they were split:
   not feedback. Bots are set in Settings → Lifecycle, "Review bots to wait for".
 - `approved` is unchanged: it waits for the merge.
 
+**Merged pull requests.** A pull request merged on GitHub is a fact about the
+node, whoever merged it. When every linked pull request is merged
+(`tod_core::merged_prs::look`), `pr`, `pr_draft`, `pr_review` and `approved`
+move on to `merged` with no agent, and need no Files:
+
+- The run looks before anything else it would do in `pr`, `pr_draft` or
+  `pr_review`. No entry turn, certificate, review, lost-work rebuild or
+  configured check comes first, and a check that fails on a merged pull
+  request is nobody's work. Each gate is still checked and recorded.
+- One open pull request among several is not merged, and neither is a pushed
+  branch that has no pull request: the node is worked on as before.
+- In `pr` the merges must be from this stay. A node sent back after its pull
+  request merged brings new work, so its agent looks again.
+- An open request on the node still holds it, and GitHub failing to answer is
+  reported, never read as "not merged".
+- A run that is not awake is covered by the daemon, which looks at every
+  local run stopped in these states on a growing gap
+  (`run_state::stopped_pr_nodes`, `lifecycle::settle_merged_prs`). It then
+  continues the run, unless the user paused or stopped it.
+
 Below, "the `pr` state" means `pr_review` unless it is about opening the PR.
 
 ## Problem

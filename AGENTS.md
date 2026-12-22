@@ -247,7 +247,10 @@ it as a mechanical head (`pr_pushes::record_small_reviewed`).
 **PR babysitter** (`doc/lifecycle/pr-readiness.md`). In `pr` the PR agent
 opens the draft (or reviews the one a move back left) and certifies the `pr`
 phase itself, which `pr → pr_draft` checks; the certificate counts only for
-that stay. In `pr_draft` and `pr_review` the autopilot's
+that stay.
+Once every linked pull request is merged (`tod_core::merged_prs`), the node moves on
+to `merged` with no agent, checks or Files.
+In `pr_draft` and `pr_review` the autopilot's
 `babysit` (`autopilot/mod.rs`) is the only loop: it drives the pull request
 until only the human review is missing, sending the `Pr` protocol's agent
 one turn at a time (the protocol loops only in `pr`). `tod_core::pr_readiness`
