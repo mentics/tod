@@ -255,6 +255,14 @@ mod tests {
             let lines: Vec<&str> = text.lines().collect();
             for (n, line) in lines.iter().enumerate() {
                 let code = line.split("--").next().unwrap_or_default();
+                // A text box scrolls its own text with no bar: it takes the
+                // app's from `TextScrollbar` (chat/ds/text_scrollbar.luau).
+                if code.contains("ui.textarea(") || code.contains("ui.textarea {") {
+                    let excused = lines[n.saturating_sub(3)..n].iter().any(|line| line.contains("-- no-scrollbar:"));
+                    if !excused && !code.contains("ar.on(") {
+                        bare.push(format!("{}:{}", path.display(), n + 1));
+                    }
+                }
                 if !["ui.scroll {", "ui.scroll_x {", "ui.list {"].iter().any(|call| code.contains(call)) {
                     continue;
                 }
@@ -274,8 +282,13 @@ mod tests {
             if path.ends_with("src/list.rs") {
                 continue;
             }
+            let text_box = path.ends_with("src/text_box.rs");
             for (n, line) in text.lines().enumerate() {
                 let call = line.trim_start();
+                // (`crate::text_box::text_box` is a multi-line box with its bar.)
+                if !text_box && call.contains("text_area(") && !call.starts_with("//") {
+                    bare.push(format!("{}:{}", path.display(), n + 1));
+                }
                 if call.starts_with("scroll(") || call.starts_with("scroll_x(") || line.contains("compose::scroll") {
                     bare.push(format!("{}:{}", path.display(), n + 1));
                 }

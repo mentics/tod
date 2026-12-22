@@ -14,7 +14,7 @@ mod chips;
 mod databases;
 mod dyn_secrets;
 mod github_tokens;
-mod jobs;
+pub mod jobs;
 mod list_editor;
 mod locations;
 pub mod model;
@@ -209,7 +209,7 @@ pub const CLOUD_SANDBOX_SECTIONS: &[&str] = &["Workspace", "API key", "New sandb
 
 /// Register every page this module owns. `links` is the General page's `tod://`
 /// link registration (the app's own, which needs the platform).
-pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Option<FleetAccess>, links: Rc<dyn Fn() -> View>) -> CommandKeysUi {
+pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Option<FleetAccess>, files: Option<crate::files_impact::FilesImpact>, links: Rc<dyn Fn() -> View>) -> CommandKeysUi {
     let tod: Model<TodSettings> = Model::new(cx, root.clone(), access.clone());
     SMOKE_MODEL.with(|slot| *slot.borrow_mut() = Some(tod.clone()));
     // Every setting a search can show as its own control (REQ-SETTINGS-01).
@@ -326,8 +326,8 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         }),
     );
 
-    if let Some(access) = access.clone() {
-        let places = locations::Locations::new(cx, access);
+    if let (Some(access), Some(files)) = (access.clone(), files) {
+        let places = locations::Locations::new(cx, access, files);
         let m = tod.clone();
         page(
             "Workspaces",
