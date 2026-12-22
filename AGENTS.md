@@ -108,7 +108,7 @@ pattern).
 
 ### Data root resolution
 
-There is a strict precedence for where durable state lives, checked in this order: `--data-root` CLI flag → `TOD_DATA_ROOT` env var → `install.toml` (in the OS config dir, e.g. `%APPDATA%\tod\install.toml` on Windows). If none are set, the app shows a first-run picker. Everything (the SQLite DB, YAML config, working-set JSON, logs) lives flat under that one data root.
+There is a strict precedence for where durable state lives, checked in this order: `--data-root` CLI flag → `TOD_DATA_ROOT` env var → `install.toml` (in the OS config dir, e.g. `%APPDATA%\tod\install.toml` on Windows). If none are set, the app shows a first-run picker (`crates/tod-ui/src/first_run.rs`; [doc/redesign/first-run.md](doc/redesign/first-run.md)); an `install.toml` that cannot be read is an error, never a first run. Everything (the SQLite DB, YAML config, working-set JSON, logs) lives flat under that one data root.
 
 **Never write the user's `install.toml`** (`%APPDATA%\tod\install.toml` on Windows, `~/Library/Application Support/tod/install.toml` on macOS, `~/.config/tod/install.toml` on Linux) — directly *or indirectly*. It is for the user's use only. Always use `--data-root` to point at a different root. In practice:
 

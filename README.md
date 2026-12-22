@@ -84,7 +84,7 @@ User data (obligations, interviews, scratchpads) lives under a **data root** —
 
 ### Data locations
 
-The **data root** holds everything tod stores. Its default is the `data_root` line of `install.toml` in the platform config dir (write it yourself: the app only reads it):
+The **data root** holds everything tod stores. Its default is the `data_root` line of `install.toml` in the platform config dir (written when you choose a folder on the first run):
 
 | OS | Bootstrap file |
 |----|----------------|
@@ -92,7 +92,7 @@ The **data root** holds everything tod stores. Its default is the `data_root` li
 | **Windows** | `%APPDATA%\tod\install.toml` |
 | **Linux** | `~/.config/tod/install.toml` |
 
-Resolution order: `--data-root` → `TOD_DATA_ROOT` → `install.toml`. If none are set, the app stops and says so. A data root that does not exist is created.
+Resolution order: `--data-root` → `TOD_DATA_ROOT` → `install.toml`. If none are set, the app asks for a folder ([First run](doc/redesign/first-run.md)); a broken `install.toml` stops it with the reason. A data root that does not exist is created.
 
 Set `TOD_CONFIG_DIR` to relocate the directory holding `install.toml` (tests use this to avoid touching the real file).
 

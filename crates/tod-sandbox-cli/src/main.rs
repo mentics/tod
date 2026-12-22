@@ -170,7 +170,10 @@ fn main() {
             // named by `--data-root`, else `TOD_DATA_ROOT` / install.toml.
             let argv: Vec<String> = std::env::args().collect();
             let flag = argv.iter().position(|a| a == "--data-root").and_then(|i| argv.get(i + 1));
-            let root = tod_store::paths::resolve_startup_data_root(flag.map(Path::new));
+            let root = tod_store::paths::resolve_startup_data_root(flag.map(Path::new)).unwrap_or_else(|error| {
+                eprintln!("tod-sandbox: {error:#}");
+                None
+            });
             tod_problems::report_or_warn(root.as_deref(), "tod-sandbox", tod_problems::Level::Error, &format!("{err:#}"));
             std::process::exit(1);
         }
@@ -226,7 +229,7 @@ impl Args {
 type Ctx = Sandboxes;
 
 fn load(flag: Option<String>) -> Result<Ctx> {
-    let root = tod_store::paths::resolve_startup_data_root(flag.as_deref().map(Path::new)).ok_or_else(|| {
+    let root = tod_store::paths::resolve_startup_data_root(flag.as_deref().map(Path::new))?.ok_or_else(|| {
         anyhow!("no data root: pass --data-root DIR or set TOD_DATA_ROOT (or run tod once to choose one)")
     })?;
     std::fs::create_dir_all(&root).with_context(|| format!("create {}", root.display()))?;
