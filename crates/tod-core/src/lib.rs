@@ -152,6 +152,7 @@ pub mod session_name;
 pub mod stop_questions;
 pub mod suggestions;
 pub mod task;
+pub mod task_setup;
 pub mod usual_actions;
 pub mod visual_design;
 pub mod workbench_layout;
