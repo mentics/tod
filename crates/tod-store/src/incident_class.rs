@@ -25,6 +25,10 @@ pub enum Kind {
     Provider,
     /// `tod-cli` or a tod shim fails with one message.
     ToolBroken,
+    /// Something this machine provides is down: Docker, a dev container, a
+    /// program tod runs. tod checks for it itself (no node is tried for it)
+    /// and starts a stopped container once (`tod_core::incident::environment`).
+    Environment,
     /// Everything else: the change's own failure.
     Work,
 }
@@ -37,12 +41,13 @@ impl Kind {
             Kind::ServiceDown => "service_down",
             Kind::Provider => "provider",
             Kind::ToolBroken => "tool_broken",
+            Kind::Environment => "environment",
             Kind::Work => "work",
         }
     }
 
     pub fn parse(text: &str) -> Option<Kind> {
-        [Kind::CiInfra, Kind::Auth, Kind::ServiceDown, Kind::Provider, Kind::ToolBroken, Kind::Work]
+        [Kind::CiInfra, Kind::Auth, Kind::ServiceDown, Kind::Provider, Kind::ToolBroken, Kind::Environment, Kind::Work]
             .into_iter()
             .find(|k| k.as_str() == text)
     }
@@ -51,7 +56,7 @@ impl Kind {
     /// infrastructure failure is rerun per job (it is one job's failure, not a
     /// shared dependency), and `work` is the change's own.
     pub fn parks(self) -> bool {
-        matches!(self, Kind::Auth | Kind::ServiceDown | Kind::Provider | Kind::ToolBroken)
+        matches!(self, Kind::Auth | Kind::ServiceDown | Kind::Provider | Kind::ToolBroken | Kind::Environment)
     }
 }
 
@@ -86,6 +91,94 @@ fn named(kind: Kind, key: &str, summary: &str) -> Classification {
 
 fn has(lower: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| lower.contains(n))
+}
+
+/// What this machine provides that a failure says is down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Down {
+    Docker,
+    /// A dev container that is stopped, or gone.
+    Container(String),
+    /// `program` is not found here, or in a dev container.
+    Program { program: String, container: Option<String> },
+}
+
+impl Down {
+    pub fn signature(&self) -> String {
+        match self {
+            Down::Docker => "environment:docker".into(),
+            Down::Container(name) => format!("environment:container:{name}"),
+            Down::Program { program, container: None } => format!("environment:program:{program}"),
+            Down::Program { program, container: Some(c) } => format!("environment:program:{program}:{c}"),
+        }
+    }
+
+    /// The thing a signature names, for the recovery check.
+    pub fn of_signature(signature: &str) -> Option<Down> {
+        let rest = signature.strip_prefix("environment:")?;
+        if rest == "docker" {
+            return Some(Down::Docker);
+        }
+        if let Some(name) = rest.strip_prefix("container:") {
+            return Some(Down::Container(name.into()));
+        }
+        let rest = rest.strip_prefix("program:")?;
+        Some(match rest.split_once(':') {
+            Some((program, container)) => Down::Program { program: program.into(), container: Some(container.into()) },
+            None => Down::Program { program: rest.into(), container: None },
+        })
+    }
+
+    fn summary(&self) -> String {
+        match self {
+            Down::Docker => "Docker is not running".into(),
+            Down::Container(name) => format!("Dev container {name} is not running"),
+            Down::Program { program, container: None } => format!("{program} was not found on this machine"),
+            Down::Program { program, container: Some(c) } => format!("{program} was not found in dev container {c}"),
+        }
+    }
+}
+
+/// The text up to the next backtick after `before`.
+fn name_after<'a>(text: &'a str, before: &str) -> Option<&'a str> {
+    let rest = &text[text.find(before)? + before.len()..];
+    let name = &rest[..rest.find('`')?];
+    (!name.is_empty()).then_some(name)
+}
+
+/// What is down, from the words tod's own container and worktree code says it
+/// in (`tod_agent::devcontainer`, `fleet::worktree`). Docker comes first: with
+/// it down every container reads as missing.
+fn down(error: &str, lower: &str) -> Option<Down> {
+    if has(
+        lower,
+        &[
+            "failed to connect to the docker api",
+            "cannot connect to the docker daemon",
+            "docker desktop is unable to start",
+            "run docker (is docker installed and running?)",
+        ],
+    ) {
+        return Some(Down::Docker);
+    }
+    if let Some(name) = name_after(error, "Dev container `").filter(|_| error.contains("` is not running")) {
+        return Some(Down::Container(name.into()));
+    }
+    if let Some(name) = name_after(error, "No container named `").filter(|_| lower.contains("no such container")) {
+        return Some(Down::Container(name.into()));
+    }
+    if error.contains("spawn treehouse") && lower.contains("no such file or directory") {
+        return Some(Down::Program { program: "treehouse".into(), container: None });
+    }
+    if let Some((_, rest)) = error.split_once("No `treehouse` on the PATH where ")
+        && let Some((dir, _)) = rest.split_once(" is (")
+        && let Some((_, container)) = dir.rsplit_once(" (in ")
+        && !container.starts_with("sandbox ")
+    {
+        let container = container.trim_end_matches(')').to_string();
+        return Some(Down::Program { program: "treehouse".into(), container: Some(container) });
+    }
+    None
 }
 
 /// The JSON data Claude's ACP bridge includes after the human error message,
@@ -310,6 +403,14 @@ pub fn classify(source: Source, error: &str) -> Classification {
         return Classification { kind: Kind::Work, signature: String::new(), summary: String::new() };
     }
     let lower = error.to_lowercase();
+    // What this machine provides comes first: a push or a turn that failed
+    // because its container is stopped names GitHub or git too.
+    // An agent's own words are not it: Docker may just be missing where it runs.
+    if source != Source::AgentRequest
+        && let Some(down) = down(error, &lower)
+    {
+        return Classification { kind: Kind::Environment, signature: down.signature(), summary: down.summary() };
+    }
     let github = source == Source::Github || lower.contains("github");
 
     // Credentials first: a rejected token is never a service being down.
@@ -494,6 +595,41 @@ mod tests {
         assert!(class.summary.contains("gpt-5.6-sol"), "{}", class.summary);
         assert_eq!(not_offered(&format!("{error}; it offers: a, b|1796272200000")).unwrap().value, "gpt-5.6-sol");
         assert!(not_offered("the agent does not offer the model asked for; it keeps its own").is_none());
+    }
+
+    #[test]
+    fn what_this_machine_provides_is_an_environment_cause_named_by_what_is_down() {
+        for (error, signature) in [
+            (
+                "find out whether the branch changed (and the branch push could not be recorded: No container named \
+                 `dev-1` (docker: failed to connect to the docker API at unix:///x/docker.sock))",
+                "environment:docker",
+            ),
+            (
+                "the branch could not be pushed to GitHub (after 5 of 5 tries): Dev container `dev-1` is not running \
+                 — start it, then try again",
+                "environment:container:dev-1",
+            ),
+            (
+                "No container named `dev-1` (docker: Error response from daemon: No such container: dev-1)",
+                "environment:container:dev-1",
+            ),
+            (
+                "this node's files are not available: spawn treehouse get --lease: No such file or directory (os error 2)",
+                "environment:program:treehouse",
+            ),
+            (
+                "No `treehouse` on the PATH where /w/repo (in dev-1) is (tod looked with `sh -c` and `bash -lc`)",
+                "environment:program:treehouse:dev-1",
+            ),
+        ] {
+            let c = classify(Source::Agent, error);
+            assert_eq!((c.kind, c.signature.as_str()), (Kind::Environment, signature), "{error}");
+            assert_eq!(Down::of_signature(signature).unwrap().signature(), signature);
+        }
+        let sandbox = "No `treehouse` on the PATH where /w (in sandbox s1) is (tod looked)";
+        assert_ne!(classify(Source::Agent, sandbox).kind, Kind::Environment);
+        assert_ne!(classify(Source::Agent, "Dev container `x` has no sshd").kind, Kind::Environment);
     }
 
     #[test]

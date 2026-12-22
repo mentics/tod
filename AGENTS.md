@@ -342,7 +342,9 @@ parks its nodes (`next_actor`: `Others`, `who` names it) so none retries, runs a
 session or asks. The daemon's tick probes one parked node (backoff 2 to 30
 minutes), resolves on its success and resumes the rest staggered, and
 escalates once: one `access` request for `auth`, else one `incident` protocol
-investigation (Haiku, lifecycle config key `incident`). Only `tod-agentd` turns
+investigation (Haiku, lifecycle config key `incident`). Docker, a dev container
+or a missing program (`environment`) parks at the first failure and is looked at
+by tod itself (`incident::environment`), with no agent. Only `tod-agentd` turns
 this on (`incident::set_enabled`); an agent-filed request matching an open
 incident is refused as "parked on incident X". The status bar lists open
 incidents. A silent review bot on several nodes is one notice incident.
@@ -382,8 +384,11 @@ the ZGX panel or Settings); then `tod-agentd`'s tick runs `shepherd::pass` every
 30 seconds until it is paused or turned off. No model runs: it takes stalled
 tasks (`tod_core::supervision`), starts or resumes them through
 `runner_operator::perform` as `Who::Shepherd`, one try per hold, and hands a
-task that stalls again, a spent budget or a refusal to the user as one request
-(protocol `shepherd`) plus a lesson (source `shepherd`). It never changes tod's
+spent budget or a refusal to the user as one request (protocol `shepherd`). A task
+that stalls again is diagnosed first (`ProtocolKind::Diagnose`): a cause in tod is
+one lesson and no request, and the task waits until a new build, tried on one task
+per problem, gets past it (`shepherd::trials`); no cause is diagnosed once more;
+anything else is the request. It never changes tod's
 code. With a source set (`tod-cli shepherd source`, the panel's title bar) it
 takes only the stalled tasks in that saved collection, evaluated by
 `tod_core::collection` as ZGX does; saved views and collections are
@@ -725,7 +730,9 @@ A Files location can run a node's work in a running dev container
 instead of on this machine (`files_places.dev_container` / `container` /
 `container_repo_on_host`; `container_dir` is unused; the Locations dialog's
 "Runs in", which lists `docker ps` in the background).
-Nothing starts or builds a container; tod only uses a running one.
+tod only uses a running container and never creates or rebuilds one. An existing
+one that is stopped is started once (`incident::environment`) before the user is
+asked.
 
 - **Repository in the container** (the default): the workspace directory is a
   container path, and git runs there too. Git worktrees go to

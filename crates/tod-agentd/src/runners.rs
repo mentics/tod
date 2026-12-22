@@ -906,6 +906,13 @@ impl Runners {
     /// being parked, counted as a failed probe, never silently dropped.
     fn incident_pass(&self) {
         let store = &self.inner.store;
+        // Docker may take a minute to answer: on a thread of its own, one at a time.
+        let looking = store.clone();
+        std::thread::spawn(move || {
+            if let Err(err) = tod_core::incident::environment::recover(&looking) {
+                tracing::error!("looking whether what this machine provides is back failed: {err:#}");
+            }
+        });
         if let Err(err) = tod_core::incident::tick(store) {
             tracing::error!("the incidents' pass failed: {err:#}");
             return;

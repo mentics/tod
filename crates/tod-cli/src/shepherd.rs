@@ -25,11 +25,11 @@ COMMANDS:
     not-next   <NODE>
     leave      <NODE>
     give-back  <NODE>
-    diagnosis  <NODE> --cause <TEXT> [--suggest <TEXT>] [--app]
+    diagnosis  <NODE> --cause <TEXT> [--suggest <TEXT>] [--app | --unknown]
 
 The Shepherd is off until it is enabled; then the daemon (tod-agentd) runs it
 until it is paused or disabled. `status` lists whether it is on and the tasks
-it holds by group, the run's totals and the causes in tod it recorded; `show` a
+it holds by group, the run's totals and the problems in tod holding tasks; `show` a
 task's steps. `limits` sets how many tasks it moves at once (1-12, default 3)
 and what a task may spend in a day before it comes to you (1-1000 dollars,
 default 40). `source` takes tasks only from a saved collection (by id: the
@@ -37,7 +37,8 @@ app's collections, listed when none is given), or from every stalled task
 with `--all`. `next` moves a task Up next to the front and `not-next` undoes it,
 `leave` leaves a task to you (the Shepherd never touches it), and `give-back`
 returns it. `diagnosis` is the Shepherd's diagnosis session's: why the task
-stalled again, before it is handed to you. Every other command but `status` and
+stalled again: with `--app` the task waits for a new build of tod, with `--unknown` (no
+cause found) it is diagnosed once more, else it is handed to you. Every other command but `status` and
 `show` is the user's.
 ";
 
@@ -76,6 +77,7 @@ pub fn run(inv: Invocation, env: Env) -> anyhow::Result<String> {
                 cause: args.require("--cause")?.to_string(),
                 suggest: args.get("--suggest").unwrap_or_default().to_string(),
                 tod: args.has("--app"),
+                unknown: args.has("--unknown"),
                 at: now,
             };
             let result = inv.client().interview(InterviewCommand::Shepherd(op))?;
@@ -167,10 +169,11 @@ fn status(inv: &Invocation) -> anyhow::Result<String> {
     for task in tasks {
         out.push_str(&format!("\n  {} {} · {}", task.group, task.node_id, task.step));
     }
+    let fixes: Vec<_> = fixes.into_iter().filter(|fix| !fix.held.is_empty()).collect();
     if !fixes.is_empty() {
-        out.push_str("\nFixes to tod:");
+        out.push_str("\nProblems in tod:");
         for fix in fixes {
-            out.push_str(&format!("\n  {} · {} · {} task(s)", fix.status, fix.summary, fix.nodes.len()));
+            out.push_str(&format!("\n  {} · {} · {} task(s)", fix.stage(), fix.summary, fix.held.len()));
         }
     }
     Ok(out)

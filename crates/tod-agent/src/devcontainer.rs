@@ -450,37 +450,79 @@ fn drain(mut pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHand
 /// be read, a timeout included.
 pub fn started_at_ms(container: &str) -> Result<i64> {
     validate_container_ref(container)?;
-    let mut child = docker_command()?
-        .args(["inspect", "--type", "container", container])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| "run docker (is Docker installed and running?)")?;
-    let out = drain(child.stdout.take().context("docker inspect stdout")?);
-    let err = drain(child.stderr.take().context("docker inspect stderr")?);
-    let deadline = std::time::Instant::now() + INSPECT_TIMEOUT;
-    let status = loop {
-        if let Some(status) = child.try_wait().context("wait for docker inspect")? {
-            break status;
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("docker inspect of `{container}` timed out after {}s", INSPECT_TIMEOUT.as_secs());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
-    let out = out.join().unwrap_or_default();
-    let err = err.join().unwrap_or_default();
-    if !status.success() {
-        bail!("No container named `{container}` (docker: {})", String::from_utf8_lossy(&err).trim());
+    let (ok, out, err) = docker_within(INSPECT_TIMEOUT, &["inspect", "--type", "container", container])?;
+    if !ok {
+        bail!("No container named `{container}` (docker: {err})");
     }
     let value: Value = serde_json::from_slice(&out).context("parse docker inspect")?;
     let item = value.as_array().and_then(|items| items.first()).context("docker inspect returned nothing")?;
     parse_inspect(item)
         .started_at_ms
         .with_context(|| format!("docker inspect of `{container}` gave no State.StartedAt"))
+}
+
+/// How long `docker start` may take.
+const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether Docker answers; the error is why not.
+pub fn docker_answers() -> Result<()> {
+    let (ok, _, err) = docker_within(INSPECT_TIMEOUT, &["version", "--format", "{{.Server.Version}}"])?;
+    if !ok {
+        bail!("docker version: {err}");
+    }
+    Ok(())
+}
+
+/// Whether `container` exists and runs, read now (never the cache). An error
+/// is Docker not answering, or no such container.
+pub fn is_running(container: &str) -> Result<bool> {
+    validate_container_ref(container)?;
+    let args = ["inspect", "--type", "container", "--format", "{{.State.Running}}", container];
+    let (ok, out, err) = docker_within(INSPECT_TIMEOUT, &args)?;
+    if !ok {
+        bail!("No container named `{container}` (docker: {err})");
+    }
+    Ok(String::from_utf8_lossy(&out).trim() == "true")
+}
+
+/// Starts `container`, which exists and is stopped. Never creates one.
+pub fn start(container: &str) -> Result<()> {
+    validate_container_ref(container)?;
+    let (ok, _, err) = docker_within(START_TIMEOUT, &["start", container])?;
+    if !ok {
+        bail!("docker start {container}: {err}");
+    }
+    exec_cache().lock().expect("exec cache").remove(container);
+    Ok(())
+}
+
+/// Runs `docker <args>`, giving up after `limit`: whether it succeeded, its
+/// output, and what it said went wrong.
+fn docker_within(limit: std::time::Duration, args: &[&str]) -> Result<(bool, Vec<u8>, String)> {
+    let mut child = docker_command()?
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| "run docker (is Docker installed and running?)")?;
+    let out = drain(child.stdout.take().context("docker's stdout")?);
+    let err = drain(child.stderr.take().context("docker's stderr")?);
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait().context("wait for docker")? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("docker {} timed out after {}s", args.join(" "), limit.as_secs());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let out = out.join().unwrap_or_default();
+    let err = err.join().unwrap_or_default();
+    Ok((status.success(), out, String::from_utf8_lossy(&err).trim().to_string()))
 }
 
 /// The user a dev container's tools run as: the last `remoteUser` in its

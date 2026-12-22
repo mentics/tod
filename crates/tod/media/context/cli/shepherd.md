@@ -18,11 +18,11 @@ tod-cli --data-root <DATA_ROOT> shepherd next <NODE>
 tod-cli --data-root <DATA_ROOT> shepherd not-next <NODE>
 tod-cli --data-root <DATA_ROOT> shepherd leave <NODE>
 tod-cli --data-root <DATA_ROOT> shepherd give-back <NODE>
-tod-cli --data-root <DATA_ROOT> shepherd diagnosis <NODE> --cause <TEXT> [--suggest <TEXT>] [--app]
+tod-cli --data-root <DATA_ROOT> shepherd diagnosis <NODE> --cause <TEXT> [--suggest <TEXT>] [--app | --unknown]
 ```
 
 - `status`: on, off or paused, its limits, the run's totals, the tasks it
-  holds by group, and the causes in the app it recorded as lessons.
+  holds by group, and the problems in the app that hold tasks.
 - `limits`: how many tasks it moves at once (1-12) and what a task may spend
   in a day (1-1000 dollars) before it comes to the user.
 - `source`: take tasks only from one of the user's saved collections, by id,
@@ -32,4 +32,5 @@ tod-cli --data-root <DATA_ROOT> shepherd diagnosis <NODE> --cause <TEXT> [--sugg
   returns a left task to the Shepherd.
 - `diagnosis` (the diagnosis session only): why the task stalled again
   (`--cause`), the one thing that would get it moving (`--suggest`), and
-  `--app` when the cause is in the app rather than the task.
+  `--app` when the cause is in the app rather than the task, or `--unknown`
+  when no cause was found.

@@ -20,10 +20,10 @@ fn a_task_owed_a_diagnosis_runs_only_that_session_and_records_what_it_found() {
         attempts: Some(1),
         at: 1,
     });
-    shepherd(Op::Diagnose { node: fx.node, at: 2 });
+    shepherd(Op::Diagnose { node: fx.node, stall: "Failed: no checkout".into(), phase: "active".into(), at: 2 });
     let mut agent = FakeAgent::new(&fx.fleet);
     let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(outcome, Outcome::Stopped { reason: DIAGNOSED.into() });
+    assert_eq!(outcome, Outcome::Stopped { reason: format!("{}no checkout", local::FAILED_PREFIX) }, "the real reason stays");
     assert_eq!(turns(&agent), 1);
     assert_eq!(agent.log.lock().unwrap().len(), 1, "nothing but the diagnosis ran");
     let sent = agent.log.lock().unwrap()[0].1.clone();
@@ -36,5 +36,6 @@ fn a_task_owed_a_diagnosis_runs_only_that_session_and_records_what_it_found() {
     assert_eq!(actor, Some(tod_store::conversation::agent_actor_for(conversation)));
     let task = fx.fleet.read(|conn| Ok(tod_store::shepherd::task(conn, fx.node)?)).unwrap().unwrap();
     assert!(!task.diagnose);
-    assert_eq!(task.diagnosis.as_deref(), Some("The diagnosis session recorded no cause."));
+    assert_eq!(task.diagnosis.as_deref(), Some(crate::shepherd::NO_CAUSE));
+    assert_eq!(task.found, tod_store::shepherd::FOUND_NOTHING);
 }

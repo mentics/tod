@@ -563,7 +563,7 @@ fn evidence(state: &Rc<State>) -> View {
                     &go.saved.runtime.clone(),
                     move || match load.get() {
                         Load::Ready(detail) => {
-                            // A problem's lesson has Mark fixed and Dismiss above instead.
+                            // tod settles a problem holding tasks itself (REQ-SHEPHERD-01).
                             let problem = listed.saved.problem.borrow().as_ref().is_some_and(|p| p.is_problem(&listed.item.id));
                             let kept = detail.actions.into_iter().filter(|a| !(problem && matches!(a, Action::Decline(_) | Action::Reopen(_))));
                             unique(kept.enumerate().map(|(n, action)| (action.label().to_string(), (n, action))))

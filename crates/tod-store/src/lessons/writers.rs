@@ -605,7 +605,8 @@ pub enum Op {
     /// The user takes back having marked lessons applied (undo).
     Unapply { ids: Vec<Uuid> },
     /// A lesson was acted on: by the commit or node `applied_ref`. By a
-    /// process-review session (only for the lessons its run took in) or the user.
+    /// process-review session (only for the lessons its run took in), the
+    /// daemon's Shepherd (only its own, once a new build got past them) or the user.
     Apply { ids: Vec<Uuid>, applied_ref: String },
     /// A check's configured fixer ran and the check still failed, so the failure
     /// goes on to an agent (rung 2 of the ladder). Once per task and check.
@@ -775,8 +776,10 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                 bail!("name the lessons that were acted on");
             }
             let session = session_of(conn, actor)?;
-            if session.is_none() && actor != crate::interview::ACTOR_USER {
-                bail!("only the process review or the user marks a lesson applied");
+            // The Shepherd saw a task get past the problem on a new build.
+            let shepherd = actor == crate::shepherd::DAEMON_ACTOR;
+            if session.is_none() && !shepherd && actor != crate::interview::ACTOR_USER {
+                bail!("only the process review, the Shepherd or the user marks a lesson applied");
             }
             let mut run = None;
             if let Some((_, conversation)) = &session {
@@ -798,6 +801,9 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                     || found.run_node_id.is_some() && found.run_node_id == run,
                     |selection| selection.lessons.contains(id),
                 );
+                if shepherd && found.source != SOURCE_SHEPHERD {
+                    bail!("lesson {id} is not the Shepherd's own");
+                }
                 if session.is_some() && !offered {
                     bail!("lesson {id} is not one this review's run took in");
                 }

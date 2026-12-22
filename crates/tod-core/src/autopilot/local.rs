@@ -244,6 +244,15 @@ impl LocalRun {
                     // run only to hand it back to the runner: it ends as a
                     // wait that the daemon resumes when it is due.
                     let outcome = push_retry_as_wait(&data_root, node, outcome, hook.push_retry.take())?;
+                    let outcome = match &outcome {
+                        Outcome::Stopped { reason } if reason.starts_with(FAILED_PREFIX) => {
+                            match park_on_environment(&fleet, &data_root, node, reason)? {
+                                Some(parked) => parked,
+                                None => outcome,
+                            }
+                        }
+                        _ => outcome,
+                    };
                     // End the working lease before publishing the final state.
                     drop(hook.lease.take());
                     if handed_over(&outcome) {
@@ -265,6 +274,22 @@ impl LocalRun {
                     )?;
                     Ok(outcome)
                 })();
+                // A run that failed because this machine's Docker, container or
+                // Treehouse is down waits for it with the others.
+                let result = result.or_else(|err| match park_on_environment(&fleet, &data_root, node, &format!("{err:#}")) {
+                    Ok(Some(parked)) => {
+                        drop(hook.lease.take());
+                        crate::run_state::record(
+                            &fleet,
+                            node,
+                            crate::run_state::for_outcome(&parked, crate::run_state::Words::local()),
+                            WRITER,
+                        )?;
+                        Ok(parked)
+                    }
+                    Ok(None) => Err(err),
+                    Err(park) => Err(err.context(format!("(and it could not be parked: {park:#})"))),
+                });
                 let outcome = match &result {
                     Ok(Outcome::Done) => "Finished",
                     Ok(Outcome::NeedsHuman { .. }) => "Needs your input",
@@ -578,6 +603,21 @@ pub(crate) fn push_retry_as_wait(
         }
         _ => Ok(outcome),
     }
+}
+
+/// The wait a run ends as when `error` says something this machine provides is
+/// down (`crate::incident::environment`), saved as the run's own.
+fn park_on_environment(
+    fleet: &FleetStore,
+    data_root: &std::path::Path,
+    node: Uuid,
+    error: &str,
+) -> Result<Option<Outcome>> {
+    let parked = crate::incident::environment::park(fleet, node, "running the task", error)?;
+    if let Some(outcome) = &parked {
+        save_outcome(data_root, node, outcome)?;
+    }
+    Ok(parked)
 }
 
 /// Saves `outcome` as the run's own, so the daemon (which reads the saved run)

@@ -712,12 +712,13 @@
         'WORK-PALETTE': { g: 'done', by: 1, now: 'Finished', since: m(100), log: [[m(100), 'Finished'], [m(131), 'Picked up']] }
       },
       gaps: [
-        { id: 'g1', title: 'tod loses a sandbox when it restarts', st: 'check', at: 0, tasks: ['WORK-STOCK'], text: 'The new tod did not look for sandboxes the old one had started. The fix is written; a second agent is checking it.' },
-        { id: 'g2', title: 'A hung test run is never noticed', st: 'fix', at: 0, tasks: ['WORK-AUDIT'], text: 'A run with no output should be stopped and tried again. An agent is writing the fix.' }
+        { id: 'g1', title: 'tod loses a sandbox when it restarts', st: 'try', at: 0, tasks: ['WORK-STOCK'], text: 'tod does not look for sandboxes it started before a restart.' },
+        { id: 'g2', title: 'A hung test run is never noticed', st: 'wait', at: 0, tasks: ['WORK-AUDIT'], text: 'A run with no output should be stopped and tried again.' }
       ]
     };
   }
-  var GAP_ST = { fix: ['working', 'Being fixed'], check: ['working', 'Being checked'], ready: ['waiting', 'Goes in at the next restart'], live: ['done', 'In use'] };
+  var GAP_ST = { wait: ['waiting', 'Waiting for a new build'], 'try': ['working', 'Trying the fix on 1 task'], live: ['done', 'Fixed in tod 5b2c91e04'] };
+  var GAP_WAITS = 'Nothing for you to do. Each new build of tod is tried on one of these tasks; once it gets past the problem, the rest go on.';
 
   /* briefs: what you need to decide, and nothing else. graph mark: changed | affected | same | fails */
   var BRIEFS = {
@@ -1064,7 +1065,7 @@
         if (!ids.length) return; out.push({ id: 'g:' + g[0], g: g[0], label: g[1], n: ids.length });
         if (!S.shep.shut[g[0]]) ids.forEach(function (id, i) { out.push({ id: id, g: g[0], i: i }); });
       });
-      var holding = S.shep.gaps.filter(function (g) { return g.st !== 'live' && g.tasks.some(function (t) { var x = S.shep.rec[t]; return x && (x.g === 'gap' || x.g === 'you'); }); });
+      var holding = S.shep.gaps.filter(function (g) { return g.st !== 'live' && g.tasks.some(function (t) { var x = S.shep.rec[t]; return x && x.g === 'gap'; }); });
       if (holding.length) { out.push({ id: 'g:gaps', g: 'gaps', label: 'Problems in tod', n: holding.length }); if (!S.shep.shut.gaps) holding.forEach(function (x) { out.push({ id: 'fix:' + x.id, g: 'gaps', gap: x }); }); }
       return out;
     }
@@ -1087,9 +1088,9 @@
       var F = S.surface === 'view' && S.focus === s.id, P0 = S.shep, rows = shepRows(s), held = heldIds(), q = queueIds(s), src = opsSource(s, 'shepherd'), need = openIds(null).length, max = SET.shepMax, stopping = held.some(function (id) { return P0.rec[id].stop; });
       if (!rows.some(function (r) { return r.id === P0.cur; })) P0.cur = rows.length ? (rows[1] || rows[0]).id : null;
       var btn = P0.run === 'on' ? Button({ label: 'Pause', size: 'sm', act: 'op-pause', title: 'Each task stops after the step it is on (P)' }) : P0.run === 'paused' ? Button({ label: 'Resume', variant: 'primary', size: 'sm', act: 'op-resume', title: 'Carry on (P)' }) : Button({ label: 'Start', variant: 'primary', size: 'sm', act: 'op-start', title: 'Shepherd the stalled tasks (P)' });
-      var work = P0.gaps.filter(function (g) { return g.st === 'fix' || g.st === 'check'; }).length;
+      var work = P0.gaps.filter(function (g) { return g.st === 'try'; }).length;
       var line = P0.run === 'off' ? 'Not running' : P0.run === 'paused' ? (stopping ? 'Pausing after the current steps' : 'Paused') : held.length ? 'Shepherding ' + held.length + (held.length === 1 ? ' task' : ' tasks') : 'Nothing is stalled. Watching for more';
-      var sub = P0.run === 'off' ? (q.length ? q.length + (q.length === 1 ? ' task is' : ' tasks are') + ' stalled. Start to get them moving.' : 'Nothing is stalled.') : 'Running ' + dur(P0.t0) + ' · ' + P0.moved + ' got moving · $' + P0.spent.toFixed(2) + ' spent by these tasks' + (work ? ' · fixing ' + work + (work === 1 ? ' cause' : ' causes') + ' in tod' : '');
+      var sub = P0.run === 'off' ? (q.length ? q.length + (q.length === 1 ? ' task is' : ' tasks are') + ' stalled. Start to get them moving.' : 'Nothing is stalled.') : 'Running ' + dur(P0.t0) + ' · ' + P0.moved + ' got moving · $' + P0.spent.toFixed(2) + ' spent by these tasks' + (work ? ' · trying a new build on ' + work + (work === 1 ? ' task' : ' tasks') : '');
       var body = rows.map(function (r) {
         var cur = F && r.id === P0.cur || !F && r.id === P0.cur && r.id === S.inspect ? ' cur' : '';
         if (r.label) return '<div class="z-group' + cur + '" data-act="op-row" data-arg="' + r.id + '">' + icon(P0.shut[r.g] ? 'chevR' : 'chevD') + esc(r.label) + ' <span class="n">' + r.n + '</span>' + (r.g === 'held' ? '<span class="sp"></span><span class="n" title="Most tasks shepherded at once. Change it in Settings › Shepherding">' + r.n + ' of ' + max + ' at once</span>' : r.g === 'queue' ? '<span class="sp"></span><span class="n">' + (P0.run === 'on' ? (held.length >= max ? 'Waits for a free place' : 'Picked up in a moment') : 'Waits for you to ' + (P0.run === 'off' ? 'start' : 'resume')) + '</span>' : r.g === 'you' ? '<span class="sp"></span><span class="z-link" data-act="op-goto" data-arg="blockers">Resolve blockers</span>' : '') + '</div>';
@@ -1283,7 +1284,7 @@
           else { var en = r.end; r.g = en.g; logTo(r, en.now); r.next = en.next ? now + en.next * 60000 : null; if (en.live) opsLive(id, en.live); P0.moved++; if (en.g === 'you') B.writing[id] = 3; }
         }
         if (heldIds().length < SET.shepMax && P0.tick % 2 === 0) { var nx = queueIds(shepSlot() || { panel: {} })[0]; if (nx) { var q = P0.rec[nx] = recOf(nx); q.g = 'held'; q.by = 1 + P0.tick % 2; logTo(q, 'Picked up. Reading what happened'); P0.front = P0.front.filter(function (x) { return x !== nx; }); opsLive(nx, { status: 'Working' }); } }
-        P0.gaps.forEach(function (g) { if (++g.at < (g.st === 'fix' ? 8 : g.st === 'check' ? 6 : 4) || g.st === 'live') return; if (g.st === 'ready' && P0.gaps.some(function (x) { return x.st === 'fix' || x.st === 'check'; })) return; g.at = 0; g.st = { fix: 'check', check: 'ready', ready: 'live' }[g.st]; if (g.st === 'live') g.tasks.forEach(function (t) { var x = P0.rec[t]; if (x && x.g === 'gap') { x.g = 'queue'; x.why = 'The fix to tod is in. Ready to try again'; x.since = now; opsLive(t, { status: 'Stalled' }); } }); });
+        P0.gaps.forEach(function (g) { if (++g.at < (g.st === 'wait' ? 12 : 8) || g.st === 'live') return; if (g.st === 'wait' && P0.gaps.some(function (x) { return x.st === 'try'; })) return; g.at = 0; g.st = { wait: 'try', 'try': 'live' }[g.st]; if (g.st === 'live') g.tasks.forEach(function (t) { var x = P0.rec[t]; if (x && x.g === 'gap') { x.g = 'queue'; x.why = 'The fix to tod is in. Ready to try again'; x.since = now; opsLive(t, { status: 'Stalled' }); } }); });
       }
       Object.keys(B.writing).forEach(function (id) { if (--B.writing[id] <= 0) delete B.writing[id]; });
       Object.keys(B.agent).forEach(function (id) { var a = B.agent[id], x = a.script.shift(); if (x) { a.now = x; a.log.unshift([now, x]); } else { delete B.agent[id]; opsLive(id, a.end); } });
@@ -1887,7 +1888,7 @@
     function renderGap(s, g) {
       return slotOpen(s) + '<div class="zw-slot-head">' + slotKind('inspector') + '<span class="t" title="' + esc(g.title) + '">' + esc(g.title) + '</span>' + pinBtn(s) + '</div><div class="zw-slot-body" data-sk="fix:' + g.id + '" style="padding:12px;gap:10px">' +
         '<div class="zi-desc">' + esc(g.text) + '</div><div class="zi-sec z-label">Problem in tod</div><div class="z-sm">' + GAP_ST[g.st][1] + '</div>' +
-        g.tasks.map(function (t) { return '<div class="z-sm z-sec">Stopped ' + esc(byId(t).title) + '</div>'; }).join('') + '</div></div>';
+        g.tasks.map(function (t) { return '<div class="z-sm z-sec">Stopped ' + esc(byId(t).title) + '</div>'; }).join('') + (g.st === 'live' ? '' : '<div class="z-ter z-sm">' + GAP_WAITS + '</div>') + '</div></div>';
     }
     /* Design a mockup for one of the task's own obligations: the agent's page opens beside the window. */
     function designOf(key, on) {
