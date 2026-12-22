@@ -3,8 +3,23 @@
 
 use std::sync::Arc;
 
+/// What answering takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// An option, or the user's own words.
+    #[default]
+    Choice,
+    /// A value for a credential, a retry or a refusal (`stuck`): never an
+    /// option picked with nothing behind it.
+    Credential,
+    /// One of the answers a handed-back plan step offers (`stuck`). The id is
+    /// the step's.
+    Step,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
+    pub kind: Kind,
     pub id: Arc<str>,
     /// The item the decision is about.
     pub item: Arc<str>,
@@ -123,6 +138,26 @@ impl Decision {
     }
 }
 
+impl Decision {
+    /// How many number keys it takes.
+    pub fn keys(&self) -> usize {
+        match self.kind {
+            Kind::Credential => super::stuck::CREDENTIAL_KEYS,
+            Kind::Choice | Kind::Step => self.options.len(),
+        }
+    }
+
+    /// The card's heading, by whether it is still open.
+    pub fn heading(&self, open: bool) -> &'static str {
+        match (open, self.kind) {
+            (false, _) => "DECIDED",
+            (true, Kind::Choice) => "NEEDS YOUR DECISION",
+            (true, Kind::Credential) => "NEEDS A CREDENTIAL",
+            (true, Kind::Step) => "HANDED BACK TO YOU",
+        }
+    }
+}
+
 /// Decisions about one item, unanswered first.
 pub fn for_item<'a>(decisions: &'a [Decision], item: &str) -> Vec<&'a Decision> {
     let mut found: Vec<&Decision> = decisions.iter().filter(|d| d.item.as_ref() == item).collect();
@@ -190,6 +225,7 @@ mod tests {
     /// One open decision on `item-a`, with two options.
     fn sample() -> Vec<Decision> {
         vec![Decision {
+            kind: Kind::Choice,
             id: "decision-a".into(),
             item: "item-a".into(),
             question: "Which one?".into(),

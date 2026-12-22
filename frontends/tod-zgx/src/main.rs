@@ -2020,6 +2020,7 @@ fn mount(
             }
             None => panels.set_drafts(smoke_support::drafts()),
         }
+        panels.set_stuck(app.backend.as_ref().map_or_else(smoke_support::stuck, live::Backend::stuck_ops));
         match app.backend.clone() {
             Some(backend) => {
                 let (load, act) = (backend.clone(), backend);
@@ -3977,6 +3978,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         shell.change(|layout| layout.set_panel(4, Some(Panel::Blockers)));
         ui.prepare_frame();
         app.collections.as_ref().unwrap().smoke_blockers(ui, view, 4);
+        app.collections.as_ref().unwrap().smoke_stuck(ui, view, 4);
         shell.change(|layout| layout.set_panel(4, Some(Panel::Shepherd)));
         ui.prepare_frame();
         // The inspector in slot 1 follows the Shepherd while it is checked.
