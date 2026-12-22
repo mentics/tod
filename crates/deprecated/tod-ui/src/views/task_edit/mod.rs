@@ -23,16 +23,17 @@ use gpui_component::scroll::Scrollbar;
 use gpui_component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui_component::tag::Tag;
-use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use std::collections::HashSet;
 use std::sync::Arc;
 use tod_core::generator::ConfigFieldType;
 use tod_integration::linear_query::{self, Completion, SuggestionKind};
 use tod_integration::linear_sort;
-use tod_core::task_setup::{self, Change, Plan, files_summary};
+use tod_store::fleet::provision::locations_affected_by;
 use tod_store::fleet::{
     AffectedLocation, FilesDirectory, FilesPlace, FleetMutation, FleetStore, NodeAgent,
-    NoteItem, ResolvedAgent, ResolvedFiles, terminal::open_shell_for_node,
+    NoteItem, ResolvedAgent, ResolvedFiles, rename_branch_for_node, terminal::open_shell_for_node,
+    validate_interview_workspace,
 };
 use tod_store::outline::types::EXTRA_CONTENT_METADATA;
 use tod_store::outline::{Capability, EXTRA_CONTENT_DETAILS, NodeSummary, OutlineMutation};
@@ -1263,7 +1264,7 @@ impl TaskEditView {
                 return;
             }
             TaskEditField::WorktreeAction => {
-                self.remove_node_location(window, cx);
+                self.remove_node_location(cx);
                 return;
             }
             TaskEditField::LaunchShell => {
@@ -1277,7 +1278,7 @@ impl TaskEditView {
                 return;
             }
             TaskEditField::LocationChoice(index) => {
-                self.choose_location(index, window, cx);
+                self.choose_location(index, cx);
                 return;
             }
             TaskEditField::ManageLocations => {
@@ -1645,10 +1646,25 @@ impl TaskEditView {
         self.capability_enabled(cap) && self.expanded_caps.contains(&cap)
     }
 
-    /// The capabilities this node lists (`task_setup::shown_capabilities`).
+    /// The capabilities this node lists: those it has, and the inherited
+    /// Agent and Files, whose resolved settings (and this node's own
+    /// worktree) would otherwise be out of reach.
     fn shown_caps(&self) -> Vec<Capability> {
-        let own: Vec<_> = self.capabilities.iter().copied().collect();
-        task_setup::shown_capabilities(&own, self.resolved_agent.as_ref(), self.resolved_files.as_ref())
+        Capability::ALL
+            .into_iter()
+            .filter(|&cap| {
+                self.capability_enabled(cap)
+                    || match cap {
+                        Capability::Agent => {
+                            self.resolved_agent.as_ref().is_some_and(|r| r.inherited)
+                        }
+                        Capability::Files => {
+                            self.resolved_files.as_ref().is_some_and(|f| f.inherited)
+                        }
+                        _ => false,
+                    }
+            })
+            .collect()
     }
 
     fn toggle_cap_expanded(&mut self, cap: Capability) {
@@ -1686,6 +1702,14 @@ impl TaskEditView {
             .filter(|files| !files.inherited)
     }
 
+    /// This node has a worktree or sandbox of its own, made from its own
+    /// Files or from an ancestor's (an inheriting node's location is still
+    /// its own).
+    fn has_own_worktree(&self) -> bool {
+        self.resolved_files
+            .as_ref()
+            .is_some_and(|files| files.location.is_some())
+    }
 
     /// The worktree or sandbox made for this node, current or stale: what
     /// "Remove" removes.
@@ -1699,113 +1723,150 @@ impl TaskEditView {
         self.node_location().map(|_| ())
     }
 
-
-
-    /// Make `change`, first asking what `task_setup::plan` says it needs;
-    /// `done` gets what `task_setup::apply` ended with.
-    fn request_change(
+    /// Ask to confirm `apply`, which would leave `affected` made from
+    /// settings that no longer apply. The dialog removes them, then runs it.
+    fn guard_files_change(
         &mut self,
-        change: Change,
-        window: &mut Window,
+        affected: Vec<AffectedLocation>,
+        title: String,
+        intro: String,
+        confirm_label: &'static str,
+        apply: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, Result<Vec<String>, String>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let Some(node) = self.node_uuid() else {
-            return;
-        };
-        match task_setup::plan(&self.fleet, node, change) {
-            Err(message) => {
-                self.pending_toast = Some(message);
-                cx.notify();
-            }
-            Ok(Plan::Nothing) => {}
-            Ok(Plan::Apply(change)) => self.apply_change(change, window, cx, done),
-            Ok(Plan::Ask(ask)) if !ask.affected.is_empty() => {
-                self.pending_files_change = Some(PendingFilesChange {
-                    affected: ask.affected,
-                    title: ask.title,
-                    intro: ask.intro,
-                    confirm_label: ask.confirm,
-                    apply: Box::new(move |this, window, cx| this.apply_change(ask.then, window, cx, done)),
-                });
-                cx.notify();
-            }
-            Ok(Plan::Ask(ask)) => {
-                let view = cx.entity().downgrade();
-                confirm_toast(
-                    window,
-                    cx,
-                    ask.title,
-                    ask.intro,
-                    move |window, cx| {
-                        let _ = view.update(cx, |this, cx| this.apply_change(ask.then, window, cx, done));
-                    },
-                    |_window, _cx| {},
-                );
-            }
-        }
+        self.pending_files_change = Some(PendingFilesChange {
+            affected,
+            title,
+            intro,
+            confirm_label,
+            apply: Box::new(apply),
+        });
+        cx.notify();
     }
 
-    fn apply_change(
-        &mut self,
-        change: Change,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, Result<Vec<String>, String>, &mut Window, &mut Context<Self>) + 'static,
-    ) {
-        let Some(node) = self.node_uuid() else {
-            return;
-        };
-        let fleet = self.fleet.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { task_setup::apply(&fleet, node, &change) })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
-        })
-        .detach();
+    /// The workspace directory on this machine that this node makes a
+    /// worktree in (its location's), when it does.
+    fn local_worktree_repo(&self) -> Option<String> {
+        let files = self.resolved_files.as_ref()?;
+        let remote = files.dev_container.as_ref().is_some_and(|dev| dev.repo_is_remote());
+        (files.use_worktree && !remote)
+            .then(|| files.repo().map(str::to_string))
+            .flatten()
     }
 
-    /// What most changes end with: an error shown, else the settings read again.
-    fn setup_changed(&mut self, result: Result<Vec<String>, String>, cx: &mut Context<Self>) {
-        match result {
-            Err(message) => self.pending_toast = Some(message),
-            Ok(notes) if !notes.is_empty() => self.pending_toast = Some(notes.join("\n")),
-            Ok(_) => {}
-        }
-        self.load_action_capabilities();
-        self.clamp_focus_index();
-        self.notify_changed(cx);
+    /// The worktrees and sandboxes made from this node's own location choice
+    /// that picking `recipe` instead would leave behind.
+    fn locations_changed_by(&self, recipe: &str) -> Vec<AffectedLocation> {
+        let Some(node) = self.task_id() else {
+            return Vec::new();
+        };
+        locations_affected_by(&self.fleet, &node)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| a.location.source_node_id == node && a.location.recipe != recipe)
+            .collect()
     }
 
     /// Use the listed location `index` for this node's files, after
     /// confirming when worktrees or sandboxes made from the old one would
     /// be left behind.
-    fn choose_location(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_location(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(place) = self.places.get(index).cloned() else {
             return;
         };
         self.location_open = false;
         self.clamp_focus_index();
-        cx.notify();
         if self.own_files().and_then(|files| files.place_id.as_deref()) == Some(place.id.as_str()) {
+            cx.notify();
             return;
         }
-        // A node whose files are made migrates: `confirm_migrate` prepares it
-        // off the UI thread.
+        // A node whose files are made moves them: Migrate keeps its sessions,
+        // shows what it leaves, and refuses a node with children. Picking
+        // for a node with nothing made yet (what its children inherit) is
+        // the plain flow below.
         if self.node_location().is_some() {
             self.pending_migrate = Some(place);
+            cx.notify();
             return;
         }
-        self.request_change(Change::Location(place.id), window, cx, |this, result, _, cx| this.setup_changed(result, cx));
+        let affected = self.locations_changed_by(&place.recipe_key());
+        if !affected.is_empty() {
+            let name = place.name.clone();
+            self.guard_files_change(
+                affected,
+                "Change this node's location?".into(),
+                format!(
+                    "{name} puts the files somewhere else. These were made from the old \
+                     location, and are removed first (each branch is pushed before it goes)."
+                ),
+                "Remove and change",
+                move |this, _, cx| this.write_location(place, cx),
+                cx,
+            );
+            return;
+        }
+        self.write_location(place, cx);
     }
 
+    fn write_location(&mut self, place: FilesPlace, cx: &mut Context<Self>) {
+        let Some(node_id) = self.task_id() else {
+            return;
+        };
+        let fleet = self.fleet.clone();
+        crate::ui::off_thread::off_thread(
+            cx,
+            move || {
+                fleet
+                    .enqueue(FleetMutation::SetNodeFilesPlace {
+                        node_id,
+                        place_id: Some(place.id),
+                    })
+                    .map_err(|err| format!("Failed to save the location: {err}"))?;
+                fleet
+                    .writer()
+                    .flush()
+                    .map_err(|err| format!("Failed to save the location: {err}"))?;
+                let _ = fleet.reload_if_stale();
+                Ok::<(), String>(())
+            },
+            |this, result, cx| {
+                if let Err(message) = result {
+                    this.pending_toast = Some(message);
+                    cx.notify();
+                    return;
+                }
+                this.load_action_capabilities();
+                this.clamp_focus_index();
+                this.notify_changed(cx);
+            },
+        );
+    }
 
     /// "Remove": this node's worktree or sandbox, after confirming (and
     /// settling uncommitted work). The next launch makes a new one.
-    fn remove_node_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_change(Change::RemoveFiles, window, cx, |this, result, _, cx| this.setup_changed(result, cx));
+    fn remove_node_location(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.task_id() else {
+            return;
+        };
+        let Some(location) = self.node_location().cloned() else {
+            return;
+        };
+        let what = location.describe();
+        self.guard_files_change(
+            vec![AffectedLocation {
+                node_id: node,
+                node_title: self.display_title(),
+                location,
+            }],
+            "Remove this node's files?".into(),
+            format!(
+                "Its branch is pushed, then its {what} is removed. The next time the node \
+                 needs its files, a new one is made from the current Files settings."
+            ),
+            "Remove",
+            |_, _, _| {},
+            cx,
+        );
     }
 
     /// What unset Agent values fall back to.
@@ -3288,14 +3349,114 @@ impl TaskEditView {
         .detach();
     }
 
-
     /// Enabling Files here overrides an ancestor's: a worktree or sandbox
     /// made for this node or one below from the ancestor's settings is
     /// removed first.
     fn enable_capability(&mut self, cap: Capability, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_change(Change::Enable(cap), window, cx, move |this, result, window, cx| {
-            this.finish_enable_capability(cap, result.map(|_| ()), window, cx)
-        });
+        if cap == Capability::Files
+            && !self.capabilities.contains(&cap)
+            && let Some(node) = self.task_id()
+        {
+            let affected: Vec<_> = locations_affected_by(&self.fleet, &node)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|a| a.location.source_node_id != node)
+                .collect();
+            if !affected.is_empty() {
+                self.guard_files_change(
+                    affected,
+                    "Give this node Files of its own?".into(),
+                    "These were made from an ancestor's Files settings, which this node's own \
+                     would replace. They are removed first (each branch is pushed before it \
+                     goes)."
+                        .into(),
+                    "Remove and enable",
+                    move |this, window, cx| this.enable_capability_now(cap, window, cx),
+                    cx,
+                );
+                return;
+            }
+        }
+        self.enable_capability_now(cap, window, cx);
+    }
+
+    fn enable_capability_now(
+        &mut self,
+        cap: Capability,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node_id) = self.node_uuid() else {
+            return;
+        };
+        if self.capabilities.contains(&cap) {
+            return;
+        }
+        if cap == Capability::Generator {
+            if self.capabilities.contains(&Capability::Lifecycle) {
+                self.pending_toast =
+                    Some("Generator cannot be enabled while Lifecycle is enabled".into());
+                cx.notify();
+                return;
+            }
+            match self.fleet.node_has_children(node_id) {
+                Ok(true) => {
+                    self.pending_toast =
+                        Some("Generator cannot be enabled on a node with children".into());
+                    cx.notify();
+                    return;
+                }
+                Err(err) => {
+                    self.pending_toast = Some(format!("Failed to check children: {err}"));
+                    cx.notify();
+                    return;
+                }
+                Ok(false) => {}
+            }
+        }
+        if cap == Capability::Lifecycle && self.capabilities.contains(&Capability::Generator) {
+            self.pending_toast =
+                Some("Lifecycle cannot be enabled while Generator is enabled".into());
+            cx.notify();
+            return;
+        }
+        // Files turned on here start from the location the node already
+        // works from (an ancestor's), so enabling it changes nothing.
+        let inherited_place = (cap == Capability::Files)
+            .then(|| self.resolved_files.as_ref().and_then(|files| files.place_id.clone()))
+            .flatten();
+        let fleet = self.fleet.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    fleet
+                        .enqueue_outline(OutlineMutation::EnableCapabilities {
+                            node_id,
+                            capabilities: vec![cap],
+                        })
+                        .map_err(|err| format!("Failed to enable {}: {err}", cap.label()))?;
+                    if let Some(place_id) = inherited_place {
+                        fleet
+                            .enqueue(FleetMutation::SetNodeFilesPlace {
+                                node_id: node_id.to_string(),
+                                place_id: Some(place_id),
+                            })
+                            .map_err(|err| format!("Failed to pick the location: {err}"))?;
+                    }
+                    fleet
+                        .writer()
+                        .flush()
+                        .map_err(|_| format!("Failed to save {} capability", cap.label()))?;
+                    let _ = fleet.reload_if_stale();
+                    Ok::<(), String>(())
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.finish_enable_capability(cap, result, window, cx)
+            });
+        })
+        .detach();
     }
 
     fn finish_enable_capability(
@@ -3330,11 +3491,117 @@ impl TaskEditView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.request_change(Change::Disable(cap), window, cx, move |this, result, window, cx| {
-            this.finish_disable_capability(cap, result.map(|_| ()), window, cx)
-        });
+        if !self.capabilities.contains(&cap) {
+            return;
+        }
+        if cap == Capability::Files
+            && let Some(node) = self.task_id()
+        {
+            let affected: Vec<_> = locations_affected_by(&self.fleet, &node)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|a| a.location.source_node_id == node)
+                .collect();
+            if !affected.is_empty() {
+                self.guard_files_change(
+                    affected,
+                    "Disable Files?".into(),
+                    format!(
+                        "These were made from this node's Files settings, and are removed first \
+                         (each branch is pushed before it goes). {}",
+                        cap.disable_warning()
+                    ),
+                    "Remove and disable",
+                    move |this, window, cx| this.disable_capability(cap, window, cx),
+                    cx,
+                );
+                return;
+            }
+        }
+        if matches!(cap, Capability::Agent | Capability::Files) {
+            if let Some(task_id) = self.task_id() {
+                match self.fleet.capability_disable_blocker(&task_id, cap) {
+                    Ok(Some(reason)) => {
+                        self.pending_toast = Some(reason);
+                        cx.notify();
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        self.pending_toast =
+                            Some(format!("Failed to check {}: {err}", cap.label()));
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        }
+        // For Generator capability, only show confirmation if the node has children.
+        if cap == Capability::Generator {
+            if let Some(node_id) = self.node_uuid() {
+                match self.fleet.node_has_children(node_id) {
+                    Ok(false) => {
+                        // No children, disable directly without confirmation.
+                        self.disable_capability(cap, window, cx);
+                        return;
+                    }
+                    Ok(true) => {
+                        // Has children, show confirmation toast below.
+                    }
+                    Err(err) => {
+                        self.pending_toast = Some(format!("Failed to check children: {err}"));
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        }
+        let view = cx.entity().downgrade();
+        let title = format!("Disable {}?", cap.label());
+        let message = cap.disable_warning().to_string();
+        confirm_toast(
+            window,
+            cx,
+            title,
+            message,
+            move |window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.disable_capability(cap, window, cx);
+                });
+            },
+            |_window, _cx| {},
+        );
     }
 
+    fn disable_capability(&mut self, cap: Capability, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node_id) = self.node_uuid() else {
+            return;
+        };
+        let fleet = self.fleet.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    fleet
+                        .enqueue_outline(OutlineMutation::DisableCapability {
+                            node_id,
+                            capability: cap,
+                        })
+                        .map_err(|err| format!("Failed to disable {}: {err}", cap.label()))?;
+                    fleet
+                        .writer()
+                        .flush()
+                        .map_err(|_| format!("Failed to save {} disable", cap.label()))?;
+                    let _ = fleet.reload_if_stale();
+                    Ok::<(), String>(())
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.finish_disable_capability(cap, result, window, cx)
+            });
+        })
+        .detach();
+    }
 
     fn finish_disable_capability(
         &mut self,
@@ -3600,7 +3867,14 @@ impl TaskEditView {
                     .ok()
             })
             .unwrap_or_default();
-        task_setup::edit_first_link(&mut linked, &value);
+        match (linked.is_empty(), value.is_empty()) {
+            (true, true) => {}
+            (true, false) => linked.push(value),
+            (false, true) => {
+                linked.remove(0);
+            }
+            (false, false) => linked[0] = value,
+        }
         let _ = self.fleet.enqueue(FleetMutation::UpdateTaskLinkedPrs {
             id,
             linked_prs: linked,
@@ -3608,23 +3882,42 @@ impl TaskEditView {
     }
 
     fn persist_branch(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.task_id() else {
+            return;
+        };
         let value = input_text(&self.branch_input, cx).trim().to_string();
         if value == self.loaded_branch || self.branch_renaming_to.as_deref() == Some(&value) {
             return;
         }
-        if self.resolved_files.as_ref().is_some_and(|files| files.location.is_some()) {
-            self.rename_worktree_branch(value, cx);
+        if self.has_own_worktree() {
+            self.rename_worktree_branch(id, value, cx);
             return;
         }
-        let Some(node) = self.node_uuid() else {
+        if let Some(repo) = self.local_worktree_repo()
+            && let Err(err) = validate_interview_workspace(std::path::Path::new(&repo), &value)
+        {
+            self.pending_toast = Some(format!("Branch: {err:#}"));
+            self.pending_branch_revert = true;
+            cx.notify();
             return;
+        }
+        let branch = if value.is_empty() {
+            None
+        } else {
+            Some(value.clone())
         };
-        let change = Change::Branch(value.clone());
         let previous = std::mem::replace(&mut self.loaded_branch, value);
         let fleet = self.fleet.clone();
         crate::ui::off_thread::off_thread(
             cx,
-            move || task_setup::apply(&fleet, node, &change),
+            move || {
+                fleet
+                    .enqueue(FleetMutation::UpdateTaskBranch { id, branch })
+                    .map_err(|err| format!("Failed to save branch: {err}"))?;
+                let _ = fleet.writer().flush();
+                let _ = fleet.reload_if_stale();
+                Ok::<(), String>(())
+            },
             move |this, result, cx| {
                 if let Err(message) = result {
                     this.loaded_branch = previous;
@@ -3641,7 +3934,7 @@ impl TaskEditView {
 
     /// With a worktree set up, a new branch name renames the branch in place
     /// (superproject and submodules) instead of moving to another worktree.
-    fn rename_worktree_branch(&mut self, value: String, cx: &mut Context<Self>) {
+    fn rename_worktree_branch(&mut self, id: String, value: String, cx: &mut Context<Self>) {
         if self.worktree_busy {
             self.pending_branch_revert = true;
             cx.notify();
@@ -3651,14 +3944,11 @@ impl TaskEditView {
         self.branch_renaming_to = Some(value.clone());
         self.worktree_status = Some("Renaming branch…".into());
         cx.notify();
-        let Some(node) = self.node_uuid() else {
-            return;
-        };
         let fleet = self.fleet.clone();
-        let change = Change::Branch(value.clone());
+        let new = value.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { task_setup::apply(&fleet, node, &change) })
+                .background_spawn(async move { rename_branch_for_node(&fleet, &id, &new) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.worktree_busy = false;
@@ -3676,7 +3966,7 @@ impl TaskEditView {
                     }
                     Err(err) => {
                         this.worktree_status = None;
-                        this.pending_toast = Some(err);
+                        this.pending_toast = Some(format!("Branch: {err:#}"));
                         this.pending_branch_revert = true;
                     }
                 }
@@ -4301,9 +4591,66 @@ impl TaskEditView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.request_change(Change::AgentDocs(mode), window, cx, |this, result, _, cx| this.setup_changed(result, cx));
+        let Some(node) = self.node_uuid() else { return };
+        let id = node.to_string();
+        let affected = match tod_store::fleet::provision::locations_affected_by(&self.fleet, &id) {
+            Ok(locations) => locations.into_iter()
+                .filter(|entry| entry.location.source_node_id == id).count(),
+            Err(error) => {
+                self.pending_toast = Some(format!("Could not check project guidance impact: {error:#}"));
+                cx.notify();
+                return;
+            }
+        };
+        if affected == 0 {
+            self.save_agent_docs(mode, cx);
+            return;
+        }
+        let view = cx.entity().downgrade();
+        let message = match mode {
+            tod_store::fleet::AgentDocs::Overlay => format!(
+                "Fresh sessions in {affected} existing location(s) will use tod’s overlay."
+            ),
+            tod_store::fleet::AgentDocs::Project => format!(
+                "Fresh sessions in {affected} existing location(s) will use the project’s agent docs. tod will restore the tracked docs in each worktree."
+            ),
+        };
+        window.open_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog.title("Change agent docs?")
+                .child(div().text_sm().child(message.clone()))
+                .footer(h_flex().justify_end().gap_2()
+                    .child(Button::new("agent-docs-cancel").label("Cancel")
+                        .on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("agent-docs-confirm").label("Change agent docs").primary()
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| this.save_agent_docs(mode, cx));
+                            window.close_dialog(cx);
+                        })))
+        });
     }
 
+    fn save_agent_docs(&mut self, mode: tod_store::fleet::AgentDocs, cx: &mut Context<Self>) {
+        let Some(node) = self.node_uuid() else { return };
+        let result = (|| -> anyhow::Result<()> {
+            let Some(files) = self.fleet.resolve_files_for_node(&node.to_string())?
+                .filter(|files| !files.inherited) else {
+                anyhow::bail!("this node no longer owns its Files settings");
+            };
+            self.fleet.enqueue_outline(OutlineMutation::SetNodeFiles {
+                node_id: node, place_id: files.place_id, branch: files.branch,
+                agent_docs: Some(mode),
+            })?;
+            self.fleet.writer().flush()?;
+            self.fleet.reload_if_stale()?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.pending_toast = Some(format!("Could not save agent docs: {error:#}"));
+        }
+        self.load_action_capabilities();
+        cx.notify();
+    }
 
     fn render_files_body(
         &self,
@@ -4317,7 +4664,7 @@ impl TaskEditView {
         let foreground = cx.theme().foreground;
         let danger = cx.theme().danger;
 
-        let directory_text = self.own_files().map(|files| files_summary(files, false));
+        let directory_text = self.own_files().and_then(|files| files_summary(files, false));
         let mut directory_row = h_flex().gap_2().items_center().flex_wrap();
         if let Some(text) = directory_text {
             directory_row = directory_row.child(div().w_full().min_w_0().text_sm().child(
@@ -4559,7 +4906,7 @@ impl TaskEditView {
             }
             Capability::Files => {
                 let resolved = self.resolved_files.as_ref().filter(|f| f.inherited)?;
-                let summary = files_summary(resolved, true);
+                let summary = files_summary(resolved, true).unwrap_or_default();
                 let hint = div()
                     .px_3()
                     .pt_1()
@@ -6798,8 +7145,54 @@ struct PendingFilesChange {
     affected: Vec<AffectedLocation>,
     title: String,
     intro: String,
-    confirm_label: String,
+    confirm_label: &'static str,
     apply: Box<dyn FnOnce(&mut TaskEditView, &mut Window, &mut Context<TaskEditView>)>,
+}
+
+/// Where this node's files are, in a line: its worktree or sandbox (and
+/// branch) once made, what will be made otherwise, or why there is none.
+/// `inherited` names what the settings make, since they are not shown.
+fn files_summary(files: &ResolvedFiles, inherited: bool) -> Option<String> {
+    if let Some(stale) = files.stale_location.as_ref().filter(|_| files.location.is_none()) {
+        return Some(format!(
+            "Its {} was made from Files settings that have changed. Remove it; the next \
+             launch makes a new one.",
+            stale.describe()
+        ));
+    }
+    let branch = files
+        .branch()
+        .filter(|_| files.per_node())
+        .map(|branch| format!(" · branch {branch}"))
+        .unwrap_or_default();
+    let mut summary = match files.directory() {
+        FilesDirectory::Ready(path) => match files.repo_sandbox() {
+            Some(sandbox) => format!("Sandbox {sandbox}, {path}{branch}"),
+            None => format!("{path}{branch}"),
+        },
+        FilesDirectory::NotMade => format!(
+            "{} for this node{branch}, made when it first needs its files",
+            capitalize(&files.describe_recipe())
+        ),
+        FilesDirectory::Missing(reason) => reason,
+    };
+    if inherited
+        && let Some(container) = files
+            .dev_container
+            .as_ref()
+            .and_then(|dev| dev.mounted_container())
+    {
+        summary = format!("{summary} · in dev container {container}");
+    }
+    Some(summary)
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]

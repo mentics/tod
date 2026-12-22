@@ -31,7 +31,6 @@ use gpui_component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tod_agent::{AgentPlatform, agent_launch::parse_platform};
-use tod_core::task_setup::phases::{self, PhaseEdit};
 use tod_store::fleet::FleetStore;
 use tod_store::lifecycle_config::{
     self, Agents, Check, Checks, DeleteSandbox, PHASES, PhaseAgent, PrDraftReview, Resolved, ResolvedAgent,
@@ -90,6 +89,88 @@ struct CheckRow {
     fix: Entity<InputState>,
     /// Kept as stored: not editable here, set with `tod-cli capabilities`.
     skip_quick_fix: bool,
+}
+
+/// The label a phase is shown under.
+fn phase_label(phase: &str) -> &'static str {
+    match phase {
+        "proposed" => "Proposed",
+        "design" => "Design",
+        "guidance" => "Guidance selector",
+        "incident" => "Incident investigation",
+        "triage" => "Request triage",
+        "tag_change" => "Tag-change check",
+        "process_review" => "Process review",
+        "attribution" => "Finding attribution",
+        "efficiency" => "Session efficiency",
+        "planning" => "Planning",
+        "implement" => "Implement",
+        "verify" => "Verify",
+        "verify_evaluate" => "Verify: evidence evaluator",
+        "review" => "Review (finds problems)",
+        "review_risk" => "Review: risk reviewer",
+        "fix" => "Fix (resolves the review's findings)",
+        "pr" => "Pull request",
+        "pr_draft" => "Pull request draft",
+        "pr_review" => "Pull request review",
+        "merged" => "Merged",
+        "released" => "Released",
+        "learn" => "Learn",
+        _ => "Phase",
+    }
+}
+
+/// What a phase's skills are for, where the phase name alone does not say.
+/// Review and Fix are two agents in two sessions, each with its own list.
+fn phase_blurb(phase: &str) -> Option<&'static str> {
+    match phase {
+        "review" => Some(
+            "For the main reviewer, which reviews the change through every lens and records \
+             findings. Optional: leave it empty and the review still runs; add project-specific \
+             things to look for.",
+        ),
+        "review_risk" => Some(
+            "For the risk reviewer, which runs beside the main reviewer in every round and looks \
+             only at data, external systems, persisted results, interactions, reach and data \
+             writes. Left unset, it uses Review's skills, model and effort.",
+        ),
+        "fix" => Some(
+            "For the separate agent that fixes what the review found, then is reviewed again. \
+             Optional: leave it empty and the fix still runs; add project-specific ways to fix.",
+        ),
+        "guidance" => Some(
+            "The short session that picks which of the project's skills, files, lenses and checks a \
+             task's change needs, before the work and again at review. It takes no skills; it runs on \
+             haiku at low effort unless set here.",
+        ),
+        "incident" => Some(
+            "The short session that looks into a failure many nodes share, once per incident: it fixes \
+             what it can or files one request. It takes no skills; it runs on haiku at low effort \
+             unless set here.",
+        ),
+        "triage" => Some(
+            "The fresh session that reads each judgment request an agent files before you do: it \
+             answers what the task's own obligations settle, converts what is not a decision, and \
+             hands you the rest with a brief. It takes no skills; it runs on sonnet at low effort \
+             unless set here.",
+        ),
+        "tag_change" => Some(
+            "The small session that checks, once per change, what a changed tag means for a task \
+             already past planning: no action, re-verify some obligations, or send it back. It takes \
+             no skills; it runs on haiku at low effort unless set here.",
+        ),
+        "process_review" => Some(
+            "The session of each process-review run, which drafts changes to the app's context \
+             fragments, role docs, triage guidance and project skills from the new lessons, in its \
+             own task's checkout. It takes no skills; it runs on sonnet at low effort unless set \
+             here. Whether and where runs are made is `process_review` in `tod.yml`.",
+        ),
+        "verify_evaluate" => Some(
+            "For the independent agent that audits verification's evidence (with independent \
+             evaluation on). Left unset, it uses Verify's skills, model and effort.",
+        ),
+        _ => None,
+    }
 }
 
 impl LifecycleConfigEditor {
@@ -294,10 +375,10 @@ impl LifecycleConfigEditor {
         let text = if self.own_checks.is_empty() {
             String::new()
         } else {
-            match phases::checks_to_yaml(&self.own_checks) {
+            match serde_yaml::to_string(&self.own_checks) {
                 Ok(text) => text,
                 Err(e) => {
-                    self.error = Some(e);
+                    self.error = Some(format!("could not write the checks as YAML: {e}"));
                     cx.notify();
                     return;
                 }
@@ -321,10 +402,10 @@ impl LifecycleConfigEditor {
         let checks: Checks = if text.trim().is_empty() {
             Checks::new()
         } else {
-            match phases::checks_from_yaml(&text) {
+            match serde_yaml::from_str(&text) {
                 Ok(checks) => checks,
                 Err(e) => {
-                    self.error = Some(e);
+                    self.error = Some(format!("the checks are not valid: {e}"));
                     cx.notify();
                     return;
                 }
@@ -421,17 +502,13 @@ impl LifecycleConfigEditor {
     /// applied to a copy of them.
     fn write(
         &mut self,
-        change: impl FnOnce(&mut Skills, &mut Agents, &mut Checks) -> Result<(), String> + Send + 'static,
+        change: impl FnOnce(&mut Skills, &mut Agents, &mut Checks) + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         let mut skills = self.own.clone();
         let mut agents = self.own_agents.clone();
         let mut checks = self.own_checks.clone();
-        if let Err(message) = change(&mut skills, &mut agents, &mut checks) {
-            self.error = Some(message);
-            cx.notify();
-            return;
-        }
+        change(&mut skills, &mut agents, &mut checks);
         if let Some(form) = self.form.as_mut() {
             form.saving = true;
         }
@@ -525,6 +602,14 @@ impl LifecycleConfigEditor {
         let Some(form) = &self.form else { return };
         let phase = form.phase;
         let text = form.skills.read(cx).text().to_string();
+        let names = match lifecycle_config::parse_list(&text) {
+            Ok(names) => names,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        };
         let field = |input: &Entity<InputState>| {
             Some(input.read(cx).text().to_string().trim().to_string()).filter(|v| !v.is_empty())
         };
@@ -533,23 +618,47 @@ impl LifecycleConfigEditor {
             model: field(&form.model),
             effort: field(&form.effort),
         };
-        let text_of = |input: &Entity<InputState>| input.read(cx).text().to_string();
-        let checks = form
-            .checks
-            .iter()
-            .map(|row| Check {
-                label: text_of(&row.label),
-                command: text_of(&row.command),
-                dir: text_of(&row.dir),
-                changed: text_of(&row.changed),
-                pattern: text_of(&row.pattern),
-                setup: text_of(&row.setup),
-                fix: text_of(&row.fix),
-                skip_quick_fix: row.skip_quick_fix,
-            })
-            .collect();
-        let edit = PhaseEdit { skills: Some(text), agent, checks };
-        self.write(move |skills, agents, checks| phases::edit(phase, edit, skills, agents, checks), cx);
+        let mut checks = Vec::new();
+        for row in &form.checks {
+            let (label, command) = (field(&row.label), field(&row.command));
+            let scope = [field(&row.dir), field(&row.changed), field(&row.pattern)];
+            match (label, command) {
+                (None, None) if scope.iter().all(Option::is_none) => {}
+                (label, Some(command)) => checks.push(Check {
+                    label: label.unwrap_or_default(),
+                    command,
+                    dir: scope[0].clone().unwrap_or_default(),
+                    changed: scope[1].clone().unwrap_or_default(),
+                    pattern: scope[2].clone().unwrap_or_default(),
+                    setup: field(&row.setup).unwrap_or_default(),
+                    fix: field(&row.fix).unwrap_or_default(),
+                    skip_quick_fix: row.skip_quick_fix,
+                }),
+                (label, None) => {
+                    self.error = Some(format!("the check `{}` has no command", label.unwrap_or_default()));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.write(
+            move |skills, agents, all_checks| {
+                if checks.is_empty() {
+                    all_checks.remove(phase);
+                } else {
+                    all_checks.insert(phase.to_string(), checks);
+                }
+                if lifecycle_config::takes_skills(phase) {
+                    skills.insert(phase.to_string(), names);
+                }
+                if agent.is_empty() {
+                    agents.remove(phase);
+                } else {
+                    agents.insert(phase.to_string(), agent);
+                }
+            },
+            cx,
+        );
     }
 
     fn use_inherited(&mut self, phase: &'static str, cx: &mut Context<Self>) {
@@ -558,7 +667,6 @@ impl LifecycleConfigEditor {
                 checks.remove(phase);
                 skills.remove(phase);
                 agents.remove(phase);
-                Ok(())
             },
             cx,
         );
@@ -621,7 +729,7 @@ impl LifecycleConfigEditor {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().text_sm().font_semibold().child(phases::label(phase)))
+                    .child(div().text_sm().font_semibold().child(phase_label(phase)))
                     .child(div().flex_1())
                     .when(self.enabled && self.form.is_none(), |el| {
                         el.child(
@@ -642,7 +750,7 @@ impl LifecycleConfigEditor {
                         })
                     }),
             )
-            .when_some(phases::blurb(phase), |el, blurb| {
+            .when_some(phase_blurb(phase), |el, blurb| {
                 el.child(div().text_xs().text_color(muted).child(blurb))
             })
             .child(div().text_xs().text_color(muted).child(selectable_text(
@@ -745,14 +853,14 @@ impl LifecycleConfigEditor {
                     div()
                         .text_xs()
                         .font_semibold()
-                        .child(format!("Skills for {}", phases::label(form.phase))),
+                        .child(format!("Skills for {}", phase_label(form.phase))),
                 )
                 .child(Input::new(&form.skills))
             })
             .when(!lifecycle_config::takes_skills(form.phase), |el| {
-                el.child(div().text_xs().font_semibold().child(phases::label(form.phase)))
+                el.child(div().text_xs().font_semibold().child(phase_label(form.phase)))
             })
-            .when_some(phases::blurb(form.phase), |el, blurb| {
+            .when_some(phase_blurb(form.phase), |el, blurb| {
                 el.child(div().text_xs().text_color(cx.theme().muted_foreground).child(blurb))
             })
             .when(lifecycle_config::takes_skills(form.phase), |el| {

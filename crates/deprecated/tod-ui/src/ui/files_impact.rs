@@ -129,7 +129,12 @@ pub fn confirm_migrate(
                 // The node's Files location is the one record of its sandbox,
                 // so the impact names it whenever there is one.
                 let left_sandbox = affected.iter().any(|a| a.location.sandbox().is_some());
-                let intro = tod_core::task_setup::migrate_intro(&place.name);
+                let intro = format!(
+                    "{} puts this node's files somewhere else. Its current files are removed \
+                     first (each branch is pushed before it goes); its agent sessions are kept \
+                     and resume in the new place.",
+                    place.name
+                );
                 let (fleet_for_run, node_for_run, place_id) = (fleet.clone(), node.clone(), place.id.clone());
                 confirm_files_change(
                     window,

@@ -24,17 +24,15 @@ use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, StyledExt, h
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tod_core::task_setup::environment as task_setup;
-use tod_store::environment::{self, Entry, EntryKind, Resolved};
+use tod_store::environment::{self, Auth, Entry, EntryKind, Resolved};
 use tod_store::environment_presets::{self, Preset};
 use tod_store::environment_transfer::{self, Mode, OnConflict};
 use tod_store::fleet::FleetStore;
+use tod_store::outline::OutlineMutation;
 use tod_store::CredentialStore;
 use uuid::Uuid;
 
 const AUTH_STYLES: [&str; 4] = ["Bearer token", "API key in a header", "Basic auth", "Custom"];
-/// `task_setup::auth`'s keys, in the order of [`AUTH_STYLES`].
-const AUTH_KEYS: [&str; 4] = ["bearer", "header", "basic", "custom"];
 const NO_HOST_INVALID: &str = "Invalid: a credential needs the host it is used with (edit it and add one).";
 
 pub struct EnvironmentEditor {
@@ -263,8 +261,12 @@ impl EnvironmentEditor {
         set(&form.env_var, &entry.env_var, window, cx);
         set(&form.description, entry.description.as_deref().unwrap_or(""), window, cx);
         set(&form.test_url, entry.test_url.as_deref().unwrap_or(""), window, cx);
-        let (key, extra, template) = task_setup::auth_fields(&entry.auth);
-        let style = AUTH_KEYS.iter().position(|k| *k == key).unwrap_or(0);
+        let (style, extra, template) = match &entry.auth {
+            Auth::Bearer => (0, String::new(), String::new()),
+            Auth::Header { header } => (1, header.clone(), String::new()),
+            Auth::Basic { username } => (2, username.clone(), String::new()),
+            Auth::Custom { header, template } => (3, header.clone(), template.clone()),
+        };
         form.auth_style = style;
         set(&form.auth_extra, &extra, window, cx);
         set(&form.auth_template, &template, window, cx);
@@ -294,13 +296,18 @@ impl EnvironmentEditor {
         entry.description = Some(text(&form.description, cx).trim().to_string()).filter(|d| !d.is_empty());
         entry.preset = form.preset.clone();
         if form.secret {
-            entry.hosts = task_setup::hosts(&text(&form.host, cx));
+            entry.hosts = text(&form.host, cx)
+                .split([',', ' ', '\n'])
+                .filter_map(environment::host_of)
+                .collect();
             entry.test_url = Some(text(&form.test_url, cx).trim().to_string()).filter(|u| !u.is_empty());
-            entry.auth = task_setup::auth(
-                AUTH_KEYS[form.auth_style],
-                &text(&form.auth_extra, cx),
-                &text(&form.auth_template, cx),
-            );
+            let extra = text(&form.auth_extra, cx).trim().to_string();
+            entry.auth = match form.auth_style {
+                1 => Auth::Header { header: extra },
+                2 => Auth::Basic { username: extra },
+                3 => Auth::Custom { header: extra, template: text(&form.auth_template, cx) },
+                _ => Auth::Bearer,
+            };
         }
         entry.validate().map_err(|e| e.to_string())?;
         Ok(entry)
@@ -317,14 +324,44 @@ impl EnvironmentEditor {
         };
         let Some(form) = self.form.as_mut() else { return };
         let original = form.original.clone();
-        let typed = text(&form.secret_value, cx);
+        let typed = (entry.kind == EntryKind::Secret).then(|| text(&form.secret_value, cx)).filter(|v| !v.is_empty());
         form.saving = true;
+        let mut list = self.own_entries();
+        list.retain(|e| Some(&e.name) != original.as_ref());
+        if list.iter().any(|e| e.name.eq_ignore_ascii_case(&entry.name)) {
+            self.error = Some(format!("{} is already defined on this node", entry.name));
+            if let Some(f) = self.form.as_mut() {
+                f.saving = false;
+            }
+            cx.notify();
+            return;
+        }
+        list.push(entry.clone());
         self.error = None;
         let (fleet, root, node) = (self.fleet.clone(), self.data_root.clone(), self.node);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { task_setup::save(&fleet, &root, node, original.as_deref(), entry, &typed) })
+                .spawn(async move {
+                    let store = CredentialStore::from_data_root(&root);
+                    let account = environment::secret_account(node, &entry.name);
+                    if let Some(value) = typed {
+                        store.set_named(&account, &value).map_err(|e| e.to_string())?;
+                    }
+                    if let Some(old) = original.filter(|o| o != &entry.name) {
+                        // Renamed: the value follows it.
+                        if entry.kind == EntryKind::Secret
+                            && let Some(v) = store.get_named(&environment::secret_account(node, &old))
+                            && !store.has_named(&account)
+                        {
+                            store.set_named(&account, &v).map_err(|e| e.to_string())?;
+                        }
+                        environment::forget_secret(&store, node, &old);
+                    }
+                    fleet
+                        .enqueue_outline(OutlineMutation::SetNodeEnvironment { node_id: node, entries: list })
+                        .map_err(|e| e.to_string())
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
@@ -631,11 +668,18 @@ impl EnvironmentEditor {
     }
 
     fn remove(&mut self, name: String, cx: &mut Context<Self>) {
+        let mut list = self.own_entries();
+        list.retain(|e| e.name != name);
         let (fleet, root, node) = (self.fleet.clone(), self.data_root.clone(), self.node);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { task_setup::remove(&fleet, &root, node, &name) })
+                .spawn(async move {
+                    environment::forget_secret(&CredentialStore::from_data_root(&root), node, &name);
+                    fleet
+                        .enqueue_outline(OutlineMutation::SetNodeEnvironment { node_id: node, entries: list })
+                        .map_err(|e| e.to_string())
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.error = result.err();
@@ -657,14 +701,28 @@ impl EnvironmentEditor {
             }
         };
         let Some(form) = self.form.as_mut() else { return };
-        let (typed, original) = (text(&form.secret_value, cx), form.original.clone());
+        let typed = text(&form.secret_value, cx);
         form.testing = true;
         form.test_result = None;
         let (root, node) = (self.data_root.clone(), self.node);
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
-                .spawn(async move { task_setup::test(&root, node, original.as_deref(), &entry, &typed) })
+                .spawn(async move {
+                    let value = if typed.is_empty() {
+                        CredentialStore::from_data_root(&root)
+                            .get_named(&environment::secret_account(node, &entry.name))
+                    } else {
+                        Some(typed)
+                    };
+                    match value {
+                        Some(v) => environment_presets::test_call(&entry, &v),
+                        None => environment_presets::TestOutcome {
+                            ok: false,
+                            message: "enter the secret value to test it".into(),
+                        },
+                    }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(f) = this.form.as_mut() {
