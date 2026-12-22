@@ -659,6 +659,12 @@ fn scope(
     ))
 }
 
+/// Whether the daemon has a run of `node` in progress.
+fn is_running(ctx: &Ctx, node: Uuid) -> Result<bool> {
+    let Some(daemon) = ctx.daemon else { return Ok(false) };
+    Ok(daemon.snapshot()?.iter().any(|run| run.node == node && run.running))
+}
+
 /// One pass, when the Shepherd is on and not paused.
 pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
     let mut report = Report::default();
@@ -675,6 +681,14 @@ pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
     let standings = crate::next_actor::compute(ctx.fleet, ctx.root)?;
     limits.scope = ctx.fleet.read(|conn| scope(conn, &standings))?;
     for decision in decide(&held, &standings, &limits) {
+        // A run may have come back since the standings were read (the daemon
+        // resumes its runs as it starts): then nothing is stalled.
+        if let Decision::Diagnose { node, .. } | Decision::Move { node, .. } = &decision
+            && is_running(ctx, *node)?
+        {
+            put(ctx, *node, MOVING, None, "Working".into(), None, now)?;
+            continue;
+        }
         match decision {
             Decision::Put { node, group, why, step, attempts } => put(ctx, node, group, why, step, attempts, now)?,
             Decision::HandOver { node, why } => {
@@ -984,11 +998,16 @@ mod store_tests {
     #[derive(Default)]
     struct FakeDaemon {
         calls: RefCell<Vec<String>>,
+        running: Option<Uuid>,
     }
 
     impl Daemon for FakeDaemon {
         fn snapshot(&self) -> Result<Vec<RunnerState>> {
-            Ok(Vec::new())
+            Ok(self
+                .running
+                .map(|node| RunnerState { node, running: true, pausing: false, since: 0, live: Default::default(), outcome: None })
+                .into_iter()
+                .collect())
         }
         fn start(&self, node: Uuid, renew_budget: bool) -> Result<()> {
             self.calls.borrow_mut().push(format!("start {node} renew={renew_budget}"));
@@ -1024,6 +1043,26 @@ mod store_tests {
         assert_eq!(daemon.calls.borrow().as_slice(), [format!("start {} renew=false", fx.node)]);
         let task = held(&fx).unwrap();
         assert_eq!((task.group.as_str(), task.attempts), (MOVING, 1));
+    }
+
+    /// Seen live: as the daemon restarted, a task read "Not started" just before
+    /// its run was resumed, and the refused start became a request.
+    #[test]
+    fn a_run_that_came_back_since_the_standings_were_read_is_left_alone() {
+        let fx = fixture();
+        crate::lifecycle::set_lifecycle(&fx.fleet, fx.node, "active").unwrap();
+        let daemon = FakeDaemon { running: Some(fx.node), ..Default::default() };
+        let ctx = Ctx { fleet: &fx.fleet, root: &fx.root, daemon: Some(&daemon) };
+        fx.fleet.interview(ACTOR, InterviewCommand::Shepherd(Op::Enable { on: true, at: 1 })).unwrap();
+        for (group, attempts) in [(MOVING, 1), (UP_NEXT, 0)] {
+            put(&ctx, fx.node, group, None, "up".into(), Some(attempts), 2).unwrap();
+            let report = pass(&ctx, 3).unwrap();
+            assert!(report.failed.is_empty() && report.handed.is_empty() && report.moved.is_empty(), "{report:?}");
+            let task = held(&fx).unwrap();
+            assert_eq!((task.group.as_str(), task.attempts, task.diagnose), (MOVING, attempts, false));
+        }
+        assert!(daemon.calls.borrow().is_empty());
+        assert!(fx.fleet.read(|conn| DecisionRepo::new(conn).list_for_node(fx.node)).unwrap().is_empty());
     }
 
     #[test]
