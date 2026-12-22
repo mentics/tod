@@ -79,6 +79,7 @@ once, exits 0 when everything is fine and nonzero when not, and prints why. A
 |---|---|---|
 | `blaxel-sandboxes` | 2 min | one orchestrator and one of each golden; no stale `tod-*` node sandboxes (`bl`) |
 | `db-query-prod-kb` | 15 min | `db-query prod-kb "SELECT 1"` in `~/dev/git/workspace` through its direnv environment |
+| `fseventsd-memory` | 5 min | macOS's file-event daemon under 1 GB (`MAX_MB`); logs its memory and the busiest processes to `~/Library/Logs/tod-checks/fseventsd.log` |
 
 ## Worktree builds: `cargo-cow/`
 
