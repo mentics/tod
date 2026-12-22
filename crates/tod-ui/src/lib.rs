@@ -24,6 +24,7 @@ mod lifecycle_settings;
 mod form;
 #[cfg(feature = "live")]
 mod files_impact;
+mod first_run;
 #[cfg(feature = "live")]
 mod task_setup;
 #[cfg(feature = "live")]
@@ -2600,12 +2601,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let launched = chrono::Utc::now();
     // Before anything starts a thread, or the daemon, which inherits it.
     #[cfg(target_os = "macos")]
-    let login_path = login_path::adopt();
+    let path_problem = login_path::adopt().err();
+    #[cfg(not(target_os = "macos"))]
+    let path_problem = None;
     // This process can make a node's sandbox (opening its shell or editor).
     tod_core::cloud_sync::register_sandbox_host();
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../.local/agent/scratchpad/tod/palette-usage.json");
     let mut smoke = false;
+    let mut first_run_smoke: Option<first_run::Smoke> = None;
     let mut data_root: Option<PathBuf> = None;
     let mut chat_state = None;
     let mut log_level: Option<tod_store::LogLevel> = None;
@@ -2632,6 +2636,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             smoke_support::seed_new_root(&dir)?;
             println!("Seeded {}", dir.display());
             return Ok(());
+        } else if arg == "--smoke-first-run" {
+            first_run_smoke = Some(first_run::Smoke::parse(&args.next().ok_or("--smoke-first-run needs quit or a data root")?)?);
         } else if arg == "--read-only" {
             read_only = true;
         } else if arg == "--log-level" {
@@ -2651,7 +2657,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err(format!("Unknown argument {}", arg.to_string_lossy()).into());
         }
     }
-    let frequency_file = |path: &Path| if smoke { Ok(BTreeMap::new()) } else { load_usage(path) };
     // The smoke test runs on a scratch data root it seeds itself (removed when
     // the run ends), unless it is given a data root to check.
     let scratch_run = smoke && data_root.is_none();
@@ -2665,32 +2670,148 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
+    let launch = Launch { launched, path, chat_state, smoke, read_only, log_level, links, path_problem };
+    let outcome: Rc<Outcome> = Default::default();
     if !scratch_run && data_root.is_none() {
-        // The same order as the app and `tod-cli`: --data-root, TOD_DATA_ROOT, install.toml.
-        // This only reads install.toml; it never writes it.
-        data_root = tod_store::paths::resolve_startup_data_root(None);
-        if data_root.is_none() {
-            return Err("No data root. Pass --data-root <dir>, set TOD_DATA_ROOT, or name one in install.toml.".into());
-        }
+        // The same order as `tod-cli`'s: --data-root, TOD_DATA_ROOT, install.toml.
+        data_root = tod_store::paths::resolve_startup_data_root(None).map_err(|error| format!("{error:#}"))?;
     }
-    let backend = data_root.as_deref().map(|root| live::Backend::open(root, read_only)).transpose()?;
-    // `log/tod.log` in the data root, as every process of tod reads it. A read-only run
-    // and the smoke test write nothing there.
-    if let Some(root) = data_root.as_deref().filter(|_| !read_only && !smoke) {
-        tod_core::logging::init_app(&tod_store::TodPaths::at(root), log_level).map_err(|error| format!("Could not start the log. {error:#}"))?;
-        tod_core::logging::log_panics();
-        tracing::info!("tod started");
-        #[cfg(target_os = "macos")]
-        if let Err(error) = &login_path {
-            tracing::error!("{error}");
+    let event_links = launch.links.clone();
+    let asking = !scratch_run && data_root.is_none();
+    let show: Show = if !asking {
+        if first_run_smoke.is_some() {
+            return Err("--smoke-first-run needs a start with no data root configured.".into());
         }
+        let backend = data_root.as_deref().map(|root| live::Backend::open(root, read_only)).transpose()?;
+        if let Some(root) = &data_root {
+            start_log(&launch, root)?;
+        }
+        prepare(&launch, data_root, backend, scratch.as_ref().map(|scratch| scratch.path()), smoke_loaded, outcome.clone())?
+    } else if read_only || smoke {
+        return Err("No data root. Pass --data-root <dir>, set TOD_DATA_ROOT, or start tod without --read-only to choose one.".into());
+    } else {
+        ask_first(launch, first_run_smoke.clone(), outcome.clone())
+    };
+    let options = if asking { first_run::window() } else { main_window() };
+    let ran = chat::with_fonts(Application::new())?
+        .application_id(link::APP_ID)?
+        .on_application_event(move |event, _| {
+            if let ApplicationEvent::OpenUrls(urls) = event {
+                event_links.lock().unwrap().extend(urls);
+            }
+        })
+        .window(options)
+        .run(move |cx| {
+            app_icon::set_dock_icon();
+            show(cx);
+        });
+    if let Some(backend) = outcome.backend.take() {
+        backend.quit_designer();
     }
+    ran?;
+    if let Some(error) = outcome.error.take() {
+        return Err(error.into());
+    }
+    if (smoke || first_run_smoke.is_some()) && !outcome.passed.get() {
+        return Err("Native ZGX smoke test failed".into());
+    }
+    #[cfg(feature = "live")]
+    if scratch_run {
+        // The checks that need a data root (Settings controls, a shortcut given
+        // from the palette) run on a second scratch root, in a new process of
+        // this same program: `--seed-smoke-root`, then `--smoke-test --data-root
+        // <it> --read-only`. Nothing else is read or written.
+        let dir = std::env::temp_dir().join(format!("tod-ui-smoke-{}", std::process::id()));
+        let guard = scopeguard_remove(dir.clone());
+        let exe = std::env::current_exe()?;
+        let run = |args: &[&std::ffi::OsStr]| std::process::Command::new(&exe).args(args).status();
+        if !run(&["--seed-smoke-root".as_ref(), dir.as_os_str()])?.success() {
+            return Err("Could not seed the second scratch data root".into());
+        }
+        if !run(&["--smoke-test".as_ref(), "--data-root".as_ref(), dir.as_os_str(), "--read-only".as_ref()])?.success() {
+            return Err("Native ZGX smoke test failed on the seeded scratch data root".into());
+        }
+        // The first run, on that same root: a configuration directory of its own.
+        let first = smoke_support::Scratch::new()?;
+        first_run::smoke_test(&exe, first.path(), &dir)?;
+        drop(guard);
+    }
+    Ok(())
+}
+
+/// What the program was started with, for whichever data root it opens.
+struct Launch {
+    launched: chrono::DateTime<chrono::Utc>,
+    /// `--state`.
+    path: PathBuf,
+    chat_state: Option<PathBuf>,
+    smoke: bool,
+    read_only: bool,
+    log_level: Option<tod_store::LogLevel>,
+    links: Arc<Mutex<Vec<String>>>,
+    /// Why the login shell's `PATH` could not be taken, for the log.
+    path_problem: Option<String>,
+}
+
+/// What the windows leave for `run` to report once they are closed.
+#[derive(Default)]
+struct Outcome {
+    error: RefCell<Option<String>>,
+    passed: std::cell::Cell<bool>,
+    backend: RefCell<Option<live::Backend>>,
+    /// Reads the log for as long as the app runs.
+    log_runtime: RefCell<Option<tokio::runtime::Runtime>>,
+}
+
+/// Fills the first window.
+type Show = Box<dyn FnOnce(&mut WindowContext)>;
+
+/// The items and waiting decisions the smoke test's scratch root holds.
+type SmokeLoaded = (Vec<collection::Item>, Vec<collection::decision::Decision>);
+
+fn main_window() -> WindowOptions {
+    WindowOptions {
+        title: "tod".into(),
+        width: 1160.,
+        height: 750.,
+        min_size: Some((960., 550.)),
+        ..Default::default()
+    }
+}
+
+/// `log/tod.log` in the data root, as every process of tod reads it. A read-only run
+/// and the smoke test write nothing there.
+fn start_log(launch: &Launch, root: &Path) -> Result<(), String> {
+    if launch.read_only || launch.smoke {
+        return Ok(());
+    }
+    tod_core::logging::init_app(&tod_store::TodPaths::at(root), launch.log_level).map_err(|error| format!("Could not start the log. {error:#}"))?;
+    tod_core::logging::log_panics();
+    tracing::info!("tod started");
+    if let Some(error) = &launch.path_problem {
+        tracing::error!("{error}");
+    }
+    Ok(())
+}
+
+/// Read what the app shows from the data root (`scratch`: the smoke test's own,
+/// with what it holds), and return what fills the first window with it.
+fn prepare(
+    launch: &Launch,
+    data_root: Option<PathBuf>,
+    backend: Option<live::Backend>,
+    scratch: Option<&Path>,
+    smoke_loaded: Option<SmokeLoaded>,
+    outcome: Rc<Outcome>,
+) -> Result<Show, Box<dyn std::error::Error>> {
+    let (path, smoke, read_only, links) = (launch.path.clone(), launch.smoke, launch.read_only, launch.links.clone());
     // The palette's use counts live in the data root's tod.db; a window with no
     // data root keeps them in its `--state` file as before.
     let frequency = match &backend {
         Some(_) if smoke => BTreeMap::new(),
         Some(backend) => backend.load_usage(&path)?,
-        None => frequency_file(&path)?,
+        None if smoke => BTreeMap::new(),
+        None => load_usage(&path)?,
     };
     let workspace = match &backend {
         Some(backend) => backend.load(frequency)?,
@@ -2741,21 +2862,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
     };
     let collection_data = Some(make_data()?);
-    let demo = scratch_run;
+    let demo = scratch.is_some();
     #[cfg(feature = "agent-socket")]
     let socket = zgx_script::inspect::asked();
-    #[cfg(feature = "agent-socket")]
-    let socket_error = Rc::new(RefCell::new(None));
-    #[cfg(feature = "agent-socket")]
-    let socket_result = socket_error.clone();
     #[cfg(feature = "agent-socket")]
     if socket {
         zgx_script::inspect::prepare();
     }
-    let chat_state = chat_state.unwrap_or_else(|| match (&data_root, &scratch) {
+    let chat_state = launch.chat_state.clone().unwrap_or_else(|| match (&data_root, scratch) {
         (Some(root), _) => root.join("zgx-chats"),
         // The smoke test's conversations are part of its scratch data.
-        (None, Some(scratch)) => scratch.path().join("zgx-chats"),
+        (None, Some(scratch)) => scratch.join("zgx-chats"),
         (None, None) => path.with_extension("chats"),
     });
     let views_path = data_root
@@ -2763,161 +2880,175 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map_or_else(|| path.with_extension("views.json"), |root| root.join("zgx-views.json"));
     // The log window's reads.
     let log_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
-    let logs_of = data_root.as_deref().or_else(|| scratch.as_ref().map(|scratch| scratch.path())).ok_or("No data root to read the log of.")?;
-    let feed = log::feed::Feed::start(logs_of, launched, log_runtime.handle().clone());
-    let chat_error = Rc::new(RefCell::new(None));
-    let capture_chat_error = chat_error.clone();
-    let smoke_result = Rc::new(std::cell::Cell::new(false));
-    let result = smoke_result.clone();
-    let event_links = links.clone();
-    let window_links = links.clone();
-    let quitting = backend.clone();
-    let ran = chat::with_fonts(Application::new())?
-        .application_id(link::APP_ID)?
-        .on_application_event(move |event, _| {
-            if let ApplicationEvent::OpenUrls(urls) = event {
-                event_links.lock().unwrap().extend(urls);
-            }
-        })
-        .window(WindowOptions {
-            title: "tod".into(),
-            width: 1160.,
-            height: 750.,
-            min_size: Some((960., 550.)),
-            ..Default::default()
-        })
-        .run(move |cx| {
-            app_icon::set_dock_icon();
-            let env = Rc::new(Env {
-                chat_state: chat_state.clone(),
-                workspace: workspace.clone(),
-                usage_path: (!smoke && backend.is_none()).then(|| path.clone()),
-                views_path: (!smoke).then(|| views_path.clone()),
-                saved: saved.clone(),
-                make_data: make_data.clone(),
-                opened: Default::default(),
-                observed: smoke.then(Default::default),
-                #[cfg(feature = "live")]
-                backend: backend.clone(),
-                feed: feed.clone(),
-            });
-            let (app, view) = match build_window(cx, &env, collection_data.as_ref(), None) {
-                Ok(built) => built,
-                Err(error) => {
-                    capture_chat_error.replace(Some(error));
-                    cx.window.close();
-                    return;
-                }
-            };
-            if !smoke {
-                let app = app.clone();
-                let links = window_links.clone();
-                let window = cx.window.clone();
-                #[cfg(all(feature = "live", unix))]
-                if let Some(backend) = app.backend.as_ref().filter(|_| !read_only)
-                    && let Err(error) = link_handler::listen(&tod_core::notifications::link_socket(backend.root()), links.clone())
-                {
-                    app.error.set(error);
-                }
-                cx.tasks.spawn(async move {
-                    loop {
-                        let waiting = std::mem::take(&mut *links.lock().unwrap());
-                        for url in &waiting {
-                            app.open_link(url);
-                        }
-                        if !waiting.is_empty() {
-                            window.set_minimized(false);
-                            window.request_focus();
-                        }
-                        zgx::timer::sleep(Duration::from_millis(100)).await;
-                    }
-                });
-            }
-            #[cfg(feature = "agent-socket")]
-            if socket && let Err(error) = start_socket(cx, view.clone(), &app) {
-                socket_result.replace(Some(error));
+    let logs_of = data_root.as_deref().or(scratch).ok_or("No data root to read the log of.")?;
+    let feed = log::feed::Feed::start(logs_of, launch.launched, log_runtime.handle().clone());
+    outcome.log_runtime.replace(Some(log_runtime));
+    Ok(Box::new(move |cx| {
+        let env = Rc::new(Env {
+            chat_state: chat_state.clone(),
+            workspace: workspace.clone(),
+            usage_path: (!smoke && backend.is_none()).then(|| path.clone()),
+            views_path: (!smoke).then(|| views_path.clone()),
+            saved: saved.clone(),
+            make_data: make_data.clone(),
+            opened: Default::default(),
+            observed: smoke.then(Default::default),
+            #[cfg(feature = "live")]
+            backend: backend.clone(),
+            feed: feed.clone(),
+        });
+        outcome.backend.replace(backend.clone());
+        let (app, view) = match build_window(cx, &env, collection_data.as_ref(), None) {
+            Ok(built) => built,
+            Err(error) => {
+                outcome.error.replace(Some(format!("Could not load the chat panel. {error}")));
                 cx.window.close();
                 return;
             }
-            if smoke {
-                let window = cx.window.clone();
-                let ui = cx.ui.downgrade();
-                let result = result.clone();
-                let env = env.clone();
-                cx.tasks.spawn(async move {
-                    zgx::timer::sleep(Duration::from_millis(350)).await;
-                    let mut passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let ui = &mut ui.upgrade().expect("native ZGX window");
-                        if demo {
-                            combined_smoke_test(ui, &app, &view);
-                        } else {
-                            live_smoke_test(ui, &app, &view);
-                        }
-                    }))
-                    .is_ok();
-                    #[cfg(feature = "live")]
-                    if passed && demo {
-                        passed = chat_focus_smoke_test(&ui, &app, &view).await;
-                    }
-                    #[cfg(feature = "live")]
-                    if passed && demo {
-                        passed = chat::smoke::run(&ui, &app.reveal_chat().expect("a shell"), &view).await;
-                    }
-                    if passed && demo {
-                        let shell = app.shell.borrow().clone().expect("shell attached");
-                        passed = log::smoke_test(&env.feed, &ui, &shell, &view).await;
-                    }
-                    if passed {
-                        passed = second_window_smoke_test(&env, &ui, &app, &view).await;
-                    }
-                    result.set(passed);
-                    if passed {
-                        println!(
-                            "Native ZGX {} checks passed",
-                            if demo {
-                                "palette and collection"
-                            } else {
-                                "live palette"
-                            }
-                        );
-                    }
-                    window.close();
-                });
+        };
+        if !smoke {
+            let app = app.clone();
+            let links = links.clone();
+            let window = cx.window.clone();
+            #[cfg(all(feature = "live", unix))]
+            if let Some(backend) = app.backend.as_ref().filter(|_| !read_only)
+                && let Err(error) = link_handler::listen(&tod_core::notifications::link_socket(backend.root()), links.clone())
+            {
+                app.error.set(error);
             }
-        });
-    if let Some(backend) = &quitting {
-        backend.quit_designer();
-    }
-    ran?;
-    if let Some(error) = chat_error.take() {
-        return Err(format!("Could not load the chat panel. {error}").into());
-    }
-    #[cfg(feature = "agent-socket")]
-    if let Some(error) = socket_error.take() {
-        return Err(error.into());
-    }
-    if smoke && !smoke_result.get() {
-        return Err("Native ZGX smoke test failed".into());
-    }
-    #[cfg(feature = "live")]
-    if scratch_run {
-        // The checks that need a data root (Settings controls, a shortcut given
-        // from the palette) run on a second scratch root, in a new process of
-        // this same program: `--seed-smoke-root`, then `--smoke-test --data-root
-        // <it> --read-only`. Nothing else is read or written.
-        let dir = std::env::temp_dir().join(format!("tod-ui-smoke-{}", std::process::id()));
-        let guard = scopeguard_remove(dir.clone());
-        let exe = std::env::current_exe()?;
-        let run = |args: &[&std::ffi::OsStr]| std::process::Command::new(&exe).args(args).status();
-        if !run(&["--seed-smoke-root".as_ref(), dir.as_os_str()])?.success() {
-            return Err("Could not seed the second scratch data root".into());
+            cx.tasks.spawn(async move {
+                loop {
+                    let waiting = std::mem::take(&mut *links.lock().unwrap());
+                    for url in &waiting {
+                        app.open_link(url);
+                    }
+                    if !waiting.is_empty() {
+                        window.set_minimized(false);
+                        window.request_focus();
+                    }
+                    zgx::timer::sleep(Duration::from_millis(100)).await;
+                }
+            });
         }
-        if !run(&["--smoke-test".as_ref(), "--data-root".as_ref(), dir.as_os_str(), "--read-only".as_ref()])?.success() {
-            return Err("Native ZGX smoke test failed on the seeded scratch data root".into());
+        #[cfg(feature = "agent-socket")]
+        if socket && let Err(error) = start_socket(cx, view.clone(), &app) {
+            outcome.error.replace(Some(error.to_string()));
+            cx.window.close();
+            return;
         }
-        drop(guard);
-    }
-    Ok(())
+        if smoke {
+            let window = cx.window.clone();
+            let ui = cx.ui.downgrade();
+            let outcome = outcome.clone();
+            let env = env.clone();
+            cx.tasks.spawn(async move {
+                zgx::timer::sleep(Duration::from_millis(350)).await;
+                let mut passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let ui = &mut ui.upgrade().expect("native ZGX window");
+                    if demo {
+                        combined_smoke_test(ui, &app, &view);
+                    } else {
+                        live_smoke_test(ui, &app, &view);
+                    }
+                }))
+                .is_ok();
+                #[cfg(feature = "live")]
+                if passed && demo {
+                    passed = chat_focus_smoke_test(&ui, &app, &view).await;
+                }
+                #[cfg(feature = "live")]
+                if passed && demo {
+                    passed = chat::smoke::run(&ui, &app.reveal_chat().expect("a shell"), &view).await;
+                }
+                if passed && demo {
+                    let shell = app.shell.borrow().clone().expect("shell attached");
+                    passed = log::smoke_test(&env.feed, &ui, &shell, &view).await;
+                }
+                if passed {
+                    passed = second_window_smoke_test(&env, &ui, &app, &view).await;
+                }
+                outcome.passed.set(passed);
+                if passed {
+                    println!(
+                        "Native ZGX {} checks passed",
+                        if demo {
+                            "palette and collection"
+                        } else {
+                            "live palette"
+                        }
+                    );
+                }
+                window.close();
+            });
+        }
+    }))
+}
+
+/// What fills the first window when no data root is configured: the first-run
+/// question, and the app's own window once a folder is chosen.
+fn ask_first(launch: Launch, smoke: Option<first_run::Smoke>, outcome: Rc<Outcome>) -> Show {
+    Box::new(move |cx| {
+        let (windows, window) = (cx.windows.clone(), cx.window.clone());
+        #[cfg(feature = "agent-socket")]
+        let socket: Rc<RefCell<Option<zgx_script::inspect::Server>>> = Default::default();
+        // The smoke test chooses a seeded root and starts no daemon for it.
+        let launch = Launch { read_only: smoke.is_some(), ..launch };
+        let read_only = launch.read_only;
+        let (checked, opened) = (smoke.is_some(), Rc::new(std::cell::Cell::new(false)));
+        let enter: first_run::Enter = {
+            let (outcome, opened) = (outcome.clone(), opened.clone());
+            #[cfg(feature = "agent-socket")]
+            let socket = socket.clone();
+            Rc::new(move |backend| {
+                use first_run::Stopped::{Refused, Saved};
+                let root = backend.root().to_path_buf();
+                let could_not_open = |error: String| Refused(format!("tod could not open {}. {error}", root.display()));
+                // Everything that can fail is tried before the choice is saved.
+                tod_store::TodSettings::load(&tod_store::TodPaths::at(&root)).map_err(|error| could_not_open(format!("{error:#}")))?;
+                let show = prepare(&launch, Some(root.clone()), Some(backend), None, None, outcome.clone()).map_err(|error| could_not_open(error.to_string()))?;
+                tod_core::install::save_data_root(&root).map_err(|error| Refused(format!("Could not save the choice. {error:#}")))?;
+                start_log(&launch, &root).map_err(|error| Saved(format!("The choice is saved, but tod could not start. {error}")))?;
+                // The main window serves its own socket at the same path.
+                #[cfg(feature = "agent-socket")]
+                drop(socket.take());
+                let (window, outcome, opened) = (window.clone(), outcome.clone(), opened.clone());
+                windows.open(main_window(), move |cx| {
+                    show(cx);
+                    window.close();
+                    opened.set(true);
+                    if checked {
+                        outcome.passed.set(outcome.error.borrow().is_none());
+                        cx.window.close();
+                    }
+                });
+                Ok(())
+            })
+        };
+        let (view, said) = first_run::show(cx, read_only, enter);
+        #[cfg(feature = "agent-socket")]
+        if zgx_script::inspect::asked() {
+            use zgx_script::{ScriptHost, inspect};
+            inspect::prepare();
+            let host = ScriptHost::inline(&cx.ui.runtime, "tod", "");
+            let tasks = cx.tasks.clone();
+            match inspect::serve(inspect::Session::new(&cx.ui, view.clone(), &host, None), "tod", move |serving| tasks.spawn(serving)) {
+                Ok(server) => {
+                    eprintln!("ZGX inspection socket at {}", server.path().display());
+                    socket.replace(Some(server));
+                }
+                Err(error) => {
+                    outcome.error.replace(Some(error.to_string()));
+                    cx.window.close();
+                    return;
+                }
+            }
+        }
+        match smoke {
+            Some(smoke) => first_run::drive(cx, view, said, smoke, outcome, opened),
+            // The window's content lives in its UI.
+            None => drop(view),
+        }
+    })
 }
 
 /// Removes a scratch directory when dropped.

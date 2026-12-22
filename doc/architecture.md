@@ -155,7 +155,7 @@ detail, with the module names, is in `.claude/CLAUDE.md`.
 
 Everything durable lives flat under one **data root**, chosen by
 `--data-root`, then `TOD_DATA_ROOT`, then the user's `install.toml`
-(never written by code or tests). Its SQLite database (`tod.db`) holds the
+(written only by the user's own choice on the first run, never by agents or tests). Its SQLite database (`tod.db`) holds the
 outline, fleet, conversations, waits, and the rest; `tod.yml` holds
 settings; the daemon's lock, port, token, and log are in `daemon/`;
 failures in `problems/`; journeys, credentials, worktrees, shells, and the

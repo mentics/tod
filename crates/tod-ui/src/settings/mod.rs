@@ -478,7 +478,7 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
         "Data",
         "Data and privacy",
         "What tod keeps on this computer, and what leaves it.",
-        keywords("journeys relay transcripts logs storage privacy", &[tod_items::DATA]),
+        keywords("journeys relay transcripts logs storage privacy data folder root", &[tod_items::DATA]),
         with(titles(&[tod_items::DATA]), &["Folders"]),
         Rc::new({
             let root = root.clone();
