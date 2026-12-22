@@ -8,6 +8,8 @@ use zgx::{
 };
 use zgx_desktop::WindowContext;
 
+use crate::lifecycle_form::{Edit, Form};
+use tod_core::task_setup::phases::PhaseEdit;
 use crate::{ACCENT, App, BACKGROUND, INK, LINE, MUTED, PANEL, control};
 
 const GRAPH_WIDTH: f32 = 412.;
@@ -37,12 +39,12 @@ impl Edge {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Agent {
     pub takes_skills: bool,
-    pub own_skills: Option<String>,
-    pub own_model: String,
-    pub own_effort: String,
+    pub takes_checks: bool,
+    /// What this task sets itself.
+    pub own: PhaseEdit,
     pub effective_skills: String,
     pub effective_agent: String,
     pub checks: Vec<String>,
@@ -55,14 +57,26 @@ pub struct Criterion {
     pub detail: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// On or off, and who says so.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Switch {
+    pub on: bool,
+    /// This task sets it itself.
+    pub own: bool,
+    /// "from <task>" when an ancestor does.
+    pub from: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Data {
     pub node: Option<String>,
     pub title: String,
     pub phase: String,
     pub editable: bool,
-    pub review_pr_changes: bool,
-    pub delete_sandbox: Option<bool>,
+    pub review_pr_changes: Switch,
+    pub delete_sandbox: Switch,
+    /// The task's own checks, for the YAML box.
+    pub checks_yaml: String,
     pub gates: BTreeMap<&'static str, Vec<Criterion>>,
     pub agents: BTreeMap<&'static str, Agent>,
 }
@@ -74,6 +88,8 @@ enum Selection {
     Action(&'static str, WorkAction),
     Return(usize),
     SupportingAgents,
+    /// Every check of the task's own, as YAML.
+    Checks,
 }
 
 #[derive(Clone)]
@@ -85,9 +101,8 @@ pub struct Panel {
     diagram_offset: Signal<f32>,
     details_offset: Signal<f32>,
     editing: Signal<Option<&'static str>>,
-    skills: Signal<String>,
-    model: Signal<String>,
-    effort: Signal<String>,
+    form: Form,
+    yaml: Signal<String>,
     runtime: Runtime,
 }
 
@@ -101,9 +116,8 @@ impl Panel {
             diagram_offset: cx.ui.signal(0.),
             details_offset: cx.ui.signal(0.),
             editing: cx.ui.signal(None),
-            skills: cx.ui.signal(String::new()),
-            model: cx.ui.signal(String::new()),
-            effort: cx.ui.signal(String::new()),
+            form: Form::new(&cx.ui.runtime),
+            yaml: cx.ui.signal(String::new()),
             runtime: cx.ui.runtime.clone(),
         }
     }
@@ -152,6 +166,7 @@ impl Panel {
         let app = app.clone();
         let run_panel = app.clone();
         let support = self.clone();
+        let checks = self.clone();
         column()
             .id("lifecycle-workspace")
             .w_full()
@@ -176,6 +191,16 @@ impl Panel {
                         control("Task workflow run")
                             .id("show-workflow-run")
                             .on_click(move || run_panel.show_workflow_run()),
+                    )
+                    .child(
+                        control("Checks as YAML")
+                            .id("lifecycle-checks-yaml")
+                            .on_click(move || {
+                                if !checks.busy.get() {
+                                    checks.yaml.set(checks.data.with(|data| data.checks_yaml.clone()));
+                                    checks.select(Selection::Checks);
+                                }
+                            }),
                     )
                     .child(
                         control("Supporting agents")
@@ -250,7 +275,7 @@ impl Panel {
             .h(last.1 + 29.)
             .child(
                 canvas(move |_| {
-                    let (edges, _) = shape.with(|data| plan(&data.phase, data.review_pr_changes));
+                    let (edges, _) = shape.with(|data| plan(&data.phase, data.review_pr_changes.on));
                     let mut drawing = Canvas::new();
                     for (points, color) in &edges {
                         arrow(&mut drawing, points, color.color());
@@ -265,7 +290,7 @@ impl Panel {
                     &self.runtime,
                     move || {
                         steps
-                            .with(|data| plan(&data.phase, data.review_pr_changes))
+                            .with(|data| plan(&data.phase, data.review_pr_changes.on))
                             .1
                             .into_iter()
                             .map(|step| (step.id.clone(), step))
@@ -369,6 +394,7 @@ impl Panel {
                 String::new(),
                 flow::SUPPORTING_AGENTS,
             ),
+            Selection::Checks => return self.checks_yaml(app),
         };
         let mut content = match selected {
             // Whether it is the current phase follows the node.
@@ -400,22 +426,82 @@ impl Panel {
             ));
         }
         if selected == Selection::Phase("done") {
-            let data = self.data.clone();
-            content = content.child(switch_or_none(
-                move || data.with(|data| data.delete_sandbox),
-                |delete, _| {
-                    delete.map(|delete| {
-                        text(if delete {
-                            "Cloud sandbox is deleted on completion."
-                        } else {
-                            "Cloud sandbox is kept on completion."
-                        })
-                        .text_wrap(true)
-                    })
-                },
+            content = content.child(self.switch_row(
+                "delete-sandbox",
+                "Delete sandbox",
+                "When a task reaches done, its cloud sandbox is deleted (uncommitted work is kept).",
+                |data| &data.delete_sandbox,
+                Edit::DeleteSandbox,
+                app,
+            ));
+        }
+        if selected == Selection::Phase("pr_draft") {
+            content = content.child(self.switch_row(
+                "review-pr",
+                "Include review steps",
+                "Changes made to the pull request are reviewed before they are pushed.",
+                |data| &data.review_pr_changes,
+                Edit::ReviewPrChanges,
+                app,
             ));
         }
         content
+    }
+
+    /// A setting that is on or off here, or as an ancestor has it.
+    fn switch_row(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        about: &'static str,
+        read: fn(&Data) -> &Switch,
+        edit: fn(Option<bool>) -> Edit,
+        app: &App,
+    ) -> View {
+        let (data, app) = (self.data.clone(), app.clone());
+        switch(
+            move || data.with(|data| (read(data).clone(), data.editable)),
+            move |(now, editable), _| {
+                let on = now.on;
+                let mut card = section().child(text(title).text_size(13.)).child(text(about).text_wrap(true).text_color(MUTED));
+                if editable {
+                    let change = app.clone();
+                    card = card.child(crate::shell::settings::toggle(&format!("lifecycle-{id}"), move || on, move |on| {
+                        change.save_lifecycle(edit(Some(on)));
+                    }));
+                } else {
+                    card = card.child(text(if on { "On" } else { "Off" }));
+                }
+                if !now.from.is_empty() {
+                    card = card.child(text(now.from).selectable(true).text_wrap(true).text_color(MUTED));
+                }
+                if editable && now.own {
+                    let inherit = app.clone();
+                    card = card.child(
+                        control("Use inherited").id(format!("lifecycle-{id}-inherit")).on_click(move || inherit.save_lifecycle(edit(None))),
+                    );
+                }
+                card
+            },
+        )
+    }
+
+    fn checks_yaml(&self, app: &App) -> View {
+        let (data, yaml, app) = (self.data.clone(), self.yaml.clone(), app.clone());
+        let boxed = crate::text_box::text_box("Checks as YAML", self.yaml.clone(), 320., |area| {
+            area.id("lifecycle-yaml").p(8.).rounded(4.).border(1.).border_color(LINE).bg(BACKGROUND).font_family("Geist Mono").text_size(12.)
+        });
+        detail("Checks as YAML", "This task’s own checks, by phase. Copy them to another task, or replace them all here.").child(boxed).child(switch_or_none(
+            move || data.with(|data| data.editable),
+            move |editable, _| {
+                let (yaml, app) = (yaml.clone(), app.clone());
+                editable.then(|| {
+                    control("Replace this task’s checks")
+                        .id("lifecycle-yaml-save")
+                        .on_click(move || app.save_lifecycle(Edit::Checks(yaml.with_untracked(String::clone))))
+                })
+            },
+        ))
     }
 
     /// A gate's criteria, each card following its own outcome.
@@ -480,11 +566,15 @@ impl Panel {
         editing: bool,
         app: &App,
     ) -> View {
-        let title = name(&key.replace('_', " "));
+        let title = tod_core::task_setup::phases::label(key);
         let mut card = section().child(text(title).text_size(13.));
+        if let Some(about) = tod_core::task_setup::phases::blurb(key) {
+            card = card.child(text(about).text_size(12.).text_wrap(true).text_color(MUTED));
+        }
         if !agent.effective_skills.is_empty() {
             card = card.child(
                 text(agent.effective_skills.clone())
+                    .selectable(true)
                     .text_wrap(true)
                     .text_color(MUTED),
             );
@@ -492,50 +582,27 @@ impl Panel {
         if !agent.effective_agent.is_empty() {
             card = card.child(
                 text(agent.effective_agent.clone())
+                    .selectable(true)
                     .text_wrap(true)
                     .text_color(MUTED),
             );
         }
         for check in &agent.checks {
-            card = card.child(text(check.clone()).text_wrap(true).text_color(MUTED));
+            card = card.child(text(check.clone()).selectable(true).text_wrap(true).text_color(MUTED));
         }
         if editing {
-            let save = app.clone();
-            let form = self.clone();
-            let cancel = self.clone();
-            let inherit = app.clone();
-            let old_skills = agent.own_skills.clone();
-            if agent.takes_skills {
-                card = card.child(input("Skills", &self.skills));
-            }
-            card.child(input("Model", &self.model))
-                .child(input("Effort", &self.effort))
-                .child(
-                    row()
-                        .gap(4.)
-                        .child(control("Save").id("lifecycle-save").on_click(move || {
-                            let skills = form.skills.get();
-                            let skills = if skills.is_empty() && old_skills.is_none() {
-                                None
-                            } else {
-                                Some(skills)
-                            };
-                            save.save_lifecycle_agent(
-                                key,
-                                skills,
-                                form.model.get(),
-                                form.effort.get(),
-                            );
-                        }))
-                        .child(control("Cancel").on_click(move || {
-                            if !cancel.busy.get() {
-                                cancel.editing.set(None);
-                            }
-                        })),
-                )
-                .child(control("Use inherited").on_click(move || {
-                    inherit.save_lifecycle_agent(key, None, String::new(), String::new())
-                }))
+            let (save, cancel) = (app.clone(), self.clone());
+            card.child(self.form.view(
+                key,
+                agent.takes_skills,
+                agent.takes_checks,
+                move |change| save.save_lifecycle(Edit::Phase(key, change)),
+                move || {
+                    if !cancel.busy.get() {
+                        cancel.editing.set(None);
+                    }
+                },
+            ))
         } else if editable {
             let form = self.clone();
             card.child(
@@ -543,10 +610,7 @@ impl Panel {
                     .id(format!("lifecycle-edit-{key}"))
                     .on_click(move || {
                         if !form.busy.get() {
-                            form.skills
-                                .set(agent.own_skills.clone().unwrap_or_default());
-                            form.model.set(agent.own_model.clone());
-                            form.effort.set(agent.own_effort.clone());
+                            form.form.fill(&agent.own);
                             form.editing.set(Some(key));
                         }
                     }),
@@ -769,21 +833,6 @@ fn detail(title: &str, description: &str) -> View {
                 .text_color(MUTED),
         )
     }
-}
-
-fn input(label: &str, value: &Signal<String>) -> View {
-    column()
-        .gap(4.)
-        .child(text(label.to_owned()).text_size(12.).text_color(MUTED))
-        .child(
-            text_input(label.to_owned(), value.clone())
-                .w_full()
-                .h(32.)
-                .px(6.)
-                .rounded(4.)
-                .border(1.)
-                .border_color(LINE),
-        )
 }
 
 fn name(id: &str) -> String {

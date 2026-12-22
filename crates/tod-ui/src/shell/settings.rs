@@ -215,6 +215,12 @@ impl Shell {
         self.settings_page.clone()
     }
 
+    /// The page on screen, or none while Settings is closed. Follows both.
+    pub fn shown_settings_page(&self) -> Option<&'static str> {
+        let page = self.settings_page.get();
+        self.state.with(|state| state.settings).then_some(page)
+    }
+
     /// Add `more` below what the page called `name` already shows.
     pub fn extend_settings_page(&self, name: &str, more: Rc<dyn Fn() -> View>) {
         if let Some(page) = self.pages.borrow_mut().iter_mut().find(|page| page.name == name) {
