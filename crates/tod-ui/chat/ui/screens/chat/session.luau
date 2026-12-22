@@ -19,11 +19,9 @@ local TurnGlue = require("@app/screens/chat/turn_glue")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
 local ReplyImages = require("@app/screens/chat/reply_images")
-local FileLinks = require("@app/screens/chat/file_links")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
-local boundary = require("@app/screens/shell/boundary")
 
 -- The pictures replies show, read from the open chat's folder on its device.
 local pictures = ReplyImages.for_session(function(): any
