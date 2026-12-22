@@ -225,7 +225,7 @@ Test: partly: server.rs has an integration test harness (`TOD_AGENTD_TEST_STAMP`
 Severity: wastes-time (the user's "any code change requires a redeploy"). See A3 for the facts.
 Where: scripts/lib/stamp.sh `sandbox_source_hash`, build.sh, deploy.sh; deploy.rs `ensure_orchestrator` (never touches a present one).
 Fix: split the hash per artifact (orchestrator, supervisor+relay+cli, watchdog), hash `src/` of the crates in each artifact's dependency closure only (not tests, not whole Cargo.lock: use `cargo tree -p tod-orchestrator` closure of lockfile entries), add the runtime handshake from A3, and make `deploy.rs` perform a rolling update when the handshake says the orchestrator is older (no nodes mid-seed; keep /data, wakes.json, notify.json, webhooks.json). Make `orchestrator_volume` the default so a recreation does not regenerate secrets.
-Test: a script test comparing the hash before/after touching `crates/tod-ui` and a test file (should not change).
+Test: a script test comparing the hash before/after touching `crates/deprecated/tod-ui` and a test file (should not change).
 
 ### 20. HTTP layer details
 Severity: cosmetic to wastes-time.

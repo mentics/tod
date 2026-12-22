@@ -538,7 +538,7 @@ Settled with the user:
    `tod-cli` writes land in the undo log today because they use the same
    writer; that stops.)
 3. **UI writes become async, for the workbench only.** The workbench is the
-   unified view (`crates/tod-ui/src/unified/`: the node tree, its panels, and
+   unified view (`crates/deprecated/tod-ui/src/unified/`: the node tree, its panels, and
    the chat drawer) and whatever it shows. Other views are not migrated and
    keep their synchronous calls. This is **required before the daemon ships**,
    not a follow-on: a synchronous call to a busy daemon would freeze the

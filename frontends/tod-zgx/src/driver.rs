@@ -1,7 +1,7 @@
 //! Driven mode vs user mode for the ZGX app: how one instance is shared
 //! between an agent on its inspection socket (the UI shepherd) and the
 //! person using the same window. The rules are `tod_core::driver_mode`'s,
-//! shared with the GPUI app (`crates/tod-ui/src/agent_socket/`); this file
+//! shared with the GPUI app (`crates/deprecated/tod-ui/src/agent_socket/`); this file
 //! feeds that machine from ZGX and carries out what it asks.
 //!
 //! **Gate.** The framework's own `inspect::serve` answers every request at

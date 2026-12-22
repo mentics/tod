@@ -1,7 +1,7 @@
 # The unified view
 
 A new view, separate from the existing ones, built for one person keeping many
-agents busy at once. Status: built (`crates/tod-ui/src/unified/`); the design
+agents busy at once. Status: built (`crates/deprecated/tod-ui/src/unified/`); the design
 below is the reference for it.
 
 ## The goal
