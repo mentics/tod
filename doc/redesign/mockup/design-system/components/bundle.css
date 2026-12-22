@@ -479,6 +479,11 @@ button.zw-navto:hover { background: var(--selected); }
 .zi-pick.on .ck { border-color: var(--accent-edge); color: var(--accent); }
 .zi-pick del { color: var(--danger); background: var(--danger-wash); text-decoration: line-through; }
 .zi-pick ins { color: var(--success); background: var(--success-wash); text-decoration: none; }
+.zw-report { width: 620px; display: flex; flex-direction: column; gap: 8px; }
+.zw-report .t { font-size: 14px; font-weight: 600; }
+.zw-report textarea { resize: none; overflow-y: scroll; padding: 8px; font: inherit; font-size: 12px; color: var(--text-primary); background: var(--surface-sunken); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.zw-report .z-int { color: var(--text-primary); font: inherit; font-size: 12px; }
+.zw-report .acts { display: flex; justify-content: flex-end; gap: 8px; }
 .zw-conflict { width: 480px; display: flex; flex-direction: column; gap: 6px; }
 .zw-conflict .t { font-size: 14px; font-weight: 600; }
 .zw-conflict .z-menu-inline { margin-top: 6px; display: flex; flex-direction: column; }

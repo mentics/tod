@@ -11,6 +11,7 @@ A count ("3 tasks need you", "2 agents working", "3 being shepherded") opens wha
 | Tasks that need you | The Resolve blockers panel ([supervision](supervision.md)) |
 | Tasks being shepherded | The Shepherding panel ([supervision](supervision.md)) |
 | Agents working | A collection of the running agent sessions (REQ-STATUS-02) |
+| Open incidents, while there are any | The Incidents panel (REQ-INCIDENT-01) |
 
 **Where it opens.** A count opens what it counted as a peek ([peek, then dock](visual-language.md)): the panel floats over the slots, anchored above the status bar, and takes focus. Clicking the count again, Esc, or focusing another slot closes it, and focus goes back. The peek's dock button keeps it: it moves into the next empty slot beside the one that had focus, else a new one to the right, as **Create from selection** and the inspector's **Show all** do ([collection panel](collection-panel.md)). A panel that the view already shows is focused instead of peeked, and its count is drawn bold. A collection opened this way is `<unsaved>` until the user saves it. There are no modals or separate windows for it.
 
@@ -44,6 +45,30 @@ It holds the last 2,000 errors and warnings and the last 3,000 other entries of 
 
 **Acceptance** — While the daemon logs an error, the status bar turns to "1 error" within two seconds. Click it: the error is at the top of a peek. Close the peek: the status bar says "Log".
 
-## Incidents
+**Report a problem…** in the panel's toolbar starts a report (REQ-REPORT-01).
 
-Open incidents (`doc/lifecycle/incidents.md`) are listed in the status bar, each naming its signature and the tasks it parked.
+## REQ-INCIDENT-01 · One failure that holds many tasks
+
+While an [incident](../lifecycle/incidents.md) is open the status bar counts it ("1 incident"); with none there is no count. A list that cannot be read says "Incidents not read" rather than nothing. The count opens the **Incidents** panel, one card for each:
+
+- **What failed**, since when, and the last error in full.
+- **What happens next**: when it is tried again and how often it has failed, that tod is trying it now, that an agent is looking into it, or the task that holds its request.
+- **The tasks parked on it**, each with what it was doing. Clicking one opens it in an inspector. A notice (a review bot that is silent) parks nothing.
+- **Dismiss** ends it and lets its tasks go on. A refusal says why, on the card.
+
+A parked task's inspector says **Parked on** with the incident and its next try; clicking it opens the panel.
+
+**Acceptance** — With one service failing for two tasks, the status bar says "1 incident". Click it: the card names the service, both tasks and the next try. Click a task: its inspector names the incident. Dismiss it: the count goes.
+
+## REQ-REPORT-01 · Report a problem
+
+**Report a problem…**, in the palette and in the Log panel, opens a dialog that makes a file to share. tod sends nothing, and says so.
+
+- **What went wrong**, in the user's words. Closing the dialog keeps them until a report is saved.
+- **What tod adds**: its version and build, the system, and the 40 newest warnings and errors. It is shown as it will be saved, and the user can change or remove any of it. Credentials and the home directory's path are taken out before it is shown.
+- **A picture of the window**, off until the user turns it on, and shown before it is saved. It is of tod's own window as it was before the dialog opened, never the desktop or another program. Only macOS can take one; elsewhere the dialog says so.
+- **Save as**, in Downloads unless changed. The report is a Markdown file, with the picture beside it as a PNG. Saving never replaces a file.
+
+**Where it comes from** — `tod_core::problem_report` collects, takes out credentials and saves; `tod_ui::report` is the dialog. Sending a report waits for journeys ([switch-over](switch-over.md)).
+
+**Acceptance** — After an error is logged, choose **Report a problem…**. The error is in the text. Remove a line, turn on the picture, save: the file holds what was shown, without that line, and names the picture beside it.

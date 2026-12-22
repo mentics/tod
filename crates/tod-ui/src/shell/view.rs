@@ -80,7 +80,7 @@ pub struct NoticesHook {
 
 /// A viewport as tall as `content`, until what holds it is full: then it
 /// scrolls. (A scroll view takes no height from its content by itself.)
-fn fitted(height: Signal<f32>, offset: Signal<f32>, content: View) -> View {
+pub(crate) fn fitted(height: Signal<f32>, offset: Signal<f32>, content: View) -> View {
     let read = height.clone();
     let content = content.on_mount(move |node| {
         let measured = node.clone();
@@ -363,6 +363,8 @@ pub struct Shell {
     /// Told the palette id of every menu command run, from a menu, a key or
     /// the palette, so the palette can rank commands by how often they are used.
     command_used: Rc<std::cell::RefCell<Option<Rc<dyn Fn(&str)>>>>,
+    /// The window's own palette commands ([`Self::add_command`]).
+    app_commands: Rc<std::cell::RefCell<Vec<(ShellCommand, Rc<dyn Fn()>)>>>,
     pub(super) settings_list_node: Rc<std::cell::RefCell<Option<zgx::compose::NodeHandle>>>,
     /// The status bar's counts, each with the panel it opens. Read reactively.
     status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, CountTarget)>>>>>,
@@ -442,6 +444,7 @@ impl Shell {
             settings_in_page: cx.ui.signal(false),
             key_hook: Default::default(),
             command_used: Default::default(),
+            app_commands: Default::default(),
             driving: cx.ui.signal(false),
             input_watch: Default::default(),
             data: Default::default(),
@@ -1474,11 +1477,25 @@ impl Shell {
             .iter()
             .flat_map(|page| page.sections.iter().map(|section| (page.name, *section)))
             .collect();
+        commands.extend(self.app_commands.borrow().iter().map(|(command, _)| command.clone()));
         PaletteOffer { commands, views, pages, sections }
+    }
+
+    /// Offer a command of the window's own in the palette. Its id starts with `shell:`.
+    pub fn add_command(&self, command: ShellCommand, run: Rc<dyn Fn()>) {
+        self.app_commands.borrow_mut().push((command, run));
     }
 
     /// Run a palette command the shell offered (`ShellCommand::id`).
     pub fn run_palette_command(&self, id: &str) -> bool {
+        let own = self.app_commands.borrow().iter().find(|(command, _)| command.id == id).map(|(_, run)| run.clone());
+        if let Some(run) = own {
+            if let Some(used) = self.command_used.borrow().clone() {
+                used(id);
+            }
+            run();
+            return true;
+        }
         let Some(rest) = id.strip_prefix("shell:") else { return false };
         let Some((menu, entry)) = rest.split_once(':') else { return false };
         let menu = match menu {
