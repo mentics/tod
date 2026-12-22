@@ -170,6 +170,9 @@ pub enum Command {
     RunnerPollNow { node: Uuid },
     /// Cancel the turn in flight and stop.
     RunnerStop { node: Uuid },
+    /// Fetch a generated list's items again. Answered once it has started
+    /// (`false` when one was running); the list's status says how it went.
+    GeneratorRefresh { node: Uuid },
     /// Every node's runner state, as the `value` (a list of `RunnerState`).
     RunnerSnapshot,
     /// Send a message to a chat, new or old (`tod_core::chat::host`). Answered

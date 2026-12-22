@@ -517,6 +517,18 @@ are in the store. Quitting a client changes nothing. An agent process starts
 with a conversation's message, never before. The deprecated app's chat drawer
 still hosts its own agents and loses their turns when it quits.
 
+### Generated lists
+
+The daemon refreshes generated lists (`tod_agentd::generators` over
+`tod_core::generator_refresh`), one refresh at a time per list, so one goes on
+after the window closes. A client sends `generator_refresh`, answered as soon
+as the refresh has started; how it goes is on the list's row, announced as any
+change. A refresh starts by itself only when the Linear key an earlier one of
+this daemon lacked is supplied; nothing refreshes on a timer. Quitting waits
+for a running refresh; one a crash cut off is marked failed by the next daemon,
+which touches only the refreshes this machine started
+(`generator_refreshes_here`: the row syncs, so another computer's shows here).
+
 ### An app conversation and a supervisor on one node
 
 - **Local today:** the view cannot send to a conversation the runner hosts

@@ -994,6 +994,24 @@ impl App {
             }
             return;
         }
+        if matches!(&effect, Effect::Run { command: "refresh-list", .. }) {
+            self.record_command_use("refresh-list");
+            self.open.set(false);
+            let app = self.clone();
+            match &self.collections {
+                Some(panels) => panels.refresh_list(move |result| match (result, app.shell.borrow().clone()) {
+                    (Ok(words), Some(shell)) => shell.toast(words),
+                    (Ok(_), None) => {}
+                    (Err(why), _) => {
+                        app.error.set(why);
+                    }
+                }),
+                None => {
+                    self.error.set("This window has no collection panels.".into());
+                }
+            }
+            return;
+        }
         if let Some(panels) = &self.collections {
             match &effect {
                 Effect::Open(id) if panels.contains(id) => {
@@ -2018,6 +2036,7 @@ fn mount(
             None => panels.set_drafts(smoke_support::drafts()),
         }
         panels.set_suggestions(app.backend.as_ref().map_or_else(smoke_support::suggestions, live::Backend::suggestion_ops));
+        panels.set_generated(app.backend.as_ref().map_or_else(smoke_support::generated, live::Backend::generated_ops));
         let told = app.clone();
         panels.set_open_work(
             app.backend.as_ref().map_or_else(smoke_support::opens, live::Backend::opens),
@@ -4333,6 +4352,9 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_decision(ui, view, 1);
     app.collections.as_ref().unwrap().smoke_suggestions(ui, view, 1, &smoke_support::id(smoke_support::GRANDCHILD));
+    app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::CHILD_B));
+    ui.prepare_frame();
+    app.collections.as_ref().unwrap().smoke_generated(ui, view, 1);
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::PARENT));
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_inspector(ui, view, 1);

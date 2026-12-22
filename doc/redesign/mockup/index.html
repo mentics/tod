@@ -2998,6 +2998,7 @@ button.zw-navto:hover { background: var(--selected); }
         { kind: 'cmd', name: 'New item in this one…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[0][1]); } },
         { kind: 'cmd', name: 'Rename this item…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[1][1]); } },
         { kind: 'cmd', name: 'Move this item to…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[2][1]); } },
+        { kind: 'cmd', name: 'Refresh this list', target: titleOf(cur), run: function () { toast('A generated list fetches its items again; it says so in the inspector, with why when it fails'); } },
         { kind: 'cmd', name: 'Delete this item…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[3][1]); } },
         { kind: 'cmd', name: 'Add tag…', target: markedCount() ? markedCount() + ' marked items' : titleOf(cur), run: function () { toast('Tag picker with a preview of effects'); } },
         { kind: 'cmd', name: 'Pin tasks', target: markedCount() ? markedCount() + ' marked items' : titleOf(cur), run: function () { toast('Pinned'); } }

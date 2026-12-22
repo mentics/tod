@@ -43,6 +43,9 @@ pub struct ManagedNodeLink {
     pub user_modified_fields: Vec<String>,
 }
 
+/// `last_refresh_status` while a refresh runs, on whichever computer.
+pub const REFRESH_IN_PROGRESS: &str = "in_progress";
+
 /// Data-source type whose items are Linear issues.
 pub const SOURCE_TYPE_LINEAR: &str = "linear";
 
@@ -92,7 +95,9 @@ impl<'a> GeneratorRepo<'a> {
         self.conn.execute(
             "INSERT INTO node_generator_config (node_id, data_source_type, config_json)
              VALUES (?1, ?2, ?3)
-             ON CONFLICT(node_id) DO UPDATE SET config_json = excluded.config_json",
+             ON CONFLICT(node_id) DO UPDATE SET
+                 data_source_type = excluded.data_source_type,
+                 config_json = excluded.config_json",
             params![uuid_to_blob(node_id), data_source_type, config_json],
         )?;
         Ok(())
@@ -140,19 +145,25 @@ impl<'a> GeneratorRepo<'a> {
              WHERE node_id = ?1",
             params![uuid_to_blob(node_id), status, error, now_ms()],
         )?;
-        Ok(())
+        if status == REFRESH_IN_PROGRESS {
+            crate::generator_refreshes::started(self.conn, node_id)
+        } else {
+            crate::generator_refreshes::ended(self.conn, node_id)
+        }
     }
 
-    /// Generators whose persisted refresh status is `status`.
-    pub fn nodes_with_refresh_status(&self, status: &str) -> Result<Vec<Uuid>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT node_id FROM node_generator_config WHERE last_refresh_status = ?1",
-        )?;
-        let rows = stmt.query_map(params![status], |row| {
-            let id_blob: Vec<u8> = row.get(0)?;
-            blob_to_uuid_sql(&id_blob)
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    /// The generator `node_id` is, or is in: itself or its nearest ancestor
+    /// with the Generator capability.
+    pub fn nearest_generator(&self, node_id: Uuid) -> Result<Option<Uuid>> {
+        let mut chain = crate::outline::ancestor_chain(self.conn, node_id)?;
+        chain.reverse();
+        let nodes = crate::outline::repos::NodeRepo::new(self.conn);
+        for id in chain {
+            if nodes.list_capabilities(id)?.contains(&Capability::Generator) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
     // ── Managed nodes ───────────────────────────────────────────────────

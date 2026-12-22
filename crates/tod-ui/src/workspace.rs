@@ -114,6 +114,15 @@ const COMMANDS: &[Command] = &[
         target: Target::Global,
     },
     Command {
+        id: "refresh-list",
+        label: "Refresh this list",
+        plural: None,
+        aliases: "generated generator fetch linear sync update reload",
+        detail: "",
+        shortcut: "",
+        target: Target::Global,
+    },
+    Command {
         id: "delete-item",
         label: "Delete this item…",
         plural: None,

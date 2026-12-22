@@ -299,11 +299,52 @@ fn a_generators_form_round_trips_and_says_what_is_missing() {
     let values = [("_linear_filters".to_string(), "nonsense ~~".to_string())].into();
     assert!(g::save(&t.fleet, t.child, "linear", &values).unwrap_err().starts_with("Filter query: "));
     let values = g::fields("mock").into_iter().map(|f| (f.name, "3".to_string())).collect();
-    g::save(&t.fleet, t.child, "mock", &values).unwrap();
+    assert_eq!(g::impact(&t.fleet, t.child, "mock", &values).unwrap(), None, "nothing to lose yet");
+    assert!(g::save(&t.fleet, t.child, "mock", &values).unwrap(), "its items are to be fetched");
+    assert!(!g::save(&t.fleet, t.child, "mock", &values).unwrap(), "the same settings again fetch nothing");
     let back = g::load(&t.fleet, t.child).unwrap();
     assert_eq!((back.source.as_deref(), &back.values), (Some("mock"), &values));
     assert!(g::save_accept(&t.fleet, t.child, "nowhere", vec![]).unwrap_err().contains("No node with slug"));
     g::save_accept(&t.fleet, t.child, &t.parent.to_string(), vec![Capability::Files]).unwrap();
     let back = g::load(&t.fleet, t.child).unwrap();
     assert_eq!((back.accept_to, back.accept), (t.parent.to_string(), vec![Capability::Files]));
+}
+
+#[test]
+fn saving_a_generators_settings_says_what_happens_to_its_items() {
+    use super::generator as g;
+    use crate::generated_list::{self, Refresh};
+    use tod_integration::{DataSourceItem, MockDataSource};
+    let t = tree();
+    assert_eq!(generated_list::load(&t.fleet, t.child).unwrap(), None);
+    assert!(generated_list::of(&t.fleet, t.child).unwrap_err().contains("not in one"));
+    t.go(t.child, Change::Enable(Capability::Generator));
+    let shown = || generated_list::load(&t.fleet, t.child).unwrap().unwrap();
+    assert!(shown().words(None).starts_with("No source yet"));
+    let values = |text: &str| g::fields("mock").into_iter().map(|f| (f.name, text.to_string())).collect();
+    g::save(&t.fleet, t.child, "mock", &values("a")).unwrap();
+    assert!(shown().words(None).ends_with("not refreshed yet"));
+    let item = |id: &str| DataSourceItem {
+        external_id: id.into(),
+        title: id.into(),
+        tags: vec![],
+        body: String::new(),
+        metadata: None,
+        children: vec![],
+    };
+    let source = MockDataSource::new().with_items(vec![item("ENG-1"), item("ENG-2")]);
+    crate::generator::refresh_generator_with(&t.fleet, t.child, &source, &Default::default()).unwrap();
+    assert_eq!((shown().items, shown().refresh), (2, Refresh::Done));
+    let made = t.fleet.read(|conn| tod_store::outline::repos::GeneratorRepo::new(conn).managed_descendants(t.child)).unwrap()[0];
+    assert_eq!(generated_list::of(&t.fleet, made).unwrap(), t.child, "from an item in it");
+
+    let ask = |source: &str, text: &str| g::impact(&t.fleet, t.child, source, &values(text)).unwrap();
+    assert_eq!(ask("mock", "a"), None, "unchanged");
+    let said = ask("mock", "b").unwrap();
+    assert!(said.contains("It has 2 items; those the new settings no longer find are removed"), "{said}");
+    let said = g::impact(&t.fleet, t.child, "linear", &Default::default()).unwrap().unwrap();
+    assert!(said.contains("from Linear Tickets instead of Mock") && said.contains("2 items in the list now are removed"), "{said}");
+    // The source can be changed, not only its settings.
+    assert!(g::save(&t.fleet, t.child, "linear", &Default::default()).unwrap());
+    assert_eq!(g::load(&t.fleet, t.child).unwrap().source.as_deref(), Some("linear"));
 }
