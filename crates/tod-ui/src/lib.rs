@@ -2586,6 +2586,7 @@ fn verify_process_bundle() -> Result<(), Box<dyn std::error::Error>> {
 
 /// The `tod` program: its launch options, the data root, and the first window.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let launched = chrono::Utc::now();
     // This process can make a node's sandbox (opening its shell or editor).
     tod_core::cloud_sync::register_sandbox_host();
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2745,7 +2746,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let chat_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let chat_handle = chat_runtime.handle().clone();
     let logs_of = data_root.as_deref().or_else(|| scratch.as_ref().map(|scratch| scratch.path())).ok_or("No data root to read the log of.")?;
-    let feed = log::feed::Feed::start(logs_of, chat_handle.clone());
+    let feed = log::feed::Feed::start(logs_of, launched, chat_handle.clone());
     let chat_error = Rc::new(RefCell::new(None));
     let capture_chat_error = chat_error.clone();
     let smoke_result = Rc::new(std::cell::Cell::new(false));

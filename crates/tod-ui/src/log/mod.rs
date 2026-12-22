@@ -681,11 +681,8 @@ impl LogPanel {
         let (news, source) = (self.logs.news.clone(), self.source.clone());
         let feed = self.logs.feed.clone();
         text_signal(move || {
-            let chosen = source.get();
-            let places: Vec<&str> =
-                feed.places().iter().filter(|(source, _)| chosen.is_none_or(|c| c == *source)).map(|(_, place)| place.as_str()).collect();
             let lead = if news.with(|news| news.older) { "Older entries are in the files: " } else { "Read from " };
-            format!("{lead}{}", places.join(", "))
+            format!("{lead}{}", feed.whereabouts(source.get()))
         })
         .id(self.id("files"))
         .w_full()
@@ -759,7 +756,7 @@ pub async fn smoke_test(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, v
 
 async fn smoke_steps(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view: &zgx::compose::ViewHandle) -> Result<(), String> {
     use zgx::input::PointerButton;
-    let place = feed.places().iter().find(|(source, _)| *source == Source::Daemon).map(|(_, place)| std::path::PathBuf::from(place));
+    let place = feed.places().iter().find(|(source, _)| *source == Source::Daemon).map(|(_, place)| place.clone());
     let place = place.ok_or("the daemon has no log")?;
     std::fs::create_dir_all(place.parent().ok_or("the daemon's log has no directory")?).map_err(|error| error.to_string())?;
     let now = chrono::Utc::now().to_rfc3339();

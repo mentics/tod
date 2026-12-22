@@ -4,7 +4,7 @@
 //! worker threads; a window only holds what it shows.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -32,19 +32,23 @@ pub struct Feed {
     news: Arc<watch::Sender<News>>,
     handle: Handle,
     /// Where each source's entries are, to say so.
-    places: Arc<Vec<(Source, String)>>,
+    places: Arc<Vec<(Source, PathBuf)>>,
+    root: Arc<PathBuf>,
 }
 
 impl Feed {
-    /// Follow the logs of the data root `root` from now on.
-    pub fn start(root: &Path, handle: Handle) -> Self {
-        let reader = Reader::new(root, chrono::Utc::now());
-        let places = Source::ALL.into_iter().map(|source| (source, reader.place(source).display().to_string())).collect();
+    /// Follow the logs of the data root `root`. What was logged since
+    /// `launched`, when this program started, is new to the user: the daemon
+    /// it starts can fail before there is a feed.
+    pub fn start(root: &Path, launched: chrono::DateTime<chrono::Utc>, handle: Handle) -> Self {
+        let reader = Reader::new(root, launched);
+        let places = Source::ALL.into_iter().map(|source| (source, reader.place(source))).collect();
         let feed = Self {
             reader: Arc::new(Mutex::new(reader)),
             news: Arc::new(watch::Sender::new(News::default())),
             handle,
             places: Arc::new(places),
+            root: Arc::new(root.to_path_buf()),
         };
         let polled = feed.clone();
         feed.handle.spawn(async move {
@@ -107,7 +111,18 @@ impl Feed {
         });
     }
 
-    pub fn places(&self) -> &[(Source, String)] {
+    pub fn places(&self) -> &[(Source, PathBuf)] {
         &self.places
+    }
+
+    /// Where the entries of `source` (all when none) are, the data root said once.
+    pub fn whereabouts(&self, source: Option<Source>) -> String {
+        let files: Vec<String> = self
+            .places
+            .iter()
+            .filter(|(each, _)| source.is_none_or(|source| source == *each))
+            .map(|(_, place)| place.strip_prefix(&*self.root).unwrap_or(place).display().to_string())
+            .collect();
+        format!("{} in {}", files.join(", "), self.root.display())
     }
 }

@@ -54,9 +54,12 @@ impl RollingCondition for SizeCapCondition {
 /// duplicate PostScript name in the system UI font family (`.SFNS-Bold` is
 /// listed twice by CoreText); the duplicate is skipped correctly and nothing
 /// we configure can avoid it, so only its errors are worth keeping.
+/// The renderer's own detail is left out too: at `debug` its shader compiler
+/// writes 50 MB while the window opens, which rolls tod's entries out of the log.
 fn level_filter(level: LogLevel) -> EnvFilter {
+    let renderer = if level == LogLevel::Error { "error" } else { "warn" };
     EnvFilter::new(format!(
-        "{},gpui_macos::text_system=error",
+        "{},gpui_macos::text_system=error,naga={renderer},wgpu={renderer},wgpu_core={renderer},wgpu_hal={renderer}",
         level.as_filter_directive()
     ))
 }
@@ -189,6 +192,23 @@ pub fn resolve_level(cli: Option<LogLevel>, settings: LogLevel) -> LogLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_renderers_detail_never_fills_the_log() {
+        let admits = |level, target_is_ours: bool, event: tracing::Level| {
+            let subscriber = tracing_subscriber::registry().with(level_filter(level));
+            tracing::subscriber::with_default(subscriber, || match (target_is_ours, event) {
+                (true, tracing::Level::DEBUG) => tracing::enabled!(target: "tod_core::gate", tracing::Level::DEBUG),
+                (false, tracing::Level::DEBUG) => tracing::enabled!(target: "naga::front", tracing::Level::DEBUG),
+                (false, _) => tracing::enabled!(target: "wgpu_hal::metal", tracing::Level::WARN),
+                (true, _) => tracing::enabled!(target: "tod_core::gate", tracing::Level::WARN),
+            })
+        };
+        assert!(admits(LogLevel::Debug, true, tracing::Level::DEBUG));
+        assert!(!admits(LogLevel::Debug, false, tracing::Level::DEBUG));
+        assert!(admits(LogLevel::Debug, false, tracing::Level::WARN));
+        assert!(!admits(LogLevel::Error, false, tracing::Level::WARN), "error means errors only");
+    }
 
     #[test]
     fn resolve_prefers_cli_over_settings() {

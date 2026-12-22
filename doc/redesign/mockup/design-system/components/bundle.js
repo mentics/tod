@@ -1476,7 +1476,7 @@
         '<div class="zw-log-bar">' + seg('level', ['All', 'Warnings', 'Errors']) + seg('source', ['All', 'App', 'Daemon', 'Tools']) + '<input id="zw-log-q" class="z-int" placeholder="Search" aria-label="Search the log" autocomplete="off" spellcheck="false" value="' + esc(L.q) + '"></div>' +
         '<div class="zw-slot-body" style="gap:0">' + (rows.map(function (x) { var r = x.r; return '<div class="z-row zw-log-row' + (x.i === L.cur ? ' cur' : '') + '" data-act="logrow" data-arg="' + x.i + '"><span class="z-ter z-sm">' + r[0] + '</span><span class="z-sm lv ' + r[1].toLowerCase() + '">' + r[1] + '</span><span class="z-ter z-sm src">' + r[2] + '</span><span class="ttl">' + esc(r[3]) + '</span></div>'; }).join('') || '<div class="z-sec" style="padding:12px">No entries match.</div>') + '</div>' +
         (cur ? '<div class="zw-log-det"><div style="display:flex;align-items:center;gap:8px"><span class="z-sec z-sm">' + cur.r[1] + ' · ' + cur.r[0] + ' · ' + cur.r[2] + '</span><span class="sp" style="flex:1"></span>' + Button({ label: 'Copy', size: 'sm', act: 'toast', arg: 'Copied' }) + '</div><pre>' + esc(cur.r[4] || cur.r[3]) + '</pre></div>' : '') +
-        '<div class="zw-log-foot">Read from log/tod.log, daemon/agentd.log, problems</div></div>';
+        '<div class="zw-log-foot">Read from log/tod.log, daemon/agentd.log, problems in ~/tod-data</div></div>';
     }
     function logStep(d) { var rows = logRows(), at = rows.findIndex(function (x) { return x.i === S.log.cur; }); if (rows.length) S.log.cur = rows[Math.max(0, Math.min(rows.length - 1, at < 0 ? 0 : at + d))].i; }
     function renderEmptySlot(s) {
