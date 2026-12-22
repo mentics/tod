@@ -8,7 +8,7 @@ publish = false
 
 [features]
 default = ["live"]
-live = ["dep:tod-agentd-client", "dep:tod-store"]
+live = ["dep:tod-agentd-client"]
 agent-socket = ["zgx-script/inspect"]
 
 [dependencies]
@@ -19,7 +19,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tod-core = { path = "../../crates/tod-core" }
 tod-sandbox = { path = "../../crates/tod-sandbox" }
-tod-store = { path = "../../crates/tod-store", optional = true }
+tod-store = { path = "../../crates/tod-store" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"

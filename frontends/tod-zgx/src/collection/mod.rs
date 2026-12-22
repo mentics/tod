@@ -116,6 +116,9 @@ const CONFIG_CHANGED: &str =
 pub(super) type Answerer =
     Rc<dyn Fn(String, decision::Given) -> tokio::task::JoinHandle<Result<(), String>>>;
 
+/// The state of an item's conversations, by the item's id.
+type ChatMark = Rc<dyn Fn(&str) -> Option<tod_core::chat::Mark>>;
+
 struct SavedCollection {
     /// What each slot selected; inspectors show items from it by their links.
     selections: Signal<Selections>,
@@ -173,6 +176,8 @@ struct SavedCollection {
     panels: RefCell<BTreeMap<Slot, Signal<Panel>>>,
     /// Opens a conversation about an item (`Discuss`), once the shell gives it.
     discuss: RefCell<Option<Rc<dyn Fn(&str)>>>,
+    /// An item's conversation bubble, once the shell gives it. Reading it follows the item.
+    chat_mark: RefCell<Option<ChatMark>>,
     /// What the inspector adds: typed relationships, tag editing, history.
     extras: Rc<inspect_more::Extras>,
     /// What the data root does for self-improvement, and how a line that names
@@ -2592,10 +2597,11 @@ fn resize_handle(collection: &Collection, column: Column, named: bool) -> View {
 }
 
 /// A row's icon area (`CollectionRow`): its type, then its status, each an
-/// icon with its name for a screen reader and on hover.
-const ICON_AREA_WIDTH: f32 = 40.;
+/// icon with its name for a screen reader and on hover, then the bubble of its
+/// conversations, which opens them.
+const ICON_AREA_WIDTH: f32 = 58.;
 
-fn icon_area(item: Option<&model::Item>) -> View {
+fn icon_area(saved: &SavedCollection, item: Option<&model::Item>) -> View {
     let Some(item) = item else { return div().w(ICON_AREA_WIDTH).shrink_0() };
     let mut area = row().w(ICON_AREA_WIDTH).shrink_0().gap(4.).items_center();
     area = area.child(
@@ -2615,6 +2621,27 @@ fn icon_area(item: Option<&model::Item>) -> View {
                 item.status,
             ),
         );
+    }
+    let mark = saved.chat_mark.borrow().clone();
+    if let (Some(mark), Some(open)) = (mark, saved.discuss_hook()) {
+        let (read, id) = (item.id.to_string(), item.id.to_string());
+        area = area.child(switch_or_none(
+            move || mark(&read),
+            move |mark, _| {
+                let (open, id) = (open.clone(), id.clone());
+                mark.map(|mark| {
+                    crate::list::tip(
+                        button()
+                            .focus_on_press(false)
+                            .bg(rgba(0))
+                            .accessible_label(mark.label())
+                            .child(crate::chat::bubble(mark, 14.))
+                            .on_click(move || open(&id)),
+                        mark.label(),
+                    )
+                })
+            },
+        ));
     }
     area
 }
@@ -2721,7 +2748,7 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
             })
         })
         .child(disclosure.shrink_0())
-        .children(heading.is_none().then(|| icon_area(item.item.as_ref())))
+        .children(heading.is_none().then(|| icon_area(&collection.saved, item.item.as_ref())))
         .child(
             button()
                 .id(id)
@@ -3816,6 +3843,7 @@ impl Panels {
             pick_collection: Default::default(),
             panels: RefCell::new(BTreeMap::new()),
             discuss: Default::default(),
+            chat_mark: Default::default(),
             extras: inspect_more::Extras::new(&cx.ui.runtime, cx.tasks.clone(), data.inspector.clone()),
             improve: Default::default(),
             follow_chat: Default::default(),
@@ -3903,6 +3931,11 @@ impl Panels {
     pub fn set_discuss(&self, discuss: Rc<dyn Fn(&str)>) {
         *self.saved.discuss.borrow_mut() = Some(discuss.clone());
         *self.discuss.borrow_mut() = Some(discuss);
+    }
+
+    /// Where rows read their conversation bubble.
+    pub fn set_chat_mark(&self, mark: ChatMark) {
+        *self.saved.chat_mark.borrow_mut() = Some(mark);
     }
 
     /// How self-improvement reaches the data root, and what following a line to

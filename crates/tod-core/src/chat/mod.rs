@@ -14,6 +14,7 @@ pub mod import;
 use anyhow::{Context as _, Result};
 use rusqlite::Connection;
 use std::collections::HashMap;
+use std::path::Path;
 use tod_agent::agent_launch::{
     default_effort_for, default_model_for, efforts_for, models_for, parse_platform, platform_storage,
 };
@@ -21,6 +22,7 @@ use tod_agent::{AgentLaunchOptions, AgentPlatform};
 use tod_store::chats::{self, Live};
 use tod_store::conversation::{Conversation, ConversationRepo, Focus, ProtocolKind, Turn, TurnRole};
 use tod_store::decisions::DecisionRepo;
+use tod_store::outline::DisplayTitle as _;
 use tod_store::fleet::FleetStore;
 use uuid::Uuid;
 
@@ -30,6 +32,8 @@ use crate::conversation::{ConversationConfig, ConversationDriver};
 /// the one that needs them most is shown (the order here).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Mark {
+    /// It has a conversation, all of it seen.
+    Seen,
     /// It finished a turn the user has not seen.
     Unread,
     /// Its agent is taking a turn.
@@ -42,6 +46,7 @@ impl Mark {
     /// What the mark says to someone who cannot see it, and on hover.
     pub fn label(self) -> &'static str {
         match self {
+            Mark::Seen => "Has a conversation",
             Mark::Unread => "New reply",
             Mark::Working => "Agent working",
             Mark::Permission => "Needs your permission",
@@ -57,7 +62,7 @@ impl Mark {
     }
 }
 
-/// The mark of every conversation that has one.
+/// The mark of every conversation that wants attention.
 pub fn conversation_marks(conn: &Connection, live: &[Live]) -> Result<HashMap<Uuid, Mark>> {
     let mut marks: HashMap<Uuid, Mark> =
         chats::unread(conn)?.into_iter().map(|(id, _)| (id, Mark::Unread)).collect();
@@ -65,8 +70,13 @@ pub fn conversation_marks(conn: &Connection, live: &[Live]) -> Result<HashMap<Uu
     Ok(marks)
 }
 
-/// The mark of every item with a chat that has one.
+/// The mark of every item with a chat.
 pub fn item_marks(conn: &Connection, live: &[Live]) -> Result<HashMap<Uuid, Mark>> {
+    let held = conn
+        .prepare("SELECT DISTINCT focus_id FROM conversations WHERE protocol = ?1 AND focus_kind = 'node' AND focus_id IS NOT NULL")?
+        .query_map([ProtocolKind::Outline.as_str()], |row| tod_store::outline::uuid_blob::blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let held = held.into_iter().map(|node| (node, Mark::Seen));
     let running = |id: Uuid| live.iter().any(|chat| chat.conversation == id && chat.running);
     let unread = chats::unread(conn)?
         .into_iter()
@@ -74,7 +84,7 @@ pub fn item_marks(conn: &Connection, live: &[Live]) -> Result<HashMap<Uuid, Mark
         .filter_map(|(_, node)| Some((node?, Mark::Unread)));
     let working = live.iter().filter_map(|chat| Some((chat.focus.node_id()?, Mark::of_live(chat)?)));
     let mut marks: HashMap<Uuid, Mark> = HashMap::new();
-    for (node, mark) in unread.chain(working) {
+    for (node, mark) in held.chain(unread).chain(working) {
         let slot = marks.entry(node).or_insert(mark);
         *slot = mark.max(*slot);
     }
@@ -175,6 +185,18 @@ impl Chat {
         writable(self.protocol)
     }
 
+    /// Take what the conversation is doing now. A turn whose reply is already
+    /// among the finished ones is over, whatever `live` still says of it, so
+    /// the reply never shows twice.
+    pub fn set_live(&mut self, live: Option<Live>) {
+        self.live = live.filter(|live| {
+            !live.running
+                || !self.turns.last().is_some_and(|turn| {
+                    matches!(turn.role, TurnRole::Agent | TurnRole::Error) && turn.created_at >= live.started_at
+                })
+        });
+    }
+
     /// The newest finished turn, for [`chats::Op::Seen`].
     pub fn last_seq(&self) -> i64 {
         self.turns.last().map_or(0, |turn| turn.seq)
@@ -204,7 +226,7 @@ pub fn load(conn: &Connection, id: Uuid, live: &[Live]) -> Result<Option<Chat>> 
         model: conversation.model.clone().unwrap_or_default(),
         effort: conversation.effort.clone().unwrap_or_default(),
     });
-    Ok(Some(Chat {
+    let mut chat = Chat {
         id,
         focus: conversation.focus,
         protocol: conversation.protocol,
@@ -212,9 +234,11 @@ pub fn load(conn: &Connection, id: Uuid, live: &[Live]) -> Result<Option<Chat>> 
         chosen: chats::state(conn, id)?.and_then(|state| state.launch),
         used,
         turns,
-        live,
+        live: None,
         error,
-    }))
+    };
+    chat.set_live(live);
+    Ok(Some(chat))
 }
 
 /// The turn a node's runner has in flight for `conversation`, as the runner
@@ -287,6 +311,62 @@ pub fn providers(conn: &Connection, order: Option<&[AgentPlatform]>) -> Result<V
             })
         })
         .collect()
+}
+
+/// What a view shows beside one conversation: the item or request it is about,
+/// the other conversations about it, and what a message would run on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page {
+    pub title: String,
+    /// The request's question, for a conversation about one.
+    pub question: Option<String>,
+    pub entries: Vec<Entry>,
+    /// The conversation shown: the one asked for, else the latest.
+    pub id: Option<Uuid>,
+    /// `None` when it has no message yet.
+    pub chat: Option<Chat>,
+    pub default_launch: AgentLaunchOptions,
+}
+
+/// Everything a view needs to show `conversation` about `node`, or about one
+/// `request` on it. Reads only; run it off the UI thread.
+pub fn page(
+    fleet: &FleetStore,
+    data_root: &Path,
+    node: Uuid,
+    request: Option<Uuid>,
+    conversation: Option<Uuid>,
+    live: &[Live],
+) -> Result<Page> {
+    let config = ConversationConfig::for_data_root(data_root).map_err(anyhow::Error::msg)?;
+    let default_launch = default_launch(fleet, config, Focus::Node(node));
+    Ok(fleet.read(|conn| {
+        let title = crate::conversation::context::focus_selection(conn, Focus::Node(node))?.display_title();
+        let question = match request {
+            None => None,
+            Some(id) => Some(DecisionRepo::new(conn).get(id)?.context("the request is no longer there")?.question),
+        };
+        let entries = entries(conn, node, request, live)?;
+        let id = conversation.or_else(|| entries.first().map(|entry| entry.id));
+        let chat = id.map(|id| load(conn, id, live)).transpose()?.flatten();
+        Ok(Page { title, question, entries, id, chat, default_launch })
+    })?)
+}
+
+/// What every view of the chats shares: the items' marks, and what a chat can
+/// run on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Overview {
+    pub marks: HashMap<Uuid, Mark>,
+    pub providers: Vec<Provider>,
+}
+
+pub fn overview(fleet: &FleetStore, data_root: &Path, live: &[Live]) -> Result<Overview> {
+    let settings = tod_store::TodPaths::at(data_root).settings_path();
+    let order = tod_store::TodSettings::load_for_fleet(&settings, data_root)?.agent_provider_order;
+    Ok(fleet.read(|conn| {
+        Ok(Overview { marks: item_marks(conn, live)?, providers: providers(conn, order.as_deref())? })
+    })?)
 }
 
 /// What a chat about `focus` runs on when the user picks nothing.

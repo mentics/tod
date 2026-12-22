@@ -499,7 +499,7 @@ worktree, which has `target/sandbox`) was stopped; another session's `tod` (pid 
     The data root is the `--data-root` flag, else the one the app passed in the environment, so a shell
     that has that environment (or names the root) reports into the same channel. The app's problem-log
     tail (`tod_core::logging::buffer::start_problem_tail`, every 3 s) feeds each line into the log ring,
-    and `refresh_agent_status` (crates/tod-ui/src/app/window.rs) raises a toast for every fresh error in
+    and `refresh_agent_status` (crates/deprecated/tod-ui/src/app/window.rs) raises a toast for every fresh error in
     it, naming the source `[tod-cli]` (repeats fold). The failure text also carries "while running:
     tod-cli ..." so the user can tell which command it was. Failures reaching the toast is the point of
     the channel (agents' failed commands must not be dropped, see doc/problems.md); the channel cannot

@@ -58,7 +58,8 @@ An inspector or a conversation shows one item. The panel that shows the item cho
 - A link belongs to the slot, so it stays when the followed collection is swapped for another.
 - If the followed slot is removed, or no longer holds a panel that can be followed, the panel goes back to **Any panel** and a toast says so.
 - Links are saved with the view, and a copied view links to its own copies. Each change is one undo step, and undoing a removed slot restores the links to it.
-- A conversation with an unsent message stays on its item. It moves at the next selection after the message is sent or cleared.
+- Following never stops an agent: the conversation left behind goes on ([REQ-CHAT-01](../redesign/conversation.md)).
+- An unsent message is kept with its conversation and is there on the way back.
 
 **Links inside an inspector** open in that inspector. One that follows a panel goes back to it at that panel's next selection. One pinned to an item leaves the link to another inspector.
 

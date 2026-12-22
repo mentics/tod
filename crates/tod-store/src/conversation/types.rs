@@ -153,7 +153,29 @@ str_enum!(
     }
 );
 
+/// The process whose agents run a conversation's turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnHost {
+    /// The window: the conversations the user holds in the deprecated app's
+    /// drawer, and its incoming-changes check. (A chat with a `chat_state` row
+    /// is the daemon's: `crate::chats`.)
+    App,
+    /// `tod-agentd`: everything the autopilot drives.
+    Daemon,
+}
+
 impl ProtocolKind {
+    /// Which process runs this kind's turns.
+    pub fn host(self) -> TurnHost {
+        match self {
+            ProtocolKind::Outline | ProtocolKind::Chat | ProtocolKind::VisualDesign | ProtocolKind::Incoming => {
+                TurnHost::App
+            }
+            _ => TurnHost::Daemon,
+        }
+    }
+
     /// Whether this kind works through a node's plan steps — its side pane is
     /// the plan, and its agent records what it did on the steps themselves.
     pub fn works_the_plan(self) -> bool {

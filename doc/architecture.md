@@ -88,7 +88,7 @@ window onto the data; it is not the only thing that works on it.
 
 | Executable | Crate | Role |
 |---|---|---|
-| `tod` | `crates/tod` (launcher), `crates/tod-ui` (everything else) | The desktop app. Opens the database read-only and sends every write to the daemon. Installs `process/`, `media/`, `skills/` beside itself at build time. |
+| `tod` | `crates/tod` (launcher), `crates/deprecated/tod-ui` (everything else) | The desktop app. Opens the database read-only and sends every write to the daemon. Installs `process/`, `media/`, `skills/` beside itself at build time. |
 | `tod-agentd` | `crates/tod-agentd`, protocol and client in `crates/tod-agentd-client` | One per data root, started by `tod` or `tod-cli`, never by the OS. Holds the store's writer lock, serves mutations and subscriptions over loopback TCP with a per-process token, runs the local scheduler, and starts a `tod-supervisor` for each node it runs. A stale daemon is drained and restarted by a newer app, never the reverse. `doc/agentd.md`. |
 | `tod-cli` | `crates/tod-cli` | The agent's only interface to the data. Each verb wraps an existing store mutation; the agent never sees SQL. Kept light so it starts fast. Syntax is documented for agents under `crates/tod/media/context/cli/`. |
 | `tod-supervisor` | `crates/tod-supervisor` | Runs one node's autopilot for one wake. Locally it is spawned by the daemon; in the cloud it is woken in the node's sandbox, syncs a local copy of the user's database with the orchestrator, runs, pushes the branch, schedules the next wake, and exits. |
@@ -329,7 +329,8 @@ so a crash never leaves one awake. `doc/files-locations.md`,
 
 The [standalone ZGX frontend](../frontends/tod-zgx/README.md) hosts the
 redesigned command palette in a separate Cargo workspace. Its live adapter
-uses the existing store and runner APIs. The framework-independent
+uses the existing store and runner APIs. Its chats run in `tod-agentd`
+through `tod_core::chat`; the window only shows them. The framework-independent
 `tod-palette` crate owns the palette model and fuzzy matching. The independent build keeps ZGX dependency patches
 local to its frontend.
 

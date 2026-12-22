@@ -118,6 +118,12 @@ fn wait(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Whether the host still works on `id`. (A chat read from the store drops a
+/// running state as soon as its reply is stored.)
+fn replying(host: &ChatHost, id: Uuid) -> bool {
+    host.snapshot().iter().any(|chat| chat.conversation == id && chat.running)
+}
+
 fn view(fx: &Fixture, host: &ChatHost, id: Uuid) -> Chat {
     let live = host.snapshot();
     fx.fleet.read(|conn| load(conn, id, &live)).unwrap().unwrap()
@@ -143,7 +149,7 @@ fn ten_conversations_on_one_item_reply_at_the_same_time() {
 
     // The last one finishes first; the others go on.
     agent.set(runs[9], AgentRunState::Success(Some("answer nine".into())));
-    wait("the last to finish", || !view(&fx, &host, ids[9]).live.unwrap().running);
+    wait("the last to finish", || !replying(&host, ids[9]));
     assert_eq!(view(&fx, &host, ids[9]).turns.last().unwrap().body, "answer nine");
     assert_eq!(host.snapshot().iter().filter(|chat| chat.running).count(), 9);
 
@@ -183,7 +189,7 @@ fn a_permission_outranks_the_other_marks_and_is_answered() {
     agent.set(run, AgentRunState::NeedsPermission(PermissionRequest {
         run,
         title: "cargo test".into(),
-        options: vec![PermissionOption { id: "yes".into(), label: "Allow".into() }],
+        options: vec![PermissionOption { id: "yes".into(), label: "Allow".into(), kind: "allow_once".into() }],
     }));
     wait("the permission", || list(&fx, &host).contains(&(asking, Some(Mark::Permission))));
     let marks = fx.fleet.read(|conn| item_marks(conn, &host.snapshot())).unwrap();
@@ -191,7 +197,7 @@ fn a_permission_outranks_the_other_marks_and_is_answered() {
 
     assert!(host.respond(asking, RunId::new(), "yes").is_err(), "an answer to another run is refused");
     host.respond(asking, run, "yes").unwrap();
-    wait("the reply", || !view(&fx, &host, asking).live.unwrap().running);
+    wait("the reply", || !replying(&host, asking));
     assert_eq!(agent.0.lock().unwrap().answered, vec![(run, "yes".to_string())]);
     agent.set(other, AgentRunState::Success(None));
     assert!(host.wait_idle(Duration::from_secs(20)));
@@ -226,10 +232,10 @@ fn stopping_one_reply_leaves_the_others_and_says_so() {
     let run = agent.run_of("keep me");
     assert!(host.send(message(&fx, stopped, "again")).is_err(), "one reply at a time in one conversation");
     host.cancel(stopped).unwrap();
-    wait("the stop", || !view(&fx, &host, stopped).live.unwrap().running);
+    wait("the stop", || !replying(&host, stopped));
     let last = view(&fx, &host, stopped).turns.last().cloned().unwrap();
     assert_eq!((last.role, last.body.as_str()), (TurnRole::Error, "Stopped"));
-    assert!(view(&fx, &host, kept).live.unwrap().running);
+    assert!(replying(&host, kept));
     agent.set(run, AgentRunState::Success(None));
     assert!(host.wait_idle(Duration::from_secs(20)));
 }

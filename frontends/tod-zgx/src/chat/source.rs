@@ -1,0 +1,137 @@
+//! Where a conversation panel's data comes from and its messages go. The
+//! panel knows only this: point it at another source, and it shows that one.
+
+use tod_agent::RunId;
+use tod_core::chat::{Overview, Page};
+use tod_store::chats::{Live, Send};
+use uuid::Uuid;
+
+use super::About;
+use crate::collection::draft::Pending;
+
+/// Every read and write leaves the UI thread at once.
+pub(crate) trait Source {
+    /// `conversation` about `about`, or its latest.
+    fn page(&self, about: About, conversation: Option<Uuid>, live: Vec<Live>) -> Pending<Page>;
+    /// Every item's mark, and what a chat can run on.
+    fn overview(&self, live: Vec<Live>) -> Pending<Overview>;
+    /// Send a message. Answers once it is on its way, not when it is replied to.
+    fn send(&self, send: Send) -> Pending<()>;
+    fn stop(&self, conversation: Uuid) -> Pending<()>;
+    fn respond(&self, conversation: Uuid, run: RunId, option: String) -> Pending<()>;
+    fn seen(&self, conversation: Uuid, seq: i64) -> Pending<()>;
+    /// Why nothing can be sent here, when nothing can.
+    fn closed(&self) -> Option<String>;
+}
+
+/// Conversations held in memory: the smoke test's, which has no data root.
+#[derive(Default)]
+pub(crate) struct Memory(pub std::cell::RefCell<std::collections::HashMap<Uuid, Page>>);
+
+fn done<T: 'static>(result: Result<T, String>) -> Pending<T> {
+    Box::pin(std::future::ready(result))
+}
+
+const NO_ROOT: &str = "This window has no data root, so no agent can run.";
+
+impl Source for Memory {
+    fn page(&self, about: About, _: Option<Uuid>, _: Vec<Live>) -> Pending<Page> {
+        done(
+            self.0
+                .borrow()
+                .get(&about.node)
+                .cloned()
+                .ok_or_else(|| "This item is no longer available.".into()),
+        )
+    }
+    fn overview(&self, _: Vec<Live>) -> Pending<Overview> {
+        done(Ok(Overview {
+            marks: Default::default(),
+            providers: Vec::new(),
+        }))
+    }
+    fn send(&self, _: Send) -> Pending<()> {
+        done(Err(NO_ROOT.into()))
+    }
+    fn stop(&self, _: Uuid) -> Pending<()> {
+        done(Err(NO_ROOT.into()))
+    }
+    fn respond(&self, _: Uuid, _: RunId, _: String) -> Pending<()> {
+        done(Err(NO_ROOT.into()))
+    }
+    fn seen(&self, _: Uuid, _: i64) -> Pending<()> {
+        done(Ok(()))
+    }
+    fn closed(&self) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(feature = "live")]
+mod data_root {
+    use super::*;
+    use crate::{
+        collection::draft::joined,
+        live::{Backend, read_only, refuse_write},
+    };
+    use tod_agentd_client::remote::DaemonWriter;
+    use tod_store::{
+        chats::Op,
+        interview::{ACTOR_USER, InterviewCommand},
+    };
+
+    /// The data root's conversations, which `tod-agentd` runs.
+    impl Source for Backend {
+        fn page(&self, about: About, conversation: Option<Uuid>, live: Vec<Live>) -> Pending<Page> {
+            joined(self.with_store(move |fleet, root| {
+                tod_core::chat::page(fleet, root, about.node, about.request, conversation, &live)
+                    .map_err(|error| format!("Could not read the conversation. {error:#}"))
+            }))
+        }
+        fn overview(&self, live: Vec<Live>) -> Pending<Overview> {
+            joined(self.with_store(move |fleet, root| {
+                tod_core::chat::overview(fleet, root, &live)
+                    .map_err(|error| format!("Could not read the conversations. {error:#}"))
+            }))
+        }
+        fn send(&self, send: Send) -> Pending<()> {
+            joined(self.with_store(move |_, root| {
+                refuse_write("A message to an agent")?;
+                DaemonWriter::new(root, None)
+                    .chat_send(send.clone())
+                    .map_err(|error| format!("Could not send the message. {error:#}"))
+            }))
+        }
+        fn stop(&self, conversation: Uuid) -> Pending<()> {
+            joined(self.with_store(move |_, root| {
+                refuse_write("Stopping the reply")?;
+                DaemonWriter::new(root, None)
+                    .chat_cancel(conversation)
+                    .map_err(|error| format!("Could not stop the reply. {error:#}"))
+            }))
+        }
+        fn respond(&self, conversation: Uuid, run: RunId, option: String) -> Pending<()> {
+            joined(self.with_store(move |_, root| {
+                refuse_write("The answer")?;
+                DaemonWriter::new(root, None)
+                    .chat_respond(conversation, run, option.clone())
+                    .map_err(|error| format!("Could not answer the agent. {error:#}"))
+            }))
+        }
+        fn seen(&self, conversation: Uuid, seq: i64) -> Pending<()> {
+            joined(self.with_store(move |fleet, _| {
+                refuse_write("Marking the conversation seen")?;
+                fleet
+                    .interview(
+                        ACTOR_USER,
+                        InterviewCommand::Chats(Op::Seen { conversation, seq }),
+                    )
+                    .map(|_| ())
+                    .map_err(|error| format!("Could not mark the conversation seen. {error:#}"))
+            }))
+        }
+        fn closed(&self) -> Option<String> {
+            read_only().then(|| "This window is read-only (--read-only): the conversation can be read, not continued.".into())
+        }
+    }
+}

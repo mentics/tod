@@ -1732,8 +1732,9 @@ fn a_report_is_recorded_against_the_turn_in_progress() {
     );
 }
 
-/// A turn left waiting when the app stopped is closed with an error turn at
-/// the next startup; an answered one is left alone.
+/// A turn left waiting when its host stopped is closed with an error turn at
+/// that host's next startup; an answered one, and the other host's, are left
+/// alone.
 #[test]
 fn startup_closes_turns_left_waiting_on_the_agent() {
     let fx = setup();
@@ -1745,10 +1746,18 @@ fn startup_closes_turns_left_waiting_on_the_agent() {
     repo.append_turn(answered, TurnRole::User, "Hi").unwrap();
     repo.append_turn(answered, TurnRole::Agent, "").unwrap();
 
-    assert_eq!(repo.close_interrupted_turns("Interrupted").unwrap(), vec![fx.conv]);
+    let daemons = repo
+        .create(Focus::Node(fx.n2), ProtocolKind::Review, None, None, None)
+        .unwrap()
+        .id;
+    repo.append_turn(daemons, TurnRole::Continuation, "Go on").unwrap();
+
+    assert_eq!(repo.close_interrupted_turns(TurnHost::App, "Interrupted").unwrap(), vec![fx.conv]);
+    assert_eq!(repo.turns(daemons).unwrap().pop().unwrap().role, TurnRole::Continuation);
+    assert_eq!(repo.close_interrupted_turns(TurnHost::Daemon, "Interrupted").unwrap(), vec![daemons]);
     let last = repo.turns(fx.conv).unwrap().pop().unwrap();
     assert_eq!((last.role, last.body.as_str()), (TurnRole::Error, "Interrupted"));
-    assert!(repo.close_interrupted_turns("Interrupted").unwrap().is_empty());
+    assert!(repo.close_interrupted_turns(TurnHost::App, "Interrupted").unwrap().is_empty());
 }
 
 #[test]

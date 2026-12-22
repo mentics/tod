@@ -295,6 +295,7 @@ impl AgentProvider for MockAgentProvider {
                     .map(|id| PermissionOption {
                         id: id.to_string(),
                         label: format!("{}{}", id[..1].to_uppercase(), &id[1..]),
+                        kind: format!("{id}_once"),
                     })
                     .to_vec(),
             };

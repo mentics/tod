@@ -1348,7 +1348,8 @@ impl AcpClient {
                     .and_then(Value::as_str)
                     .unwrap_or(&id)
                     .to_string();
-                Some(PermissionOption { id, label })
+                let kind = option.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
+                Some(PermissionOption { id, label, kind })
             })
             .collect();
         let request = PermissionRequest {

@@ -5071,6 +5071,7 @@ dependencies = [
  "fs2",
  "serde",
  "serde_json",
+ "tod-agent",
  "tod-store",
  "tokio",
  "tracing",

@@ -27,7 +27,7 @@ A row shows each fact once. Type and status are icons in the row's icon area, wi
 | Limited | hourglass | orange |
 | Stalled (an agent could go on, and none is) | exclamation in a broken circle | amber |
 
-A task's type icon is a dashed rounded square, never a checkbox. An item with a conversation shows a bubble: outlined when seen, with a spinner while the agent takes a turn, and filled when the agent has finished a turn the user has not seen.
+A task's type icon is a dashed rounded square, never a checkbox. An item with a conversation shows a bubble: outlined when seen, with a spinner while the agent takes a turn, filled when the agent has finished a turn the user has not seen, and filled in the approval colour when the agent waits for the user's permission. The most urgent of an item's conversations shows. The conversation panel's session list marks each conversation the same way, leaving seen ones bare.
 
 **Acceptance** — A row with type and status shown has no Status or Type column, and no two of its states share an icon.
 

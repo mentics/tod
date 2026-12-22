@@ -147,6 +147,8 @@ export type Props = {
 	-- The model (a ModelPicker: its agents' tabs, its models, its reasoning,
 	-- Fast mode and its other options' picks).
 	model: State<string?>,
+	-- Whether the host picks the model elsewhere: no chip for it here.
+	no_model: boolean?,
 	effort: State<string?>,
 	fast: State<boolean>?,
 	options: State<{ [string]: string }>?,
@@ -1539,7 +1541,7 @@ return ui.component(function(props: Props): Node
 		folded:set { level = now, access_at = at, where_icon = where_icon, model_at = chip_at }
 	end)
 
-	local model = ui.presence(side, function(at: string): Node
+	local model = if props.no_model then ui.div {} else ui.presence(side, function(at: string): Node
 		return ModelPicker {
 			model = props.model,
 			effort = props.effort,

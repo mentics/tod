@@ -506,6 +506,16 @@ Researched against the code; file references are to this tree.
   webhook wakes it only if it has a matching pending wait or its branch
   matches (from the orchestrator docs, not traced in `lib.rs`).
 
+### Chats
+
+The daemon also runs the user's freeform chats (`tod_agentd::chats` over
+`tod_core::chat::ChatHost`), any number at once. A client sends `chat_send`,
+`chat_cancel` and `chat_respond`, and follows `Event::Chat { live }`, one per
+conversation with its latest state replayed to a new listener; finished turns
+are in the store. Quitting a client changes nothing. An agent process starts
+with a conversation's message, never before. The deprecated app's chat drawer
+still hosts its own agents and loses their turns when it quits.
+
 ### An app conversation and a supervisor on one node
 
 - **Local today:** the view cannot send to a conversation the runner hosts
@@ -538,7 +548,7 @@ Settled with the user:
    `tod-cli` writes land in the undo log today because they use the same
    writer; that stops.)
 3. **UI writes become async, for the workbench only.** The workbench is the
-   unified view (`crates/tod-ui/src/unified/`: the node tree, its panels, and
+   unified view (`crates/deprecated/tod-ui/src/unified/`: the node tree, its panels, and
    the chat drawer) and whatever it shows. Other views are not migrated and
    keep their synchronous calls. This is **required before the daemon ships**,
    not a follow-on: a synchronous call to a busy daemon would freeze the

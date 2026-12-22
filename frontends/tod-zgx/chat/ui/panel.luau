@@ -10,15 +10,6 @@ local active = ui.shared("tod.chat.active", "")
 local writable = ui.shared("tod.chat.writable", false)
 local cwd = ui.shared("app.cwd", "")
 local title = ui.shared("tod.chat.title", "")
--- Whether the shown chat's composer holds a message not yet sent (words or
--- something carried): Rust reads it so a conversation that follows a
--- selection stays on its item until the message is sent or cleared.
-local unsent = ui.shared("tod.chat.unsent", false)
-local Shared = require("@app/screens/chat/shared")
-ui.effect(function()
-	unsent:set(Shared.text:len() > 0 or #Shared.cargo:get() > 0)
-end)
-
 ui.effect(function()
 	local id = active:get()
 	local path = cwd:get() or ""

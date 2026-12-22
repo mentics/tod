@@ -92,7 +92,8 @@ The dependency direction is deliberate: **policy depends on transport, never the
 reverse.**
 
 - `crates/tod` — thin launcher binary. Owns `build.rs` (which installs the `process/`, `media/` and `skills/` bundles next to the executable) and little else.
-- `crates/tod-ui` — all GPUI code: views, app shell, input/focus primitives, the unified workbench and its chat drawer, interview views, and the dev-only agent control socket.
+- `crates/deprecated/` — the GPUI app and its patched gpui, kept only until the ZGX app (`frontends/tod-zgx`) replaces it ([plan](doc/redesign/switch-over.md)). Add nothing to it; new UI goes in the ZGX app.
+- `crates/deprecated/tod-ui` — all GPUI code: views, app shell, input/focus primitives, the unified workbench and its chat drawer, interview views, and the dev-only agent control socket.
 - `crates/tod-cli` — the `tod-cli` binary that agents shell out to. Depends on `tod-core` + `tod-store` only (no GPUI, no agent transport) so it starts fast.
 - `crates/tod-core` — policy and orchestration shared by the UI and the CLI: conversation and interview flow, process/phase rules, bundled process- and media-doc resolution, path/settings resolution, the task model, and agent context assembly. Decides *when* and *what* to persist.
 - `crates/tod-agent` — agent transport: the provider interface and its implementations across platforms (Cursor, Claude, mock) and environments. **A leaf crate with no `tod-*` dependencies by design** — it knows how to hold conversations and sessions, and nothing about paths, settings, process docs, or persistence. It is told what to say and reports back.
@@ -123,8 +124,8 @@ Bundled agent docs resolve separately via `TodInstallPaths` (`TOD_PROCESS_ROOT` 
 ### Agent chat context
 
 **Ctrl+J** toggles the chat drawer of the unified workbench
-(`crates/tod-ui/src/unified/chat_drawer.rs`), about the focused column's node
-or the tree selection. `crates/tod-ui/src/ui/agent_chat.rs` owns the app-wide
+(`crates/deprecated/tod-ui/src/unified/chat_drawer.rs`), about the focused column's node
+or the tree selection. `crates/deprecated/tod-ui/src/ui/agent_chat.rs` owns the app-wide
 `OpenAgentChat` action (bound with no key context); the shell root handles it
 (`on_open_agent_chat`: select the unified view, `toggle_chat`). The badge sits
 in the title bar (`render_shortcut_pill_in_context(.., &OpenAgentChat, None, ..)`).
@@ -581,6 +582,15 @@ except the lifecycle process, with two deliberate exceptions for the user:
 the task panel's state chip and the operator's `tod-cli lifecycle set`
 (refused in agent sessions, and into `pr_review` or beyond), and one for
 agents: the judging sessions' send-back (**Agent send-back** above).
+
+**Chats** (`tod_core::chat`, `tod_store::chats`, `tod_agentd::chats`). The ZGX
+app's freeform chats run in the daemon through this same driver, any number at
+once and several about one item, and go on after the app closes. The app only
+shows them: a panel reads `chat::page` and follows `Event::Chat`, and sends
+through the daemon. No agent process starts before a message is sent, and only
+the one picked (Claude, Codex, Cursor, Antigravity). Never put a transport,
+provider rule or transcript in a UI crate. The deprecated app's drawer still
+hosts its own.
 
 **Protocols.** A conversation's `protocol` (schema v39) decides what kind of
 conversation it is: the context recipe, the working directory, the turn
@@ -1044,7 +1054,7 @@ and not recorded in a conversation's change set.
 
 The interview flow turns a conversation with two agents (question maker, answer processor) into obligations. All interview data — questions (queue and history), agent memory, a trigger-fed change log, and agent sessions — lives in the database (`tod_store::interview`, schema v15); every write is an `InterviewCommand` run on the fleet writer and attributed to an actor (the user, or an agent session via `TOD_INTERVIEW_ACTOR`). `driver.rs` decides when each agent takes a turn and which session it goes to (reuse, resume, or rotate to a fresh snapshot); `context.rs` builds the snapshot a session gets once and the per-turn delta of changes it did not make itself; `client.rs` is how `tod-cli` and the mock agents reach the data (mutation socket when the app is running, direct store otherwise); `mock.rs` plays both agents for `--agent mock`; `routing.rs` decides completion (`interview_work_remains` gates whether the task list can proceed). `db.rs` is the interview-session store. Spec: `doc/new-reqs/interview-protocol.md`.
 
-### `crates/tod-ui::views` and `ui`
+### `crates/deprecated/tod-ui::views` and `ui`
 
 GPUI views live under `views/` (task list, obligations, agent panels, transcripts, command history) and share input/focus primitives from `ui/`. See the keyboard-focus convention below — it applies to any new editable view.
 
@@ -1064,11 +1074,11 @@ Every list-shaped view (obligations, plan steps, findings, the change set, comma
 
 ### GPUI keyboard focus: navigation mode vs. edit mode
 
-Multi-line and single-line text fields must not trap keyboard navigation. The established pattern (see `crates/tod-ui/src/interview/views/workspace.rs` for the reference implementation):
+Multi-line and single-line text fields must not trap keyboard navigation. The established pattern (see `crates/deprecated/tod-ui/src/interview/views/workspace.rs` for the reference implementation):
 
 - **Navigation mode (default)**: parent view owns focus; arrow keys move a highlight among stops (buttons, fields, rows); text inputs are stops but stay **disabled** until edit mode; Enter or a click enters edit mode; Tab does *not* move between stops.
 - **Edit mode**: a `*_editing` flag re-enables the `Input` and focuses it next frame; Escape exits edit mode and restores the nav highlight; for single-line fields Enter also exits/commits (bind via `key_context::including_input`); multi-line fields keep Enter for newlines and use Ctrl+Enter to submit.
-- Disabled inputs must be removed from the GPUI tab order via `set_input_tab_stop` (see `crates/tod-ui/src/ui/key_context.rs`), or Tab will focus them with a cursor while typing is silently blocked.
+- Disabled inputs must be removed from the GPUI tab order via `set_input_tab_stop` (see `crates/deprecated/tod-ui/src/ui/key_context.rs`), or Tab will focus them with a cursor while typing is silently blocked.
 - Use `key_context::excluding_input` / `NOT_INPUT` for surface-level shortcuts and `key_context::including_input` for handlers (Escape, Enter-to-commit) that must still fire while an `Input` has focus.
 
 ### Showing an item's title
@@ -1077,13 +1087,13 @@ Show a node, list or task by `tod_store::outline::DisplayTitle` (`x.display_titl
 
 ### Dynamic text must be selectable
 
-Any text whose content is data rather than fixed UI chrome (error messages, status strings, agent replies, transcripts, query results, criteria/detail rows, etc.) must be rendered with `crate::ui::selectable_text::selectable_text` (or `selectable_markdown` for markdown) instead of a plain `div().child(string)`, so the user can drag-select and copy it everywhere in the app. Static chrome — button labels, section headings, fixed captions — may stay plain `div` text. See `crates/tod-ui/src/ui/selectable_text.rs` and its existing call sites (e.g. `agent_transcripts.rs`, `lifecycle_panel.rs`) for the pattern.
+Any text whose content is data rather than fixed UI chrome (error messages, status strings, agent replies, transcripts, query results, criteria/detail rows, etc.) must be rendered with `crate::ui::selectable_text::selectable_text` (or `selectable_markdown` for markdown) instead of a plain `div().child(string)`, so the user can drag-select and copy it everywhere in the app. Static chrome — button labels, section headings, fixed captions — may stay plain `div` text. See `crates/deprecated/tod-ui/src/ui/selectable_text.rs` and its existing call sites (e.g. `agent_transcripts.rs`, `lifecycle_panel.rs`) for the pattern.
 
 ### Cross-panel keyboard navigation
 
-Any multi-column view moves the focused panel with Left/Right. Where those keys already act on a panel's own content (the task tree collapses/expands and selects the parent with them), the panel binds **Ctrl+Left / Ctrl+Right** instead. `crates/tod-ui/src/ui/pane_nav.rs` owns the shared `PaneFocusLeft` / `PaneFocusRight` actions: `bind_pane_nav(cx, surface)` registers plain *and* Ctrl arrows, `bind_modified_pane_nav(cx, surface)` registers Ctrl only. Ctrl+arrows are registered on every multi-column surface, so the same chord crosses panels everywhere.
+Any multi-column view moves the focused panel with Left/Right. Where those keys already act on a panel's own content (the task tree collapses/expands and selects the parent with them), the panel binds **Ctrl+Left / Ctrl+Right** instead. `crates/deprecated/tod-ui/src/ui/pane_nav.rs` owns the shared `PaneFocusLeft` / `PaneFocusRight` actions: `bind_pane_nav(cx, surface)` registers plain *and* Ctrl arrows, `bind_modified_pane_nav(cx, surface)` registers Ctrl only. Ctrl+arrows are registered on every multi-column surface, so the same chord crosses panels everywhere.
 
-Drawer panels in the Tasks view do not move focus themselves — they emit a `FocusTaskList` event and the shell (`crates/tod-ui/src/app/window.rs`) routes it, mirroring how `Close` is handled.
+Drawer panels in the Tasks view do not move focus themselves — they emit a `FocusTaskList` event and the shell (`crates/deprecated/tod-ui/src/app/window.rs`) routes it, mirroring how `Close` is handled.
 
 ### Stopping a `tod` you launched
 
@@ -1114,11 +1124,11 @@ launch its own data root and port so this is unambiguous.
 
 ### Journeys
 
-`crates/tod-journey` defines the append-only record format (`Record`/`Actor`/`Event`) that captures what a user, the app, and agents did, for later analysis and for filing problem reports. Recording happens through `tod_core::journey::record`, which is a no-op when the app is not installed with a journey sink configured — call sites never need to branch on whether journeys are on. Every new user-facing lifecycle action (a button or menu entry in the task panel, such as the runner menu) must record a `UserAction` with a `Presented` snapshot of the buttons that were on screen and which was primary, following the pattern in `crates/tod-ui/src/unified/panels/task.rs` (`record_action`, `presented`) — this is what lets later analysis tell whether the highlighted action was the one actually clicked. Any new node-scoped table needs a `journey_changes` trigger (`crates/tod-store/src/journey_changes.rs`'s pattern) so its writes surface as `DataChanged` rows in the journey; a table intentionally left out needs a documented reason at its definition site. `crates/tod-journeys` is the standalone receiver binary (`init`/`pull`/`show`/`stats`) that decrypts and analyzes bundles sent from `tod`; see `doc/journeys/spec.md` for the full format and protocol.
+`crates/tod-journey` defines the append-only record format (`Record`/`Actor`/`Event`) that captures what a user, the app, and agents did, for later analysis and for filing problem reports. Recording happens through `tod_core::journey::record`, which is a no-op when the app is not installed with a journey sink configured — call sites never need to branch on whether journeys are on. Every new user-facing lifecycle action (a button or menu entry in the task panel, such as the runner menu) must record a `UserAction` with a `Presented` snapshot of the buttons that were on screen and which was primary, following the pattern in `crates/deprecated/tod-ui/src/unified/panels/task.rs` (`record_action`, `presented`) — this is what lets later analysis tell whether the highlighted action was the one actually clicked. Any new node-scoped table needs a `journey_changes` trigger (`crates/tod-store/src/journey_changes.rs`'s pattern) so its writes surface as `DataChanged` rows in the journey; a table intentionally left out needs a documented reason at its definition site. `crates/tod-journeys` is the standalone receiver binary (`init`/`pull`/`show`/`stats`) that decrypts and analyzes bundles sent from `tod`; see `doc/journeys/spec.md` for the full format and protocol.
 
 ### Unified view
 
-`crates/tod-ui/src/unified/` is the multi-column workbench for supervising
+`crates/deprecated/tod-ui/src/unified/` is the multi-column workbench for supervising
 many nodes at once: `mod.rs` (`UnifiedView`, `ColumnModel`, column
 placement), `panels/` (`DetailsPanel`, `TaskPanel`, `ObligationsPanel`,
 `PlanPanel`, `FindingsPanel`, `SettingsPanel`, `TranscriptPanel`, which the

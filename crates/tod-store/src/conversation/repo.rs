@@ -407,23 +407,32 @@ impl<'a> ConversationRepo<'a> {
         })
     }
 
-    /// Close every turn that was left waiting on an agent when the app last
-    /// stopped: a conversation whose last entry is a user message or a
-    /// continuation gets an error turn saying so. Run once at startup, before
-    /// any turn can be in flight. Returns the conversations it closed.
-    pub fn close_interrupted_turns(&self, body: &str) -> Result<Vec<Uuid>> {
+    /// Close every turn that was left waiting on an agent when `host` last
+    /// stopped: a conversation it runs whose last entry is a user message or
+    /// a continuation gets an error turn saying so. The host runs this once
+    /// as it starts, before any turn of its own can be in flight; the other
+    /// host's turns may be, so they are left alone. Returns the
+    /// conversations it closed.
+    pub fn close_interrupted_turns(&self, host: TurnHost, body: &str) -> Result<Vec<Uuid>> {
         let mut stmt = self.conn.prepare(
-            "SELECT t.conversation_id FROM conversation_turns t
+            "SELECT t.conversation_id, c.protocol FROM conversation_turns t
+             JOIN conversations c ON c.id = t.conversation_id
              WHERE t.role IN ('user', 'continuation')
                AND t.seq = (SELECT MAX(seq) FROM conversation_turns
-                            WHERE conversation_id = t.conversation_id)",
+                            WHERE conversation_id = t.conversation_id)
+               -- A chat tod-agentd hosts, which closes its own
+               -- (`chats::Op::CloseInterrupted`).
+               AND NOT EXISTS (SELECT 1 FROM chat_state s WHERE s.conversation_id = t.conversation_id)",
         )?;
-        let ids = stmt
-            .query_map([], |row| row.get::<_, Vec<u8>>(0))?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(|blob| blob_to_uuid(&blob))
-            .collect::<Result<Vec<_>>>()?;
+        let waiting = stmt
+            .query_map([], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut ids = Vec::new();
+        for (id, protocol) in waiting {
+            if ProtocolKind::parse(&protocol)?.host() == host {
+                ids.push(blob_to_uuid(&id)?);
+            }
+        }
         for id in &ids {
             self.append_turn(*id, TurnRole::Error, body)?;
         }

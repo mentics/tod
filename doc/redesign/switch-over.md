@@ -6,36 +6,25 @@ Make the ZGX app the one tod app, in the normal place in the code, and delete th
 
 | | Today | After |
 |---|---|---|
-| App code | `crates/tod-ui` (GPUI) and `frontends/tod-zgx`, a workspace of its own | `crates/tod-ui` only, holding the ZGX code as a library with `run()` |
+| App code | `crates/deprecated/tod-ui` (GPUI) and `frontends/tod-zgx`, a workspace of its own | `crates/tod-ui` only, holding the ZGX code as a library with `run()` |
 | Binary | `tod` and `tod-zgx` | `tod`, from the thin launcher `crates/tod`, which also builds `tod-agentd` beside it |
 | Lockfile, `target/` | Two of each | One of each |
-| Patched dependencies | `vendor/gpui-pre` | The zgx fork's `[patch.crates-io]` lines, in the root `Cargo.toml` |
+| Patched dependencies | `crates/deprecated/gpui-pre` | The zgx fork's `[patch.crates-io]` lines, in the root `Cargo.toml` |
 | Names in the product | "tod ZGX", `com.cofactr.tod.zgx`, `zgx-app.sh` | "tod" everywhere; "ZGX" names only the UI framework |
 
 ## Order
 
 Each step lands on main by itself and leaves a working app.
 
-### 1. Move background work into the daemon
+### 1. Move background work into the daemon (done)
 
-The GPUI window starts these, and neither the ZGX app nor `tod-agentd` does:
+Of what only the GPUI window started, two were background work and now run in `tod-agentd`: capturing transcripts (`run_transcript::spawn_capture`), and closing the turns the daemon's own agents were in when it stopped. Recording agent sessions is not a job but a hook on whatever runs agents, so the daemon and the window each set it on their own (`run_transcript::record_sessions`). The ZGX app's chats are core's, run by the daemon (`tod_agentd::chats`), so they are recorded there too.
 
-- transcript capture (`tod_core::run_transcript::spawn_capture`) and recording each agent session (`set_session_observer`);
-- closing conversation turns cut off when the app stopped (`CloseInterruptedConversationTurns`).
+The journey recorder also starts only in the GPUI window. Journeys are deferred, so it stays there and off everywhere else.
 
-They move to `tod-agentd`, which runs once per data root whichever window is open. The journey recorder also starts only there; journeys are deferred, so it stays off.
+### 2. Put the old app in one place (done)
 
-### 2. Swap the two apps
-
-One commit that only moves files, so git follows the renames for work in progress elsewhere, then one that rewires:
-
-1. `crates/tod-ui` → `legacy/tod-ui`, a workspace of its own with its lockfile, `vendor/gpui-pre`, and a `tod-old` binary.
-2. `frontends/tod-zgx` → `crates/tod-ui`, in the main workspace. `main.rs` (4,200 lines) becomes `lib.rs`, a launch-options module, and the window.
-3. `crates/tod` launches it. `build.sh`, `run.sh`, `install.sh`, and `release.sh` keep working on `-p tod`. `live.rs`'s building of `tod-agentd` from a checkout goes away, since cargo now builds it beside `tod`.
-4. Carry over from the GPUI launcher: `--agent mock`, `--no-focus`, `--log-level`, `--verify-process-bundle`, the first-run data root choice, and leaving the inspection socket out of release builds.
-5. macOS bundle, icon, and `tod://` registration under the final name. `scripts/zgx-app.sh` becomes part of `install.sh`.
-
-The lockfile is an input to the sandbox binaries' hash, so this step (checked in a scratch copy: one workspace type-checks on macOS with 718 locked packages, 960 before) makes them, the orchestrator, and the watchdog read as out of date once. Run `scripts/deploy.sh` after it.
+The GPUI app and its patched gpui are in [`crates/deprecated/`](../../crates/deprecated/README.md), which nothing but the launcher `crates/tod` depends on. It keeps working as `tod` until the pieces below are built, and takes no new code.
 
 ### 3. Build what is missing
 
@@ -63,10 +52,22 @@ After the deletion, as ordinary work: incidents, transcripts, PR controls beyond
 
 **Decided** — Not rebuilt: the database viewer and command history. **Deferred:** journeys, both recording and sending. `tod_core::journey` and `tod-journey` stay in the code, and new actions need no `UserAction` record until then.
 
-### 4. Delete
+### 4. Swap
 
-- `legacy/`, `vendor/gpui-pre`, the `tod-ui` build profile lines, and `prototypes/shell`.
+One commit that only moves files, so git follows the renames for work in progress elsewhere, then one that rewires:
+
+1. Delete `crates/deprecated/`, with its lines in the root `Cargo.toml`. First, because one lockfile for both apps is untested.
+2. `frontends/tod-zgx` → `crates/tod-ui`, in the main workspace. `main.rs` becomes `lib.rs`, a launch-options module, and the window.
+3. `crates/tod` launches it. `build.sh`, `run.sh`, `install.sh`, and `release.sh` keep working on `-p tod`. `live.rs`'s building of `tod-agentd` from a checkout goes away, since cargo now builds it beside `tod`.
+4. Carry over from the GPUI launcher: `--agent mock`, `--no-focus`, `--log-level`, `--verify-process-bundle`, the first-run data root choice, and leaving the inspection socket out of release builds.
+5. macOS bundle, icon, and `tod://` registration under the final name. `scripts/zgx-app.sh` becomes part of `install.sh`.
+
+The lockfile is an input to the sandbox binaries' hash, so this step (checked in a scratch copy: one workspace type-checks on macOS with 718 locked packages, 960 before) makes them, the orchestrator, and the watchdog read as out of date once. Run `scripts/deploy.sh` after it.
+
+### 5. Clean up
+
+- `prototypes/shell`.
 - Code in `tod-core` and `tod-store` that only the GPUI app called.
 - The UI documents it alone used: `doc/ui/unified-view*.md`, `task-panel*.md`, `item-list.md`, `doc/ui-style-guide.yaml`, and [handoff-panels.md](handoff-panels.md).
 - In `AGENTS.md`: the GPUI focus, styling, list, unified view, and agent socket sections, replaced by the ZGX equivalents. Same for the README and [architecture](../architecture.md).
-- The `shepherd-ui`, `shepherd-manager`, and `live-verify` skills drive the GPUI socket (`sock.py`, TCP). Move them to `zgx inspect` before this step.
+- The `shepherd-ui`, `shepherd-manager`, and `live-verify` skills drive the GPUI socket (`sock.py`, TCP). Move them to `zgx inspect` before the swap.

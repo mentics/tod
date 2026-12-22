@@ -71,7 +71,7 @@ for dir in process media skills; do
 done
 
 # On Linux the shell shows an app's icon only through a .desktop file whose
-# name matches the window's app id ("tod", crates/tod-ui/src/app/app_icon.rs),
+# name matches the window's app id ("tod", crates/deprecated/tod-ui/src/app/app_icon.rs),
 # with the icon installed in the hicolor theme. Both go in the user's own data
 # dir, so this needs no root.
 install_desktop_entry() {

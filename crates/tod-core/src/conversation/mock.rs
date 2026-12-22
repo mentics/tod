@@ -17,6 +17,7 @@
 //! ask <question> | <option> | <option> ...
 //! ask <question> |
 //! think <text>
+//! wait <seconds>
 //! draft <html>
 //! permission <title>
 //! ```
@@ -213,6 +214,11 @@ pub fn reply(client: &impl Access, blocks: &[String]) -> Result<MockReply> {
     let lines = message.lines().map(str::trim).filter(|l| !l.is_empty());
     for (ix, line) in lines.enumerate() {
         if line.starts_with("permission ") {
+            continue;
+        }
+        // A reply that takes its time, to watch several at once.
+        if let Some(seconds) = line.strip_prefix("wait ").and_then(|n| n.trim().parse::<u64>().ok()) {
+            std::thread::sleep(std::time::Duration::from_secs(seconds));
             continue;
         }
         if let Some(thought) = line.strip_prefix("think ") {
