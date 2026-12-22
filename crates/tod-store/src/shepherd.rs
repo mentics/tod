@@ -478,6 +478,7 @@ pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
                  attempts = COALESCE(?5, attempts), updated_at = ?6,
                  diagnose = CASE WHEN ?5 = 0 THEN 0 ELSE diagnose END,
                  diagnosis = CASE WHEN ?5 = 0 THEN NULL ELSE diagnosis END,
+                 stall = CASE WHEN ?5 = 0 THEN '' ELSE stall END,
                  diagnoses = CASE WHEN ?5 = 0 THEN 0 ELSE diagnoses END,
                  found = CASE WHEN ?5 = 0 THEN '' ELSE found END,
                  problem = CASE WHEN ?5 = 0 OR ?2 IN ('handed', 'finished') THEN NULL ELSE problem END,
@@ -543,7 +544,7 @@ pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
             }
             conn.execute(
                 "UPDATE shepherd_tasks SET grp = 'up_next', step = 'Given back', attempts = 0, diagnose = 0,
-                 diagnosis = NULL, diagnoses = 0, found = '', problem = NULL, trial_at = NULL, entered_at = ?2,
+                 diagnosis = NULL, stall = '', diagnoses = 0, found = '', problem = NULL, trial_at = NULL, entered_at = ?2,
                  updated_at = ?2 WHERE node_id = ?1",
                 params![uuid_to_blob(*node), at],
             )?;
@@ -594,7 +595,7 @@ pub fn apply(conn: &Connection, op: &Op) -> Result<serde_json::Value> {
             let text = format!("Fixed in tod {}", build_name(build));
             for held in tasks(conn)?.into_iter().filter(|t| t.problem.as_deref() == Some(problem)) {
                 conn.execute(
-                    "UPDATE shepherd_tasks SET problem = NULL, trial_at = NULL, diagnosis = NULL, diagnoses = 0,
+                    "UPDATE shepherd_tasks SET problem = NULL, trial_at = NULL, diagnosis = NULL, stall = '', diagnoses = 0,
                      found = '', updated_at = ?2 WHERE node_id = ?1",
                     params![uuid_to_blob(held.node_id), at],
                 )?;
@@ -679,6 +680,25 @@ mod tests {
         assert_eq!(super::state(&conn).unwrap().run_since, Some(2), "a resume goes on with the run");
         apply(&conn, &Op::Enable { on: true, at: 7 }).unwrap();
         assert_eq!(super::state(&conn).unwrap().run_since, Some(2), "turning on what is on is no new run");
+    }
+
+    /// A kept reason hid the next failure: the task went to the user with the old one.
+    #[test]
+    fn a_task_tried_afresh_forgets_why_it_stalled_before() {
+        let (conn, a, _) = conn();
+        let stalled = |at| {
+            apply(&conn, &Op::Diagnose { node: a, stall: "Not started".into(), phase: "proposed".into(), at }).unwrap();
+            assert_eq!(task(&conn, a).unwrap().unwrap().stall, "Not started");
+        };
+        put(&conn, a, UP_NEXT, 1).unwrap();
+        stalled(2);
+        let afresh = Op::Put { node: a, group: UP_NEXT.into(), why: None, step: "x".into(), attempts: Some(0), at: 3 };
+        apply(&conn, &afresh).unwrap();
+        assert_eq!(task(&conn, a).unwrap().unwrap().stall, "");
+        stalled(4);
+        apply(&conn, &Op::Leave { node: a, at: 5 }).unwrap();
+        apply(&conn, &Op::GiveBack { node: a, at: 6 }).unwrap();
+        assert_eq!(task(&conn, a).unwrap().unwrap().stall, "");
     }
 
     #[test]

@@ -16,6 +16,7 @@ use crate::pinned_cli;
 use crate::runners::Runners;
 use tod_agent::AgentBackend;
 use tod_core::autopilot::local::RunnerState;
+use tod_store::fleet::FleetLaunchError;
 use tod_store::fleet::store::FleetStore;
 use uuid::Uuid;
 
@@ -84,10 +85,7 @@ pub fn run(data_root: &Path) -> Result<bool> {
 
     // The store comes before the port: a client that can connect can write.
     // It takes its own lock before any migration.
-    let store = Arc::new(
-        FleetStore::open(data_root)
-            .map_err(|err| anyhow::anyhow!("open the store at {}: {err}", data_root.display()))?,
-    );
+    let store = Arc::new(open_store(data_root, STORE_LOCK_WAIT)?);
 
     // The user's undo and redo stacks survive this daemon restarting: loaded
     // now, saved after each change (`command_log::persist`).
@@ -245,6 +243,33 @@ fn report_transcript_format(notice: tod_core::run_transcript::FormatNotice) {
         "{}'s transcript format has changed: {problems}. Transcripts were read as far as possible; the reader needs updating.",
         notice.platform.label()
     );
+}
+
+/// How long a starting daemon waits for the store's lock. Under the 60s its
+/// starter waits for it to answer.
+const STORE_LOCK_WAIT: Duration = Duration::from_secs(30);
+
+/// Opens the store, waiting up to `wait` while another process holds its lock.
+/// A `tod-cli` the old daemon ran (or a person's) holds it while it writes and
+/// can outlive that daemon, so right after a restart the lock is often briefly
+/// taken. Still held after `wait`, the error names the holder.
+fn open_store(data_root: &Path, wait: Duration) -> Result<FleetStore> {
+    let deadline = Instant::now() + wait;
+    let mut said = false;
+    loop {
+        match FleetStore::open(data_root) {
+            Err(err @ FleetLaunchError::StorageInUse { .. }) if Instant::now() < deadline => {
+                if !said {
+                    said = true;
+                    eprintln!("tod-agentd: waiting for the store: {err}");
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            result => {
+                return result.map_err(|err| anyhow::anyhow!("open the store at {}: {err}", data_root.display()));
+            }
+        }
+    }
 }
 
 /// Another daemon holds the data root. When it is an older build than this
@@ -676,4 +701,22 @@ fn spawn_golden_check(data_root: &Path) -> Result<()> {
     })
     .context("start the background golden check thread")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_starting_daemon_waits_for_a_store_lock_that_is_let_go() {
+        let root = tod_test_util::scratch_dir("agentd-store-wait");
+        let held = tod_store::fleet::lock::FleetLock::try_acquire(&root).unwrap();
+        let err = super::open_store(&root, std::time::Duration::ZERO).err().expect("held");
+        assert!(err.to_string().contains("another tod instance"), "{err}");
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            drop(held);
+        });
+        super::open_store(&root, std::time::Duration::from_secs(20)).unwrap();
+        holder.join().unwrap();
+    }
+
 }
