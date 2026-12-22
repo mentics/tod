@@ -17,13 +17,13 @@ use std::cell::RefCell;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zgx::{
-    compose::prelude::*,
+    compose::{NodeHandle, prelude::*},
     reactive::{Runtime, Signal},
 };
 use zgx_desktop::{Application, FontData, WindowContext};
 use zgx_script::ScriptHost;
 
-use crate::control;
+use crate::{control, text_box::Number};
 pub(crate) use acp::Harness;
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -174,6 +174,8 @@ pub(crate) struct Slot {
     scroll: Signal<f32>,
     runtime: Runtime,
     tasks: zgx_desktop::TaskSpawner,
+    /// The mounted chat, for reaching its window.
+    root: Rc<RefCell<Option<NodeHandle>>>,
     /// How many times a message has been asked for (`tod.chat.focus`).
     focus_count: std::cell::Cell<u64>,
     /// Records a lesson from this conversation (Improve this).
@@ -243,8 +245,25 @@ impl Slot {
             path.clone(),
             updated.clone(),
         );
+        // A text box of the chat's asks for its scrollbar as it mounts
+        // (chat/ds/text_scrollbar.luau).
+        let root: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
+        let (shares, within, tasks) = (Rc::downgrade(&host), root.clone(), cx.tasks.clone());
+        host.action("text_box.follow", move |id| {
+            let zgx_script::Value::Str(id) = id else { return };
+            let (shares, within) = (shares.clone(), within.clone());
+            // Once what is mounting is all there.
+            tasks.spawn(async move {
+                let (Some(host), Some(root)) = (shares.upgrade(), within.borrow().clone()) else { return };
+                let number = |name: &str| Number::Shared(Rc::new(host.shared(&format!("{id}.{name}"), 0.)));
+                if let Err(error) = crate::text_box::follow_id(&id, &root, number("offset"), number("limit")) {
+                    eprintln!("The text box {id} has no scrollbar: {error}");
+                }
+            });
+        });
         host.reload()?;
         Ok(Self {
+            root,
             host,
             bridge,
             path,
@@ -488,6 +507,7 @@ impl Slot {
 
     pub fn view(&self) -> View {
         let slot = self.clone();
+        let root = self.root.clone();
         let visible = self.visible.clone();
         let placement = self.placement.clone();
         let body = self.clone();
@@ -495,6 +515,9 @@ impl Slot {
         let empty = self.visible.clone();
         let chat = column()
             .id("chat-slot")
+            .on_mount(move |node| {
+                root.replace(Some(node));
+            })
             .w_full()
             .min_w(0.)
             .h_full()

@@ -7,6 +7,7 @@ mod collection;
 mod markdown;
 mod appearance;
 mod shell;
+mod text_box;
 mod theme;
 mod lifecycle;
 mod link;
@@ -2351,6 +2352,7 @@ fn mount(
             .child(palette_backdrop(&app))
             .child(palette_view(&app)),
     );
+    text_box::register_window(&cx.ui, &view);
     (app, view)
 }
 
