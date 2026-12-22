@@ -174,6 +174,12 @@ impl DaemonWriter {
         Ok(())
     }
 
+    /// Start refreshing a generated list; see [`Command::GeneratorRefresh`].
+    pub fn generator_refresh(&self, node: Uuid) -> Result<()> {
+        self.call(Command::GeneratorRefresh { node })?;
+        Ok(())
+    }
+
     pub fn runner_stop(&self, node: Uuid) -> Result<()> {
         self.call(Command::RunnerStop { node })?;
         Ok(())

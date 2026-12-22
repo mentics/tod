@@ -16,11 +16,11 @@ Each is a session of its own, in its own worktree, merged to main when done. `to
 | Suggestions and opening work | Accept and dismiss suggestions; open a task's terminal and code editor. **Built** ([suggestions and opening work](suggestions-and-opening.md)) |
 | Log window | Errors, warnings, and logs of the app and the daemon, with `--log-level`. **Built** ([REQ-LOG-01](status-bar.md#req-log-01--see-what-went-wrong-and-what-tod-did)) |
 | Cloud VMs | List and delete the workspace's sandboxes. **Built** ([Settings, Cloud VMs](settings.md#cloud-vms)) |
+| Generated lists | Refresh a list filled from Linear, its progress and last failure, and its settings; refreshes run in `tod-agentd`. **Built** ([Generated lists](task-setup.md#generated-lists)) |
 | Visual designer | The browser design flow, in `crates/tod-visual-design`; Design on an obligation in the inspector. **Built** ([Panel types](panel-types.md)) |
 
 Not assigned yet:
 
-- **Generated lists.** Refreshing a generator (a list filled from Linear, say) and editing its settings ran only in the old app; `tod_core::generator` still does the work. `clear_interrupted_refreshes` has to run in whichever process refreshes them.
 - Then, as ordinary work: incidents, transcripts, PR controls beyond ready drafts, pasted images, "This is confusing", Report a problem.
 
 Rules for all of them:

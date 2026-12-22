@@ -2,6 +2,7 @@ mod blockers;
 pub(crate) mod designer;
 pub(crate) mod improve;
 pub(crate) mod notices;
+pub(crate) mod generated;
 pub(crate) mod open_work;
 pub(crate) mod runner;
 pub(crate) mod shepherd;
@@ -213,6 +214,8 @@ struct SavedCollection {
     /// A task's suggestions, and what opens its shell, editor and code.
     suggestions: RefCell<Option<Rc<suggestions::Shared>>>,
     open_work: open_work::Hook,
+    /// A generated list: how it stands, and refreshing it.
+    generated: generated::Hook,
     /// Creates, renames, moves and deletes items (`outline_edit`).
     editor: RefCell<Option<Rc<outline_edit::Editor>>>,
     runtime: Runtime,
@@ -3707,6 +3710,26 @@ fn inspect_heading(slot: Slot, reference: String, name: String) -> View {
         )
 }
 
+/// Scroll the inspector in `slot` until `name` shows, then press it.
+fn smoke_click(ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: Slot, name: &str) {
+    ui.prepare_frame();
+    let seen = |ui: &zgx::widgets::Ui, name: &str| view.find(name).and_then(|node| ui.scene.borrow().visible_bounds(node));
+    let start = seen(ui, &slot.id("inspector")).expect("the inspector shows");
+    let (x, y) = (start.x + start.width / 2., start.y + start.height / 2.);
+    for delta_y in [-10_000.].into_iter().chain([80.; 80]) {
+        if seen(ui, name).is_some_and(|bounds| bounds.height > 20.) {
+            break;
+        }
+        ui.dispatch(InputEvent::Scroll { x, y, delta_x: 0., delta_y });
+        ui.prepare_frame();
+    }
+    let bounds = seen(ui, name).unwrap_or_else(|| panic!("{name} cannot be scrolled to"));
+    let (x, y, button) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2., PointerButton::Primary);
+    ui.dispatch(InputEvent::PointerDown { x, y, button });
+    ui.dispatch(InputEvent::PointerUp { x, y, button });
+    ui.prepare_frame();
+}
+
 fn outline_node(item: &Item) -> bool {
     item.id.parse::<uuid::Uuid>().is_ok() || matches!(item.kind, "Node" | "Outline")
 }
@@ -3732,6 +3755,7 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     }
     if !activity {
         body = body
+            .child(generated::section(slot, saved, &item.id))
             .child(inspect_more::tags_section(slot, saved, item.clone()))
             .child(inspect_more::tag_check_section(slot, saved, item.clone()));
     }
@@ -3963,6 +3987,7 @@ impl Panels {
             open_link: Default::default(),
             suggestions: Default::default(),
             open_work: Default::default(),
+            generated: Default::default(),
             editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
@@ -4142,6 +4167,32 @@ impl Panels {
     /// How a task's shell, editor, code and agent session are opened, and where that is told.
     pub(crate) fn set_open_work(&self, opens: open_work::Opens, toast: Rc<dyn Fn(String)>) {
         *self.saved.open_work.borrow_mut() = Some(open_work::Shared::new(&self.saved, opens, toast));
+    }
+
+    /// How the inspector shows a generated list and has it refreshed.
+    pub(crate) fn set_generated(&self, ops: generated::Ops) {
+        *self.saved.generated.borrow_mut() = Some(generated::Shared::new(&self.saved, ops));
+    }
+
+    /// The item an inspector in this view shows, the focused one's first.
+    fn inspected(&self) -> Option<String> {
+        let layout = self.current_layout()?;
+        let inspectors = std::iter::once(layout.focus()).chain(layout.slots());
+        inspectors
+            .filter(|slot| matches!(layout.panel(*slot), Some(crate::shell::layout::Panel::Inspector)))
+            .find_map(|slot| self.shown(&layout, slot))
+    }
+
+    /// Refresh the generated list the item in the inspector is, or is in; with
+    /// no inspector, the current row's (a list need not be in the collection
+    /// beside it). `told` hears what was started, or why nothing was.
+    pub(crate) fn refresh_list(&self, told: impl FnOnce(Result<String, String>) + 'static) {
+        let node = self.inspected().or_else(|| self.current_item().map(|item| item.id.to_string()));
+        let node = node.and_then(|id| id.parse::<uuid::Uuid>().ok());
+        match (node, self.saved.generated.borrow().clone()) {
+            (Some(node), Some(shared)) => shared.refresh(&self.saved, node, told),
+            _ => told(Err("Select a generated list, or an item in one, to refresh it.".into())),
+        }
     }
 
     /// What opens the code named in the text about `item`.
@@ -5153,25 +5204,7 @@ impl Panels {
         let doubles = crate::smoke_support::doubles();
         let key = doubles.suggestions.borrow()[0].id;
         let id = |part: &str| slot.id(&format!("suggestion-{key}-{part}"));
-        // Most of the section is below the fold: scroll to a button, then press it.
-        let click = |ui: &mut zgx::widgets::Ui, name: &str| {
-            ui.prepare_frame();
-            let seen = |ui: &zgx::widgets::Ui, name: &str| view.find(name).and_then(|node| ui.scene.borrow().visible_bounds(node));
-            let start = seen(ui, &slot.id("inspector")).expect("the inspector shows");
-            let (x, y) = (start.x + start.width / 2., start.y + start.height / 2.);
-            for delta_y in [-10_000.].into_iter().chain([80.; 80]) {
-                if seen(ui, name).is_some_and(|bounds| bounds.height > 20.) {
-                    break;
-                }
-                ui.dispatch(InputEvent::Scroll { x, y, delta_x: 0., delta_y });
-                ui.prepare_frame();
-            }
-            let bounds = seen(ui, name).unwrap_or_else(|| panic!("{name} cannot be scrolled to"));
-            let (x, y, button) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2., PointerButton::Primary);
-            ui.dispatch(InputEvent::PointerDown { x, y, button });
-            ui.dispatch(InputEvent::PointerUp { x, y, button });
-            ui.prepare_frame();
-        };
+        let click = |ui: &mut zgx::widgets::Ui, name: &str| smoke_click(ui, view, slot, name);
         let waiting = self.saved.decisions.with_untracked(Vec::len);
         assert!(view.find(&slot.id("suggestions")).is_some(), "the section shows");
         assert!(view.find(&id("body")).is_some() && view.find(&id("duplicate-0")).is_some());
@@ -5196,6 +5229,29 @@ impl Panels {
                 Open::Code { node: Some(node), target: "src/example.rs:10".into() },
             ]
         );
+    }
+
+    /// Smoke check for a generated list (`smoke_support::generated`, on the item
+    /// the inspector in `slot` shows): its last failure, Refresh, and that it
+    /// cannot be pressed again while the refresh runs.
+    pub fn smoke_generated(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
+        let slot = Slot(slot);
+        let log = crate::smoke_support::doubles().generated_log;
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("generated-error")).is_some(), "why its last refresh failed is shown");
+        let press = |ui: &mut zgx::widgets::Ui| smoke_click(ui, view, slot, &slot.id("generated-refresh"));
+        press(ui);
+        assert_eq!(log.borrow().len(), 1, "Refresh starts one");
+        // The daemon's change event, once the refresh has started.
+        self.saved.extras.refreshed.update(|n| *n += 1);
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("generated-error")).is_none(), "the failure goes when a refresh starts");
+        press(ui);
+        assert_eq!(log.borrow().len(), 1, "it cannot be started twice");
+        let told = Rc::new(RefCell::new(None));
+        let heard = told.clone();
+        self.refresh_list(move |result| *heard.borrow_mut() = Some(result));
+        assert!(matches!(&*told.borrow(), Some(Ok(_))), "the palette refreshes the list the inspector shows");
     }
 
     /// Smoke check for the inspector's tags and relationships in `slot`, which
