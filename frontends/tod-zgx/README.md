@@ -348,6 +348,11 @@ needed, re-verify some obligations, sent back to a phase, or the check failed) w
 reason and when. It is read with the rest of the item's history (`tod_core::collection::detail`,
 `tod_store::tag_checks`), so it is empty for an item with neither.
 
+**Setup in the inspector** (`src/task_setup/`; rules in `tod_core::task_setup`; design in
+[task-setup.md](../../doc/redesign/task-setup.md)): a task's lifecycle state, capabilities and
+their settings, Files location, branch and environment. Controls carry ids such as
+`s1-setup-branch`. A change that removes made worktrees or sandboxes opens `src/files_impact.rs`.
+
 **Tags, relationships and history in the inspector** (`collection/inspect_more.rs`).
 **E** (or Tags › Edit) edits the tags as comma-separated text; the preview lists the
 obligations the change adds or removes (and the tasks that exercise the item),
@@ -483,8 +488,9 @@ Open **Lifecycle** in Settings. The diagram shows the Default
 lifecycle, including review and fix work and the paths that send a task back.
 Select a phase, gate, or return arrow to see its details beside the diagram.
 In a live workspace, the tab uses the task open in **Tasks**. If the task
-has **Lifecycle config** enabled, the inspector
-can save skills, model, and effort overrides for its agents.
+has **Lifecycle config** enabled, **Edit** on a phase
+saves its skills, provider, model, effort and checks (`src/lifecycle_form.rs`),
+and **Checks as YAML** edits all of its checks as text.
 
 Open **Workflows** in Settings to build a draft, load **Review and fix**, or copy the
 operator-driven **Default phases**. Default phases maps the existing phase order

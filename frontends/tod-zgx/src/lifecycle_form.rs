@@ -43,6 +43,13 @@ struct CheckRow {
     skip_quick_fix: Signal<bool>,
 }
 
+/// The same row; what is typed in it is its signals' own.
+impl PartialEq for CheckRow {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
 #[derive(Clone)]
 pub struct Form {
     runtime: Runtime,

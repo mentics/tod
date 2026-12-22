@@ -533,7 +533,7 @@ impl App {
                 .notice
                 .set("Loading lifecycle details…".into());
             let task = backend.load_lifecycle(id.clone());
-            let panel = self.lifecycle.clone();
+            let (panel, app) = (self.lifecycle.clone(), self.clone());
             self.tasks.spawn(async move {
                 let result = task.await;
                 panel.busy.set(false);
@@ -547,6 +547,10 @@ impl App {
                             .notice
                             .set(format!("Could not load lifecycle details. {error}"));
                     }
+                }
+                // Another task was asked for while this one loaded.
+                if app.lifecycle_target.borrow().is_some() {
+                    app.load_lifecycle();
                 }
             });
             return;
@@ -2030,12 +2034,15 @@ fn mount(
         }
         #[cfg(feature = "live")]
         if let (Some(backend), Some(files)) = (&app.backend, app.files_impact.clone()) {
-            let (go_app, go_shell) = (app.clone(), shell.clone());
-            let setup = task_setup::TaskSetup::new(cx, backend.fleet_access(), files, move |to| match to {
-                task_setup::Goto::Locations => {
-                    go_shell.open_settings_page("Locations");
+            let go = app.clone();
+            let setup = task_setup::TaskSetup::new(cx, backend.fleet_access(), files, move |to| {
+                let shell = go.shell.borrow().clone().expect("shell attached");
+                match to {
+                    task_setup::Goto::Locations => {
+                        shell.open_settings_page("Locations");
+                    }
+                    task_setup::Goto::Lifecycle(node) => go.open_lifecycle_of(node, &shell),
                 }
-                task_setup::Goto::Lifecycle(node) => go_app.open_lifecycle_of(node, &go_shell),
             });
             panels.set_setup(Rc::new(move |id, node, changed| setup.section(move |name| id(name), node, changed)));
         }
@@ -4254,6 +4261,17 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         app.lifecycle.refresh(data("node-a", "While busy"));
         assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "After", "nothing changes during a save");
         app.lifecycle.busy.set(false);
+        // A save that ends does not load its page again, which would drop the form.
+        let shell = app.shell.borrow().clone().expect("shell attached");
+        shell.open_settings_page(lifecycle_settings::LIFECYCLE);
+        ui.prepare_frame();
+        app.lifecycle.open(data("node-a", "Being edited"));
+        app.lifecycle.busy.set(true);
+        ui.prepare_frame();
+        app.lifecycle.busy.set(false);
+        ui.prepare_frame();
+        assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "Being edited", "the page is loaded once");
+        shell.set_settings(false);
         app.lifecycle.open(lifecycle::Data::default());
     }
 }

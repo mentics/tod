@@ -366,3 +366,27 @@ pub fn node_input(id: String, name: &str, nodes: &Signal<Vec<Choice>>, value: &S
         )
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_none_of_the_choices_has_is_still_shown() {
+        let keys = |choices: Vec<Choice>| choices.into_iter().map(|c| c.key).collect::<Vec<_>>();
+        assert_eq!(keys(choices_of(&["", "opus"], "opus", "Default")), ["", "opus"]);
+        assert_eq!(keys(choices_of(&["opus"], "my-model", "Default")), ["", "opus", "my-model"]);
+        // Without a provider there is no catalog, only what is set.
+        assert_eq!(keys(model_choices("", "opus", "Default")), ["", "opus"]);
+        assert!(model_choices("claude", "", "Default").len() > 1);
+    }
+
+    #[test]
+    fn a_task_is_named_by_id_slug_or_the_picked_label_only() {
+        let nodes = [Choice { key: "id-1".into(), label: "Ship it (ship)".into(), detail: "ship".into() }];
+        for typed in ["id-1", " ship ", "Ship it (ship)"] {
+            assert_eq!(named_node(&nodes, typed).as_deref(), Some("id-1"));
+        }
+        assert_eq!(named_node(&nodes, "Ship"), None);
+    }
+}

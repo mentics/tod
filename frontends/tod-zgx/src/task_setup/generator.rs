@@ -13,6 +13,16 @@ use zgx::{
 };
 
 /// The form as typed, kept apart from what is stored until Save.
+/// A source's fields and what is typed in each; the same set, not equal text.
+#[derive(Clone, Default)]
+struct Fields(Rc<BTreeMap<String, Signal<String>>>);
+
+impl PartialEq for Fields {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[derive(Clone)]
 struct Form {
     panel: Panel,
@@ -21,7 +31,7 @@ struct Form {
     stored: Signal<Option<Generator>>,
     source: Signal<String>,
     /// One signal per field of the chosen source, by field name.
-    values: Signal<Rc<BTreeMap<String, Signal<String>>>>,
+    values: Signal<Fields>,
     accept_to: Signal<String>,
     accept: Signal<Vec<Capability>>,
     busy: Signal<bool>,
@@ -35,7 +45,7 @@ pub fn view(panel: &Panel) -> View {
             runtime: cx.runtime(),
             stored: cx.state(None),
             source: cx.state(String::new()),
-            values: cx.state(Rc::default()),
+            values: cx.state(Fields::default()),
             accept_to: cx.state(String::new()),
             accept: cx.state(Vec::new()),
             busy: cx.state(false),
@@ -99,12 +109,12 @@ impl Form {
             .iter()
             .map(|f| (f.name.clone(), self.runtime.signal(values.get(&f.name).cloned().unwrap_or_default())))
             .collect();
-        self.values.set(Rc::new(signals));
+        self.values.set(Fields(Rc::new(signals)));
         self.source.set(source);
     }
 
     fn typed(&self) -> BTreeMap<String, String> {
-        self.values.with_untracked(|v| v.iter().map(|(name, value)| (name.clone(), value.with_untracked(String::clone))).collect())
+        self.values.with_untracked(|v| v.0.iter().map(|(name, value)| (name.clone(), value.with_untracked(String::clone))).collect())
     }
 
     fn settings_changed(&self, stored: &Generator) -> bool {
@@ -186,10 +196,9 @@ impl Form {
             .child(switch_or_none(
                 {
                     let source = self.source.clone();
-                    move || source.get()
+                    move || (source.get(), fields_of.with(Clone::clone))
                 },
-                move |source, _| {
-                    let values = fields_of.with_untracked(Rc::clone);
+                move |(source, Fields(values)), _| {
                     let mut out = column().w_full().gap(6.);
                     for field in core::fields(&source) {
                         if let Some(value) = values.get(&field.name) {

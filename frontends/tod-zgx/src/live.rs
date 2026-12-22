@@ -1294,7 +1294,7 @@ impl Backend {
     pub fn save_lifecycle(&self, id: String, edit: Edit) -> tokio::task::JoinHandle<Result<Data, String>> {
         let access = self.access.clone();
         self.runtime.spawn_blocking(move || {
-            access.run(|fleet, _| {
+            FleetAccess(access.clone()).run(|fleet, _| {
                 let node = id.parse().map_err(|e| format!("{id} is not a task: {e}"))?;
                 match edit.clone() {
                     Edit::Phase(key, change) => phases::save(fleet, node, key, change),

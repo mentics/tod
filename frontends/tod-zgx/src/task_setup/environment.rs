@@ -133,6 +133,13 @@ enum Open {
     Remove(String),
 }
 
+/// Opening anything is a change, even the same form again: it starts fresh.
+impl PartialEq for Open {
+    fn eq(&self, other: &Self) -> bool {
+        matches!((self, other), (Open::Nothing, Open::Nothing))
+    }
+}
+
 /// What the last action said: how it went, and the text.
 #[derive(Clone, PartialEq, Default)]
 struct Said {

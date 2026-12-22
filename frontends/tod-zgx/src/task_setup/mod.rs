@@ -368,16 +368,15 @@ impl Panel {
     }
 
     /// Something of what is shown, followed. Nothing until it was read.
-    fn part<T: 'static>(&self, take: impl Fn(&Shown) -> Option<T> + 'static) -> impl Fn() -> Option<T> + use<T> {
+    fn part<T: 'static>(&self, take: impl Fn(&Shown) -> Option<T> + 'static) -> Box<dyn Fn() -> Option<T>> {
         let shown = self.shown.clone();
-        let take: Box<dyn Fn(&Shown) -> Option<T>> = Box::new(take);
-        move || shown.with(|shown| shown.as_ref().and_then(&take))
+        Box::new(move || shown.with(|shown| shown.as_ref().and_then(&take)))
     }
 
     /// A text of what is shown.
-    fn words(&self, take: impl Fn(&Shown) -> String + 'static) -> impl Fn() -> String + use<> {
+    fn words(&self, take: impl Fn(&Shown) -> String + 'static) -> Box<dyn Fn() -> String> {
         let part = self.part(move |shown| Some(take(shown)));
-        move || part().unwrap_or_default()
+        Box::new(move || part().unwrap_or_default())
     }
 
     fn view(&self) -> View {
@@ -493,7 +492,7 @@ impl Panel {
             .child(switch_or_none(self.part(move |s| Some((s.listed.contains(&cap), s.on.contains(&cap)))), move |shown, _| {
                 let (listed, own) = shown?;
                 let view = if listed { settings.settings(cap, own) } else { None };
-                view.map(|view| column().w_full().gap(6.).pl(10.).pb(4.).border_l(1.).border_color(tok::BORDER).child(view))
+                view.map(|view| column().w_full().gap(6.).pl(10.).pb(4.).child(view))
             }))
     }
 
@@ -688,7 +687,7 @@ impl Panel {
             .gap(6.)
             .child(named(
                 "Ticket",
-                text_setting(self.id("ticket"), "Ticket", "TOD-123 or a Linear link", self.words(|s| s.ticket.clone()), move |to| {
+                text_setting(self.id("ticket-key"), "Ticket", "TOD-123 or a Linear link", self.words(|s| s.ticket.clone()), move |to| {
                     ticket.request(AT, Change::Ticket(to));
                 }),
             ))
@@ -711,5 +710,39 @@ fn docs_key(mode: AgentDocs) -> &'static str {
     match mode {
         AgentDocs::Overlay => "Overlay",
         AgentDocs::Project => "Project",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tod_store::fleet::{NodeAgent, ResolvedAgent};
+
+    #[test]
+    fn an_inherited_agent_is_listed_with_the_task_it_comes_from() {
+        let mut setup = Setup {
+            title: "Child".into(),
+            state: Some("active".into()),
+            capabilities: vec![Capability::Lifecycle],
+            agent: Some(ResolvedAgent {
+                source_node_id: "p".into(),
+                source_title: "Parent".into(),
+                inherited: true,
+                agent: NodeAgent { platform: Some("claude".into()), effort: Some("high".into()), ..Default::default() },
+            }),
+            files: None,
+            places: Vec::new(),
+            branch: String::new(),
+            ticket: String::new(),
+            pull_requests: vec!["one".into(), "two".into()],
+            group_by_lifecycle: false,
+        };
+        let shown = Shown::of(&setup);
+        let agent = shown.agent.unwrap();
+        assert!(shown.listed.contains(&Capability::Agent) && !shown.on.contains(&Capability::Agent));
+        assert_eq!((agent.from.as_deref(), agent_words(&agent).as_str()), (Some("Parent"), "Claude · high"));
+        assert_eq!((shown.pull_request.as_str(), shown.more_pull_requests), ("one", vec!["two".to_string()]));
+        setup.agent.as_mut().unwrap().inherited = false;
+        assert_eq!(Shown::of(&setup).agent.unwrap().from, None);
     }
 }
