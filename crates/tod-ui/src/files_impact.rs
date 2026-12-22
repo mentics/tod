@@ -359,14 +359,11 @@ impl FilesImpact {
                     .reactive_style(move || if backdrop.get() { Styles::new() } else { Styles::new().hidden() }),
             )
             .child(
-                modal("Remove files?", self.open.clone())
+                crate::dialog("Remove files?", self.open.clone())
                     .id("files-impact")
                     .w(560.)
                     .p(16.)
                     .rounded(theme::RADIUS_LG)
-                    .bg(tok::MENU_BG)
-                    .border(1.)
-                    .border_color(tok::BORDER_STRONG)
                     .text_color(tok::TEXT_PRIMARY)
                     .font_family("Geist")
                     // The panel holds focus: Enter never commits, discards or removes by accident.

@@ -592,12 +592,10 @@ impl Editor {
         let busy = self.busy.clone();
         let duplicate = self.clone();
         let transfer = self.clone();
-        modal("Workflows", self.browsing.clone())
+        crate::dialog("Workflows", self.browsing.clone())
             .w(560.)
             .p(15.)
             .gap(9.)
-            .rounded(10.)
-            .bg(BACKGROUND)
             .child(text("Workflows").text_size(22.))
             .child(
                 row()
@@ -745,12 +743,10 @@ impl Editor {
     fn transfer_view(&self) -> View {
         let editor = self.clone();
         let close = self.transferring.clone();
-        modal("Workflow JSON", self.transferring.clone())
+        crate::dialog("Workflow JSON", self.transferring.clone())
             .w(620.)
             .p(15.)
             .gap(9.)
-            .rounded(10.)
-            .bg(BACKGROUND)
             .child(heading("Workflow JSON"))
             .child(hint(
                 "Copy the current workflow or paste a workflow to open a new draft.",
@@ -1989,13 +1985,11 @@ fn picker<T: Clone + PartialEq + 'static>(
                 open_picker.set(true);
             }))
             .child(
-                modal(label, open.clone())
+                crate::dialog(label, open.clone())
                     .lazy()
                     .w(460.)
                     .p(14.)
                     .gap(9.)
-                    .rounded(9.)
-                    .bg(BACKGROUND)
                     .child(heading(label))
                     .child(
                         crate::list::scrolled(offset)

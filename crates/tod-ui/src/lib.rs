@@ -27,6 +27,8 @@ mod improvement_settings;
 #[cfg(feature = "live")]
 mod live;
 #[cfg(feature = "live")]
+mod live_outline;
+#[cfg(feature = "live")]
 mod workflow_assets;
 #[cfg(feature = "live")]
 mod workflow_proposals;
@@ -948,6 +950,19 @@ impl App {
             }
             return;
         }
+        if let Effect::Run { command, .. } = &effect
+            && let Some(edit) = collection::outline_edit::Edit::command(command)
+        {
+            let mut workspace = self.workspace.get();
+            workspace.record_use(command);
+            self.save_frequency(&mut workspace);
+            self.workspace.set(workspace);
+            self.open.set(false);
+            if !self.collections.as_ref().is_some_and(|panels| panels.edit_current(edit)) {
+                self.error.set("The outline cannot be edited in this window.".into());
+            }
+            return;
+        }
         if let Some(panels) = &self.collections {
             match &effect {
                 Effect::Open(id) if panels.contains(id) => {
@@ -1619,6 +1634,17 @@ fn palette_backdrop(app: &App) -> View {
         .reactive_style(move || if open.get() { Styles::new() } else { Styles::new().hidden() })
 }
 
+/// A dialog over the window, on the solid surface everything that opens over
+/// other content has: the raised and field surfaces are tints, see-through
+/// here. Every dialog starts from this.
+fn dialog(label: impl Into<String>, open: Signal<bool>) -> View {
+    modal(label.into(), open)
+        .rounded(10.)
+        .bg(tok::MENU_BG)
+        .border(1.)
+        .border_color(tok::BORDER_STRONG)
+}
+
 fn palette_view(app: &App) -> View {
     let title = app.clone();
     let active = app.clone();
@@ -1630,7 +1656,7 @@ fn palette_view(app: &App) -> View {
     let show_key = app.clone();
     let error = app.error.clone();
     let assigning = app.assigning.clone();
-    modal("Command palette", app.open.clone())
+    dialog("Command palette", app.open.clone())
         .id("command-palette")
         .modal_placement(zgx::compose::ModalPlacement {
             x: zgx::compose::PlacementEdge::Center,
@@ -1642,9 +1668,6 @@ fn palette_view(app: &App) -> View {
         .gap(0.)
         .rounded(12.)
         .overflow_hidden()
-        .bg(tok::MENU_BG)
-        .border(1.)
-        .border_color(tok::BORDER_STRONG)
         .text_color(tok::TEXT_PRIMARY)
         .font_family("Geist")
         .dismiss_on_backdrop(false)
@@ -2131,6 +2154,22 @@ fn mount(
         Rc::new(move |layout: &shell::layout::Layout, slot| panels.shown(layout, slot)) as shell::view::ShownOf
     });
     let shell = shell::view::Shell::new(cx, views, available, appearance, appearance_path, shown_of);
+    let outline_dialog = match (&app.collections, &app.backend, &app.files_impact) {
+        (Some(panels), Some(backend), Some(files)) if !backend.is_read_only() => {
+            let (say, files) = (shell.clone(), files.clone());
+            let clear = Rc::new(move |affected, edit: &str, name: &str, then: Box<dyn FnOnce()>| {
+                let ask = files_impact::Ask {
+                    affected,
+                    title: format!("{edit} {name}?"),
+                    intro: "These are removed first. Each branch is pushed before that.".into(),
+                    confirm: format!("Remove and {}", edit.to_lowercase()),
+                };
+                files.confirm(ask, then);
+            });
+            Some(panels.outline_editor(Rc::new(backend.clone()), Rc::new(move |words| say.toast(words)), clear))
+        }
+        _ => None,
+    };
     #[cfg(feature = "live")]
     if let (Some(saved), Some(backend)) = (&saved, &app.backend) {
         saved::follow(saved, backend.clone(), &cx.tasks, shell.clone(), app.collections.clone(), app.error.clone());
@@ -2352,6 +2391,7 @@ fn mount(
             .child(shell_view)
             .child(pages_layer(pages, app.surface.clone()))
             .child(message_bar(message))
+            .children(outline_dialog)
             .children(files_dialog)
             .child(palette_backdrop(&app))
             .child(palette_view(&app)),

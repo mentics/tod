@@ -1677,7 +1677,7 @@
       else {
         var ob = effectiveObligations(it);
         body = '<div class="zi-meta"><span class="z-mono z-ter">' + esc(it.id) + '</span>' + (it.phase ? Badge({ label: it.phase }) : '') + '</div>' +
-          '<div class="zi-desc">' + esc(it.desc) + '</div>' +
+          '<div class="zi-desc">' + esc(it.desc) + (it.type === 'Task' ? ' <span class="z-link z-sm" data-act="toast" data-arg="Edits the description in a dialog; ⌘Enter saves">Edit</span>' : '') + '</div>' +
           (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + opsSection(it) + implSection(it) + productSection(it) +
           '<dl class="zi-fields">' +
           '<dt>Tags</dt><dd>' + (it.tags || []).map(function (t) { return Badge({ label: t, tone: t === 'Keyboard-first' ? 'accent' : '' }); }).join('') + '<span class="z-link z-sm" data-act="toast" data-arg="Edit tags shows manual and automatic tags">Edit</span></dd>' +
@@ -1686,6 +1686,7 @@
           (ob.length ? '<div class="zi-sec z-label">Effective obligations</div>' + ob.map(function (o) { var x = byId(o.id); return '<div class="zi-ob">' + icon(x && x.type === 'Constraint' ? 'con' : 'req', 'z-ter') + '<span><span class="z-link" data-act="inspect" data-arg="' + o.id + '">' + esc(x ? x.title : o.id) + '</span> <span class="z-mono z-ter">' + esc(o.id) + '</span></span><span class="src">' + Badge({ label: o.src, tone: /^Tag/.test(o.src) ? 'accent' : '' }) + '</span></div>'; }).join('') : '') +
           (recOf(it.id) ? '' : '<div class="zi-sec z-label" style="display:flex;gap:8px">Activity<span class="z-link" data-act="toast" data-arg="Opens the Activity collection narrowed to this item (Text contains its id) in the next slot">Show all</span></div><div class="z-sm z-sec" style="display:flex;flex-direction:column;gap:4px;padding:0 8px">' +
           (it.type === 'Task' ? '<span>Review agent recorded 2 findings · 25m</span><span>You moved it to Review · 2h</span><span>Implement agent finished 6 steps · 3h</span>' : '<span>Revision 2 saved · yesterday</span><span>Linked to ' + esc((it.rel['Exercised by'] || ['a task'])[0]) + ' · 3d</span>') + '</div>') +
+          (it.type === 'Task' ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">' + OUTLINE_EDITS.map(function (e) { return Button({ label: e[0], variant: 'ghost', size: 'sm', act: 'toast', arg: e[1] }); }).join('') + '</div>' : '') +
           '<div style="display:flex;gap:6px;margin-top:8px">' + Button({ label: 'Chat with an agent about this', icon: 'spark', size: 'sm', act: 'chatabout', arg: it.id }) + Button({ label: 'Improve this', variant: 'ghost', size: 'sm', act: 'toast', arg: 'Lesson editor opens with this item as its source' }) + '</div>';
       }
       return slotOpen(s) + '<div class="zw-slot-head">' + (it ? slotKind('inspector') + RowIcons(it, chatState(it.id), true) + '<button type="button" class="t zw-navto" data-act="navto" data-arg="' + s.id + '" title="Navigate to ' + esc(titleOf(it)) + '">' + esc(titleOf(it)) + icon('chevD', 'z-ter') + '</button>' : slotTitle('inspector', fs ? 'Nothing selected in ' + panelName(fs) : 'Nothing selected')) + '<span class="sp"></span>' +
@@ -2246,10 +2247,16 @@
     /* secrets are recorded but never undone, so they stay out of what undo compares and restores */
     function setWithout(o) { var c = clone(o); Object.keys(DEFS).forEach(function (k) { var r = DEFS[k]; if (r.t === 'secret') delete c[k]; else if (r.t === 'list') { var sk = r.f.filter(function (f) { return f.t === 'secret'; }).map(function (f) { return f.k; }); if (sk.length) c[k].forEach(function (it) { sk.forEach(function (x) { delete it[x]; }); }); } }); return c; }
     function putSet(o) { Object.keys(o).forEach(function (k) { var r = DEFS[k], old = SET[k], v = clone(o[k]); if (r && r.t === 'list') r.f.forEach(function (f) { if (f.t === 'secret') v.forEach(function (it) { var was = (S.keptSecrets || {})[k + '/' + it[r.name]]; var m = (old || []).filter(function (x) { return x[r.name] === it[r.name]; })[0]; it[f.k] = m ? m[f.k] : !!was; }); }); SET[k] = v; }); S.setOpen = S.secEdit = S.secDel = null; applyTheme(); }
+    /* one dialog in the window holds each of these forms (REQ-COLLECTION-05) */
+    var OUTLINE_EDITS = [['New item in it', 'Asks for a title or a Linear ticket, and Task or Plain item'], ['Rename', 'Edits the title'], ['Move to…', 'Searches the outline for the new parent'], ['Delete', 'Lists the items below and the worktrees and sandboxes it removes; Delete is offered once nothing is in the way']];
     function paletteEntries() {
       var cur = byId(S.inspect);
       var ctx = cur ? (cur.type === 'Task' ? [{ kind: 'cmd', name: cur.status === 'Working' ? 'Pause runner' : 'Resume runner', target: titleOf(cur), run: function () { note((cur.status === 'Working' ? 'Paused runner' : 'Resumed runner') + ' · ' + titleOf(cur)); toast((cur.status === 'Working' ? 'Paused' : 'Resumed') + ' · ' + titleOf(cur)); } }] : []).concat([
         { kind: 'cmd', name: 'Chat with an agent about this', target: titleOf(cur), run: function () { chatAbout(cur.id); } },
+        { kind: 'cmd', name: 'New item in this one…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[0][1]); } },
+        { kind: 'cmd', name: 'Rename this item…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[1][1]); } },
+        { kind: 'cmd', name: 'Move this item to…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[2][1]); } },
+        { kind: 'cmd', name: 'Delete this item…', target: titleOf(cur), run: function () { toast(OUTLINE_EDITS[3][1]); } },
         { kind: 'cmd', name: 'Add tag…', target: markedCount() ? markedCount() + ' marked items' : titleOf(cur), run: function () { toast('Tag picker with a preview of effects'); } },
         { kind: 'cmd', name: 'Pin tasks', target: markedCount() ? markedCount() + ' marked items' : titleOf(cur), run: function () { toast('Pinned'); } }
       ]) : [];
@@ -2374,13 +2381,13 @@
         var row = visibleRows().filter(function (r) { return r.id === S.cursor; })[0], grp = row && row.kind === 'group', nest = S.chips.some(function (c) { return c.kind === 'nest'; });
         sec('Rows', [['↑ ↓', 'Move the cursor'], visibleRows().some(function (r) { return r.kind === 'group'; }) ? ['⌥↑ / ⌥↓', 'Previous or next group'] : null, grp ? null : ['Space', S.marks[S.cursor] ? 'Unmark the row' : 'Mark the row'], ['⇧↑ / ⇧↓', 'Mark a range'],
           grp ? ['← →', 'Collapse or expand the group'] : nest ? ['← →', 'Collapse or expand the branch'] : (row && row.group ? ['←', 'Go to the group'] : null),
-          grp ? ['↵', 'Collapse or expand'] : ['↵', 'Open in the inspector'], ['⇧↵', 'Actions' + (markedCount() ? ' for ' + markedCount() + ' marked' : ' for this row')], markedCount() ? ['Esc', 'Clear marks'] : null,
+          grp ? ['↵', 'Collapse or expand'] : ['↵', 'Open in the inspector'], ['⇧↵', 'Actions' + (markedCount() ? ' for ' + markedCount() + ' marked' : ' for this row')], grp ? null : ['N / ⇧N', 'New item after it, or in it'], grp ? null : ['F2', 'Rename'], grp ? null : ['M', 'Move to…'], grp ? null : ['⌥← / ⌥→', 'Move out, or into the item above'], grp ? null : ['⌘⌫', 'Delete, showing what it removes'], markedCount() ? ['Esc', 'Clear marks'] : null,
           S.stripOpen && visibleRows()[0] && visibleRows()[0].id === S.cursor ? ['↑', 'Up to the chips'] : null, S.stripOpen ? null : ['/', 'Edit the collection (chips)']]);
         sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Collection · rows', groups: g };
       }
       it = byId(K === 'inspector' ? shownIn(slotOf(fs)) : S.chatTarget); dec = it && it.decision && !it.decision.answer ? it.decision : null;
       if (dec && dec.kind === 'draft') sec(KIND[K][1], [['1', 'Look it over in Resolve blockers']]);
-      else if (K === 'inspector') sec('Inspector', [dec ? ['1–' + dec.options.length, 'Answer: ' + dec.options.join(' / ')] : null]);
+      else if (K === 'inspector') sec('Inspector', [dec ? ['1–' + dec.options.length, 'Answer: ' + dec.options.join(' / ')] : null, ['D', 'Edit the description'], ['F2', 'Rename'], ['M', 'Move to…'], ['⌘⌫', 'Delete, showing what it removes']]);
       else sec('Conversation', [dec ? ['1–' + dec.options.length, 'Answer: ' + dec.options.join(' / ')] : null, ['click the box', 'Write a message']]);
       sec('Slots', slotKeys); sec('Anywhere', anywhere);
       return { title: K === 'inspector' ? 'Inspector' : 'Conversation', groups: g };
