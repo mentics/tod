@@ -3012,7 +3012,7 @@ fn ask_first(launch: Launch, smoke: Option<first_run::Smoke>, outcome: Rc<Outcom
                 Ok(())
             })
         };
-        let view = first_run::show(cx, read_only, enter);
+        let (view, said) = first_run::show(cx, read_only, enter);
         #[cfg(feature = "agent-socket")]
         if zgx_script::inspect::asked() {
             use zgx_script::{ScriptHost, inspect};
@@ -3032,7 +3032,7 @@ fn ask_first(launch: Launch, smoke: Option<first_run::Smoke>, outcome: Rc<Outcom
             }
         }
         match smoke {
-            Some(smoke) => first_run::drive(cx, view, smoke, outcome, opened),
+            Some(smoke) => first_run::drive(cx, view, said, smoke, outcome, opened),
             // The window's content lives in its UI.
             None => drop(view),
         }

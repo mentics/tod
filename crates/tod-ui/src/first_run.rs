@@ -15,6 +15,7 @@ use tod_core::install;
 use zgx::{
     compose::{View, ViewHandle, button, column, prelude::*, row, switch_or_none, text},
     input::{InputEvent, PointerButton},
+    reactive::Signal,
     theme::tok,
 };
 use zgx_desktop::{FileDialogOptions, WindowContext, WindowOptions};
@@ -43,8 +44,8 @@ pub(crate) fn window() -> WindowOptions {
     WindowOptions { title: "tod".into(), width: 600., height: 330., min_size: Some((480., 300.)), ..Default::default() }
 }
 
-/// Fill the window with the question. `read_only` is the smoke test's: it opens a seeded folder with no daemon.
-pub(crate) fn show(cx: &mut WindowContext, read_only: bool, enter: Enter) -> ViewHandle {
+/// Fill the window with the question; also returns why a folder was refused. `read_only` is the smoke test's: it opens a seeded folder with no daemon.
+pub(crate) fn show(cx: &mut WindowContext, read_only: bool, enter: Enter) -> (ViewHandle, Signal<String>) {
     let themes = cx.ui.theme();
     theme::set_theme(theme::ThemeId::Dark);
     theme::register(&themes, theme::ThemeId::Dark);
@@ -115,6 +116,7 @@ pub(crate) fn show(cx: &mut WindowContext, read_only: bool, enter: Enter) -> Vie
         }
     };
     let quit = cx.window.clone();
+    let refusal = said.clone();
     let enter_key = go.clone();
     let opening = stage.clone();
     let view = column()
@@ -174,7 +176,7 @@ pub(crate) fn show(cx: &mut WindowContext, read_only: bool, enter: Enter) -> Vie
                     },
                 )),
         );
-    cx.render(view.into())
+    (cx.render(view.into()), refusal)
 }
 
 fn primary(id: &str, label: &str, click: impl Fn() + 'static) -> View {
@@ -252,10 +254,20 @@ pub(crate) fn smoke_test(exe: &Path, scratch: &Path, seeded: &Path) -> Result<()
     Ok(())
 }
 
+/// Closes the window when the check ends, a failed one included, so a failure never leaves the program running.
+struct Closes(zgx_desktop::WindowHandle);
+
+impl Drop for Closes {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 /// Plays the user in the first-run window. `opened` says whether the main window is on screen.
-pub(crate) fn drive(cx: &WindowContext, view: ViewHandle, smoke: Smoke, outcome: Rc<crate::Outcome>, opened: Rc<Cell<bool>>) {
+pub(crate) fn drive(cx: &WindowContext, view: ViewHandle, said: Signal<String>, smoke: Smoke, outcome: Rc<crate::Outcome>, opened: Rc<Cell<bool>>) {
     let (ui, window, tasks) = (cx.ui.downgrade(), cx.window.clone(), cx.tasks.clone());
     tasks.spawn(async move {
+        let _closes = Closes(window);
         let click = |id: &str| {
             let ui = &mut ui.upgrade().expect("the first-run window");
             ui.prepare_frame();
@@ -286,12 +298,14 @@ pub(crate) fn drive(cx: &WindowContext, view: ViewHandle, smoke: Smoke, outcome:
         };
         zgx::timer::sleep(Duration::from_millis(300)).await;
         assert!(!config.exists(), "the first run starts with no install.toml");
-        for refused in ["", "not/a/full/path", &std::env::current_exe().expect("this program").display().to_string()] {
+        let program = std::env::current_exe().expect("this program").display().to_string();
+        for (refused, reason) in [("", "Enter a folder."), ("not/a/full/path", "Type the full path"), (&program, "is a file, not a folder.")] {
             click("first-run-folder");
             write(refused);
             click("first-run-continue");
             settle().await;
-            assert!(view.find("first-run-said").is_some(), "{refused:?} is refused with a reason");
+            let shown = said.with_untracked(String::clone);
+            assert!(view.find("first-run-said").is_some() && shown.contains(reason), "{refused:?} is refused with {reason:?}, not {shown:?}");
             assert!(!opened.get() && !config.exists(), "{refused:?} went no further");
         }
         match smoke {
@@ -306,7 +320,6 @@ pub(crate) fn drive(cx: &WindowContext, view: ViewHandle, smoke: Smoke, outcome:
                 // The main window's own check takes over, and closes it.
                 zgx::timer::sleep(Duration::from_secs(30)).await;
                 eprintln!("the app did not open on {}", root.display());
-                window.close();
             }
         }
     });
