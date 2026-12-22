@@ -218,14 +218,24 @@ impl App {
         }
         let context = if self.surface.get() == Surface::Collections {
             // A task's own commands act on the current one; with none, on the collection.
-            self.collections.as_ref().map(|panels| Context {
-                focused: Some(
-                    panels
-                        .current_item()
-                        .filter(|item| item.kind == "Task")
-                        .map_or_else(|| collection::ID.to_string(), |item| item.id.to_string()),
-                ),
-                ..Default::default()
+            self.collections.as_ref().map(|panels| {
+                let task = panels.current_item().filter(|item| item.kind == "Task");
+                // The panels may hold a task the workspace's records do not yet:
+                // the palette offers its commands only for an item it knows.
+                if let Some(task) = &task
+                    && self.workspace.with(|workspace| workspace.record(&task.id).is_none())
+                {
+                    extra.push(tod_palette::Item {
+                        id: task.id.to_string(),
+                        title: task.name.to_string(),
+                        kind: tod_palette::Kind::Task,
+                        scope: None,
+                    });
+                }
+                Context {
+                    focused: Some(task.map_or_else(|| collection::ID.to_string(), |task| task.id.to_string())),
+                    ..Default::default()
+                }
             })
         } else {
             None
