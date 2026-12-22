@@ -58,6 +58,7 @@ impl Selections {
     }
 
     /// The item `slot` shows, given its link in `layout`.
+    #[cfg(test)]
     pub fn shown(&self, layout: &Layout, slot: SlotId) -> Option<String> {
         self.shown_with(layout, slot, &|_| None)
     }

@@ -51,6 +51,7 @@ fn command_on_path(name: &str) -> bool {
 }
 
 fn known_install_candidates() -> Vec<PathBuf> {
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
     let mut out = Vec::new();
     #[cfg(windows)]
     {

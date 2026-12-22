@@ -22,7 +22,7 @@ thiserror = "2.0"
 tracing = "0.1"
 uuid = { version = "1.0", features = ["v4", "serde"] }
 zstd = "0.13"
-age = "0.11"
+age = "0.12"
 
 [dev-dependencies]
 tempfile = "3.10"

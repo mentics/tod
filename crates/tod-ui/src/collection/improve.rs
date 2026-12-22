@@ -7,7 +7,7 @@
 //! (through [`Ops`], off the UI thread) to act.
 
 use super::{
-    Collection, Item, RowKey, SavedCollection, Slot,
+    Collection, Item, SavedCollection, Slot,
     draft::{self, Pending},
     inspect_more::unique,
 };

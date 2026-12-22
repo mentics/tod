@@ -331,7 +331,7 @@ impl Shell {
 
     fn step_settings_page(&self, down: bool) {
         let visible = self.visible_pages(&self.settings_query.with_untracked(|v| v.clone()));
-        let current = self.settings_page.with_untracked(|v| v.clone());
+        let current = self.settings_page.with_untracked(|v| *v);
         let at = visible.iter().position(|(_, name)| *name == current);
         let next = match (at, down) {
             (None, _) => 0,

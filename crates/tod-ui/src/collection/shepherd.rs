@@ -455,12 +455,6 @@ impl Shared {
         }
     }
 
-    /// The smoke test's typing into Settings.
-    pub fn set_limits_text(&self, slots: &str, limit: &str) {
-        self.slots_text.set(slots.into());
-        self.limit_text.set(limit.into());
-    }
-
     /// Settings › Shepherding: the switch that turns it on and off, and its limits.
     /// Built once when the board is read: each part follows its own data, so
     /// the fields being typed in stay as they are.
@@ -778,7 +772,6 @@ impl Shepherd {
             Some(Ok(board)) => board,
         };
         let folded = self.folded.get();
-        let current = self.at().map(|(id, _)| id).filter(|_| self.header.get().is_none());
         let names = shared.saved.items.get();
         let item_of = |id: &Arc<str>| names.iter().find(|item| item.id == *id);
         let name_of = |id: &Arc<str>| item_of(id).map_or_else(|| id.to_string(), |item| item.name.to_string());

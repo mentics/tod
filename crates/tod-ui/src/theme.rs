@@ -31,6 +31,7 @@ impl ThemeId {
         }
     }
 
+    #[cfg(test)]
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|id| id.key() == key)
     }
@@ -63,11 +64,8 @@ pub struct Tokens {
     pub accent: u32,
     pub accent_text: u32,
     pub accent_wash: u32,
-    pub accent_edge: u32,
     pub focus_edge: u32,
-    pub focus_wash: u32,
     pub focus_ring: u32,
-    pub match_wash: u32,
     pub hover: u32,
     pub pressed: u32,
     pub selected: u32,
@@ -75,7 +73,6 @@ pub struct Tokens {
     pub primary_text: u32,
     pub secondary: u32,
     pub secondary_hover: u32,
-    pub destructive: u32,
     pub field: u32,
     pub field_edge: u32,
     pub backdrop: u32,
@@ -120,11 +117,8 @@ pub static DARK: Tokens = Tokens {
     accent: c!(0x9277b0),
     accent_text: c!(0xffffff),
     accent_wash: c!(0x9277b0, 0x33),
-    accent_edge: c!(0x9277b0, 0x66),
     focus_edge: c!(0x8c92ff, 0xd9),
-    focus_wash: c!(0x8c92ff, 0x33),
     focus_ring: c!(0x9277b0, 0x99),
-    match_wash: c!(0x9277b0, 0x57),
     hover: c!(0xffffff, 0x0d),
     pressed: c!(0xffffff, 0x17),
     selected: c!(0xffffff, 0x1c),
@@ -132,7 +126,6 @@ pub static DARK: Tokens = Tokens {
     primary_text: c!(0x0b0b0c),
     secondary: c!(0xffffff, 0x14),
     secondary_hover: c!(0xffffff, 0x1f),
-    destructive: c!(0xc54744),
     field: c!(0x000000, 0x38),
     field_edge: c!(0xffffff, 0x14),
     backdrop: c!(0x000000, 0x59),
@@ -168,11 +161,8 @@ pub static LIGHT: Tokens = Tokens {
     accent: c!(0x7a55c4),
     accent_text: c!(0xffffff),
     accent_wash: c!(0x7a55c4, 0x1a),
-    accent_edge: c!(0x7a55c4, 0x47),
     focus_edge: c!(0x545ce0, 0xb3),
-    focus_wash: c!(0x545ce0, 0x1f),
     focus_ring: c!(0x7a55c4, 0x99),
-    match_wash: c!(0x7a55c4, 0x33),
     hover: c!(0x000000, 0x0a),
     pressed: c!(0x000000, 0x12),
     selected: c!(0x1a1a1a, 0x1a),
@@ -180,7 +170,6 @@ pub static LIGHT: Tokens = Tokens {
     primary_text: c!(0xffffff),
     secondary: c!(0x000000, 0x0d),
     secondary_hover: c!(0x000000, 0x14),
-    destructive: c!(0xc54744),
     field: c!(0xffffff, 0x99),
     field_edge: c!(0x000000, 0x1f),
     backdrop: c!(0x000000, 0x2e),
@@ -204,12 +193,8 @@ pub static MONO: Tokens = Tokens {
     accent: c!(0xd6d6d8),
     accent_text: c!(0x0b0b0c),
     accent_wash: c!(0xffffff, 0x1a),
-    accent_edge: c!(0xffffff, 0x80),
     focus_edge: c!(0xffffff, 0xbf),
-    focus_wash: c!(0xffffff, 0x24),
     focus_ring: c!(0xffffff, 0x99),
-    match_wash: c!(0xffffff, 0x2e),
-    destructive: c!(0x4a4a4e),
     success: c!(0xd6d6d8),
     warning: c!(0xd6d6d8),
     danger: c!(0xd6d6d8),
@@ -243,7 +228,6 @@ pub fn theme() -> &'static Tokens {
 // Sizes (4px grid), from `tokens.json`.
 pub const CONTROL_HEIGHT: f32 = 32.;
 pub const CONTROL_HEIGHT_SM: f32 = 24.;
-pub const ROW_HEIGHT: f32 = 28.;
 pub const TITLEBAR_HEIGHT: f32 = 40.;
 pub const SLOT_TITLE_HEIGHT: f32 = 36.;
 pub const RADIUS_SM: f32 = 4.;

@@ -132,7 +132,7 @@ pub(super) type Answerer =
 /// The state of an item's conversations, by the item's id.
 type ChatMark = Rc<dyn Fn(&str) -> Option<tod_core::chat::Mark>>;
 
-struct SavedCollection {
+pub(crate) struct SavedCollection {
     /// What each slot selected; inspectors show items from it by their links.
     selections: Signal<Selections>,
     /// Every decision, shared by each place that shows one.
@@ -577,8 +577,6 @@ impl SavedCollection {
 struct Focus {
     header: Option<NodeHandle>,
     strip: Option<NodeHandle>,
-    /// The strip's scrolling area, when its chips outgrow four rows.
-    strip_scroll: Option<NodeHandle>,
     /// The strip's chips, by position, for moving between visual rows.
     chips: BTreeMap<usize, NodeHandle>,
     list: Option<NodeHandle>,
@@ -1633,6 +1631,7 @@ impl Collection {
 
 /// The scroll offset that shows row `index` in a list `height` tall now
 /// scrolled to `offset`: unchanged when it already shows.
+#[cfg(test)]
 fn revealed_offset(index: usize, offset: f32, height: f32) -> f32 {
     revealed_offset_below(index, offset, height, 0.)
 }
@@ -4721,10 +4720,6 @@ impl Panels {
         self.saved.configs.with(|configs| configs.collections.iter().map(|c| (c.id.clone(), c.name.clone())).collect())
     }
 
-    pub fn name(&self) -> String {
-        self.saved.configs.with(|configs| configs.collections.first().map(|c| c.name.clone()).unwrap_or_default())
-    }
-
     pub fn search_items(&self) -> impl Iterator<Item = tod_palette::Item> + '_ {
         use tod_palette::{Item, Kind};
         // Every saved collection, so searching a name opens it (Open collection).
@@ -4757,16 +4752,19 @@ impl Panels {
     }
 
     /// What each slot has selected, for the driver to put back (`driver.rs`).
+    #[cfg(feature = "agent-socket")]
     pub fn selections(&self) -> Selections {
         self.saved.selections.with_untracked(|selections| selections.clone())
     }
 
+    #[cfg(feature = "agent-socket")]
     pub fn restore_selections(&self, selections: Selections) {
         self.saved.selections.set(selections);
     }
 
     /// What the driver compares for an item an agent depended on: whether it
     /// is still there, and which requests (decisions) are open on it.
+    #[cfg(feature = "agent-socket")]
     pub fn driver_facts(&self, id: &str) -> (bool, std::collections::BTreeSet<String>) {
         let present = self.saved.items.with_untracked(|items| items.iter().any(|item| item.id.as_ref() == id));
         let open = self.saved.decisions.with_untracked(|decisions| {
@@ -4965,14 +4963,6 @@ impl Panels {
     /// The collection panel commands act on, if any.
     pub fn active_slot(&self) -> Option<crate::shell::layout::SlotId> {
         self.active().map(|pane| pane.slot.0)
-    }
-
-    pub fn open_config(&self) {
-        let Some(collection) = self.active() else { return };
-        if !collection.panel.with(|panel| panel.open) {
-            collection.toggle_config();
-        }
-        collection.focus(|focus| focus.strip.as_ref());
     }
 
     /// The inspector in `slot`: the item its link brings it.

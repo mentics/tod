@@ -230,7 +230,11 @@ fn lenient_panels<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<Slo
         .map(|(slot, panel)| {
             let panel = match panel {
                 Some(SavedPanel::Known(panel)) => Some(panel),
-                Some(SavedPanel::Retired(_)) | None => None,
+                Some(SavedPanel::Retired(name)) => {
+                    tracing::info!("slot {slot} is empty: this build has no {name} panel");
+                    None
+                }
+                None => None,
             };
             (slot, panel)
         })
@@ -349,6 +353,7 @@ impl Layout {
     }
 
     /// A two-slot layout: collection and conversation.
+    #[cfg(test)]
     pub fn pair(collection: impl Into<String>) -> Self {
         let split = |axis, ratio, a, b| Node::Split { axis, ratio, a: Box::new(a), b: Box::new(b) };
         Layout::from_parts(
@@ -358,18 +363,8 @@ impl Layout {
         )
     }
 
-    /// A specialized panel with an inspector following it.
-    pub fn followed(panel: Panel) -> Self {
-        let mut layout = Layout::from_parts(
-            Node::Split { axis: Axis::Horizontal, ratio: 0.55, a: Box::new(Node::Slot(0)), b: Box::new(Node::Slot(1)) },
-            vec![(0, Some(panel)), (1, Some(Panel::Inspector))],
-            0,
-        );
-        layout.set_follow(1, Follow::Slot(0));
-        layout
-    }
-
     /// The starter view: collection, inspector and conversation.
+    #[cfg(test)]
     pub fn starter(collection: impl Into<String>) -> Self {
         let split = |axis, ratio, a, b| Node::Split { axis, ratio, a: Box::new(a), b: Box::new(b) };
         Layout::from_parts(
@@ -1400,12 +1395,9 @@ impl History {
         self.future.clear();
     }
 
+    #[cfg(test)]
     pub fn can_undo(&self) -> bool {
         !self.past.is_empty()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.future.is_empty()
     }
 }
 

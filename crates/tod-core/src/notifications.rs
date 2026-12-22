@@ -141,6 +141,7 @@ fn click_command(socket: &Path, link: &str) -> String {
 /// about when `terminal-notifier` is installed (Homebrew); `osascript`
 /// otherwise.
 pub struct System {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     link_socket: PathBuf,
 }
 

@@ -1,4 +1,3 @@
-use std::{fs, io, path::Path};
 
 pub use tod_core::collection::model::*;
 
@@ -155,20 +154,4 @@ mod tests {
         let collapsed = rows(&items, &config, &BTreeSet::from([RowKey::item("parent")]));
         assert!(!collapsed.iter().any(|row| row.key == RowKey::item("req-a")));
     }
-}
-
-pub(crate) fn ensure_parent(path: &Path) -> io::Result<()> {
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn save_json(path: &Path, value: &impl serde::Serialize) -> io::Result<()> {
-    ensure_parent(path)?;
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(format!(".{}.tmp", std::process::id()));
-    let temporary = std::path::PathBuf::from(temporary);
-    fs::write(&temporary, serde_json::to_vec_pretty(value)?)?;
-    fs::rename(&temporary, path)
 }

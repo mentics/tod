@@ -77,7 +77,6 @@ const PANEL: ColorToken = tok::SURFACE_RAISED;
 const LINE: ColorToken = tok::BORDER;
 /// The selected or active row.
 const ACCENT: ColorToken = tok::SELECTION_ITEM;
-const BLUE: ColorToken = tok::INFO;
 const ROW_HEIGHT: f32 = 30.;
 const HEADING_HEIGHT: f32 = 24.;
 const RESULTS_HEIGHT: f32 = 300.;
@@ -421,19 +420,6 @@ impl App {
         }
     }
 
-    fn show_settings(&self) {
-        #[cfg(feature = "live")]
-        if self.backend.is_some() {
-            self.surface.set(Surface::Settings);
-            self.link_settings.refresh();
-            self.improvement_settings.load(self);
-            return;
-        }
-        self.workspace.update(|workspace| {
-            workspace.message = "Settings need a live workspace. Open one with --data-root.".into();
-        });
-    }
-
     /// Keep the palette's items and the Tasks panel current as the data root
     /// changes: reload the records on each change notice. A failure is shown
     /// in the Tasks panel's message line, never dropped.
@@ -723,11 +709,6 @@ impl App {
             .data
             .with(|data| data.node.clone().map(|id| (id, data.title.clone())));
         self.open_workflow_run(task);
-    }
-
-    #[cfg(feature = "live")]
-    fn show_workflow_run_for_task(&self, task: (String, String)) {
-        self.open_workflow_run(Some(task));
     }
 
     fn open_workflow_run(&self, task: Option<(String, String)>) {
@@ -1902,8 +1883,6 @@ fn mount(
         .set_starter(tod_core::lifecycle::workflow::builtin::review_workflow());
     let workflow_actions = app.clone();
     let shortcut = app.clone();
-    let search = app.clone();
-    let context = app.clone();
     let message = app.workspace.clone();
     let page_surface = |app: &App, surface: Surface, view: View| {
         let active = app.surface.clone();
@@ -1961,7 +1940,6 @@ fn mount(
     #[cfg(not(feature = "live"))]
     let live_screen: Option<View> = None;
     // Collections and inspectors have their own state in each slot (REQ-FOLLOW-01).
-    let has_collection = app.collections.is_some() || live_screen.is_some();
     if let Some(panels) = &app.collections {
         let panes = panels.clone();
         hosted.push(shell::view::Hosted {

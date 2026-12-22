@@ -115,30 +115,6 @@ pub(crate) fn scrollbar_style() -> ScrollbarStyle {
     }
 }
 
-/// The row to scroll into view once it is built: ask for it when the cursor
-/// moves, and each row tells it when it mounts.
-#[derive(Clone, Default)]
-pub(crate) struct Reveal(Rc<RefCell<Option<String>>>);
-
-impl Reveal {
-    /// The row `key` is to be shown, when it is next built.
-    pub fn ask(&self, key: &str) {
-        *self.0.borrow_mut() = Some(key.to_string());
-    }
-
-    /// Called from the row `key`'s `on_mount`: scrolls it into view if asked for.
-    pub fn mounted(&self, key: &str, node: NodeHandle) {
-        if self.0.borrow().as_deref() != Some(key) {
-            return;
-        }
-        self.0.borrow_mut().take();
-        let later = node.clone();
-        node.after_layout(move || {
-            later.scroll_into_view(ScrollIntoView { block: RowAlign::Nearest, ..Default::default() });
-        });
-    }
-}
-
 /// Keeps a list's highlighted row in view as the keys move it. A row that
 /// follows its data in place (`crate::list::rows`) is not built again when the
 /// cursor reaches it, so it is remembered from its mount.

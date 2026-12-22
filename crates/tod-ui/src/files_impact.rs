@@ -25,7 +25,7 @@ use tod_store::{
     },
 };
 use zgx::{
-    compose::{View, button, column, component, div, modal, prelude::*, row, switch_or_none, text, text_signal},
+    compose::{View, button, column, component, div, prelude::*, row, switch_or_none, text, text_signal},
     input::{EventPhase, InputEvent, Key},
     reactive::Signal,
     theme::tok,

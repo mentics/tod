@@ -267,6 +267,7 @@ struct Entry {
 }
 
 /// The part of a window's state the driver saves and restores.
+#[cfg(feature = "agent-socket")]
 #[derive(Clone, PartialEq, Debug)]
 pub struct ViewState {
     pub view: usize,
@@ -536,6 +537,7 @@ impl Shell {
     }
 
     /// Show (or stop showing) that an agent is driving this window.
+    #[cfg(feature = "agent-socket")]
     pub fn set_driving(&self, on: bool) {
         if self.driving.with_untracked(|shown| *shown) != on {
             self.driving.set(on);
@@ -543,6 +545,7 @@ impl Shell {
     }
 
     /// Install the driver's check of input (see `input_watch`).
+    #[cfg(feature = "agent-socket")]
     pub fn set_input_watch(&self, watch: Option<Rc<dyn Fn(&mut EventContext) -> bool>>) {
         *self.input_watch.borrow_mut() = watch;
     }
@@ -556,6 +559,7 @@ impl Shell {
 
     /// What the window shows, for the driver to put back (`driver.rs`): the
     /// current view and its layout, and whether Settings covers it.
+    #[cfg(feature = "agent-socket")]
     pub fn view_state(&self) -> ViewState {
         self.state.with_untracked(|state| ViewState {
             view: state.views.current_index(),
@@ -567,6 +571,7 @@ impl Shell {
     /// Put the window back as `saved` says. Menus close, as on every switch.
     /// The layout is saved with the view, as any change of it is, but is not
     /// an undo step: it is not the user's edit.
+    #[cfg(feature = "agent-socket")]
     pub fn restore_view_state(&self, saved: &ViewState) -> Result<(), String> {
         let mut failed = None;
         self.state.update(|state| {
@@ -3794,32 +3799,6 @@ fn icon_button(shell: &Shell, name: &'static str, label: &str) -> View {
         .reactive_style(move || Styles::new().text_color(rgba(shell.tk().text_secondary)))
         .hover(|style| style.bg(rgba(theme::theme().hover)))
         .child(icon(name, 16.))
-}
-
-/// A shortcut shown inside a control (`kbd`).
-fn keycap(shell: &Shell, keys: &str) -> View {
-    let shell = shell.clone();
-    text(keys.to_string())
-        .text_size(theme::TEXT_XS)
-        .px(4.)
-        .rounded(theme::RADIUS_SM)
-        .reactive_style(move || {
-            let t = shell.tk();
-            Styles::new().bg(rgba(t.secondary)).text_color(rgba(t.text_tertiary))
-        })
-}
-
-fn bar_button_dynamic(shell: &Shell, label: impl Fn() -> String + 'static) -> View {
-    let shell = shell.clone();
-    let label = Rc::new(label);
-    button()
-        .h(theme::CONTROL_HEIGHT_SM + 4.)
-        .px(10.)
-        .rounded(theme::RADIUS_MD)
-        .items_center()
-        .reactive_style(move || Styles::new().bg(rgba(shell.tk().secondary)))
-        .hover(|style| style.bg(rgba(theme::theme().secondary_hover)))
-        .child(switch(move || label(), |label, _| text(label).text_size(theme::TEXT_SM)))
 }
 
 /// `build()` with a tooltip that appears after Settings › Appearance's hover delay,

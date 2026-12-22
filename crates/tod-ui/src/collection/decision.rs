@@ -166,7 +166,8 @@ pub fn for_item<'a>(decisions: &'a [Decision], item: &str) -> Vec<&'a Decision> 
 }
 
 /// Number of decisions still waiting for an answer.
-pub fn pending(decisions: &[Decision]) -> usize {
+#[cfg(test)]
+fn pending(decisions: &[Decision]) -> usize {
     decisions.iter().filter(|d| d.is_open()).count()
 }
 

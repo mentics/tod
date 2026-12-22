@@ -207,10 +207,6 @@ impl Workspace {
         }
     }
 
-    pub fn label(&self) -> &'static str {
-        "Command palette"
-    }
-
     /// The data changed: take its records. Nothing else is kept here: the
     /// selection lives in the collection panels.
     #[cfg(feature = "live")]
