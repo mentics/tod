@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tod_agent::{AgentProvider, AgentRunHandle, AgentRunState, PermissionOption, PermissionRequest, RunId, SessionTurn};
-use tod_store::chats::{Op, Send};
+use tod_store::chats::{Op, QueueOp, Send};
 use tod_store::interview::{ACTOR_USER, InterviewCommand};
 
 /// Every session turn sent, and the state the test gives each run.
@@ -230,7 +230,6 @@ fn stopping_one_reply_leaves_the_others_and_says_so() {
     host.send(message(&fx, kept, "keep me")).unwrap();
     agent.run_of("stop me");
     let run = agent.run_of("keep me");
-    assert!(host.send(message(&fx, stopped, "again")).is_err(), "one reply at a time in one conversation");
     host.cancel(stopped).unwrap();
     wait("the stop", || !replying(&host, stopped));
     let last = view(&fx, &host, stopped).turns.last().cloned().unwrap();
@@ -238,6 +237,133 @@ fn stopping_one_reply_leaves_the_others_and_says_so() {
     assert!(replying(&host, kept));
     agent.set(run, AgentRunState::Success(None));
     assert!(host.wait_idle(Duration::from_secs(20)));
+}
+
+/// The words queued in `id`, the next first.
+fn queued(fx: &Fixture, id: Uuid) -> Vec<String> {
+    fx.fleet.read(|conn| chats::queue(conn, id)).unwrap().into_iter().map(|queued| queued.send.text).collect()
+}
+
+fn item(fx: &Fixture, id: Uuid, text: &str) -> Uuid {
+    fx.fleet.read(|conn| chats::queue(conn, id)).unwrap().into_iter().find(|q| q.send.text == text).unwrap().id
+}
+
+fn end(agent: &Held, text: &str) {
+    agent.set(agent.run_of(text), AgentRunState::Success(Some(format!("did {text}"))));
+}
+
+#[test]
+fn messages_sent_while_replying_go_in_order_as_each_reply_ends() {
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    let id = Uuid::new_v4();
+    // Right behind the first message, before the conversation is even saved.
+    assert!(!host.send(message(&fx, id, "alpha")).unwrap());
+    for text in ["bravo", "charlie", "delta"] {
+        assert!(host.send(message(&fx, id, text)).unwrap());
+    }
+    assert_eq!(queued(&fx, id), ["bravo", "charlie", "delta"]);
+    host.queue(id, QueueOp::Move { item: item(&fx, id, "delta"), to: 1 }).unwrap();
+    host.queue(id, QueueOp::Remove { item: item(&fx, id, "bravo") }).unwrap();
+    assert_eq!(queued(&fx, id), ["delta", "charlie"]);
+    for text in ["alpha", "delta", "charlie"] {
+        end(&agent, text);
+    }
+    wait("the queue to empty", || queued(&fx, id).is_empty() && !replying(&host, id));
+    let said: Vec<String> = view(&fx, &host, id).turns.into_iter().map(|turn| turn.body).collect();
+    assert_eq!(said, ["alpha", "did alpha", "delta", "did delta", "charlie", "did charlie"]);
+}
+
+#[test]
+fn a_stopped_or_failed_reply_holds_the_queue_until_the_user_sends() {
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    let id = Uuid::new_v4();
+    host.send(message(&fx, id, "alpha")).unwrap();
+    agent.run_of("alpha");
+    host.send(message(&fx, id, "bravo")).unwrap();
+    host.cancel(id).unwrap();
+    wait("the stop", || !replying(&host, id));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!host.has_running());
+    assert_eq!(queued(&fx, id), ["bravo"]);
+    // A new message goes at once, and the queue after it.
+    assert!(!host.send(message(&fx, id, "charlie")).unwrap());
+    end(&agent, "charlie");
+    agent.run_of("bravo");
+    host.send(message(&fx, id, "delta")).unwrap();
+    agent.set(agent.run_of("bravo"), AgentRunState::Failure("no credit".into()));
+    wait("the failure", || !replying(&host, id));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(queued(&fx, id), ["delta"]);
+    // Sending the held one starts it.
+    host.queue(id, QueueOp::SendNow { item: item(&fx, id, "delta") }).unwrap();
+    end(&agent, "delta");
+    wait("the last reply", || queued(&fx, id).is_empty() && !replying(&host, id));
+}
+
+#[test]
+fn send_now_stops_the_reply_and_goes_first() {
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    let id = Uuid::new_v4();
+    host.send(message(&fx, id, "alpha")).unwrap();
+    agent.run_of("alpha");
+    host.send(message(&fx, id, "bravo")).unwrap();
+    host.send(message(&fx, id, "charlie")).unwrap();
+    host.queue(id, QueueOp::SendNow { item: item(&fx, id, "charlie") }).unwrap();
+    end(&agent, "charlie");
+    end(&agent, "bravo");
+    wait("the queue to empty", || queued(&fx, id).is_empty() && !replying(&host, id));
+    let said: Vec<String> = view(&fx, &host, id).turns.into_iter().map(|turn| turn.body).collect();
+    assert_eq!(said, ["alpha", "Stopped to send your next message", "charlie", "did charlie", "bravo", "did bravo"]);
+}
+
+#[test]
+fn a_message_being_edited_is_not_sent_until_the_edit_ends() {
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    let (id, me) = (Uuid::new_v4(), Uuid::new_v4());
+    host.send(message(&fx, id, "alpha")).unwrap();
+    host.send(message(&fx, id, "bravo")).unwrap();
+    let bravo = item(&fx, id, "bravo");
+    host.queue(id, QueueOp::Edit { item: bravo, by: me }).unwrap();
+    assert!(host.queue(id, QueueOp::Edit { item: bravo, by: Uuid::new_v4() }).is_err(), "one editor at a time");
+    end(&agent, "alpha");
+    wait("the reply", || !replying(&host, id));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(queued(&fx, id), ["bravo"]);
+    assert!(host.has_work(), "the daemon stays for it");
+    host.queue(id, QueueOp::Save { item: bravo, by: me, text: "better".into() }).unwrap();
+    end(&agent, "better");
+    wait("the queue to empty", || queued(&fx, id).is_empty() && !replying(&host, id));
+    assert!(host.queue(id, QueueOp::Save { item: bravo, by: me, text: "late".into() }).is_err());
+}
+
+#[test]
+fn a_queue_goes_on_after_a_restart_unless_the_reply_was_cut_off() {
+    let fx = fixture();
+    let (first, agent) = host(&fx);
+    let (ended, cut) = (Uuid::new_v4(), Uuid::new_v4());
+    for id in [ended, cut] {
+        first.send(message(&fx, id, &format!("alpha {id}"))).unwrap();
+        first.send(message(&fx, id, &format!("bravo {id}"))).unwrap();
+        agent.run_of(&format!("alpha {id}"));
+    }
+    // One reply ends as the daemon shuts down; the other is cut off.
+    first.inner_draining_for_test();
+    end(&agent, &format!("alpha {ended}"));
+    wait("the reply", || !replying(&first, ended));
+    first.drain(Duration::from_millis(50));
+    assert_eq!((queued(&fx, ended).len(), queued(&fx, cut).len()), (1, 1));
+
+    let (second, agent) = host(&fx);
+    second.recover().unwrap();
+    second.resume_queues().unwrap();
+    end(&agent, &format!("bravo {ended}"));
+    wait("the queued message", || queued(&fx, ended).is_empty() && !replying(&second, ended));
+    assert_eq!(queued(&fx, cut), [format!("bravo {cut}")]);
+    assert!(!replying(&second, cut));
 }
 
 #[test]

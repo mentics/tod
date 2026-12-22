@@ -1030,6 +1030,14 @@ impl Backend {
         Ok(Workspace::live(load_records(&session.fleet)?, frequency))
     }
 
+    /// Ends after `time`.
+    pub fn after(&self, time: std::time::Duration) -> tokio::task::JoinHandle<Result<(), String>> {
+        self.runtime.spawn(async move {
+            tokio::time::sleep(time).await;
+            Ok(())
+        })
+    }
+
     /// Run `work` with the store and the data root, off the UI thread.
     pub fn with_store<T: Send + 'static>(
         &self,

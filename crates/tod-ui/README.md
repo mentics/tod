@@ -471,6 +471,12 @@ and the item's chat appears in a conversation slot. Each slot is a panel of
 its own (`chat::Panel`). The clock lists the item's conversations with their
 marks, and **New conversation** starts another, at any time.
 
+A message sent while the agent replies is queued in `tod.db` and goes when the
+reply ends, one at a time, whether or not a window is open. The queue sits above
+the composer: drag to reorder, edit, remove, or **Send now**, which stops the
+reply. A reply that failed or was stopped holds the queue until the user sends
+something in that conversation. A message being edited is not sent meanwhile.
+
 The panel only shows core's data: it reads `tod_core::chat::page` through
 `chat::Source`, and sends, stops and answers through `tod-agentd`, which runs
 every conversation and keeps running them after the window closes. Point a

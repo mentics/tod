@@ -25,6 +25,9 @@ pub fn start(store: &Arc<FleetStore>, agent: &SharedAgent, data_root: &Path) -> 
     for problem in problems {
         tracing::error!("a saved chat was not brought into the store: {problem}");
     }
+    if let Err(error) = host.resume_queues() {
+        tracing::error!("going on with the messages the last daemon left queued failed: {error:#}");
+    }
     host
 }
 

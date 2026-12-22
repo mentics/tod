@@ -180,8 +180,15 @@ impl DaemonWriter {
     }
 
     /// Send a message to a chat; see [`Command::ChatSend`].
-    pub fn chat_send(&self, send: tod_store::chats::Send) -> Result<()> {
-        self.call(Command::ChatSend { send })?;
+    /// `true` when it was queued behind a reply still running.
+    pub fn chat_send(&self, send: tod_store::chats::Send) -> Result<bool> {
+        let response = self.call(Command::ChatSend { send })?;
+        response.value.and_then(|value| value.as_bool()).ok_or_else(|| anyhow::anyhow!("tod-agentd did not say whether the message was queued"))
+    }
+
+    /// Change what a chat has queued.
+    pub fn chat_queue(&self, conversation: Uuid, op: tod_store::chats::QueueOp) -> Result<()> {
+        self.call(Command::ChatQueue { conversation, op })?;
         Ok(())
     }
 

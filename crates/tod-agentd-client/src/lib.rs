@@ -173,8 +173,12 @@ pub enum Command {
     /// Every node's runner state, as the `value` (a list of `RunnerState`).
     RunnerSnapshot,
     /// Send a message to a chat, new or old (`tod_core::chat::host`). Answered
-    /// once it is accepted; the turn's progress comes as [`Event::Chat`].
+    /// once it is accepted; the turn's progress comes as [`Event::Chat`]. The
+    /// `value` is `true` when the agent is still replying there, and the
+    /// message was queued.
     ChatSend { send: tod_store::chats::Send },
+    /// Change what a chat has queued.
+    ChatQueue { conversation: Uuid, op: tod_store::chats::QueueOp },
     /// Stop the reply a chat has in flight.
     ChatCancel { conversation: Uuid },
     /// Answer the permission request `run` waits on.

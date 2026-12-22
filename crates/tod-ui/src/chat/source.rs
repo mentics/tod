@@ -3,7 +3,7 @@
 
 use tod_agent::{AgentPlatform, RunId};
 use tod_core::chat::{Overview, Page, Provider};
-use tod_store::chats::{Live, Send};
+use tod_store::chats::{Live, QueueOp, Send};
 use uuid::Uuid;
 
 use super::About;
@@ -16,7 +16,11 @@ pub(crate) trait Source {
     /// Every item's mark, and what a chat can run on.
     fn overview(&self, live: Vec<Live>) -> Pending<Overview>;
     /// Send a message. Answers once it is on its way, not when it is replied to.
-    fn send(&self, send: Send) -> Pending<()>;
+    /// `true` when the agent is still replying there, and the message is queued.
+    fn send(&self, send: Send) -> Pending<bool>;
+    fn queue(&self, conversation: Uuid, op: QueueOp) -> Pending<()>;
+    /// Answers after `time`.
+    fn after(&self, time: std::time::Duration) -> Pending<()>;
     fn stop(&self, conversation: Uuid) -> Pending<()>;
     fn respond(&self, conversation: Uuid, run: RunId, option: String) -> Pending<()>;
     fn seen(&self, conversation: Uuid, seq: i64) -> Pending<()>;
@@ -58,7 +62,13 @@ impl Source for Memory {
                 .into(),
         }))
     }
-    fn send(&self, _: Send) -> Pending<()> {
+    fn send(&self, _: Send) -> Pending<bool> {
+        done(Err(NO_ROOT.into()))
+    }
+    fn queue(&self, _: Uuid, _: QueueOp) -> Pending<()> {
+        done(Err(NO_ROOT.into()))
+    }
+    fn after(&self, _: std::time::Duration) -> Pending<()> {
         done(Err(NO_ROOT.into()))
     }
     fn stop(&self, _: Uuid) -> Pending<()> {
@@ -102,13 +112,24 @@ mod data_root {
                     .map_err(|error| format!("Could not read the conversations. {error:#}"))
             }))
         }
-        fn send(&self, send: Send) -> Pending<()> {
+        fn send(&self, send: Send) -> Pending<bool> {
             joined(self.with_store(move |_, root| {
                 refuse_write("A message to an agent")?;
                 DaemonWriter::new(root, None)
                     .chat_send(send.clone())
                     .map_err(|error| format!("Could not send the message. {error:#}"))
             }))
+        }
+        fn queue(&self, conversation: Uuid, op: QueueOp) -> Pending<()> {
+            joined(self.with_store(move |_, root| {
+                refuse_write("Changing the queued messages")?;
+                DaemonWriter::new(root, None)
+                    .chat_queue(conversation, op.clone())
+                    .map_err(|error| format!("Could not change the queued messages. {error:#}"))
+            }))
+        }
+        fn after(&self, time: std::time::Duration) -> Pending<()> {
+            joined(self.after(time))
         }
         fn stop(&self, conversation: Uuid) -> Pending<()> {
             joined(self.with_store(move |_, root| {

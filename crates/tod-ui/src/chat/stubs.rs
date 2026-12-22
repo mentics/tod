@@ -99,8 +99,6 @@ const REJECTED: &[&str] = &[
     "billing.status",
     "chat.paste_image",
     "chat.question_back",
-    "chat.queue_edit",
-    "chat.queue_finish",
     "chat.remove_held",
     "chat.stop_task",
     "chat.stop_waiting",

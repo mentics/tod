@@ -174,6 +174,8 @@ pub struct Chat {
     pub used: Option<AgentLaunchOptions>,
     pub turns: Vec<Turn>,
     pub live: Option<Live>,
+    /// The messages waiting for the reply to end, the next one first.
+    pub queue: Vec<chats::Queued>,
     /// The last failure, when the transcript does not say it already.
     pub error: Option<String>,
 }
@@ -235,6 +237,7 @@ pub fn load(conn: &Connection, id: Uuid, live: &[Live]) -> Result<Option<Chat>> 
         used,
         turns,
         live: None,
+        queue: chats::queue(conn, id)?,
         error,
     };
     chat.set_live(live);
@@ -256,6 +259,7 @@ fn runner_live(conn: &Connection, conversation: &Conversation) -> Result<Option<
         permission: None,
         error: None,
         launch: None,
+        queued: None,
     }))
 }
 
