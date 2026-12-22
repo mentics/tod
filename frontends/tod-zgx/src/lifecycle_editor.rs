@@ -756,11 +756,9 @@ impl Editor {
                 "Copy the current workflow or paste a workflow to open a new draft.",
             ))
             .child(
-                text_area("Workflow JSON", self.transfer.clone())
-                    .w_full()
-                    .h(260.)
-                    .bg(PANEL)
-                    .p(8.),
+                crate::text_box::text_box("Workflow JSON", self.transfer.clone(), 260., |area| {
+                    area.bg(PANEL).p(8.)
+                }),
             )
             .child(
                 row()

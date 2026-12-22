@@ -301,7 +301,8 @@ button.zw-navto:hover { background: var(--selected); }
 /* Scrollbars never hide (visual-language.md): styled this way the browser draws them at rest too, whatever the system setting. scrollbar-width / scrollbar-color would turn this off. */
 ::-webkit-scrollbar { width: 14px; height: 14px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--border-strong); background-clip: padding-box; border: 4px solid transparent; border-radius: 7px; }
+::-webkit-scrollbar-thumb { background: var(--text-tertiary); background-clip: padding-box; border: 4px solid transparent; border-radius: 7px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-secondary); background-clip: padding-box; }
 .z-row.undone { color: var(--text-disabled); }
 .z-row.undone .ttl { text-decoration: line-through; }
 
