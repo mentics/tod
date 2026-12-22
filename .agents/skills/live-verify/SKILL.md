@@ -49,6 +49,8 @@ The orchestrator is shared by every user of the workspace and by the user's
 real root: redeploying it is expected here, but say so in your report. Never
 leave a copy of a sandbox binary in `target/debug/sandbox`.
 
+> **Out of date (2026-12-21).** The launch and drive commands below are the old app's. The app is now `crates/tod-ui`, which has no `--agent-socket-port`, `--no-focus`, `--width` or `sock.py` protocol: it is driven through the inspection socket ([crates/tod-ui/README.md](../../../crates/tod-ui/README.md#zgx-inspection-socket)). Until this skill is ported, do not follow its socket commands; launch as AGENTS.md ("Driving the app for UI work") says, with `--data-root ~/.local/share/tod-live-verify`, and use `tod-cli` for what the app cannot do yet.
+
 ## Launch (and relaunch after every rebuild)
 
 Stop only instances you started (control socket `quit`, then kill by data root

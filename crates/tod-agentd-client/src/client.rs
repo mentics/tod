@@ -318,7 +318,7 @@ pub fn ensure_running(data_root: &Path, executable: &Path) -> Result<Ensured> {
         };
         if built != me.stamp {
             bail!(
-                "{} is from a different build than this program ({built}, not {});                  build tod-agentd too (cargo build -p tod-agentd)",
+                "{} is from a different build than this program ({built}, not {}); build tod-agentd too (cargo build -p tod)",
                 executable.display(),
                 me.stamp
             );

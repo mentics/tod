@@ -95,7 +95,7 @@ Tasks and other outline items are created, renamed, described, moved and deleted
 - A manual list keeps `⌫` (leave the list) and `⌥↑` `⌥↓` (its own order). In a grouped list `⌥↑` `⌥↓` do not reorder.
 - Each edit is one step for ⌘Z. Undoing a delete brings the items back, not a removed worktree or sandbox.
 
-Built: `tod_core::outline_edit`, `frontends/tod-zgx/src/collection/outline_edit.rs`.
+Built: `tod_core::outline_edit`, `crates/tod-ui/src/collection/outline_edit.rs`.
 
 **Acceptance** — By keyboard alone, create a task in another, rename it, describe it, move it, delete it, and undo each. Delete an item whose child has a worktree with uncommitted work: the dialog names the location and offers no Delete.
 

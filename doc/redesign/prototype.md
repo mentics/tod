@@ -1,6 +1,6 @@
 # Interactive prototype
 
-The native ZGX frontend exercises a first slice of the collection panel spec alongside the command palette, including browsing the panel's own requirements as items. The walkthroughs below cover the wider design. [Native frontend](../../frontends/tod-zgx/README.md#collection-panels) · [Collection panel spec](collection-panel.md)
+The native ZGX frontend exercises a first slice of the collection panel spec alongside the command palette, including browsing the panel's own requirements as items. The walkthroughs below cover the wider design. [Native frontend](../../crates/tod-ui/README.md#collection-panels) · [Collection panel spec](collection-panel.md)
 
 ## WORK-QUERY-PROTOTYPE · Exercise the query bar
 
