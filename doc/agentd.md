@@ -140,7 +140,8 @@ when it is gone, looking again after 0.5 s and doubling up to 10 s. Without
 it nothing syncs the cloud, and the app would show the last of it as if it
 were current, so an outage is never silent: it is logged at error, and after
 10 s the status bar shows **Not syncing since HH:MM** with the reason (a
-daemon that exits at start is reported with the last line of `agentd.log`;
+daemon that exits at start is reported with the last line of `agentd.log`
+(kept within 20 MB, with four rolled files beside it: `tod-agentd`'s `log_file`);
 a held `tod.lock` names its holder's pid and command line, which every
 holder writes into the file).
 

@@ -205,10 +205,8 @@ struct SavedCollection {
     problem: RefCell<Option<shepherd::Shared>>,
     /// A task's Setup section (`crate::task_setup`), once a data root is behind it.
     setup: RefCell<Option<SetupSection>>,
-    /// Focus is in Setup, where a key is typed text and no shortcut.
+    /// Focus is in Setup, whose controls take their own keys.
     in_setup: std::cell::Cell<bool>,
-    /// The same, in the visual designer's message box.
-    in_design: std::cell::Cell<bool>,
     /// Where a link inside an inspector opens (the shell's: the floating inspector
     /// and a pinned one need it); false when it left the link to `select`.
     open_link: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, &str) -> bool>>>,
@@ -3769,7 +3767,6 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
             .child(inspect_more::activity_section(slot, saved, item.clone()));
         // What is set on the task: capabilities, files, branch, state.
         saved.in_setup.set(false);
-        saved.in_design.set(false);
         if let (Ok(node), Some(setup)) = (item.id.parse::<uuid::Uuid>(), saved.setup.borrow().clone()) {
             let within = saved.clone();
             body = body.child(setup(Rc::new(move |name| slot.id(name)), node, saved.extras.refreshed.clone()).on_event(move |event| {
@@ -3963,7 +3960,6 @@ impl Panels {
             problem: Default::default(),
             setup: Default::default(),
             in_setup: Default::default(),
-            in_design: Default::default(),
             open_link: Default::default(),
             suggestions: Default::default(),
             open_work: Default::default(),
@@ -4882,6 +4878,8 @@ impl Panels {
         let key_saved = saved.clone();
         let view_saved = saved.clone();
         let mounted = saved.clone();
+        let home: Rc<RefCell<Option<zgx::compose::NodeHandle>>> = Default::default();
+        let at_home = home.clone();
         // The floating inspector takes keyboard focus when it opens, so 1-9
         // answer its decision without a click.
         let floating = {
@@ -4896,6 +4894,7 @@ impl Panels {
             .on_mount(move |node| {
                 mounted.stuck.panel(slot, node.clone());
                 mounted.extras.work.home(slot, node.clone());
+                at_home.replace(Some(node.clone()));
                 if floating() && !node.focus() {
                     let later = node.clone();
                     node.after_layout(move || {
@@ -4908,11 +4907,11 @@ impl Panels {
                 if event.phase == EventPhase::Bubble {
                     return;
                 }
-                // While a correction or a stuck request's answer is typed, its keys are text.
-                if key_saved.correcting.with(Option::is_none)
-                    && !key_saved.in_setup.get()
-                    && !key_saved.in_design.get()
-                    && let Some(item) = key_shown().and_then(|id| inspect_more::shown_item(&key_saved, &id))
+                // In a text field every key is that field's, and in Setup its controls'.
+                if key_saved.in_setup.get() || home.borrow().as_ref().is_some_and(|node| node.editing()) {
+                    return;
+                }
+                if let Some(item) = key_shown().and_then(|id| inspect_more::shown_item(&key_saved, &id))
                     && !stuck::typing(&key_saved, slot, &item.id)
                     && key_saved.extras.work_key(slot, &item, event)
                 {
@@ -4938,7 +4937,7 @@ impl Panels {
                 }
                 let Some(item) = key_shown() else { return };
                 let found = key_saved.items.with(|items| items.iter().find(|held| held.id.as_ref() == item).cloned());
-                if key_saved.extras.forms_open(&item) || key_saved.in_setup.get() || key_saved.in_design.get() || stuck::typing(&key_saved, slot, &item) {
+                if key_saved.extras.forms_open(&item) || stuck::typing(&key_saved, slot, &item) {
                     return;
                 }
                 if let Some(found) = found {
@@ -5126,6 +5125,20 @@ impl Panels {
         ui.dispatch(InputEvent::KeyUp { key, modifiers: Modifiers::default() });
         ui.prepare_frame();
         assert_eq!(answer(), Some(0), "number key answers the open decision");
+        // Writing a correction, a letter is text and not the inspector's shortcut.
+        self.saved.correcting.set(Some(decision_id.clone()));
+        click(ui, "correction-input");
+        assert!(ui.input.focused().is_some_and(|node| ui.is_editor(node)), "the correction has the keyboard");
+        for letter in ["l", "e"] {
+            let key = Key::Character(letter.into());
+            ui.dispatch(InputEvent::KeyDown { key: key.clone(), modifiers: Modifiers::default(), repeat: false });
+            ui.dispatch(InputEvent::KeyUp { key, modifiers: Modifiers::default() });
+            ui.prepare_frame();
+            let extras = &self.saved.extras;
+            assert!(extras.linking.get().is_none() && extras.editing_tags.get().is_none(), "{letter} typed in a correction opens a form");
+        }
+        self.saved.correcting.set(None);
+        ui.prepare_frame();
         // Leave it open for the next run of the demo.
         all.update(|all| decision::set_answer(all, &decision_id, None).unwrap());
     }

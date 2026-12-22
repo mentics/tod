@@ -76,6 +76,9 @@ pub fn run(data_root: &Path) -> Result<bool> {
         return Ok(false);
     }
 
+    // This daemon's own log now, and nobody else's: it holds the lock.
+    limit_log(&paths);
+
     // The store comes before the port: a client that can connect can write.
     // It takes its own lock before any migration.
     let store = Arc::new(
@@ -381,7 +384,13 @@ fn retire_pass(store: &tod_store::fleet::FleetStore) {
     }
 }
 
-/// Ends the daemon when [`lifetime::should_exit`] says to, checked every
+fn limit_log(paths: &Paths) {
+    if let Err(err) = crate::log_file::keep_within_limit(&paths.log()) {
+        tracing::warn!("tod-agentd: could not roll {}: {err}", paths.log().display());
+    }
+}
+
+/// Keeps the log within its size, and ends the daemon when [`lifetime::should_exit`] says to, checked every
 /// minute. The reason is logged at info.
 fn watch_lifetime(shared: Arc<Shared>, root: std::path::PathBuf, port: u16) {
     let idle = lifetime::idle_limit();
@@ -392,6 +401,7 @@ fn watch_lifetime(shared: Arc<Shared>, root: std::path::PathBuf, port: u16) {
             return;
         }
         let root_exists = root.exists();
+        limit_log(&Paths::new(&root));
         let has_work = root_exists
             && (shared.chats.has_work() || shared.runners.has_active_or_scheduled_work().unwrap_or_else(|err| {
                 tracing::warn!("tod-agentd: cannot check scheduled work before idle exit: {err:#}");

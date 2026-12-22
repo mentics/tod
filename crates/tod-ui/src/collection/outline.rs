@@ -100,7 +100,6 @@ impl OutlinePanel {
             problem: Default::default(),
             setup: Default::default(),
             in_setup: Default::default(),
-            in_design: Default::default(),
             open_link: Default::default(),
             suggestions: Default::default(),
             open_work: Default::default(),

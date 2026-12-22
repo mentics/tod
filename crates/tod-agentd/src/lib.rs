@@ -5,6 +5,7 @@
 pub mod actor_journey;
 mod chats;
 pub mod lifetime;
+mod log_file;
 pub mod pinned_cli;
 pub mod runners;
 pub mod server;

@@ -78,7 +78,7 @@ The UI thread only handles input and draws. Every action shows its result at onc
 
 - Show the expected result immediately. If the work fails, restore the real state and say what failed.
 - Work that takes noticeable time shows a spinner where its result will appear. The rest of the window stays usable.
-- Actions on the same thing apply in the order they were made, including undo of one still being saved.
+- Actions on the same thing apply in the order they were made, including undo of one still being saved: a second ⌘Z pressed while the first is being applied waits and then undoes the next change. A conflict or a failure drops what waits, and a held key never queues.
 
 **Acceptance** — With storage delayed by five seconds, every keystroke, layout change, and undo still responds in the next frame.
 

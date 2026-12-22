@@ -3296,6 +3296,38 @@ fn layout_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle, pr
     shell.set_data_history(Some(fake(0)));
     shell.state.update(|s| s.history.record(start.clone()));
     assert_eq!(shell.next_label(true).as_deref(), Some("Layout change"), "the newer layout change comes first");
+    // ⌘Z pressed again while a data change is being undone undoes the next one
+    // when that is done; a failure drops what waited.
+    {
+        let stack: Rc<RefCell<Vec<shell::view::DataStep>>> = Rc::new(RefCell::new(
+            ["1", "2", "3"]
+                .iter()
+                .zip(1..)
+                .map(|(id, n)| shell::view::DataStep { id: id.to_string(), label: format!("Edit {id}"), at: now + 60_000 + n, undone_at: None, target: None })
+                .collect(),
+        ));
+        let ran: Rc<RefCell<Vec<String>>> = Default::default();
+        let (steps, log) = (stack.clone(), ran.clone());
+        shell.set_data_history(Some(shell::view::DataHistory {
+            steps: Rc::new(move || steps.borrow().clone()),
+            run: Rc::new(move |id, _, _| {
+                log.borrow_mut().push(id);
+                Box::pin(std::future::pending())
+            }),
+        }));
+        let z = |repeat| InputEvent::KeyDown { key: Key::Character("z".into()), modifiers: primary, repeat };
+        for repeat in [false, false, false, true, true] {
+            ui.dispatch(z(repeat));
+        }
+        assert_eq!(*ran.borrow(), ["3"], "one at a time");
+        let done = stack.borrow_mut().pop().unwrap();
+        shell.data_step_ended(done, true, Ok(shell::view::StepResult::Done("Edit 3".into())));
+        assert_eq!(*ran.borrow(), ["3", "2"], "the second press undoes the change before");
+        let failed = stack.borrow().last().unwrap().clone();
+        shell.data_step_ended(failed, true, Err("no".into()));
+        assert_eq!(*ran.borrow(), ["3", "2"], "a failure drops the third press, and a held key never waits");
+        shell.state.update(|s| s.error.clear());
+    }
     // An undo that meets a later change asks (REQ-UNDO-01, "ask per
     // conflict"): an in-window prompt with the three choices and Cancel,
     // operated by keys; nothing runs until one is chosen.

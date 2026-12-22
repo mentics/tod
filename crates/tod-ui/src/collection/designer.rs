@@ -233,17 +233,7 @@ impl Shared {
             ))
     }
 
-    /// Whether the message box has the focus, where a key is typed text.
-    fn typing(&self, typing: bool) {
-        if let Some(saved) = self.saved.upgrade() {
-            saved.in_design.set(typing);
-        }
-    }
-
     fn panel(&self, slot: Slot) -> View {
-        // A box built anew has no focus yet.
-        self.typing(false);
-        let focus = self.clone();
         let (progress, problems, permission, actions) = (self.shown.clone(), self.shown.clone(), self.shown.clone(), self.shown.clone());
         let (retry, permit, act) = (self.clone(), self.clone(), self.clone());
         let (enter, send, escape) = (self.clone(), self.clone(), self.words.clone());
@@ -317,12 +307,7 @@ impl Shared {
                             .px(8.)
                             .border(1.)
                             .border_color(tok::BORDER)
-                            .rounded(5.)
-                            .on_event(move |event| match event.event {
-                                InputEvent::Focus => focus.typing(true),
-                                InputEvent::Blur => focus.typing(false),
-                                _ => {}
-                            }),
+                            .rounded(5.),
                     )
                     .child(push(slot.id("design-send"), "Send", "Send this to the design agent", move || send.say()))
                     .on_event(move |event| {

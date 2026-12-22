@@ -108,9 +108,23 @@ pub trait FrontApp {
 /// The list of notices in the app.
 pub const NOTICES_LINK: &str = "tod://notifications";
 
-/// Where the running app listens for the links clicked in notifications.
+/// The longest socket path every system takes: macOS allows 103 bytes, Linux 107.
+const SOCKET_PATH_LIMIT: usize = 103;
+
+/// Where the running app listens for the links clicked in notifications: in
+/// the data root, or, when that path is too long for a socket, in the user's
+/// cache directory under a name made from the data root's.
 pub fn link_socket(root: &Path) -> PathBuf {
-    root.join("link.sock")
+    let own = root.join("link.sock");
+    if own.as_os_str().len() <= SOCKET_PATH_LIMIT {
+        return own;
+    }
+    // Without a cache directory the long path stays, and listening says why it fails.
+    let Some(cache) = dirs::cache_dir() else { return own };
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(own.as_os_str().as_encoded_bytes());
+    let name: String = digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect();
+    cache.join("tod").join(format!("link-{name}.sock"))
 }
 
 /// What `terminal-notifier` runs on a click: hand the link to the running
@@ -1304,6 +1318,16 @@ mod tests {
         // Answered: the next pass sends nothing.
         assert_eq!(serve_test_requests(&fleet, &spy, 4).unwrap(), 0);
         assert_eq!(spy.sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_long_data_root_still_has_a_socket_that_fits() {
+        assert_eq!(link_socket(Path::new("/data")), Path::new("/data/link.sock"));
+        let long = |end: &str| PathBuf::from(format!("/{}/{end}", "x".repeat(120)));
+        let one = link_socket(&long("a"));
+        assert!(one.as_os_str().len() <= SOCKET_PATH_LIMIT, "{}", one.display());
+        assert_eq!(one, link_socket(&long("a")), "the app and the daemon agree");
+        assert_ne!(one, link_socket(&long("b")), "each data root has its own");
     }
 
     #[test]

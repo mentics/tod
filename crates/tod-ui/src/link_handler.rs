@@ -43,6 +43,9 @@ fn bundle_of(exe: &Path) -> Option<PathBuf> {
 pub fn listen(path: &Path, links: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> Result<(), String> {
     use std::{io::Read, os::unix::net::UnixListener, time::Duration};
     let failed = |error: std::io::Error| format!("Clicking a notification cannot reach this window: {}: {error}", path.display());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(failed)?;
+    }
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(failed(error)),
         _ => {}

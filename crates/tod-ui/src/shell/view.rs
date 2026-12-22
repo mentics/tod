@@ -394,6 +394,8 @@ pub struct Shell {
     /// The data changes ⌘Z also undoes, and the one being undone or redone now.
     data: Rc<std::cell::RefCell<Option<DataHistory>>>,
     data_busy: Rc<std::cell::RefCell<Option<String>>>,
+    /// The undos (`true`) and redos asked for meanwhile, done in turn after it.
+    data_waiting: Rc<std::cell::RefCell<std::collections::VecDeque<bool>>>,
     /// The conflict the prompt is asking about.
     undo_conflict: Rc<std::cell::RefCell<Option<ConflictPrompt>>>,
     /// An agent is driving this window through the inspection socket
@@ -445,6 +447,7 @@ impl Shell {
             data: Default::default(),
             undo_conflict: Default::default(),
             data_busy: Default::default(),
+            data_waiting: Default::default(),
             settings_list_node: Default::default(),
             status: Default::default(),
             log: Default::default(),
@@ -1120,11 +1123,33 @@ impl Shell {
     }
 
     pub fn undo(&self) {
-        self.guarded_step(true);
+        self.step_in_turn(true);
     }
 
     pub fn redo(&self) {
-        self.guarded_step(false);
+        self.step_in_turn(false);
+    }
+
+    /// Undo or redo now, or after the data change being undone or redone: what
+    /// comes next is only known then.
+    fn step_in_turn(&self, back: bool) {
+        if self.data_busy.borrow().is_some() {
+            self.data_waiting.borrow_mut().push_back(back);
+        } else {
+            self.guarded_step(back);
+        }
+    }
+
+    /// Do the steps that waited, up to the next one off the UI thread. A
+    /// question to the user drops the rest: they were asked for without it.
+    fn run_waiting(&self) {
+        while self.data_busy.borrow().is_none() {
+            if self.state.with_untracked(|state| matches!(state.menu, Some(Menu::Unsaved | Menu::UndoConflict))) {
+                self.data_waiting.borrow_mut().clear();
+            }
+            let Some(back) = self.data_waiting.borrow_mut().pop_front() else { return };
+            self.guarded_step(back);
+        }
     }
 
     /// The data changes ⌘Z also reaches (`None`: only the window's own steps).
@@ -1170,22 +1195,33 @@ impl Shell {
         let shell = self.clone();
         self.tasks.spawn(async move {
             let result = job.await;
-            *shell.data_busy.borrow_mut() = None;
-            match result {
-                Ok(StepResult::Done(label)) => {
-                    shell.close_conflict();
-                    shell.toast(format!("{}: {label}", if back { "Undid" } else { "Redid" }));
-                    shell.go_to(step.target.as_ref());
-                }
-                Ok(StepResult::Conflict(conflict)) => shell.show_conflict(step, back, conflict),
-                Err(error) => {
-                    shell.close_conflict();
-                    shell.state.update(|state| {
-                        state.error = format!("Could not {} \"{}\". {error}", if back { "undo" } else { "redo" }, step.label);
-                    });
-                }
-            }
+            shell.data_step_ended(step, back, result);
         });
+    }
+
+    /// The data change was undone or redone, or was not. The steps that waited
+    /// go on only when it was.
+    pub fn data_step_ended(&self, step: DataStep, back: bool, result: Result<StepResult, String>) {
+        *self.data_busy.borrow_mut() = None;
+        match result {
+            Ok(StepResult::Done(label)) => {
+                self.close_conflict();
+                self.toast(format!("{}: {label}", if back { "Undid" } else { "Redid" }));
+                self.go_to(step.target.as_ref());
+                self.run_waiting();
+            }
+            Ok(StepResult::Conflict(conflict)) => {
+                self.data_waiting.borrow_mut().clear();
+                self.show_conflict(step, back, conflict);
+            }
+            Err(error) => {
+                self.data_waiting.borrow_mut().clear();
+                self.close_conflict();
+                self.state.update(|state| {
+                    state.error = format!("Could not {} \"{}\". {error}", if back { "undo" } else { "redo" }, step.label);
+                });
+            }
+        }
     }
 
     /// Ask what to do about a change made since: the in-window prompt, in
@@ -2434,6 +2470,9 @@ impl Shell {
                     InputEvent::KeyDown { key: Key::Escape, .. } if crate::undo_scope::owns_escape(event.target) => {
                         return;
                     }
+                    // Held down, ⌘Z does not queue steps to run after it is let go.
+                    InputEvent::KeyDown { key: Key::Character(c), modifiers, repeat: true }
+                        if modifiers.primary_shortcut() && c.eq_ignore_ascii_case("z") && shell.data_busy.borrow().is_some() => {}
                     InputEvent::KeyDown { key, modifiers, repeat: _ } if shell.key(key, *modifiers) => {
                         held.borrow_mut().push(key.clone());
                     }
