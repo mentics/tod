@@ -579,7 +579,8 @@ return to the decision card to record your answer.
 - [collection](src/collection/) owns the collection panel views, shared saved
   config, and per-slot navigation state.
 
-Run the native smoke test with `cargo run -p tod -- --smoke-test`; it prints
+Run the native smoke test with `ZGX_OFFSCREEN=1 cargo run -p tod -- --smoke-test`
+(on screen, the real mouse and focus can reach its window and fail a click); it prints
 "Native ZGX palette and collection checks passed". Its writes never reach a store:
 the saved collections' writer, the inspector's tags and links, and the improvement,
 draft and Shepherd ops are in-memory recorders ([smoke_support.rs](src/smoke_support.rs)).
