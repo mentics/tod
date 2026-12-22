@@ -21,6 +21,7 @@ use tod_store::outline::{
 use tod_store::{fleet::FleetStore, lifecycle_config};
 
 mod improve;
+mod stuck;
 
 use crate::{
     collection::{OutlineData, decision::Decision},
@@ -603,7 +604,7 @@ impl Backend {
             // Lessons, patterns, changes, analyses and metrics are items too.
             let improvement = Self::improvement_items(conn, &items)?;
             items.extend(improvement);
-            let decisions = tod_store::decisions::DecisionRepo::new(conn)
+            let mut decisions = tod_store::decisions::DecisionRepo::new(conn)
                 .list_open()?
                 .into_iter()
                 .filter(|decision| {
@@ -613,6 +614,11 @@ impl Backend {
                 .map(|decision| {
                     let brief = tod_core::blocker_brief::decision(conn, &decision);
                     brief.map(|brief| Decision {
+                    kind: if tod_core::environment_request::is_request(&decision) {
+                        crate::collection::decision::Kind::Credential
+                    } else {
+                        crate::collection::decision::Kind::Choice
+                    },
                     trying: decision.status == tod_store::decisions::DECISION_TRIAGE,
                     text: None,
                     corrections: Vec::new(),
@@ -635,6 +641,7 @@ impl Backend {
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            decisions.extend(stuck::handed_back(conn, &standings)?);
             Ok((items, decisions))
         })?;
         Ok(loaded)

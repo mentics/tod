@@ -572,6 +572,7 @@ ZGX_INSPECT_SOCKET=1 cargo run -p tod -- --data-root <dir> --state <file>
 
 The app prints the path of its user-local socket. Release builds (`--no-default-features`) have none. `ZGX_OFFSCREEN=1` keeps every window from showing (macOS), so a test never takes the focus. It accepts one JSON request
 per line. Send `{"cmd":"help"}` for the protocol. Use a separate `--state` file and `--data-root` for a disposable test profile.
+Text typed in a masked field (a credential's value) reads as `•••` in every reply (`src/driver/masked.rs`).
 
 ### Sharing the window with an agent (driven and user mode)
 

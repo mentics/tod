@@ -294,6 +294,51 @@ fn seed_chat_fixture(root: &Path, ids: &BTreeMap<String, String>) -> Result<(), 
     Ok(())
 }
 
+/// For `--seed-smoke-root` only: a credential `CHILD_B` asks for, and two plan
+/// steps `CHILD_C` handed back (a choice, and one to retry).
+fn seed_stuck_fixture(root: &Path, ids: &BTreeMap<String, String>) -> Result<(), Error> {
+    use tod_core::environment_request;
+    use tod_store::outline::repos::plan_steps::HandoffReason;
+    let (asks, steps): (Uuid, Uuid) = (ids[CHILD_B].parse()?, ids[CHILD_C].parse()?);
+    let fleet = FleetStore::open(root).map_err(|error| format!("Could not open the scratch data root. {error}"))?;
+    let enqueue = |mutation| -> Result<(), Error> {
+        fleet.enqueue_outline(mutation).map_err(|error| format!("Could not seed the stuck requests. {error:#}"))?;
+        fleet.writer().flush().map_err(|error| format!("Could not seed the stuck requests. {error:#}"))?;
+        Ok(())
+    };
+    enqueue(OutlineMutation::EnableCapabilities { node_id: asks, capabilities: vec![Capability::Environment] })?;
+    let mut entry = tod_store::environment::Entry::secret("example_key");
+    entry.description = Some("Reads the example service's settings".into());
+    entry.hosts = vec!["example.invalid".into()];
+    entry.test_url = Some("https://example.invalid/check".into());
+    enqueue(OutlineMutation::SetNodeEnvironment { node_id: asks, entries: vec![entry] })?;
+    fleet
+        .interview(
+            ACTOR_AGENT,
+            InterviewCommand::AskDecision {
+                node_id: asks,
+                conversation_id: None,
+                protocol: Some(environment_request::PROTOCOL.into()),
+                decision: NewDecision {
+                    question: environment_request::question("example_key", "to read which settings are on"),
+                    options: environment_request::options(),
+                    reason: "access".into(),
+                    ..Default::default()
+                },
+            },
+        )
+        .map_err(|error| format!("Could not seed the credential request. {error:#}"))?;
+    for (body, status, reason) in [
+        ("Rename the setting", "partial", HandoffReason::Decision { options: vec!["Keep the old name too".into(), "Drop the old name".into()] }),
+        ("Apply the change to the test account", "blocked", HandoffReason::Access { needs: "a sign-in to the test account".into(), tried: "the apply command: 403".into() }),
+    ] {
+        let step = Uuid::new_v4();
+        enqueue(OutlineMutation::CreatePlanStep { step_id: Some(step), node_id: steps, after_id: None, before: false, body: body.into() })?;
+        enqueue(OutlineMutation::UpdatePlanStepStatus { step_id: step, status: status.into(), note: None, reason: Some(reason) })?;
+    }
+    Ok(())
+}
+
 /// Seed a directory that does not exist yet or is empty (never a data root in
 /// use), for `--seed-smoke-root`.
 pub fn seed_new_root(dir: &Path) -> Result<(), Error> {
@@ -303,6 +348,7 @@ pub fn seed_new_root(dir: &Path) -> Result<(), Error> {
     std::fs::create_dir_all(dir)?;
     let ids = seed(dir)?;
     seed_chat_fixture(dir, &ids)?;
+    seed_stuck_fixture(dir, &ids)?;
     Ok(())
 }
 
@@ -321,6 +367,7 @@ pub struct Doubles {
     pub draft_log: Rc<RefCell<Vec<String>>>,
     pub shepherd_board: Rc<RefCell<Board>>,
     pub shepherd_log: Rc<RefCell<Vec<String>>>,
+    pub stuck_log: Rc<RefCell<Vec<String>>>,
 }
 
 thread_local! {
@@ -434,6 +481,48 @@ pub fn drafts() -> Drafts {
         }),
         send_back: Rc::new(move |task, note| {
             log.borrow_mut().push(format!("back {task} {note}"));
+            Box::pin(async { Ok(()) })
+        }),
+    }
+}
+
+/// Answers to credentials and plan steps: logged, never the value; nothing is
+/// ever stored, so a retry finds nothing.
+pub fn stuck() -> crate::collection::stuck::Ops {
+    use crate::collection::stuck::{Act, Credential, Ops, Outcome};
+    let log = doubles().stuck_log;
+    let (acts, steps, wakes) = (log.clone(), log.clone(), log);
+    Ops {
+        credential: Rc::new(|_| {
+            Box::pin(async {
+                Ok(Credential {
+                    name: "growthbook".into(),
+                    why: String::new(),
+                    description: None,
+                    hosts: vec!["example.invalid".into()],
+                    already_set: false,
+                    can_test: true,
+                })
+            })
+        }),
+        test: Rc::new(|_, _| Box::pin(async { Ok((true, "It works.".into())) })),
+        act: Rc::new(move |id, act| {
+            let (name, outcome) = match act {
+                Act::Save(_) => ("save", Outcome::Answered { warning: None }),
+                Act::Retry => ("retry", Outcome::StillUnset("It is still not set.".into())),
+                Act::Recreate => ("recreate", Outcome::Answered { warning: None }),
+                Act::Keep => ("keep", Outcome::Answered { warning: None }),
+                Act::Decline => ("decline", Outcome::Answered { warning: None }),
+            };
+            acts.borrow_mut().push(format!("{name} {id}"));
+            Box::pin(async move { Ok(outcome) })
+        }),
+        step: Rc::new(move |id, label| {
+            steps.borrow_mut().push(format!("step {id} {label}"));
+            Box::pin(async { Ok(()) })
+        }),
+        wake: Rc::new(move |task| {
+            wakes.borrow_mut().push(format!("wake {task}"));
             Box::pin(async { Ok(()) })
         }),
     }
@@ -839,6 +928,46 @@ pub fn inspector() -> Rc<dyn InspectorStore> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A credential and both kinds of handed-back step load as decisions, and
+    /// answered in the store (`tod_core::stuck_request`, whose own tests cover
+    /// each answer) they are gone.
+    #[test]
+    fn stuck_requests_load_until_they_are_answered() {
+        use crate::collection::{decision::{Decision, Kind}, stuck::{Act, Outcome}};
+        use tod_core::stuck_request;
+        let scratch = Scratch::new().unwrap();
+        let root = scratch.path().join("root");
+        seed_new_root(&root).unwrap();
+        let load = |kind: Kind| -> Vec<Decision> {
+            let backend = crate::live::Backend::open_scratch(&root).unwrap();
+            backend.load_collection().unwrap().1.into_iter().filter(|d| d.kind == kind).collect()
+        };
+        let asked = load(Kind::Credential).remove(0);
+        let steps = load(Kind::Step);
+        assert_eq!(steps.iter().map(|step| step.options.len()).collect::<Vec<_>>(), [2, 1], "a choice, and a retry");
+        assert!(steps.iter().all(|step| step.item == steps[0].item && step.item != asked.item));
+        {
+            // The app's own ops: what the card shows, and a retry with nothing stored.
+            let backend = crate::live::Backend::open_scratch(&root).unwrap();
+            let ops = backend.stuck_ops();
+            let wait = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            let shown = wait.block_on((ops.credential)(asked.id.to_string())).unwrap();
+            assert!(shown.can_test && !shown.already_set && shown.hosts == ["example.invalid"]);
+            let retried = wait.block_on((ops.act)(asked.id.to_string(), Act::Retry)).unwrap();
+            assert!(matches!(retried, Outcome::StillUnset(_)));
+        }
+        assert_eq!(load(Kind::Credential).len(), 1, "still waiting");
+        {
+            let fleet = FleetStore::open(&root).unwrap();
+            let saved = stuck_request::save_credential(&fleet, &root, asked.id.parse().unwrap(), "scratch-value").unwrap();
+            assert_eq!(saved, Outcome::Answered { warning: None });
+            for step in &steps {
+                stuck_request::answer_handoff(&fleet, step.id.parse().unwrap(), &step.options[0]).unwrap();
+            }
+        }
+        assert!(load(Kind::Credential).is_empty() && load(Kind::Step).is_empty());
+    }
 
     #[test]
     fn the_seeded_root_loads_through_the_apps_loaders() {
