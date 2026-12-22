@@ -9,7 +9,8 @@ Two scripts for development:
 | `scripts/deploy.sh` | Deploys whatever shared cloud piece is out of date (the orchestrator, the watchdog). No arguments. |
 
 `scripts/install.sh <dir>` installs a release build (`release.sh` / `release.ps1`
-make releases). `dev.ps1`, `install.ps1` and `release.ps1` are the Windows
+make releases); on macOS as `tod.app` ([Installation](../README.md#on-macos)).
+`macos-app.sh` builds the same app without installing it. `dev.ps1`, `install.ps1` and `release.ps1` are the Windows
 side; `dev.ps1` has not been moved to this build/run split yet.
 
 ## What `deploy.sh` does
