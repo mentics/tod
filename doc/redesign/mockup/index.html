@@ -773,6 +773,21 @@ button.zw-navto:hover { background: var(--selected); }
         { k: 'claudeVia', l: 'Give Claude its token by', h: 'The proxy keeps it out of the sandbox.', t: 'seg', o: ['Proxy', 'Environment'], d: 'Proxy' }
       ] }
     ] },
+    { id: 'vms', group: 'Workspaces', title: 'Cloud VMs', about: 'The workspace’s sandboxes: how each is billed, and the task it belongs to. Looking wakes none.', sections: [
+      { title: 'Golden sandboxes', note: '5 managed · refreshed 14:03:11 UTC · billing lags a few minutes', rows: [
+        { k: 'vmGolden', l: 'tod-golden-acme-widget', h: 'Standby · created 2026-10-28 14:03 UTC. New sandboxes are copied from it.', t: 'vm' }
+      ] },
+      { title: 'Tasks’ sandboxes', rows: [
+        { k: 'vmRun', l: 'tod-eng-512-exercise-the-query-bar-7f2c91', h: 'ENG-512: Exercise the query bar · Active (billed) · created 2026-11-02 09:12 UTC', t: 'vm', v: true, show: ['vmRun', true], ask: 'This task is running. Stop it and delete its sandbox? Its commits are pushed and its uncommitted changes are saved first.', go: 'Stop and delete' },
+        { k: 'vmIdle', l: 'tod-eng-498-import-suppliers-03be4d', h: 'ENG-498: Import suppliers · Standby · created 2026-11-01 16:40 UTC', t: 'vm', v: true, show: ['vmIdle', true], ask: 'Its commits are pushed and its uncommitted changes are saved first, which may wake it. The task gets a new sandbox when it next has work.', go: 'Delete' }
+      ] },
+      { title: 'Orphans', rows: [
+        { k: 'vmOrphan', l: 'node-4c1f', h: 'Standby · created 2026-09-30 11:05 UTC', t: 'vm', v: true, show: ['vmOrphan', true], ask: 'Delete node-4c1f at Blaxel? This cannot be undone. No task on this computer uses it.', go: 'Delete it' }
+      ] },
+      { title: 'Other sandboxes', rows: [
+        { k: 'vmOther', l: 'tod-fix-login-a91c02', h: 'Active (billed) · created 2026-11-02 08:31 UTC. No task on this computer uses it. It may be a teammate’s.', t: 'vm' }
+      ] }
+    ] },
     { id: 'data', group: 'Workspaces', title: 'Databases and services', about: 'What agents in the cloud can reach through this computer. Nothing here is stored in a sandbox.', sections: [
       { title: 'Databases', note: 'Agents sign in with a short-lived AWS login.', rows: [
         { k: 'databases', l: 'Databases', h: '', dh: 'The databases an agent can ask for by name.', t: 'list', one: 'database', name: 'name', sum: ['host'], d: [], v: [{ name: 'prod', host: 'prod.abc.us-east-1.rds.amazonaws.com', port: 5432, user: 'readonly', db: 'app', region: 'us-east-1', profile: 'acme-prod', sport: 15432 }], f: [
@@ -2494,6 +2509,7 @@ button.zw-navto:hover { background: var(--selected); }
         return (v ? '<span class="zs-ok">' + icon('check') + 'Stored</span>' + Button({ label: 'Replace', size: 'sm', act: 'secedit', arg: p, disabled: dis }) + Button({ label: 'Remove', variant: 'ghost', size: 'sm', act: 'secdel', arg: p, disabled: dis })
           : '<span class="z-ter z-sm">Not set</span>' + (d.get ? Button({ label: d.get, variant: 'ghost', size: 'sm', act: 'toast', arg: 'Opens a terminal running claude setup-token', disabled: dis }) : '') + Button({ label: 'Add', size: 'sm', act: 'secedit', arg: p, disabled: dis }));
       }
+      if (d.t === 'vm') return !d.ask ? '' : S.secDel === p ? '<span class="z-sm">' + esc(d.ask) + '</span>' + Button({ label: d.go, variant: 'danger', size: 'sm', act: 'vmgone', arg: p }) + Button({ label: 'Cancel', size: 'sm', act: 'seccancel' }) : Button({ label: 'Delete…', size: 'sm', act: 'secdel', arg: p });
       if (d.t === 'action') { var r = RUN[p], busy = r === 'busy'; return '<span class="zs-st" role="status">' + (busy ? StatusIcon({ status: 'Working', tip: false }) + esc(d.busy) : esc(d.now ? (function () { var n = shortcutRows().filter(isChanged).length; return n ? n + ' changed' : 'All at their defaults'; })() : r || (sPath(p).length > 2 && v) || d.st || '')) + '</span>' + Button({ label: d.b, size: 'sm', act: 'sdo', arg: p, disabled: dis || busy || (d.now && !shortcutRows().some(isChanged)) }); }
       if (d.t === 'keys') {
         if (S.rec === p && S.clash) return '<span class="z-sm" role="status">' + keyHtml(S.clash.combo) + ' is used by “' + esc(S.clash.l) + '”</span>' + Button({ label: 'Use it here', size: 'sm', act: 'ktake', arg: p, title: S.clash.l + ' is left with no shortcut' }) + Button({ label: 'Keep', variant: 'ghost', size: 'sm', act: 'kcancel' });
@@ -2697,6 +2713,7 @@ button.zw-navto:hover { background: var(--selected); }
         case 'secedit': S.secEdit = p; S.secDel = null; break;
         case 'secdel': S.secDel = p; S.secEdit = null; break;
         case 'seccancel': S.secEdit = S.secDel = null; break;
+        case 'vmgone': S.secDel = null; sPut(p, false); note('Deleted ' + sDef(p).l); break;
         case 'secgone': S.secDel = null; sPut(p, false); note('Removed the ' + (pa.length > 2 ? SET[pa[0]][+pa[1]][DEFS[pa[0]].name] + ' ' : '') + sDef(p).l + ' secret'); break;
         case 'sadd': v = {}; DEFS[p].f.forEach(function (f) { if (f.d !== undefined) v[f.k] = f.d; }); SET[p] = SET[p].concat([v]); S.setOpen = p + '#' + (SET[p].length - 1); S.setSel = S.setOpen + '#' + DEFS[p].name; S.setFocus = true; break;
         case 'sdel': S.setOpen = null; DEFS[pa[0]].f.forEach(function (f) { var it = SET[pa[0]][+pa[1]]; if (f.t === 'secret' && it[f.k]) (S.keptSecrets = S.keptSecrets || {})[pa[0] + '/' + it[DEFS[pa[0]].name]] = true; }); SET[pa[0]] = SET[pa[0]].filter(function (_, n) { return n !== +pa[1]; }); S.setSel = pa[0] + '#' + (SET[pa[0]].length ? Math.max(0, +pa[1] - 1) : '+'); break;
@@ -3046,7 +3063,7 @@ button.zw-navto:hover { background: var(--selected); }
         case 'palette': openPalette(); return;
         case 'krec': case 'ktake': case 'kcancel': settingsAct(a, arg); break;
         case 'setsel': pickStop(arg); break;
-        case 'stog': case 'sseg': case 'smulti': case 'sopen': case 'spick': case 'sreset': case 'sdo': case 'secedit': case 'secdel': case 'seccancel': case 'secgone': case 'sadd': case 'sdel': case 'smove': case 'sunuse': case 'suse': settingsAct(a, arg); break;
+        case 'stog': case 'sseg': case 'smulti': case 'sopen': case 'spick': case 'sreset': case 'sdo': case 'secedit': case 'secdel': case 'seccancel': case 'secgone': case 'vmgone': case 'sadd': case 'sdel': case 'smove': case 'sunuse': case 'suse': settingsAct(a, arg); break;
         case 'impl': case 'impltake': case 'implcur': var isl = t.closest('[data-slot]'); implAct(a, arg, isl && isl.getAttribute('data-slot')); break;
         case 'cflchoose': cflChoose(+arg); return;
         case 'cflcancel': S.conflict = null; el.focus(); toast('Nothing changed'); return;

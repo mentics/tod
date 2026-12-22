@@ -15,12 +15,12 @@ Each is a session of its own, in its own worktree, merged to main when done. `to
 | Task setup | Capabilities, Files location, branch, checks, and lifecycle state; commit or discard a location's uncommitted work |
 | Suggestions and opening work | Accept and dismiss suggestions; open a task's terminal and code editor |
 | Log window | Errors, warnings, and logs of the app and the daemon, with `--log-level` |
-| Cloud VMs | List and delete the workspace's sandboxes |
+| Cloud VMs | List and delete the workspace's sandboxes. **Built** ([Settings, Cloud VMs](settings.md#cloud-vms)) |
 | Visual designer | The browser design flow, in a crate of its own |
 
 Not assigned yet:
 
-- **Chats that outlive the window.** A chat's agent runs in the app's process, so closing the app ends its turn. It belongs in `tod-agentd`, as task runs already are.
+- **Chats that outlive the window.** A chat's agent runs in the app's process, so closing the app ends its turn. In progress: chats hosted by `tod-agentd`.
 - **Choosing the data root in the app.** With none configured, the app stops and says so; it only reads `install.toml`.
 - **Generated lists.** Refreshing a generator (a list filled from Linear, say) and editing its settings ran only in the old app; `tod_core::generator` still does the work. `clear_interrupted_refreshes` has to run in whichever process refreshes them.
 - **Skills that drive the app.** `shepherd-ui`, `shepherd-manager` and `live-verify` use the old app's TCP socket (`sock.py`). They need the inspection socket.
