@@ -52,8 +52,7 @@ sandbox_binaries() {
     local want want_orch want_node stale="" b
     # Per artifact: the orchestrator (+ watchdog) and what a node sandbox runs
     # (supervisor, relay, tod-cli). A change to one does not stale the other.
-    # The three hashes are independent (each runs cargo metadata and git), so
-    # they are taken at once.
+    # The three hashes are independent, so they are taken at once.
     local tmp; tmp="$(mktemp -d)"
     sandbox_source_hash > "$tmp/all" &
     sandbox_source_hash orchestrator > "$tmp/orch" &
@@ -88,7 +87,11 @@ sandbox_binaries() {
 sandbox_log=""
 if [[ $sandbox == 1 ]]; then
     sandbox_log="$(mktemp)"
-    trap 'rm -f "$sandbox_log" "$sandbox_log.orch"' EXIT
+    trap 'rm -f "$sandbox_log" "$sandbox_log.orch" "$sandbox_log.metadata"' EXIT
+    # Read once, before any build starts (see sandbox_crate_dirs). Not --offline
+    # or --locked: like the build below, it may have to fetch a new dependency.
+    export SANDBOX_CARGO_METADATA="$sandbox_log.metadata"
+    cargo metadata --format-version 1 > "$SANDBOX_CARGO_METADATA"
     sandbox_binaries > "$sandbox_log" 2>&1 &
     sandbox_pid=$!
 fi

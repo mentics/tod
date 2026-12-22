@@ -9,6 +9,11 @@
 # $1 picks the artifact: `orchestrator` (tod-orchestrator and tod-watchdog),
 # `node` (what a node sandbox runs: tod-supervisor, tod-relay, tod-cli), or
 # `all` (the default, every sandbox binary).
+#
+# SANDBOX_CARGO_METADATA names a file already holding `cargo metadata`'s output,
+# so a caller hashing beside a build does not run cargo again: every cargo takes
+# one global package cache lock, and the build would print "Blocking waiting for
+# file lock on package cache".
 sandbox_crate_dirs() {
     local group="${1:-all}"
     case "$group" in
@@ -17,7 +22,11 @@ sandbox_crate_dirs() {
         all) group="tod-relay tod-supervisor tod-orchestrator tod-cli tod-watchdog" ;;
         *) echo "sandbox_crate_dirs: unknown artifact '$group'" >&2; return 1 ;;
     esac
-    cargo metadata --format-version 1 --locked --offline 2>/dev/null | BINS="$group" python3 -c '
+    if [[ -n "${SANDBOX_CARGO_METADATA:-}" ]]; then
+        cat "$SANDBOX_CARGO_METADATA"
+    else
+        cargo metadata --format-version 1 --locked --offline 2>/dev/null
+    fi | BINS="$group" python3 -c '
 import json, os, sys
 m = json.load(sys.stdin)
 bins = set(os.environ["BINS"].split())
