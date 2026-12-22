@@ -2085,6 +2085,12 @@ fn mount(
             }
             None => panels.set_drafts(smoke_support::drafts()),
         }
+        panels.set_suggestions(app.backend.as_ref().map_or_else(smoke_support::suggestions, live::Backend::suggestion_ops));
+        let told = app.clone();
+        panels.set_open_work(
+            app.backend.as_ref().map_or_else(smoke_support::opens, live::Backend::opens),
+            Rc::new(move |words| told.shell.borrow().clone().expect("shell attached").toast(words)),
+        );
         panels.set_stuck(app.backend.as_ref().map_or_else(smoke_support::stuck, live::Backend::stuck_ops));
         match app.backend.clone() {
             Some(backend) => {
@@ -4067,6 +4073,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::GRANDCHILD));
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_decision(ui, view, 1);
+    app.collections.as_ref().unwrap().smoke_suggestions(ui, view, 1, &smoke_support::id(smoke_support::GRANDCHILD));
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::PARENT));
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_inspector(ui, view, 1);

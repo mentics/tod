@@ -17,7 +17,12 @@ pub struct Run {
     pub bold: bool,
     pub italic: bool,
     pub code: bool,
+    /// The code it names (`path:line`, or a link's path), for an [`Opener`].
+    pub target: Option<String>,
 }
+
+/// Opens the code a reference in the text names.
+pub type Opener = std::rc::Rc<dyn Fn(&str)>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
@@ -225,7 +230,11 @@ pub fn inline(text: &str) -> Vec<Run> {
             if let Some(close) = find(open + 1, &[']']).filter(|&j| chars.get(j + 1) == Some(&'(')) {
                 if let Some(end) = find(close + 2, &[')']) {
                     push(&mut runs, &mut plain);
-                    runs.extend(inline(&chars[open + 1..close].iter().collect::<String>()));
+                    let to: String = chars[close + 2..end].iter().collect();
+                    let to = tod_core::open_work::is_code_target(&to).then(|| to.trim().to_string());
+                    runs.extend(
+                        inline(&chars[open + 1..close].iter().collect::<String>()).into_iter().map(|run| Run { target: to.clone(), ..run }),
+                    );
                     i = end + 1;
                     continue;
                 }
@@ -243,7 +252,29 @@ pub fn plain(runs: &[Run]) -> String {
     runs.iter().map(|run| run.text.as_str()).collect()
 }
 
-fn spans(runs: &[Run], size: f32, weight: u16) -> Vec<TextSpan> {
+/// `runs` with every `path:line` in them a run of its own that names its code.
+pub fn with_code_refs(runs: &[Run]) -> Vec<Run> {
+    let mut out = Vec::new();
+    for run in runs {
+        let mut from = 0;
+        let refs = if run.target.is_none() { tod_core::open_work::code_refs(&run.text) } else { Vec::new() };
+        for at in refs {
+            if at.start > from {
+                out.push(Run { text: run.text[from..at.start].into(), ..run.clone() });
+            }
+            let words = run.text[at.clone()].to_string();
+            out.push(Run { text: words.clone(), target: Some(words), ..run.clone() });
+            from = at.end;
+        }
+        if from < run.text.len() || run.text.is_empty() {
+            out.push(Run { text: run.text[from..].into(), ..run.clone() });
+        }
+    }
+    out
+}
+
+fn spans(runs: &[Run], size: f32, weight: u16, open: Option<&Opener>) -> Vec<TextSpan> {
+    let runs = if open.is_some() { with_code_refs(runs) } else { runs.to_vec() };
     runs.iter()
         .map(|run| {
             let mut span = text_span(run.text.clone()).text_size(size);
@@ -259,6 +290,10 @@ fn spans(runs: &[Run], size: f32, weight: u16) -> Vec<TextSpan> {
                     .padding(3., 0.)
                     .radius(3.);
             }
+            if let (Some(open), Some(target)) = (open, &run.target) {
+                let (open, target) = (open.clone(), target.clone());
+                span = span.text_color(tok::ACCENT).label(format!("Open {target}")).on_click(move || open(&target));
+            }
             span
         })
         .collect()
@@ -267,30 +302,35 @@ fn spans(runs: &[Run], size: f32, weight: u16) -> Vec<TextSpan> {
 /// `source` as selectable, wrapping text of `size` and `weight`. `id` names
 /// the block for the inspect socket (parts get `-<n>` after it).
 pub fn view(source: &str, id: &str, size: f32, weight: u16) -> View {
-    draw(source, id, size, weight, true)
+    draw(source, id, size, weight, true, None)
+}
+
+/// [`view`] with the code it names (`src/a.rs:12`) as links that `open` opens.
+pub fn linked(source: &str, id: &str, size: f32, weight: u16, open: Option<Opener>) -> View {
+    draw(source, id, size, weight, true, open.as_ref())
 }
 
 /// [`view`] without text selection, for text inside something clicked as a
 /// whole (a button or a row), which selection would take the click from.
 pub fn static_view(source: &str, id: &str, size: f32, weight: u16) -> View {
-    draw(source, id, size, weight, false)
+    draw(source, id, size, weight, false, None)
 }
 
-fn draw(source: &str, id: &str, size: f32, weight: u16, selectable: bool) -> View {
+fn draw(source: &str, id: &str, size: f32, weight: u16, selectable: bool, open: Option<&Opener>) -> View {
     let blocks = outline(parse(source));
     if blocks.len() == 1
         && let Block::Paragraph(runs) = &blocks[0]
     {
-        return rich_text().id(id).selectable(selectable).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, weight)).into();
+        return rich_text().id(id).selectable(selectable).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, weight, open)).into();
     }
     let mut out = column().w_full().min_w(0.).gap(6.).id(id);
     for (n, block) in blocks.iter().enumerate() {
         let part = format!("{id}-{n}");
         out = out.child(match block {
             Block::Paragraph(runs) => {
-                rich_text().id(part).selectable(selectable).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, weight)).into()
+                rich_text().id(part).selectable(selectable).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, weight, open)).into()
             }
-            Block::Heading(runs) => rich_text().id(part).selectable(selectable).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, 600)).into(),
+            Block::Heading(runs) => rich_text().id(part).selectable(selectable).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, 600, open)).into(),
             Block::Item(depth, marker, runs) => row()
                 .w_full()
                 .min_w(0.)
@@ -305,7 +345,7 @@ fn draw(source: &str, id: &str, size: f32, weight: u16, selectable: bool) -> Vie
                         .grow()
                         .min_w(0.)
                         .text_wrap(true)
-                        .children(spans(runs, size, weight)),
+                        .children(spans(runs, size, weight, open)),
                 )
                 .into(),
             Block::Code(code) => text(code.clone())
@@ -326,6 +366,14 @@ fn draw(source: &str, id: &str, size: f32, weight: u16, selectable: bool) -> Vie
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_named_in_the_text_is_a_run_of_its_own() {
+        let runs = with_code_refs(&inline("see `src/a.rs:12`, src/b.rs:3 and [it](src/c.rs) or [web](https://example.com)"));
+        let found: Vec<_> = runs.iter().filter_map(|run| run.target.as_deref()).collect();
+        assert_eq!(found, ["src/a.rs:12", "src/b.rs:3", "src/c.rs"]);
+        assert_eq!(plain(&runs), "see src/a.rs:12, src/b.rs:3 and it or web");
+    }
 
     #[test]
     fn fences_and_marks_do_not_show() {

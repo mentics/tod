@@ -47,7 +47,6 @@ pub mod budget;
 pub mod miner;
 pub mod era;
 
-pub mod code_links;
 pub mod codebase_rules;
 pub mod context_manifest;
 pub mod context_recipes;

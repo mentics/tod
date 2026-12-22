@@ -1633,6 +1633,17 @@
         (cu.length ? '<div class="z-sm" style="display:flex;gap:6px;align-items:center;margin-top:6px"><span class="z-link" data-act="implcur">' + (S.implCur ? 'Hide' : 'Show') + ' current</span><span class="z-ter">' + cu.length + ' · for deliberate rework</span></div>' + (S.implCur ? cu.map(row).join('') : '') : '') + '</div>';
     }
     /* on the product item: each obligation's standing, who chose it, and what no open task has chosen */
+    /* Out-of-scope work an agent found: never a request, so it never makes the task wait. */
+    var SUGGESTED = { title: 'Show the cost field in exported queries', body: 'The export drops it: see <span class="z-link z-mono" data-act="toast" data-arg="Opens src/export.rs at line 42 in this task’s directory">src/export.rs:42</span>.', dup: ['ENG-204', 'Exported queries lose fields'] };
+    function suggestSection(it) {
+      if (['WORK-QUERY-PROTOTYPE', 'WORK-CHIPS'].indexOf(it.id) < 0) return '';
+      var done = (S.suggested || {})[it.id];
+      if (done) return '<div class="zi-sec z-label">Suggestions</div><div class="z-sm z-ter">' + (done === 'accept' ? 'Accepted as ENG-231: ' : 'Dismissed: ') + SUGGESTED.title + '</div>';
+      return '<div class="zi-sec z-label">Suggestions: out of scope, take them up or not</div><div class="z-card"><div>' + SUGGESTED.title + '</div><div class="z-sm z-sec">' + SUGGESTED.body + '</div>' +
+        '<div class="z-sm z-ter">Possible duplicates</div><div class="z-sm z-sec"><span class="z-link">' + SUGGESTED.dup[0] + '</span> looks like this: ' + SUGGESTED.dup[1] + '</div>' +
+        '<div style="display:flex;gap:6px;margin-top:6px">' + Button({ label: 'Accept', size: 'sm', act: 'takeup', arg: 'accept:' + it.id }) + Button({ label: 'Dismiss', size: 'sm', act: 'takeup', arg: 'dismiss:' + it.id }) + '</div></div>';
+    }
+    var OPEN_WORK = [['Open a shell', 'Opened a shell in this task’s directory'], ['Open in Zed', 'Opened this task’s directory in Zed'], ['Continue in a terminal', 'Resumes the task’s agent session in the agent’s own CLI']];
     function productSection(it) {
       var os = PRODUCT[it.id]; if (!os) return '';
       var tone = { 'new': ['Not implemented', 'warning'], changed: ['Changed', 'info'], current: ['Current', 'success'] };
@@ -1706,7 +1717,7 @@
         var ob = effectiveObligations(it);
         body = '<div class="zi-meta"><span class="z-mono z-ter">' + esc(it.id) + '</span>' + (it.phase ? Badge({ label: it.phase }) : '') + '</div>' +
           '<div class="zi-desc">' + esc(it.desc) + (it.type === 'Task' ? ' <span class="z-link z-sm" data-act="toast" data-arg="Edits the description in a dialog; ⌘Enter saves">Edit</span>' : '') + '</div>' +
-          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + opsSection(it) + implSection(it) + productSection(it) + setupSection(it) +
+          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + opsSection(it) + implSection(it) + productSection(it) + suggestSection(it) + setupSection(it) +
           '<dl class="zi-fields">' +
           '<dt>Tags</dt><dd>' + (it.tags || []).map(function (t) { return Badge({ label: t, tone: t === 'Keyboard-first' ? 'accent' : '' }); }).join('') + '<span class="z-link z-sm" data-act="toast" data-arg="Edit tags shows manual and automatic tags">Edit</span></dd>' +
           (it.cost != null ? '<dt>Agent cost</dt><dd>$' + it.cost.toFixed(2) + '</dd>' : '') +
@@ -1715,6 +1726,7 @@
           (recOf(it.id) ? '' : '<div class="zi-sec z-label" style="display:flex;gap:8px">Activity<span class="z-link" data-act="toast" data-arg="Opens the Activity collection narrowed to this item (Text contains its id) in the next slot">Show all</span></div><div class="z-sm z-sec" style="display:flex;flex-direction:column;gap:4px;padding:0 8px">' +
           (it.type === 'Task' ? '<span>Review agent recorded 2 findings · 25m</span><span>You moved it to Review · 2h</span><span>Implement agent finished 6 steps · 3h</span>' : '<span>Revision 2 saved · yesterday</span><span>Linked to ' + esc((it.rel['Exercised by'] || ['a task'])[0]) + ' · 3d</span>') + '</div>') +
           (it.type === 'Task' ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">' + OUTLINE_EDITS.map(function (e) { return Button({ label: e[0], variant: 'ghost', size: 'sm', act: 'toast', arg: e[1] }); }).join('') + '</div>' : '') +
+          (it.type === 'Task' ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">' + OPEN_WORK.map(function (e) { return Button({ label: e[0], size: 'sm', act: 'toast', arg: e[1] }); }).join('') + '</div>' : '') +
           '<div style="display:flex;gap:6px;margin-top:8px">' + Button({ label: 'Chat with an agent about this', icon: 'spark', size: 'sm', act: 'chatabout', arg: it.id }) + Button({ label: 'Improve this', variant: 'ghost', size: 'sm', act: 'toast', arg: 'Lesson editor opens with this item as its source' }) + '</div>';
       }
       return slotOpen(s) + '<div class="zw-slot-head">' + (it ? slotKind('inspector') + RowIcons(it, chatState(it.id), true) + '<button type="button" class="t zw-navto" data-act="navto" data-arg="' + s.id + '" title="Navigate to ' + esc(titleOf(it)) + '">' + esc(titleOf(it)) + icon('chevD', 'z-ter') + '</button>' : slotTitle('inspector', fs ? 'Nothing selected in ' + panelName(fs) : 'Nothing selected')) + '<span class="sp"></span>' +
@@ -2595,6 +2607,7 @@
         case 'answer': var parts = arg.split('|'); answer(parts[0], +parts[1]); break;
         case 'discuss': chatAbout(arg); break;
         case 'setup': S.setupOpen = !S.setupOpen; break;
+        case 'takeup': S.suggested = S.suggested || {}; S.suggested[arg.split(':')[1]] = arg.split(':')[0]; break;
         case 'chatabout': chatAbout(arg); break;
         case 'sessions': S.sessionsOpen = !S.sessionsOpen; break;
         case 'newchat': S.chats[S.chatTarget] = []; toast('New chat · appears in Sessions after its first message'); break;

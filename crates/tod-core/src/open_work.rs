@@ -12,12 +12,12 @@ use tod_store::activity::ActivityRepo;
 use tod_store::conversation::{Conversation, ConversationRepo, Focus, ProtocolKind};
 use tod_store::fleet::{
     CodeEditor, CodeLocation, FleetStore, code_editor, code_editors, open_code_editor_for_node_with_progress,
-    open_code_location, open_host_terminal_command, open_shell_for_node_with_progress, open_terminal_command,
+    open_code_location, open_shell_for_node_with_progress, open_terminal_command,
 };
 use tod_store::{AgentRole, TodPaths, TodSettings};
 use uuid::Uuid;
 
-use crate::conversation::handoff::{launch_command, terminal_handoff};
+use crate::conversation::handoff::terminal_handoff;
 use crate::media::MediaPaths;
 
 /// One thing to open.
@@ -35,9 +35,6 @@ pub enum Open {
     Session(Uuid),
     /// A conversation of tod's, resumed in a terminal.
     Conversation(Uuid),
-    /// A chat's own agent session on this machine, resumed in `cwd`. The chat
-    /// must have let go of it first.
-    HostSession { platform: tod_agent::AgentPlatform, session: String, cwd: std::path::PathBuf },
     /// OpenSSH in a dev container, which Zed needs to open code there.
     InstallSshd(String),
 }
@@ -49,7 +46,7 @@ impl Open {
             Self::Shell(_) => "Opening a shell in this task's files…",
             Self::Editor(_) => "Opening this task's files in Zed…",
             Self::Code { .. } => "Opening the code…",
-            Self::Session(_) | Self::Conversation(_) | Self::HostSession { .. } => "Opening a terminal…",
+            Self::Session(_) | Self::Conversation(_) => "Opening a terminal…",
             Self::InstallSshd(_) => "Installing OpenSSH in the container…",
         }
     }
@@ -59,10 +56,22 @@ impl Open {
             Self::Shell(_) => "Could not open a shell",
             Self::Editor(_) => "Could not open Zed",
             Self::Code { .. } => "Could not open the code",
-            Self::Session(_) | Self::Conversation(_) | Self::HostSession { .. } => "Could not continue in a terminal",
+            Self::Session(_) | Self::Conversation(_) => "Could not continue in a terminal",
             Self::InstallSshd(_) => "Could not install OpenSSH",
         }
     }
+}
+
+/// Every `path:line` in `text` (the byte range it covers), for a view to link:
+/// the words there are the `target` of [`Open::Code`].
+pub fn code_refs(text: &str) -> Vec<std::ops::Range<usize>> {
+    tod_store::fleet::find_code_refs(text).into_iter().map(|(range, _)| range).collect()
+}
+
+/// Whether a link's target names code rather than a web address or an anchor.
+pub fn is_code_target(target: &str) -> bool {
+    !target.trim_start().starts_with('#')
+        && CodeLocation::parse(target).is_some_and(|at| at.line.is_some() || at.path.contains(['/', '\\', '.']))
 }
 
 /// Why it did not open.
@@ -130,12 +139,6 @@ fn attempt(
                 .read(|conn| ConversationRepo::new(conn).get(*id))?
                 .with_context(|| format!("conversation {id} not found"))?;
             continue_in_terminal(fleet, &paths, &settings()?, conversation.focus, Some(conversation), progress)
-        }
-        Open::HostSession { platform, session, cwd } => {
-            let command = launch_command(*platform, Some(session))?;
-            progress("Starting the terminal…");
-            open_host_terminal_command(&paths, &settings()?, cwd, &[], &command)?;
-            Ok(format!("Continued in a terminal: {command}"))
         }
         Open::InstallSshd(container) => {
             install_sshd(container)?;
@@ -263,6 +266,13 @@ mod tests {
     }
 
     #[test]
+    fn code_targets_are_told_from_web_links() {
+        assert_eq!(code_refs("see src/a.rs:2, at 10:30"), [4..14]);
+        assert!(is_code_target("src/a.rs:2") && is_code_target("README.md"));
+        assert!(!is_code_target("https://example.com/a.rs") && !is_code_target("#part") && !is_code_target(""));
+    }
+
+    #[test]
     fn a_missing_file_and_a_missing_editor_are_said() {
         let (fx, _) = with_files();
         let code = Open::Code { node: Some(fx.node), target: "src/gone.rs:2".into() };
@@ -277,7 +287,7 @@ mod tests {
     fn a_task_with_an_agent_at_work_is_not_continued() {
         let (fx, _) = with_files();
         let lease = Uuid::new_v4();
-        let conn = tod_store::rusqlite::Connection::open(fx.fleet.paths().db_path()).unwrap();
+        let conn = tod_store::rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
         ActivityRepo::new(&conn)
             .start(lease, fx.node, "protocol:implement", "test", tod_store::outline::now_ms())
             .unwrap();
@@ -291,7 +301,7 @@ mod tests {
     #[test]
     fn the_latest_session_is_the_newest_conversation_with_one() {
         let fx = fixture();
-        let conn = tod_store::rusqlite::Connection::open(fx.fleet.paths().db_path()).unwrap();
+        let conn = tod_store::rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
         let repo = ConversationRepo::new(&conn);
         assert!(latest_session(&conn, fx.node).unwrap().is_none());
         let first = repo.create(Focus::Node(fx.node), ProtocolKind::Implement, Some("claude"), None, None).unwrap();

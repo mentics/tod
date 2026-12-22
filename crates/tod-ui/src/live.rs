@@ -22,6 +22,7 @@ use tod_store::outline::{
 use tod_store::{fleet::FleetStore, lifecycle_config};
 
 mod improve;
+mod open_work;
 mod stuck;
 
 use crate::{
