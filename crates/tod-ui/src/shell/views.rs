@@ -113,7 +113,7 @@ impl Views {
     /// Take the views another process or window saved (`rows`, and the
     /// `stored_current` it shows). The window's current view stays current;
     /// its layout is replaced by the stored one only when `adopt` (another
-    /// window changed that view), keeping this window's own focus. When the
+    /// window changed that view), keeping this window's own focus and peek. When the
     /// current view is gone (deleted or renamed elsewhere) the stored current
     /// view, else the first, opens instead, and the notice says so. Nothing is
     /// saved: this is what is already stored.
@@ -136,6 +136,7 @@ impl Views {
                     if layout.slots().any(|slot| slot == focus) {
                         layout.set_focus(focus);
                     }
+                    layout.keep_float(&kept_layout);
                 }
                 fresh.current = index;
                 *self = Views { sink: self.sink.take(), ..fresh };
@@ -444,6 +445,33 @@ mod tests {
         assert_eq!(views.reload(rows, Some("Default"), true).unwrap(), None);
         assert_eq!(views.layout().len(), theirs.len(), "the other window's slots show here");
         assert_eq!(views.layout().focus(), kept_focus, "this window keeps its own focus");
+    }
+
+    #[test]
+    fn a_reload_keeps_the_peek_open() {
+        let mut views = Views::shipped();
+        let stored = views.rows();
+        let mut layout = views.layout().clone();
+        let from = layout.focus();
+        layout.open_float("task");
+        views.update_unsaved(layout);
+        views.reload(stored, Some("Default"), true).unwrap();
+        assert_eq!(views.layout().float().and_then(|float| float.item.as_deref()), Some("task"));
+        assert!(views.layout().float_focused(), "it keeps the keyboard");
+
+        // The other window made a slot with the peek's id.
+        let mut theirs = Views::shipped();
+        let mut split = theirs.layout().clone();
+        let added = split.split(super::super::layout::Axis::Vertical);
+        assert_eq!(views.layout().float().unwrap().slot, added);
+        theirs.update_unsaved(split);
+        views.reload(theirs.rows(), Some("Default"), true).unwrap();
+        let float = views.layout().float().unwrap().slot;
+        assert_ne!(float, added);
+        assert!(views.layout().float_focused());
+        let mut layout = views.layout().clone();
+        layout.close_float();
+        assert_eq!(layout.focus(), from, "closing it goes back to where it came from");
     }
 
     #[test]

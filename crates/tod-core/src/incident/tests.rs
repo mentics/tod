@@ -352,3 +352,57 @@ fn two_nodes_whose_local_postgres_is_down_open_no_incident() {
     assert!(fx.fleet.read(|conn| incidents::list_open(conn)).unwrap().is_empty());
     set_enabled(false);
 }
+
+/// What the app's Incidents panel says, and Dismiss (REQ-INCIDENT-01).
+#[test]
+fn the_board_names_what_failed_the_parked_tasks_and_the_next_try() {
+    let fx = fixture();
+    let other = second_node(&fx);
+    let read = |fx: &crate::interview::test_support::Fixture| fx.fleet.read(|conn| board::open(conn)).unwrap();
+    assert!(read(&fx).is_empty());
+
+    for node in [fx.node, other] {
+        observe_unchecked(&fx.fleet, node, Source::Github, "looking at GitHub", AUTH).unwrap();
+    }
+    let open = read(&fx);
+    let [one] = open.as_slice() else { panic!("one incident, not {open:?}") };
+    assert!(one.summary.contains("GitHub"), "{}", one.summary);
+    assert_eq!(one.error, AUTH);
+    assert_eq!(one.parked.len(), 2);
+    let held = one.holds(other).expect("the second task is parked on it");
+    assert_eq!((held.title.as_str(), held.operation.as_str()), ("Second", "looking at GitHub"));
+    assert!(!one.notice && !one.investigating && one.asked_on.is_none());
+
+    let next = one.next_try_at.expect("a next try is set");
+    assert_eq!(one.next_try(next - 90_000), "Tried again in 2m");
+    assert_eq!(one.next_try(next - 61 * 60_000), "Tried again in 1h 1m");
+    let mut later = one.clone();
+    later.failed_tries = 2;
+    assert_eq!(later.next_try(next), "Due to be tried again now. 2 tries failed");
+    later.parked[0].trying = true;
+    assert_eq!(later.next_try(next), format!("Trying it now on {}. 2 tries failed", later.parked[0].title));
+
+    board::dismiss(&fx.fleet, one.id).unwrap();
+    assert!(read(&fx).is_empty(), "a dismissed incident is gone");
+    let parked = fx.fleet.read(|conn| incidents::parking_of(conn, other)).unwrap();
+    assert!(parked.is_none(), "and its tasks go on");
+    let again = board::dismiss(&fx.fleet, one.id).unwrap_err().to_string();
+    assert!(again.contains("already over"), "{again}");
+    assert!(board::dismiss(&fx.fleet, Uuid::new_v4()).is_err(), "one that never was is refused");
+}
+
+/// A task being tried is resumed in the store but still held up by the
+/// incident, and says so.
+#[test]
+fn a_task_being_tried_stays_on_the_board() {
+    let fx = fixture();
+    let other = second_node(&fx);
+    for node in [fx.node, other] {
+        observe_unchecked(&fx.fleet, node, Source::Github, "looking at GitHub", AUTH).unwrap();
+    }
+    let next = fx.fleet.read(|conn| board::open(conn)).unwrap()[0].next_try_at.unwrap();
+    write(&fx.fleet, Op::Pass { now: next + 1 }).unwrap();
+    let open = fx.fleet.read(|conn| board::open(conn)).unwrap();
+    assert_eq!(open[0].parked.len(), 2, "{open:?}");
+    assert_eq!(open[0].parked.iter().filter(|task| task.trying).count(), 1, "{open:?}");
+}

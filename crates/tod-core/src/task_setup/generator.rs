@@ -4,13 +4,13 @@
 //! `linear_sort`).
 
 use super::{find, settle};
-use crate::generator::{config_schema_for_type, refresh_generator, save_generator_config};
+use crate::generator::{available_data_sources, config_differs, config_schema_for_type, save_generator_config};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 pub use tod_integration::{ConfigField, ConfigFieldType};
 use tod_integration::{LinearDataSource, linear_query, linear_sort};
 use tod_store::fleet::FleetStore;
-use tod_store::outline::{Capability, OutlineMutation};
+use tod_store::outline::{Capability, OutlineMutation, repos::GeneratorRepo};
 use uuid::Uuid;
 
 /// A generator's stored settings.
@@ -19,9 +19,6 @@ pub struct Generator {
     pub source: Option<String>,
     /// By field name; a Boolean is "true" or "false".
     pub values: BTreeMap<String, String>,
-    /// How its last refresh went, and why it failed.
-    pub status: Option<String>,
-    pub error: Option<String>,
     /// Where an accepted item goes: a node's id, or empty.
     pub accept_to: String,
     pub accept: Vec<Capability>,
@@ -56,8 +53,6 @@ fn stored(fleet: &FleetStore, node: Uuid) -> Result<Option<(String, Map<String, 
         .map_err(|e| format!("The generator's stored settings are not valid: {e}"))?;
     let rest = Generator {
         source: Some(config.data_source_type.clone()),
-        status: config.last_refresh_status,
-        error: config.last_refresh_error,
         accept_to: config.accept_destination_node_id.map(|id| id.to_string()).unwrap_or_default(),
         accept: config.accept_capabilities,
         ..Default::default()
@@ -120,10 +115,8 @@ pub fn load(fleet: &FleetStore, node: Uuid) -> Result<Generator, String> {
     Ok(out)
 }
 
-/// Save the form, and fetch its items when what they are changed. A failed
-/// fetch is kept with the generator (`Generator::error`), not an error here:
-/// the settings were saved.
-pub fn save(fleet: &FleetStore, node: Uuid, source: &str, values: &BTreeMap<String, String>) -> Result<(), String> {
+/// The form as the settings to store, or what is wrong with it.
+fn config(fleet: &FleetStore, node: Uuid, source: &str, values: &BTreeMap<String, String>) -> Result<Value, String> {
     let own = fields(source);
     let value = |field: &ConfigField| values.get(&field.name).map(|v| v.trim()).unwrap_or_default().to_string();
     let missing: Vec<_> = own.iter().filter(|f| f.required && value(f).is_empty()).map(|f| f.label.clone()).collect();
@@ -156,18 +149,72 @@ pub fn save(fleet: &FleetStore, node: Uuid, source: &str, values: &BTreeMap<Stri
             map.insert(key.into(), Value::String(text));
         }
     }
-    if save_generator_config(fleet, node, source, &Value::Object(map).to_string())? {
-        refresh(fleet, node)?;
-    }
-    Ok(())
+    Ok(Value::Object(map))
 }
 
-/// Fetch the items now. How it went is kept with the generator.
-pub fn refresh(fleet: &FleetStore, node: Uuid) -> Result<(), String> {
-    match refresh_generator(fleet, node) {
-        Err(e) if load(fleet, node)?.error.is_none() => Err(e.to_string()),
-        _ => settle(fleet, "Could not read the generator back"),
+/// What saving the form does to the items the list has now, to ask before it.
+/// None when it changes nothing, or there are no items yet.
+pub fn impact(
+    fleet: &FleetStore,
+    node: Uuid,
+    source: &str,
+    values: &BTreeMap<String, String>,
+) -> Result<Option<String>, String> {
+    if !config_differs(fleet, node, source, &config(fleet, node, source, values)?)? {
+        return Ok(None);
     }
+    let was = stored(fleet, node)?.map(|(was, ..)| was).unwrap_or_default();
+    let (items, edited, accepted) = fleet
+        .read(|conn| {
+            let repo = GeneratorRepo::new(conn);
+            let links = repo.links_for_generator(node)?;
+            let edited = links.iter().filter(|link| !link.user_modified_fields.is_empty()).count();
+            let mut accepted = 0;
+            for link in &links {
+                accepted += usize::from(repo.is_accepted(&link.external_id)?);
+            }
+            Ok((links.len(), edited, accepted))
+        })
+        .map_err(|e| format!("Could not read the list's items: {e:#}"))?;
+    if items == 0 {
+        return Ok(None);
+    }
+    let label = |key: &str| {
+        available_data_sources().into_iter().find(|(own, ..)| *own == key).map_or(key.to_string(), |(_, label, _)| label.to_string())
+    };
+    let one = items == 1;
+    let mut out = if was == source {
+        format!(
+            "The list is fetched again. It has {items} item{}; {} the new settings no longer find {} removed.",
+            if one { "" } else { "s" },
+            if one { "if" } else { "those" },
+            if one { "it, it is" } else { "are" },
+        )
+    } else {
+        format!(
+            "The items come from {} instead of {}. The {items} item{} in the list now {} removed when it is fetched.",
+            label(source),
+            label(&was),
+            if one { "" } else { "s" },
+            if one { "is" } else { "are" },
+        )
+    };
+    if edited > 0 {
+        out.push_str(&format!(" You edited {edited} of them; what you wrote goes with a removed item."));
+    }
+    if accepted > 0 {
+        out.push_str(&format!(
+            " {accepted} of them {} accepted: the accepted task stays, but is no longer updated once its item is gone.",
+            if accepted == 1 { "was" } else { "were" },
+        ));
+    }
+    Ok(Some(out))
+}
+
+/// Save the form. `true` when its items must be fetched again, which is
+/// `tod-agentd`'s to do ([`crate::generator_refresh::request`]).
+pub fn save(fleet: &FleetStore, node: Uuid, source: &str, values: &BTreeMap<String, String>) -> Result<bool, String> {
+    save_generator_config(fleet, node, source, &config(fleet, node, source, values)?.to_string())
 }
 
 /// Where an accepted item goes (a node's id or slug, or nowhere) and what is

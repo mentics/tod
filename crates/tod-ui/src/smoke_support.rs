@@ -371,6 +371,7 @@ pub struct Doubles {
     pub suggestions: Rc<RefCell<Vec<tod_store::suggestions::Suggestion>>>,
     pub open_log: Rc<RefCell<Vec<tod_core::open_work::Open>>>,
     pub pull_log: Rc<RefCell<Vec<String>>>,
+    pub generated_log: Rc<RefCell<Vec<Uuid>>>,
 }
 
 thread_local! {
@@ -666,6 +667,35 @@ pub fn pull_requests() -> crate::collection::pull_requests::Ops {
     }
 }
 
+/// One generated list, `CHILD_B`, whose last refresh failed; one asked for only
+/// starts. Any other item is refused as the app refuses it.
+pub fn generated() -> crate::collection::generated::Ops {
+    use tod_core::generated_list::{GeneratedList, Refresh};
+    let log = doubles().generated_log;
+    let list = id(CHILD_B).parse::<Uuid>().expect("a smoke item's id is a uuid");
+    let started = log.clone();
+    crate::collection::generated::Ops {
+        load: Rc::new(move |node| {
+            let refresh = if started.borrow().is_empty() {
+                Refresh::Failed("Linear did not answer".into())
+            } else {
+                Refresh::Running { here: true }
+            };
+            let found = (node == list).then(|| GeneratedList { source: Some("Linear".into()), items: 2, refresh, at: Some(1) });
+            Box::pin(async move { Ok(found) })
+        }),
+        refresh: Rc::new(move |node| {
+            let result = if node == list {
+                log.borrow_mut().push(node);
+                Ok(format!("Refreshing {CHILD_B}"))
+            } else {
+                Err("This item is not a generated list, and is not in one.".into())
+            };
+            Box::pin(async move { result })
+        }),
+    }
+}
+
 /// What opens a task's work, only recorded: a terminal says it opened, Zed
 /// that its container has no SSH server.
 pub fn opens() -> crate::collection::open_work::Opens {
@@ -850,6 +880,59 @@ pub fn notices() -> crate::collection::notices::Ops {
                     board.muted.remove(node);
                     Ok(())
                 }
+            };
+            Box::pin(async move { result })
+        }),
+    }
+}
+
+/// Incidents with no data root: one that parks two tasks, and a notice whose
+/// Dismiss is refused.
+pub fn incidents() -> crate::collection::incidents::Ops {
+    use std::cell::RefCell;
+    use tod_core::incident::board::{Open, Task};
+    let task = |node: &str, title: &str, trying: bool| Task {
+        node: id(node).parse().expect("a seeded id is a UUID"),
+        title: title.into(),
+        operation: "Implement".into(),
+        trying,
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    let open = |n: u128, summary: &str| Open {
+        id: Uuid::from_u128(n),
+        summary: summary.into(),
+        notice: false,
+        first_seen: now - 600_000,
+        last_seen: now - 60_000,
+        failed_tries: 0,
+        next_try_at: None,
+        investigating: false,
+        asked_on: None,
+        parked: Vec::new(),
+        error: String::new(),
+    };
+    let board = Rc::new(RefCell::new(vec![
+        Open {
+            failed_tries: 2,
+            next_try_at: Some(now + 240_000),
+            parked: vec![task(GRANDCHILD, "Grandchild", true), task(CHILD_A, "Child A", false)],
+            error: "HTTP 503 from Linear".into(),
+            ..open(1, "Linear is down")
+        },
+        Open { notice: true, ..open(2, "A review bot is silent") },
+    ]));
+    let read = board.clone();
+    crate::collection::incidents::Ops {
+        load: Rc::new(move || {
+            let board = read.borrow().clone();
+            Box::pin(async move { Ok(board) })
+        }),
+        dismiss: Rc::new(move |id| {
+            let result = if id == Uuid::from_u128(1) {
+                board.borrow_mut().retain(|open| open.id != id);
+                Ok(())
+            } else {
+                Err("It is already over.".to_string())
             };
             Box::pin(async move { result })
         }),

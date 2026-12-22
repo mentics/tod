@@ -17,9 +17,9 @@ use tod_store::outline::repos::{GeneratorRepo, NodeRepo, OutlineRepo};
 use tod_store::outline::{EXTRA_CONTENT_DETAILS, OutlineMutation};
 use uuid::Uuid;
 
-const REFRESH_IN_PROGRESS: &str = "in_progress";
-const REFRESH_SUCCESS: &str = "success";
-const REFRESH_ERROR: &str = "error";
+pub use tod_store::outline::repos::generator::REFRESH_IN_PROGRESS;
+pub const REFRESH_SUCCESS: &str = "success";
+pub const REFRESH_ERROR: &str = "error";
 const REFRESH_INTERRUPTED: &str = "the refresh was interrupted before it finished";
 
 pub const DATA_SOURCE_LINEAR: &str = tod_store::outline::repos::generator::SOURCE_TYPE_LINEAR;
@@ -138,17 +138,7 @@ pub fn save_generator_config(
         .validate_config(&config)
         .map_err(|err| err.to_string())?;
 
-    // Compared as JSON so a re-serialisation with the same content does
-    // not count as a change.
-    let unchanged = fleet
-        .read(move |conn| Ok(GeneratorRepo::new(conn).get_config(node_id)?))
-        .map_err(|err| err.to_string())?
-        .is_some_and(|existing| {
-            existing.data_source_type == data_source_type
-                && serde_json::from_str::<serde_json::Value>(&existing.config_json)
-                    .is_ok_and(|stored| stored == config)
-        });
-    if unchanged {
+    if !config_differs(fleet, node_id, data_source_type, &config)? {
         return Ok(false);
     }
 
@@ -162,6 +152,23 @@ pub fn save_generator_config(
     fleet.writer().flush().map_err(|err| err.to_string())?;
 
     Ok(true)
+}
+
+/// Whether `config` is not what `node_id` has stored. Compared as JSON, so a
+/// re-serialisation with the same content does not count as a change.
+pub(crate) fn config_differs(
+    fleet: &FleetStore,
+    node_id: Uuid,
+    data_source_type: &str,
+    config: &serde_json::Value,
+) -> Result<bool, String> {
+    Ok(!fleet
+        .read(move |conn| GeneratorRepo::new(conn).get_config(node_id))
+        .map_err(|err| err.to_string())?
+        .is_some_and(|existing| {
+            existing.data_source_type == data_source_type
+                && serde_json::from_str::<serde_json::Value>(&existing.config_json).is_ok_and(|stored| stored == *config)
+        }))
 }
 
 /// [`save_generator_config`] plus the refresh it reports as due, run
@@ -461,14 +468,7 @@ fn refresh_with_fetch(
         return Ok(Vec::new());
     };
 
-    fleet
-        .enqueue_outline(OutlineMutation::SetRefreshStatus {
-            node_id,
-            status: REFRESH_IN_PROGRESS.into(),
-            error: None,
-        })
-        .map_err(|err| err.to_string())?;
-    fleet.writer().flush().map_err(|err| err.to_string())?;
+    mark_refresh_started(fleet, node_id)?;
 
     // From here the row says `in_progress`, so every way out has to replace
     // it: success does below, and any failure is recorded here.
@@ -526,19 +526,43 @@ impl Drop for InFlightRefresh<'_> {
     }
 }
 
-/// Mark every generator still recorded as `in_progress` as failed. Refreshes
-/// run only inside the app, so at launch any such row was orphaned by a
-/// process that exited mid-refresh; left alone it would show "refreshing…"
-/// forever. Call once at app start, before anything can start a refresh.
+/// Mark the refreshes this machine started and never finished as failed: left
+/// alone they would show as running forever. `tod-agentd` calls it once as it
+/// starts, before anything can start a refresh, so each one is its last run's.
+/// Another computer's refresh, seen here because the row syncs, is not ours to
+/// close (`tod_store::generator_refreshes`).
 pub fn clear_interrupted_refreshes(fleet: &FleetStore) -> Result<usize, String> {
-    let orphaned = fleet
-        .read(|conn| GeneratorRepo::new(conn).nodes_with_refresh_status(REFRESH_IN_PROGRESS))
-        .map_err(|err| err.to_string())?;
-    for node_id in &orphaned {
+    let ours = fleet.read(tod_store::generator_refreshes::unfinished).map_err(|err| err.to_string())?;
+    for node_id in &ours {
         tracing::warn!(%node_id, "generator refresh left in progress by an earlier run");
         set_refresh_error(fleet, *node_id, REFRESH_INTERRUPTED)?;
     }
-    Ok(orphaned.len())
+    Ok(ours.len())
+}
+
+/// Say on the list that its refresh has started.
+pub(crate) fn mark_refresh_started(fleet: &FleetStore, node_id: Uuid) -> Result<(), String> {
+    set_refresh_status(fleet, node_id, REFRESH_IN_PROGRESS, None)
+}
+
+/// Record `error` for a refresh that ended without saying so on the list:
+/// one refused before its fetch, whose status still reads as running.
+pub(crate) fn record_unfinished(fleet: &FleetStore, node_id: Uuid, error: &str) -> Result<(), String> {
+    let config = fleet.read(|conn| GeneratorRepo::new(conn).get_config(node_id)).map_err(|err| err.to_string())?;
+    if config.is_some_and(|config| config.last_refresh_status.as_deref() == Some(REFRESH_IN_PROGRESS)) {
+        set_refresh_error(fleet, node_id, error)?;
+    }
+    Ok(())
+}
+
+/// Whether a refresh of `node_id` would be refused for a missing credential.
+pub(crate) fn credentials_missing(fleet: &FleetStore, node_id: Uuid) -> Result<bool, String> {
+    let config = fleet.read(|conn| GeneratorRepo::new(conn).get_config(node_id)).map_err(|err| err.to_string())?;
+    let Some(source) = config.and_then(|config| data_source_for_type(&config.data_source_type)) else {
+        return Ok(false);
+    };
+    let credentials = resolve_credentials(fleet, node_id, source.as_ref()).map_err(|err| err.to_string())?;
+    Ok(!missing_credentials(source.as_ref(), &credentials).is_empty())
 }
 
 fn fetch_and_reconcile(
@@ -701,11 +725,15 @@ fn reconcile_level(
 }
 
 fn set_refresh_error(fleet: &FleetStore, node_id: Uuid, message: &str) -> Result<(), String> {
+    set_refresh_status(fleet, node_id, REFRESH_ERROR, Some(message))
+}
+
+fn set_refresh_status(fleet: &FleetStore, node_id: Uuid, status: &str, error: Option<&str>) -> Result<(), String> {
     fleet
         .enqueue_outline(OutlineMutation::SetRefreshStatus {
             node_id,
-            status: REFRESH_ERROR.into(),
-            error: Some(message.to_string()),
+            status: status.into(),
+            error: error.map(Into::into),
         })
         .map_err(|err| err.to_string())?;
     fleet.writer().flush().map_err(|err| err.to_string())
@@ -1881,7 +1909,20 @@ mod tests {
         set_generator_config(&fleet, settled, DATA_SOURCE_MOCK, "{}").unwrap();
         orphan_in_progress(&fleet, orphaned);
 
+        // Another computer's refresh, as sync writes it.
+        let elsewhere = create_generator_node(&fleet, list_id);
+        set_generator_config(&fleet, elsewhere, DATA_SOURCE_MOCK, "{}").unwrap();
+        tod_store::fleet::schema::open_writer_connection(&root.join("tod.db"))
+            .unwrap()
+            .execute(
+                "UPDATE node_generator_config SET last_refresh_status = 'in_progress' WHERE node_id = ?1",
+                [elsewhere.as_bytes().as_slice()],
+            )
+            .unwrap();
+
         assert_eq!(clear_interrupted_refreshes(&fleet).unwrap(), 1);
+        let config = read_config(&root, elsewhere).unwrap();
+        assert_eq!(config.last_refresh_status.as_deref(), Some(REFRESH_IN_PROGRESS));
 
         let config = read_config(&root, orphaned).unwrap();
         assert_eq!(config.last_refresh_status.as_deref(), Some(REFRESH_ERROR));

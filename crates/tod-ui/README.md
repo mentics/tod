@@ -44,6 +44,11 @@ at the detail chosen in Settings or with `--log-level error|info|debug|trace` fo
 `--read-only` and `--smoke-test` write no log. The Log panel (`src/log/`), opened from the right
 end of the status bar, shows it with the daemon's and the command-line tools' entries.
 
+**Incidents** (`src/collection/incidents.rs`, over `tod_core::incident::board`): the status bar counts the open ones, last among
+the counts, and opens their panel; a parked task's inspector names its own.
+**Report a problem…** (`src/report.rs`, over `tod_core::problem_report`), in the palette and the Log panel, saves a file the user
+reviewed, with a picture of tod's own window if they ask (`src/report/capture.rs`, drawn by ZGX from what the window last showed: macOS only). It sends nothing.
+
 Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.
 **Option/Alt+↑/↓** jumps between sections. **Shift+Enter** opens actions.
 **Escape** returns to the previous palette page or workspace focus.
@@ -386,8 +391,11 @@ the way back (no reverse-from-Activity or undo-to-here, by decision).
 
 `tod://node/<id, slug or Linear ID>` opens that item in this app, from any
 document, chat or ticket. The OS needs the app bundle's `Info.plist` to claim
-the scheme: `scripts/macos-app.sh` builds `tod.app` that does and registers
-it. Test with `open tod://node/<slug>` against a data root.
+the scheme: `scripts/install.sh` installs `tod.app`, which does, and makes it the
+one that opens them ([Installation](../../README.md#on-macos)); `scripts/macos-app.sh`
+only builds and registers it. An app macOS starts itself has the system's short
+`PATH`, so it takes the one the user's shell sets (`src/login_path.rs`), for the
+daemon and the agents it starts. Test with `open tod://node/<slug>` against a data root.
 
 **Settings → Links** shows which app opens `tod://` links and has a button that
 makes the running app the one (`--register-links` does the same from a script).

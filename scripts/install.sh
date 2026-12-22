@@ -9,10 +9,16 @@
 #   scripts/install.sh /path/to/install --no-agent-socket   # release-safe, excludes agent-control socket
 #   scripts/install.sh /path/to/install --sandbox-workspace my-team   # also sign in to Blaxel
 #   scripts/install.sh /path/to/install --no-sandbox        # skip cloud sandboxes
+#
+# On macOS everything goes in tod.app, in /Applications (--app-dir DIR for
+# another folder), and /path/to/install gets the commands tod, tod-cli and
+# tod-sandbox, which run the app's. The app then opens tod:// links
+# (--no-register leaves that as it is). An older install in either place is
+# replaced, and any step that fails stops the install.
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-    echo "Usage: $0 <target-dir> [--no-agent-socket] [--sandbox-workspace W] [--no-sandbox]" >&2
+    echo "Usage: $0 <target-dir> [--no-agent-socket] [--sandbox-workspace W] [--no-sandbox] [--app-dir DIR] [--no-register]   (the last two on macOS)" >&2
     exit 1
 fi
 
@@ -22,11 +28,24 @@ shift || true
 CARGO_ARGS=(build --release -p tod -p tod-cli)
 SANDBOX=1
 SANDBOX_WORKSPACE=""
+APP_DIR=/Applications
+REGISTER=1
+MACOS=0
+[[ "$(uname -s)" != Darwin ]] || MACOS=1
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --no-agent-socket) CARGO_ARGS+=(--no-default-features) ;;
         --no-sandbox) SANDBOX=0 ;;
         --sandbox-workspace) SANDBOX_WORKSPACE="${2:?--sandbox-workspace needs a value}"; shift ;;
+        --app-dir|--no-register)
+            [[ $MACOS == 1 ]] || { echo "$1 is only for macOS" >&2; exit 1; }
+            if [[ $1 == --no-register ]]; then
+                REGISTER=0
+            else
+                APP_DIR="${2:?--app-dir needs a value}"
+                shift
+            fi
+            ;;
         *) echo "unknown option $1" >&2; exit 1 ;;
     esac
     shift
@@ -36,11 +55,37 @@ if [[ $SANDBOX == 1 ]]; then
 fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ $MACOS == 1 ]]; then
+    # Named from where the user is, before the cd.
+    [[ "$TARGET_DIR" == /* ]] || TARGET_DIR="$PWD/$TARGET_DIR"
+    [[ "$APP_DIR" == /* ]] || APP_DIR="$PWD/$APP_DIR"
+fi
 cd "$REPO_ROOT"
 
 echo "Building: cargo ${CARGO_ARGS[*]}"
 cargo "${CARGO_ARGS[@]}"
 
+install_macos() {
+    source scripts/lib/macos-app.sh
+    local bins=(tod tod-agentd tod-cli) sandbox=""
+    if [[ $SANDBOX == 1 ]]; then
+        bins+=(tod-sandbox tod-zed-shim)
+        sandbox="$REPO_ROOT/target/sandbox"
+        scripts/build-sandbox-binaries.sh --release ||
+            die "building the sandbox binaries failed (above); nothing was installed. --no-sandbox installs without cloud sandboxes"
+    fi
+    install_macos_app "${CARGO_TARGET_DIR:-$REPO_ROOT/target}/release" "$sandbox" "$APP_DIR" "$TARGET_DIR" "${bins[@]}"
+    if [[ $REGISTER == 1 ]]; then
+        "$TOD_APP/Contents/MacOS/tod" --register-links ||
+            die "$TOD_APP is installed, but does not open tod:// links (above). Try again with: $TARGET_DIR/tod --register-links"
+    fi
+    echo "If tod is open, quit it and open it again to run this build."
+}
+
+if [[ $MACOS == 1 ]]; then
+    install_macos
+else
+# Everywhere but macOS: the programs and their documents, side by side.
 mkdir -p "$TARGET_DIR"
 
 RELEASE_DIR="$REPO_ROOT/target/release"
@@ -142,9 +187,10 @@ install_sandbox_binaries() {
 if [[ $SANDBOX == 1 ]]; then
     install_sandbox_binaries
 fi
+fi
 
 echo
-echo "Done. Installed to $TARGET_DIR"
+echo "Done. Installed to $TARGET_DIR$([[ $MACOS == 0 ]] || echo " and $TOD_APP")"
 echo "Run: $TARGET_DIR/tod"
 echo "(First run asks where to store your data and remembers it via install.toml.)"
 

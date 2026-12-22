@@ -95,6 +95,7 @@ impl OutlinePanel {
             improve: Default::default(),
             follow_chat: Default::default(),
             notices: Default::default(),
+            incidents: Default::default(),
             runner: Default::default(),
             designer: Default::default(),
             problem: Default::default(),
@@ -104,6 +105,7 @@ impl OutlinePanel {
             suggestions: Default::default(),
             open_work: Default::default(),
             pull_requests: Default::default(),
+            generated: Default::default(),
             editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });

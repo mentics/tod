@@ -32,12 +32,15 @@ mod improvement_settings;
 #[cfg(feature = "live")]
 mod live;
 mod log;
+#[cfg(target_os = "macos")]
+mod login_path;
 #[cfg(feature = "live")]
 mod live_outline;
 #[cfg(feature = "live")]
 mod workflow_assets;
 #[cfg(feature = "live")]
 mod workflow_proposals;
+mod report;
 mod saved;
 #[cfg(feature = "live")]
 mod smoke_support;
@@ -124,6 +127,8 @@ struct App {
     scroll: Signal<f32>,
     error: Signal<String>,
     input: Rc<RefCell<Option<NodeHandle>>>,
+    /// The window's Report a problem dialog.
+    report: report::Report,
     usage_path: Option<PathBuf>,
     /// The command use counts already written to `tod.db`: only what this
     /// window counted beyond them is added, so two windows never overwrite each other.
@@ -991,6 +996,24 @@ impl App {
             }
             return;
         }
+        if matches!(&effect, Effect::Run { command: "refresh-list", .. }) {
+            self.record_command_use("refresh-list");
+            self.open.set(false);
+            let app = self.clone();
+            match &self.collections {
+                Some(panels) => panels.refresh_list(move |result| match (result, app.shell.borrow().clone()) {
+                    (Ok(words), Some(shell)) => shell.toast(words),
+                    (Ok(_), None) => {}
+                    (Err(why), _) => {
+                        app.error.set(why);
+                    }
+                }),
+                None => {
+                    self.error.set("This window has no collection panels.".into());
+                }
+            }
+            return;
+        }
         if let Some(panels) = &self.collections {
             match &effect {
                 Effect::Open(id) if panels.contains(id) => {
@@ -1849,6 +1872,7 @@ fn mount(
         scroll: cx.ui.signal(0.),
         error: cx.ui.signal(String::new()),
         input: Default::default(),
+        report: report::Report::new(cx, feed.clone()),
         usage_path,
         #[cfg(feature = "live")]
         written_uses,
@@ -2015,6 +2039,7 @@ fn mount(
         }
         panels.set_suggestions(app.backend.as_ref().map_or_else(smoke_support::suggestions, live::Backend::suggestion_ops));
         panels.set_pull_requests(app.backend.as_ref().map_or_else(smoke_support::pull_requests, live::Backend::pull_request_ops));
+        panels.set_generated(app.backend.as_ref().map_or_else(smoke_support::generated, live::Backend::generated_ops));
         let told = app.clone();
         panels.set_open_work(
             app.backend.as_ref().map_or_else(smoke_support::opens, live::Backend::opens),
@@ -2043,6 +2068,12 @@ fn mount(
             title: "Resolve blockers".into(),
             body: shell::view::Body::PerSlot(Rc::new(move |slot| blockers.blockers_view(slot))),
         });
+        let incidents = panels.clone();
+        hosted.push(shell::view::Hosted {
+            panel: shell::layout::Panel::Incidents,
+            title: "Incidents".into(),
+            body: shell::view::Body::PerSlot(Rc::new(move |slot| incidents.incidents_view(slot))),
+        });
     } else if let Some(live_screen) = live_screen {
         hosted.push(shell::view::Hosted {
             panel: shell::layout::Panel::Collection(COLLECTIONS.into()),
@@ -2050,7 +2081,10 @@ fn mount(
             body: shell::view::Body::Once(overlay().w_full().h_full().child(live_screen)),
         });
     }
-    let logs = log::Logs::new(cx.ui.runtime.clone(), cx.tasks.clone(), feed);
+    let logs = {
+        let report = app.report.clone();
+        log::Logs::new(cx.ui.runtime.clone(), cx.tasks.clone(), feed, Rc::new(move || report.open()))
+    };
     let log_panels = logs.clone();
     hosted.push(shell::view::Hosted {
         panel: shell::layout::Panel::Log,
@@ -2151,6 +2185,16 @@ fn mount(
         saved::follow(saved, backend.clone(), &cx.tasks, shell.clone(), app.collections.clone(), app.error.clone());
     }
     logs.attach(&shell);
+    let report = app.report.clone();
+    shell.add_command(
+        shell::view::ShellCommand {
+            id: "shell:app:report-problem".into(),
+            label: "Report a problem…".into(),
+            shortcut: String::new(),
+            aliases: "bug issue error log feedback help save file screenshot".into(),
+        },
+        Rc::new(move || report.open()),
+    );
     {
         let (messages, state) = (app.error.clone(), shell.state.clone());
         let runtime = &cx.ui.runtime;
@@ -2209,6 +2253,12 @@ fn mount(
             }
             None => panels.set_notices(smoke_support::notices()),
         }
+        let (show, open) = (shell.clone(), shell.clone());
+        panels.set_incidents(
+            app.backend.as_ref().map_or_else(smoke_support::incidents, |backend| backend.incident_ops()),
+            Rc::new(move |task| show.show_task(task)),
+            Rc::new(move || open.open_count(&shell::view::CountTarget::Panel(shell::layout::Panel::Incidents))),
+        );
         let ops = match app.backend.clone() {
             Some(backend) => {
                 let (load, confirm, act) = (backend.clone(), backend.clone(), backend);
@@ -2412,11 +2462,26 @@ fn mount(
             .child(message_bar(message))
             .children(outline_dialog)
             .children(files_dialog)
+            .child(app.report.view())
             .child(palette_backdrop(&app))
             .child(palette_view(&app)),
     );
     text_box::register_window(&cx.ui, &view);
     (app, view)
+}
+
+/// Click the element called `id`, where the user would see it (for the smoke tests).
+fn click_on(ui: &zgx::widgets::WeakUi, view: &ViewHandle, id: &str) -> Result<(), String> {
+    use zgx::input::PointerButton;
+    let mut ui = ui.upgrade().ok_or("the window closed")?;
+    ui.prepare_frame();
+    let node = view.find(id).ok_or(format!("no {id}"))?;
+    let bounds = ui.scene.borrow().visible_bounds(node).ok_or(format!("{id} is not on screen"))?;
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+    ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+    ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+    ui.prepare_frame();
+    Ok(())
 }
 
 /// A window the smoke test opened and drives.
@@ -2598,6 +2663,11 @@ fn verify_process_bundle() -> Result<(), Box<dyn std::error::Error>> {
 /// The `tod` program: its launch options, the data root, and the first window.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let launched = chrono::Utc::now();
+    // Before anything starts a thread, or the daemon, which inherits it.
+    #[cfg(target_os = "macos")]
+    let path_problem = login_path::adopt().err();
+    #[cfg(not(target_os = "macos"))]
+    let path_problem = None;
     // This process can make a node's sandbox (opening its shell or editor).
     tod_core::cloud_sync::register_sandbox_host();
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2664,7 +2734,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
-    let launch = Launch { launched, path, chat_state, smoke, read_only, log_level, links };
+    let launch = Launch { launched, path, chat_state, smoke, read_only, log_level, links, path_problem };
     let outcome: Rc<Outcome> = Default::default();
     if !scratch_run && data_root.is_none() {
         // The same order as `tod-cli`'s: --data-root, TOD_DATA_ROOT, install.toml.
@@ -2743,6 +2813,8 @@ struct Launch {
     read_only: bool,
     log_level: Option<tod_store::LogLevel>,
     links: Arc<Mutex<Vec<String>>>,
+    /// Why the login shell's `PATH` could not be taken, for the log.
+    path_problem: Option<String>,
 }
 
 /// What the windows leave for `run` to report once they are closed.
@@ -2780,6 +2852,9 @@ fn start_log(launch: &Launch, root: &Path) -> Result<(), String> {
     tod_core::logging::init_app(&tod_store::TodPaths::at(root), launch.log_level).map_err(|error| format!("Could not start the log. {error:#}"))?;
     tod_core::logging::log_panics();
     tracing::info!("tod started");
+    if let Some(error) = &launch.path_problem {
+        tracing::error!("{error}");
+    }
     Ok(())
 }
 
@@ -2951,7 +3026,7 @@ fn prepare(
                 }
                 if passed && demo {
                     let shell = app.shell.borrow().clone().expect("shell attached");
-                    passed = log::smoke_test(&env.feed, &ui, &shell, &view).await;
+                    passed = log::smoke_test(&env.feed, &ui, &shell, &view, &app.report).await;
                 }
                 if passed {
                     passed = second_window_smoke_test(&env, &ui, &app, &view).await;
@@ -4291,6 +4366,9 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.collections.as_ref().unwrap().smoke_decision(ui, view, 1);
     app.collections.as_ref().unwrap().smoke_suggestions(ui, view, 1, &smoke_support::id(smoke_support::GRANDCHILD));
     app.collections.as_ref().unwrap().smoke_pull_requests(ui, view, 1);
+    app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::CHILD_B));
+    ui.prepare_frame();
+    app.collections.as_ref().unwrap().smoke_generated(ui, view, 1);
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::PARENT));
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_inspector(ui, view, 1);
@@ -4529,6 +4607,30 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             click(ui, &format!("s{slot}-runner-defer"));
             click(ui, "runner-defer-0");
             assert!(acts()[2].starts_with("Defer("), "{:?}", acts());
+            shell.close_float();
+            // Incidents: the status bar counts both (in memory here), the panel
+            // names the parked tasks, and a parked task's inspector its incident.
+            assert_eq!(panels.status_counts().last().map(|(words, _)| words.as_str()), Some("2 incidents"));
+            click(ui, &format!("status-count-{}", panels.status_counts().len() - 1));
+            let slot = shell.layout().float().map(|float| float.slot).expect("the count opens the incidents");
+            let card = |n: u128, part: &str| format!("s{slot}-incident-{}-{part}", uuid::Uuid::from_u128(n));
+            assert!(view.find(&card(1, "next")).is_some() && view.find(&card(1, "error")).is_some(), "when it is tried next, and why it failed");
+            let parked = smoke_support::id(smoke_support::GRANDCHILD);
+            click(ui, &card(2, "dismiss"));
+            assert!(view.find(&card(2, "dismiss-error")).is_some(), "a refused Dismiss says why");
+            assert!(view.find(&card(2, "card")).is_some(), "and leaves it there");
+            click(ui, &card(1, &format!("task-{parked}")));
+            let float = shell.layout().float().cloned().expect("a parked task opens");
+            assert_eq!(float.item.as_deref(), Some(parked.as_ref()), "in an inspector");
+            let line = format!("s{}-incident-line", float.slot);
+            assert!(view.find(&line).is_some(), "its inspector names the incident");
+            shell.close_float();
+            click(ui, &format!("status-count-{}", panels.status_counts().len() - 1));
+            let slot = shell.layout().float().map(|float| float.slot).expect("the count opens the incidents again");
+            let first = format!("s{slot}-incident-{}", uuid::Uuid::from_u128(1));
+            click(ui, &format!("{first}-dismiss"));
+            assert!(view.find(&format!("{first}-card")).is_none(), "a dismissed incident leaves the list");
+            assert_eq!(panels.status_counts().last().map(|(words, _)| words.as_str()), Some("1 incident"), "and the count");
             shell.close_float();
             ui.prepare_frame();
         }

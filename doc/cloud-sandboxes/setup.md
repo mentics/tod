@@ -24,7 +24,11 @@ Besides `tod` and `tod-cli`, this installs:
   `rustup target add x86_64-unknown-linux-musl`, so no Linux toolchain is
   needed.
 
+On macOS these are inside `tod.app`, and `~/tools/tod` gets the commands
+([README](../../README.md#on-macos)).
+
 If building the relay fails, tod is still installed, without cloud sandboxes.
+On macOS the install stops instead: `--no-sandbox` installs without them.
 
 `-SandboxWorkspace` / `--sandbox-workspace` also runs `tod-sandbox setup`. That
 needs a data root: if tod has not been run yet, run it once, then run

@@ -1,7 +1,9 @@
 mod blockers;
 pub(crate) mod designer;
 pub(crate) mod improve;
+pub(crate) mod incidents;
 pub(crate) mod notices;
+pub(crate) mod generated;
 pub(crate) mod open_work;
 pub(crate) mod runner;
 pub(crate) mod shepherd;
@@ -197,6 +199,8 @@ struct SavedCollection {
     follow_chat: RefCell<Option<Rc<dyn Fn(improve::ChatLink)>>>,
     /// The notices the status bar lists and the inspector's mute row (`notices`).
     notices: RefCell<Option<notices::Shared>>,
+    /// The open incidents: the status bar's count, their panel, a parked task's line (`incidents`).
+    incidents: RefCell<Option<incidents::Shared>>,
     /// A task's runner actions: the inspector's section, a row's menu and the
     /// palette's commands (`runner`).
     runner: RefCell<Option<runner::Shared>>,
@@ -216,6 +220,8 @@ struct SavedCollection {
     open_work: open_work::Hook,
     /// A task's pull requests.
     pull_requests: RefCell<Option<Rc<pull_requests::Shared>>>,
+    /// A generated list: how it stands, and refreshing it.
+    generated: generated::Hook,
     /// Creates, renames, moves and deletes items (`outline_edit`).
     editor: RefCell<Option<Rc<outline_edit::Editor>>>,
     runtime: Runtime,
@@ -3710,7 +3716,7 @@ fn inspect_heading(slot: Slot, reference: String, name: String) -> View {
         )
 }
 
-/// Scroll the inspector in `slot` to the button `name`, then press it.
+/// Scroll the inspector in `slot` until `name` shows, then press it.
 fn smoke_click(ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: Slot, name: &str) {
     ui.prepare_frame();
     let seen = |ui: &zgx::widgets::Ui, name: &str| view.find(name).and_then(|node| ui.scene.borrow().visible_bounds(node));
@@ -3756,8 +3762,12 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     if runner::is_task(&item) {
         body = body.child(pull_requests::section(slot, saved, &item.id));
     }
+    if let (Some(incidents), Ok(node)) = (saved.incidents.borrow().clone(), item.id.parse()) {
+        body = body.child(incidents.line(slot, node));
+    }
     if !activity {
         body = body
+            .child(generated::section(slot, saved, &item.id))
             .child(inspect_more::tags_section(slot, saved, item.clone()))
             .child(inspect_more::tag_check_section(slot, saved, item.clone()));
     }
@@ -3981,6 +3991,7 @@ impl Panels {
             improve: Default::default(),
             follow_chat: Default::default(),
             notices: Default::default(),
+            incidents: Default::default(),
             runner: Default::default(),
             designer: Default::default(),
             problem: Default::default(),
@@ -3990,6 +4001,7 @@ impl Panels {
             suggestions: Default::default(),
             open_work: Default::default(),
             pull_requests: Default::default(),
+            generated: Default::default(),
             editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
@@ -4138,6 +4150,9 @@ impl Panels {
             },
             target,
         ));
+        if let Some(open) = self.saved.incidents.borrow().as_ref().and_then(incidents::Shared::count) {
+            out.push((open, CountTarget::Panel(Panel::Incidents)));
+        }
         out
     }
 
@@ -4176,6 +4191,32 @@ impl Panels {
         *self.saved.open_work.borrow_mut() = Some(open_work::Shared::new(&self.saved, opens, toast));
     }
 
+    /// How the inspector shows a generated list and has it refreshed.
+    pub(crate) fn set_generated(&self, ops: generated::Ops) {
+        *self.saved.generated.borrow_mut() = Some(generated::Shared::new(&self.saved, ops));
+    }
+
+    /// The item an inspector in this view shows, the focused one's first.
+    fn inspected(&self) -> Option<String> {
+        let layout = self.current_layout()?;
+        let inspectors = std::iter::once(layout.focus()).chain(layout.slots());
+        inspectors
+            .filter(|slot| matches!(layout.panel(*slot), Some(crate::shell::layout::Panel::Inspector)))
+            .find_map(|slot| self.shown(&layout, slot))
+    }
+
+    /// Refresh the generated list the item in the inspector is, or is in; with
+    /// no inspector, the current row's (a list need not be in the collection
+    /// beside it). `told` hears what was started, or why nothing was.
+    pub(crate) fn refresh_list(&self, told: impl FnOnce(Result<String, String>) + 'static) {
+        let node = self.inspected().or_else(|| self.current_item().map(|item| item.id.to_string()));
+        let node = node.and_then(|id| id.parse::<uuid::Uuid>().ok());
+        match (node, self.saved.generated.borrow().clone()) {
+            (Some(node), Some(shared)) => shared.refresh(&self.saved, node, told),
+            _ => told(Err("Select a generated list, or an item in one, to refresh it.".into())),
+        }
+    }
+
     /// What opens the code named in the text about `item`.
     pub(crate) fn opener(&self, item: &str) -> Option<crate::markdown::Opener> {
         self.saved.opener(item)
@@ -4191,6 +4232,18 @@ impl Panels {
         let shared = notices::Shared::new(self.saved.clone());
         shared.set_ops(ops);
         *self.saved.notices.borrow_mut() = Some(shared);
+    }
+
+    /// How the open incidents reach the data root, what shows a task, and what
+    /// opens their panel.
+    pub(crate) fn set_incidents(&self, ops: incidents::Ops, show: Rc<dyn Fn(String)>, open: Rc<dyn Fn()>) {
+        *self.saved.incidents.borrow_mut() = Some(incidents::Shared::new(self.saved.clone(), ops, show, open));
+    }
+
+    /// The Incidents panel in `slot` (REQ-INCIDENT-01).
+    pub fn incidents_view(&self, slot: crate::shell::layout::SlotId) -> View {
+        let shared = self.saved.incidents.borrow().clone();
+        shared.map_or_else(column, |shared| shared.view(Slot(slot)))
     }
 
     /// How a task's runner actions reach the data root and the window.
@@ -5245,6 +5298,29 @@ impl Panels {
         assert_eq!(log.first().map(String::as_str), Some("load Linked"), "only the linked ones are read unasked: {log:?}");
         assert_eq!(log.iter().filter(|did| did.starts_with("send")).collect::<Vec<_>>(), ["send labels bug, open true, reviewer ann"]);
         assert_eq!(log.last().map(String::as_str), Some("load AllOpen again"));
+    }
+
+    /// Smoke check for a generated list (`smoke_support::generated`, on the item
+    /// the inspector in `slot` shows): its last failure, Refresh, and that it
+    /// cannot be pressed again while the refresh runs.
+    pub fn smoke_generated(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
+        let slot = Slot(slot);
+        let log = crate::smoke_support::doubles().generated_log;
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("generated-error")).is_some(), "why its last refresh failed is shown");
+        let press = |ui: &mut zgx::widgets::Ui| smoke_click(ui, view, slot, &slot.id("generated-refresh"));
+        press(ui);
+        assert_eq!(log.borrow().len(), 1, "Refresh starts one");
+        // The daemon's change event, once the refresh has started.
+        self.saved.extras.refreshed.update(|n| *n += 1);
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("generated-error")).is_none(), "the failure goes when a refresh starts");
+        press(ui);
+        assert_eq!(log.borrow().len(), 1, "it cannot be started twice");
+        let told = Rc::new(RefCell::new(None));
+        let heard = told.clone();
+        self.refresh_list(move |result| *heard.borrow_mut() = Some(result));
+        assert!(matches!(&*told.borrow(), Some(Ok(_))), "the palette refreshes the list the inspector shows");
     }
 
     /// Smoke check for the inspector's tags and relationships in `slot`, which

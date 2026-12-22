@@ -58,6 +58,8 @@ pub enum Panel {
     Blockers,
     /// What tod and its daemon logged (`doc/redesign/status-bar.md`, REQ-LOG-01).
     Log,
+    /// The open incidents (`doc/redesign/status-bar.md`, REQ-INCIDENT-01).
+    Incidents,
     /// The F1 keys dialog kept as a slot: it lists the keys of the panel that
     /// had focus last (`Shift+F1`).
     Keys,
@@ -115,7 +117,7 @@ impl Panel {
                 ("L  S", "Next level, next source"),
             ],
             Panel::Lifecycle | Panel::Workflows | Panel::Activity => &[("↑ ↓", "Move")],
-            Panel::Keys => &[],
+            Panel::Incidents | Panel::Keys => &[],
         }
     }
 
@@ -130,6 +132,7 @@ impl Panel {
             Panel::Shepherd => "Shepherd",
             Panel::Blockers => "Resolve blockers",
             Panel::Log => "Log",
+            Panel::Incidents => "Incidents",
             Panel::Keys => "Keys",
         }
     }
@@ -146,6 +149,7 @@ impl Panel {
             Panel::Shepherd => "users-group-rounded",
             Panel::Blockers => "inbox",
             Panel::Log => "document",
+            Panel::Incidents => "danger-triangle",
             Panel::Keys => "keyboard",
         }
     }
@@ -832,6 +836,33 @@ impl Layout {
         }
         self.focus = slot;
         Some(slot)
+    }
+
+    /// Keep the peek open in `self`, the stored version of `kept`: a peek is the
+    /// window's own and never stored. It keeps its focus.
+    pub fn keep_float(&mut self, kept: &Layout) {
+        let Some(mut float) = kept.float.clone() else { return };
+        let focused = kept.float_focused();
+        let was = float.slot;
+        if self.panels.contains_key(&float.slot) {
+            // The other window gave this id to a slot of its own.
+            float.slot = self.next;
+        }
+        self.next = self.next.max(float.slot + 1);
+        if focused {
+            self.focus = float.slot;
+        }
+        // What a panel in it set for its slot goes with it.
+        if let Some(link) = kept.links.get(&was) {
+            self.links.insert(float.slot, link.clone());
+        }
+        if let Some(source) = kept.sources.get(&was) {
+            self.sources.insert(float.slot, source.clone());
+        }
+        if let Some(widths) = kept.widths.get(&was) {
+            self.widths.insert(float.slot, widths.clone());
+        }
+        self.float = Some(float);
     }
 
     /// Close the floating inspector; focus goes back to the slot it came from.
