@@ -25,6 +25,7 @@ use zgx::{
     input::{EventPhase, InputEvent, Key},
     reactive::Signal,
     theme::tok,
+    widgets::WeakUi,
 };
 use zgx_desktop::{FileDialogOptions, FileDialogs, TaskSpawner, WindowContext};
 
@@ -49,6 +50,7 @@ pub struct Report {
     feed: Feed,
     tasks: TaskSpawner,
     dialogs: FileDialogs,
+    ui: WeakUi,
     open: Signal<bool>,
     stage: Signal<Stage>,
     description: Signal<String>,
@@ -77,6 +79,7 @@ impl Report {
             feed,
             tasks: cx.tasks.clone(),
             dialogs: cx.dialogs.clone(),
+            ui: cx.ui.downgrade(),
             open: cx.ui.signal(false),
             stage: cx.ui.signal(Stage::default()),
             description: cx.ui.signal(String::new()),
@@ -118,16 +121,10 @@ impl Report {
             if me.turn.get() != turn {
                 return;
             }
-            let target = capture::target();
+            // Before the dialog opens: over the window it would be all the picture shows.
+            me.picture.set(Some(capture::take(&me.ui)));
+            me.open.set(true);
             let entries = me.feed.entries(Filter { level: Level::Warn, ..Default::default() });
-            let taken = me.clone();
-            jobs::run(&me.tasks, move || capture::take(target?), move |picture| {
-                if taken.turn.get() == turn {
-                    taken.picture.set(Some(picture));
-                    // Only now: a dialog over the window would be all its picture shows.
-                    taken.open.set(true);
-                }
-            });
             let entries = entries.await;
             let log_error = match &entries {
                 Ok(_) => me.feed.news().borrow().error.clone(),
@@ -238,6 +235,8 @@ impl Report {
                 crate::dialog("Report a problem", self.open.clone())
                     .id("report")
                     .w(620.)
+                    .max_h_percent(92.)
+                    .flex_col()
                     .p(16.)
                     .rounded(theme::RADIUS_LG)
                     .text_color(tok::TEXT_PRIMARY)
@@ -265,18 +264,22 @@ impl Report {
                             })
                         },
                         move |shown, _| shown.map(|saved| saved.map_or_else(|| me.form(), |files| me.saved(files))),
-                    )),
+                    )
+                    .w_full()
+                    .min_h(0.)
+                    .flex_shrink(1.)
+                    .flex_col()),
             )
     }
 
     fn form(&self) -> View {
         let (close, choose, save) = (self.clone(), self.clone(), self.clone());
         let (stage, words, failed) = (self.stage.clone(), self.stage.clone(), self.error.clone());
-        column()
+        let body = column()
             .w_full()
             .gap(10.)
-            .child(title("Report a problem"))
-            .child(small("This saves a file for you to share. tod sends nothing.").text_color(tok::TEXT_SECONDARY))
+            // Clear of the scrollbar.
+            .pr(14.)
             .child(crate::form::named(
                 "What went wrong",
                 boxed("report-description", "What went wrong", self.description.clone(), 84., true),
@@ -294,7 +297,16 @@ impl Report {
                     .items_center()
                     .child(crate::form::input("report-path".into(), "Save as", "A full path", &self.path).grow().min_w(0.))
                     .child(press("report-choose", "Choose…", move || choose.choose())),
-            ))
+            ));
+        column()
+            .w_full()
+            .min_h(0.)
+            .flex_shrink(1.)
+            .gap(10.)
+            .child(title("Report a problem"))
+            .child(small("This saves a file for you to share. tod sends nothing.").text_color(tok::TEXT_SECONDARY))
+            // In a short window the form scrolls and the buttons stay.
+            .child(component(move |cx| crate::shell::view::fitted(cx.state(0.), cx.state(0.), body).w_full()))
             .child(switch_or_none(move || failed.get(), |why, _| {
                 (!why.is_empty()).then(|| {
                     text(why).id("report-error").w_full().selectable(true).text_wrap(true).text_size(theme::TEXT_SM).text_color(tok::DANGER)
@@ -434,7 +446,7 @@ fn press(id: &str, label: &str, click: impl Fn() + 'static) -> View {
 
 /// From the Log panel's button to a saved file, in `directory` (part of the
 /// window's smoke test).
-pub async fn smoke_test(report: &Report, directory: &Path, ui: &zgx::widgets::WeakUi, view: &zgx::compose::ViewHandle, slot: u32) -> Result<(), String> {
+pub async fn smoke_test(report: &Report, directory: &Path, ui: &WeakUi, view: &zgx::compose::ViewHandle, slot: u32) -> Result<(), String> {
     let click = |id: &str| crate::click_on(ui, view, id);
     let until = async |what: &str, done: &dyn Fn() -> bool| -> Result<(), String> {
         for _ in 0..100 {
@@ -454,6 +466,7 @@ pub async fn smoke_test(report: &Report, directory: &Path, ui: &zgx::widgets::We
     if !added.contains("The smoke test broke") || !added.contains(env!("CARGO_PKG_VERSION")) {
         return Err(format!("the report lacks the version or the logged error: {added}"));
     }
+    // The window takes pictures only on macOS.
     if cfg!(target_os = "macos") {
         click("report-with-picture")?;
         until("the picture's preview", &|| view.find("report-picture").is_some()).await?;

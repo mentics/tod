@@ -80,7 +80,7 @@ pub struct NoticesHook {
 
 /// A viewport as tall as `content`, until what holds it is full: then it
 /// scrolls. (A scroll view takes no height from its content by itself.)
-fn fitted(height: Signal<f32>, offset: Signal<f32>, content: View) -> View {
+pub(crate) fn fitted(height: Signal<f32>, offset: Signal<f32>, content: View) -> View {
     let read = height.clone();
     let content = content.on_mount(move |node| {
         let measured = node.clone();

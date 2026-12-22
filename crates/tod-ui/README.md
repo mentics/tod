@@ -45,7 +45,7 @@ end of the status bar, shows it with the daemon's and the command-line tools' en
 **Incidents** (`src/collection/incidents.rs`, over `tod_core::incident::board`): the status bar counts the open ones, last among
 the counts, and opens their panel; a parked task's inspector names its own.
 **Report a problem…** (`src/report.rs`, over `tod_core::problem_report`), in the palette and the Log panel, saves a file the user
-reviewed, with a picture of tod's own window if they ask (`src/report/capture.rs`: macOS and Windows). It sends nothing.
+reviewed, with a picture of tod's own window if they ask (`src/report/capture.rs`, drawn by ZGX from what the window last showed: macOS only). It sends nothing.
 
 Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.
 **Option/Alt+↑/↓** jumps between sections. **Shift+Enter** opens actions.
