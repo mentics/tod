@@ -5248,10 +5248,25 @@ impl Panels {
         assert!(view.find(&slot.id("generated-error")).is_none(), "the failure goes when a refresh starts");
         press(ui);
         assert_eq!(log.borrow().len(), 1, "it cannot be started twice");
+        // The palette, with the collection's current row on another item, as when
+        // the list is not in that collection at all.
+        let list = self.inspected().expect("the inspector shows the list");
+        let pane = self.active().expect("a collection");
+        let cursor = pane.panel.with(|panel| panel.cursor.clone());
+        let other = pane.rows().iter().find(|row| row.item.as_ref().is_some_and(|item| *item.id != *list)).expect("another row").key.clone();
+        pane.panel.update(|panel| panel.cursor = Some(other));
+        let shown = self.current_layout().expect("a layout");
+        let mut on_collection = shown.clone();
+        let at = shown.slots().find(|slot| matches!(shown.panel(*slot), Some(crate::shell::layout::Panel::Collection(_)))).expect("a collection's slot");
+        on_collection.set_focus(at);
+        let real = self.layout.replace(Some(Rc::new(move || on_collection.clone())));
+        assert!(self.current_item().is_some_and(|item| *item.id != *list), "the current row is another item");
         let told = Rc::new(RefCell::new(None));
         let heard = told.clone();
         self.refresh_list(move |result| *heard.borrow_mut() = Some(result));
         assert!(matches!(&*told.borrow(), Some(Ok(_))), "the palette refreshes the list the inspector shows");
+        self.layout.replace(real);
+        pane.panel.update(|panel| panel.cursor = cursor);
     }
 
     /// Smoke check for the inspector's tags and relationships in `slot`, which
