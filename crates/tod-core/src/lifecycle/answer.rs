@@ -33,7 +33,7 @@ pub fn wake_after_decision(fleet: &FleetStore, decision_id: Uuid) -> anyhow::Res
 /// itself, and a conversation the app drives (freeform,
 /// visual design, incoming changes) is never the runner's.
 pub fn runner_takes_answer(fleet: &FleetStore, conversation_id: Uuid) -> anyhow::Result<bool> {
-    use tod_store::conversation::{ConversationRepo, ProtocolKind};
+    use tod_store::conversation::{ConversationRepo, TurnHost};
     use tod_store::run_state::Phase;
     let Some(conversation) = fleet.read(|conn| ConversationRepo::new(conn).get(conversation_id))? else {
         return Ok(false);
@@ -45,10 +45,7 @@ pub fn runner_takes_answer(fleet: &FleetStore, conversation_id: Uuid) -> anyhow:
         return Ok(true);
     }
     // Conversations the app itself drives, not the node's runner.
-    if matches!(
-        conversation.protocol,
-        ProtocolKind::Outline | ProtocolKind::Chat | ProtocolKind::VisualDesign | ProtocolKind::Incoming
-    ) {
+    if conversation.protocol.host() == TurnHost::App {
         return Ok(false);
     }
     let run = fleet.read(|conn| tod_store::run_state::get(conn, node))?;

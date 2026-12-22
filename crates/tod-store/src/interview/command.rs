@@ -95,10 +95,10 @@ pub enum InterviewCommand {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<crate::conversation::TurnAttachment>,
     },
-    /// Close the turns left waiting on an agent when the app last stopped
-    /// (at startup, before any turn is in flight); returns their
+    /// Close the turns left waiting on an agent when `host` last stopped (at
+    /// its startup, before any turn of its own is in flight); returns their
     /// conversations.
-    CloseInterruptedConversationTurns { body: String },
+    CloseInterruptedConversationTurns { host: crate::conversation::TurnHost, body: String },
     /// Record the provider session the conversation continues (`None` clears
     /// it, so the next message starts a fresh one).
     SetConversationSession {
@@ -731,8 +731,8 @@ pub fn execute(
             )?;
             Ok(json!({ "seq": turn.seq }))
         }
-        InterviewCommand::CloseInterruptedConversationTurns { body } => {
-            let ids = crate::conversation::ConversationRepo::new(conn).close_interrupted_turns(body)?;
+        InterviewCommand::CloseInterruptedConversationTurns { host, body } => {
+            let ids = crate::conversation::ConversationRepo::new(conn).close_interrupted_turns(*host, body)?;
             Ok(json!({ "conversations": ids.iter().map(Uuid::to_string).collect::<Vec<_>>() }))
         }
         InterviewCommand::SetConversationSession {
