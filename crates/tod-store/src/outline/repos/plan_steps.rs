@@ -142,7 +142,7 @@ impl HandoffReason {
 }
 
 /// A status that unblocks any dependent step waiting on this one.
-fn satisfies_dependency(status: &str) -> bool {
+pub fn satisfies_dependency(status: &str) -> bool {
     status == STATUS_IMPLEMENTED || status == STATUS_VERIFIED
 }
 

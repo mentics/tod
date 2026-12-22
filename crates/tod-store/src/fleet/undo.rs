@@ -610,6 +610,8 @@ fn item_label(mutation: &OutlineMutation) -> &'static str {
         M::PlacePlanStep { .. } | M::ReorderPlanStep { .. } => "Moved plan step",
         _ => "Updated plan step",
     }
+}
+
 /// The `PlaceNode` that puts a node where it is now; `None` when it is not in
 /// the outline.
 fn place_as_it_is(conn: &Connection, node_id: Uuid) -> Result<Option<OutlineMutation>> {

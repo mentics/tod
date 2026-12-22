@@ -151,12 +151,12 @@ fn every_obligation_edit_is_one_step_to_undo() {
 
     let work = bench.undoable("Approved obligation", |w| w.approve_obligation(a).unwrap().unwrap());
     assert_eq!(work.obligation(a).unwrap().authority(), Some("approved"));
-    assert_eq!(work.approve_obligation(a).unwrap(), None, "already stood behind");
+    assert!(work.approve_obligation(a).unwrap().is_none(), "already stood behind");
 
     let work = bench.undoable("Updated obligation", |w| w.edit_obligation(b, "Files", "Exports a trace as JSON").unwrap().unwrap());
     let line = work.obligation(b).unwrap();
     assert_eq!((line.obligation.section.as_deref(), line.authority()), (Some("Files"), Some("yours")));
-    assert_eq!(work.edit_obligation(b, "Files", " Exports a trace as JSON ").unwrap(), None, "nothing changed");
+    assert!(work.edit_obligation(b, "Files", " Exports a trace as JSON ").unwrap().is_none(), "nothing changed");
     assert!(work.edit_obligation(b, "Files", "  ").unwrap_err().contains("cannot be empty"));
 
     let work = bench.undoable("Deleted obligation", |w| w.delete_obligation(a).unwrap());
@@ -174,13 +174,13 @@ fn an_obligation_moves_through_its_sections_and_stops_at_the_ends() {
     bench.obligation(KIND_CONSTRAINT, "", "Four");
     let work = bench.undoable("Moved obligation", |w| w.move_obligation(b, true).unwrap().unwrap());
     assert_eq!(bodies(&work), ["Two", "One", "Three", "Four"]);
-    assert_eq!(work.move_obligation(b, true).unwrap(), None);
+    assert!(work.move_obligation(b, true).unwrap().is_none());
     let work = bench.undoable("Moved obligation", |w| w.move_obligation(a, false).unwrap().unwrap());
     assert_eq!(work.obligation(a).unwrap().obligation.section.as_deref(), Some("Export"), "over the edge into the next section");
     assert_eq!(bodies(&work), ["Two", "One", "Three", "Four"]);
     let work = bench.undoable("Moved obligation", |w| w.move_obligation(a, false).unwrap().unwrap());
     assert_eq!(bodies(&work), ["Two", "Three", "One", "Four"]);
-    assert_eq!(work.move_obligation(a, false).unwrap(), None, "a requirement never lands among the constraints");
+    assert!(work.move_obligation(a, false).unwrap().is_none(), "a requirement never lands among the constraints");
 }
 
 #[test]
@@ -199,13 +199,13 @@ fn every_plan_step_edit_is_one_step_to_undo() {
     let work = bench.undoable("Added plan step", |w| w.add_step(node, Uuid::new_v4(), Some(first), "Write the test").unwrap());
     assert_eq!(step_bodies(&work), ["Record the attempt", "Write the test", "Show it in the trace"]);
     let work = bench.undoable("Updated plan step", |w| w.edit_step(first, "Record each attempt").unwrap().unwrap());
-    assert_eq!(work.edit_step(first, "Record each attempt").unwrap(), None);
+    assert!(work.edit_step(first, "Record each attempt").unwrap().is_none());
     assert!(work.edit_step(first, "").is_err());
     let work = bench.undoable("Moved plan step", |w| w.move_step(second, true).unwrap().unwrap());
     assert_eq!(step_bodies(&work), ["Record each attempt", "Show it in the trace", "Write the test"]);
-    assert_eq!(work.move_step(first, true).unwrap(), None);
+    assert!(work.move_step(first, true).unwrap().is_none());
     let work = bench.undoable("Updated plan step", |w| w.set_step_status(first, "in_progress").unwrap().unwrap());
-    assert_eq!(work.set_step_status(first, "in_progress").unwrap(), None);
+    assert!(work.set_step_status(first, "in_progress").unwrap().is_none());
     let work = bench.undoable("Deleted plan step", |w| w.delete_step(second).unwrap());
     assert_eq!(work.obligation(owed).unwrap().status, "not planned");
     bench.store.undo_last().unwrap().expect("undone");
@@ -233,7 +233,7 @@ fn findings_are_answered_and_scored_and_each_is_one_step_to_undo() {
     let bench = Bench::new();
     let id = bench.finding("minor", "simple", "The retry is logged twice");
     let work = bench.undoable("Marked a finding out of scope", |w| w.answer_finding(id, FINDING_OUT_OF_SCOPE).unwrap().unwrap());
-    assert_eq!(work.answer_finding(id, FINDING_OUT_OF_SCOPE).unwrap(), None);
+    assert!(work.answer_finding(id, FINDING_OUT_OF_SCOPE).unwrap().is_none());
     bench.undoable("Marked a finding open", |w| w.answer_finding(id, FINDING_OPEN).unwrap().unwrap());
     let work = bench.undoable("Scored a finding", |w| w.next_score(id, Score::Complexity).unwrap());
     assert_eq!(work.finding(id).unwrap().complexity, "involved");

@@ -424,10 +424,14 @@ impl Extras {
         if let Some((_, at)) = self.work.choosing.with(|open| open.clone().filter(|(of, _)| of == id)) {
             let options = choices(&work, at);
             match key {
-                Key::Escape => self.work.choosing.set(None),
+                Key::Escape => {
+                    self.work.choosing.set(None);
+                }
                 Key::Character(value) => match value.parse::<usize>().ok().and_then(|n| options.get(n.checked_sub(1)?)) {
                     Some((status, _)) => self.choose(id, at, status),
-                    None if value.eq_ignore_ascii_case("s") => self.work.choosing.set(None),
+                    None if value.eq_ignore_ascii_case("s") => {
+                        self.work.choosing.set(None);
+                    }
                     None => return false,
                 },
                 Key::ArrowUp | Key::ArrowDown => return self.cursor_key(slot, id, &work, key, modifiers),
