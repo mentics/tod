@@ -284,6 +284,14 @@ impl Extras {
         self.bump();
     }
 
+    /// Load an item's history now and show it.
+    pub fn smoke_load_detail(&self, item: &str) {
+        let store = self.store.clone().expect("a store");
+        let detail = Self::now(store.detail(item)).expect("the detail loads");
+        self.details.loaded(item, self.generation.get(), Some(detail));
+        self.bump();
+    }
+
     /// Run a choice now; the loaded scopes are dropped, as a refresh does.
     pub fn smoke_implement(&self, op: Op) {
         let store = self.store.clone().expect("a store");
@@ -1485,6 +1493,10 @@ fn link_form(slot: Slot, saved: &Rc<SavedCollection>, extras: &Rc<Extras>, item:
 
 pub(super) fn obligations_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     let facts = facts_of(saved, &item.id);
+    let designer = item.id.parse::<uuid::Uuid>().ok().zip(saved.designer.borrow().clone());
+    if let Some((node, designer)) = &designer {
+        designer.load(*node);
+    }
     // The heading is the row keyed `None`, there only with something under it.
     rows(
         &saved.runtime,
@@ -1525,7 +1537,8 @@ pub(super) fn obligations_section(slot: Slot, saved: &Rc<SavedCollection>, item:
                                     .text_size(10.)
                                     .text_color(tok::TEXT_TERTIARY),
                             ),
-                        ),
+                        )
+                        .child(designer.as_ref().map_or_else(row, |(node, designer)| designer.row(slot, *node, id.clone(), words.clone()))),
                 )
         },
     )

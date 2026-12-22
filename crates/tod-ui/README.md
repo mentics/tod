@@ -37,6 +37,11 @@ spec items, tags, and one pending decision with a brief), reads it back through 
 loaders (`live::Backend::open_scratch`, read-only: no daemon), and removes it when the run ends.
 It touches no other data root.
 
+The app logs to `log/tod.log` in the data root (`tod_core::logging::init_app`),
+at the detail chosen in Settings or with `--log-level error|info|debug|trace` for one run.
+`--read-only` and `--smoke-test` write no log. The Log panel (`src/log/`), opened from the right
+end of the status bar, shows it with the daemon's and the command-line tools' entries.
+
 Press **Cmd/Ctrl+K**, then try `p rn`, `nmd`, or `keyboard shortcuts`.
 **Option/Alt+↑/↓** jumps between sections. **Shift+Enter** opens actions.
 **Escape** returns to the previous palette page or workspace focus.
@@ -346,6 +351,11 @@ needed, re-verify some obligations, sent back to a phase, or the check failed) w
 reason and when. It is read with the rest of the item's history (`tod_core::collection::detail`,
 `tod_store::tag_checks`), so it is empty for an item with neither.
 
+**Setup in the inspector** (`src/task_setup/`; rules in `tod_core::task_setup`; design in
+[task-setup.md](../../doc/redesign/task-setup.md)): a task's lifecycle state, capabilities and
+their settings, Files location, branch and environment. Controls carry ids such as
+`s1-setup-branch`. A change that removes made worktrees or sandboxes opens `src/files_impact.rs`.
+
 **Tags, relationships and history in the inspector** (`collection/inspect_more.rs`).
 **E** (or Tags › Edit) edits the tags as comma-separated text; the preview lists the
 obligations the change adds or removes (and the tasks that exercise the item),
@@ -403,6 +413,17 @@ both panels.
 ### Implements (REQ-PRODUCT-02)
 
 The inspector of a task linked to a product definition shows **Implements <product>**: the product's obligations as *Not implemented*, *Changed* (with the words removed and added since the verified revision) and *Current* (collapsed, **Show** to choose one for rework). Each row is a button (Tab, Enter) that chooses or drops the obligation; **Take the change set** (`T`) chooses every not-implemented and changed one. A choice is a link by id at the current revision. The product's inspector lists each obligation's standing, the open tasks that chose it, and those no open task has chosen. Link a task to a product first (`L`). A task's lifecycle baseline counts what it chose, like its own obligations (choosing or dropping one after `ready` sends it back to design). The [mockup](../../doc/redesign/mockup/README.md#demo-paths) shows the same picker and both conflict prompts. Smoke: `smoke_product` walks the acceptance steps.
+
+### Visual design
+
+**Design**, under a task's own obligation in the inspector, opens the obligation's
+visual-design conversation: say what to design, and the page opens in a browser
+window beside this one once there is a draft. What you pick or write in the page
+goes to the agent as its next message, with a screenshot; Accept saves the draft as
+the obligation's mockup, End design closes the window. One design runs at a time,
+whichever window it was started from, and quitting the app ends it.
+`TOD_ZGX_AGENT=mock` uses the in-process fake agent (`draft <html>` writes the draft).
+See `doc/ui/visual-design-browser.md`.
 
 ## Existing TOD workspace
 
@@ -473,8 +494,9 @@ Open **Lifecycle** in Settings. The diagram shows the Default
 lifecycle, including review and fix work and the paths that send a task back.
 Select a phase, gate, or return arrow to see its details beside the diagram.
 In a live workspace, the tab uses the task open in **Tasks**. If the task
-has **Lifecycle config** enabled, the inspector
-can save skills, model, and effort overrides for its agents.
+has **Lifecycle config** enabled, **Edit** on a phase
+saves its skills, provider, model, effort and checks (`src/lifecycle_form.rs`),
+and **Checks as YAML** edits all of its checks as text.
 
 Open **Workflows** in Settings to build a draft, load **Review and fix**, or copy the
 operator-driven **Default phases**. Default phases maps the existing phase order

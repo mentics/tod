@@ -271,6 +271,19 @@ button.zw-navto:hover { background: var(--selected); }
 /* a peek from a status-bar count rises from the bar, at its left */
 .zw-float.at-status { top: auto; right: auto; left: 16px; bottom: 30px; height: min(62%, 520px); width: min(620px, calc(100% - 32px)); }
 .zw-status .z-link.docked { font-weight: 600; }
+.zw-log-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 8px 6px; }
+.zw-log-bar input { flex: 1; min-width: 120px; color: var(--text-primary); font: inherit; font-size: 12px; }
+.zw-log-opt { height: 20px; padding: 0 8px; font-size: 12px; }
+.zw-log-row { height: 24px; min-height: 24px; gap: 8px; }
+.zw-log-row .ttl { font-size: 12px; }
+.zw-log-row > :not(.ttl) { flex: none; }
+.zw-log-row .lv { width: 50px; color: var(--text-tertiary); }
+.zw-log-row .lv.error { color: var(--danger); }
+.zw-log-row .lv.warning { color: var(--warning); }
+.zw-log-row .src { width: 44px; }
+.zw-log-det { flex: none; padding: 6px 8px; border-top: 1px solid var(--border); }
+.zw-log-det pre { margin: 4px 0 0; max-height: 180px; overflow: auto; white-space: pre-wrap; user-select: text; font-size: 12px; }
+.zw-log-foot { flex: none; padding: 4px 8px; color: var(--text-tertiary); font-size: 11px; }
 /* F1: the keys peek hangs under the title bar's Keys button and takes no focus */
 .zw-peek-keys { position: absolute; z-index: 40; top: 48px; right: 16px; width: min(460px, calc(100% - 32px)); max-height: 72%; overflow-y: auto; padding: var(--space-4); background: var(--surface-overlay); backdrop-filter: blur(24px); border: 1px solid var(--border); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); }
 .zs-nav { cursor: pointer; gap: 8px; }

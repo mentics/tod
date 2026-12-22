@@ -19,13 +19,18 @@ mod settings;
 mod graph_view;
 mod lifecycle_editor;
 mod undo_scope;
+mod lifecycle_form;
 mod lifecycle_settings;
+mod form;
 #[cfg(feature = "live")]
 mod files_impact;
+#[cfg(feature = "live")]
+mod task_setup;
 #[cfg(feature = "live")]
 mod improvement_settings;
 #[cfg(feature = "live")]
 mod live;
+mod log;
 #[cfg(feature = "live")]
 mod live_outline;
 #[cfg(feature = "live")]
@@ -128,6 +133,9 @@ struct App {
     /// The window's one dialog for a change that removes a task's files.
     #[cfg(feature = "live")]
     files_impact: Option<files_impact::FilesImpact>,
+    /// The task the Lifecycle page is to show next, when it is not the one in focus.
+    #[cfg(feature = "live")]
+    lifecycle_target: Rc<RefCell<Option<String>>>,
     #[cfg(feature = "live")]
     tasks: zgx_desktop::TaskSpawner,
 }
@@ -454,6 +462,17 @@ impl App {
         });
     }
 
+    /// Open the Lifecycle settings page on `node`.
+    #[cfg(feature = "live")]
+    fn open_lifecycle_of(&self, node: uuid::Uuid, shell: &shell::view::Shell) {
+        self.lifecycle_target.replace(Some(node.to_string()));
+        shell.open_settings_page(lifecycle_settings::LIFECYCLE);
+        // The page was open already, or loads later: either way it is asked for once.
+        if self.lifecycle_target.borrow().is_some() {
+            self.load_lifecycle();
+        }
+    }
+
     /// Load the Lifecycle settings page for the task in focus.
     fn load_lifecycle(&self) {
         if self.lifecycle.busy.get() {
@@ -464,6 +483,8 @@ impl App {
             .outline
             .as_ref()
             .and_then(|outline| outline.palette_context()?.focused);
+        #[cfg(feature = "live")]
+        let outlined = self.lifecycle_target.take().or(outlined);
         #[cfg(not(feature = "live"))]
         let outlined: Option<String> = None;
         #[cfg(feature = "live")]
@@ -493,7 +514,7 @@ impl App {
                 .notice
                 .set("Loading lifecycle details…".into());
             let task = backend.load_lifecycle(id.clone());
-            let panel = self.lifecycle.clone();
+            let (panel, app) = (self.lifecycle.clone(), self.clone());
             self.tasks.spawn(async move {
                 let result = task.await;
                 panel.busy.set(false);
@@ -507,6 +528,10 @@ impl App {
                             .notice
                             .set(format!("Could not load lifecycle details. {error}"));
                     }
+                }
+                // Another task was asked for while this one loaded.
+                if app.lifecycle_target.borrow().is_some() {
+                    app.load_lifecycle();
                 }
             });
             return;
@@ -768,25 +793,16 @@ impl App {
         });
     }
 
-    fn save_lifecycle_agent(
-        &self,
-        key: &'static str,
-        skills: Option<String>,
-        model: String,
-        effort: String,
-    ) {
+    fn save_lifecycle(&self, edit: lifecycle_form::Edit) {
         #[cfg(feature = "live")]
-        if let (Some(backend), Some(id)) = (
-            &self.backend,
-            self.lifecycle.data.with(|data| data.node.clone()),
-        ) {
+        if let (Some(backend), Some(id)) = (&self.backend, self.lifecycle.data.with(|data| data.node.clone())) {
             if self.lifecycle.busy.get() {
                 return;
             }
             let panel = self.lifecycle.clone();
             panel.busy.set(true);
             panel.notice.set("Saving…".into());
-            let task = backend.save_lifecycle_agent(id, key, skills, model, effort);
+            let task = backend.save_lifecycle(id, edit);
             self.tasks.spawn(async move {
                 let result = task.await;
                 panel.busy.set(false);
@@ -799,15 +815,15 @@ impl App {
                         panel.notice.set(error);
                     }
                     Err(error) => {
-                        panel
-                            .notice
-                            .set(format!("Could not save lifecycle settings. {error}"));
+                        panel.notice.set(format!("Could not save lifecycle settings. {error}"));
                     }
                 }
             });
             return;
         }
-        let _ = (key, skills, model, effort);
+        #[cfg(not(feature = "live"))]
+        drop(edit);
+        self.lifecycle.notice.set("Open a live TOD data root to change the lifecycle config.".into());
     }
 
     fn escape(&self) {
@@ -1785,6 +1801,7 @@ fn mount(
     #[cfg(feature = "live")] backend: Option<live::Backend>,
     // A window other than the first: the views it opens on (its own view current).
     window: Option<shell::views::Views>,
+    feed: log::feed::Feed,
 ) -> (App, ViewHandle) {
     #[cfg(feature = "live")]
     let outline = (backend.is_some() && workspace.collections().next().is_some())
@@ -1826,6 +1843,8 @@ fn mount(
         usage_path,
         #[cfg(feature = "live")]
         written_uses,
+        #[cfg(feature = "live")]
+        lifecycle_target: Default::default(),
         #[cfg(feature = "live")]
         files_impact: backend.as_ref().map(|backend| files_impact::FilesImpact::new(cx, backend.fleet_access())),
         #[cfg(feature = "live")]
@@ -1958,6 +1977,20 @@ fn mount(
             }
             None => panels.set_improvement(smoke_support::improvement(), Rc::new(|_| {})),
         }
+        #[cfg(feature = "live")]
+        if let (Some(backend), Some(files)) = (&app.backend, app.files_impact.clone()) {
+            let go = app.clone();
+            let setup = task_setup::TaskSetup::new(cx, backend.fleet_access(), files, move |to| {
+                let shell = go.shell.borrow().clone().expect("shell attached");
+                match to {
+                    task_setup::Goto::Locations => {
+                        shell.open_settings_page("Locations");
+                    }
+                    task_setup::Goto::Lifecycle(node) => go.open_lifecycle_of(node, &shell),
+                }
+            });
+            panels.set_setup(Rc::new(move |id, node, changed| setup.section(move |name| id(name), node, changed)));
+        }
         match app.backend.clone() {
             Some(backend) => {
                 let (load, ready, back) = (backend.clone(), backend.clone(), backend);
@@ -2001,6 +2034,13 @@ fn mount(
             body: shell::view::Body::Once(overlay().w_full().h_full().child(live_screen)),
         });
     }
+    let logs = log::Logs::new(cx.ui.runtime.clone(), cx.tasks.clone(), feed);
+    let log_panels = logs.clone();
+    hosted.push(shell::view::Hosted {
+        panel: shell::layout::Panel::Log,
+        title: "Log".into(),
+        body: shell::view::Body::PerSlot(Rc::new(move |slot| log_panels.view(slot))),
+    });
     let has_inspector = app.collections.is_some();
     hosted.push(shell::view::Hosted {
         panel: shell::layout::Panel::Conversation,
@@ -2094,6 +2134,15 @@ fn mount(
     if let (Some(saved), Some(backend)) = (&saved, &app.backend) {
         saved::follow(saved, backend.clone(), &cx.tasks, shell.clone(), app.collections.clone(), app.error.clone());
     }
+    logs.attach(&shell);
+    {
+        let (messages, state) = (app.error.clone(), shell.state.clone());
+        let runtime = &cx.ui.runtime;
+        app.effects.borrow_mut().extend([
+            log::record_errors(runtime, move || messages.get()),
+            log::record_errors(runtime, move || state.with(|s| s.error.clone())),
+        ]);
+    }
     if let Some(panels) = &app.collections {
         let state = shell.state.clone();
         let effect = panels.attach_layout(Rc::new(move || state.with(|s| s.views.layout().clone())));
@@ -2144,6 +2193,10 @@ fn mount(
             }
             None => panels.set_notices(smoke_support::notices()),
         }
+        panels.set_designer(match &app.backend {
+            Some(backend) => backend.designer_ops(collection::designer::dock_reader(cx.window_info.clone())),
+            None => smoke_support::designer(),
+        });
         let (unread, lines, read) = (panels.clone(), panels.clone(), panels.clone());
         shell.set_notices(shell::view::NoticesHook {
             unread: Rc::new(move || unread.notice_unread()),
@@ -2344,6 +2397,8 @@ struct Env {
     observed: Option<RefCell<Vec<Observed>>>,
     #[cfg(feature = "live")]
     backend: Option<live::Backend>,
+    /// The data root's logs, followed once for every window.
+    feed: log::feed::Feed,
 }
 
 /// One window's chat and content. Every window shows one of the data root's
@@ -2390,6 +2445,7 @@ fn build_window(
         #[cfg(feature = "live")]
         env.backend.clone(),
         window.as_ref().map(|(views, _)| views.clone()),
+        env.feed.clone(),
     );
     // New Window and Pop Out Panel open a window from here.
     let shell = app.shell.borrow().clone().expect("shell attached");
@@ -2495,6 +2551,7 @@ fn verify_process_bundle() -> Result<(), Box<dyn std::error::Error>> {
 
 /// The `tod` program: its launch options, the data root, and the first window.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let launched = chrono::Utc::now();
     // This process can make a node's sandbox (opening its shell or editor).
     tod_core::cloud_sync::register_sandbox_host();
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2502,6 +2559,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut smoke = false;
     let mut data_root: Option<PathBuf> = None;
     let mut chat_state = None;
+    let mut log_level: Option<tod_store::LogLevel> = None;
     // Read the data root only: no daemon is started or contacted, every write is refused.
     let mut read_only = std::env::var("TOD_READ_ONLY").is_ok_and(|value| !value.is_empty() && value != "0");
     // Links waiting to be shown: from the operating system's open-URL event
@@ -2527,6 +2585,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         } else if arg == "--read-only" {
             read_only = true;
+        } else if arg == "--log-level" {
+            // This run's detail, over the setting (`tod.yml`, `log_level`).
+            let level = args.next().ok_or("--log-level needs error, info, debug or trace")?;
+            log_level = Some(level.to_string_lossy().parse()?);
         } else if arg == "--data-root" {
             data_root = Some(args.next().ok_or("--data-root needs a directory")?.into());
         } else if arg == "--state" {
@@ -2563,6 +2625,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let backend = data_root.as_deref().map(|root| live::Backend::open(root, read_only)).transpose()?;
+    // `log/tod.log` in the data root, as every process of tod reads it. A read-only run
+    // and the smoke test write nothing there.
+    if let Some(root) = data_root.as_deref().filter(|_| !read_only && !smoke) {
+        tod_core::logging::init_app(&tod_store::TodPaths::at(root), log_level).map_err(|error| format!("Could not start the log. {error:#}"))?;
+        tod_core::logging::log_panics();
+        tracing::info!("tod started");
+    }
     // The palette's use counts live in the data root's tod.db; a window with no
     // data root keeps them in its `--state` file as before.
     let frequency = match &backend {
@@ -2639,13 +2708,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let views_path = data_root
         .as_ref()
         .map_or_else(|| path.with_extension("views.json"), |root| root.join("zgx-views.json"));
+    // The log window's reads.
+    let log_runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
+    let logs_of = data_root.as_deref().or_else(|| scratch.as_ref().map(|scratch| scratch.path())).ok_or("No data root to read the log of.")?;
+    let feed = log::feed::Feed::start(logs_of, launched, log_runtime.handle().clone());
     let chat_error = Rc::new(RefCell::new(None));
     let capture_chat_error = chat_error.clone();
     let smoke_result = Rc::new(std::cell::Cell::new(false));
     let result = smoke_result.clone();
     let event_links = links.clone();
     let window_links = links.clone();
-    chat::with_fonts(Application::new())?
+    let quitting = backend.clone();
+    let ran = chat::with_fonts(Application::new())?
         .application_id(link::APP_ID)?
         .on_application_event(move |event, _| {
             if let ApplicationEvent::OpenUrls(urls) = event {
@@ -2672,6 +2746,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 observed: smoke.then(Default::default),
                 #[cfg(feature = "live")]
                 backend: backend.clone(),
+                feed: feed.clone(),
             });
             let (app, view) = match build_window(cx, &env, collection_data.as_ref(), None) {
                 Ok(built) => built,
@@ -2731,6 +2806,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if passed && demo {
                         passed = chat_focus_smoke_test(&ui, &app, &view).await;
                     }
+                    if passed && demo {
+                        let shell = app.shell.borrow().clone().expect("shell attached");
+                        passed = log::smoke_test(&env.feed, &ui, &shell, &view).await;
+                    }
                     if passed {
                         passed = second_window_smoke_test(&env, &ui, &app, &view).await;
                     }
@@ -2748,7 +2827,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     window.close();
                 });
             }
-        })?;
+        });
+    if let Some(backend) = &quitting {
+        backend.quit_designer();
+    }
+    ran?;
     if let Some(error) = chat_error.take() {
         return Err(format!("Could not load the chat panel. {error}").into());
     }
@@ -4003,6 +4086,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.collections.as_ref().unwrap().smoke_product(ui, view, 1, &smoke_support::id(smoke_support::CHILD_C), &smoke_support::id(smoke_support::SPEC_1));
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::GRANDCHILD));
     ui.prepare_frame();
+    app.collections.as_ref().unwrap().smoke_design(ui, view, 1, &smoke_support::id(smoke_support::GRANDCHILD));
     app.collections.as_ref().unwrap().smoke_improvement(ui, view, 0, 1);
     {
         // Resolve blockers in the second inspector's slot, then back.
@@ -4255,6 +4339,17 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         app.lifecycle.refresh(data("node-a", "While busy"));
         assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "After", "nothing changes during a save");
         app.lifecycle.busy.set(false);
+        // A save that ends does not load its page again, which would drop the form.
+        let shell = app.shell.borrow().clone().expect("shell attached");
+        shell.open_settings_page(lifecycle_settings::LIFECYCLE);
+        ui.prepare_frame();
+        app.lifecycle.open(data("node-a", "Being edited"));
+        app.lifecycle.busy.set(true);
+        ui.prepare_frame();
+        app.lifecycle.busy.set(false);
+        ui.prepare_frame();
+        assert_eq!(app.lifecycle.data.with(|d| d.title.clone()), "Being edited", "the page is loaded once");
+        shell.set_settings(false);
         app.lifecycle.open(lifecycle::Data::default());
     }
 }

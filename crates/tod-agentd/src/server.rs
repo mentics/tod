@@ -327,7 +327,6 @@ fn watch_billing(shared: Arc<Shared>, root: std::path::PathBuf) {
                     if last_failure.is_none_or(|t| t.elapsed() >= bw::REALERT_AFTER) {
                         last_failure = Some(std::time::Instant::now());
                         let message = format!("The Blaxel spend watch could not read the billing: {err:#}");
-                        tracing::error!("tod-agentd: {message}");
                         tod_core::logging::buffer::record(
                             tod_core::logging::buffer::Level3::Error,
                             tod_core::logging::buffer::LogSource::App,
@@ -357,7 +356,6 @@ fn retire_pass(store: &tod_store::fleet::FleetStore) {
         Ok(_) => {}
         Err(err) => {
             let message = format!("Closing the open requests of done nodes failed: {err:#}");
-            tracing::warn!("tod-agentd: {message}");
             tod_core::logging::buffer::record(
                 tod_core::logging::buffer::Level3::Error,
                 tod_core::logging::buffer::LogSource::App,
@@ -367,7 +365,6 @@ fn retire_pass(store: &tod_store::fleet::FleetStore) {
     }
     if let Err(err) = tod_core::worktree_release::release_due(store) {
         let message = format!("Giving back the Treehouse worktrees of parked nodes failed: {err:#}");
-        tracing::warn!("tod-agentd: {message}");
         tod_core::logging::buffer::record(
             tod_core::logging::buffer::Level3::Error,
             tod_core::logging::buffer::LogSource::App,
@@ -376,7 +373,6 @@ fn retire_pass(store: &tod_store::fleet::FleetStore) {
     }
     if let Err(err) = tod_core::sandbox_retire::retire_due(store) {
         let message = format!("Checking which done nodes' sandboxes to delete failed: {err:#}");
-        tracing::warn!("tod-agentd: {message}");
         tod_core::logging::buffer::record(
             tod_core::logging::buffer::Level3::Error,
             tod_core::logging::buffer::LogSource::App,

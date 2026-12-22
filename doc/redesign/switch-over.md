@@ -12,11 +12,11 @@ Each is a session of its own, in its own worktree, merged to main when done. `to
 | Outline editing | Create (also from a Linear ticket), rename, describe, move, and delete an item, with what a delete removes shown first. **Built** ([REQ-COLLECTION-05](collection-panel.md#req-collection-05--edit-the-outline)) |
 | Obligations, plan steps, findings | See and edit all three |
 | Runner actions | Start, Stop now, Check now, Migrate to…, Reset environment, and the rest of `tod_core::runner_menu` |
-| Task setup | Capabilities, Files location, branch, checks, and lifecycle state; commit or discard a location's uncommitted work |
+| Task setup | Capabilities, Files location, branch, checks, and lifecycle state; commit or discard a location's uncommitted work. **Built** ([Task setup](task-setup.md)) |
 | Suggestions and opening work | Accept and dismiss suggestions; open a task's terminal and code editor |
-| Log window | Errors, warnings, and logs of the app and the daemon, with `--log-level` |
+| Log window | Errors, warnings, and logs of the app and the daemon, with `--log-level`. **Built** ([REQ-LOG-01](status-bar.md#req-log-01--see-what-went-wrong-and-what-tod-did)) |
 | Cloud VMs | List and delete the workspace's sandboxes. **Built** ([Settings, Cloud VMs](settings.md#cloud-vms)) |
-| Visual designer | The browser design flow, in a crate of its own |
+| Visual designer | The browser design flow, in `crates/tod-visual-design`; Design on an obligation in the inspector. **Built** ([Panel types](panel-types.md)) |
 
 Not assigned yet:
 

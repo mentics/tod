@@ -449,7 +449,7 @@
     });
   }
   /* slot title bar: the panel kind as an icon (named on hover), then the title of what it shows */
-  var KIND = { shepherd: ['shepherd', 'Shepherd'], blockers: ['unblock', 'Resolve blockers'], collection: ['coll', 'Collection'], inspector: ['inspect', 'Inspector'], conversation: ['chat', 'Conversation'], keys: ['keyboard', 'Keys'], activity: ['history', 'Activity'], empty: ['split', 'Empty slot'], settings: ['gear', 'Settings'], lifecycle: ['flow', 'Lifecycle'] };
+  var KIND = { shepherd: ['shepherd', 'Shepherd'], blockers: ['unblock', 'Resolve blockers'], collection: ['coll', 'Collection'], inspector: ['inspect', 'Inspector'], conversation: ['chat', 'Conversation'], keys: ['keyboard', 'Keys'], activity: ['history', 'Activity'], log: ['list', 'Log'], empty: ['split', 'Empty slot'], settings: ['gear', 'Settings'], lifecycle: ['flow', 'Lifecycle'] };
   function slotKind(k) { var x = KIND[k]; return '<span class="zw-kind" role="img" aria-label="' + x[1] + '" title="' + x[1] + '">' + icon(x[0]) + '</span>'; }
   function slotTitle(k, t) { return slotKind(k) + '<span class="t" title="' + esc(t) + '">' + esc(t) + '</span>'; }
   /* GraphView: the one component for every graph. It owns layout, edge routing, pan, zoom, minimap.
@@ -863,7 +863,7 @@
     function reset() {
       S = { setSel: 0,
         items: seed(), surface: opts.surface === 'settings' || opts.surface === 'lifecycle' ? 'settings' : 'view', page: opts.surface === 'lifecycle' ? 'flow' : 'appearance', sf: 0, focus: 's1', configName: 'Design work', chips: clone(CONFIGS['Design work']), configs: clone(CONFIGS),
-        views: starterViews(), viewName: 'Workbench', tree: starterViews()['Workbench'], hist: [], pos: 0, base: null, histId: null, float: null, pst: {}, bound: { collection: 's1', conversation: 's3' }, active: { collection: 's1', inspector: 's2', conversation: 's3' }, pickI: 0,
+        views: starterViews(), viewName: 'Workbench', tree: starterViews()['Workbench'], hist: [], pos: 0, base: null, histId: null, log: { level: 'All', source: 'All', q: '', cur: null, seen: false }, float: null, pst: {}, bound: { collection: 's1', conversation: 's3' }, active: { collection: 's1', inspector: 's2', conversation: 's3' }, pickI: 0,
         cursor: 'WORK-QUERY-PROTOTYPE', marks: {}, anchor: null, collapsed: {}, stripOpen: false, chipSel: 0, chipEdit: null, sugI: 0,
         inspect: 'WORK-QUERY-PROTOTYPE', chatTarget: 'WORK-QUERY-PROTOTYPE', sel: {}, nav: {}, sessionsOpen: false, model: 0, draft: {},
         unseen: { 'WORK-WEBHOOK': true },
@@ -935,6 +935,7 @@
       S.float = { id: 'float', panel: config ? { kind: kind, config: config } : { kind: kind }, from: from, trigger: trigger, at: 'status' }; setFocus('float');
       if (kind === 'collection') { S.configName = config; S.chips = clone(S.configs[config]); S.chipEdit = null; S.marks = {}; var r = visibleRows().filter(function (x) { return x.kind === 'item'; })[0]; if (r) S.cursor = r.id; }
       if (kind === 'blockers') blkGo(blkCur(slotOf('float')));
+      if (kind === 'log') { S.log.level = S.log.seen ? 'All' : 'Warnings'; S.log.seen = true; }
     }
     function dockedTrigger(kind, config) { return leaves(S.tree).some(function (x) { return x.panel && x.panel.kind === kind && (!config || x.panel.config === config); }); }
     /* dock a peek: the same panel, its state kept, into the next empty slot beside the one it came from, else a new one to its right */
@@ -1426,7 +1427,7 @@
     }
     function pushEdge(dir, px) { var path = dividerAt(S.tree, S.focus, dir); if (path === null) return null; var n = splitAt(path), box = el.querySelector('.zw-split[data-path="' + path + '"]'), len = (n.axis === 'h' ? box.clientWidth : box.clientHeight) - 6; moveDivider(path, n.ratio + (dir === 'left' || dir === 'up' ? -px : px) / len); return path; }
     function panelChoices() {
-      return Object.keys(S.configs).map(function (c) { return { label: c, sub: 'Collection', icon: 'coll', kind: 'collection', config: c }; }).concat([{ label: 'New collection', sub: 'Collection', icon: 'plus', kind: 'collection' }, { label: 'Inspector', sub: 'The selected item', icon: 'inspect', kind: 'inspector' }, { label: 'Conversation', sub: 'An agent', icon: 'chat', kind: 'conversation' }, { label: 'Shepherd', sub: 'Gets stalled tasks moving', icon: 'shepherd', kind: 'shepherd' }, { label: 'Resolve blockers', sub: 'What waits for you', icon: 'unblock', kind: 'blockers' }, { label: 'Activity', sub: 'What you did', icon: 'history', kind: 'activity' }, { label: 'Keys', sub: 'What works now', icon: 'keyboard', kind: 'keys' }]);
+      return Object.keys(S.configs).map(function (c) { return { label: c, sub: 'Collection', icon: 'coll', kind: 'collection', config: c }; }).concat([{ label: 'New collection', sub: 'Collection', icon: 'plus', kind: 'collection' }, { label: 'Inspector', sub: 'The selected item', icon: 'inspect', kind: 'inspector' }, { label: 'Conversation', sub: 'An agent', icon: 'chat', kind: 'conversation' }, { label: 'Shepherd', sub: 'Gets stalled tasks moving', icon: 'shepherd', kind: 'shepherd' }, { label: 'Resolve blockers', sub: 'What waits for you', icon: 'unblock', kind: 'blockers' }, { label: 'Activity', sub: 'What you did', icon: 'history', kind: 'activity' }, { label: 'Log', sub: 'Errors, warnings and more', icon: 'list', kind: 'log' }, { label: 'Keys', sub: 'What works now', icon: 'keyboard', kind: 'keys' }]);
     }
     function slotName(id) { var s = slotOf(id); if (!s || !s.panel) return 'Empty slot'; var k = s.panel.kind; return k === 'collection' ? (s.panel.config || '<unsaved>') : k === 'inspector' && byId(shownIn(s)) ? 'Inspector · ' + titleOf(byId(shownIn(s))) : KIND[k][1]; }
     function layoutCommands() {
@@ -1442,7 +1443,7 @@
     }
     function renderSlot(s) {
       var k = s.panel ? s.panel.kind : 'empty'; bind(s.id);
-      return k === 'collection' ? renderCollection(s) : k === 'inspector' ? renderInspector(s) : k === 'conversation' ? renderChat(s) : k === 'keys' ? renderKeysSlot(s) : k === 'activity' ? renderActivity(s) : k === 'shepherd' ? renderShepherd(s) : k === 'blockers' ? renderBlockers(s) : renderEmptySlot(s);
+      return k === 'collection' ? renderCollection(s) : k === 'inspector' ? renderInspector(s) : k === 'conversation' ? renderChat(s) : k === 'keys' ? renderKeysSlot(s) : k === 'activity' ? renderActivity(s) : k === 'log' ? renderLog(s) : k === 'shepherd' ? renderShepherd(s) : k === 'blockers' ? renderBlockers(s) : renderEmptySlot(s);
     }
     function slotOpen(s, cls) { return '<div class="zw-slot' + (S.surface === 'view' && S.focus === s.id ? ' focused' : '') + (S.menu && S.menu.items && (S.menu.items[S.menu.i] || {}).slot === s.id ? ' aim' : '') + (cls ? ' ' + cls : '') + '" data-act="focus" data-slot="' + s.id + '">'; }
     function ago(t) { var m = Math.floor((Date.now() - t) / 60000); return m < 1 ? 'now' : m < 60 ? m + 'm' : Math.floor(m / 60) + 'h'; }
@@ -1455,6 +1456,29 @@
           (cur && !h.out ? Button({ label: gone ? 'Redo to here' : 'Undo to here', size: 'sm', act: 'histgo', arg: h.id, hint: F ? '↵' : '' }) : '') + '<span class="z-ter z-sm" style="width:28px;text-align:right">' + ago(h.t) + '</span></div>';
       }).join('') || '<div class="z-sec" style="padding:24px;text-align:center">What you do appears here, newest first</div>') + '</div></div>';
     }
+    /* ---------- the log (doc/redesign/status-bar.md, REQ-LOG-01) ---------- */
+    var LOG = [
+      ['15:42:10', 'Error', 'Daemon', 'Could not read the pull request of ENG-412. GitHub answered 502.', 'Could not read the pull request of ENG-412. GitHub answered 502.\nTried 3 times; the next try is in 2 minutes.'],
+      ['15:41:58', 'Info', 'App', 'Saved the view Workbench'],
+      ['15:41:31', 'Warning', 'Tools', '[tod-cli] Ignored the option --colour: obligations list does not read it'],
+      ['15:40:02', 'Info', 'Daemon', 'Resumed the run of ENG-398'],
+      ['15:38:47', 'Error', 'App', 'Could not save the settings. The disk is full.'],
+      ['15:38:45', 'Warning', 'Daemon', 'The review of ENG-377 has waited 40 minutes'],
+      ['15:37:12', 'Info', 'App', 'tod ZGX started'],
+      ['15:37:11', 'Info', 'Daemon', 'Listening for the app']
+    ];
+    function logRows() { var L = S.log, q = L.q.trim().toLowerCase(); return LOG.map(function (r, i) { return { i: i, r: r }; }).filter(function (x) { var r = x.r; return (L.level === 'All' || r[1] === 'Error' || (L.level === 'Warnings' && r[1] === 'Warning')) && (L.source === 'All' || L.source === r[2]) && (!q || (r[4] || r[3]).toLowerCase().indexOf(q) >= 0); }); }
+    function logLabel() { if (S.log.seen) return 'Log'; var n = function (k) { return LOG.filter(function (r) { return r[1] === k; }).length; }; return n('Error') + ' errors, ' + n('Warning') + ' warnings'; }
+    function renderLog(s) {
+      var L = S.log, rows = logRows(), cur = rows.filter(function (x) { return x.i === L.cur; })[0];
+      var seg = function (key, opts) { return '<div class="zs-seg" role="radiogroup" aria-label="' + key + '">' + opts.map(function (o) { return '<button class="zs-opt zw-log-opt' + (L[key] === o ? ' on' : '') + '" role="radio" aria-checked="' + (L[key] === o) + '" data-act="logset" data-arg="' + key + '|' + o + '">' + o + '</button>'; }).join('') + '</div>'; };
+      return slotOpen(s) + '<div class="zw-slot-head">' + slotTitle('log', 'Log') + '<span class="z-ter z-sm">' + rows.length + (rows.length === 1 ? ' entry' : ' entries') + '</span><span class="sp"></span></div>' +
+        '<div class="zw-log-bar">' + seg('level', ['All', 'Warnings', 'Errors']) + seg('source', ['All', 'App', 'Daemon', 'Tools']) + '<input id="zw-log-q" class="z-int" placeholder="Search" aria-label="Search the log" autocomplete="off" spellcheck="false" value="' + esc(L.q) + '"></div>' +
+        '<div class="zw-slot-body" style="gap:0">' + (rows.map(function (x) { var r = x.r; return '<div class="z-row zw-log-row' + (x.i === L.cur ? ' cur' : '') + '" data-act="logrow" data-arg="' + x.i + '"><span class="z-ter z-sm">' + r[0] + '</span><span class="z-sm lv ' + r[1].toLowerCase() + '">' + r[1] + '</span><span class="z-ter z-sm src">' + r[2] + '</span><span class="ttl">' + esc(r[3]) + '</span></div>'; }).join('') || '<div class="z-sec" style="padding:12px">No entries match.</div>') + '</div>' +
+        (cur ? '<div class="zw-log-det"><div style="display:flex;align-items:center;gap:8px"><span class="z-sec z-sm">' + cur.r[1] + ' · ' + cur.r[0] + ' · ' + cur.r[2] + '</span><span class="sp" style="flex:1"></span>' + Button({ label: 'Copy', size: 'sm', act: 'toast', arg: 'Copied' }) + '</div><pre>' + esc(cur.r[4] || cur.r[3]) + '</pre></div>' : '') +
+        '<div class="zw-log-foot">Read from log/tod.log, daemon/agentd.log, problems in ~/tod-data</div></div>';
+    }
+    function logStep(d) { var rows = logRows(), at = rows.findIndex(function (x) { return x.i === S.log.cur; }); if (rows.length) S.log.cur = rows[Math.max(0, Math.min(rows.length - 1, at < 0 ? 0 : at + d))].i; }
     function renderEmptySlot(s) {
       var F = S.focus === s.id;
       return slotOpen(s) + '<div class="zw-slot-head">' + slotTitle('empty', 'Empty slot') + '<span class="sp"></span>' + (leaves(S.tree).length > 1 ? Button({ icon: 'x', variant: 'ghost', size: 'sm icon', act: 'slotremove', arg: s.id, title: 'Remove slot' }) : '') + '</div><div class="zw-slot-body" style="gap:2px"><div class="z-label" style="padding:4px 8px">Choose a panel</div>' +
@@ -1683,6 +1707,29 @@
         '<div class="zi-desc">' + esc(g.text) + '</div><div class="zi-sec z-label">Problem in tod</div><div class="z-sm">' + GAP_ST[g.st][1] + '</div>' +
         g.tasks.map(function (t) { return '<div class="z-sm z-sec">Stopped ' + esc(byId(t).title) + '</div>'; }).join('') + '</div></div>';
     }
+    /* Design a mockup for one of the task's own obligations: the agent's page opens beside the window. */
+    function designSection(it) {
+      if (it.type !== 'Task') return '';
+      var d = S.design === it.id;
+      return '<div class="zi-sec z-label">Written on this task</div><div class="zi-ob">' + icon('req', 'z-ter') + '<span>The screen matches its accepted mockup.</span></div>' +
+        (d ? '<div style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--hover)"><span class="z-sm z-sec">The draft is not accepted yet.</span>' +
+          '<input style="height:28px;padding:0 8px;border:1px solid var(--border);border-radius:5px;background:transparent;color:var(--text-primary)" aria-label="What to design or change" placeholder="What to design or change">' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' + Button({ label: 'Open window', size: 'sm', act: 'toast', arg: 'The draft opens in a browser window beside this one' }) + Button({ label: 'Accept', size: 'sm', act: 'toast', arg: 'Saved as this obligation\'s mockup' }) + Button({ label: 'End design', variant: 'ghost', size: 'sm', act: 'design', arg: '' }) + '</div></div>'
+          : '<div>' + Button({ label: 'Design', size: 'sm', act: 'design', arg: it.id }) + '</div>');
+    }
+    /* what is set on one task: closed until asked for, then open in every inspector */
+    function setupSection(it) {
+      if (it.type !== 'Task') return '';
+      var head = '<div class="zi-sec z-label"><span class="z-link" role="button" data-act="setup">' + (S.setupOpen ? '▾' : '▸') + ' Setup</span></div>';
+      if (!S.setupOpen) return head;
+      var pick = function (v) { return Button({ label: v, variant: 'ghost', size: 'sm', act: 'toast', arg: 'Opens its choices beneath it' }); };
+      var cap = function (name, on, more) { return '<dt>' + name + '</dt><dd>' + Badge({ label: on ? 'On' : 'Off', tone: on ? 'accent' : '' }) + (more || '') + '</dd>'; };
+      return head + '<dl class="zi-fields"><dt>State</dt><dd>' + pick(it.phase || 'Proposed') + '</dd>' +
+        cap('Agent', false, '<span class="z-ter z-sm">Claude · opus · high, from an ancestor</span>') +
+        cap('Files', true, pick('Worktrees') + '<span class="z-mono z-sm">task/' + esc(it.id.toLowerCase()) + '</span>') +
+        cap('Environment', true, '<span class="z-link z-sm" data-act="toast" data-arg="A secret’s value is typed masked and never shown again">Add variable or secret</span>') +
+        cap('Lifecycle config', true, '<span class="z-link z-sm" data-act="toast" data-arg="Opens this task’s phases in Settings">Skills, agents and checks by phase</span>') + '</dl>';
+    }
     function renderInspector(s) {
       var F = S.surface === 'view' && S.focus === s.id, it = byId(shownIn(s)), fs = s.panel.follow && s.panel.follow.slot;
       var gap = S.shep.gaps.filter(function (g) { return 'fix:' + g.id === shownIn(s); })[0];
@@ -1693,12 +1740,12 @@
         var ob = effectiveObligations(it);
         body = '<div class="zi-meta"><span class="z-mono z-ter">' + esc(it.id) + '</span>' + (it.phase ? Badge({ label: it.phase }) : '') + '</div>' +
           '<div class="zi-desc">' + esc(it.desc) + (it.type === 'Task' ? ' <span class="z-link z-sm" data-act="toast" data-arg="Edits the description in a dialog; ⌘Enter saves">Edit</span>' : '') + '</div>' +
-          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + opsSection(it) + implSection(it) + productSection(it) +
+          (it.decision ? DecisionCard({ decision: it.decision, item: it.id, keys: F }) : '') + opsSection(it) + implSection(it) + productSection(it) + setupSection(it) +
           '<dl class="zi-fields">' +
           '<dt>Tags</dt><dd>' + (it.tags || []).map(function (t) { return Badge({ label: t, tone: t === 'Keyboard-first' ? 'accent' : '' }); }).join('') + '<span class="z-link z-sm" data-act="toast" data-arg="Edit tags shows manual and automatic tags">Edit</span></dd>' +
           (it.cost != null ? '<dt>Agent cost</dt><dd>$' + it.cost.toFixed(2) + '</dd>' : '') +
           Object.keys(it.rel).map(function (k) { return '<dt>' + esc(k) + '</dt><dd>' + relLinks(it.rel[k]) + '</dd>'; }).join('') + '</dl>' +
-          (ob.length ? '<div class="zi-sec z-label">Effective obligations</div>' + ob.map(function (o) { var x = byId(o.id); return '<div class="zi-ob">' + icon(x && x.type === 'Constraint' ? 'con' : 'req', 'z-ter') + '<span><span class="z-link" data-act="inspect" data-arg="' + o.id + '">' + esc(x ? x.title : o.id) + '</span> <span class="z-mono z-ter">' + esc(o.id) + '</span></span><span class="src">' + Badge({ label: o.src, tone: /^Tag/.test(o.src) ? 'accent' : '' }) + '</span></div>'; }).join('') : '') +
+          (ob.length ? '<div class="zi-sec z-label">Effective obligations</div>' + ob.map(function (o) { var x = byId(o.id); return '<div class="zi-ob">' + icon(x && x.type === 'Constraint' ? 'con' : 'req', 'z-ter') + '<span><span class="z-link" data-act="inspect" data-arg="' + o.id + '">' + esc(x ? x.title : o.id) + '</span> <span class="z-mono z-ter">' + esc(o.id) + '</span></span><span class="src">' + Badge({ label: o.src, tone: /^Tag/.test(o.src) ? 'accent' : '' }) + '</span></div>'; }).join('') : '') + designSection(it) +
           (recOf(it.id) ? '' : '<div class="zi-sec z-label" style="display:flex;gap:8px">Activity<span class="z-link" data-act="toast" data-arg="Opens the Activity collection narrowed to this item (Text contains its id) in the next slot">Show all</span></div><div class="z-sm z-sec" style="display:flex;flex-direction:column;gap:4px;padding:0 8px">' +
           (it.type === 'Task' ? '<span>Review agent recorded 2 findings · 25m</span><span>You moved it to Review · 2h</span><span>Implement agent finished 6 steps · 3h</span>' : '<span>Revision 2 saved · yesterday</span><span>Linked to ' + esc((it.rel['Exercised by'] || ['a task'])[0]) + ' · 3d</span>') + '</div>') +
           (it.type === 'Task' ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">' + OUTLINE_EDITS.map(function (e) { return Button({ label: e[0], variant: 'ghost', size: 'sm', act: 'toast', arg: e[1] }); }).join('') + '</div>' : '') +
@@ -2292,6 +2339,7 @@
         { kind: 'cmd', name: 'Save a copy', target: S.configName || '<unsaved>', run: function () { var n = (S.configName || 'Collection') + ' copy'; S.configs[n] = clone(S.chips); S.configName = n; toast('Saved as ' + n); } },
         { kind: 'cmd', name: 'New collection', target: 'Collection panel', run: newCollection },
         { kind: 'cmd', name: 'Activity', target: 'What you did', run: function () { goKind('activity'); } },
+        { kind: 'cmd', name: 'Log', target: 'Errors, warnings and more', run: function () { S.log.seen = true; goKind('log'); } },
         { kind: 'cmd', name: 'Show the undo conflict prompt', target: 'Demo', run: function () { showConflict('newer'); } },
         { kind: 'cmd', name: 'Show the undo prompt for a workflow run', target: 'Demo', run: function () { showConflict('external'); } },
         { kind: 'cmd', name: 'Keys that work here', target: 'Help', run: function () { S.help = true; } },
@@ -2389,6 +2437,7 @@
       }
       if (fs === 'float') anywhere = [['Esc', 'Close the floating panel']].concat(anywhere);
       if (K === 'empty') { sec('Empty slot', [['↑ ↓', 'Choose a panel'], ['↵', 'Show it in this slot']]); sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Empty slot', groups: g }; }
+      if (K === 'log') { sec('Log', [['↑ ↓', 'Move'], ['⇧↑ ⇧↓', 'Mark a range'], ['⌘C', 'Copy what is marked'], ['/', 'Search'], ['L  S', 'Next level, next source']]); sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Log', groups: g }; }
       if (K === 'activity') { var ah = S.hist.filter(function (h) { return h.id === S.histId; })[0]; sec('Activity', [ah ? ['↑ ↓', 'Move'] : null, ah && !ah.out ? ['↵', S.hist.indexOf(ah) >= S.pos ? 'Redo to here' : 'Undo to here'] : null]); sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Activity', groups: g }; }
       if (K === 'shepherd' || K === 'blockers') { opsHelp(K, slotOf(fs), sec); sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: KIND[K][1], groups: g }; }
       if (K === 'keys') { sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Keys', groups: g }; }
@@ -2448,14 +2497,14 @@
     }
     function render() {
       fixFollows(); track();
-      var ae = document.activeElement, keep = ae && (ae.id === 'zw-chat-in' || ae.id === 'zw-chip-in' || ae.id === 'zw-pal' || ae.id === 'zw-set-q' || ae.id === 'zw-blk-in' || /^zw-(st|int)-/.test(ae.id)) ? { id: ae.id, s: ae.selectionStart, e: ae.selectionEnd, v: ae.value } : null, oldPage = el.querySelector('.zs-page'), top = oldPage && S.setTop !== 0 ? oldPage.scrollTop : 0, oldNav = el.querySelector('.zs-navs'), navTop = oldNav ? oldNav.scrollTop : 0; S.setTop = null;
+      var ae = document.activeElement, keep = ae && (ae.id === 'zw-chat-in' || ae.id === 'zw-chip-in' || ae.id === 'zw-pal' || ae.id === 'zw-set-q' || ae.id === 'zw-blk-in' || ae.id === 'zw-log-q' || /^zw-(st|int)-/.test(ae.id)) ? { id: ae.id, s: ae.selectionStart, e: ae.selectionEnd, v: ae.value } : null, oldPage = el.querySelector('.zs-page'), top = oldPage && S.setTop !== 0 ? oldPage.scrollTop : 0, oldNav = el.querySelector('.zs-navs'), navTop = oldNav ? oldNav.scrollTop : 0; S.setTop = null;
       var SC = '.zw-slot-body, .zc-log, .zb-main', skey = function (n) { var q = n.closest('[data-slot]'); return (q ? q.getAttribute('data-slot') : '') + '|' + n.className + '|' + (n.getAttribute('data-sk') || ''); }, tops = {}, still = quiet; quiet = false; el.querySelectorAll(SC).forEach(function (n) { if (n.scrollTop) tops[skey(n)] = n.scrollTop; });
       var body = '<div class="zw-body">' + (S.surface === 'settings' ? renderSettings() : renderNode(S.tree, '')) + '</div>' +
         (S.float && S.surface === 'view' ? '<div class="zw-float' + (S.float.at ? ' at-' + S.float.at : '') + '">' + renderSlot(S.float) + '<span class="zw-float-acts">' + Button({ icon: 'dock', variant: 'ghost', size: 'sm icon', act: 'floatdock', title: 'Dock in a slot' }) + Button({ icon: 'x', variant: 'ghost', size: 'sm icon', act: 'floatclose', title: 'Close (Esc)' }) + '</span></div>' : '');
       bindActive();
       var need = S.items.filter(function (i) { return i.decision && !i.decision.answer; }).length;
       el.innerHTML = renderBar() + body +
-        '<div class="zw-status">' + statusCount('blockers', '', 'Resolve blockers', (need === 1 ? '1 task needs you' : need + ' tasks need you'), 'color:var(--status-input)') + statusCount('shepherd', '', 'the shepherd', (S.shep.run === 'on' ? heldIds().length + ' being shepherded' : S.shep.run === 'paused' ? 'Shepherd paused' : 'Shepherd off')) + statusCount('collection', 'Agents working', 'the agents working', S.items.filter(function (i) { return i.status === 'Working'; }).length + ' agents working') + '<span style="flex:1"></span><span>Mock data · ZGX look (Zeron)</span></div>' +
+        '<div class="zw-status">' + statusCount('blockers', '', 'Resolve blockers', (need === 1 ? '1 task needs you' : need + ' tasks need you'), 'color:var(--status-input)') + statusCount('shepherd', '', 'the shepherd', (S.shep.run === 'on' ? heldIds().length + ' being shepherded' : S.shep.run === 'paused' ? 'Shepherd paused' : 'Shepherd off')) + statusCount('collection', 'Agents working', 'the agents working', S.items.filter(function (i) { return i.status === 'Working'; }).length + ' agents working') + '<span style="flex:1"></span><span>Mock data · ZGX look (Zeron)</span>' + statusCount('log', '', 'the log', logLabel(), S.log.seen ? 'color:var(--text-tertiary)' : 'color:var(--danger)') + '</div>' +
         (S.palette ? renderPalette() : '') + (S.help ? renderHelp() : '') + (S.conflict ? renderConflict() : '') + renderMenu() +
         '<div class="zw-toasts">' + S.toasts.map(function (t) { return '<div class="zw-toast">' + esc(t.t) + '</div>'; }).join('') + '</div>';
       if (S.palette) { var pi = el.querySelector('#zw-pal'); pi.focus(); pi.setSelectionRange(pi.value.length, pi.value.length); }
@@ -2546,6 +2595,8 @@
         case 'sfocus': S.sf = +arg; break;
         case 'viewmenu': case 'layoutmenu': openBarMenu(a === 'viewmenu' ? 'views' : 'layout'); return;
         case 'hist': S.histId = +arg; break;
+        case 'logrow': S.log.cur = +arg; break;
+        case 'logset': var lv = arg.split('|'); S.log[lv[0]] = lv[1]; break;
         case 'histgo': goTo(+arg); break;
         case 'view': S.menu = null; openView(arg); break;
         case 'viewcmd': S.menu = null; viewCommands()[+arg][1](); break;
@@ -2583,6 +2634,8 @@
         case 'suggest': S.chipEdit.text = arg; chipApply(arg); break;
         case 'answer': var parts = arg.split('|'); answer(parts[0], +parts[1]); break;
         case 'discuss': chatAbout(arg); break;
+        case 'design': S.design = arg || null; break;
+        case 'setup': S.setupOpen = !S.setupOpen; break;
         case 'chatabout': chatAbout(arg); break;
         case 'sessions': S.sessionsOpen = !S.sessionsOpen; break;
         case 'newchat': S.chats[S.chatTarget] = []; toast('New chat · appears in Sessions after its first message'); break;
@@ -2634,7 +2687,7 @@
       var a = t.getAttribute('data-act');
       if (a === 'focus' && e.target !== t && e.target.closest('textarea,input')) { render(); return; }
       e.stopPropagation(); act(a, t, e);
-      if (!document.activeElement || !/^(zw-lc-in$|zw-chat-in$|zw-chip-in$|zw-pal$|zw-set-q$|zw-blk-in$|zw-st-|zw-int-)/.test(document.activeElement.id)) el.focus();
+      if (!document.activeElement || !/^(zw-lc-in$|zw-chat-in$|zw-chip-in$|zw-pal$|zw-set-q$|zw-blk-in$|zw-log-q$|zw-st-|zw-int-)/.test(document.activeElement.id)) el.focus();
     });
     el.addEventListener('mouseover', function (e) {
       var mi = e.target.closest('.z-menu .it'), src = e.target.closest('[data-src]'); if (!S.menu && !src && !el.querySelector('.zw-slot.aim')) return; if (S.menu && !mi) return;
@@ -2649,6 +2702,7 @@
       if (e.target.id === 'zw-pal') { S.palette.q = e.target.value; S.palette.i = 0; render(); }
       else if (e.target.id === 'zw-chip-in') { S.chipEdit.text = e.target.value; S.sugI = 0; render(); }
       else if (e.target.id === 'zw-blk-in') S.blk.text[e.target.getAttribute('data-item')] = e.target.value;
+      else if (e.target.id === 'zw-log-q') { S.log.q = e.target.value; render(); }
       else if (e.target.id === 'zw-chat-in') { S.draft[S.chatTarget] = e.target.value; }
     });
     /* the docked Keys slot follows focus without a full render */
@@ -2762,6 +2816,13 @@
         if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); S.pickI = Math.max(0, Math.min(panelChoices().length - 1, S.pickI + (k === 'ArrowDown' ? 1 : -1))); render(); }
         else if (k === 'Enter') { e.preventDefault(); var pk = panelChoices()[S.pickI]; setPanel(pk.kind, pk.config); render(); if (!S.chipEdit) el.focus(); }
         return;
+      }
+      if (fk === 'log' && !mod) {
+        if (id === 'zw-log-q') { if (k === 'Escape' || k === 'Enter' || k === 'ArrowDown') { e.preventDefault(); if (k === 'Escape' && S.log.q) S.log.q = ''; else { el.focus(); if (k !== 'Escape') logStep(0); } render(); } return; }
+        if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); logStep(k === 'ArrowDown' ? 1 : -1); render(); return; }
+        if (k === '/') { e.preventDefault(); el.querySelector('#zw-log-q').focus(); return; }
+        if (k === 'l' || k === 's') { var lk = k === 'l' ? 'level' : 'source', lo = k === 'l' ? ['All', 'Warnings', 'Errors'] : ['All', 'App', 'Daemon', 'Tools']; S.log[lk] = lo[(lo.indexOf(S.log[lk]) + 1) % lo.length]; render(); return; }
+        if (k === 'Escape' && S.log.cur !== null) { S.log.cur = null; render(); return; }
       }
       if (fk === 'activity' && k !== 'Escape') {
         var hr = histRows(), hi = hr.findIndex(function (h) { return h.id === S.histId; });

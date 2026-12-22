@@ -1,4 +1,5 @@
 mod blockers;
+pub(crate) mod designer;
 pub(crate) mod improve;
 pub(crate) mod notices;
 pub(crate) mod shepherd;
@@ -190,8 +191,14 @@ struct SavedCollection {
     follow_chat: RefCell<Option<Rc<dyn Fn(improve::ChatLink)>>>,
     /// The notices the status bar lists and the inspector's mute row (`notices`).
     notices: RefCell<Option<notices::Shared>>,
+    /// The visual designer, under a task's own obligations (`designer`).
+    designer: RefCell<Option<designer::Shared>>,
     /// The Shepherd's problems, for the inspector of a lesson that is one.
     problem: RefCell<Option<shepherd::Shared>>,
+    /// A task's Setup section (`crate::task_setup`), once a data root is behind it.
+    setup: RefCell<Option<SetupSection>>,
+    /// Focus is in Setup, where a key is typed text and no shortcut.
+    in_setup: std::cell::Cell<bool>,
     /// Where a link inside an inspector opens (the shell's: the floating inspector
     /// and a pinned one need it); false when it left the link to `select`.
     open_link: RefCell<Option<Rc<dyn Fn(crate::shell::layout::SlotId, &str) -> bool>>>,
@@ -199,6 +206,10 @@ struct SavedCollection {
     editor: RefCell<Option<Rc<outline_edit::Editor>>>,
     runtime: Runtime,
 }
+
+/// Makes a task's Setup section: given what makes an element id of the slot's,
+/// the task, and a signal that moves whenever the data does.
+pub(crate) type SetupSection = Rc<dyn Fn(Rc<dyn Fn(&str) -> String>, uuid::Uuid, Signal<u64>) -> View>;
 
 /// Runs `then` once the unsaved collections in `slots` are dealt with.
 pub(crate) type Guard = Rc<dyn Fn(Vec<crate::shell::layout::SlotId>, Rc<dyn Fn()>)>;
@@ -3715,6 +3726,18 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
             .child(inspect_more::obligations_section(slot, saved, item.clone()))
             .child(inspect_more::product_section(slot, saved, item.clone()))
             .child(inspect_more::activity_section(slot, saved, item.clone()));
+        // What is set on the task: capabilities, files, branch, state.
+        saved.in_setup.set(false);
+        if let (Ok(node), Some(setup)) = (item.id.parse::<uuid::Uuid>(), saved.setup.borrow().clone()) {
+            let within = saved.clone();
+            body = body.child(setup(Rc::new(move |name| slot.id(name)), node, saved.extras.refreshed.clone()).on_event(move |event| {
+                match event.event {
+                    InputEvent::Focus => within.in_setup.set(true),
+                    InputEvent::Blur => within.in_setup.set(false),
+                    _ => {}
+                }
+            }));
+        }
         // Notices for a task: mute them, of every kind.
         if item.id.parse::<uuid::Uuid>().is_ok() && let Some(notices) = saved.notices.borrow().clone() {
             body = body.child(notices.mute_row(slot, &item.id));
@@ -3890,7 +3913,10 @@ impl Panels {
             improve: Default::default(),
             follow_chat: Default::default(),
             notices: Default::default(),
+            designer: Default::default(),
             problem: Default::default(),
+            setup: Default::default(),
+            in_setup: Default::default(),
             open_link: Default::default(),
             editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
@@ -3988,6 +4014,12 @@ impl Panels {
         *self.saved.follow_chat.borrow_mut() = Some(follow);
     }
 
+    /// What shows a task's Setup in the inspector.
+    #[cfg(feature = "live")]
+    pub(crate) fn set_setup(&self, section: SetupSection) {
+        *self.saved.setup.borrow_mut() = Some(section);
+    }
+
     /// How a requested credential and a handed-back plan step are answered.
     pub(crate) fn set_stuck(&self, ops: stuck::Ops) {
         self.saved.stuck.set_ops(ops);
@@ -4058,6 +4090,10 @@ impl Panels {
     }
 
     /// How the status bar's notices and the inspector's mute reach the data root.
+    pub fn set_designer(&self, ops: designer::Ops) {
+        *self.saved.designer.borrow_mut() = Some(designer::Shared::new(&self.saved, ops));
+    }
+
     pub fn set_notices(&self, ops: notices::Ops) {
         let shared = notices::Shared::new(self.saved.clone());
         shared.set_ops(ops);
@@ -4808,7 +4844,7 @@ impl Panels {
                 }
                 let Some(item) = key_shown() else { return };
                 let found = key_saved.items.with(|items| items.iter().find(|held| held.id.as_ref() == item).cloned());
-                if key_saved.extras.forms_open() || stuck::typing(&key_saved, slot, &item) {
+                if key_saved.extras.forms_open() || key_saved.in_setup.get() || stuck::typing(&key_saved, slot, &item) {
                     return;
                 }
                 if let Some(found) = found {
